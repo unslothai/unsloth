@@ -9,6 +9,7 @@ import re
 import shutil
 import sqlite3
 import struct
+import sys
 import time
 from contextlib import closing
 from itertools import chain
@@ -26,12 +27,17 @@ DAMAGED_DETAIL = (
 _VERIFIED_SUFFIX = ".verified"
 _DAMAGED_SUFFIX = ".damaged-"
 _BATCH_ROWS = 200
+_READ_AHEAD_BYTES = 1 << 20
 # integrity_check also lists rows that break a NOT NULL, CHECK or type rule; that is not damage.
 _ROW_RULE_FINDING = re.compile(r" value in |^CHECK constraint failed")
-_CORRUPT_CODES = frozenset((sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB))
+# SQLITE_CORRUPT and SQLITE_NOTADB; Python 3.10's sqlite3 has neither name.
+_CORRUPT_CODES = frozenset((11, 26))
 
 
 def is_corruption_error(exc: BaseException) -> bool:
+    if sys.version_info < (3, 11):
+        # No error code there, but every error that is not damage has a subclass.
+        return type(exc) is sqlite3.DatabaseError
     return (getattr(exc, "sqlite_errorcode", None) or 0) & 0xFF in _CORRUPT_CODES
 
 
@@ -92,7 +98,28 @@ def _is_sound(conn: sqlite3.Connection) -> bool:
         raise
 
 
+def _read_ahead(db_path: Path) -> None:
+    """Warms the OS cache for integrity_check."""
+    try:
+        import psutil
+
+        if db_path.stat().st_size > psutil.virtual_memory().available // 2:
+            return
+        # POSIX drops SQLite's locks when any handle on the file closes, so nothing else here may have it open.
+        if os.name != "nt":
+            path = str(db_path.resolve())
+            if any(opened.path == path for opened in psutil.Process().open_files()):
+                return
+        buffer = bytearray(_READ_AHEAD_BYTES)
+        with open(db_path, "rb", buffering = 0) as file:
+            while file.readinto(buffer):
+                pass
+    except Exception:  # noqa: BLE001 -- only the speed depends on it
+        logger.debug("Could not read %s ahead", db_path, exc_info = True)
+
+
 def _check_and_repair(db_path: Path) -> Optional[Path]:
+    _read_ahead(db_path)
     with closing(sqlite_gate.connect(db_path, isolation_level = None)) as conn:
         if _is_sound(conn):
             return None

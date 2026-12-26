@@ -10,7 +10,7 @@ import {
   stageReferenceImage,
 } from "@/lib/image-crop";
 
-// Uploads keyed by their crop, outside any picker: a workflow switch remounts it, and a re-crop must start from the upload.
+// Kept outside the picker, which remounts; a re-crop must start from the upload.
 const cropOrigins = new Map<string, StagedReferenceImage>();
 const MAX_CROP_ORIGINS = 8;
 
@@ -28,7 +28,6 @@ export function useImageCrop(
   onChange: (dataUrl: string) => void,
   subject: string,
 ): { openCrop: () => void; cropDialog: ReactNode } {
-  // Keyed to the value it opened on, so a replaced or removed image closes it.
   const [cropFor, setCropFor] = useState<string | null>(null);
   const picture = useMemo(
     () => (value ? (cropOrigins.get(value) ?? stageReferenceImage(value)) : null),

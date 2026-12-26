@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""String images in messages rows go to the vision collator, which opens them itself: a managed account may
-name only files it may read there, as in flat image columns and video parts. The owner is unchanged."""
+"""Managed accounts may only name image files they may read."""
 
 import base64
 import io

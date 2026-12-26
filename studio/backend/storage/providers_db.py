@@ -349,74 +349,49 @@ def update_provider(
     remote_tools_only: bool | None = None,
 ) -> bool:
     """Update fields on an existing provider. Returns True if a row was updated."""
-    updates = []
-    params = []
-    if display_name is not None:
-        updates.append("display_name = ?")
-        params.append(display_name)
-    if base_url is not None:
-        updates.append("base_url = ?")
-        params.append(base_url)
-    if api_type is not None:
-        updates.append("api_type = ?")
-        params.append(api_type)
-    if is_enabled is not None:
-        updates.append("is_enabled = ?")
-        params.append(1 if is_enabled else 0)
-    if models is not None:
-        updates.append("models_json = ?")
-        params.append(_encode_models_json(models))
-    if available_models is not None:
-        updates.append("available_models_json = ?")
-        params.append(_encode_models_json(available_models))
-    if manual_models is not None:
-        updates.append("manual_models_json = ?")
-        params.append(_encode_models_json(manual_models))
-    if max_output_tokens is not _UNSET:
-        updates.append("max_output_tokens = ?")
-        params.append(max_output_tokens)
-    if auto_compact_tokens is not _UNSET:
-        updates.append("auto_compact_tokens = ?")
-        params.append(auto_compact_tokens)
-    if first_token_timeout_minutes is not _UNSET:
-        updates.append("first_token_timeout_minutes = ?")
-        params.append(first_token_timeout_minutes)
-    if compaction_mode is not _UNSET:
-        updates.append("compaction_mode = ?")
-        params.append(compaction_mode)
-    if auto_compact_percent is not _UNSET:
-        updates.append("auto_compact_percent = ?")
-        params.append(auto_compact_percent)
-    if auto_compact_percent_by_model is not _UNSET:
-        updates.append("auto_compact_percent_by_model_json = ?")
-        params.append(_encode_auto_compact_by_model(auto_compact_percent_by_model))
-    if reasoning_config is not _UNSET:
-        updates.append("reasoning_config_json = ?")
-        params.append(_encode_reasoning_config(reasoning_config))
-    if extra_headers is not _UNSET:
-        updates.append("extra_headers_json = ?")
-        params.append(_encode_extra_headers(extra_headers))
-    if shared is not None:
-        updates.append("shared = ?")
-        params.append(1 if shared else 0)
-    if request_usage is not None:
-        updates.append("request_usage = ?")
-        params.append(1 if request_usage else 0)
-    if remote_tools_only is not None:
-        updates.append("remote_tools_only = ?")
-        params.append(1 if remote_tools_only else 0)
-    if not updates:
+    values: dict[str, Any] = {}
+    for column, value, encode in (
+        ("display_name", display_name, None),
+        ("base_url", base_url, None),
+        ("api_type", api_type, None),
+        ("is_enabled", is_enabled, bool),
+        ("models_json", models, _encode_models_json),
+        ("available_models_json", available_models, _encode_models_json),
+        ("manual_models_json", manual_models, _encode_models_json),
+        ("shared", shared, bool),
+        ("request_usage", request_usage, bool),
+        ("remote_tools_only", remote_tools_only, bool),
+    ):
+        if value is not None:
+            values[column] = encode(value) if encode else value
+    # None clears these, so only _UNSET means "not sent".
+    for column, value, encode in (
+        ("max_output_tokens", max_output_tokens, None),
+        ("auto_compact_tokens", auto_compact_tokens, None),
+        ("first_token_timeout_minutes", first_token_timeout_minutes, None),
+        ("compaction_mode", compaction_mode, None),
+        ("auto_compact_percent", auto_compact_percent, None),
+        (
+            "auto_compact_percent_by_model_json",
+            auto_compact_percent_by_model,
+            _encode_auto_compact_by_model,
+        ),
+        ("reasoning_config_json", reasoning_config, _encode_reasoning_config),
+        ("extra_headers_json", extra_headers, _encode_extra_headers),
+    ):
+        if value is not _UNSET:
+            values[column] = encode(value) if encode else value
+    if not values:
         return False
-    updates.append("updated_at = ?")
-    params.append(datetime.now(timezone.utc).isoformat())
-    params.append(id)
+    values["updated_at"] = datetime.now(timezone.utc).isoformat()
+    assignments = ", ".join(f"{column} = ?" for column in values)
 
     owns_connection = connection is None
     conn = connection or get_connection()
     try:
         cursor = conn.execute(
-            f"UPDATE llm_providers SET {', '.join(updates)} WHERE id = ?",
-            params,
+            f"UPDATE llm_providers SET {assignments} WHERE id = ?",
+            [*values.values(), id],
         )
         if owns_connection:
             conn.commit()

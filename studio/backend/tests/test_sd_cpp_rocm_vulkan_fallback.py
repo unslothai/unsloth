@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The ROCm -> Vulkan fallback rung for the native stable-diffusion.cpp bundle (#9278, #8814)."""
-
 from __future__ import annotations
 
 import inspect
@@ -26,7 +24,7 @@ _H3_HELP = _BANNER + "  --ref-video   MiniMax-H3 Ref2VA reference video frame di
 _DEVICES_ROCM = "ROCm0\tAMD Radeon RX 7900 XTX\nCPU\tAMD Ryzen 9\n"
 _DEVICES_VULKAN = "Vulkan0\tAMD Radeon RX 7900 XTX\nCPU\tAMD Ryzen 9\n"
 _DEVICES_CPU_ONLY = "CPU\tAMD Ryzen 9\n"
-# MISSING: no such build here. None: installed, cannot be asked. A string: its --list-devices answer.
+# MISSING: no such build here. None: installed but unqueryable. str: its --list-devices answer.
 MISSING = object()
 
 PLATFORMS = ["linux", "wsl", "win32"]
@@ -52,7 +50,7 @@ _DEVICES_CUDA = "CUDA0\tNVIDIA GeForce RTX 4090\nCPU\tIntel Core i9\n"
 
 
 def _devices_for(backend: str, *, rocm_runs: bool) -> dict:
-    """A Vulkan build is offered in EVERY corner on purpose: it must be shown untaken everywhere but one."""
+    """A Vulkan build is offered in every corner on purpose, to show it is taken in only one."""
     if backend == "cuda":
         return {"cuda": _DEVICES_CUDA, "vulkan": _DEVICES_VULKAN, "cpu": _DEVICES_CPU_ONLY}
     if backend == "rocm":
@@ -107,15 +105,13 @@ def fake_settings(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _roomy_host_ram(monkeypatch):
-    """Native H3 loads fit against the host's available RAM, which a CI runner may not have (macos-15: about 3 GiB).
-    Tests that need a tight host stub usable_host_ram_mib themselves, after this."""
+    """H3 loads fit against available host RAM, which a CI runner may lack; tight-host tests re-stub it."""
     from utils import host_memory
     monkeypatch.setattr(host_memory, "usable_host_ram_mib", lambda *a, **k: 1 << 30)
 
 
 @pytest.fixture(autouse = True)
 def _clean_process_state(monkeypatch):
-    """raising = False so these still report what they measured on a tree without the note."""
     from core.inference import sd_cpp_backend
 
     monkeypatch.setattr(sd_cpp_backend, "_accelerator_runtime_failures", {}, raising = False)
@@ -130,7 +126,6 @@ def _clean_process_state(monkeypatch):
 
 @pytest.fixture
 def h3_amd_host(monkeypatch, tmp_path):
-    """``devices``: accelerator class -> ``--list-devices`` text, MISSING for "no such build here", None for "cannot be asked"."""
     from core.inference import sd_cpp_backend, sd_cpp_engine
     from core.inference import video as video_mod
 
@@ -245,20 +240,19 @@ def test_a_working_rocm_build_is_left_alone(h3_amd_host, fake_settings, platform
     [
         ("rocm_unrunnable", _ROCM_BROKEN, False),
         ("rocm_cpu_only", _ROCM_CPU_ONLY, True),
-        # A failed download also answers None and its record has no tag to retire: a strike, not proof.
+        # A failed download also answers None, so it is a strike, not proof.
         ("no_rocm_asset", _VULKAN_ONLY, False),
     ],
 )
 def test_a_rocm_build_that_cannot_run_falls_back_to_vulkan(
     h3_amd_host, fake_settings, platform, state, devices, diverts
 ):
-    """On main every one of these commits ``native_device = "cpu"`` or refuses; both reporters' cards run Vulkan."""
     host = h3_amd_host(platform = platform, backend = "rocm", device = "cuda", devices = devices)
     backend_obj = host.run()
     assert host.ensured == ["rocm", "vulkan"], host.ensured
     assert backend_obj._state.device == "cuda"
     assert len(host.downloads) == 4
-    # A bare CPU-only answer is proof only where the loader preflight can run, which excludes Windows.
+    # A bare CPU-only answer is proof only where the loader preflight can run, not on Windows.
     assert _noted_accelerators(fake_settings) == (
         ["rocm"] if diverts and platform != "win32" else []
     )
@@ -341,7 +335,7 @@ def test_only_rocm_and_vulkan_have_a_rung_below_them(accelerator, expected, monk
         ("ROCm error: CUBLAS_STATUS_INVALID_VALUE at hipblasSetStream (ggml-cuda.cu:1679)", True),
         ("ggml_cuda_mul_mat_q: unspecified launch failure at mmq.cu:145", True),
         ("hipErrorNoBinaryForGpu: Unable to find code object for all current devices", True),
-        # #8814's line is a WARNING from builds that then render fine, so it must not count.
+        # #8814's line is a warning from builds that render fine, so it must not count.
         ("Warning: Attempting to use CK on an unsupported architecture!", False),
         ("sd-cli exited 1. Last output:\nerror: failed to open prompt file", False),
         ("", False),
@@ -493,7 +487,7 @@ def test_the_release_assets_each_platform_resolves_are_unchanged(platform):
         assert resolved("cuda") == "sd-master-bin-win-cuda12-x64.zip"
         assert resolved("auto") == "sd-master-bin-win-avx2-x64.zip"
     else:
-        # Upstream publishes no Linux CUDA archive, which is why the CPU rung exists at all. Unchanged here.
+        # Upstream publishes no Linux CUDA archive, hence the CPU rung.
         assert resolved("cuda") is None
         assert resolved("auto") == "sd-master-linux-x64.zip"
 
@@ -512,7 +506,6 @@ def test_the_release_assets_each_platform_resolves_are_unchanged(platform):
 def test_the_image_path_resolves_the_preferred_accelerator(
     fake_settings, monkeypatch, backend, noted, expected
 ):
-    """The single funnel for the image path's ensures: ``_accelerator_changed`` compares the tree against this answer, so a call site that disagreed would reinstall on every load."""
     from core.inference import sd_cpp_backend
 
     fake_settings["sd_cpp_accelerator_runtime_failures"] = list(noted)
@@ -525,7 +518,7 @@ def test_the_image_path_resolves_the_preferred_accelerator(
 
 
 def test_a_single_ambiguous_failure_never_diverts_a_working_rocm_host(fake_settings, monkeypatch):
-    """ "hip error" / "unspecified launch failure" also come out of a driver reset, so one must leave a working host alone."""
+    """ "hip error" / "unspecified launch failure" also come from a driver reset."""
     from core.inference import sd_cpp_backend
     from core.inference import video as video_mod
 
@@ -590,7 +583,6 @@ def test_the_marker_tiers_split_evidence_from_suspicion(output, decisive):
 def test_the_rocm_failures_that_name_no_build_are_counted_not_ignored(
     fake_settings, monkeypatch, output
 ):
-    """Neither names the build, so neither matched any marker; both also occur on hosts whose ROCm is fine."""
     from core.inference import sd_cpp_backend
     from core.inference import video as video_mod
 
@@ -621,7 +613,7 @@ def test_the_rocm_failures_that_name_no_build_are_counted_not_ignored(
     ],
 )
 def test_an_exhausted_card_is_never_read_as_an_unusable_build(output):
-    """An OOM is a statement about the REQUEST, not about the build, and no fingerprint change can ever retire a note written from one."""
+    """An OOM concerns the request, not the build; no fingerprint change could retire its note."""
     from core.inference.sd_cpp_backend import (
         output_shows_accelerator_failure,
         output_shows_capacity_failure,
@@ -666,7 +658,7 @@ def test_one_decisive_failure_is_enough(fake_settings, monkeypatch):
     "changed,still_applies",
     [
         ({}, True),
-        # torch.version.hip is the ROCm the torch WHEEL was built against, so a driver-only upgrade does not move it.
+        # torch.version.hip is the wheel's build ROCm, so a driver-only upgrade does not move it.
         ({"runtime": "7.0.0"}, False),
         ({"bundle": "master-b9999"}, False),
         ({"gpus": ["AMD Radeon RX 9070 XT"]}, False),
@@ -696,7 +688,6 @@ def test_a_driver_upgrade_makes_the_host_try_rocm_again(fake_settings, monkeypat
         {"runtime": "7.0.0", "gpus": ["AMD Radeon RX 7900 XTX"]},
         raising = False,
     )
-    # The in-process mirror is keyed on the old fingerprint too, so both halves have to retire.
     assert sd_cpp_backend.accelerator_runtime_failed("rocm") is False
     assert sd_cpp_backend.preferred_accelerator("rocm") == "rocm"
 
@@ -716,7 +707,6 @@ def test_strikes_do_not_accumulate_across_a_fingerprint_change(fake_settings, mo
 
 
 def test_the_settings_route_reports_and_clears_the_record(fake_settings, monkeypatch):
-    """This preference lives in settings, not in the managed tree, so reinstalling does not clear it."""
     from core.inference import sd_cpp_backend
     from routes import settings as settings_routes
 
@@ -736,7 +726,6 @@ def test_the_settings_route_reports_and_clears_the_record(fake_settings, monkeyp
 
 
 def test_the_report_does_not_claim_a_diversion_the_switch_turned_off(fake_settings, monkeypatch):
-    """With the switch off ``preferred_accelerator`` leaves ROCm selected however many strikes stand, so reporting the record's own verdict told that host its loads were redirected."""
     from core.inference import sd_cpp_backend
     from routes import settings as settings_routes
 
@@ -780,7 +769,6 @@ def test_a_stale_record_is_reported_as_stale_rather_than_hidden(fake_settings, m
 
 
 def test_the_early_list_shape_is_still_read(fake_settings):
-    """An early build of this feature stored a bare list of names; read it as what it meant."""
     from core.inference import sd_cpp_backend
 
     fake_settings["sd_cpp_accelerator_runtime_failures"] = ["rocm"]
@@ -857,7 +845,7 @@ _T, _F, _N, _X = "accel", "cpu_only", "unreadable", "missing"
 
 _ANSWER = {_T: _DEVICES_VULKAN, _F: _DEVICES_CPU_ONLY, _N: None, _X: MISSING}
 
-# (rocm, vulkan) -> (ensured, committed device, what main committed, why). "same": untouched.
+# (rocm, vulkan) -> (ensured, committed device, main's commit, why). "same": untouched.
 _ROUTING = {
     (_T, _T): (["rocm"], "cuda", "cuda", "same"),
     (_T, _F): (["rocm"], "cuda", "cuda", "same"),
@@ -880,7 +868,6 @@ _ROUTING = {
 
 @pytest.mark.parametrize("corner", sorted(_ROUTING), ids = lambda c: f"rocm_{c[0]}-vulkan_{c[1]}")
 def test_the_whole_load_routing_space_is_enumerated(h3_amd_host, fake_settings, corner):
-    """No input that committed a device on main commits a DIFFERENT device now, except where main's commit was already a failed load."""
     rocm_answer, vulkan_answer = corner
     expected_ensured, expected_device, _main, _why = _ROUTING[corner]
     host = h3_amd_host(
@@ -904,7 +891,6 @@ def test_the_whole_load_routing_space_is_enumerated(h3_amd_host, fake_settings, 
 
 
 def _main_would_commit(rocm_answer: str) -> str:
-    """main never installs the fallback build, so its committed device is a function of the ROCm column alone; the `main` column of ``_ROUTING`` is DERIVED rather than asserted by hand."""
     if rocm_answer == _X:
         return "cpu"
     verdict = {_T: True, _F: False, _N: None}[rocm_answer]
@@ -952,7 +938,7 @@ _UNKNOWN_INVENTORY = {"available": False, "devices": [], "sources": [], "unknown
 
 
 def test_a_cold_inventory_read_is_not_frozen_for_the_process(unpinned_fingerprint, monkeypatch):
-    """``get_physical_gpu_inventory(block = False)`` on a COLD cache returns the unknown sentinel, so memoising the whole host half carried "no cards" for the life of the process."""
+    """A cold non-blocking GPU inventory read returns unknown, so it must not be memoised."""
     from utils.hardware import hardware
 
     answers = [_UNKNOWN_INVENTORY, _inventory("AMD Radeon RX 7900 XTX")]
@@ -987,7 +973,6 @@ def test_a_card_added_while_studio_runs_retires_the_record(
 
 
 def test_the_runtime_half_is_still_read_once(unpinned_fingerprint, monkeypatch):
-    """The cards are re-read per call; the wheel label cannot move inside a process, so it is not."""
     import torch
 
     from utils.hardware import hardware
@@ -1024,7 +1009,7 @@ def _raw_inventory(*devices):
 
 
 def test_a_card_the_os_cannot_name_still_reaches_the_fingerprint(unpinned_fingerprint, monkeypatch):
-    """The gfx1151 Linux runner answers from sysfs-drm with ``name = None``; keying on the name alone dropped its only device."""
+    """gfx1151 Linux reports name=None from sysfs-drm."""
     from utils.hardware import hardware
 
     monkeypatch.setattr(
@@ -1052,7 +1037,6 @@ def test_a_named_card_carries_its_target_as_well(unpinned_fingerprint, monkeypat
 
 
 def test_two_cards_sharing_a_generic_name_are_not_one_card(unpinned_fingerprint, monkeypatch):
-    """A gfx1103 APU and a gfx1151 Strix Halo both answer ``AMD Radeon(TM) Graphics``."""
     from utils.hardware import hardware
 
     first = dict(
@@ -1106,7 +1090,7 @@ def test_an_empty_device_list_is_still_no_cards(unpinned_fingerprint, monkeypatc
     assert unpinned_fingerprint._host_fingerprint()["gpus"] is None
 
 
-# The gfx1151 Windows runner: the ROCm asset ships no hipBLAS, so every invocation exits 0xC0000135 printing nothing.
+# gfx1151 Windows: the ROCm asset lacks hipBLAS, so it exits 0xC0000135 printing nothing.
 _WINDOWS_DLL_FAILURE = "sd-cli exited 3221225781. Last output:\n"
 
 
@@ -1157,7 +1141,7 @@ def test_the_number_alone_is_not_enough():
 
 
 def test_the_vulkan_fallback_pins_the_card_that_was_selected(monkeypatch):
-    """``Vulkan0`` is not the physical index: the ordinal lookup is confined to the CUDA/ROCm namespace, so after the fallback sd.cpp took its own default device."""
+    """Vulkan0 is not the physical index; ordinal lookup covers only the CUDA/ROCm namespace."""
     from core.inference import sd_cpp_backend
 
     listing = (
@@ -1299,7 +1283,7 @@ def _pinned_inventory(
     devices,
     hip_by_row = None,
 ):
-    """Two index spaces: masks and torch speak HIP ids, the inventory's ``index`` is amd-smi's discovery row. Default here is the identity mapping."""
+    """Masks and torch use HIP ids; inventory "index" is amd-smi's row. Default mapping is identity."""
     from utils.hardware import amd, hardware
 
     monkeypatch.setattr(
@@ -1318,7 +1302,7 @@ def _pinned_inventory(
 
 
 def test_a_visibility_mask_is_translated_before_the_tie_is_broken(monkeypatch):
-    """The Vulkan child gets no mask -- Vulkan does not read those variables -- so the count has to be taken over the PHYSICAL cards."""
+    """Vulkan ignores the masks, so the count must be over physical cards."""
     from core.inference import video as video_mod
 
     _no_visibility_mask(monkeypatch)
@@ -1336,7 +1320,7 @@ def test_a_visibility_mask_is_translated_before_the_tie_is_broken(monkeypatch):
 
 
 def test_the_masks_compose_the_way_rocm_applies_them(monkeypatch):
-    """ROCR filters the agents the runtime reports and HIP then indexes into WHAT IS LEFT."""
+    """ROCR filters the agents first, then HIP indexes into what is left."""
     from core.inference import video as video_mod
 
     from core.inference import sd_cpp_backend
@@ -1355,7 +1339,6 @@ def test_the_masks_compose_the_way_rocm_applies_them(monkeypatch):
 
 
 def test_a_hip_id_is_translated_into_the_inventorys_own_row(monkeypatch):
-    """A mask and torch name HIP device ids; the inventory's ``index`` is amd-smi's discovery row, and they do not coincide on every host."""
     from core.inference import video as video_mod
 
     _no_visibility_mask(monkeypatch)
@@ -1375,7 +1358,6 @@ def test_a_hip_id_is_translated_into_the_inventorys_own_row(monkeypatch):
 
 
 def test_an_unreadable_hip_mapping_declines_the_tie_break(monkeypatch):
-    """``get_hip_id_by_gpu_index`` answers None when any device lacks a usable id, and tells callers not to assume the identity mapping."""
     from core.inference import video as video_mod
 
     _no_visibility_mask(monkeypatch)
@@ -1397,7 +1379,6 @@ def test_an_unreadable_hip_mapping_declines_the_tie_break(monkeypatch):
 
 
 def test_a_mask_this_cannot_read_declines_the_tie_break(monkeypatch):
-    """A mask may name UUIDs, which say nothing about enumeration order."""
     from core.inference import video as video_mod
 
     _no_visibility_mask(monkeypatch)
@@ -1432,7 +1413,6 @@ def test_an_unnamed_physical_card_withholds_the_tie_break(monkeypatch):
 
 
 def test_the_tie_break_counts_the_same_group_the_matcher_will(monkeypatch):
-    """The matcher can only index Vulkan devices by marketing name, so the tie-break has to count that same group rather than the gfx-bearing identity."""
     from core.inference import video as video_mod
 
     _no_visibility_mask(monkeypatch)
@@ -1468,7 +1448,7 @@ def test_the_tie_break_counts_the_same_group_the_matcher_will(monkeypatch):
 
 
 def test_a_strike_never_forgets_what_the_last_one_knew(monkeypatch):
-    """An unknown component reads as compatible, so overwriting a known one with None makes the note permanent."""
+    """An unknown component reads as compatible, so overwriting a known one makes the note permanent."""
     from core.inference import sd_cpp_backend
 
     previous = {"bundle": "b1", "runtime": "rocm6.2", "gpus": "gfx1100"}
@@ -1484,7 +1464,6 @@ def test_a_strike_never_forgets_what_the_last_one_knew(monkeypatch):
 def test_a_second_strike_taken_blind_still_expires_when_the_cards_change(
     fake_settings, monkeypatch
 ):
-    """If the second strike was taken while the GPU list was unreadable the record used to carry no cards, and no later change could retire it."""
     from core.inference import sd_cpp_backend
     from core.inference import video as video_mod
 
@@ -1516,7 +1495,6 @@ def test_a_second_strike_taken_blind_still_expires_when_the_cards_change(
 
 
 def test_a_related_model_name_is_not_tie_broken_by_position(monkeypatch):
-    """``AMD Radeon RX 7600`` is contained in ``AMD Radeon RX 7600 XT``, and the position counts only cards of the SELECTED name."""
     from core.inference import sd_cpp_backend
 
     listing = (
@@ -1565,7 +1543,7 @@ def test_a_related_model_name_is_not_tie_broken_by_position(monkeypatch):
 
 
 def test_a_build_recorded_as_unrunnable_is_not_accepted_back_from_the_ensure(monkeypatch):
-    """An ensure does not promise the accelerator asked for: offline or after a failed download it returns whatever usable build is in the tree."""
+    """An ensure may return any usable build in the tree, e.g. offline or after a failed download."""
     from core.inference import sd_cpp_backend
 
     monkeypatch.setattr(
@@ -1604,7 +1582,6 @@ def test_a_build_recorded_as_unrunnable_is_not_accepted_back_from_the_ensure(mon
 
 
 def test_the_image_router_checks_its_ensures_against_the_record_too():
-    """The image router's own ensures are probed for runnability, which a ROCm build that only dies mid-render passes."""
     import inspect
     from core.inference import diffusion_engine_router as router
 
@@ -1628,7 +1605,7 @@ def test_every_ensure_in_the_h3_load_is_checked_against_the_record():
 
 
 def test_the_note_can_be_pinned_to_the_build_that_failed(monkeypatch):
-    """The load installs the fallback bundle BEFORE it records the failure, so a live reading would describe the replacement build."""
+    """The load installs the fallback bundle before recording the failure."""
     from core.inference import sd_cpp_backend
 
     stored: dict = {}
@@ -1674,7 +1651,7 @@ def test_the_load_path_reads_the_fingerprint_before_it_installs_the_fallback():
     assert read < install < note, (read, install, note)
     assert "fingerprint = failed_fingerprint" in source[note : note + 900]
     window = source[note : note + 700]
-    # `proven` also needs a negative answer explained: "CPU only" looks the same for a missing runtime or a busy card.
+    # "CPU only" looks the same for a missing runtime or a busy card.
     assert "accelerator_probe_ran" in window
     assert "accelerator_verdict is not None" in window
     assert "accelerator_probe_failure_is_decisive(accelerator)" in window
@@ -1708,7 +1685,6 @@ def test_a_singleton_match_does_not_answer_for_a_position_it_cannot_hold(monkeyp
 
 
 def test_the_fingerprint_reads_the_root_that_owns_the_binary(monkeypatch):
-    """A build served out of the legacy tree beside the Unsloth home must not be recorded under the default root's tag, or nothing can ever retire the record."""
     from pathlib import Path
 
     from core.inference import sd_cpp_backend
@@ -1749,7 +1725,6 @@ def test_the_fingerprint_reads_the_root_that_owns_the_binary(monkeypatch):
 
 
 def test_the_decided_class_is_read_under_the_claim_that_validated_it():
-    """Read after the claim is released, an install that replaced the tree in between is recorded as the class this load decided on."""
     import inspect
     from core.inference import video as video_mod
 
@@ -1765,7 +1740,6 @@ def test_the_decided_class_is_read_under_the_claim_that_validated_it():
 
 
 def test_a_second_unreadable_rocm_probe_does_divert(h3_amd_host, fake_settings):
-    """One unreadable probe can be a timeout or a transient fault; repeating under the same fingerprint is a different claim."""
     from core.inference import sd_cpp_backend
 
     for _ in range(sd_cpp_backend._AMBIGUOUS_FAILURE_STRIKES - 1):
@@ -1778,7 +1752,6 @@ def test_a_second_unreadable_rocm_probe_does_divert(h3_amd_host, fake_settings):
 
 
 def test_an_image_generation_that_dies_in_hipblas_records_it_too(fake_settings, monkeypatch):
-    """The recorder was reached only from the video path, so an image-only host never moved off ROCm."""
     from core.inference import sd_cpp_backend
 
     monkeypatch.setattr(sd_cpp_backend, "_installed_accelerator_of", lambda _b: "rocm")
@@ -1809,7 +1782,6 @@ def test_a_cancelled_image_generation_records_nothing(fake_settings, monkeypatch
 
 
 def test_the_availability_probe_reads_the_same_record_selection_does(fake_settings, monkeypatch):
-    """Counting a binary selection would refuse predicted native while the load went to diffusers, whose planner was never run."""
     from core.inference import diffusion_engine_router as router
     from core.inference import sd_cpp_backend
 
@@ -1833,7 +1805,7 @@ def test_the_availability_probe_reads_the_same_record_selection_does(fake_settin
 def test_a_server_that_dies_mid_render_is_recorded_against_its_own_binary(
     fake_settings, monkeypatch
 ):
-    """``_resolve_backend`` returns no engine in server mode, so reading ``self._engine`` there passes None and the recorder returns immediately."""
+    """_resolve_backend returns no engine in server mode."""
     import inspect
 
     from core.inference import sd_cpp_backend
@@ -1853,7 +1825,6 @@ def test_a_server_that_dies_mid_render_is_recorded_against_its_own_binary(
 
 
 def test_the_image_pin_follows_the_card_into_the_vulkan_namespace(monkeypatch):
-    """The ordinal lookup answers None in the Vulkan namespace, so sd.cpp took its own default device while this load reserved another card."""
     from core.inference import sd_cpp_backend
 
     monkeypatch.setattr(
@@ -1874,7 +1845,6 @@ def test_the_image_pin_follows_the_card_into_the_vulkan_namespace(monkeypatch):
 
 
 def test_the_image_pin_tells_two_identical_cards_apart(monkeypatch):
-    """Getting this wrong is worse than not pinning: it writes a --backend for the OTHER card while the load accounts for the selected one."""
     from core.inference import sd_cpp_backend
 
     monkeypatch.setattr(
@@ -1907,7 +1877,7 @@ def test_the_image_pin_tells_two_identical_cards_apart(monkeypatch):
 def test_a_failed_fetch_does_not_divert_a_host_whose_rocm_build_works(
     h3_amd_host, fake_settings, platform
 ):
-    """The ensure answers None for a failed download exactly as for a missing asset, and with no binary the fingerprint carries no bundle tag to retire the record."""
+    """A failed download also answers None; with no binary there is no bundle tag to retire the record."""
     from core.inference import sd_cpp_backend
 
     failed_fetch = h3_amd_host(
@@ -1933,7 +1903,7 @@ def test_a_failed_fetch_does_not_divert_a_host_whose_rocm_build_works(
 def test_a_substituted_cpu_build_is_not_evidence_about_rocm(
     h3_amd_host, fake_settings, monkeypatch, platform
 ):
-    """The ensure deliberately keeps a usable build of the WRONG class, so the binary that answers is not always the one on trial."""
+    """The ensure deliberately keeps a usable build of the wrong class."""
     from core.inference import sd_cpp_backend
 
     host = h3_amd_host(
@@ -1962,7 +1932,6 @@ def test_a_substituted_cpu_build_is_not_evidence_about_rocm(
 
 
 def test_a_server_that_starts_and_dies_is_recorded_from_its_own_output(fake_settings, monkeypatch):
-    """A ROCm build that cannot come up at all fails inside the load, where the error carries the child's own output."""
     import inspect
 
     from core.inference import sd_cpp_backend
@@ -1983,7 +1952,7 @@ def test_a_server_that_starts_and_dies_is_recorded_from_its_own_output(fake_sett
 
 
 def test_a_build_that_cannot_launch_at_all_is_counted(fake_settings, monkeypatch):
-    """0xC0000135 arrives as a large POSITIVE exit code, so the probe accepts it; a missing execute bit fails identically, so it is only counted."""
+    """0xC0000135 is a large positive exit code, so the probe accepts it; only counted, not proof."""
     from core.inference import sd_cpp_backend
 
     # Runtime loads, so the failed launch stays ambiguous.
@@ -2018,7 +1987,7 @@ def test_both_unlaunchable_load_paths_record_before_they_raise():
 
 
 def test_a_resident_server_does_not_cost_the_reload_its_native_engine(fake_settings, monkeypatch):
-    """A resident server executes out of the tree, so both ensures decline the install; the load stops it and lands the deferred install itself."""
+    """A resident server runs from the tree, so ensures decline; the load stops it, then installs."""
     from core.inference import diffusion_engine_router as router
     from core.inference import sd_cpp_backend
 
@@ -2060,7 +2029,7 @@ def test_a_resident_server_does_not_cost_the_reload_its_native_engine(fake_setti
 
 
 def test_the_router_counts_a_binary_it_rejects_for_not_launching(fake_settings, monkeypatch):
-    """One strike for a server and CLI failure from one install; selection runs before load."""
+    """One strike for a server and CLI failure from one install."""
     from core.inference import diffusion_engine_router as router
     from core.inference import sd_cpp_backend
 
@@ -2123,7 +2092,6 @@ def _backend_with_a_deferred_upgrade(
 def test_a_deferred_upgrade_that_did_not_deliver_does_not_start_the_condemned_build(
     fake_settings, monkeypatch
 ):
-    """``_upgrade_server_after_teardown`` is never fatal: offline or on a failed download it hands back the path it was given."""
     backend = _backend_with_a_deferred_upgrade(monkeypatch, delivered = "/opt/sd/rocm/sd-server")
     with pytest.raises(RuntimeError, match = "recorded as failing"):
         backend._upgraded_or_refused("/opt/sd/rocm/sd-server", mode = "server", engine = None)
@@ -2138,7 +2106,6 @@ def test_a_deferred_upgrade_that_delivered_is_started(fake_settings, monkeypatch
 
 
 def test_the_build_that_was_asked_for_is_still_run_after_the_teardown(fake_settings, monkeypatch):
-    """With the fallback switched off the request is ROCm on purpose, and that opt-out means run it anyway."""
     backend = _backend_with_a_deferred_upgrade(
         monkeypatch, delivered = "/opt/sd/rocm/sd-server", requested = "rocm"
     )
@@ -2149,7 +2116,7 @@ def test_the_build_that_was_asked_for_is_still_run_after_the_teardown(fake_setti
 
 
 def test_a_serverless_upgrade_is_judged_by_the_cli_this_load_will_run(fake_settings, monkeypatch):
-    """A one-shot load resolves to sd-cli precisely BECAUSE the deferral suppressed the install."""
+    """A one-shot load resolves to sd-cli because the deferral suppressed the install."""
     backend = _backend_with_a_deferred_upgrade(monkeypatch, delivered = None)
     engine = types.SimpleNamespace(binary = "/opt/sd/rocm/sd-cli")
     with pytest.raises(RuntimeError, match = "recorded as failing"):
@@ -2197,7 +2164,7 @@ def _inventory_of(
 
 
 def test_one_card_that_cannot_run_the_build_does_not_divert_the_other(fake_settings, monkeypatch):
-    """One ROCm bundle, two gfx targets: the build can carry code for one card on this host and none for the other."""
+    """One ROCm bundle may carry code for one card's gfx target and not the other's."""
     from core.inference import sd_cpp_backend
 
     sd_cpp_backend.note_accelerator_runtime_failure("rocm", proven = True, card = "Card A@gfx1201")
@@ -2225,7 +2192,7 @@ def test_a_record_written_before_the_cards_were_named_still_diverts(fake_setting
 
 
 def test_evidence_no_card_was_named_for_survives_a_later_card_tally(fake_settings, monkeypatch):
-    """A card-less failure applies to every card, so a later card failure must add to it, not replace it."""
+    """A card-less failure applies to every card, so a later card failure must add to it."""
     from core.inference import sd_cpp_backend
 
     sd_cpp_backend.note_accelerator_runtime_failure("rocm", proven = False)
@@ -2304,13 +2271,12 @@ def test_the_route_tells_the_selection_which_card_it_picked(fake_settings):
 
     route_source = inspect.getsource(inference_routes)
     call = route_source.split("                select_and_activate_engine,", 1)[1][:600]
-    # Use the ordinal the route resolved: re-resolving re-ranks a multi-card pick by free VRAM.
+    # Re-resolving the ordinal re-ranks a multi-card pick by free VRAM.
     assert "gpu_ordinal = gpu_ordinal" in call, call
     assert "gpu_ids = request.gpu_ids" not in call, call
 
 
 def test_the_selection_never_re_ranks_a_multi_card_pick_for_itself(monkeypatch):
-    """Ranking is what turns several ids into one ordinal, and free VRAM moves as the load stages."""
     from core.inference import diffusion_device
     from core.inference import diffusion_engine_router as router
     from core.inference import sd_cpp_backend
@@ -2344,7 +2310,6 @@ def test_the_backend_resolution_asks_about_the_card_this_load_selected(fake_sett
 
 
 def test_every_in_load_resolution_reads_the_same_card(fake_settings):
-    """``_accelerator_changed`` compares the tree against this answer, so a resolution that skipped the card would reinstall over what the others chose."""
     import inspect
 
     from core.inference import sd_cpp_backend
@@ -2384,8 +2349,6 @@ _CARD_B = "AMD Radeon RX 9070 XT@gfx1201"
 
 
 def test_one_cards_decisive_failure_is_not_proof_about_another(fake_settings):
-    """A record naming several cards carried ONE verdict, so the first ambiguous error on an
-    otherwise-working card inherited the other card's proof and diverted it on the spot."""
     from core.inference import sd_cpp_backend
 
     sd_cpp_backend.note_accelerator_runtime_failure("rocm", proven = True, card = _CARD_A)
@@ -2397,7 +2360,6 @@ def test_one_cards_decisive_failure_is_not_proof_about_another(fake_settings):
 
 
 def test_one_ambiguous_failure_on_each_of_two_cards_convicts_neither(fake_settings):
-    """Shared strike counts let one ambiguous failure per card satisfy the two-strike threshold for both."""
     from core.inference import sd_cpp_backend
 
     assert sd_cpp_backend._AMBIGUOUS_FAILURE_STRIKES == 2
@@ -2409,7 +2371,6 @@ def test_one_ambiguous_failure_on_each_of_two_cards_convicts_neither(fake_settin
 
 
 def test_the_per_card_tallies_survive_the_store(fake_settings):
-    """Dropped on the way out, the next process reads the union back and diverts the working card."""
     from core.inference import sd_cpp_backend
 
     sd_cpp_backend.note_accelerator_runtime_failure("rocm", proven = True, card = _CARD_A)
@@ -2420,7 +2381,6 @@ def test_the_per_card_tallies_survive_the_store(fake_settings):
 
 
 def test_a_record_written_before_the_per_card_tallies_still_applies(fake_settings):
-    """Back-compat: a record with cards but no per-card notes keeps the verdict it was saved with."""
     from core.inference import sd_cpp_backend
 
     record = sd_cpp_backend._normalise_failure_record(
@@ -2442,7 +2402,7 @@ def test_two_launch_failures_on_one_card_do_not_divert_another(fake_settings, mo
 
 
 def test_the_router_counts_its_launch_failures_against_the_card_it_selected(fake_settings):
-    """Both router-side recorders: a cards-less note reads as host-wide and moves every card."""
+    """A card-less note reads as host-wide and moves every card."""
     from core.inference import diffusion_engine_router as router
 
     body = inspect.getsource(router.select_and_activate_engine)
@@ -2452,13 +2412,12 @@ def test_the_router_counts_its_launch_failures_against_the_card_it_selected(fake
 
 
 def test_the_h3_load_scopes_its_record_lookup_to_the_card_it_selected(fake_settings):
-    """The render failures this path writes are card-scoped, so reading them back must be too."""
     from core.inference import video as video_mod
 
     source = inspect.getsource(video_mod)
     load = source[source.index("allow_install = _install_allowed()") :]
     assert "selected_card = selected_card_identity(gpu_ordinal)" in load
-    assert "torch_accelerator = _install_accelerator_for(target.backend)" in load
+    assert "torch_accelerator = h3_gguf_engine(" in load
     assert (
         "requested_accelerator = h3_install_accelerator(torch_accelerator, selected_card)" in load
     )
@@ -2479,7 +2438,7 @@ def test_the_h3_load_scopes_its_record_lookup_to_the_card_it_selected(fake_setti
 
 
 def test_a_cancelled_workers_card_does_not_leak_into_the_replacement_load(fake_settings):
-    """unload clears _loading before the old worker exits, so a shared card lets the last writer decide."""
+    """unload clears _loading before the old worker exits, so the card must be per thread."""
     from core.inference import sd_cpp_backend
 
     backend = sd_cpp_backend.SdCppDiffusionBackend.__new__(sd_cpp_backend.SdCppDiffusionBackend)
@@ -2503,15 +2462,13 @@ def test_a_cancelled_workers_card_does_not_leak_into_the_replacement_load(fake_s
     first.join(10)
     second.join(10)
     assert seen == {_CARD_A: _CARD_A, _CARD_B: _CARD_B}, seen
-    # Off a load thread the last committed load's card stands; none committed here, so None.
+    # Off a load thread the last committed load's card stands.
     assert backend._loading_card is None
     backend._committed_loading_card = _CARD_A
     assert backend._loading_card == _CARD_A
 
 
 class TestRocmRuntimePreflight:
-    """The ROCm prebuilt needs host HIP/BLAS; preflight runs before the 244 MB download."""
-
     @staticmethod
     def _sonames_that(monkeypatch, fail: set) -> None:
         monkeypatch.setattr(sd_backend.os, "name", "posix")
@@ -2533,18 +2490,15 @@ class TestRocmRuntimePreflight:
         assert sd_backend.accelerator_probe_failure_is_decisive("rocm") is False
 
     def test_an_unanswerable_host_is_not_diverted(self, monkeypatch):
-        """None must never divert. A host that cannot be asked behaves exactly as it did before,
-        which is what keeps this from being a new way to lose a working GPU."""
         monkeypatch.setattr(sd_backend, "rocm_runtime_resolvable", lambda: None)
         assert sd_backend.accelerator_probe_failure_is_decisive("rocm") is False
 
     def test_windows_is_left_to_the_exit_status(self, monkeypatch):
-        """On Windows the binary's 0xC0000135 decides it, so the preflight does not guess."""
         monkeypatch.setattr(sd_backend.os, "name", "nt")
         assert sd_backend.rocm_runtime_resolvable() is None
 
     def test_the_preflight_never_touches_a_non_rocm_accelerator(self, monkeypatch):
-        """Only rocm has a rung below it. A CUDA or Vulkan host must not consult this at all."""
+        """Of these, only rocm may consult the preflight."""
         called = []
         monkeypatch.setattr(
             sd_backend, "rocm_runtime_resolvable", lambda: called.append(1) or False
@@ -2552,26 +2506,19 @@ class TestRocmRuntimePreflight:
         monkeypatch.setattr(sd_backend, "_cuda_cpu_rung_applies", lambda: False)
         assert sd_backend.accelerator_probe_failure_is_decisive("cuda") is False
         assert sd_backend.accelerator_probe_failure_is_decisive("vulkan") is False
-        # The CPU-torch CUDA route (#16803) is decided without the ROCm preflight too.
         monkeypatch.setattr(sd_backend, "_cuda_cpu_rung_applies", lambda: True)
         assert sd_backend.accelerator_probe_failure_is_decisive("cuda") is True
         assert called == []
 
     def test_the_off_switch_beats_the_preflight(self, monkeypatch):
-        """UNSLOTH_DIFFUSION_SD_CPP_VULKAN_FALLBACK=0 means see the ROCm failure, including this one."""
         monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_VULKAN_FALLBACK", "0")
         self._sonames_that(monkeypatch, {"libhipblas.so.3"})
         assert sd_backend.accelerator_probe_failure_is_decisive("rocm") is False
 
 
 class TestSelectedCardIndexSpaces:
-    """``selected_card_identity`` turns a torch ordinal into a card. Getting the wrong card is worse
-    than getting none: the failure is persisted against it, so the card that really fails keeps being
-    retried while a healthy one is diverted to Vulkan for the rest of the install's life."""
-
     def test_an_unmasked_host_still_translates_the_hip_id(self, fake_settings, monkeypatch):
-        """No mask means the ordinal IS the HIP id, not an inventory row. amd-smi's discovery order is
-        a different index space, so the unmasked path needs the same mapping the masked one does."""
+        """No mask means the ordinal is the HIP id, not amd-smi's inventory row."""
         from core.inference import sd_cpp_backend
 
         devices = [
@@ -2586,8 +2533,7 @@ class TestSelectedCardIndexSpaces:
         assert sd_cpp_backend.selected_card_identity(0) == sd_cpp_backend._card_identity(devices[1])
 
     def test_a_multi_gpu_host_with_no_mapping_names_no_card(self, fake_settings, monkeypatch):
-        """``amd-smi list -e`` arrived in ROCm 6.4. Without it, which row a HIP id means is a guess,
-        and a guess here pins the fallback to whichever card the guess happened to land on."""
+        """amd-smi list -e arrived in ROCm 6.4; without it the HIP id's row is a guess."""
         from core.inference import sd_cpp_backend
 
         devices = [
@@ -2606,9 +2552,7 @@ class TestSelectedCardIndexSpaces:
     def test_a_single_gpu_host_with_no_mapping_still_names_its_card(
         self, fake_settings, monkeypatch
     ):
-        """One card is the case this fallback exists for (gfx1151 Strix Halo, every APU). With a
-        single inventory row the identity mapping is the only one there is, so declining would cost
-        failure attribution on every pre-6.4 ROCm host and buy no safety."""
+        """With one inventory row, identity is the only mapping, even before ROCm 6.4."""
         from core.inference import sd_cpp_backend
         from utils.hardware import amd as amd_module
 
@@ -2621,7 +2565,6 @@ class TestSelectedCardIndexSpaces:
         assert sd_cpp_backend.selected_card_identity(0) == sd_cpp_backend._card_identity(devices[0])
 
     def test_a_cold_inventory_still_names_the_selected_card_off_the_event_loop(self, monkeypatch):
-        """A cold inventory answers unknown, so the worker reads it blocking; the event loop never does."""
         import asyncio
 
         from core.inference import sd_cpp_backend
@@ -2657,8 +2600,7 @@ class TestSelectedCardIndexSpaces:
         assert calls == [False]
 
     def test_another_vendors_row_at_the_same_index_is_not_the_amd_card(self, monkeypatch):
-        """Inventory indices are vendor-local, and an Intel iGPU beside an AMD card is an ordinary
-        desktop. The iGPU's row 0 answered for AMD row 0 when it was listed first."""
+        """Inventory indices are vendor-local, so an Intel row 0 can collide with AMD row 0."""
         from core.inference import sd_cpp_backend
 
         devices = [
@@ -2678,8 +2620,7 @@ class TestSelectedCardIndexSpaces:
         assert sd_cpp_backend._physical_position_of(0) == ("AMD Radeon RX 7900 XTX", 0)
 
     def test_windows_ignores_a_stale_rocr_mask(self, monkeypatch):
-        """Windows HIP has no ROCr layer, so ROCR_VISIBLE_DEVICES masks nothing there. Reading it
-        would turn a leftover ``ROCR_VISIBLE_DEVICES=1`` into "ordinal 0 is card 1"."""
+        """Windows HIP has no ROCr layer, so ROCR_VISIBLE_DEVICES masks nothing there."""
         from core.inference import sd_cpp_backend
 
         monkeypatch.setattr(sd_cpp_backend.sys, "platform", "win32")
@@ -2688,7 +2629,6 @@ class TestSelectedCardIndexSpaces:
         assert sd_cpp_backend._physical_index_of(0, env = env) == (0, False)
 
     def test_linux_still_reads_the_rocr_mask(self, monkeypatch):
-        """The same variable on Linux is a real mask, and the fix must not disarm it there."""
         from core.inference import sd_cpp_backend
 
         monkeypatch.setattr(sd_cpp_backend.sys, "platform", "linux")
@@ -2697,7 +2637,6 @@ class TestSelectedCardIndexSpaces:
         assert sd_cpp_backend._physical_index_of(0, env = env) == (1, True)
 
     def test_windows_still_reads_the_hip_mask(self, monkeypatch):
-        """HIP_VISIBLE_DEVICES IS honoured by Windows HIP; only the ROCr variable is absent there."""
         from core.inference import sd_cpp_backend
 
         monkeypatch.setattr(sd_cpp_backend.sys, "platform", "win32")
@@ -2706,7 +2645,6 @@ class TestSelectedCardIndexSpaces:
         assert sd_cpp_backend._physical_index_of(0, env = env) == (2, True)
 
     def test_an_empty_hip_mask_does_not_shadow_the_cuda_mask(self, monkeypatch):
-        """ROCm ignores an empty HIP_VISIBLE_DEVICES and reads CUDA_VISIBLE_DEVICES."""
         from core.inference import sd_cpp_backend
 
         monkeypatch.setattr(sd_cpp_backend.sys, "platform", "linux")
@@ -2740,9 +2678,7 @@ def _recorded_proven(store: dict, klass: str = "rocm") -> bool:
 
 
 class TestACpuOnlyAnswerIsOnlyProofWhenItIsExplained:
-    """The ROCm build answering ``--list-devices`` with CPU only is the Linux failure shape: exit 0, no
-    GPU enumerated. A busy or masked card produces the same text, so on its own it is one strike, not
-    proof. It becomes proof when the HIP/BLAS runtime the prebuilt needs cannot be loaded at all."""
+    """CPU-only with exit 0 is one strike, proof only if the HIP/BLAS runtime cannot load."""
 
     def _run(self, h3_amd_host, monkeypatch, *, resolvable):
         from core.inference import sd_cpp_backend
@@ -2754,21 +2690,16 @@ class TestACpuOnlyAnswerIsOnlyProofWhenItIsExplained:
         host.run()
 
     def test_a_loadable_runtime_makes_it_ambiguous(self, h3_amd_host, fake_settings, monkeypatch):
-        """The runtime IS there, so CPU-only says nothing conclusive: one strike, two needed to divert."""
         self._run(h3_amd_host, monkeypatch, resolvable = True)
         assert _recorded_proven(fake_settings) is False
         assert _recorded_strikes(fake_settings) == 1
 
     def test_an_unloadable_runtime_makes_it_decisive(self, h3_amd_host, fake_settings, monkeypatch):
-        """No hipblas / rocblas / amdhip64 on this host explains the CPU-only answer, so one is enough."""
         self._run(h3_amd_host, monkeypatch, resolvable = False)
         assert _recorded_proven(fake_settings) is True
 
 
 class TestTheCommittedCardIsPublishedAtTheCommit:
-    """``_committed_loading_card`` is what a caller OFF the load thread reads. It must name the load
-    that took, not the one that started, or a one-shot generation resolves the other card's build."""
-
     def test_a_load_in_flight_does_not_publish_its_card(self):
         from core.inference import sd_cpp_backend
 
@@ -2782,8 +2713,7 @@ class TestTheCommittedCardIsPublishedAtTheCommit:
         assert backend_obj._committed_loading_card == "Card A@gfx1100"
 
     def test_the_setter_is_thread_local_only(self):
-        """Pinned on the source: the publish belongs beside the _state commit, past the supersession
-        check, not in the setter, which a superseded worker can still reach late."""
+        """The publish belongs beside the _state commit; a superseded worker can reach the setter late."""
         import inspect
 
         from core.inference import sd_cpp_backend
@@ -2800,7 +2730,6 @@ class TestTheCommittedCardIsPublishedAtTheCommit:
 def test_an_ensure_that_hands_back_the_failed_build_is_not_a_working_fallback(
     h3_amd_host, fake_settings, monkeypatch
 ):
-    """A failed build is kept as fallback; the second probe is attributed to the verdict's class."""
     from core.inference import sd_cpp_backend
 
     devices = {"rocm": _DEVICES_ROCM, "cpu": _DEVICES_CPU_ONLY}
@@ -2823,17 +2752,13 @@ def test_an_ensure_that_hands_back_the_failed_build_is_not_a_working_fallback(
     # video.py imports this lazily, so the module attribute is what it resolves.
     monkeypatch.setattr(sd_cpp_backend, "sd_cpp_accelerator_device_verdict", _verdict)
 
-    # The identity check refuses the mismatched build; the retry probes positive and loads ROCm.
     with pytest.raises(RuntimeError, match = "different accelerator"):
         host.run()
 
-    # Nothing may be persisted off one transient negative probe.
     assert _noted_accelerators(fake_settings) == [], fake_settings
 
 
 class TestTheRouterRecordsTheBundleNotTheServer:
-    """The router records the bundle, not the server; the strike follows the CLI verdict."""
-
     @staticmethod
     def _selection_source():
         from core.inference import diffusion_engine_router as router
@@ -2862,7 +2787,6 @@ class TestTheRouterRecordsTheBundleNotTheServer:
 
 
 def test_the_download_plan_predicts_for_the_card_the_load_will_select():
-    """The download plan must predict for the card the load selects, or it stages unused diffusers files."""
     from core.inference import diffusion_engine_router as router
 
     assert "gpu_ordinal" in inspect.signature(router.predict_engine).parameters
@@ -2873,7 +2797,6 @@ def test_the_download_plan_predicts_for_the_card_the_load_will_select():
 
 
 def test_both_routes_predict_with_the_ordinal_they_already_resolved():
-    """Records are per card; predict with the ordinal already resolved, with no second resolution."""
     import inspect
 
     from routes import inference as routes
@@ -2889,7 +2812,6 @@ def test_both_routes_predict_with_the_ordinal_they_already_resolved():
 
 
 def test_an_unmasked_ordinal_is_still_a_hip_id_not_an_inventory_row(monkeypatch):
-    """An unmasked ordinal is a HIP id, not an inventory row; torch-order counting names the wrong card."""
     from core.inference import video as video_mod
 
     _no_visibility_mask(monkeypatch)
@@ -2908,7 +2830,6 @@ def test_an_unmasked_ordinal_is_still_a_hip_id_not_an_inventory_row(monkeypatch)
 
 
 def test_an_unmasked_ordinal_still_counts_when_no_mapping_exists(monkeypatch):
-    """Without amd-smi or pre-6.4 ROCm (no list -e), the torch-order count is the only answer."""
     from core.inference import video as video_mod
     from utils.hardware import amd, hardware
 
@@ -2921,7 +2842,6 @@ def test_an_unmasked_ordinal_still_counts_when_no_mapping_exists(monkeypatch):
 
 
 def test_the_loading_card_does_not_outlive_the_load_on_a_pooled_thread(monkeypatch):
-    """The loading card is per load, not per pooled thread."""
     from core.inference import sd_cpp_backend
 
     backend = sd_cpp_backend.SdCppDiffusionBackend.__new__(sd_cpp_backend.SdCppDiffusionBackend)
@@ -2939,7 +2859,7 @@ def test_the_loading_card_does_not_outlive_the_load_on_a_pooled_thread(monkeypat
 
 
 def test_constructing_the_backend_does_not_claim_a_card_for_its_thread():
-    """__init__ runs on an executor thread; a None written there would be that thread's answer for good."""
+    """__init__ runs on an executor thread; a None written there would stick to that thread."""
     import inspect
 
     from core.inference import sd_cpp_backend
@@ -2953,8 +2873,7 @@ def test_constructing_the_backend_does_not_claim_a_card_for_its_thread():
 
 
 def test_the_loading_card_store_exists_before_any_load():
-    """Created lazily, two overlapping first loads could each build a store, and the one that lost
-    the assignment dropped the card it wrote. Built with the backend, every worker shares it."""
+    """Created lazily, overlapping first loads could each build a store and drop a card."""
     from core.inference import sd_cpp_backend
 
     backend = sd_cpp_backend.SdCppDiffusionBackend()
@@ -2974,7 +2893,7 @@ def test_the_loading_card_store_exists_before_any_load():
     ],
 )
 def test_the_server_probe_refuses_a_windows_loader_death(monkeypatch, returncode, runnable):
-    """A ROCm sd-server with no HIP DLLs exits 0xC0000135 silently; the probe must not call it runnable."""
+    """A ROCm sd-server with no HIP DLLs exits 0xC0000135 silently."""
     import subprocess
 
     from core.inference import sd_cpp_backend
@@ -2986,7 +2905,6 @@ def test_the_server_probe_refuses_a_windows_loader_death(monkeypatch, returncode
 
 
 def test_a_damaged_cli_beside_a_healthy_server_is_not_a_strike(fake_settings, monkeypatch):
-    """A damaged CLI beside a healthy server is not a strike."""
     from core.inference import diffusion_engine_router as router
     from core.inference import sd_cpp_backend
 
@@ -3009,8 +2927,8 @@ def test_a_damaged_cli_beside_a_healthy_server_is_not_a_strike(fake_settings, mo
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ENGINE", "sd_cpp")
 
     chosen = router.select_and_activate_engine(_detect_load_family(H3_REPO, None, "minimax-h3"))
-    assert chosen == "sd_cpp", chosen  # the healthy server carries the load
-    assert _recorded_strikes(fake_settings) == 0  # and nothing was held against ROCm
+    assert chosen == "sd_cpp", chosen
+    assert _recorded_strikes(fake_settings) == 0
 
 
 def test_one_mask_string_for_rocr_and_hip_keeps_rocrs_repeat_rule(monkeypatch):
@@ -3042,7 +2960,6 @@ def test_trademark_marks_do_not_split_a_card_name():
     assert sd_cpp_backend._normalized_card_name(
         "Intel(R) Arc(TM) B580"
     ) == sd_cpp_backend._normalized_card_name("Intel Arc B580")
-    # Only the marks go: a model letter R or TM inside a word stays.
     assert sd_cpp_backend._normalized_card_name("Radeon R9") == "radeonr9"
 
 
@@ -3119,12 +3036,16 @@ def test_a_loadable_rocm_runtime_still_installs_rocm(fake_settings, monkeypatch)
 
 
 def test_clearing_the_record_reprobes_the_rocm_runtime(fake_settings, monkeypatch):
-    """The clear hint says fix the runtime, then clear: a memoised 'missing' must not re-convict ROCm."""
+    """A memoised "missing" runtime must not re-convict ROCm after the record is cleared."""
+    import os
     import subprocess
 
     from core.inference import sd_cpp_backend
 
-    monkeypatch.setattr(sd_cpp_backend.os, "name", "posix")
+    # This module only: with the real os.name changed, pathlib reads a Windows path as one long name.
+    monkeypatch.setattr(
+        sd_cpp_backend, "os", types.SimpleNamespace(**{**vars(os), "name": "posix"})
+    )
     monkeypatch.setattr(sd_cpp_backend.sys, "platform", "linux")
     missing = ["libhipblas.so.3"]
     monkeypatch.setattr(
@@ -3150,7 +3071,7 @@ def test_clearing_the_record_reprobes_the_rocm_runtime(fake_settings, monkeypatc
 def test_an_installed_rocm_build_is_kept_without_the_preflight(
     fake_settings, monkeypatch, ensure, finder
 ):
-    """A current ROCm install may carry its runtime beside the binary, which the bare-host probe cannot see."""
+    """A ROCm install may carry its runtime beside the binary, unseen by the bare-host probe."""
     from core.inference import sd_cpp_backend
 
     monkeypatch.setattr(sd_cpp_backend, "rocm_runtime_resolvable", lambda: False)
@@ -3172,7 +3093,7 @@ def test_an_installed_rocm_build_is_kept_without_the_preflight(
     [{"UNSLOTH_SD_CPP_REPO": "someone/sd-rocm-bundled"}, {"UNSLOTH_SD_CPP_TAG": "master-999-abc"}],
 )
 def test_an_overridden_release_skips_the_preflight(fake_settings, monkeypatch, env):
-    """A custom repo or tag may bundle the ROCm runtime; its own start check decides."""
+    """A custom repo or tag may bundle the ROCm runtime."""
     from core.inference import sd_cpp_backend
 
     for k, v in env.items():
@@ -3182,14 +3103,11 @@ def test_an_overridden_release_skips_the_preflight(fake_settings, monkeypatch, e
     assert _noted_accelerators(fake_settings) == []
 
 
-# ── Windows ROCm: MiniMax-H3 takes the mirror's Vulkan build ──
-# The pinned mirror release ships win-vulkan-x64 but no Windows ROCm bundle, so a ROCm request falls back to the
-# upstream ROCm build, which lacks the H3 patches (leejet/stable-diffusion.cpp#1861, #1862, #1863).
+# Upstream's Windows ROCm build lacks the H3 patches (leejet/stable-diffusion.cpp#1861, #1862, #1863).
 
 
 @pytest.fixture
 def windows_with_hip_sdk(monkeypatch):
-    """Windows ROCm host with the HIP SDK and no override."""
     monkeypatch.setattr(sd_backend, "_on_windows", lambda: True)
     monkeypatch.setattr(sd_backend, "windows_hip_runtime_missing_dlls", lambda: [])
     monkeypatch.setattr(sd_backend, "_h3_mirror_vulkan_logged", False, raising = False)
@@ -3204,7 +3122,7 @@ def windows_with_hip_sdk(monkeypatch):
 
 
 def test_the_pinned_mirror_release_has_windows_vulkan_but_no_windows_rocm():
-    """The premise of the H3 preference: re-check it whenever DEFAULT_TAG moves."""
+    """Premise of the H3 preference: re-check it whenever DEFAULT_TAG moves."""
     inst = sd_backend._installer_module()
     names = list(inst.PINNED_RELEASE_ASSETS[inst.DEFAULT_TAG])
 
@@ -3220,7 +3138,6 @@ def test_the_pinned_mirror_release_has_windows_vulkan_but_no_windows_rocm():
 def test_windows_h3_installs_the_mirror_vulkan_build_not_upstream_rocm(
     h3_amd_host, fake_settings, windows_with_hip_sdk
 ):
-    """On main this installs ROCm, which only upstream ships for Windows, and H3 loses its fixes."""
     host = h3_amd_host(platform = "win32", backend = "rocm", device = "cuda", devices = _ROCM_WORKS)
     backend_obj = host.run()
     assert host.ensured == ["vulkan"], host.ensured
@@ -3251,6 +3168,7 @@ def test_a_user_override_still_gets_the_rocm_build(
 @pytest.fixture
 def linux_rocm_host(monkeypatch):
     monkeypatch.setattr(sd_backend, "_on_windows", lambda: False)
+    monkeypatch.setattr(sd_backend.sys, "platform", "linux")
     monkeypatch.setattr(sd_backend, "_h3_mirror_vulkan_logged", False, raising = False)
     monkeypatch.setattr("platform.machine", lambda: "x86_64")
     for env in (
@@ -3356,7 +3274,6 @@ def test_only_a_rocm_request_is_redirected(windows_with_hip_sdk, accelerator):
 
 
 def test_other_families_keep_the_rocm_build(windows_with_hip_sdk, fake_settings):
-    """Only the H3 load asks for the mirror's Vulkan build; the image router's request is untouched."""
     assert sd_backend.preferred_accelerator("rocm") == "rocm"
 
 
@@ -3378,12 +3295,10 @@ def test_a_recorded_vulkan_failure_goes_straight_to_rocm(windows_with_hip_sdk, m
 
 
 def test_the_h3_vulkan_reverse_rung_skips_a_rocm_build_that_already_failed(fake_settings):
-    """A failed Vulkan probe steps back to ROCm only without a recorded ROCm failure on the card."""
     from core.inference import video as video_mod
 
     source = inspect.getsource(video_mod)
     load = source[source.index("allow_install = _install_allowed()") :]
     rung = load[load.index("h3_vulkan_replaced = (") :][:400]
     assert "not accelerator_runtime_failed(torch_accelerator, selected_card)" in rung, rung
-    # The Windows ROCm skip policy (UNSLOTH_SD_CPP_WINDOWS_ROCM=0, or the HIP SDK missing) holds on this rung too.
     assert "not windows_rocm_build_skipped()" in rung, rung

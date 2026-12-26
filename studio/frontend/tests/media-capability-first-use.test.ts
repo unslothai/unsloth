@@ -65,6 +65,39 @@ test("a failed media probe can retry without poisoning ordinary system reads", a
   assert.equal((await next)?.dense_quant_supported, false);
 });
 
+test("the picker keeps asking until the backend has looked, and stops once closed", async () => {
+  const { system, requests } = harness();
+  const next = async (count: number) => {
+    while (requests.length < count) await new Promise((resolve) => setTimeout(resolve, 1));
+    return requests[count - 1];
+  };
+  const answered = system.probeMediaCapabilities(new AbortController().signal, 1);
+  (await next(1)).resolve(new Response(null, { status: 504 }));
+  (await next(2)).resolve(Response.json({ media_capabilities_pending: true }));
+  (await next(3)).resolve(Response.json({ media_capabilities_pending: false, quantised_streaming: true }));
+  await answered;
+  assert.equal(requests.length, 3);
+
+  const older = system.probeMediaCapabilities(new AbortController().signal, 1);
+  (await next(4)).resolve(Response.json({ quantised_streaming: false }));
+  await older;
+
+  const closed = new AbortController();
+  const stopped = system.probeMediaCapabilities(closed.signal, 1);
+  for (let count = 5; count < 10; count++) {
+    (await next(count)).resolve(Response.json({ media_capabilities_pending: true }));
+  }
+  const last = await next(10);
+  closed.abort();
+  last.resolve(Response.json({ media_capabilities_pending: true }));
+  await stopped;
+  assert.equal(requests.length, 10);
+  assert.deepEqual(
+    requests.map(({ url }) => url.includes("probe_media=true")),
+    [true, false, false, true, true, false, false, false, true, false],
+  );
+});
+
 test("the picker requests media capabilities only while open for image or video tasks", () => {
   const source = readSrc("features/model-picker/components/model-selector/pickers.tsx");
   const taskNames = (name: string): string[] => {
@@ -76,11 +109,11 @@ test("the picker requests media capabilities only while open for image or video 
   const decision = /const diffusionLoad = useMemo\(\(\) => \{([\s\S]*?)\}, \[task\]\);/.exec(source);
   assert.ok(decision, "picker task decision moved");
   const isMedia = new Function("task", "DIFFUSION_TASKS", decision[1]);
-  const effect = /useEffect\(\(\) => \{([^{}]*?if \(open && diffusionLoad\) void fetchSystemInfo\(\{ probeMedia: true \}\);)\s*\}, \[open, diffusionLoad\]\);/.exec(source);
+  const effect = /useEffect\(\(\) => \{([^{}]*?probeMediaCapabilities\(closed\.signal\);[^{}]*?)\}, \[open, diffusionLoad\]\);/.exec(source);
   assert.ok(effect, "picker capability effect moved");
-  const runEffect = new Function("open", "diffusionLoad", "fetchSystemInfo", effect[1]);
-  const calls: unknown[] = [];
-  const fetch = (options: unknown) => { calls.push(options); };
+  const runEffect = new Function("open", "diffusionLoad", "probeMediaCapabilities", effect[1]);
+  const calls: AbortSignal[] = [];
+  const fetch = (signal: AbortSignal) => { calls.push(signal); };
 
   for (const task of ["text-to-image", "text-to-video"]) {
     runEffect(false, isMedia(task, diffusionTasks), fetch);
@@ -89,9 +122,11 @@ test("the picker requests media capabilities only while open for image or video 
     runEffect(true, isMedia(task, diffusionTasks), fetch);
   }
   assert.equal(calls.length, 0);
-  runEffect(true, isMedia("text-to-image", diffusionTasks), fetch);
+  const close = runEffect(true, isMedia("text-to-image", diffusionTasks), fetch);
   runEffect(true, isMedia(["text-to-video", "image-to-video"], diffusionTasks), fetch);
-  assert.deepEqual(calls, [{ probeMedia: true }, { probeMedia: true }]);
+  assert.equal(calls.length, 2);
+  close();
+  assert.deepEqual(calls.map((signal) => signal.aborted), [true, false]);
   assert.match(
     readSrc("features/model-picker/components/model-selector.tsx"),
     /<HubModelPicker\s+open=\{open\}/,

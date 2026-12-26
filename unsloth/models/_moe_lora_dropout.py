@@ -21,7 +21,7 @@ def lora_config_dropout(
     return 0.0
 
 
-# LoRA options PEFT's ParamWrapper rejects outright ("lora.ParamWrapper does not work with use_dora=True.").
+# LoRA options PEFT's ParamWrapper rejects outright.
 _PARAM_WRAPPER_BLOCKERS = (
     "use_dora",
     "lora_bias",
@@ -64,11 +64,7 @@ def drop_blocked_expert_targets(
     lora_kwargs,
     user_given = False,
 ):
-    """(target_modules, target_parameters) with the stacked MoE expert weights left out when a LoRA option has no
-    expert (ParamWrapper) form, e.g. use_dora = True: the dense / attention layers keep the option and the routed
-    experts stay frozen, as on the CPU route. Explicit target_parameters with such an option raise a worded error.
-    Bare MLP leaf names are rewritten to parent-qualified suffixes of the real Linear modules, because PEFT's
-    transformers v5 MoE conversion would otherwise map them back onto the expert stacks."""
+    """Drops MoE expert targets if a LoRA option has no ParamWrapper form; explicit target_parameters raise."""
     blockers = [
         f"{key} = {lora_kwargs[key]!r}" if isinstance(lora_kwargs[key], bool) else f"{key} set"
         for key in _PARAM_WRAPPER_BLOCKERS
@@ -84,7 +80,7 @@ def drop_blocked_expert_targets(
             f"train only the other layers with it, or drop {names} to train the experts."
         )
     if isinstance(target_modules, str):
-        # PEFT resolves a regex or "all-linear" back onto the expert stacks too: pin the Linear modules it matches.
+        # PEFT resolves a regex or "all-linear" back onto the expert stacks too, so pin the Linear modules.
         target_modules = _string_targets_as_names(model, target_modules, target_parameters)
     if isinstance(target_modules, (list, tuple, set)):
         leaves = _MOE_MLP_LEAVES.intersection(target_modules)

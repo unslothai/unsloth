@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Frozen-prefix planning runs on every training forward. With adapters on every layer (the common case)
-it must answer from the first layer of each stack, not by walking every parameter of the model (about
-4-7 ms per forward on a 36-layer PEFT model on CPU), and the plan must be unchanged. CPU, tiny Llama."""
+"""With adapters on every layer, planning must not walk every parameter: it runs each forward."""
 
 import importlib.util
 import pathlib

@@ -3,7 +3,7 @@
 
 import { formulaText } from "./formula-text.ts";
 
-// Streamdown reads a cell's textContent, where a formula repeats itself and <br> is empty.
+// <br> has no text.
 export function copyableTable(
   table: HTMLTableElement,
   lineBreak: string,

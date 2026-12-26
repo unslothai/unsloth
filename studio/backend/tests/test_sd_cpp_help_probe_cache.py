@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``_sd_cpp_probe_output`` spawns ``--help`` once per build of a binary; failures and other probes are never cached."""
-
 from __future__ import annotations
 
 import os
@@ -16,7 +14,7 @@ from core.inference import sd_cpp_backend as bk
 
 @pytest.fixture
 def fake_run(monkeypatch):
-    """Records each spawn; ``state`` sets what the next spawn returns (``raise`` wins over ``rc``)."""
+    """In `state`, `raise` wins over `rc`."""
     state = {"calls": [], "rc": 0, "stdout": "usage: sd-cli --ref-video --max-vram", "raise": None}
 
     def _run(cmd, **kwargs):

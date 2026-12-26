@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Read aloud on a backend engine speaks a reply sentence by sentence: the first sentence alone
-// for a fast start, the next chunk synthesizing while the current one plays.
+// Read aloud speaks sentence by sentence for a fast start.
 
 import assert from "node:assert/strict";
 import test from "node:test";

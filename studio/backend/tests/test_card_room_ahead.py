@@ -48,7 +48,7 @@ def radeon(monkeypatch):
     monkeypatch.setattr(cr, "_BLOCK_BYTES", BLOCK)
     monkeypatch.setattr(torch, "empty", empty)
     monkeypatch.setattr(fl, "_windows_rocm_igpu_ring", lambda device: True)
-    monkeypatch.setattr(fl, "_host_room_for", lambda n: (True, ""))
+    monkeypatch.setattr(fl, "_host_room_for", lambda n, *_device: (True, ""))
     monkeypatch.delenv(cr.ENV, raising = False)
     emptied = []
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: emptied.append(1))
@@ -89,10 +89,12 @@ def test_a_small_model_a_full_pc_and_the_switch_take_nothing(tmp_path, radeon, m
     assert cr.start([small], "cuda:0") is False
     path = _file(tmp_path / "a.safetensors", {"w": ("I8", 4 * BLOCK)})
     asked = []
-    monkeypatch.setattr(fl, "_host_room_for", lambda n: (asked.append(n), (False, "full"))[1])
+    monkeypatch.setattr(
+        fl, "_host_room_for", lambda n, *_device: (asked.append(n), (False, "full"))[1]
+    )
     assert cr.start([path], "cuda:0") is False
     assert asked == [8 * BLOCK]
-    monkeypatch.setattr(fl, "_host_room_for", lambda n: (True, ""))
+    monkeypatch.setattr(fl, "_host_room_for", lambda n, *_device: (True, ""))
     monkeypatch.setenv(cr.ENV, "0")
     assert cr.start([path], "cuda:0") is False
     monkeypatch.delenv(cr.ENV)
@@ -214,7 +216,7 @@ def test_the_upload_takes_over_the_room_and_drops_the_rest(radeon, monkeypatch):
     monkeypatch.setattr(fl, "_UPLOAD_MIN_TOTAL_BYTES", 1)
     order = []
     monkeypatch.setattr(cr, "hand_over", lambda: (order.append("room"), 5)[1])
-    monkeypatch.setattr(fl, "_host_room_for", lambda n: (order.append(n), (True, ""))[1])
+    monkeypatch.setattr(fl, "_host_room_for", lambda n, *_device: (order.append(n), (True, ""))[1])
     monkeypatch.setattr(
         fl,
         "_ring_copy",
@@ -234,7 +236,7 @@ def test_a_stock_copy_gives_back_what_it_did_not_use(radeon, monkeypatch):
     import core.inference.host_pinning as hp
 
     monkeypatch.setattr(hp, "host_pinning_allowed", lambda device = None: False)
-    monkeypatch.setattr(fl, "_host_room_for", lambda n: (False, "full"))
+    monkeypatch.setattr(fl, "_host_room_for", lambda n, *_device: (False, "full"))
     monkeypatch.setattr(cr, "hand_over", lambda: 5)
     with fl.fast_upload([torch.nn.Linear(1024, 1024, bias = False)], "cuda") as staged:
         assert staged == 0 and not radeon.emptied

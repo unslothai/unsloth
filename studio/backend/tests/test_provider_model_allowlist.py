@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The picker filters in ``core/inference/providers.py`` are pattern-based, so
-a new model family silently disappears when a pattern is not widened. These
-tests pin live ids against the filters."""
+"""Picker filters are pattern-based: new model families vanish unless widened."""
 
 import sys
 from pathlib import Path
@@ -16,7 +14,6 @@ from core.inference.providers import PROVIDER_REGISTRY  # noqa: E402
 
 
 def test_current_generation_model_ids_reach_the_picker():
-    """Live model ids must survive the allow/deny filters, or the newest models are invisible."""
     live = {
         "openai": ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.5-pro"],
         "gemini": [

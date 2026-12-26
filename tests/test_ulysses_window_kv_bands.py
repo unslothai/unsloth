@@ -21,7 +21,7 @@ def _attention(shard, q, k, v, mask, **kwargs):
 
 
 def _fp32_accumulated(query, key, value, window, rows):
-    # The fp32-accumulating form: widen K / V once, slice per query chunk, sum the slice gradients.
+    # Oracle: widen K / V to fp32 once, slice per query chunk, sum the slice gradients.
     checkpoint = uh._torch_checkpoint()
     key, value, total, outs = key.float(), value.float(), query.shape[2], []
     for lo, q_rows in zip(range(0, total, rows), query.split(rows, dim = 2)):
@@ -70,8 +70,6 @@ class _WideCopies(TorchDispatchMode):
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("total,rows,window", [(512, 32, 16), (520, 32, 32), (256, 32, 1)])
 def test_window_chunks_bound_kv_gradients(dtype, total, rows, window):
-    # A window no wider than a chunk touches each key from at most two chunks: no full-length fp32 K / V
-    # copy, and output plus every gradient bitwise equal to the fp32-accumulated slices.
     g = torch.Generator().manual_seed(0)
     q0, k0, v0 = (torch.randn(1, 2, total, 16, generator = g).to(dtype) for _ in range(3))
     weight = torch.randn(1, total, 2, 16, generator = g)
@@ -95,7 +93,7 @@ def test_window_chunks_bound_kv_gradients(dtype, total, rows, window):
 
 
 def test_wide_window_keeps_fp32_accumulation():
-    # Keys reachable from more than two chunks still accumulate in fp32 (one wide copy each for K and V).
+    # Keys reachable from more than two chunks still accumulate in fp32.
     g = torch.Generator().manual_seed(1)
     q, k, v = (
         torch.randn(1, 2, 512, 16, generator = g).to(torch.bfloat16).requires_grad_()

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The persistent training conditioning cache is on by default (DiT, MiniMax-H3 video, MiniMax-H3-Image), has an off
-switch, is bounded by a size cap with least-recently-used eviction, misses on every input that changes the encoded
-tensors, and a warm hit is bit-identical to the fresh encode without loading the conditioner."""
-
 from __future__ import annotations
 
 import contextlib
@@ -29,9 +25,6 @@ from core.training.diffusion_train_common import DiffusionLoraConfig  # noqa: E4
 from core.training.diffusion_train_extras import PersistentConditioningCache  # noqa: E402
 
 
-# ---------------------------------------------------------------- default / off switch
-
-
 def test_unset_means_the_default_directory_under_the_studio_home():
     from utils.paths import outputs_root, studio_root
 
@@ -52,7 +45,7 @@ def test_an_off_value_and_the_env_switch_turn_the_cache_off(monkeypatch, tmp_pat
     assert extras.effective_cond_cache_dir(explicit) == explicit
     monkeypatch.setenv(extras.TRAIN_COND_CACHE_ENV, "0")
     assert extras.effective_cond_cache_dir(None) is None
-    # The env switch is for the DEFAULT only: an explicit directory keeps working exactly as before.
+    # The env switch affects only the default; an explicit directory still works.
     assert extras.effective_cond_cache_dir(explicit) == explicit
 
 
@@ -70,9 +63,6 @@ def test_normalized_keeps_unset_as_default_and_canonicalises_off():
     assert cfg("  ").cond_cache_dir is None
     assert cfg("OFF").cond_cache_dir == "off"
     assert cfg("/tmp/cc").cond_cache_dir == "/tmp/cc"
-
-
-# ---------------------------------------------------------------- size cap
 
 
 def _put(
@@ -95,12 +85,10 @@ def test_the_cache_stays_under_its_cap_evicting_oldest_first(tmp_path):
     now = time.time()
     for i in range(12):
         _put(cache, f"txt_v1_k{i}")
-        # Distinct mtimes without sleeping.
         os.utime(cache.path_for(f"txt_v1_k{i}"), (now - 100 + i, now - 100 + i))
         total = sum(p.stat().st_size for p in tmp_path.glob("*.safetensors"))
         assert total <= cap, (i, total, cap)
     left = sorted(p.stem for p in tmp_path.glob("*.safetensors"))
-    # The newest survive, the oldest went first.
     assert "txt_v1_k11" in left and "txt_v1_k0" not in left
 
 
@@ -162,7 +150,7 @@ def test_a_failed_write_leaves_no_partial_file(monkeypatch, tmp_path):
 
 
 def test_an_off_value_passes_a_managed_accounts_path_check(monkeypatch, tmp_path):
-    # The start route writes "off" for the trainer; it names no directory, so the account path check must not 403 it.
+    # The start route writes "off", which names no directory: the account path check must not 403 it.
     from fastapi import HTTPException
 
     from auth import policy
@@ -193,7 +181,7 @@ def test_the_cap_reads_its_env_and_zero_means_unbounded(monkeypatch):
 
 
 def test_a_long_local_base_path_namespace_still_fits_a_file_name(tmp_path):
-    # Default-on puts local-path bases (tests, offline installs) through the cache: the key must stay < 255 bytes.
+    # Local-path bases go through the cache: the file name must stay < 255 bytes.
     family = "qwen-image-2.1_" + "/very/long/local/path" * 15 + "_dir-0123456789abcdef"
     cache = PersistentConditioningCache(str(tmp_path), family, 64, text_encoder = "te")
     key = cache.text_key("a cat")
@@ -204,18 +192,14 @@ def test_a_long_local_base_path_namespace_still_fits_a_file_name(tmp_path):
         str(tmp_path), family.replace("0123", "9999"), 64, text_encoder = "te"
     )
     assert other.text_key("a cat") != key, "the hashed tail still separates namespaces"
-    # A short namespace keeps its readable key unchanged.
     assert (
         PersistentConditioningCache(str(tmp_path), "flux.1_org-m_rev-1", 64).family
         == "flux.1-org-m-rev-1"
     )
 
 
-# ---------------------------------------------------------------- DiT: default on
-
-
 def _dit_until_transformer(monkeypatch, tmp_path, cond_cache_dir):
-    """_train_dit through the conditioning phase; returns (pcache roots seen by the warm check, conditioner loads)."""
+    """Returns (pcache roots seen by the warm check, conditioner loads)."""
     from core.training import diffusion_dit_trainer as dit
 
     for name, mod in (
@@ -294,9 +278,6 @@ def test_the_dit_trainer_honours_off(monkeypatch, tmp_path):
     assert roots == [] and loads == [1]
 
 
-# ---------------------------------------------------------------- MiniMax-H3 video
-
-
 def _h3_cfg(**kw):
     base = dict(
         base_model = "MiniMaxAI/MiniMax-H3",
@@ -310,7 +291,7 @@ def _h3_cfg(**kw):
 
 
 class _H3Fakes:
-    """Counts loads and encodes; random encodes differ, so only a cache hit can match."""
+    """Random encodes differ, so only a cache hit can match."""
 
     def __init__(self, monkeypatch, num_audio):
         from core.training import diffusion_h3_trainer as h3
@@ -469,7 +450,7 @@ def test_h3_every_input_that_changes_the_tensors_misses(monkeypatch, tmp_path, c
     monkeypatch.setattr(extras, "source_revision", lambda *_a: "rev-1")
     _h3_prepare(cfg, paths, captions)
     _h3_prepare(cfg, paths, captions)
-    assert fakes.loads == 1  # warm baseline
+    assert fakes.loads == 1
     kw = {}
     if change == "caption":
         captions = ["a dog barks loudly"]
@@ -535,7 +516,6 @@ def test_h3_an_unresolved_first_run_is_found_by_the_resolved_second_run(monkeypa
 
 
 def test_h3_train_hands_the_cached_tensors_to_phase_3(monkeypatch, tmp_path):
-    """_train_h3 itself goes through the cache: the second run reaches the transformer with no conditioner load."""
     from core.training import diffusion_h3_trainer as h3
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -564,9 +544,6 @@ def test_h3_train_hands_the_cached_tensors_to_phase_3(monkeypatch, tmp_path):
                 lambda: True,
             )
     assert fakes.loads == 1
-
-
-# ---------------------------------------------------------------- MiniMax-H3-Image
 
 
 def test_h3_image_no_longer_refuses_a_cond_cache_dir():
@@ -688,7 +665,7 @@ def test_h3_image_warm_rerun_skips_the_conditioner_and_trains_identically(
     (data / "a.txt").write_text("a cat")
     (tmp_path / "catalog").mkdir()
     loads: list = []
-    # Previews stay on: their prompt is cached with the captions, and the VAE still loads for the decode.
+    # With previews on, their prompt is cached too; the VAE still loads for the decode.
     extra = dict(sample_every = 2, sample_prompts = ["a red cube"])
     cold = _h3_image_run(h3_image_release, data, tmp_path / "o1", monkeypatch, loads, **extra)
     assert len(loads) == 1
@@ -721,7 +698,7 @@ def test_h3_image_bf16_fallback_captions_never_serve_an_int8_run(
     te = h3_image_release[2]
     loads: list = []
     try:
-        # int8 requested (the default), but the hosted file was unusable and bf16 encoded the captions.
+        # int8 is the requested default, but the hosted file was unusable and bf16 encoded.
         te._unsloth_te_scheme = "bf16"
         _h3_image_run(h3_image_release, data, tmp_path / "o1", monkeypatch, loads)
         assert len(loads) == 1
@@ -761,14 +738,13 @@ def test_eviction_never_touches_a_user_file_named_like_a_cache_key(tmp_path):
     _put(cache, "txt_v1_b")
     left = sorted(p.name for p in tmp_path.iterdir())
     assert all(name in left for name in user), (user, left)
-    # The cache still evicts its own entries under the cap.
     assert "txt_v1_a.safetensors" not in left
 
 
 def test_entries_written_before_the_owner_marker_are_still_evicted(tmp_path):
     from safetensors.torch import save_file
 
-    # The exact metadata every entry carried before the owner marker was added.
+    # Exact legacy metadata, from before the owner marker.
     legacy = {"version": "1", "family": "fam", "none_slots": "[1]", "count": "2"}
     save_file({"t0": torch.zeros(1024)}, str(tmp_path / "txt_v1_old.safetensors"), metadata = legacy)
     old = time.time() - 1000

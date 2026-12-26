@@ -1,19 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Lesser General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU General Public License for more details.
-#
-# You should have received a copy of the GNU Lesser General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""flash-attn 4's bare flash_attn namespace breaks xformers, so classification must be exact."""
 
 import importlib.util
 import pathlib
@@ -27,7 +13,7 @@ _REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 def _load_import_fixes():
-    """Loads the module by path: importing the package needs an accelerator that CPU CI lacks."""
+    """Loaded by path: importing the package needs an accelerator that CPU CI lacks."""
     spec = importlib.util.spec_from_file_location(
         "unsloth_import_fixes_under_test", _REPO_ROOT / "unsloth" / "import_fixes.py"
     )
@@ -40,7 +26,6 @@ import_fixes = _load_import_fixes()
 
 
 def _write_layout(tmp_path, layout):
-    """Materialise a site-packages-like directory for one flash_attn layout."""
     root = tmp_path / layout
     pkg = root / "flash_attn"
     if layout == "absent":
@@ -85,13 +70,13 @@ _CLASSIFY = textwrap.dedent(
         ("absent", "absent"),
         ("flash_attn_2", "flash_attn_2"),
         ("flash_attn_4_only", "flash_attn_4_only"),
-        # Both installed: the regular FA2 package wins the path search, so nothing to repair.
+        # Both installed: the FA2 package wins the path search.
         ("both", "flash_attn_2"),
     ],
 )
 def test_layout_is_classified_correctly(tmp_path, layout, expected):
     root = _write_layout(tmp_path, layout)
-    # A subprocess per layout: `flash_attn` cannot be un-imported cleanly between cases.
+    # A subprocess per layout: `flash_attn` cannot be un-imported cleanly.
     out = subprocess.run(
         [sys.executable, "-c", _CLASSIFY, str(root), str(_REPO_ROOT)],
         capture_output = True,
@@ -102,7 +87,6 @@ def test_layout_is_classified_correctly(tmp_path, layout, expected):
 
 
 _NO_EAGER_IMPORT = textwrap.dedent(
-    # Load the module before the layout is visible, so this measures the classifier only.
     _LOAD_MODULE
     + """
     sys.modules.pop("flash_attn", None)
@@ -121,7 +105,7 @@ _NO_EAGER_IMPORT = textwrap.dedent(
 
 @pytest.mark.parametrize("layout", ["absent", "flash_attn_2", "flash_attn_4_only", "both"])
 def test_classification_never_imports_flash_attn(tmp_path, layout):
-    """Never import flash_attn: find_spec on a dotted name imports the parent, so probe disk instead."""
+    """find_spec on a dotted name imports the parent, so probe disk."""
     root = _write_layout(tmp_path, layout)
     out = subprocess.run(
         [sys.executable, "-c", _NO_EAGER_IMPORT, str(root), str(_REPO_ROOT)],
@@ -133,7 +117,6 @@ def test_classification_never_imports_flash_attn(tmp_path, layout):
 
 
 def test_fix_is_a_noop_when_flash_attn_is_absent(monkeypatch):
-    """Nothing here may change behaviour on a machine with no flash-attn."""
     monkeypatch.setattr(import_fixes, "_flash_attn_layout", lambda: "absent")
     called = []
     monkeypatch.setattr(
@@ -158,7 +141,6 @@ def test_fix_is_a_noop_for_a_real_flash_attn_2(monkeypatch):
 
 
 def test_fix_is_a_noop_without_xformers(monkeypatch):
-    """No xformers means nothing to protect; transformers finds no flash_attn metadata."""
     monkeypatch.setattr(import_fixes, "_flash_attn_layout", lambda: "flash_attn_4_only")
     asked = []
     real_find_spec = import_fixes.importlib.util.find_spec
@@ -216,9 +198,6 @@ _BROKEN_XFORMERS = textwrap.dedent(
 
 
 def test_find_spec_is_restored_even_when_xformers_import_fails():
-    """The repair patches `importlib.util.find_spec` for exactly one import. If that import
-    raises, the patch must still come off, or every later find_spec in the process lies --
-    and the unrepairable state must warn rather than degrade in silence."""
     out = subprocess.run(
         [sys.executable, "-c", _BROKEN_XFORMERS, "", str(_REPO_ROOT)],
         capture_output = True,

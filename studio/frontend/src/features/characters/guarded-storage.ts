@@ -3,7 +3,6 @@
 
 import type { StateStorage } from "zustand/middleware";
 
-// localStorage can throw (private browsing) and zustand's persist write is unguarded.
 export const guardedLocalStorage: StateStorage = {
   getItem: (name) => {
     try {

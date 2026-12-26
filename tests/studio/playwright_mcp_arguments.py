@@ -211,6 +211,17 @@ def check_connector_sign_in(page, token: str) -> None:
         token,
     )
     server_id = server["id"]
+    # Leaving the page sends the apps picked last, which would undo the PUT below: leave it first.
+    with page.expect_response(
+        lambda r: r.url.endswith("/api/chat/settings") and r.request.method == "GET"
+    ):
+        page.goto(BASE + "/chat", wait_until = "domcontentloaded")
+    api(
+        "/api/chat/settings",
+        {"mcpEnabledForChat": True, "mcpChatServerIds": []},
+        token,
+        method = "PUT",
+    )
     try:
         page.goto(BASE + "/chat", wait_until = "domcontentloaded")
         page.get_by_role("button", name = "Tools and attachments").first.click(timeout = 30_000)

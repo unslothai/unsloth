@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The batched tiled decode writes frames and tiles into one preallocated output instead of ``torch.cat``: bit-identical
-to diffusers' stock ``tiled_decode`` (CPU, tiny random Wan 2.1 / Wan 2.2 / Qwen-Image VAEs), and no output-sized cat."""
-
 import inspect
 import os
 
@@ -38,7 +35,7 @@ def _qwen():
     ).eval()
 
 
-# (factory, latent channels, tile px, stride px, latent (H, W)): odd tile counts, short edge tiles on both axes
+# Odd tile counts and short edge tiles on both axes.
 _CASES = {
     "wan21": (_wan21, 4, 32, 24, (7, 10)),
     "wan22_patch2": (_wan22, 8, 64, 48, (7, 10)),
@@ -54,7 +51,7 @@ def _stock_decode(vae, z):
 @pytest.mark.parametrize("frames", [1, 3])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_batched_tiled_decode_bit_identical_to_stock(monkeypatch, name, frames, dtype):
-    # one tile per decoder call: a batched conv may round differently from stock's one-tile calls on CPU
+    # One tile per call: a batched CPU conv may round differently from stock.
     batch = "1"
     make, zc, tile, stride, (h, w) = _CASES[name]
     vae = make().to(dtype)
@@ -72,7 +69,6 @@ def test_batched_tiled_decode_bit_identical_to_stock(monkeypatch, name, frames, 
 
 
 def test_no_output_sized_cat_on_the_tiled_decode_path(monkeypatch):
-    """main concatenated every tile's frames, then every row, then the rows; now only the latent tiles (dim 0) are."""
     make, zc, tile, stride, (h, w) = _CASES["wan22_patch2"]
     vae = make()
     vae.enable_tiling(tile_sample_min_height = tile, tile_sample_min_width = tile, tile_sample_stride_height = stride,
@@ -112,7 +108,6 @@ def test_frame_sink_matches_cat(sizes, channels_last):
     ref = torch.cat(parts, dim = 2)
     assert got.shape == ref.shape and torch.equal(got, ref)
     if all(t == sizes[1] for t in sizes[1:]) and len(sizes) > 2:
-        # preallocated: the same layout as the cat would have produced
         assert got.is_contiguous(memory_format = torch.channels_last_3d) == ref.is_contiguous(
             memory_format = torch.channels_last_3d
         )

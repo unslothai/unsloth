@@ -1,18 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Does AMSI let the installer compile, and does Defender flag its bytes? PowerShell hands
-# a script to AMSI at compile time, so `[scriptblock]::Create` measures it with no install
-# side effects. Differential against the merge base. Each half has a positive control
-# (AMSI test sample, EICAR); a silent control means "could not measure", never clean.
-# Cannot answer for other AV vendors.
+# PowerShell passes a script to AMSI at compile time, so [scriptblock]::Create tests it without installing.
 
 name: "Windows: AMSI and Defender differential"
 
 on:
   workflow_dispatch:
   pull_request:
-    # ready_for_review: Windows/macOS jobs skip drafts, so marking ready must start the run.
+    # Jobs skip drafts, so marking ready must start the run.
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'install.ps1'
@@ -43,8 +39,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The Server image disables Defender's scanning and cloud lookups and excludes C:\ and D:\, so the
-      # AMSI control could never fire. Re-enable them (Server has no Tamper Protection); no samples are sent.
+      # The Server image disables Defender scanning and excludes C:\ and D:\, so the AMSI control could never fire.
       - name: Turn Defender protection back on
         shell: pwsh
         run: |
@@ -64,7 +59,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          # Exclude before writing (on-access may remove a copy); explicit scans ignore them.
+          # Exclude before writing: on-access scanning may remove a copy.
           $root = Join-Path $env:RUNNER_TEMP 'sides'
           New-Item -ItemType Directory -Force -Path $root | Out-Null
           Add-MpPreference -ExclusionPath $root -ErrorAction Continue
@@ -155,12 +150,11 @@ jobs:
           $ErrorActionPreference = 'Continue'
           $script:UnslothVanished = @()
           $script:UnslothUnknownExpected = @()
-          # Report missing expected files rather than skip them; a quarantined copy is the case.
+          # A missing expected file may have been quarantined, so report it.
           function Get-UnslothExpected {
             param([Parameter(Mandatory = $true)][string]$Side)
             $manifestPath = Join-Path $env:ROOT 'manifest.json'
             if (-not (Test-Path -LiteralPath $manifestPath)) {
-              # An unknown expected set is itself an unmeasured condition.
               Write-Host '::warning::the layout manifest is missing, so the expected set is unknown and only surviving files can be measured'
               $script:UnslothUnknownExpected += $Side
               return @(Get-ChildItem -LiteralPath (Join-Path $env:ROOT $Side) -Filter '*.ps1' -ErrorAction SilentlyContinue)
@@ -204,7 +198,7 @@ jobs:
                 $noResult += "$side/$($file.Name) [the probe wrote no result]"
                 continue
               }
-              # Parse strictly: 'Continue' let an invalid file silently drop out of the set.
+              # Parse strictly, or an invalid file silently drops out of the set.
               $parsed = $null
               try {
                 $parsed = Get-Content -Raw -LiteralPath $json -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
@@ -239,8 +233,7 @@ jobs:
             exit 1
           }
 
-          # The control decides whether any of this means anything, PER ROW: a job-wide flag would
-          # let an uninitialised AMSI borrow credibility.
+          # The control decides whether any of this means anything, per row and not job-wide.
           foreach ($row in $rows) {
             $fired = @($row.data.results | Where-Object { $_.label -like 'control*' -and $_.blocked }).Count
             $row | Add-Member -NotePropertyName controlFired -NotePropertyValue ([bool]$fired)
@@ -270,7 +263,6 @@ jobs:
           }
 
           Write-Host ''
-          # Derived before the verdict so every exit can report both axes.
           $headUnmeasured = @($unmeasured | Where-Object { $_ -like 'head/*' })
           $headBlocked = @($blocked | Where-Object { $_ -like 'head/*' })
           $baseBlocked = @($blocked | Where-Object { $_ -like 'base/*' })
@@ -355,12 +347,11 @@ jobs:
           $ErrorActionPreference = 'Continue'
           $script:UnslothVanished = @()
           $script:UnslothUnknownExpected = @()
-          # Report missing expected files rather than skip them; a quarantined copy is the case.
+          # A missing expected file may have been quarantined, so report it.
           function Get-UnslothExpected {
             param([Parameter(Mandatory = $true)][string]$Side)
             $manifestPath = Join-Path $env:ROOT 'manifest.json'
             if (-not (Test-Path -LiteralPath $manifestPath)) {
-              # An unknown expected set is itself an unmeasured condition.
               Write-Host '::warning::the layout manifest is missing, so the expected set is unknown and only surviving files can be measured'
               $script:UnslothUnknownExpected += $Side
               return @(Get-ChildItem -LiteralPath (Join-Path $env:ROOT $Side) -Filter '*.ps1' -ErrorAction SilentlyContinue)
@@ -384,9 +375,7 @@ jobs:
             exit 0
           }
 
-          # EICAR control from fragments, inside the on-access-exempt dir, so it is found by the
-          # same on-demand command that reads the candidates (-DisableRemediation ignores
-          # exclusions).
+          # The EICAR control sits in the on-access-exempt dir and is read by the same on-demand scan as the candidates.
           $controlDir = Join-Path $env:ROOT 'defender-control'
           New-Item -ItemType Directory -Force -Path $controlDir | Out-Null
           $controlFile = Join-Path $controlDir 'control.txt'
@@ -428,11 +417,9 @@ jobs:
           }
           if ($wrote) {
             try {
-              # -DisableRemediation on the control too, so it is the same invocation as the candidates
-              # and the scan ignores the runner's drive-root exclusions.
+              # -DisableRemediation makes the scan ignore the runner's exclusions, as for the candidates.
               $controlOut = (& $mp -Scan -ScanType 3 -File $controlFile -DisableRemediation 2>&1 | Out-String)
               $controlCode = $LASTEXITCODE
-              # The control fires only when the same command the candidates use reports the detection.
               $fired = [bool](($controlOut -match 'found\s+\d+\s+threat') -or ($controlOut -match 'EICAR'))
               if (-not $fired -and -not (Test-Path -LiteralPath $controlFile)) {
                 Write-Host '::warning::EICAR was removed between the write and the scan, so the on-demand scan never read it and the measurement path is unproven.'
@@ -452,14 +439,12 @@ jobs:
           }
           Write-Host 'control: EICAR fired, so the file scanner is live and its verdicts mean something.'
 
-          # EICAR proves the LOCAL engine scans, and nothing more. Mark-of-the-web makes the scan
-          # consult the cloud, so check and label MAPS readiness instead of claiming a cloud verdict.
+          # EICAR proves the LOCAL engine scans, and nothing more: cloud readiness is checked separately.
           $cloudReady = $false
           $cloudNote = 'not determined'
           try {
             $pref = Get-MpPreference -ErrorAction Stop
-            # Reported, not gated: block-at-first-sight only matters for on-access opens, which this
-            # lane never does.
+            # Reported, not gated: block-at-first-sight only matters for on-access opens.
             $bafsNote = if ($pref.DisableBlockAtFirstSeen) {
               'DisableBlockAtFirstSeen=true, so nothing would act on an on-access open; this lane does not use that path'
             } else { 'block-at-first-sight is on' }
@@ -489,12 +474,10 @@ jobs:
 
           $flagged = @()
           $unscanned = @()
-          # Per script and side, so the verdict can say introduced vs already on the merge base.
           $defState = @{}
           foreach ($side in 'base', 'head') {
             foreach ($file in (Get-UnslothExpected $side)) {
-              # Mark-of-the-web so the cloud is consulted. Use -Stream with -Path, the only documented
-              # way to address an ADS; a silently failed stamp would still print clean.
+              # Mark-of-the-web makes the scan consult the cloud; -Stream with -Path is the documented way to set it.
               $stamped = $false
               try {
                 "[ZoneTransfer]`r`nZoneId=3" |
@@ -508,7 +491,6 @@ jobs:
               }
               # -DisableRemediation, or a detection deletes the file before it is reported.
               $text = (& $mp -Scan -ScanType 3 -File $file.FullName -DisableRemediation 2>&1 | Out-String)
-              # Capture immediately: $LASTEXITCODE is overwritten by the next external call.
               $code = $LASTEXITCODE
               # Text and exit code: MpCmdRun exits 0 on a threat; only 0 is documented clean.
               $hit = [bool]($text -match 'found\s+([1-9]\d*)\s+threat')
@@ -539,7 +521,6 @@ jobs:
           Write-Host ''
           $s = (Get-MpComputerStatus -ErrorAction SilentlyContinue)
           if ($s) {
-            # Record the definition version so the verdict is reproducible.
             Write-Host "engine $($s.AMEngineVersion), definitions $($s.AntivirusSignatureVersion) ($($s.AntivirusSignatureLastUpdated)), AMRunningMode $($s.AMRunningMode)"
           }
 
@@ -566,7 +547,6 @@ jobs:
             }
             exit 0
           }
-          # Causality is per script, as in the AMSI half.
           $introduced = 0
           foreach ($f in $headFlagged) {
             Write-Host "::error::Defender flagged $f"

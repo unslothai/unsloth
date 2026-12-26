@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Resumable diffusion LoRA checkpoints, promoted atomically; preflight_resume refuses an identity
-mismatch BEFORE the start route evicts the resident GPU model"""
-
 from __future__ import annotations
 
 import contextlib
@@ -22,12 +19,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Optional, Iterable
 
-# Bumped only for a breaking layout change. A reader refuses a version it does not know.
+# Bump only for a breaking layout change; readers refuse unknown versions.
 CHECKPOINT_FORMAT = "unsloth-diffusion-checkpoint"
 CHECKPOINT_VERSION = 1
 
 CHECKPOINT_PREFIX = "checkpoint-"
-# Hidden and not prefixed "checkpoint-", so a half-written bundle is never mistaken for one.
+# Not prefixed "checkpoint-", so a half-written bundle is never mistaken for one.
 _STAGING_PREFIX = ".tmp-checkpoint-"
 
 TRAINER_STATE_FILENAME = "trainer_state.json"
@@ -37,12 +34,11 @@ OPTIMIZER_FILENAME = "optimizer.pt"
 SCHEDULER_FILENAME = "scheduler.pt"
 RNG_FILENAME = "rng_state.pt"
 
-# A 10000-step run at save_steps=50 would otherwise leave 200 bundles.
 DEFAULT_SAVE_TOTAL_LIMIT = 2
 
 
 class ResumeError(ValueError):
-    """Labels for the identity fields that HARD-REJECT a resume, in report order."""
+    """Labels for the identity fields that reject a resume, in report order."""
 
 
 _IDENTITY_LABELS: tuple[tuple[str, str], ...] = (
@@ -58,50 +54,43 @@ _IDENTITY_LABELS: tuple[tuple[str, str], ...] = (
     ("lora_alpha", "LoRA alpha"),
     ("lora_dropout", "LoRA dropout"),
     ("cfg_dropout", "caption dropout"),
-    # Incoming config, but moments come from the bundle: changing it continues a mismatched trajectory.
+    # Changing these continues the restored optimizer moments on a mismatched trajectory.
     ("flow_shift", "timestep shift"),
     ("weighting_scheme", "loss weighting scheme"),
     ("snr_gamma", "min-SNR gamma"),
     ("lr_scheduler", "learning-rate schedule"),
     ("lr_warmup_steps", "learning-rate warmup"),
-    # Built before RNG restore; a change continues the old sampler on a different image sequence.
+    # The sampler is built before RNG restore, so a change alters the image sequence.
     ("seed", "random seed"),
     ("cache_latents", "latent caching"),
     ("cache_mode", "latent cache path"),
-    # UNSLOTH_DIFFUSION_NO_LATENT_CACHE or an over-budget cache changes the mode; crop streams differ.
     ("cache_variants", "cached crop variants"),
     ("center_crop", "centre cropping"),
     ("random_flip", "random flipping"),
-    # Buckets change canvases and batch order; a pre-field manifest trained square (_LEGACY_IDENTITY_DEFAULTS).
     ("bucketing", "aspect ratio buckets"),
-    # TF32 changes numerics mid-trajectory; off is the strict-reproducibility mode.
     ("enable_tf32", "TF32 matmuls"),
-    # Batch, accumulation and clip norm all change the trajectory the restored moments were produced on.
     ("train_batch_size", "batch size"),
-    # Every rank draws train_batch_size images: the GPU count scales the global batch and the sampler's stream.
+    # Each rank draws train_batch_size images, so GPU count scales the global batch.
     ("world_size", "GPU count"),
     ("gradient_accumulation_steps", "gradient accumulation"),
     ("max_grad_norm", "gradient clipping"),
-    # Trainers crop to this before the restored sampler sees anything; a 1024 bundle could finish at 768.
     ("resolution", "training resolution"),
     ("precision", "mixed precision"),
     ("base_precision", "base precision"),
-    # Record actual base precision: fp8/mxfp8 can fall back to bf16, so the request would look clean.
+    # fp8/mxfp8 can fall back to bf16, so the requested precision is not enough.
     ("base_precision_effective", "resolved base precision"),
-    # int8 is the W8A8 base or torchao weight-only (UNSLOTH_DIFFUSION_INT8_TRAIN=weight-only): different base math,
-    # one name.
+    # int8 is W8A8 or torchao weight-only (UNSLOTH_DIFFUSION_INT8_TRAIN=weight-only): different base math.
     ("base_int8_kernel", "int8 base kernel"),
-    # LoRAEMA uses the INCOMING decay with restored shadows, so a change makes a hybrid EMA.
+    # LoRAEMA applies the incoming decay to restored shadows.
     ("ema_decay", "EMA decay"),
 )
-# Unknown on either side means "cannot tell", which must not be reported as a mismatch.
+# Unknown on either side means "cannot tell", not a mismatch.
 _OPTIONAL_IDENTITY_FIELDS = frozenset(
     {
         "base_revision",
         "dataset_fingerprint",
         "lora_dropout",
         "cfg_dropout",
-        # Missing only in older manifests; that reads as cannot-tell, not as a mismatch.
         "ema_decay",
         "flow_shift",
         "weighting_scheme",
@@ -120,36 +109,28 @@ _OPTIONAL_IDENTITY_FIELDS = frozenset(
         "world_size",
         "gradient_accumulation_steps",
         "max_grad_norm",
-        # Known only to the DiT trainer; unknown means cannot-tell, leaving route preflight and SDXL alone.
         "base_precision_effective",
         "base_int8_kernel",
         "base_dit",
         "base_dit_revision",
     }
 )
-# Bundle side only: None means cannot tell; a bundle predating world_size trained on one GPU.
+# Bundle side only: values implied by manifests that predate the field.
 _LEGACY_IDENTITY_DEFAULTS: dict[str, Any] = {"bucketing": "off", "world_size": 1}
 
 
 def _revision_is_comparable(value: Any) -> bool:
-    """Only Hub rev-<sha> is a hard identity; local dir-<hash> is advisory, as touching it changes it."""
+    """Only Hub rev-<sha> is comparable; a local dir-<hash> changes when touched."""
     return isinstance(value, str) and value.startswith("rev-")
 
 
 def _revision_repo(identity: "CheckpointIdentity") -> str:
-    """Bundles from before mirrors existed lack base_revision_repo, so this falls back to base_model."""
+    """Older bundles lack base_revision_repo, so fall back to base_model."""
     return str(getattr(identity, "base_revision_repo", None) or identity.base_model or "").lower()
 
 
 @dataclass(frozen = True)
 class CheckpointIdentity:
-    """What a checkpoint was trained as. Two bundles are interchangeable only when every field here
-    agrees, so resuming can never continue a FLUX run into an SDXL adapter, or feed rank-16
-    moments to a rank-32 optimizer. ``base_revision`` and ``dataset_fingerprint`` are optional:
-    the first is resolved from the local Hub cache and reads ``unresolved`` when the repo has not
-    been fetched yet, the second is only known once the dataset has been walked. Either being
-    unknown skips that comparison rather than failing it."""
-
     family: str
     base_model: str
     lora_target_modules: tuple[str, ...]
@@ -162,19 +143,18 @@ class CheckpointIdentity:
     base_revision: Optional[str] = None
     dataset_fingerprint: Optional[str] = None
     lora_dropout: Optional[float] = None
-    # The DiT loop draws rng.random() per sample while this is > 0, so a change diverges the RNG.
+    # The DiT loop draws rng.random() per sample while this is > 0.
     cfg_dropout: Optional[float] = None
-    # Optional so a bundle from before these were recorded reads unknown, not mismatched.
+    # None means the manifest predates the field.
     flow_shift: Optional[str] = None
     weighting_scheme: Optional[str] = None
-    # Text, not float: None DISABLES min-SNR and must stay distinct from "not recorded".
+    # Text: None disables min-SNR and must stay distinct from "not recorded".
     snr_gamma: Optional[str] = None
     lr_scheduler: Optional[str] = None
     lr_warmup_steps: Optional[int] = None
     seed: Optional[int] = None
-    # Booleans as text ("on"/"off"): None is reserved for a manifest that predates the field.
     cache_latents: Optional[str] = None
-    # Resolved, not requested; left None by the start route so the pre-eviction preflight skips it.
+    # Resolved, not requested; the start route leaves it None so preflight skips it.
     cache_mode: Optional[str] = None
     cache_variants: Optional[int] = None
     center_crop: Optional[str] = None
@@ -182,18 +162,14 @@ class CheckpointIdentity:
     bucketing: Optional[str] = None
     enable_tf32: Optional[str] = None
     train_batch_size: Optional[int] = None
-    # Data-parallel GPU count; set by the DiT trainer once the world is planned, None elsewhere (cannot tell).
     world_size: Optional[int] = None
     gradient_accumulation_steps: Optional[int] = None
-    # Text, so 0.0 (clipping disabled) is a value and None stays "not recorded".
     max_grad_norm: Optional[str] = None
-    # Text: 0.0 means EMA off; None is reserved for a manifest that predates the field.
     ema_decay: Optional[str] = None
-    # Set by the DiT trainer once it knows whether fp8/mxfp8 took; None elsewhere reads as cannot-tell.
     base_precision_effective: Optional[str] = None
-    # "w8a8" or "weight-only" for an int8 base, set by the DiT trainer; None elsewhere and in older bundles.
+    # "w8a8" or "weight-only" for an int8 base, set by the DiT trainer; None otherwise and in older bundles.
     base_int8_kernel: Optional[str] = None
-    # Gated bases fetch from an ungated mirror with different SHAs, so record which repo.
+    # Gated bases may be fetched from an ungated mirror with different SHAs.
     base_revision_repo: Optional[str] = None
     base_dit: Optional[str] = None
     base_dit_revision: Optional[str] = None
@@ -211,7 +187,6 @@ class CheckpointIdentity:
             "lora_target_modules": list(self.lora_target_modules),
             "lora_rank": int(self.lora_rank),
             "lora_alpha": int(self.lora_alpha),
-            # LoRA constructor input; changing it alters the forward pass that restored moments were built on.
             "lora_dropout": self.lora_dropout,
             "cfg_dropout": self.cfg_dropout,
             "flow_shift": self.flow_shift,
@@ -236,13 +211,11 @@ class CheckpointIdentity:
             "base_int8_kernel": self.base_int8_kernel,
             "precision": self.precision,
             "base_precision": self.base_precision,
-            # Resolution is a hard identity: trainers crop to it, so loadable tensors alone are not a resume.
             "resolution": int(self.resolution),
         }
 
     @classmethod
     def from_dict(cls, data: Any) -> Optional["CheckpointIdentity"]:
-        """Rebuild identity from a manifest; None for anything unreadable instead of raising."""
         if not isinstance(data, dict):
             return None
         try:
@@ -291,13 +264,10 @@ class CheckpointIdentity:
             return None
 
     def with_dataset(self, fingerprint: Optional[str]) -> "CheckpointIdentity":
-        """A copy carrying the dataset fingerprint, filled in once the images are known."""
         return replace(self, dataset_fingerprint = fingerprint)
 
     def mismatch_reason(self, other: "CheckpointIdentity") -> Optional[str]:
-        """Why ``other`` (the incoming request) cannot continue ``self`` (the checkpoint), or None
-        when they are compatible. Reports the FIRST difference so the message names one concrete
-        thing to change."""
+        """Reason `other` (the incoming request) cannot continue `self` (the checkpoint), or None."""
         mine, theirs = self.as_dict(), other.as_dict()
         for field, label in _IDENTITY_LABELS:
             a, b = mine.get(field), theirs.get(field)
@@ -305,14 +275,14 @@ class CheckpointIdentity:
                 a = _LEGACY_IDENTITY_DEFAULTS[field]
             if a in (None, "") and field == "base_dit" and b not in (None, ""):
                 a = default_base_dit(self)
-            # None or "" is cannot tell, not falsy: a 0.0 lora_dropout must not be skipped.
+            # None or "" means cannot tell; a 0.0 must still be compared.
             if field in _OPTIONAL_IDENTITY_FIELDS and (a in (None, "") or b in (None, "")):
                 continue
             if field == "base_revision" and not (
                 _revision_is_comparable(a) and _revision_is_comparable(b)
             ):
                 continue
-            # SHAs are comparable only within one repo: an ungated mirror has different SHAs.
+            # SHAs are comparable only within one repo.
             if field == "base_revision" and _revision_repo(self) != _revision_repo(other):
                 continue
             if field == "base_dit_revision" and not (
@@ -344,7 +314,6 @@ def _optional_str(value: Any) -> Optional[str]:
 
 
 def _optional_float(value: Any) -> Optional[float]:
-    """Rounded float, or None when unreadable or predating the field; None is cannot tell."""
     if value is None:
         return None
     try:
@@ -353,13 +322,12 @@ def _optional_float(value: Any) -> Optional[float]:
         return None
 
 
-# Families whose scheduler bakes a static shift into ``sigmas`` (no dynamic shifting, shift != 1): Z-Image's 3 / 6.
+# Families whose scheduler bakes a static shift into sigmas.
 _STATIC_SHIFT_FAMILIES = frozenset({"z-image"})
 
 
 def _flow_shift_key(value: Any, family: str = "") -> str:
-    """None keeps the "1.0" earlier builds wrote. Numbers changed meaning only on static-shift
-    families, so only those get a new token (older checkpoints are refused there)."""
+    """None keeps the "1.0" earlier builds wrote; numbers changed meaning on static-shift families."""
     if value is None:
         return "1.0"
     if isinstance(value, str):
@@ -370,20 +338,18 @@ def _flow_shift_key(value: Any, family: str = "") -> str:
 
 
 def _snr_gamma_key(value: Any) -> str:
-    """Comparable min-SNR token; None disables weighting, so it is a value, not an unknown."""
+    """None disables weighting, so it is a value, not an unknown."""
     number = _optional_float(value)
     return "off" if number is None else f"{number}"
 
 
 def _flag_key(value: Any) -> Optional[str]:
-    """A boolean as a comparable token, so False is a value and None stays "not recorded"."""
     if value is None:
         return None
     return "on" if bool(value) else "off"
 
 
 def _optional_int(value: Any) -> Optional[int]:
-    """An int, or None for anything unreadable. Same "cannot tell" as _optional_float."""
     if value is None or isinstance(value, bool):
         return None
     try:
@@ -399,7 +365,7 @@ def _render(value: Any) -> str:
 
 
 def dataset_fingerprint(pairs: Any) -> str:
-    """Never raises; built from file name, byte size and caption, so moving the dataset folder keeps it."""
+    """Uses file names, not full paths, so moving the dataset folder keeps it."""
     parts: list[str] = []
     for entry in pairs or ():
         try:
@@ -411,33 +377,31 @@ def dataset_fingerprint(pairs: Any) -> str:
     return f"ds-{len(parts)}-{digest[:24]}"
 
 
-# Enough to tell images apart without reading a huge dataset before the GPU model is evicted.
 _PROBE_BYTES = 65536
 
 
 def _content_probe(path: Any) -> str:
-    """Hashes the head and tail, not the whole file: size alone missed same-length in-place overwrites."""
+    """Size alone misses same-length in-place overwrites."""
     try:
         size = os.path.getsize(path)
         digest = hashlib.sha256()
         with open(path, "rb") as handle:
             digest.update(handle.read(_PROBE_BYTES))
             if size > _PROBE_BYTES:
-                # Covers every byte past the head, so a same-length replacement sharing a head is detected.
                 handle.seek(max(_PROBE_BYTES, size - _PROBE_BYTES))
                 digest.update(handle.read(_PROBE_BYTES))
-    # ValueError: open() rejects an embedded NUL rather than raising OSError.
+    # open() raises ValueError for an embedded NUL.
     except (OSError, ValueError):
         return "?"
     return f"{size}-{digest.hexdigest()[:16]}"
 
 
 def _resolve_lora_targets(cfg: Any) -> tuple[str, ...]:
-    """Imported lazily: the DiT trainer imports this module at load time, so the edge must be deferred."""
+    """Lazy import: the DiT trainer imports this module at load time."""
     configured = tuple(cfg.lora_target_modules)
     if str(getattr(cfg, "resolved_family", "") or "").strip().lower() == "sdxl":
         return configured
-    # Not wrapped: a generic fallback would make the route fingerprint differ from the trainer's.
+    # Not wrapped: a fallback would make the route fingerprint differ from the trainer's.
     from core.training.diffusion_dit_trainer import _SPECS, _select_lora_targets
 
     spec = _SPECS.get(cfg.resolved_family)
@@ -447,27 +411,24 @@ def _resolve_lora_targets(cfg: Any) -> tuple[str, ...]:
 
 
 def with_cache_mode(identity: "CheckpointIdentity", used_cache: bool) -> "CheckpointIdentity":
-    """Records the cache path actually taken, since cached and in-loop runs draw different RNG streams."""
+    """Cached and in-loop runs draw different RNG streams."""
     return replace(identity, cache_mode = "cached" if used_cache else "in-loop")
 
 
 def with_world_size(identity: "CheckpointIdentity", world: Any) -> "CheckpointIdentity":
-    """Records the data-parallel GPU count after its fallbacks; a resume at another count changes the global batch."""
     return replace(identity, world_size = max(1, int(world or 1)))
 
 
 def with_resolved_base_precision(
     identity: "CheckpointIdentity", resolved: Any
 ) -> "CheckpointIdentity":
-    """Records the precision actually used: fp8 or mxfp8 can fall back to bf16 with just a warning."""
     value = str(resolved or "").strip().lower()
     if not value:
-        return identity  # nothing resolved; leave it unknown rather than asserting a value
+        return identity
     return replace(identity, base_precision_effective = value)
 
 
 def with_int8_kernel(identity: "CheckpointIdentity", w8a8: bool) -> "CheckpointIdentity":
-    """Records which int8 base trained: a resume must not switch W8A8 and torchao weight-only under one name."""
     return replace(identity, base_int8_kernel = "w8a8" if w8a8 else "weight-only")
 
 
@@ -486,9 +447,7 @@ def default_base_dit(identity: "CheckpointIdentity") -> Optional[str]:
 def with_resolved_dit(
     identity: "CheckpointIdentity", repo: Any, subfolder: Any
 ) -> "CheckpointIdentity":
-    """Records the loaded DiT and revision; same-shape dev/distilled DiTs differ only here."""
     from core.training.diffusion_train_extras import source_revision
-
     revision = source_revision(repo)
     return replace(
         identity,
@@ -498,13 +457,12 @@ def with_resolved_dit(
 
 
 def with_resolved_revision(identity: "CheckpointIdentity", base_model: Any) -> "CheckpointIdentity":
-    """Re-read after the load, always: from_pretrained can refresh refs/main past the pre-load commit."""
+    """Call after the load: from_pretrained can move refs/main past the pre-load commit."""
     from core.training.diffusion_train_extras import source_revision
 
     resolved = source_revision(base_model)
     if not _revision_is_comparable(resolved) or resolved == identity.base_revision:
         return identity
-    # The repo travels with the revision: a SHA cannot be compared without the repo that produced it.
     return replace(identity, base_revision = resolved, base_revision_repo = str(base_model or ""))
 
 
@@ -515,12 +473,11 @@ def identity_for_config(
     resolved_targets: Optional[tuple[str, ...]] = None,
     kind: str = "image",
 ) -> CheckpointIdentity:
-    """base_precision is the requested mode, not what auto resolves to, since no model is loaded yet."""
     from core.training.diffusion_train_common import effective_mixed_precision
     from core.training.diffusion_train_extras import source_revision
 
     targets = tuple(resolved_targets) if resolved_targets else _resolve_lora_targets(cfg)
-    # base_model stays canonical; only the revision pair follows the repo the weights come from.
+    # base_model stays canonical; the revision fields follow the repo the weights come from.
     fetch_base_model = str(getattr(cfg, "fetch_base_model", None) or cfg.base_model or "")
     return CheckpointIdentity(
         family = str(getattr(cfg, "resolved_family", "") or ""),
@@ -534,7 +491,7 @@ def identity_for_config(
             getattr(cfg, "flow_shift", None), str(getattr(cfg, "resolved_family", "") or "")
         ),
         weighting_scheme = str(getattr(cfg, "weighting_scheme", "") or "none"),
-        # Only the SDXL loop applies min-SNR, so a flow-matching run records "cannot tell" rather than the unused default.
+        # Only the SDXL loop applies min-SNR.
         snr_gamma = (
             _snr_gamma_key(getattr(cfg, "snr_gamma", None))
             if str(getattr(cfg, "resolved_family", "") or "sdxl") == "sdxl"
@@ -553,12 +510,10 @@ def identity_for_config(
         gradient_accumulation_steps = int(getattr(cfg, "gradient_accumulation_steps", 0) or 0),
         max_grad_norm = f"{round(float(getattr(cfg, 'max_grad_norm', 0.0) or 0.0), 6)}",
         ema_decay = f"{round(float(getattr(cfg, 'ema_decay', 0.0) or 0.0), 6)}",
-        # EFFECTIVE precision: pre-Ampere resolves bf16 to fp16.
         precision = effective_mixed_precision(cfg),
         base_precision = str(getattr(cfg, "base_precision", "") or ""),
         resolution = int(cfg.resolution),
         kind = kind,
-        # Revision of the repo actually FETCHED: the canonical one may not be cached.
         base_revision = source_revision(fetch_base_model),
         base_revision_repo = fetch_base_model,
         dataset_fingerprint = dataset_fingerprint(dataset_pairs) if dataset_pairs else None,
@@ -566,19 +521,17 @@ def identity_for_config(
 
 
 def capture_rng_state(streams: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """Never raises. Trainer-owned random.Random streams are not in module random state, so passed in."""
+    """Never raises; trainer-owned random.Random streams must be passed in."""
     payload: dict[str, Any] = {
         "python": _random_state_to_json(random.getstate()),
         "streams": {},
         "numpy": None,
-        # One backend's device generator says nothing on another; the resume preflight reads this.
         "accelerator": _rng_accelerator(),
     }
     for name, stream in (streams or {}).items():
         try:
             payload["streams"][str(name)] = _random_state_to_json(stream.getstate())
         except Exception:  # noqa: BLE001 -- a stream we cannot read simply is not restored
-            # If it cannot be handed back, keep it on disk: deleting may lose another run's only resume state.
             continue
     try:
         import numpy as np
@@ -602,10 +555,9 @@ def capture_rng_state(streams: Optional[dict[str, Any]] = None) -> dict[str, Any
                 for i, state in enumerate(torch.cuda.get_rng_state_all()):
                     tensors[f"torch_cuda_{i}"] = state
             except Exception:  # noqa: BLE001 -- one device erroring loses the whole capture
-                # All or nothing on CUDA: a CPU-only state would resume with a freshly seeded CUDA generator.
+                # All or nothing: a CPU-only state would resume with a freshly seeded CUDA generator.
                 tensors = {}
         elif _xpu_available():
-            # XPU noise lives in the XPU generator, so capture it; same all-or-nothing rule as CUDA.
             try:
                 for i, state in enumerate(torch.xpu.get_rng_state_all()):
                     tensors[f"torch_xpu_{i}"] = state
@@ -621,8 +573,6 @@ def restore_rng_state(
     tensors: Optional[dict[str, Any]] = None,
     streams: Optional[dict[str, Any]] = None,
 ) -> None:
-    """Undo ``capture_rng_state``. Every part is independent and best-effort: a checkpoint written
-    on a 2-GPU box restored on a 1-GPU box still restores everything else."""
     payload = payload or {}
     state = _random_state_from_json(payload.get("python"))
     if state is not None:
@@ -664,15 +614,13 @@ def restore_rng_state(
         if cpu is not None:
             torch.set_rng_state(cpu.cpu().to(torch.uint8))
         if torch.cuda.is_available():
-            # Per device, not set_rng_state_all: that needs one state per visible device and restores
-            # nothing when fewer devices were visible at save time.
+            # set_rng_state_all needs one state per visible device, so restore per device.
             for i in range(torch.cuda.device_count()):
                 state = tensors.get(f"torch_cuda_{i}")
                 if state is None:
                     continue
                 torch.cuda.set_rng_state(state.cpu().to(torch.uint8), i)
         elif _xpu_available():
-            # Per device for the same reason as CUDA above: set_rng_state_all needs one state per visible device.
             for i in range(torch.xpu.device_count()):
                 state = tensors.get(f"torch_xpu_{i}")
                 if state is None:
@@ -683,7 +631,6 @@ def restore_rng_state(
 
 
 def _rng_accelerator() -> str:
-    """The backend whose device generator a capture holds: ``cuda``, ``xpu`` or ``cpu``."""
     try:
         import torch
         if torch.cuda.is_available():
@@ -694,8 +641,6 @@ def _rng_accelerator() -> str:
 
 
 def _xpu_available() -> bool:
-    """Guarded like ``resolve_train_device``'s probe: an uninitialised driver must not turn a
-    best-effort RNG capture into a raise."""
     try:
         import torch
         fn = getattr(getattr(torch, "xpu", None), "is_available", None)
@@ -705,8 +650,6 @@ def _xpu_available() -> bool:
 
 
 def _random_state_to_json(state: Any) -> Optional[list[Any]]:
-    """``random.Random.getstate()`` is ``(version, tuple[int, ...], gauss)``; JSON has no tuples, so
-    store it as nested lists."""
     try:
         version, keys, gauss = state
         return [int(version), [int(k) for k in keys], gauss]
@@ -742,7 +685,6 @@ def save_checkpoint(
     source_checkpoint: Optional[str | os.PathLike[str]] = None,
     preexisting: "Optional[Iterable[Any]]" = None,
 ) -> str:
-    """Hidden staging, one os.replace; discard_existing drops stale bundles; source_checkpoint gates reuse"""
     import torch
     from safetensors.torch import save_file
 
@@ -750,7 +692,6 @@ def save_checkpoint(
     if step < 0:
         raise ValueError("checkpoint step must be >= 0")
     if not adapter_state:
-        # An empty safetensors file fails bundle validation later; fail loudly at write time.
         raise ValueError("refusing to write a checkpoint with no adapter tensors")
     root = Path(output_dir).expanduser()
     root.mkdir(parents = True, exist_ok = True)
@@ -759,7 +700,7 @@ def save_checkpoint(
         # Deleted only AFTER the new bundle is promoted, so a failed write keeps a checkpoint.
         doomed = list_checkpoints(root)
     else:
-        # Only THAT bundle counts: resuming checkpoint-10 beside checkpoint-15 must not reuse checkpoint-15.
+        # Reuse the existing bundle only when this run resumed from it.
         existing = root / f"{CHECKPOINT_PREFIX}{step}"
         if (
             source_checkpoint is not None
@@ -779,7 +720,6 @@ def save_checkpoint(
             _save_tensors(save_file, ema_state, staging / EMA_FILENAME)
             files["ema"] = EMA_FILENAME
         if optimizer is not None:
-            # torch.save: optimizer state mixes nested tensors and scalars, which safetensors cannot hold.
             _torch_save(torch, optimizer.state_dict(), staging / OPTIMIZER_FILENAME)
             files["optimizer"] = OPTIMIZER_FILENAME
             optimizer_class = optimizer_key(optimizer)
@@ -793,7 +733,7 @@ def save_checkpoint(
             rng_json = rng.get("json")
             rng_tensors = rng.get("tensors") or {}
             if not rng_tensors:
-                # capture_rng_state never raises; fail the WRITE instead of producing an unresumable bundle.
+                # capture_rng_state never raises, so fail the write here.
                 raise RuntimeError(
                     "the run's random-number state could not be captured, so this checkpoint "
                     "would not be resumable"
@@ -807,24 +747,22 @@ def save_checkpoint(
             "kind": identity.kind,
             "global_step": step,
             "target_steps": int(target_steps),
-            # Recorded so a future mid-accumulation checkpoint is a value change, not a format change.
             "micro_step": 0,
             "created_at": time.time(),
             "identity": identity.as_dict(),
             "sampler": sampler_state or None,
             "rng": rng_json,
             "ema_updates": int(ema_updates),
-            # UNSLOTH_DIFFUSION_FP32_OPTIM and host pick the optimizer; cross-loaded state KeyErrors on step one.
+            # UNSLOTH_DIFFUSION_FP32_OPTIM and host pick the optimizer; another class's state can KeyError on step one.
             "optimizer_class": optimizer_class,
             # Optimizer state is keyed by POSITION; a traversal-order change silently rebinds moments.
             "optimizer_param_names": optimizer_param_names,
-            # Nested rather than merged, so a caller can never shadow a reserved key.
             "progress": dict(progress or {}),
             "files": files,
-            # Sizes catch truncation: torch.load then returns uninitialised memory as Adam moments.
+            # Sizes catch truncation, which torch.load can turn into uninitialised moments.
             "file_sizes": _file_sizes(staging, files),
         }
-        # LAST: the manifest is the completion marker, so nothing may be written after it.
+        # The manifest is the completion marker: write nothing after it.
         _write_text(staging / TRAINER_STATE_FILENAME, json.dumps(manifest, indent = 2))
         _fsync_dir(staging)
         final = _promote(staging, root, step)
@@ -832,11 +770,11 @@ def save_checkpoint(
         shutil.rmtree(staging, ignore_errors = True)
         raise
     for stale in doomed:
-        # _promote already replaced it, so removing it here would delete the new checkpoint.
+        # _promote already replaced this path with the new checkpoint.
         if stale != final:
             shutil.rmtree(stale, ignore_errors = True)
     _prune_staging(root)
-    # Pin the source bundle too, else pruning can leave the original run with no resume point.
+    # Pin the source bundle too, or pruning can leave the original run with no resume point.
     prune_checkpoints(
         root,
         keep = save_total_limit,
@@ -848,14 +786,12 @@ def save_checkpoint(
 
 
 def optimizer_key(optimizer: Any) -> str:
-    """A stable name for an optimizer implementation, e.g. ``bitsandbytes.optim.adamw.AdamW8bit``.
-    Fused vs non-fused torch AdamW share a class and a state layout, so they compare equal."""
     cls = type(optimizer)
     return f"{getattr(cls, '__module__', '?')}.{getattr(cls, '__qualname__', cls.__name__)}"
 
 
 def _save_tensors(save_file: Any, state: dict[str, Any], path: Path) -> None:
-    """safetensors rejects shared storage, so every entry is detached and cloned onto CPU."""
+    """safetensors rejects shared storage, so clone every entry."""
     payload = {
         str(k): v.detach().to("cpu", copy = True).contiguous()
         for k, v in (state or {}).items()
@@ -871,7 +807,6 @@ def _torch_save(torch: Any, obj: Any, path: Path) -> None:
 
 
 def _file_sizes(staging: Path, files: dict[str, str]) -> dict[str, int]:
-    """``{role: bytes}`` for everything already written into the staging dir."""
     sizes: dict[str, int] = {}
     for role, name in files.items():
         try:
@@ -886,8 +821,7 @@ def _write_text(path: Path, text: str) -> None:
     _fsync_file(path)
 
 
-# errno meaning "cannot fsync this handle here". EBADF is a deliberate tradeoff: Windows
-# also maps real FlushFileBuffers failures to it (see _fsync_file).
+# fsync unsupported on this handle; Windows also reports real flush failures as EBADF.
 _FSYNC_UNSUPPORTED = frozenset(
     code
     for code in (
@@ -899,9 +833,8 @@ _FSYNC_UNSUPPORTED = frozenset(
 
 
 def _fsync_file(path: Path) -> None:
-    """Real fsync errors raise, but Windows EBADF is swallowed; the per-file size check backstops it."""
     try:
-        # O_RDWR, not O_RDONLY: Windows' _commit maps to FlushFileBuffers, which needs write access on the handle.
+        # O_RDWR: Windows FlushFileBuffers needs write access on the handle.
         fd = os.open(str(path), os.O_RDWR)
     except OSError:
         return
@@ -930,19 +863,18 @@ def _fsync_dir(path: Path) -> None:
 
 
 def _promote(staging: Path, root: Path, step: int) -> Path:
-    """os.replace cannot overwrite a directory, so the occupant is moved aside and kept, not deleted; if the swap-aside fails, the save fails."""
+    """os.replace cannot overwrite a directory, so the occupant is moved aside first."""
     final = root / f"{CHECKPOINT_PREFIX}{step}"
     displaced: Optional[Path] = None
     if final.exists():
         displaced = root / f"{_STAGING_PREFIX}replaced-{step}-{uuid.uuid4().hex[:8]}"
         os.replace(final, displaced)
-        # os.replace does NOT restamp the directory, so a moved-aside bundle looked long-abandoned on arrival; stamp it with the swap time.
+        # os.replace does not restamp the directory; its age must count from the swap.
         with contextlib.suppress(OSError):
             os.utime(displaced, None)
     try:
         os.replace(staging, final)
     except OSError:
-        # Restore the moved-aside copy before raising, else the run has no checkpoint at all.
         if displaced is not None:
             with contextlib.suppress(OSError):
                 os.replace(displaced, final)
@@ -951,19 +883,18 @@ def _promote(staging: Path, root: Path, step: int) -> Path:
     return final
 
 
-# The step is in the name so an orphan can be handed back to its slot: stale means a promotion killed mid-swap, replaced a bundle a later write displaced.
+# stale: a promotion killed mid-swap; replaced: a bundle displaced by a later write.
 _STALE_SLOT = re.compile(r"^(?:stale|replaced)-(\d+)-")
 _REPLACED_SLOT = re.compile(r"^replaced-(\d+)-")
 
 
 def _prune_staging(root: Path) -> None:
-    """Empty-slot stale orphan is the previous bundle moved aside: restore, never delete. replaced orphans are never abandoned work; only cleanup retires them."""
+    """A stale orphan whose slot is empty is restored, not deleted."""
     try:
         entries = list(root.glob(f"{_STAGING_PREFIX}*"))
     except OSError:
         return
 
-    # Newest first, so a stacked slot gets its immediate predecessor back.
     def _written_at(path: Path) -> float:
         try:
             return path.stat().st_mtime
@@ -977,14 +908,13 @@ def _prune_staging(root: Path) -> None:
         shutil.rmtree(entry, ignore_errors = True)
 
 
-# A read in the _promote swap window moves the old bundle back, failing the writer os.replace and losing the checkpoint; only replaced entries wait.
+# Recovering during a _promote swap would make the writer's os.replace fail.
 _LIVE_REPLACEMENT_GRACE_SECONDS = 5.0
 
 
 def _recover_orphaned_slots(
     root: Path, *, min_age: float = _LIVE_REPLACEMENT_GRACE_SECONDS
 ) -> None:
-    """Never deletes; hands stale orphans back to empty slots, newest first, because filesystem order would restore an older branch adapter, optimizer and RNG."""
     try:
         entries = list(root.glob(f"{_STAGING_PREFIX}*"))
     except OSError:
@@ -1000,12 +930,12 @@ def _recover_orphaned_slots(
     for entry in sorted(entries, key = _written_at, reverse = True):
         in_flight_shape = _REPLACED_SLOT.match(entry.name[len(_STAGING_PREFIX) :]) is not None
         if in_flight_shape and min_age > 0 and (now - _written_at(entry)) < min_age:
-            continue  # possibly a promotion in flight; leave it to the writer
+            continue
         _recover_orphaned_slot(root, entry)
 
 
 def _recover_orphaned_slot(root: Path, entry: Path) -> bool:
-    """Stale bundles to leave alone: already handed back, or a failed hand-back is kept as the only copy."""
+    """True means the entry must not be deleted, even when the hand-back failed."""
     match = _STALE_SLOT.match(entry.name[len(_STAGING_PREFIX) :])
     if match is None:
         return False
@@ -1015,19 +945,18 @@ def _recover_orphaned_slot(root: Path, entry: Path) -> bool:
     try:
         os.replace(entry, slot)
     except OSError:
-        # Leaving it on disk still beats deleting the only copy of the run's last resumable state.
         pass
     return True
 
 
 def _retire_replaced_slots(root: Path, *, restore: bool) -> None:
-    """restore=True hands each displaced bundle back to its emptied slot; restore=False drops them, since the adapter they belong to was just overwritten."""
+    """restore=False drops displaced bundles because their adapter was just overwritten."""
     try:
         entries = list(root.glob(f"{_STAGING_PREFIX}replaced-*"))
     except OSError:
         return
 
-    # Sort newest first per slot: restoring by uuid order revived an older branch's optimizer state.
+    # Newest first: uuid order could restore an older branch's optimizer state.
     def _written_at(path: Path) -> float:
         try:
             return path.stat().st_mtime
@@ -1050,7 +979,6 @@ def _retire_replaced_slots(root: Path, *, restore: bool) -> None:
 
 
 def _source_bundle_path(root: Path, source_checkpoint) -> Optional[Path]:
-    """The bundle this run resumed from, when it lives in ``root``. None otherwise."""
     if not source_checkpoint:
         return None
     try:
@@ -1074,10 +1002,10 @@ def prune_checkpoints(
     also_protect: Optional[Path] = None,
     preexisting: "Optional[Iterable[Any]]" = None,
 ) -> None:
-    """Only bundles this run wrote count toward keep; preexisting and protected ones are never pruned, since deleting them is irreversible."""
+    """Only bundles this run wrote count toward keep; preexisting and protected ones are never pruned."""
     if keep <= 0:
         return
-    # Identity, not pathname: a run can overwrite an existing slot, and excluding it as pre-existing would exceed the limit once per overwritten slot.
+    # Compare identity, not path: a run can overwrite a pre-existing slot.
     kept_from_before: set[Path] = set()
     for entry in preexisting or ():
         if isinstance(entry, tuple):
@@ -1090,24 +1018,13 @@ def prune_checkpoints(
     survivors = [c for c in list_checkpoints(output_dir) if c not in kept_from_before]
     for pinned in (protect, also_protect):
         if pinned is not None and pinned in survivors:
-            # It occupies one of the kept slots whether or not it sorted into the top `keep`.
             survivors = [c for c in survivors if c != pinned]
             keep = max(0, keep - 1)
     for stale in survivors[keep:]:
         shutil.rmtree(stale, ignore_errors = True)
 
 
-def clear_checkpoints(output_dir: str | os.PathLike[str]) -> None:
-    """Remove every ``checkpoint-<N>`` bundle in ``output_dir``. Used when a fresh (non-resumed) run
-    takes over an output directory that an earlier run of the same name left checkpoints in."""
-    root = Path(output_dir).expanduser()
-    for stale in list_checkpoints(root):
-        shutil.rmtree(stale, ignore_errors = True)
-    _retire_replaced_slots(root, restore = False)
-
-
 def resumed_into_this_dir(cfg: Any, output_dir: "str | os.PathLike[str]") -> bool:
-    """True only if the resume source lives in output_dir; an API resume from A into a reused B gives False, so B's foreign bundles are cleared."""
     source = getattr(cfg, "resume_from_checkpoint", None)
     if not source:
         return False
@@ -1120,7 +1037,7 @@ def resumed_into_this_dir(cfg: Any, output_dir: "str | os.PathLike[str]") -> boo
 
 
 def snapshot_checkpoints(output_dir: str | os.PathLike[str]) -> list[tuple[Path, Optional[tuple]]]:
-    """Taken before the first write: a path cannot tell a pre-existing bundle from one written over it."""
+    """Take before the first write: a path cannot tell an old bundle from one written over it."""
     return [(path, _bundle_identity(path)) for path in list_checkpoints(output_dir)]
 
 
@@ -1131,7 +1048,6 @@ def retire_own_checkpoints(
     resumed_here: bool = True,
     keep_completed: bool = False,
 ) -> None:
-    """Retire finished bundles, optionally keeping them outside automatic resume discovery."""
     root = Path(output_dir).expanduser()
     if keep_completed:
         previous = _preexisting_checkpoint_identities(preexisting)
@@ -1141,7 +1057,6 @@ def retire_own_checkpoints(
             if not resumed_here or not _is_preexisting_checkpoint(path, previous)
         ]
         if candidates:
-            # Named like the samples folders, so archives sort by date; outside the resume scan.
             stamp = time.strftime("%Y%m%d-%H%M%S")
             archive = root / f"completed-checkpoints-{stamp}-{uuid.uuid4().hex[:6]}"
             archive.mkdir()
@@ -1171,7 +1086,7 @@ def retire_own_checkpoints(
 def discard_preexisting_checkpoints(
     output_dir: str | os.PathLike[str], preexisting: "Iterable[Any]"
 ) -> None:
-    """A fresh retrain that stops with save drops older bundles, which would outrank its lower-step save; a run that resumed here never calls this."""
+    """Drops older bundles, which would outrank a fresh run's lower-step save; never call if resumed here."""
     root = Path(output_dir).expanduser()
     keep: dict[Path, Optional[tuple]] = {}
     for entry in preexisting:
@@ -1181,14 +1096,13 @@ def discard_preexisting_checkpoints(
         else:
             keep[Path(entry)] = _bundle_identity(Path(entry))
     for stale in list_checkpoints(root):
-        # Identity, not pathname: a bundle this run wrote over an old one is this run's; deleting it would throw away the stop checkpoint the user asked for.
+        # Identity, not pathname: a bundle this run wrote over an old one must survive.
         if stale in keep and keep[stale] == _bundle_identity(stale):
             shutil.rmtree(stale, ignore_errors = True)
     _retire_replaced_slots(root, restore = False)
 
 
 def discard_named_checkpoints(paths: "Iterable[Any]") -> None:
-    """Used when a killed child never ran its cleanup; removes exactly the bundles the parent saw written and hands back the slots they displaced."""
     roots: set[Path] = set()
     for value in paths:
         if not value:
@@ -1198,7 +1112,7 @@ def discard_named_checkpoints(paths: "Iterable[Any]") -> None:
         except (TypeError, ValueError):
             continue
         if checkpoint_step(path) < 0:
-            continue  # not a bundle path; never delete something we cannot name
+            continue
         roots.add(path.parent)
         shutil.rmtree(path, ignore_errors = True)
     for root in roots:
@@ -1206,10 +1120,8 @@ def discard_named_checkpoints(paths: "Iterable[Any]") -> None:
 
 
 def _preexisting_checkpoint_identities(preexisting: "Iterable[Any]") -> dict[Path, Optional[tuple]]:
-    """Map pre-run bundle paths to identities so replaced slots are treated as new writes."""
     keep: dict[Path, Optional[tuple]] = {}
     for entry in preexisting:
-        # A bare path (an older caller) keeps the pathname-only behaviour for that entry.
         if isinstance(entry, tuple):
             path, identity = entry
             keep[Path(path)] = identity
@@ -1223,28 +1135,25 @@ def _is_preexisting_checkpoint(path: Path, keep: dict[Path, Optional[tuple]]) ->
 
 
 def clear_own_checkpoints(output_dir: str | os.PathLike[str], preexisting: "Iterable[Any]") -> None:
-    """Removes only bundles this run wrote, identified by the pre-run snapshot, never the resume source."""
     keep = _preexisting_checkpoint_identities(preexisting)
     for stale in list_checkpoints(output_dir):
         if _is_preexisting_checkpoint(stale, keep):
             continue
         shutil.rmtree(stale, ignore_errors = True)
-    # Restore the displaced original: identity matching cannot keep a replacement bundle it overwrote.
+    # Identity matching cannot keep an original this run overwrote, so restore it.
     _retire_replaced_slots(Path(output_dir).expanduser(), restore = True)
 
 
 def _bundle_identity(path: Path) -> Optional[tuple]:
-    """Manifest start time tells a bundle from one written over its path; an unreadable manifest gives None, which compares equal and is left alone."""
     try:
         manifest = json.loads((path / TRAINER_STATE_FILENAME).read_text(encoding = "utf-8"))
     except (OSError, ValueError):
         return None
-    # created_at is the completion marker, so it differs between two writes at the same step.
+    # created_at differs between two writes at the same step.
     return (manifest.get("created_at"), manifest.get("global_step"))
 
 
 def checkpoint_step(path: Path) -> int:
-    """The step encoded in a ``checkpoint-<N>`` directory name, or -1."""
     name = path.name
     if not name.startswith(CHECKPOINT_PREFIX):
         return -1
@@ -1256,8 +1165,6 @@ def checkpoint_step(path: Path) -> int:
 
 
 def list_checkpoints(output_dir: str | os.PathLike[str]) -> list[Path]:
-    """Every ``checkpoint-<N>`` directory under ``output_dir``, newest step first. Does not
-    validate; use ``read_checkpoint`` / ``latest_valid_checkpoint`` for that."""
     root = Path(output_dir).expanduser()
     try:
         found = [p for p in root.glob(f"{CHECKPOINT_PREFIX}*") if p.is_dir()]
@@ -1267,7 +1174,7 @@ def list_checkpoints(output_dir: str | os.PathLike[str]) -> list[Path]:
 
 
 def read_checkpoint(path: str | os.PathLike[str]) -> Optional[dict[str, Any]]:
-    """Every gate a resume needs: manifest parses, step matches the name, all listed files parse; a mid-write staging dir fails since manifest is written last."""
+    """The manifest is written last, so a mid-write staging dir fails."""
     directory = Path(path).expanduser()
     if not directory.is_dir():
         return None
@@ -1305,7 +1212,7 @@ def read_checkpoint(path: str | os.PathLike[str]) -> Optional[dict[str, Any]]:
             return None
         expected_size = sizes.get(role)
         if isinstance(expected_size, int) and not isinstance(expected_size, bool):
-            # Absent on a bundle written before sizes were recorded, which skips the check rather than failing it.
+            # Bundles written before sizes were recorded skip this check.
             try:
                 if (directory / name).stat().st_size != expected_size:
                     return None
@@ -1315,7 +1222,7 @@ def read_checkpoint(path: str | os.PathLike[str]) -> Optional[dict[str, Any]]:
 
 
 def _valid_state_file(path: Path, require_tensor: bool = True) -> bool:
-    """Catches everything: a deflate-corrupt member can raise zlib.error, which the LLM validator misses."""
+    """A deflate-corrupt member can raise zlib.error, which the LLM validator misses."""
     from core.training.resume import _valid_state_file as _validate
     try:
         return _validate(path, require_tensor = require_tensor)
@@ -1329,8 +1236,8 @@ def latest_valid_checkpoint(
     not_after: Optional[float] = None,
     usable: "Optional[Callable[[Path, dict], bool]]" = None,
 ) -> Optional[tuple[Path, dict]]:
-    """Bundles outside the run's start and end times are skipped, since runs can share one output dir."""
-    # Killed mid-swap leaves the only bundle under the stale name; recover it into empty slots only.
+    """Runs can share one output dir, so bundles outside the run's time window are skipped."""
+    # A kill mid-swap leaves the only bundle under the stale name.
     _recover_orphaned_slots(Path(output_dir).expanduser())
     for candidate in list_checkpoints(output_dir):
         manifest = read_checkpoint(candidate)
@@ -1348,10 +1255,9 @@ def latest_valid_checkpoint(
                 created = float(manifest.get("created_at") or 0.0)
             except (TypeError, ValueError):
                 created = 0.0
-            # A bundle with created_at 0.0 predates the field, so the upper bound must not fence it out.
+            # created_at 0.0 means the field is missing, so the upper bound must not exclude it.
             if created and created > float(not_after):
                 continue
-        # An extra gate for callers whose answer PINS the bundle it names.
         if usable is not None and not usable(candidate, manifest):
             continue
         return candidate, manifest
@@ -1359,7 +1265,6 @@ def latest_valid_checkpoint(
 
 
 def iter_valid_checkpoints(output_dir: str | os.PathLike[str]) -> "list[tuple[Path, dict]]":
-    """Every complete bundle, newest first, since the preflight's stricter checks may reject the newest."""
     _recover_orphaned_slots(Path(output_dir).expanduser())
     found: list[tuple[Path, dict]] = []
     for candidate in list_checkpoints(output_dir):
@@ -1369,14 +1274,12 @@ def iter_valid_checkpoints(output_dir: str | os.PathLike[str]) -> "list[tuple[Pa
     return found
 
 
-# Run statuses that can never be continued, with the reason shown in the UI.
 _UNRESUMABLE_STATUS = {
     "completed": "This run finished its full step count, so there is nothing left to train.",
     "running": "This run is still training.",
 }
 
 
-# Listing-only memo of passing _assert_loadable verdicts, keyed on the stat of every state file.
 # Files touched within the settle window are not kept: a coarse mtime can hide a same-size rewrite.
 _LOADABLE_PASSES: "OrderedDict[str, tuple]" = OrderedDict()
 _LOADABLE_PASSES_MAX = 512
@@ -1385,7 +1288,6 @@ _LOADABLE_PASSES_LOCK = threading.Lock()
 
 
 def _loadable_key(path: Path, manifest: dict[str, Any]) -> Optional[tuple]:
-    """Identity of every file _assert_loadable reads, or None when one cannot be stat'ed."""
     files = manifest.get("files")
     if not isinstance(files, dict):
         return None
@@ -1432,7 +1334,6 @@ def _assert_loadable_cached(path: Path, manifest: dict[str, Any]) -> bool:
 
 
 def _fully_loadable(path: Path, manifest: dict[str, Any]) -> bool:
-    """Header scan is not enough; the required state and a real torch.load must also succeed."""
     try:
         _assert_required_state(path, manifest)
         _assert_optimizer_buildable(path, manifest)
@@ -1444,7 +1345,7 @@ def _fully_loadable(path: Path, manifest: dict[str, Any]) -> bool:
 def _source_checkpoint_bundle(
     source_checkpoint, source_created_at: Optional[float] = None
 ) -> Optional[tuple[Path, dict[str, Any]]]:
-    """Reads the source bundle when a resumed run wrote none; a pathname is not identity, so a source_created_at mismatch is refused (skipped if absent)."""
+    """A pathname is not identity, so a source_created_at mismatch is refused."""
     if not source_checkpoint:
         return None
     try:
@@ -1459,10 +1360,8 @@ def _source_checkpoint_bundle(
             written = float(manifest.get("created_at") or 0.0)
         except (TypeError, ValueError):
             written = 0.0
-        # Not the bundle this run resumed: something replaced the slot after the fact.
         if not written or abs(written - float(source_created_at)) > 1e-6:
             return None
-    # read_checkpoint is only a header scan, so check full loadability before advertising.
     if not _fully_loadable(candidate, manifest):
         return None
     return (candidate, manifest)
@@ -1478,7 +1377,7 @@ def describe_resume_state(
     source_created_at: Optional[float] = None,
     total_steps: Optional[int] = None,
 ) -> dict[str, Any]:
-    """Never raises; mirrors can_resume_run rules. A deleted or unreadable output dir reports nothing to resume."""
+    """Never raises; mirrors can_resume_run rules."""
     blank: dict[str, Any] = {
         "can_resume": False,
         "checkpoint_step": None,
@@ -1493,7 +1392,6 @@ def describe_resume_state(
     try:
         root = Path(str(output_dir)).expanduser()
         if not root.is_dir():
-            # A new output dir that died before its first save never existed, so the fallback must check it.
             recovered = _source_checkpoint_bundle(source_checkpoint, source_created_at)
             if recovered is None:
                 return {
@@ -1506,11 +1404,10 @@ def describe_resume_state(
                 root,
                 not_before = started_at,
                 not_after = ended_at,
-                # The path is sent back as explicit, so it must actually load.
                 usable = _fully_loadable,
             )
         if found is None and source_checkpoint:
-            # A resumed run that died before its first save has a source older than started_at: read it directly, not by widening the fence that hides unrelated runs.
+            # The source is older than started_at: read it directly, since widening the fence exposes unrelated runs.
             found = _source_checkpoint_bundle(source_checkpoint, source_created_at)
     except OSError:
         return blank
@@ -1528,7 +1425,6 @@ def describe_resume_state(
         return {**blank, "resume_blocked_reason": reason}
     path, manifest = found
     step = int(manifest.get("global_step") or 0)
-    # The record's own total_steps wins; the manifest's copy covers a record written before that field existed.
     target = int(total_steps or manifest.get("target_steps") or 0)
     if target and step >= target:
         return {
@@ -1549,7 +1445,7 @@ def describe_resume_state(
 
 
 def resolve_resume_dir(path_value: str) -> Path:
-    """Confines a client-supplied resume path to the outputs root; escapes raise ResumeError."""
+    """Confines a client-supplied path to the outputs root."""
     from core.training.resume import normalize_resume_output_dir
     from utils.paths import outputs_root
 
@@ -1561,29 +1457,26 @@ def resolve_resume_dir(path_value: str) -> Path:
             # Don't leak server paths from the containment resolver's message.
             message = "Resume checkpoint must be inside Unsloth outputs."
         raise ResumeError(message) from error
-    # Read first, then gate: reading local disk is not the leak, returning it is; gating first probes /auth-check on a prefer-local request that ruled out network.
     if resolved.resolve(strict = False) == outputs_root().resolve(strict = False):
-        # Named like a bundle, is not one, and holds no bundles either: the original message is the accurate one.
         raise ResumeError(
             f"'{path_value}' is the outputs folder itself, not a training run inside it."
         )
     return resolved
 
 
-# Not read from the manifest: an adapter-only bundle that lists fewer roles passed preflight and died after the GPU model was evicted.
+# Not read from the manifest, since an incomplete bundle would then pass preflight.
 _TRAINER_RNG_STREAMS: tuple[str, ...] = ("loop", "variant")
 
 _REQUIRED_STATE: tuple[tuple[str, str], ...] = (
     ("adapter", "the trained LoRA weights"),
     ("optimizer", "the optimizer moments"),
     ("scheduler", "the learning-rate schedule position"),
-    # Trainers draw latents and timesteps from torch on resume; missing RNG state changes the stream.
+    # Resume needs RNG state: trainers draw latents and timesteps from torch, so without it the stream changes.
     ("rng", "the random-number generator state"),
 )
 
 
 def _assert_required_state(path: Path, manifest: dict[str, Any]) -> None:
-    """Refuse a bundle missing state the trainer treats as mandatory, BEFORE teardown."""
     files = manifest.get("files")
     listed = files if isinstance(files, dict) else {}
     missing = [
@@ -1591,19 +1484,19 @@ def _assert_required_state(path: Path, manifest: dict[str, Any]) -> None:
         for role, label in _REQUIRED_STATE
         if not isinstance(listed.get(role), str) or not listed.get(role)
     ]
-    # Sampler is required for image bundles (the child refuses without one), optional for other kinds.
+    # The child refuses an image bundle without sampler state.
     if str(manifest.get("kind") or "image") == "image" and not isinstance(
         manifest.get("sampler"), dict
     ):
         missing.append("the dataset sampler position")
-    # restore_rng_state is best-effort per part, so check both random.Random streams exist.
+    # restore_rng_state is best-effort, so check both streams here.
     rng_manifest = manifest.get("rng")
     saved_streams = rng_manifest.get("streams") if isinstance(rng_manifest, dict) else None
     if not isinstance(saved_streams, dict) or not all(
         isinstance(saved_streams.get(name), (list, tuple)) for name in _TRAINER_RNG_STREAMS
     ):
         missing.append("the trainer's random-number streams")
-    # CUDA/XPU swap reseeds RNG; only a known mismatch counts, so older bundles still resume.
+    # Only a known mismatch counts, so older bundles still resume.
     saved_accel = rng_manifest.get("accelerator") if isinstance(rng_manifest, dict) else None
     if isinstance(saved_accel, str) and saved_accel and saved_accel != _rng_accelerator():
         missing.append(
@@ -1625,8 +1518,7 @@ def _join_clauses(items: list[str]) -> str:
 
 
 def _assert_optimizer_buildable(path: Path, manifest: dict[str, Any]) -> None:
-    """Refuse only provably unbuildable AdamW8bit moments (no bitsandbytes, or fp32 override),
-    before teardown; import-free, so no CUDA context; other cases left to the child."""
+    """Import-free, so no CUDA context is created; unprovable cases are left to the child."""
     saved = manifest.get("optimizer_class")
     if not isinstance(saved, str) or "bitsandbytes" not in saved:
         return
@@ -1634,11 +1526,8 @@ def _assert_optimizer_buildable(path: Path, manifest: dict[str, Any]) -> None:
     if os.environ.get("UNSLOTH_DIFFUSION_FP32_OPTIM", "") in ("1", "true"):
         reason = "UNSLOTH_DIFFUSION_FP32_OPTIM forces plain torch AdamW on this host"
     else:
-        try:
-            import importlib.util
-            if importlib.util.find_spec("bitsandbytes") is None:
-                reason = "bitsandbytes is not installed on this host"
-        except (ImportError, ValueError):
+        from utils.bnb_stand_in import low_bit_support
+        if not low_bit_support().eight_bit_optimizer:
             reason = "bitsandbytes is not installed on this host"
     if reason is None:
         return
@@ -1650,7 +1539,7 @@ def _assert_optimizer_buildable(path: Path, manifest: dict[str, Any]) -> None:
 
 
 def _assert_loadable(path: Path, manifest: dict[str, Any]) -> None:
-    """Opens each state file for real, since the header scan passes pickles that torch.load refuses."""
+    """The header scan passes pickles that torch.load refuses."""
     loaded = LoadedCheckpoint(path = path, manifest = manifest)
     files = manifest.get("files")
     for role in (files or {}) if isinstance(files, dict) else ():
@@ -1662,7 +1551,6 @@ def _assert_loadable(path: Path, manifest: dict[str, Any]) -> None:
                 if role == "rng" and not (
                     isinstance(state, dict) and state.get("torch_cpu") is not None
                 ):
-                    # An RNG file without torch state restores nothing: every latent, noise and timestep draws from torch.
                     raise ResumeError(
                         f"'{path.name}' carries no torch random-number state, so the run "
                         "would continue on a different random stream. Resume from an earlier "
@@ -1678,7 +1566,6 @@ def _assert_loadable(path: Path, manifest: dict[str, Any]) -> None:
 
 
 def recorded_resume_targets(path_value: Any) -> Optional[tuple[str, ...]]:
-    """LoRA targets recorded by the bundle a resume would continue, else None. Never raises."""
     try:
         root = resolve_resume_dir(str(path_value))
         explicit = read_checkpoint(root) if checkpoint_step(root) >= 0 else None
@@ -1693,8 +1580,7 @@ def recorded_resume_targets(path_value: Any) -> Optional[tuple[str, ...]]:
 
 
 def recorded_base_precision(path_value: Any) -> tuple[bool, Optional[str]]:
-    """(found, precision): whether a resume would continue a readable bundle, and the base precision that bundle
-    actually trained on (None when it predates the field). Never raises."""
+    """(found, precision); precision is None when the bundle predates the field."""
     try:
         root = resolve_resume_dir(str(path_value))
         explicit = read_checkpoint(root) if checkpoint_step(root) >= 0 else None
@@ -1709,9 +1595,7 @@ def recorded_base_precision(path_value: Any) -> tuple[bool, Optional[str]]:
 
 
 def recorded_int8_resume_kernel(path_value: Any) -> Optional[str]:
-    """The int8 base kernel ("w8a8" / "weight-only") a resumed bundle trained on, or None when it is unreadable or
-    did not train int8. A bundle without ``base_precision_effective`` counts as int8 when it requested int8, and one
-    without ``base_int8_kernel`` trained weight-only (both records postdate weight-only int8). Never raises."""
+    """An int8 bundle without base_int8_kernel trained weight-only."""
     try:
         root = resolve_resume_dir(str(path_value))
         explicit = read_checkpoint(root) if checkpoint_step(root) >= 0 else None
@@ -1731,7 +1615,6 @@ def recorded_int8_resume_kernel(path_value: Any) -> Optional[str]:
 
 
 def recorded_bucketing(path_value: str) -> bool:
-    """Whether the resumed bundle trained bucketed (pre-field or unreadable: False; preflight_resume refuses)."""
     try:
         root = resolve_resume_dir(path_value)
     except ResumeError:
@@ -1748,9 +1631,9 @@ def recorded_bucketing(path_value: str) -> bool:
 def preflight_resume(
     path_value: str, *, identity: CheckpointIdentity, target_steps: int
 ) -> tuple[str, int]:
-    """Runs before the resident model is evicted, so a rejected resume keeps the pipeline; a None dataset_fingerprint skips that compare until images are known."""
+    """Runs before the resident model is evicted; a None dataset_fingerprint skips that compare."""
     root = resolve_resume_dir(path_value)
-    # An adapter dir can be named like a bundle; explicit only when it IS a valid bundle.
+    # An adapter dir can be named like a bundle.
     explicit = read_checkpoint(root) if checkpoint_step(root) >= 0 else None
     candidates: list[tuple[Path, dict]]
     if explicit is not None:
@@ -1767,13 +1650,12 @@ def preflight_resume(
             "No complete training checkpoint was found for this run, so there is nothing to "
             "resume from. Start a new run instead."
         )
-    # The newest bundle may fail torch.load while an older retained one is good; keep scanning.
     first_error: Optional[ResumeError] = None
     for path, manifest in candidates:
         try:
             return _validated_resume(path, manifest, identity, target_steps)
         except ResumeError as exc:
-            # "Already at the target" is terminal; falling past it would retrain completed work.
+            # Falling past an already-complete bundle would retrain completed work.
             if getattr(exc, "terminal", False):
                 raise
             if first_error is None:
@@ -1783,7 +1665,6 @@ def preflight_resume(
 
 
 def _terminal(error: ResumeError) -> ResumeError:
-    """Final refusal of the request, not a damaged bundle: the scan must not walk past it."""
     error.terminal = True  # type: ignore[attr-defined]
     return error
 
@@ -1791,7 +1672,6 @@ def _terminal(error: ResumeError) -> ResumeError:
 def _validated_resume(
     path: Path, manifest: dict[str, Any], identity: CheckpointIdentity, target_steps: int
 ) -> tuple[str, int]:
-    """The full per-bundle gate: identity, required state, and a real load of every file."""
     saved = CheckpointIdentity.from_dict(manifest.get("identity"))
     if saved is None:
         raise ResumeError(
@@ -1801,13 +1681,12 @@ def _validated_resume(
     reason = saved.mismatch_reason(identity)
     if reason:
         raise ResumeError(reason)
-    # After the identity gate, so a mismatched bundle still fails fast on the cheap check.
     _assert_required_state(path, manifest)
     _assert_optimizer_buildable(path, manifest)
     _assert_loadable(path, manifest)
     step = int(manifest.get("global_step") or 0)
     if target_steps and step >= int(target_steps):
-        # Terminal: the newest bundle is not wrong, so the scan must stop rather than offer an older one.
+        # The scan must stop here rather than offer an older bundle.
         raise _terminal(
             ResumeError(
                 f"This checkpoint is already at step {step} of {int(target_steps)}, so there "
@@ -1819,8 +1698,6 @@ def _validated_resume(
 
 @dataclass
 class LoadedCheckpoint:
-    """A validated bundle, with its tensors read lazily so a preflight never pays for them."""
-
     path: Path
     manifest: dict[str, Any]
 
@@ -1843,7 +1720,7 @@ class LoadedCheckpoint:
 
     @property
     def optimizer_param_names(self) -> Optional[list[str]]:
-        """Trainable names in optimizer order; None on older bundles, which skip the check."""
+        """None on older bundles."""
         value = self.manifest.get("optimizer_param_names")
         if not isinstance(value, list) or not value:
             return None
@@ -1856,7 +1733,6 @@ class LoadedCheckpoint:
 
     @property
     def running_loss(self) -> float:
-        """Loss total accumulated up to step, so a resumed run's average covers the whole run."""
         try:
             return float(self.progress.get("running_loss") or 0.0)
         except (TypeError, ValueError):
@@ -1885,14 +1761,12 @@ class LoadedCheckpoint:
         role: str,
         device: str = "cpu",
     ) -> dict[str, Any]:
-        """The safetensors bundle for ``role`` (``adapter`` / ``ema``), or {}."""
         from safetensors.torch import load_file
-
         path = self._file(role)
         return load_file(str(path), device = device) if path is not None else {}
 
     def torch_state(self, role: str) -> Optional[Any]:
-        """Loads weights_only=True: resume path is client-supplied, so no pickled code may run."""
+        """The resume path is client-supplied, so no pickled code may run."""
         import torch
 
         path = self._file(role)
@@ -1903,8 +1777,7 @@ class LoadedCheckpoint:
 
 
 def _refuse_pickle_on_old_torch(torch: Any, path: Path) -> None:
-    """Same rule as unsloth/import_fixes.py::refuse_pickle_checkpoint_on_old_torch (diffusion never
-    imports unsloth): torch < 2.6 runs code hidden in a .pt even with weights_only = True."""
+    """Matches unsloth/import_fixes.py: torch < 2.6 can run pickled code even with weights_only = True."""
     try:
         from packaging.version import Version
         old = Version(str(torch.__version__).split("+")[0]).release[:2] < (2, 6)
@@ -1919,8 +1792,6 @@ def _refuse_pickle_on_old_torch(torch: Any, path: Path) -> None:
 
 
 def load_checkpoint(path: str | os.PathLike[str]) -> LoadedCheckpoint:
-    """Open a bundle that ``preflight_resume`` already accepted. Raises ResumeError if it became
-    unreadable in between (a concurrent delete, a half-mounted volume)."""
     directory = Path(path).expanduser()
     manifest = read_checkpoint(directory)
     if manifest is None:

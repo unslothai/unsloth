@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm single-frame H3 encoder lowering (causal Conv3d -> Conv2d of the last tap). CPU only; ROCm is mocked."""
-
 from __future__ import annotations
 
 import pytest
@@ -170,7 +168,7 @@ def test_other_vae_classes_untouched(rocm):
 
 @pytest.mark.parametrize("int8_env", [None, "1"])
 def test_rocm_fast_path_takes_decoder_levers_only(rocm, monkeypatch, int8_env):
-    # ROCm: no INT8 decoder (no libdevice.rint on HIP, even when forced) and no fused encoder: encode keeps the lowering
+    # ROCm: no INT8 decoder (HIP lacks libdevice.rint, even if forced) and no fused encoder.
     if int8_env is None:
         monkeypatch.delenv(H.H3_VAE_INT8_ENV, raising = False)
     else:
@@ -199,7 +197,6 @@ def test_this_suite_imports_its_own_tree():
 
 
 def test_rocm_max_tier_on_a_consumer_card_keeps_float16_accumulation_off(rocm, monkeypatch):
-    """ROCm max: the decoder levers, never the CUDA-only float16 accumulation; the decode scope holds it OFF."""
     monkeypatch.delenv(H.H3_VAE_INT8_ENV, raising = False)
     monkeypatch.delenv(H.FP16_ACCUM_DISABLE_ENV, raising = False)
     scopes = []

@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Model loading's repeated full gc.collect() passes stop only after a pass that really ran and found nothing.
-
-CPython's gc.collect() returns 0 without collecting while another thread's collection is in progress, so a
-plain `collected == 0` check can end the loop before any pass ran and leave the garbage it was meant to free.
-The release sites call unsloth/_gc_passes.collect_garbage, which also checks the full-collection stats.
-CPU only: the helper is loaded on its own and the release statements are sliced out of the sources with ast."""
-
 from __future__ import annotations
 
 import ast
@@ -19,7 +12,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1] / "unsloth"
-# file -> number of release sites (load, get_peft_model, patch_peft_model, post_patch)
+# Release sites per file: load, get_peft_model, patch_peft_model, post_patch.
 SITES = {
     "models/vision.py": 5,
     "models/llama.py": 4,
@@ -84,8 +77,7 @@ def test_every_release_site_uses_the_helper(rel, count):
 
 @pytest.mark.parametrize("rel,index", CASES)
 def test_a_pass_skipped_for_another_threads_collection_does_not_end_it(rel, index):
-    # Thread A is inside a collection, blocked in a finalizer, when the release starts. Its first
-    # gc.collect() returns 0 without collecting; stopping there would leave our garbage behind.
+    # A's blocked finalizer makes our first gc.collect() return 0 without collecting.
     statement = _release_statements(rel)[index]
     code = compile(ast.Module([statement], []), rel, "exec")
     helper = _load_helper()
@@ -106,7 +98,6 @@ def test_a_pass_skipped_for_another_threads_collection_does_not_end_it(rel, inde
     flushes = []
 
     def clean_gpu_cache():
-        # Thread A finishes during the first flush, between our first and second pass.
         release.set()
         a.join(30)
         flushes.append(1)
@@ -125,7 +116,6 @@ def test_a_pass_skipped_for_another_threads_collection_does_not_end_it(rel, inde
         for _ in range(5):
             Ours()
         exec(code, namespace)
-        # Skipped, then found ours, then quiet; the cache is flushed after each.
         assert len(flushes) == 3
         assert not any(type(o) is Ours for o in real_gc.get_objects())
     finally:
@@ -136,7 +126,7 @@ def test_a_pass_skipped_for_another_threads_collection_does_not_end_it(rel, inde
 
 
 class _FakeGC:
-    """`script` items: an int or None is what a pass that runs returns; "skip" returns 0 without collecting."""
+    """ "skip" returns 0 without collecting; an int or None means the pass ran."""
 
     def __init__(
         self,
@@ -167,7 +157,7 @@ class _FakeGC:
         ([5, 0, 7], 2),
         ([0, 9, 9], 1),
         ([4, 2, 1], 3),
-        ([None, None, None], 3),  # gc.collect swapped for `lambda: None`
+        ([None, None, None], 3),
         (["skip", 0, 9], 2),
         (["skip", "skip", "skip"], 3),
     ],

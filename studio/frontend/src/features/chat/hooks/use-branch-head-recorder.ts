@@ -7,7 +7,7 @@ import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { writeBranchHead } from "../utils/branch-head";
 import { isThreadIncognito } from "../utils/chat-history-storage";
 
-// empty threads are loading; `incognito` changes when a temporary chat gets its persistent id.
+// `incognito` dep reruns on persist.
 export function useBranchHeadRecorder(): void {
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const headId = useAuiState(({ thread }) => thread.messages.at(-1)?.id);

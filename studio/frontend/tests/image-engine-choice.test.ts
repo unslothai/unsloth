@@ -48,7 +48,6 @@ test("the select offers Auto, Diffusers and Native, and shows only for a GGUF na
   assert.equal(engineSelectVisible(ggufOnDiffusers), true);
   assert.equal(engineSelectVisible({ ...ggufOnDiffusers, native_engine_eligible: false }), false);
   assert.equal(engineSelectVisible({ loaded: false }), false);
-  // An older backend sends no eligibility.
   assert.equal(engineSelectVisible({ loaded: true, engine: "diffusers" }), false);
   assert.equal(engineSelectVisible(null), false);
 });
@@ -75,9 +74,7 @@ test("the choice is remembered per checkpoint and Auto forgets it", () => {
   choices = withEngineChoice(choices, key, "auto");
   assert.deepEqual(choices, { "other|b.gguf": "diffusers" });
   assert.deepEqual(readEngineChoices(), { "other|b.gguf": "diffusers" });
-  // No key, nothing stored.
   assert.deepEqual(withEngineChoice(choices, "", "sd_cpp"), choices);
-  // Junk in storage reads as no choice.
   storage.setItem("unsloth:images:engine-by-model", JSON.stringify({ a: "vulkan", b: 3, c: "sd_cpp" }));
   assert.deepEqual(readEngineChoices(), { c: "sd_cpp" });
   storage.setItem("unsloth:images:engine-by-model", "not json");
@@ -101,7 +98,6 @@ test("the LoRA note offers a plain reload once Speed=Auto compiled LoRA off", ()
   assert.equal(offersCompiledLoraReload(compiled), true);
   assert.equal(offersCompiledLoraReload({ ...compiled, lora_after_reload: false }), false);
   assert.equal(offersCompiledLoraReload({ ...compiled, supports_lora: true }), false);
-  // An older backend sends no field.
   assert.equal(offersCompiledLoraReload({ loaded: true, supports_lora: false }), false);
   assert.equal(offersCompiledLoraReload({ loaded: false, lora_after_reload: true }), false);
 });
@@ -110,7 +106,6 @@ test("the LoRA note offers a native reload only where it would turn LoRA on", ()
   assert.equal(offersNativeLoraReload(ggufOnDiffusers), true);
   assert.equal(offersNativeLoraReload({ ...ggufOnDiffusers, lora_via_native: false }), false);
   assert.equal(offersNativeLoraReload({ ...ggufOnDiffusers, supports_lora: true }), false);
-  // The server pin would ignore the reload's pick.
   assert.equal(offersNativeLoraReload({ ...ggufOnDiffusers, engine_forced: "diffusers" }), false);
   assert.equal(offersNativeLoraReload({ loaded: false }), false);
 });
@@ -119,7 +114,6 @@ test("the LoRA slot names why LoRA is off when no reload note applies", () => {
   const reason = "LoRAs are not applied to a whole-pipeline SDXL GGUF. Load the .safetensors checkpoint to use LoRAs.";
   const noNative = { ...ggufOnDiffusers, lora_via_native: false, lora_unavailable_reason: reason };
   assert.equal(loraUnavailableNote(noNative), reason);
-  // A server pin suppresses the native reload note, so the reason shows instead.
   assert.equal(loraUnavailableNote({ ...ggufOnDiffusers, engine_forced: "diffusers", lora_unavailable_reason: reason }), reason);
   assert.equal(loraUnavailableNote({ ...ggufOnDiffusers, lora_unavailable_reason: reason }), null);
   assert.equal(loraUnavailableNote({ loaded: true, supports_lora: false, lora_after_reload: true }), null);
@@ -179,8 +173,7 @@ test("a staged pick snapshots its resolved engine for both the plan and the load
     source,
     /if \(!advanced\.engine && sendsEngine\(opts\.kind, opts\.filename\)\) \{\s*advanced = \{ \.\.\.advanced, engine: engineFor\(repoId, opts, advanced\) \?\? "auto" \};\s*\}\s*if \(source !== "hub" && !downloadOnly\)/,
   );
-  // "auto" in the snapshot omits the field, so an untouched load stays byte-identical, and a later select edit
-  // cannot leak into it.
+  // "auto" omits the field, so a later select edit cannot leak into the snapshot.
   assert.equal(engineRequestField("auto"), undefined);
 });
 
@@ -199,15 +192,13 @@ test("a native load drops the precision and component files the native routes re
   assert.equal(native.text_encoder_quant, undefined);
   assert.equal(native.text_encoder_file, undefined);
   assert.equal(native.vae_file, undefined);
-  // Everything else, LoRAs included (the point of the reload), is carried.
   assert.deepEqual(native.loras, advanced.loras);
   assert.equal(native.speed_mode, "eager");
-  // Auto, diffusers, or a server pin to diffusers (which ignores the pick) keep the values.
+  // A server pin to diffusers ignores the pick, so the values are kept.
   assert.equal(nativeLoadAdvanced(advanced, undefined), advanced);
   assert.equal(nativeLoadAdvanced(advanced, "diffusers"), advanced);
   assert.equal(nativeLoadAdvanced(advanced, "sd_cpp", "diffusers"), advanced);
   assert.equal(nativeLoadAdvanced(advanced, "sd_cpp", "sd_cpp"), advanced);
-  // Applied to both the load and its plan.
   const source = readSrc("features/images/images-page.tsx");
   assert.equal(
     source.match(/const advanced = nativeLoadAdvanced\(\s*picked,\s*engineFor\(repoId, opts, picked\),\s*engineSelection\.current\.forced,/g)?.length,
@@ -227,9 +218,7 @@ test("an explicit choice is persisted from any accepted loaded status, not only 
   const stored = rememberLoadedEngine({}, explicit);
   assert.deepEqual(stored, { "org/klein-GGUF|klein-Q4.gguf": "sd_cpp" });
   assert.deepEqual(readEngineChoices(), stored);
-  // Unchanged: the same object, so nothing re-renders.
   assert.equal(rememberLoadedEngine(stored, explicit), stored);
-  // An unloaded status and a non-GGUF never write or clear.
   assert.equal(rememberLoadedEngine(stored, { loaded: false }), stored);
   assert.equal(rememberLoadedEngine(stored, { ...explicit, model_kind: "pipeline" }), stored);
   const source = readSrc("features/images/images-page.tsx");
@@ -250,7 +239,6 @@ test("a resident load that reports Auto clears the stored explicit choice: the l
   const cleared = rememberLoadedEngine(stored, auto);
   assert.deepEqual(cleared, { "other|x.gguf": "diffusers" });
   assert.deepEqual(readEngineChoices(), cleared);
-  // Nothing stored for it: unchanged, no write.
   assert.equal(rememberLoadedEngine(cleared, auto), cleared);
 });
 
@@ -262,13 +250,12 @@ test("a resident GGUF the page did not load gets a Reapply target from status", 
     kind: "pipeline",
     displayRepoId: "Shown",
   });
-  // Status names component files by basename only: reloading from it would drop them.
+  // Status gives only component basenames, so reloading from it would drop them.
   assert.equal(residentReloadTarget({ ...gguf, component_files: { vae: "ae.safetensors" } }), null);
   assert.equal(residentReloadTarget({ ...gguf, gguf_filename: null }), null);
   assert.equal(residentReloadTarget({ loaded: false }), null);
   const source = readSrc("features/images/images-page.tsx");
   assert.match(source, /const resident = residentReloadTarget\(\{[\s\S]{0,300}\}\);\s*if \(resident\) lastLoad\.current = resident;/);
-  // The Reapply button shows for that target too, not only for a pipeline.
   assert.match(source, /status\?\.loaded && \(canReapply \|\| residentReloadTarget\(status\) !== null\) &&/);
 });
 
@@ -280,14 +267,13 @@ test("an engine-changing reload is planned and staged, a same-engine Reapply loa
   const onNative = { ...onDiffusers, engine: "sd_cpp", resolved: { engine: { source: "explicit", requested: "sd_cpp" } } };
   assert.equal(reapplyChangesEngine("sd_cpp", onNative), false);
   assert.equal(reapplyChangesEngine("auto", onNative), true);
-  // A server pin ignores the pick; a pipeline has no engine choice.
   assert.equal(reapplyChangesEngine("sd_cpp", { ...onDiffusers, engine_forced: "diffusers" }), false);
   assert.equal(reapplyChangesEngine("sd_cpp", { ...onDiffusers, model_kind: "pipeline" }), false);
   assert.equal(reloadSource("unsloth/FLUX.2-klein-GGUF"), "hub");
   assert.equal(reloadSource("/models/klein"), "local");
   assert.equal(reloadSource("C:\\models\\klein"), "local");
   const source = readSrc("features/images/images-page.tsx");
-  // Both the note's native reload and an engine-changing Reapply go through loadOrStage, loading even under Download only.
+  // Both must go through loadOrStage and load even under Download only.
   assert.equal(source.match(/reloadSource\(l\.repoId\),?\s*undefined,\s*true,\s*undefined,\s*true,?\s*\)/g)?.length, 2);
   assert.match(source, /if \(reapplyChangesEngine\(engineChoice, status\)\) \{\s*void loadOrStage\(/);
   assert.match(source, /downloadSnapshot !== undefined \|\| \(!forceLoad && modelSelectionAction === "download"\)/);
@@ -297,12 +283,10 @@ test("Reapply resolves its target against the checkpoint status reports", () => 
   const own = { repoId: "org/A-GGUF", kind: "gguf" as const, filename: "a.gguf" };
   const onA = { loaded: true, model_kind: "gguf", repo_id: "org/A-GGUF", gguf_filename: "a.gguf" };
   assert.equal(reapplyTarget(own, onA), own);
-  // Another client replaced A with B: Reapply reloads B, never swaps back to A.
+  // Another client replaced A with B: Reapply must never swap back to A.
   const onB = { loaded: true, model_kind: "gguf", repo_id: "org/B-GGUF", gguf_filename: "b.gguf", base_repo: "org/B-base" };
   assert.deepEqual(reapplyTarget(own, onB), { repoId: "org/B-GGUF", kind: "gguf", filename: "b.gguf", displayRepoId: undefined, baseRepo: "org/B-base" });
-  // B is not reconstructable from status: nothing, rather than A.
   assert.equal(reapplyTarget(own, { ...onB, component_files: { vae: "ae.safetensors" } }), null);
-  // A pipeline matches by repo id alone; nothing resident keeps the page's own target.
   const pipe = { repoId: "org/P", kind: "pipeline" as const };
   assert.equal(reapplyTarget(pipe, { loaded: true, model_kind: "pipeline", repo_id: "org/P" }), pipe);
   assert.equal(reapplyTarget(own, { loaded: false }), own);
@@ -324,11 +308,9 @@ test("a reload of the resident GGUF keeps the base repo it was loaded with", () 
   assert.equal(seeded?.baseRepo, "org/custom-base");
   assert.equal(nativeReloadTarget(seeded, status)?.baseRepo, "org/custom-base");
   assert.equal(reapplyTarget(seeded, status)?.baseRepo, "org/custom-base");
-  // A target seeded without it (an older page, or status that named none then) picks it up from status.
   const bare = { repoId: "org/flux-gguf", kind: "gguf" as const, filename: "flux-Q4_K_M.gguf" };
   assert.deepEqual(nativeReloadTarget(bare, status), { ...bare, baseRepo: "org/custom-base" });
   assert.deepEqual(reapplyTarget(bare, status), { ...bare, baseRepo: "org/custom-base" });
-  // A base the page chose itself is kept, and a pipeline carries none.
   const own = { ...bare, baseRepo: "org/other-base" };
   assert.equal(reapplyTarget(own, status), own);
   const pipe = { repoId: "org/P", kind: "pipeline" as const };
@@ -343,7 +325,7 @@ test("a server pin never strips options: its native route falls back to diffuser
   for (const engine of [undefined, "auto", "diffusers", "sd_cpp"] as const) {
     assert.equal(nativeLoadAdvanced(advanced, engine, "sd_cpp", true), advanced, String(engine));
   }
-  // An explicit pick (refused, never swapped, when native cannot run) still drops them; a non-GGUF never does.
+  // An explicit pick is refused, never swapped, if native cannot run, so its options drop.
   assert.equal(nativeLoadAdvanced(advanced, "sd_cpp", null, true).text_encoder_quant, undefined);
   assert.equal(nativeLoadAdvanced(advanced, "sd_cpp", null, false), advanced);
   const source = readSrc("features/images/images-page.tsx");
@@ -361,13 +343,12 @@ test("a background load that fails reseeds the Engine select, like a refused sta
 test("a reload from status keeps the resident GGUF's base repo, on the load and the plan", () => {
   const gguf = { loaded: true, model_kind: "gguf", repo_id: "org/klein-GGUF", gguf_filename: "klein-Q4.gguf", base_repo: "org/custom-base" };
   assert.equal(residentReloadTarget(gguf)?.baseRepo, "org/custom-base");
-  // With no last load T has no baseRepo, so name it: the status-built target is the branch that carries one.
+  // With no last load, only the status-built target carries a baseRepo.
   assert.equal(nativeReloadTarget<{ repoId: string; baseRepo?: string }>(null, gguf)?.baseRepo, "org/custom-base");
   assert.equal("baseRepo" in (residentReloadTarget({ ...gguf, base_repo: null }) ?? {}), false);
   const source = readSrc("features/images/images-page.tsx");
   assert.equal(source.match(/base_repo: opts\.baseRepo,/g)?.length, 2);
   assert.equal(source.match(/displayRepoId: l\.displayRepoId, baseRepo: l\.baseRepo \}/g)?.length, 2);
-  // Carried into the next Reapply target.
   assert.match(source, /opts = \{ kind: opts\.kind, filename: opts\.filename, displayRepoId: opts\.displayRepoId, baseRepo: opts\.baseRepo \};/);
   assert.match(source, /displayRepoId: opts\.displayRepoId,\s*baseRepo: opts\.baseRepo,/);
 });
@@ -380,7 +361,6 @@ test("a CPU-only host hides the Diffusers engine choice and never sends a rememb
   assert.equal(hostEngineChoice("diffusers", cpu), "auto");
   assert.equal(engineRequestField(hostEngineChoice("diffusers", cpu)), undefined);
   assert.equal(hostEngineChoice("sd_cpp", cpu), "sd_cpp");
-  // GPU hosts and older backends that do not report the flag keep all three choices.
   for (const status of [gpu, { loaded: true, native_engine_eligible: true }, null]) {
     assert.equal(diffusersEngineOffered(status), true);
     assert.deepEqual(engineOptionsFor(status), ENGINE_OPTIONS);

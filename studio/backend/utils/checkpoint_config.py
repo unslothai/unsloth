@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The config of a checkpoint folder: its ``config.json``, or on MLX what a Mistral 5 release ships instead."""
-
 from __future__ import annotations
 
 import json
@@ -10,6 +8,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from loggers import get_logger
+from utils.scan_listing import scan_exists, scan_is_file
 
 logger = get_logger(__name__)
 
@@ -18,7 +17,6 @@ RELEASE_WEIGHTS = "consolidated.safetensors"
 
 
 def _release_reader() -> Optional[Callable]:
-    """unsloth_zoo's converter, None where no backend loads a release (not MLX, or an older unsloth_zoo)."""
     try:
         from utils.hardware import DeviceType, get_device
 
@@ -37,36 +35,34 @@ def reads_mistral_releases() -> bool:
 
 
 def mistral_release_config(root) -> dict:
-    """The config unsloth_zoo converts from the ``params.json`` of a Mistral 5 release, else {}."""
     root = Path(root)
     try:
-        if (root / "config.json").exists() or not (root / RELEASE_PARAMS).is_file():
+        if scan_exists(root / "config.json") or not scan_is_file(root / RELEASE_PARAMS):
             return {}
         read = _release_reader()
         config = read(root) if read else None
     except Exception as exc:
         logger.debug("Could not convert %s of %s: %s", RELEASE_PARAMS, root, exc)
         return {}
-    # The conversion names no class, and the chat checks go by its suffix.
+    # The conversion names no class, and chat checks go by its suffix.
     return {"architectures": ["Mistral5ForConditionalGeneration"], **config} if config else {}
 
 
 def read_checkpoint_config(root) -> Optional[dict]:
-    """None when the folder has no config or it is not an object. Raises OSError or ValueError on an unreadable one."""
+    """Raises OSError or ValueError on an unreadable config."""
     path = Path(root) / "config.json"
-    if not path.is_file():
+    if not scan_is_file(path):
         return mistral_release_config(root) or None
     config = json.loads(path.read_text(encoding = "utf-8"))
     return config if isinstance(config, dict) else None
 
 
 def holds_mistral_release(root) -> bool:
-    """Whether a release's shards are here too: numbered ones, as mlx-vlm skips a lone consolidated.safetensors."""
+    """Requires numbered shards: mlx-vlm skips a lone consolidated.safetensors."""
     return bool(mistral_release_config(root)) and any(
         shard.is_file() for shard in Path(root).glob("consolidated-*-of-*.safetensors")
     )
 
 
 def has_checkpoint_config(root) -> bool:
-    """Whether a folder of weights has the config they load with."""
-    return (Path(root) / "config.json").is_file() or holds_mistral_release(root)
+    return scan_is_file(Path(root) / "config.json") or holds_mistral_release(root)

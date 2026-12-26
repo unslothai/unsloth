@@ -1,9 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Tests Get-UvSafeRequirementsPath: uv splits -r on whitespace with no quoting, so a spaced
-# path must become space-free; only copies are marked temporary.
-# Run: pwsh -NoProfile -File tests/studio/test_uv_safe_requirements_path.ps1
+# Tests Get-UvSafeRequirementsPath. Run: pwsh -NoProfile -File tests/studio/test_uv_safe_requirements_path.ps1
 
 $ErrorActionPreference = "Stop"
 $installPath = [System.IO.Path]::Combine($PSScriptRoot, "..", "..", "install.ps1")
@@ -20,7 +18,7 @@ $fn = $ast.FindAll({ param($n)
 if ($fn.Count -ne 1) { throw "expected exactly one Get-UvSafeRequirementsPath in install.ps1, found $($fn.Count)" }
 Invoke-Expression $fn[0].Extent.Text
 
-# Captured, not stubbed, so the give-up warning is part of the contract.
+# Captured: the give-up warning is part of the contract.
 $script:Warnings = @()
 function substep { param([string]$Text, [string]$Colour) $script:Warnings += $Text }
 
@@ -50,13 +48,11 @@ try {
     Check "a spaced path never comes back containing a space" (-not $r2.Path.Contains(" "))
     Check "the space-free path carries the same content" ((Get-Content -Raw -LiteralPath $r2.Path).Trim() -eq "typer")
 
-    # Only a copy may be deleted. With 8.3 names the helper returns an alias of the user's file
-    # (Temporary = $false), so compare file identity, not spelling, on both branches.
+    # 8.3 aliases give Temporary = $false for the user's file: compare identity.
     function Test-SameUnderlyingFile([string]$a, [string]$b) {
         try {
             if ((Get-Item -LiteralPath $a -Force).FullName -eq (Get-Item -LiteralPath $b -Force).FullName) { return $true }
         } catch { return $false }
-        # Different strings can still be one file: write through one, read through the other.
         $probe = "typer-probe-" + [guid]::NewGuid().ToString("N")
         try {
             $original = Get-Content -Raw -LiteralPath $b
@@ -78,9 +74,8 @@ try {
             (Test-Path -LiteralPath $spaced) -and ((Get-Content -Raw -LiteralPath $spaced).Trim() -eq "typer"))
     }
 
-    # Every candidate unusable: the original comes back with a warning.
     $script:Warnings = @()
-    # .NET reads TMPDIR for GetTempPath off Windows, so it must be overridden too.
+    # Off Windows .NET reads TMPDIR.
     $savedTemp = $env:TEMP; $savedTmp = $env:TMP; $savedTmpDir = $env:TMPDIR
     try {
         $env:TEMP = $spacedDir
@@ -98,8 +93,7 @@ try {
     } finally {
         $env:TEMP = $savedTemp; $env:TMP = $savedTmp; $env:TMPDIR = $savedTmpDir
     }
-    # A failed copy returns the original as not temporary. Copy-Item fails before creating
-    # anything here, so the catch's cleanup of a partial copy is not exercised.
+    # Copy-Item fails before creating anything, so partial-copy cleanup is untested.
     $script:Warnings = @()
     $blocker = Join-Path $root "blocker"
     "not a directory" | Set-Content -LiteralPath $blocker
@@ -116,7 +110,6 @@ try {
     } finally {
         $env:TEMP = $savedTemp; $env:TMP = $savedTmp; $env:TMPDIR = $savedTmpDir
     }
-    # A relative temp path makes Join-Path throw, which under "Stop" would abort the install.
     $script:Warnings = @()
     $savedTemp = $env:TEMP; $savedTmp = $env:TMP; $savedTmpDir = $env:TMPDIR
     try {
@@ -133,7 +126,6 @@ try {
     } finally {
         $env:TEMP = $savedTemp; $env:TMP = $savedTmp; $env:TMPDIR = $savedTmpDir
     }
-    # Join-Path throws DriveNotFoundException for an unmapped drive; that must not abort either.
     $script:Warnings = @()
     $savedTemp = $env:TEMP; $savedTmp = $env:TMP; $savedTmpDir = $env:TMPDIR
     try {

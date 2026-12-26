@@ -4,6 +4,7 @@
 """unsloth-cli.py: --save_gguf, --push_gguf and --push_model export without --save_model."""
 
 import argparse
+import contextlib
 import importlib.util
 from pathlib import Path
 
@@ -63,6 +64,52 @@ def _export(is_mlx = False, **flags):
 )
 def test_each_export_flag_exports_on_its_own(flags, expected):
     assert [name for name, _, _ in _export(**flags)] == expected
+
+
+@pytest.mark.parametrize(
+    "quantization, exports",
+    [
+        ("q4_k_m", ["q4_k_m"]),
+        (["q4_k_m"], ["q4_k_m"]),
+        (["q4_k_m", "Q5_K_M"], [["q4_k_m", "Q5_K_M"]]),
+        (["q8_0", "q4_k_m"], ["q8_0", "q4_k_m"]),
+        (["bf16", "q4_k_m", "q5_k_m"], ["bf16", ["q4_k_m", "q5_k_m"]]),
+        (["q4_k_m", "q8_0", "q5_k_m"], ["q8_0", ["q4_k_m", "q5_k_m"]]),
+        (["q4_k_m", "q5_k_m", "q8_0"], [["q4_k_m", "q5_k_m"], "q8_0"]),
+        (["quantized", "q4_k_m"], [["quantized", "q4_k_m"]]),
+    ],
+)
+def test_types_made_by_llama_quantize_share_one_export(quantization, exports, capsys):
+    calls = _export(save_gguf = True, push_gguf = True, quantization = quantization)
+    for name in ("save_pretrained_gguf", "push_to_hub_gguf"):
+        assert [k["quantization_method"] for n, _, k in calls if n == name] == exports
+    assert calls[-1][0] == "push_to_hub_gguf"
+    assert "Saving model with quantization method: " in capsys.readouterr().out
+
+
+def test_a_packed_gguf_base_keeps_one_export_per_type():
+    model = _RecordingModel()
+    model.config = argparse.Namespace(unsloth_gguf_packed = True)
+    types = ["q4_k_m", "q5_k_m"]
+    assert cli._group_quantization_methods(types, model) == types
+    model.config.unsloth_gguf_packed = False
+    assert cli._group_quantization_methods(types, model) == [types]
+
+
+@pytest.mark.parametrize("message, split", [("Not enough disk space", True), ("401", False)])
+def test_a_group_too_big_for_the_disk_is_pushed_one_type_at_a_time(message, split):
+    pushed = []
+
+    class Model:
+        def push_to_hub_gguf(self, *args, quantization_method, token):
+            if isinstance(quantization_method, list):
+                raise RuntimeError(f"Failed to convert model to GGUF: RuntimeError: {message}")
+            pushed.append(quantization_method)
+
+    args = argparse.Namespace(hub_path = "hf/model", hub_token = "tok")
+    with contextlib.nullcontext() if split else pytest.raises(RuntimeError, match = message):
+        cli._push_gguf(Model(), "tokenizer", args, ["q4_k_m", "q5_k_m"])
+    assert pushed == (["q4_k_m", "q5_k_m"] if split else [])
 
 
 def test_push_only_routes_hub_path_token_and_method():

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""UNSLOTH_RESIDENT_MOE_UBATCH_EXT: resident MoE ubatch ladder for NemoChonk, Gemma-4 MoE, and integrated CUDA SoCs."""
-
 from __future__ import annotations
 
 import json
@@ -45,10 +43,8 @@ def test_entry_lookup_respects_switch_and_expert_floor():
         "Gemma 4",
         "UNSLOTH_GEMMA4_UBATCH",
     )
-    # Dense / small Gemma-4 models (e.g. 12B / E2B with < 64 experts) stay excluded.
     assert lc._resident_moe_ubatch_entry("gemma4", n_experts = 0, env = on_env) is None
     assert lc._resident_moe_ubatch_entry("gemma4", n_experts = 8, env = on_env) is None
-    # Existing Inkling 2 and Qwen4 entries work regardless of the extension switch.
     assert lc._resident_moe_ubatch_entry("qwen4exp", env = {})[0] == 2048
     assert lc._resident_moe_ubatch_entry("inkling2", env = {})[0] == 1024
     # The Spark Windows default-on cell admits Gemma-4 MoE only, never NemoChonk.
@@ -72,8 +68,8 @@ def test_spark_win_default_cell_needs_windows_integrated_gemma4_and_unset_switch
 
     assert default()
     assert not default(windows = False)  # DGX Spark Linux stays opt-in
-    assert not default(shared = False)  # discrete or mixed cards
-    assert not default(n = 8)  # small / dense Gemma-4
+    assert not default(shared = False)
+    assert not default(n = 8)
     assert not default(arch = "nemochonk")
     assert not default(arch = "qwen4exp")
     assert not default(env = {SWITCH: "0"})
@@ -115,7 +111,6 @@ def _run_harness_cells(
 
 
 def test_gb10_linux_and_96gb_nemochonk_and_gemma4_ubatch_without_context_loss(tmp_path):
-    """GB10 Spark, 96 GB NemoChonk, and 32 GB Gemma-4 raise ubatch with zero context loss; 24 GB Gemma-4 keeps #24602."""
     linux_cells = [
         dict(
             id = "cuda-linux|nemochonk_95b_a7b_q4kxl|v96|g4|r64|auto",
@@ -180,7 +175,6 @@ def test_gb10_linux_and_96gb_nemochonk_and_gemma4_ubatch_without_context_loss(tm
     ):
         assert "ub=-" in stock[cid][1], (cid, stock[cid][1])
 
-    # Switch unset on DGX Spark Linux and discrete cards: identical to forced off.
     forced_off = _run_harness_cells(tmp_path, "cuda-linux", linux_cells, {SWITCH: "0"})
     for cell in linux_cells:
         cid = cell["id"]
@@ -204,7 +198,7 @@ def test_gb10_linux_and_96gb_nemochonk_and_gemma4_ubatch_without_context_loss(tm
         assert on_ctx == stock_ctx, (cid, on_ctx, stock_ctx)
         assert on_ub in ("1024", "2048"), (cid, on[cid][1])
 
-    # 24 GB vision Gemma-4 preserves #24602 (ub=1120 + --spec-draft-n-ubatch 64 + c=164096).
+    # 24 GB vision Gemma-4 preserves #24602 (ub=1120, --spec-draft-n-ubatch 64, c=164096).
     assert (
         on["cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r32|auto"][1]
         == stock["cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r32|auto"][1]
@@ -212,8 +206,6 @@ def test_gb10_linux_and_96gb_nemochonk_and_gemma4_ubatch_without_context_loss(tm
 
 
 def test_spark_win_gemma4_default_on_and_preserves_commit_saturated_auto_ctx(tmp_path):
-    """Windows RTX Spark N1X: Gemma-4 (262K max ctx) raises to ub=2048 by default with the same -c, =0 gives stock;
-    1M-ctx Qwen4 / Inkling-2 keep 100% of commit-saturated Auto ctx and the stock ubatch."""
     win_cells = [
         dict(
             id = f"cuda-win|{model}|v110|g4|r64|spark_win",
@@ -238,24 +230,20 @@ def test_spark_win_gemma4_default_on_and_preserves_commit_saturated_auto_ctx(tmp
     for cell in win_cells:
         cid = cell["id"]
         assert "ub=-" in off[cid][1], (cid, off[cid][1])
-        # Zero context tokens are ever traded away on any integrated CUDA unified-memory model.
         off_ctx = H.flag(off[cid][0]["argv"], "-c", "--ctx-size")
         assert H.flag(default[cid][0]["argv"], "-c", "--ctx-size") == off_ctx
         assert H.flag(on[cid][0]["argv"], "-c", "--ctx-size") == off_ctx
         if cid != gemma_cid:
             assert default[cid][1] == off[cid][1], (cid, default[cid][1], off[cid][1])
-    # Gemma-4 leaves spare commit headroom on 64 GB Spark and raises 512 -> 2048, by default and with =1.
     for plans in (default, on):
         assert H.flag(plans[gemma_cid][0]["argv"], "-ub", "--ubatch-size") == "2048", plans[
             gemma_cid
         ][1]
-    # The per-model switch still wins over the default cell.
     gemma_off = _run_harness_cells(
         tmp_path, "cuda-win", [win_cells[0]], {lc._GEMMA4_UBATCH_ENV: "0"}
     )
     assert gemma_off[gemma_cid][1] == off[gemma_cid][1]
-    # 1M-ctx Qwen4 (c=501248) and Inkling-2 (c=805888 / 714240) saturate the 50.5 GiB commit pool on Auto,
-    # so the zero-context-trade opt-in steps back cleanly to 512 rather than shrinking Auto context.
+    # Qwen4 and Inkling-2 saturate commit on Auto, so they stay at ubatch 512 to keep context.
     for sat_model in ("qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl", "inkling2_mini_q4kxl_dspark"):
         sat_cid = f"cuda-win|{sat_model}|v110|g4|r64|spark_win"
         assert H.flag(on[sat_cid][0]["argv"], "-ub", "--ubatch-size") is None, on[sat_cid][1]

@@ -346,8 +346,7 @@ def test_lokr_is_refused_not_silently_dropped(tmp_path):
 
 
 def _cancelling_row_case(dtype):
-    """``ff.down`` of block 0 with an adapter whose rank activation cancels across the two input halves: each
-    shard-local partial is +-1.6e5 (past fp16), the unsplit product is exactly 0."""
+    """Each half's partial is +-1.6e5, past fp16; the unsplit product is exactly 0."""
     ref, tp = _pair(dtype)
     stem = "transformer.transformer_blocks.0.ff.down"
     lin = dict(ref.named_modules())["transformer_blocks.0.ff.down"]
@@ -401,8 +400,7 @@ def test_fp16_autocast_row_adapter_partials_do_not_overflow_before_the_reduce():
 
 
 def test_backend_request_path_refuses_a_dora_file_on_a_tp_load(monkeypatch, tmp_path):
-    """The diffusers Krea 2 loader drops ``dora_scale`` with a warning, so the layer check after loading sees a
-    plain LoRA: the file itself has to be refused before it reaches the loader."""
+    """The diffusers Krea 2 loader drops dora_scale with only a warning."""
     import threading
 
     from diffusers.loaders.lora_pipeline import Krea2LoraLoaderMixin

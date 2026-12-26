@@ -188,8 +188,7 @@ test("a browser copy that could not be deleted is reported, not swallowed", asyn
   assert.equal(state.reloads, 1);
 });
 
-// A quant can name a directory or a filename stem (is_qualified_gguf_variant_key in
-// hub/utils/gguf.py); the key still joins on one colon.
+// A quant can be a directory or filename stem.
 test("a path-qualified variant splits off the repo it belongs to", async () => {
   const state = trace();
 

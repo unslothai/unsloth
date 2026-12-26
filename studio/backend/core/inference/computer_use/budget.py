@@ -13,17 +13,14 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# Past this a screenshot costs more than it gains on every model measured.
 COST_CEILING = 4096
-# Below this many tokens per screen the measured models stop landing small targets.
+# Tokens per screen below which models miss small targets.
 PRECISE = 1100
-# A screenshot may take a quarter of the context but aims at an eighth: ~5 fit an 8k rolling window.
 _MOST_OF_CONTEXT = 4
 _AIM_OF_CONTEXT = 8
 _ASPECT_SLACK = 0.05
-# Sizes the cell is estimated from, larger first; the smaller stays under a low --image-max-tokens.
 _CELL_PROBES = (896, 448)
-# A square of this many cells a side checks the estimate: under every cap, over every floor measured.
+# Cells per side: under every cap and over every floor measured.
 _CHECK_CELLS = 12
 
 Count = Callable[[int, int], Optional[int]]
@@ -45,13 +42,10 @@ def affords_precision(context: Optional[int]) -> bool:
 
 
 def screenshot_images_kwargs(processor: Any) -> dict:
-    """Per-call options giving an image processor that fills a token budget (Gemma 4's
-    ``max_soft_tokens``) its smallest supported budget of at least PRECISE; {} for one whose
-    tokens follow the image's size."""
     image_processor = getattr(processor, "image_processor", None)
     if getattr(image_processor, "max_soft_tokens", None) is None:
         return {}
-    # The supported budgets sit beside the base class (Gemma 4 Unified subclasses it elsewhere).
+    # Supported budgets sit beside the base class, which Gemma 4 Unified subclasses elsewhere.
     modules = (sys.modules.get(cls.__module__) for cls in type(image_processor).__mro__)
     allowed = next(
         (m._SUPPORTED_SOFT_TOKENS for m in modules if hasattr(m, "_SUPPORTED_SOFT_TOKENS")), None
@@ -62,7 +56,6 @@ def screenshot_images_kwargs(processor: Any) -> dict:
 
 
 def grid(aspect: float, tokens: int) -> Optional[tuple[int, int]]:
-    """The fullest columns x rows of at most `tokens` cells within 5% of `aspect`."""
     best = None
     for rows in range(1, tokens + 1):
         cols = min(tokens // rows, math.floor(rows * aspect * (1 + _ASPECT_SLACK)))
@@ -74,8 +67,6 @@ def grid(aspect: float, tokens: int) -> Optional[tuple[int, int]]:
 
 
 class ImageBudget:
-    """Screenshot sizes for one loaded model; counts are asked lazily and cached."""
-
     def __init__(self, count: Count, context: Context) -> None:
         self._count = count
         self._context = context
@@ -83,7 +74,7 @@ class ImageBudget:
         self._sizes: dict = {}
 
     def _cell_size(self) -> Optional[tuple[int, int]]:
-        """(edge in px, tokens around cells) or (0, 0) when no whole-cell grid counts exactly."""
+        """(edge px, non-cell tokens); (0, 0) when no grid counts exactly."""
         if self._cell is None:
             found = (0, 0)
             for probe in _CELL_PROBES:
@@ -91,7 +82,6 @@ class ImageBudget:
                 wide = self._count(2 * probe, probe)
                 if small is None or wide is None:
                     return None
-                # Doubling the width adds one square's worth of cells: (probe / cell) ** 2.
                 cell = round(probe / math.sqrt(wide - small)) if wide > small else 0
                 if not 8 <= cell <= 128:
                     continue
@@ -99,7 +89,7 @@ class ImageBudget:
                 longer = self._count((_CHECK_CELLS + 1) * cell, _CHECK_CELLS * cell)
                 if square is None or longer is None:
                     return None
-                # A floor or cap resizing the image, or a misread cell, breaks the one-column step.
+                # A resized image or misread cell breaks the one-column step.
                 if longer - square == _CHECK_CELLS:
                     found = (cell, square - _CHECK_CELLS**2)
                     break
@@ -112,8 +102,6 @@ class ImageBudget:
         height: float,
         pixels: Optional[tuple[int, int]] = None,
     ) -> Optional[tuple[int, int]]:
-        """The screenshot size for a display of this shape, or None to keep the default. With the
-        capture's `pixels`, no more cells than they fill unless that is under the precision floor."""
         aspect = width / max(height, 1)
         context = self._context()
         if not context:
@@ -127,7 +115,7 @@ class ImageBudget:
         cell, wrapper = cells
         found = None
         if cell:
-            # A quarter more cells than the ceiling, so its count is the encoder's own cap.
+            # Above the ceiling, so the count is the encoder's own cap.
             long_edge = math.ceil(cell * math.sqrt(1.25 * COST_CEILING * max(aspect, 1 / aspect)))
             oversized = (
                 (long_edge, round(long_edge / aspect))
@@ -140,7 +128,6 @@ class ImageBudget:
             precise = min(cap, PRECISE)
             target = min(cap, COST_CEILING, max(precise, context // _AIM_OF_CONTEXT))
             if pixels:
-                # Upscaling past the capture adds tokens, not detail.
                 native = (pixels[0] // cell) * (pixels[1] // cell) + wrapper
                 target = min(target, max(precise, native))
             shape = grid(aspect, target - wrapper)
@@ -157,7 +144,7 @@ class ImageBudget:
                 tokens = self._count(*sized)
                 if tokens is None:
                     return None
-                # Anything else means the server resizes this image, and x and y would not map back.
+                # On a mismatch the server resizes this image, so x and y would not map back.
                 if tokens == shape[0] * shape[1] + wrapper:
                     found = sized
         self._sizes[key] = found

@@ -139,6 +139,17 @@ def capability_snapshot(
             "launches stay fast; turn that off in the same place (or set "
             f"{mxc_read_grants.PERSISTENT_GRANTS_ENV}=0) to keep every entry temporary."
         )
+    if reason == mxc_probe.NO_BUILTIN_CONTAINER_REASON:
+        from .sandbox_setup_plan import windows_builtin_container_update
+        update = windows_builtin_container_update()
+        if update:
+            remediation = (
+                f"A Windows update brings the sandbox: it needs Windows build {update[1]} or newer, and "
+                f"this PC runs {update[0]}. Open Settings > Windows Update in Windows, install the "
+                "updates and restart. If you cannot update now, turn on Settings > Sandbox > Use the "
+                f"fallback sandbox in Unsloth (or set {mxc_policy.DACL_FALLBACK_ENV}=1), which needs a "
+                "one-time administrator step plus one per reboot."
+            )
     # Only in DACL mode: a bare --probe allows the fallback, so it warns on hosts Studio never uses it on.
     host_prep = (
         mxc_probe.host_prep_remediation()

@@ -1,25 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Keyed by fingerprint, never the token; dependency free so hub-fetch runs under bare node. */
+/** Stores fingerprints, not tokens. Keep dependency-free so hub-fetch runs under bare node. */
 
 export type HfTokenRejectionEvent = "rejected" | "cleared";
 
 type Listener = (event: HfTokenRejectionEvent) => void;
 
-/** A refused token is retried after this long, so a flaky verifier cannot hide private repos. */
 export const HF_TOKEN_REJECTION_RECHECK_MS = 10 * 60 * 1000;
 
-// Per Hub: a mirror can refuse a token another endpoint accepts.
+// Per Hub: another endpoint may accept the token.
 const refusals = new Map<string | null, { fingerprint: string; at: number }>();
 let version = 0;
 const listeners = new Set<Listener>();
-// A refusal older than a newer success is ignored.
 let successes = 0;
 const lastSuccess = new Map<string | null, number>();
 let lastSuccessEverywhere = 0;
 
-/** FNV-1a: tells tokens apart without recovering one. */
 function fingerprint(token: string): string {
   let hash = 0x811c9dc5;
   for (let i = 0; i < token.length; i += 1) {
@@ -48,7 +45,6 @@ export function hfTokenRejectionMark(): number {
   return successes;
 }
 
-/** True only when this is news. With *since*, a refusal older than a later success is ignored. */
 export function noteHfTokenRejected(
   token: string | null | undefined,
   scope: string | null = null,
@@ -67,7 +63,6 @@ export function noteHfTokenRejected(
   return true;
 }
 
-/** Without a scope: whether any Hub refused it this session. */
 export function isHfTokenRejected(
   token: string | null | undefined,
   scope?: string | null,
@@ -88,7 +83,6 @@ export function hasRejectedHfToken(): boolean {
   return refusals.size > 0;
 }
 
-/** No scope clears every refusal. */
 export function clearHfTokenRejected(scope?: string | null): void {
   successes += 1;
   if (scope === undefined) lastSuccessEverywhere = successes;

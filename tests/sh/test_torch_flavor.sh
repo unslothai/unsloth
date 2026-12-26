@@ -1,7 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Unit tests for install.sh's torch-flavor helpers driving the stale-CPU-PyTorch repair.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -117,7 +116,7 @@ assert_eq "double-slash cu128 tag"    "cu128"   "$(_expected_torch_flavor_tag 'h
 assert_eq "double-slash rocm7.2 tag"  "rocm"    "$(_expected_torch_flavor_tag 'https://m/whl/rocm7.2//')"
 
 echo "=== _tauri_torch_index_family (credential redaction) ==="
-# The token must be stripped before classification so it never reaches [TAURI:DIAG].
+# The token must be stripped so it never reaches [TAURI:DIAG].
 SKIP_TORCH=false
 assert_eq "token stripped from rocm"  "rocm7.2" "$(_tauri_torch_index_family 'https://mirror/whl/rocm7.2?token=SECRET')"
 assert_eq "token-bearing cu classifies" "cu128" "$(_tauri_torch_index_family 'https://m/whl/cu128?token=x')"

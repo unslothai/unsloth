@@ -25,25 +25,15 @@ const {
   decodeHtmlAttachmentBytes,
   extractHtmlAttachmentText,
   extractPdfAttachmentText,
-  getDocxAttachmentError,
   getPdfAttachmentTextError,
   isAudioAttachment,
   isTextAttachment,
-  linearizeDocxMath,
-  markDocxNotes,
   parseAttachmentText,
   readAttachmentText,
-  repackDocxAttachmentArchive,
   repackDocxPreviewArchive,
   truncateAttachmentPreviewText,
-  writeDocxBreaksAndCheckboxes,
-  writeDocxListNumbers,
-  writeDocxTableRows,
 } = await import("../src/features/chat/attachment-content.ts");
-const { writeDocxSymbols } = await import("../src/features/chat/docx-reader.ts");
 const { definePDFJSModule } = await import("unpdf");
-const { readRtfAttachmentContent } =
-  await import("../src/features/chat/rtf.ts");
 
 type StubNode = {
   nodeType: number;
@@ -524,7 +514,7 @@ function docxBytes(documentXml: string): Uint8Array {
   });
 }
 
-// unpdf and mammoth parse on the main thread, so oversized documents are refused before reading.
+// unpdf parses on the main thread, so an oversized pdf is refused before reading.
 test("readAttachmentText refuses an oversized pdf before reading it", async () => {
   const reads: string[] = [];
   const oversized = fakeDocumentFile(
@@ -536,21 +526,6 @@ test("readAttachmentText refuses an oversized pdf before reading it", async () =
   await assert.rejects(
     readAttachmentText(oversized, oversized.name, "application/pdf"),
     /PDF file is too large: huge\.pdf/,
-  );
-  assert.deepEqual(reads, []);
-});
-
-test("readAttachmentText refuses an oversized docx before reading it", async () => {
-  const reads: string[] = [];
-  const oversized = fakeDocumentFile(
-    "huge.docx",
-    60 * 1024 * 1024,
-    new Uint8Array(0),
-    reads,
-  );
-  await assert.rejects(
-    readAttachmentText(oversized, oversized.name, undefined),
-    /DOCX file is too large: huge\.docx/,
   );
   assert.deepEqual(reads, []);
 });
@@ -797,7 +772,7 @@ test("a pdf with a damaged form field still reads its text", async () => {
   assert.equal(await extractPdfAttachmentText(damaged), "## Page 1\n\nBudget: 4200");
 });
 
-test("readAttachmentText reads a pdf under the ceiling", () => {
+test("readAttachmentText reads a pdf under the ceiling", async () => {
   const reads: string[] = [];
   const small = fakeDocumentFile(
     "small.pdf",
@@ -805,39 +780,24 @@ test("readAttachmentText reads a pdf under the ceiling", () => {
     new Uint8Array([0x25, 0x50, 0x44, 0x46]),
     reads,
   );
-  const pending = readAttachmentText(small, small.name, "application/pdf");
-  pending.catch(() => undefined);
+  await readAttachmentText(small, small.name, "application/pdf").catch(() => undefined);
   assert.deepEqual(reads, ["small.pdf"]);
 });
 
-// mammoth's node build takes a buffer, not an arrayBuffer.
-test("readAttachmentText lets a normal docx through to the extractor", async () => {
-  const reads: string[] = [];
-  const bytes = docxBytes("<w:document><w:body/></w:document>");
-  const small = fakeDocumentFile("notes.docx", bytes.length, bytes, reads);
-  const error = await readAttachmentText(small, small.name, undefined).then(
-    () => null,
-    (thrown: Error) => thrown,
-  );
-  assert.deepEqual(reads, ["notes.docx"]);
-  if (error) {
-    assert.doesNotMatch(error.message, /too large/);
-  }
-});
+// mammoth parses the viewer's docx on the main thread, so its repack refuses the parts that are too large.
+const previewDocx = (name: string, bytes: Uint8Array) => repackDocxPreviewArchive(name, bytes, 100);
 
-test("readAttachmentText refuses a docx that declares an oversized document.xml", async () => {
-  const reads: string[] = [];
+test("a docx preview refuses an oversized document.xml", () => {
   const bytes = docxBytes("a".repeat(11 * 1024 * 1024));
-  const bomb = fakeDocumentFile("bomb.docx", bytes.length, bytes, reads);
-  assert.equal(bomb.size < 1024 * 1024, true);
-  await assert.rejects(
-    readAttachmentText(bomb, bomb.name, undefined),
+  assert.equal(bytes.length < 1024 * 1024, true);
+  assert.throws(
+    () => previewDocx("bomb.docx", bytes),
     /DOCX XML file is too large: bomb\.docx:word\/document\.xml/,
   );
 });
 
 // mammoth reads _rels/.rels, [Content_Types].xml and word/_rels/document.xml.rels too.
-test("readAttachmentText refuses an oversized docx part outside word/*.xml", async () => {
+test("a docx preview refuses an oversized part outside word/*.xml", () => {
   const huge = "a".repeat(11 * 1024 * 1024);
   const parts = [
     "[Content_Types].xml",
@@ -852,10 +812,9 @@ test("readAttachmentText refuses an oversized docx part outside word/*.xml", asy
       "word/document.xml": strToU8("<w:document><w:body/></w:document>"),
       [part]: strToU8(huge),
     });
-    const bomb = fakeDocumentFile("bomb.docx", bytes.length, bytes, []);
-    assert.equal(bomb.size < 1024 * 1024, true);
-    await assert.rejects(
-      readAttachmentText(bomb, bomb.name, undefined),
+    assert.equal(bytes.length < 1024 * 1024, true);
+    assert.throws(
+      () => previewDocx("bomb.docx", bytes),
       new RegExp(
         `DOCX XML file is too large: bomb\\.docx:${part.replace(
           /[.[\]/]/g,
@@ -879,7 +838,7 @@ function relationships(entries: Array<[string, string]>): Uint8Array {
 }
 
 // mammoth parses any relationship target as XML regardless of suffix.
-test("readAttachmentText refuses an oversized docx part reached through a relationship", async () => {
+test("a docx preview refuses an oversized part reached through a relationship", () => {
   const huge = strToU8("a".repeat(11 * 1024 * 1024));
 
   const bodyBomb = zipSync({
@@ -887,10 +846,9 @@ test("readAttachmentText refuses an oversized docx part reached through a relati
     "_rels/.rels": relationships([["officeDocument", "payload.bin"]]),
     "payload.bin": huge,
   });
-  const bodyFile = fakeDocumentFile("bomb.docx", bodyBomb.length, bodyBomb, []);
-  assert.equal(bodyFile.size < 1024 * 1024, true);
-  await assert.rejects(
-    readAttachmentText(bodyFile, bodyFile.name, undefined),
+  assert.equal(bodyBomb.length < 1024 * 1024, true);
+  assert.throws(
+    () => previewDocx("bomb.docx", bodyBomb),
     /DOCX XML file is too large: bomb\.docx:payload\.bin/,
   );
 
@@ -901,21 +859,14 @@ test("readAttachmentText refuses an oversized docx part reached through a relati
     "word/_rels/document.xml.rels": relationships([["styles", "styles.dat"]]),
     "word/styles.dat": huge,
   });
-  const stylesFile = fakeDocumentFile(
-    "styles.docx",
-    stylesBomb.length,
-    stylesBomb,
-    [],
-  );
-  assert.equal(stylesFile.size < 1024 * 1024, true);
-  await assert.rejects(
-    readAttachmentText(stylesFile, stylesFile.name, undefined),
+  assert.equal(stylesBomb.length < 1024 * 1024, true);
+  assert.throws(
+    () => previewDocx("styles.docx", stylesBomb),
     /DOCX XML file is too large: styles\.docx:word\/styles\.dat/,
   );
 });
 
-test("readAttachmentText lets a docx with a large embedded image through", async () => {
-  const reads: string[] = [];
+test("a docx preview reads a file with a large embedded image", () => {
   const bytes = zipSync({
     "[Content_Types].xml": strToU8("<Types/>"),
     "_rels/.rels": relationships([["officeDocument", "word/document.xml"]]),
@@ -925,18 +876,10 @@ test("readAttachmentText lets a docx with a large embedded image through", async
     ]),
     "word/media/photo.png": new Uint8Array(12 * 1024 * 1024),
   });
-  const file = fakeDocumentFile("photo.docx", bytes.length, bytes, reads);
-  const error = await readAttachmentText(file, file.name, undefined).then(
-    () => null,
-    (thrown: Error) => thrown,
-  );
-  assert.deepEqual(reads, ["photo.docx"]);
-  if (error) {
-    assert.doesNotMatch(error.message, /too large/);
-  }
+  assert.doesNotThrow(() => previewDocx("photo.docx", bytes));
 });
 
-test("readAttachmentText refuses a relationship target in any XML attribute form", async () => {
+test("a docx preview refuses a relationship target in any XML attribute form", () => {
   const huge = strToU8("a".repeat(11 * 1024 * 1024));
   const type =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
@@ -974,10 +917,9 @@ test("readAttachmentText refuses a relationship target in any XML attribute form
       "_rels/.rels": strToU8(rels),
       [target]: huge,
     });
-    const bomb = fakeDocumentFile("bomb.docx", bytes.length, bytes, []);
-    assert.equal(bomb.size < 1024 * 1024, true);
-    await assert.rejects(
-      readAttachmentText(bomb, bomb.name, undefined),
+    assert.equal(bytes.length < 1024 * 1024, true);
+    assert.throws(
+      () => previewDocx("bomb.docx", bytes),
       new RegExp(
         `DOCX XML file is too large: bomb\\.docx:${target.replace(/[.>]/g, "\\$&")}$`,
       ),
@@ -986,7 +928,7 @@ test("readAttachmentText refuses a relationship target in any XML attribute form
   }
 });
 
-test("readAttachmentText ignores a relationship inside non-element markup", async () => {
+test("a docx preview ignores a relationship inside non-element markup", () => {
   const huge = strToU8("a".repeat(11 * 1024 * 1024));
   const type =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
@@ -1009,14 +951,12 @@ test("readAttachmentText ignores a relationship inside non-element markup", asyn
       "word/document.xml": strToU8("<w:document><w:body/></w:document>"),
       "payload.bin": huge,
     });
-    const hiddenFile = fakeDocumentFile("bomb.docx", hidden.length, hidden, []);
-    await assert.rejects(
-      readAttachmentText(hiddenFile, hiddenFile.name, undefined),
+    assert.throws(
+      () => previewDocx("bomb.docx", hidden),
       /DOCX XML file is too large: bomb\.docx:payload\.bin/,
       `${label} stood in for the live relationship`,
     );
 
-    const reads: string[] = [];
     const refused = zipSync({
       "[Content_Types].xml": strToU8("<Types/>"),
       "_rels/.rels": rels(wrap, "payload.bin", "word/document.xml"),
@@ -1024,28 +964,11 @@ test("readAttachmentText ignores a relationship inside non-element markup", asyn
       "word/_rels/document.xml.rels": relationships([]),
       "payload.bin": huge,
     });
-    const refusedFile = fakeDocumentFile(
-      "notes.docx",
-      refused.length,
-      refused,
-      reads,
-    );
-    const error = await readAttachmentText(
-      refusedFile,
-      refusedFile.name,
-      undefined,
-    ).then(
-      () => null,
-      (thrown: Error) => thrown,
-    );
-    assert.deepEqual(reads, ["notes.docx"]);
-    if (error) {
-      assert.doesNotMatch(error.message, /too large/, label);
-    }
+    assert.doesNotThrow(() => previewDocx("notes.docx", refused), label);
   }
 });
 
-test("readAttachmentText keeps resolving a rels file that opens with its xml declaration", async () => {
+test("a docx preview resolves a rels file that opens with its xml declaration", () => {
   const bytes = zipSync({
     "[Content_Types].xml": strToU8("<Types/>"),
     "_rels/.rels": strToU8(
@@ -1055,15 +978,13 @@ test("readAttachmentText keeps resolving a rels file that opens with its xml dec
     ),
     "payload.bin": strToU8("a".repeat(11 * 1024 * 1024)),
   });
-  const file = fakeDocumentFile("bomb.docx", bytes.length, bytes, []);
-  await assert.rejects(
-    readAttachmentText(file, file.name, undefined),
+  assert.throws(
+    () => previewDocx("bomb.docx", bytes),
     /DOCX XML file is too large: bomb\.docx:payload\.bin/,
   );
 });
 
-test("readAttachmentText lets a docx with a large unreferenced xml part through", async () => {
-  const reads: string[] = [];
+test("a docx preview reads a file with a large unreferenced xml part", () => {
   const bytes = zipSync({
     "[Content_Types].xml": strToU8("<Types/>"),
     "_rels/.rels": relationships([["officeDocument", "word/document.xml"]]),
@@ -1073,47 +994,7 @@ test("readAttachmentText lets a docx with a large unreferenced xml part through"
       `<data>${"b".repeat(11 * 1024 * 1024)}</data>`,
     ),
   });
-  const file = fakeDocumentFile("custom.docx", bytes.length, bytes, reads);
-  const error = await readAttachmentText(file, file.name, undefined).then(
-    () => null,
-    (thrown: Error) => thrown,
-  );
-  assert.deepEqual(reads, ["custom.docx"]);
-  if (error) {
-    assert.doesNotMatch(error.message, /too large/);
-  }
-});
-
-// The composer empties itself before awaiting send(), so add() must refuse oversized parts.
-test("getDocxAttachmentError refuses an oversized part before the attachment is added", async () => {
-  const bytes = zipSync({
-    "[Content_Types].xml": strToU8("<Types/>"),
-    "_rels/.rels": relationships([["officeDocument", "word/document.xml"]]),
-    "word/document.xml": strToU8("<w:document><w:body/></w:document>"),
-    "word/_rels/document.xml.rels": relationships([["styles", "styles.dat"]]),
-    "word/styles.dat": strToU8("a".repeat(11 * 1024 * 1024)),
-  });
-  const bomb = fakeDocumentFile("styles.docx", bytes.length, bytes, []);
-  assert.equal(bomb.size < 1024 * 1024, true);
-  assert.equal(
-    await getDocxAttachmentError(bomb),
-    "DOCX XML file is too large: styles.docx:word/styles.dat",
-  );
-
-  const oversized = fakeDocumentFile(
-    "huge.docx",
-    60 * 1024 * 1024,
-    new Uint8Array(0),
-    [],
-  );
-  assert.equal(
-    await getDocxAttachmentError(oversized),
-    "DOCX file is too large: huge.docx",
-  );
-
-  const okBytes = docxBytes("<w:document><w:body/></w:document>");
-  const ok = fakeDocumentFile("notes.docx", okBytes.length, okBytes, []);
-  assert.equal(await getDocxAttachmentError(ok), null);
+  assert.doesNotThrow(() => previewDocx("custom.docx", bytes));
 });
 
 function understateDeclaredSizes(
@@ -1155,7 +1036,7 @@ function inflatedSizes(archive: Uint8Array): Map<string, number> {
   return sizes;
 }
 
-test("repackDocxAttachmentArchive bounds a part that lies about its size", () => {
+test("a docx preview bounds a part that lies about its size", () => {
   const body = strToU8("a".repeat(30 * 1024 * 1024));
   const archive = zipSync(
     {
@@ -1169,20 +1050,21 @@ test("repackDocxAttachmentArchive bounds a part that lies about its size", () =>
   assert.equal(archive.length < 1024 * 1024, true);
   assert.equal(inflatedSizes(archive).get("word/document.xml"), body.length);
 
-  const repacked = repackDocxAttachmentArchive("lie.docx", archive);
+  const repacked = previewDocx("lie.docx", archive).archive;
   assert.equal(inflatedSizes(repacked).get("word/document.xml"), 1024);
   assert.equal(unzipSync(repacked)["word/document.xml"].length, 1024);
 });
 
-test("repackDocxAttachmentArchive keeps an honest archive intact", () => {
+test("a docx preview keeps an honest archive intact", () => {
   const files = {
     "[Content_Types].xml": strToU8("<Types/>"),
     "_rels/.rels": relationships([["officeDocument", "word/document.xml"]]),
     "word/document.xml": strToU8("<w:document><w:body/></w:document>"),
+    "word/_rels/document.xml.rels": relationships([["image", "media/photo.png"]]),
     "word/media/photo.png": new Uint8Array(4096),
   };
   const repacked = unzipSync(
-    repackDocxAttachmentArchive("notes.docx", zipSync(files, { level: 9 })),
+    previewDocx("notes.docx", zipSync(files, { level: 9 })).archive,
   );
 
   assert.deepEqual(Object.keys(repacked).sort(), Object.keys(files).sort());
@@ -1191,7 +1073,7 @@ test("repackDocxAttachmentArchive keeps an honest archive intact", () => {
   }
 });
 
-test("repackDocxAttachmentArchive refuses an archive that unpacks past the ceiling", () => {
+test("a docx preview refuses an archive that unpacks past the ceiling", () => {
   const part = new Uint8Array(9 * 1024 * 1024);
   const files: Record<string, Uint8Array> = {
     "[Content_Types].xml": strToU8("<Types/>"),
@@ -1204,421 +1086,9 @@ test("repackDocxAttachmentArchive refuses an archive that unpacks past the ceili
 
   const archive = zipSync(files, { level: 1 });
   assert.throws(
-    () => repackDocxAttachmentArchive("wide.docx", archive),
+    () => previewDocx("wide.docx", archive),
     /DOCX file is too large: wide\.docx/,
   );
-});
-
-test("markDocxNotes numbers the references extractRawText keeps and marks the body", async () => {
-  const w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
-  const note = (kind: string, id: number, text: string) =>
-    `<w:${kind} w:id="${id}"><w:p><w:r><w:${kind}Ref/></w:r><w:r><w:t xml:space="preserve"> ${text}</w:t></w:r></w:p></w:${kind}>`;
-  const notes = (kind: string, body: string) =>
-    strToU8(
-      `<w:${kind}s ${w}>` +
-        `<w:${kind} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:${kind}>` +
-        `<w:${kind} w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:${kind}>` +
-        body +
-        `</w:${kind}s>`,
-    );
-  const ref = (kind: string, id: number) =>
-    kind === "endnote"
-      ? `<w:r><w:${kind}Reference w:id="${id}">\n</w:${kind}Reference >\n</w:r>`
-      : `<w:r><w:${kind}Reference w:id="${id}"/></w:r>`;
-  const archive = repackDocxAttachmentArchive(
-    "paper.docx",
-    zipSync({
-      "[Content_Types].xml": strToU8("<Types/>"),
-      "_rels/.rels": relationships([["officeDocument", "word/document.xml"]]),
-      "word/document.xml": strToU8(
-        `<w:document ${w}><w:body><w:p><w:del w:id="9">${ref("footnote", 4)}</w:del>` +
-          `<w:r><w:t>First.</w:t></w:r>${ref("footnote", 2)}` +
-          `<w:r><w:t> Second.</w:t></w:r>${ref("footnote", 1)}${ref("endnote", 1)}` +
-          `<w:r><w:t xml:space="preserve"> \uE0007\uE001</w:t></w:r>` +
-          `<w:r><x:footnoteReference xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main" x:id="3"/></w:r>` +
-          `</w:p></w:body></w:document>`,
-      ),
-      "word/_rels/document.xml.rels": relationships([
-        ["footnotes", "notes/foot.xml"],
-        ["endnotes", "endnotes.xml"],
-      ]),
-      "word/notes/foot.xml": notes(
-        "footnote",
-        note("footnote", 1, "Source: LATER") +
-          note("footnote", 2, "Source: EARLIER") +
-          note("footnote", 3, "Source: LOCALLY DECLARED") +
-          note("footnote", 4, "Source: DELETED"),
-      ),
-      "word/endnotes.xml": notes("endnote", note("endnote", 1, "Source: ENDNOTEBODY")),
-    }),
-  );
-  const original = (globalThis as { DOMParser?: unknown }).DOMParser;
-  (globalThis as { DOMParser?: unknown }).DOMParser = XmlDomParser;
-  try {
-    const marked = markDocxNotes(archive);
-    const { default: mammoth } = await import("mammoth");
-    const { value } = await mammoth.extractRawText({
-      buffer: Buffer.from(marked.archive),
-    });
-    assert.equal(
-      marked.label(value),
-      "First.[1] Second.[2][i] \uE0007\uE001[3]\n\n" +
-        "Footnotes\n[1] Source: EARLIER\n[2] Source: LATER\n[3] Source: LOCALLY DECLARED\n\n" +
-        "Endnotes\n[i] Source: ENDNOTEBODY",
-    );
-  } finally {
-    (globalThis as { DOMParser?: unknown }).DOMParser = original;
-  }
-});
-
-test("linearizeDocxMath keeps equations in the body, tables and notes", async () => {
-  const ns =
-    'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
-    'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"';
-  const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
-  const m = (text: string) => `<m:r><m:t>${text}</m:t></m:r>`;
-  const half = `<m:f><m:num>${m("1")}</m:num><m:den>${m("2")}</m:den></m:f>`;
-  const squared = `<m:sSup><m:e>${m("v")}</m:e><m:sup>${m("2")}</m:sup></m:sSup>`;
-  const mean = `<m:bar><m:barPr><m:pos m:val="top"/></m:barPr><m:e>${m("x")}</m:e></m:bar>`;
-  const root = `<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/><m:e>${m("n")}</m:e></m:rad>`;
-  const archive = repackDocxAttachmentArchive(
-    "physics.docx",
-    zipSync({
-      "[Content_Types].xml": strToU8("<Types/>"),
-      "_rels/.rels": relationships([["officeDocument", "word/document.xml"]]),
-      "word/document.xml": strToU8(
-        `<w:document ${ns}><w:body>` +
-          `<w:p>${run("The kinetic energy is ")}<m:oMath>${m("E=")}${half}${m("m")}${squared}</m:oMath>${run(" joules.")}` +
-          `<w:r><w:footnoteReference w:id="1"/></w:r></w:p>` +
-          `<w:p><m:oMathPara><m:oMath>${m("F=ma")}</m:oMath><m:oMath>${m("p=mv")}</m:oMath></m:oMathPara></w:p>` +
-          `<w:tbl><w:tr><w:tc><w:p>${run("Error")}</w:p></w:tc><w:tc><w:p><m:oMath>` +
-          `<m:d><m:e>${m("a+b")}</m:e></m:d><w:del w:id="2" w:author="a">${m("+c")}</w:del>${root}` +
-          `</m:oMath></w:p></w:tc></w:tr></w:tbl>` +
-          `<w:p><w:del w:id="3" w:author="a"><m:oMath>${m("gone")}</m:oMath></w:del></w:p>` +
-          `</w:body></w:document>`,
-      ),
-      "word/_rels/document.xml.rels": relationships([["footnotes", "footnotes.xml"]]),
-      "word/footnotes.xml": strToU8(
-        `<w:footnotes ${ns}><w:footnote w:id="1"><w:p>${run("Where ")}<m:oMath>${mean}</m:oMath>${run(" is the mean.")}</w:p></w:footnote></w:footnotes>`,
-      ),
-    }),
-  );
-  const globals = globalThis as { DOMParser?: unknown; XMLSerializer?: unknown };
-  const original = { DOMParser: globals.DOMParser, XMLSerializer: globals.XMLSerializer };
-  globals.DOMParser = XmlDomParser;
-  globals.XMLSerializer = XmlSerializer;
-  try {
-    const marked = markDocxNotes(linearizeDocxMath(archive));
-    const { default: mammoth } = await import("mammoth");
-    const { value } = await mammoth.extractRawText({ buffer: Buffer.from(marked.archive) });
-    assert.equal(
-      marked.label(value),
-      "The kinetic energy is E=\\frac{1}{2}mv^{2} joules.[1]\n\nF=ma\np=mv\n\nError\n\n(a+b)\\sqrt{n}\n\n\n\n" +
-        "Footnotes\n[1] Where \\overline{x} is the mean.",
-    );
-  } finally {
-    Object.assign(globals, original);
-  }
-});
-
-test("writeDocxSymbols keeps Insert > Symbol characters in the body, equations and notes as the backend does", async () => {
-  const ns =
-    'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
-    'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"';
-  const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
-  const sym = (font: string, char: string) => `<w:sym w:font="${font}" w:char="${char}"/>`;
-  const archive = repackDocxAttachmentArchive(
-    "form.docx",
-    zipSync({
-      "[Content_Types].xml": strToU8("<Types/>"),
-      "_rels/.rels": relationships([["officeDocument", "word/document.xml"]]),
-      "word/document.xml": strToU8(
-        `<w:document ${ns}><w:body>` +
-          `<w:p>${run("Smoker: ")}<w:r>${sym("Wingdings", "F0FE")}</w:r>${run(" Yes")}<w:r><w:footnoteReference w:id="1"/></w:r></w:p>` +
-          `<w:p>${run("Limit ")}<w:r>${sym("Symbol", "221E")}${sym("Arial", "2713")}${sym("Symbol", "F0B1")}</w:r></w:p>` +
-          `<w:p><m:oMath><m:r><m:t>x</m:t></m:r><m:r>${sym("Symbol", "F0B3")}</m:r><m:r><m:t>1</m:t></m:r>` +
-          `<w:r>${sym("Symbol", "F0B1")}</w:r><m:r><m:t>e</m:t></m:r></m:oMath></w:p>` +
-          `</w:body></w:document>`,
-      ),
-      "word/_rels/document.xml.rels": relationships([["footnotes", "footnotes.xml"]]),
-      "word/footnotes.xml": strToU8(
-        `<w:footnotes ${ns}><w:footnote w:id="1"><w:p>${run("Above ")}<w:r>` +
-          sym("Symbol", "F0B3") + sym("symbol", "b0") + sym("Symbol", "221E") + sym("Wingdings 2", "F054") +
-          sym("Arial", "2713") + sym("Unknown", "F041") + sym("Symbol", "zz") +
-          `</w:r>${run(" C")}</w:p></w:footnote></w:footnotes>`,
-      ),
-    }),
-  );
-  const globals = globalThis as { DOMParser?: unknown; XMLSerializer?: unknown };
-  const original = { DOMParser: globals.DOMParser, XMLSerializer: globals.XMLSerializer };
-  globals.DOMParser = XmlDomParser;
-  globals.XMLSerializer = XmlSerializer;
-  try {
-    const marked = markDocxNotes(linearizeDocxMath(writeDocxSymbols(archive, 10 * 1024 * 1024)));
-    const { default: mammoth } = await import("mammoth");
-    const { value } = await mammoth.extractRawText({ buffer: Buffer.from(marked.archive) });
-    assert.equal(marked.label(value), "Smoker: 🗹 Yes[1]\n\nLimit ∞✓±\n\nx≥1±e\n\nFootnotes\n[1] Above ≥°∞☒✓ C");
-  } finally {
-    Object.assign(globals, original);
-  }
-});
-
-test("writeDocxSymbols follows a main document target without an .xml name, as mammoth does", async () => {
-  const archive = zipSync({
-    "[Content_Types].xml": strToU8("<Types/>"),
-    "_rels/.rels": relationships([["officeDocument", "word/body.bin"]]),
-    "word/body.bin": strToU8(
-      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p>' +
-        '<w:r><w:t xml:space="preserve">Limit </w:t><w:sym w:font="Symbol" w:char="221E"/><w:sym w:font="Arial" w:char="2713"/></w:r>' +
-        "</w:p></w:body></w:document>",
-    ),
-  });
-  const globals = globalThis as { DOMParser?: unknown; XMLSerializer?: unknown };
-  const original = { DOMParser: globals.DOMParser, XMLSerializer: globals.XMLSerializer };
-  globals.DOMParser = XmlDomParser;
-  globals.XMLSerializer = XmlSerializer;
-  try {
-    const { default: mammoth } = await import("mammoth");
-    const { value } = await mammoth.extractRawText({ buffer: Buffer.from(writeDocxSymbols(archive, 10 * 1024 * 1024)) });
-    assert.equal(value.trim(), "Limit ∞✓");
-  } finally {
-    Object.assign(globals, original);
-  }
-});
-
-// Same cases and expected text as the backend reader's test_docx_equation_structures.
-const OMML_CASES: [string, string][] = [
-  [
-    '<m:nary><m:naryPr><m:chr m:val="∑"/></m:naryPr><m:sub>{i=1}</m:sub><m:sup>{n}</m:sup><m:e>{i}</m:e></m:nary>',
-    "∑_{i=1}^{n}i",
-  ],
-  ["<m:nary><m:sub>{0}</m:sub><m:sup>{1}</m:sup><m:e>{x}</m:e></m:nary>", "∫_{0}^{1}x"],
-  [
-    "<m:sSubSup><m:e>{x}</m:e><m:sub>{i}</m:sub><m:sup>{2}</m:sup></m:sSubSup><m:sSub><m:e>{a}</m:e><m:sub>{0}</m:sub></m:sSub>",
-    "x_{i}^{2}a_{0}",
-  ],
-  ["<m:sPre><m:sub>{6}</m:sub><m:sup>{14}</m:sup><m:e>{C}</m:e></m:sPre>", "{}_{6}^{14}C"],
-  ["<m:limUpp><m:e>{x}</m:e><m:lim>{def}</m:lim></m:limUpp>", "x^{def}"],
-  ["<m:limLow><m:e>{lim}</m:e><m:lim>{n→∞}</m:lim></m:limLow>", "lim_{n→∞}"],
-  [
-    '<m:f><m:fPr><m:type m:val="noBar"/></m:fPr><m:num>{n}</m:num><m:den>{k}</m:den></m:f>' +
-      '<m:phant><m:phantPr><m:show m:val="off"/></m:phantPr><m:e>{xyz}</m:e></m:phant>',
-    "{n \\atop k}",
-  ],
-  ["<m:acc><m:e>{θ}</m:e></m:acc><m:rad><m:deg>{3}</m:deg><m:e>{y}</m:e></m:rad>", "θ̂\\sqrt[3]{y}"],
-  [
-    '<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg>{3}</m:deg><m:e>{x}</m:e></m:rad>' +
-      '<m:nary><m:naryPr><m:chr m:val="∑"/><m:subHide m:val="0"/><m:supHide/></m:naryPr><m:sub>{k}</m:sub><m:sup>{n}</m:sup><m:e>{a}</m:e></m:nary>',
-    "\\sqrt{x}∑_{k}a",
-  ],
-  ["<m:func><m:fName>{sin}</m:fName><m:e>{x}</m:e></m:func>", "sin x"],
-  [
-    "<m:m><m:mr><m:e>{a}</m:e><m:e>{b}</m:e></m:mr><m:mr><m:e>{c}</m:e><m:e>{d}</m:e></m:mr></m:m>",
-    "a & b \\\\ c & d",
-  ],
-  ["<m:eqArr><m:e>{x=1}</m:e><m:e>{y=2}</m:e></m:eqArr>", "x=1\ny=2"],
-  [
-    '<m:d><m:e>{a}</m:e><m:e>{b}</m:e></m:d><m:d><m:dPr><m:begChr m:val="["/><m:endChr m:val=""/></m:dPr><m:e>{c}</m:e></m:d>',
-    "(a|b)[c",
-  ],
-  [
-    '<m:bar><m:e>{x}</m:e></m:bar><m:groupChr><m:groupChrPr><m:chr m:val="⏞"/><m:pos m:val="top"/></m:groupChrPr><m:e>{y}</m:e></m:groupChr>' +
-      '<m:groupChr><m:groupChrPr><m:chr m:val="←"/></m:groupChrPr><m:e>{z}</m:e></m:groupChr>',
-    "\\underline{x}\\overbrace{y}\\underset{←}{z}",
-  ],
-  [
-    '{a}<w:r><w:t xml:space="preserve"> if </w:t></w:r>' +
-      "<w:sdt><w:sdtPr><w:showingPlcHdr/></w:sdtPr><w:sdtContent>{prompt}</w:sdtContent></w:sdt>{b}",
-    "a if b",
-  ],
-];
-
-test("linearizeDocxMath writes equations as the backend does and leaves other parts untouched", () => {
-  const ns =
-    'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
-    'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"';
-  const archive = (body: string) =>
-    zipSync({ "word/document.xml": strToU8(`<w:document ${ns}><w:body>${body}</w:body></w:document>`) });
-  const globals = globalThis as { DOMParser?: unknown; XMLSerializer?: unknown };
-  const original = { DOMParser: globals.DOMParser, XMLSerializer: globals.XMLSerializer };
-  globals.DOMParser = XmlDomParser;
-  globals.XMLSerializer = XmlSerializer;
-  try {
-    const plain = archive('<w:p><w:r><w:t>oMath is only a word here</w:t></w:r></w:p>');
-    assert.equal(linearizeDocxMath(plain), plain);
-    const truncated = archive(
-      '<parsererror xmlns="http://www.w3.org/1999/xhtml"/><w:p><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></w:p>',
-    );
-    assert.equal(linearizeDocxMath(truncated), truncated);
-    const strict = zipSync({
-      "word/document.xml": strToU8(
-        '<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main" xmlns:m="http://purl.oclc.org/ooxml/officeDocument/math">' +
-          "<w:body><w:p><m:oMath><m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath></w:p></w:body></w:document>",
-      ),
-    });
-    assert.ok(strFromU8(unzipSync(linearizeDocxMath(strict))["word/document.xml"]).includes(">x^{2}<"));
-    for (const [omml, expected] of OMML_CASES) {
-      const filled = omml.replace(/\{([^{}]*)\}/g, (_, text: string) => `<m:r><m:t>${text}</m:t></m:r>`);
-      const xml = strFromU8(unzipSync(linearizeDocxMath(archive(`<w:p><m:oMath>${filled}</m:oMath></w:p>`)))["word/document.xml"]);
-      const doc = new XmlDomParser().parseFromString(xml, "application/xml");
-      assert.equal(doc.getElementsByTagNameNS("http://schemas.openxmlformats.org/wordprocessingml/2006/main", "t")[0]?.textContent, expected);
-    }
-  } finally {
-    Object.assign(globals, original);
-  }
-});
-
-test("markDocxNotes reads Strict OOXML notes and skips unfilled content controls", () => {
-  const w = 'xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main"';
-  const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
-  const archive = repackDocxAttachmentArchive(
-    "strict.docx",
-    zipSync({
-      "[Content_Types].xml": strToU8("<Types/>"),
-      "_rels/.rels": relationships([["officeDocument", "word/document.xml"]]),
-      "word/document.xml": strToU8(`<w:document ${w}><w:body/></w:document>`),
-      "word/footnotes.xml": strToU8(
-        `<w:footnotes ${w}><w:footnote w:id="1"><w:p>` +
-          run("Keep") +
-          `<w:sdt><w:sdtPr><w:showingPlcHdr/></w:sdtPr><w:sdtContent>${run(" Click or tap here to enter text.")}</w:sdtContent></w:sdt>` +
-          `<w:sdt><w:sdtPr><w:showingPlcHdr w:val="0"/></w:sdtPr><w:sdtContent>${run(" FILLED")}</w:sdtContent></w:sdt>` +
-          "</w:p></w:footnote></w:footnotes>",
-      ),
-    }),
-  );
-  const original = (globalThis as { DOMParser?: unknown }).DOMParser;
-  (globalThis as { DOMParser?: unknown }).DOMParser = XmlDomParser;
-  try {
-    assert.equal(markDocxNotes(archive).label(""), "Footnotes\n[1] Keep FILLED");
-  } finally {
-    (globalThis as { DOMParser?: unknown }).DOMParser = original;
-  }
-});
-
-test("markDocxNotes skips move sources, deletions and text box fallbacks", () => {
-  const w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
-  const mc = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"';
-  const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
-  const box = `<w:txbxContent><w:p>${run("BOX")}</w:p></w:txbxContent>`;
-  const archive = repackDocxAttachmentArchive(
-    "moved.docx",
-    zipSync({
-      "[Content_Types].xml": strToU8("<Types/>"),
-      "_rels/.rels": relationships([["officeDocument", "word/document.xml"]]),
-      "word/document.xml": strToU8(`<w:document ${w}><w:body/></w:document>`),
-      "word/_rels/document.xml.rels": relationships([["footnotes", "footnotes.xml"]]),
-      "word/footnotes.xml": strToU8(
-        `<w:footnotes ${w} ${mc}><w:footnote w:id="1"><w:p>` +
-          run("Keep") +
-          `<w:moveFrom w:id="7">${run(" MOVED")}</w:moveFrom>` +
-          `<w:del w:id="8"><w:r><w:delText> GONE</w:delText></w:r></w:del>` +
-          run(" COVID") + "<w:r><w:noBreakHyphen/></w:r>" + run("19") +
-          `<w:moveTo w:id="9">${run(" MOVED")}</w:moveTo>` +
-          `<w:r><mc:AlternateContent><mc:Choice Requires="wps">${box}</mc:Choice>` +
-          `<mc:Fallback>${box}</mc:Fallback></mc:AlternateContent></w:r>` +
-          "</w:p></w:footnote></w:footnotes>",
-      ),
-    }),
-  );
-  const original = (globalThis as { DOMParser?: unknown }).DOMParser;
-  (globalThis as { DOMParser?: unknown }).DOMParser = XmlDomParser;
-  try {
-    assert.equal(
-      markDocxNotes(archive).label(""),
-      "Footnotes\n[1] Keep COVID-19 MOVED BOX",
-    );
-  } finally {
-    (globalThis as { DOMParser?: unknown }).DOMParser = original;
-  }
-});
-
-test("a Word file keeps its line breaks and which boxes are ticked", async () => {
-  const ns =
-    'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
-    'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"';
-  const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
-  const box = (checked: string, glyph: string, label: string) =>
-    `<w:p><w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="${checked}"/>` +
-    '<w14:checkedState w14:val="2612" w14:font="MS Gothic"/><w14:uncheckedState w14:val="2610" w14:font="MS Gothic"/>' +
-    `</w14:checkbox></w:sdtPr><w:sdtContent>${run(glyph)}</w:sdtContent></w:sdt>${run(label)}</w:p>`;
-  const field = (state: string, label: string) =>
-    `<w:p><w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox><w:sizeAuto/>${state}</w:checkBox></w:ffData></w:fldChar></w:r>` +
-    '<w:r><w:instrText xml:space="preserve"> FORMCHECKBOX </w:instrText></w:r>' +
-    `<w:r><w:fldChar w:fldCharType="end"/></w:r>${run(label)}</w:p>`;
-  const archive = docxBytes(
-    `<w:document ${ns}><w:body>` +
-      '<w:p><w:r><w:t>Jane Doe</w:t><w:br/><w:t>42 Elm Street</w:t></w:r><w:r><w:br w:type="textWrapping"/></w:r>' +
-      `${run("Springfield, IL 62704")}</w:p>` +
-      '<w:p><w:r><w:t>Summary</w:t><w:br w:type="page"/><w:t>Details</w:t></w:r></w:p>' +
-      `<w:tbl><w:tr><w:tc><w:p>${run("Built APIs")}<w:r><w:cr/><w:t>Led team of 5</w:t></w:r></w:p></w:tc></w:tr></w:tbl>` +
-      box("1", "☒", " Smoker") +
-      box("0", "☐", " Diabetic") +
-      field('<w:default w:val="0"/><w:checked/>', " Allergies") +
-      field('<w:default w:val="0"/>', " Pregnant") +
-      '<w:p><w:r><w:t xml:space="preserve">Consent </w:t><w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox><w:checked/></w:checkBox></w:ffData></w:fldChar></w:r>' +
-      '<w:r><w:instrText xml:space="preserve"> FORMCHECKBOX </w:instrText></w:r>' +
-      `<w:r><w:fldChar w:fldCharType="end"/></w:r>${run(" given")}</w:p>` +
-      "</w:body></w:document>",
-  );
-  const globals = globalThis as { DOMParser?: unknown; XMLSerializer?: unknown };
-  const original = { DOMParser: globals.DOMParser, XMLSerializer: globals.XMLSerializer };
-  globals.DOMParser = XmlDomParser;
-  globals.XMLSerializer = XmlSerializer;
-  try {
-    const { default: mammoth } = await import("mammoth");
-    const { value } = await mammoth.extractRawText({
-      buffer: Buffer.from(writeDocxBreaksAndCheckboxes(archive)),
-    });
-    assert.equal(
-      value,
-      "Jane Doe\n42 Elm Street\nSpringfield, IL 62704\n\n" +
-        "Summary\nDetails\n\n" +
-        "Built APIs\nLed team of 5\n\n" +
-        "☒ Smoker\n\n☐ Diabetic\n\n☒ Allergies\n\n☐ Pregnant\n\nConsent ☒ given\n\n",
-    );
-  } finally {
-    Object.assign(globals, original);
-  }
-});
-
-test("a Word table keeps its columns when a cell is empty", async () => {
-  const ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
-  const cell = (...paragraphs: string[]) =>
-    `<w:tc>${paragraphs.map((text) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`).join("") || "<w:p/>"}</w:tc>`;
-  const row = (...cells: string[]) => `<w:tr>${cells.join("")}</w:tr>`;
-  const bytes = docxBytes(
-    `<w:document ${ns}><w:body><w:p><w:r><w:t>Timetable</w:t></w:r></w:p><w:tbl>` +
-      row('<w:tc><w:tcPr><w:gridSpan w:val="6"/></w:tcPr><w:p><w:r><w:t>Week 1</w:t></w:r></w:p></w:tc>') +
-      row(cell("Time"), cell("Mon"), cell("Tue"), cell("Wed"), cell("Thu"), cell("Fri")) +
-      row(cell("10:00"), cell("History"), cell(), cell("Maths"), cell("Art"), cell()) +
-      row(
-        cell("11:00"),
-        '<w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Trip</w:t></w:r></w:p></w:tc>',
-        cell("Music", "Room 4"),
-        cell(),
-        cell("PE"),
-      ) +
-      "</w:tbl></w:body></w:document>",
-  );
-  const globals = globalThis as { DOMParser?: unknown; XMLSerializer?: unknown };
-  const original = { DOMParser: globals.DOMParser, XMLSerializer: globals.XMLSerializer };
-  globals.DOMParser = XmlDomParser;
-  globals.XMLSerializer = XmlSerializer;
-  try {
-    const { default: mammoth } = await import("mammoth");
-    const { value } = await mammoth.extractRawText({
-      buffer: Buffer.from(writeDocxTableRows(writeDocxBreaksAndCheckboxes(bytes))),
-    });
-    assert.equal(
-      value,
-      "Timetable\n\nWeek 1\n\n" +
-        "Time\tMon\tTue\tWed\tThu\tFri\n\n" +
-        "10:00\tHistory\t\tMaths\tArt\t\n\n" +
-        "11:00\tTrip\t\tMusic Room 4\t\tPE\n\n",
-    );
-  } finally {
-    Object.assign(globals, original);
-  }
 });
 
 test("an html table keeps its columns when a cell is empty", async () => {
@@ -1657,43 +1127,6 @@ test("an html table keeps its columns when a cell is empty", async () => {
     extracted,
     "Timetable\n\nTime\tMon\tTue\tWed\n\n10:00\tHistory\t\tMaths\n\n11:00\tTrip\t\tArt Room 4\n\nBring a pencil",
   );
-});
-
-test("a Word row keeps its columns past skipped grid cells, tabs, line breaks and nested tables", async () => {
-  const ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
-  const p = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
-  const row = (cells: string, pr = "") => `<w:tr>${pr}${cells}</w:tr>`;
-  const nested = `<w:tbl>${row(`<w:tc>${p("Room")}</w:tc><w:tc>${p("4")}</w:tc>`)}</w:tbl>`;
-  const bytes = docxBytes(
-    `<w:document ${ns}><w:body><w:tbl>` +
-      row(`<w:tc>${p("Time")}</w:tc><w:tc>${p("Mon")}</w:tc><w:tc>${p("Tue")}</w:tc>`) +
-      row(`<w:tc>${p("Lab 3")}</w:tc><w:tc>${p("Lab 4")}</w:tc>`, '<w:trPr><w:gridBefore w:val="1"/></w:trPr>') +
-      row(`<w:tc>${p("Only Tue")}</w:tc>`, '<w:trPr><w:gridBefore w:val="2"/></w:trPr>') +
-      row(`<w:tc>${p("Only Time")}</w:tc>`, '<w:trPr><w:gridAfter w:val="2"/></w:trPr>') +
-      row(
-        `<w:tc>${p("10:00")}</w:tc>` +
-          `<w:tc><w:p><w:r><w:t>A</w:t><w:tab/><w:t>B</w:t></w:r></w:p></w:tc>` +
-          `<w:tc>${nested}<w:p/></w:tc>`,
-      ) +
-      row(`<w:tc>${p("11:00")}</w:tc><w:tc><w:p><w:r><w:t>Line one</w:t><w:br/><w:t>Line two</w:t></w:r></w:p></w:tc><w:tc>${p("C")}</w:tc>`) +
-      "</w:tbl></w:body></w:document>",
-  );
-  const globals = globalThis as { DOMParser?: unknown; XMLSerializer?: unknown };
-  const original = { DOMParser: globals.DOMParser, XMLSerializer: globals.XMLSerializer };
-  globals.DOMParser = XmlDomParser;
-  globals.XMLSerializer = XmlSerializer;
-  try {
-    const { default: mammoth } = await import("mammoth");
-    const { value } = await mammoth.extractRawText({
-      buffer: Buffer.from(writeDocxTableRows(writeDocxBreaksAndCheckboxes(bytes))),
-    });
-    assert.equal(
-      value,
-      "Time\tMon\tTue\n\n\tLab 3\tLab 4\n\n\t\tOnly Tue\n\nOnly Time\t\t\n\n10:00\tA B\tRoom 4 \n\n11:00\tLine one Line two\tC\n\n",
-    );
-  } finally {
-    Object.assign(globals, original);
-  }
 });
 
 test("an html table keeps its columns under a rowspan and leaves code in a cell alone", async () => {
@@ -1781,6 +1214,8 @@ test("an html rowspan keeps its full standards-defined range", async () => {
   assert.equal(extracted, ["Group\trow 0", ...labels.map((label) => `\t${label}`)].join("\n\n"));
 });
 
+const numberedDocx = (bytes: Uint8Array) => repackDocxPreviewArchive("list.docx", bytes, 10_000).archive;
+
 test("a Word numbered list keeps its numbers", async () => {
   const w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
   const lvl = (ilvl: number, format: string, text: string) =>
@@ -1823,7 +1258,7 @@ test("a Word numbered list keeps its numbers", async () => {
   try {
     const { default: mammoth } = await import("mammoth");
     const { value } = await mammoth.extractRawText({
-      buffer: Buffer.from(writeDocxTableRows(writeDocxBreaksAndCheckboxes(writeDocxListNumbers(bytes)))),
+      buffer: Buffer.from(numberedDocx(bytes)),
     });
     assert.equal(
       value,
@@ -1870,7 +1305,7 @@ test("Word heading styles linked to list levels number by their level", async ()
   globals.XMLSerializer = XmlSerializer;
   try {
     const { default: mammoth } = await import("mammoth");
-    const { value } = await mammoth.extractRawText({ buffer: Buffer.from(writeDocxListNumbers(bytes)) });
+    const { value } = await mammoth.extractRawText({ buffer: Buffer.from(numberedDocx(bytes)) });
     assert.equal(value, "1. Scope\n\n1.1 Terms\n\n1.2 Notice\n\n2. Fees\n\n2.1 Detail\n\n3. Styled\n\n");
   } finally {
     Object.assign(globals, original);
@@ -1907,7 +1342,7 @@ test("Word styles inherit their list and level through basedOn and the default s
   globals.XMLSerializer = XmlSerializer;
   try {
     const { default: mammoth } = await import("mammoth");
-    const { value } = await mammoth.extractRawText({ buffer: Buffer.from(writeDocxListNumbers(bytes)) });
+    const { value } = await mammoth.extractRawText({ buffer: Buffer.from(numberedDocx(bytes)) });
     assert.equal(value, "1. Rent\n\n1.1 Amount\n\n1.2 Due date\n\n2. Pets\n\n3. Plain\n\n");
   } finally {
     Object.assign(globals, original);
@@ -1937,7 +1372,7 @@ test("a Word legal list reads every level as a decimal and skips unnumbered leve
   globals.XMLSerializer = XmlSerializer;
   try {
     const { default: mammoth } = await import("mammoth");
-    const { value } = await mammoth.extractRawText({ buffer: Buffer.from(writeDocxListNumbers(bytes)) });
+    const { value } = await mammoth.extractRawText({ buffer: Buffer.from(numberedDocx(bytes)) });
     assert.equal(value, "Article I Term\n\nSection 1.01 Renewal\n\nNotice\n\n");
   } finally {
     Object.assign(globals, original);
@@ -1970,7 +1405,7 @@ async function docxListText(
   globals.XMLSerializer = XmlSerializer;
   try {
     const { default: mammoth } = await import("mammoth");
-    return (await mammoth.extractRawText({ buffer: Buffer.from(writeDocxListNumbers(bytes)) })).value.trim().split(/\n+/).join(" | ");
+    return (await mammoth.extractRawText({ buffer: Buffer.from(numberedDocx(bytes)) })).value.trim().split(/\n+/).join(" | ");
   } finally {
     Object.assign(globals, original);
   }
@@ -2021,7 +1456,7 @@ test("Word list counters follow Word's sharing, restart and bullet rules", async
         ),
       });
       const { default: mammoth } = await import("mammoth");
-      return (await mammoth.extractRawText({ buffer: Buffer.from(writeDocxListNumbers(bytes)) })).value.trim().split(/\n+/).join(" | ");
+      return (await mammoth.extractRawText({ buffer: Buffer.from(numberedDocx(bytes)) })).value.trim().split(/\n+/).join(" | ");
     } finally {
       Object.assign(globals, original);
     }
@@ -2060,7 +1495,7 @@ test("Word list counters follow Word's sharing, restart and bullet rules", async
         ),
       });
       const { default: mammoth } = await import("mammoth");
-      return (await mammoth.extractRawText({ buffer: Buffer.from(writeDocxListNumbers(bytes)) })).value.trim().split(/\n+/).join(" | ");
+      return (await mammoth.extractRawText({ buffer: Buffer.from(numberedDocx(bytes)) })).value.trim().split(/\n+/).join(" | ");
     } finally {
       Object.assign(globals, original);
     }
@@ -2159,7 +1594,7 @@ test("attachmentTextLanguage maps source files and leaves prose alone", () => {
 });
 
 /** Tables are plain object literals, so Object.prototype member names must not resolve. */
-test("prototype member names do not resolve as table entries", async () => {
+test("prototype member names do not resolve as table entries", () => {
   assert.equal(attachmentTextLanguage("notes.constructor", null), null);
   assert.equal(attachmentTextLanguage("notes.toString", null), null);
   assert.equal(attachmentTextLanguage("notes.py", null), "python");
@@ -2178,9 +1613,8 @@ test("prototype member names do not resolve as table entries", async () => {
     ),
     "pay&constructor;load.bin": strToU8("a".repeat(11 * 1024 * 1024)),
   });
-  const bomb = fakeDocumentFile("bomb.docx", bytes.length, bytes, []);
-  await assert.rejects(
-    readAttachmentText(bomb, bomb.name, undefined),
+  assert.throws(
+    () => previewDocx("bomb.docx", bytes),
     /DOCX XML file is too large: bomb\.docx:pay&constructor;load\.bin/,
   );
 });
@@ -2335,94 +1769,6 @@ test("a UTF-16 text source opened from the files panel previews as its text", as
   assert.match(sourceFile, /new File\(\[file\], file\.name, \{ type: "text\/plain" \}\)/);
   const trigger = await readFile(new URL("../src/features/rag/components/rag-document-trigger.tsx", import.meta.url), "utf8");
   assert.match(trigger, /return asViewerFile\(file\);/);
-});
-
-async function readRtf(rtf: string | Uint8Array<ArrayBuffer>): Promise<string> {
-  const content = await readRtfAttachmentContent(
-    new File([rtf], "doc.rtf"),
-    "doc.rtf",
-  );
-  assert.equal(content.label, "RTF");
-  return content.text;
-}
-
-test("TextEdit output decodes bytes by the font charset, not the ANSI code page", async () => {
-  const text = await readRtf(
-    [
-      "{\\rtf1\\ansi\\ansicpg936\\cocoartf2870",
-      "{\\fonttbl\\f0\\fswiss\\fcharset0 Helvetica;}",
-      "{\\colortbl;\\red255\\green255\\blue255;}",
-      "{\\*\\expandedcolortbl;;}",
-      "\\f0\\fs24 \\cf0 H\\'e9llo \\'93world\\'94\\",
-      "\\",
-      "Tab\there \\uc0\\u26085 \\u26412 \\",
-      "}",
-    ].join("\n"),
-  );
-  assert.equal(text, "Héllo “world”\n\nTab\there 日本");
-});
-
-test("Word-style output reads fields, tables and double-byte fonts", async () => {
-  const text = await readRtf(
-    new Uint8Array([
-      ...new TextEncoder().encode(
-        [
-          "{\\rtf1\\ansi\\ansicpg1252\\deff0\\uc1",
-          "{\\fonttbl{\\f0\\fnil\\fcharset134 SimSun;}{\\f1\\fcharset0 Arial;}{\\f2\\fcharset128 MS Mincho;}{\\f3\\fcharset204 Arial;}}",
-          "{\\header Page header\\par}",
-          "{\\info{\\title Secret title}}",
-          "\\pard \\'c4\\'e3\\'ba\\'c3 \\f1 caf\\'e9\\emdash\\u8364?\\u-10179?\\u-8704?\\{x\\}\\par",
-          '{\\field{\\*\\fldinst{HYPERLINK "https://x.test"}}{\\fldrslt link}}\\par',
-          "{\\pict\\bin4 ",
-        ].join("\n"),
-      ),
-      0x7d,
-      0x7b,
-      0x5c,
-      0x7d,
-      ...new TextEncoder().encode(
-        [
-          "}",
-          "\\trowd\\cellx100\\cellx200",
-          "\\pard\\intbl first\\par second\\par\\cell b\\cell\\row",
-          "\\pard after\\par more \\f2\\'83e\\'83X\\'83g\\'83\\\\ \\f3\\'cf\\plain\\'c4\\'e3\\par}",
-        ].join("\n"),
-      ),
-    ]),
-  );
-  assert.equal(
-    text,
-    "你好 café—€😀{x}\nlink\nfirst second\tb\nafter\nmore テストソ П你",
-  );
-});
-
-test("RTF footnotes are kept as numbered notes after the text", async () => {
-  const text = await readRtf(
-    [
-      "{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Times;}}",
-      "\\pard The court held the clause void.{\\cs15\\super\\chftn}{\\footnote\\pard\\plain{\\cs15\\super\\chftn} See Smith v. Jones, ",
-      "512 U.S. 1 (1994).}\\par",
-      "Second paragraph.{\\super\\chftn{\\footnote{\\super\\chftn} Another note.}}\\par",
-      "Third.{\\super\\chftn}{\\*\\footnote\\chftn\\~\\plain\\pard Pandoc note.}",
-      "{\\header{\\footnote Header note.}}\\par",
-      "Empty.{\\super\\chftn}{\\footnote{\\super\\chftn}}\\par}",
-    ].join("\n"),
-  );
-  assert.equal(
-    text,
-    "The court held the clause void.[1]\nSecond paragraph.[2]\nThird.[3]\nEmpty.\n\n" +
-      "Footnotes\n[1] See Smith v. Jones, 512 U.S. 1 (1994).\n[2] Another note.\n[3] Pandoc note.",
-  );
-});
-
-test("an RTF reader stays bounded", async () => {
-  const long = await readRtf(
-    `{\\rtf1 ${"x".repeat(11 * 1024 * 1024)}${"{".repeat(2000)}`,
-  );
-  assert.ok(long.length < 11 * 1024 * 1024);
-  assert.match(long, /^x+\n\n\[Truncated: [^\n]*\]$/);
-  await assert.rejects(readRtf(`{\\rtf1 ${"{".repeat(2000)}`), /nest too deeply/);
-  await assert.rejects(readRtf("plain text"), /Not an RTF file/);
 });
 
 test("a thumbnail repack inflates only the images its kept paragraphs use", () => {

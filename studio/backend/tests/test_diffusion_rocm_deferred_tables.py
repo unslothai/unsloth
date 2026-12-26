@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Deferred Speed=Auto ROCm image loads on gfx1151 keep TunableOp + MIOpen db + Windows conv warm-up (no GPU)."""
-
 from __future__ import annotations
 
 import json
@@ -164,7 +162,6 @@ def _join_warm() -> None:
 
 @pytest.fixture
 def rocm_win_gfx1151(monkeypatch, tmp_path):
-    """Simulated Windows 11 Strix Halo (gfx1151) host with shipped MIOpen db + hipBLASLt GEMM table."""
     fake_tunable = _FakeTunable()
     for name in (
         "enable",
@@ -210,7 +207,6 @@ def rocm_win_gfx1151(monkeypatch, tmp_path):
     ] + ["HIPBLASLT_WORKSPACE_SIZE", "CUBLASLT_WORKSPACE_SIZE"]:
         monkeypatch.delenv(k, raising = False)
 
-    # Shipped MIOpen db directory matching STACK.
     shipped_db_root = tmp_path / "shipped_miopen"
     db_dir = shipped_db_root / "gfx1151_torch2.11.0_hip714_win_wan22ti2v5b"
     db_dir.mkdir(parents = True)
@@ -225,7 +221,6 @@ def rocm_win_gfx1151(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(md, "_DB_DIR", shipped_db_root)
 
-    # Shipped TunableOp GEMM table matching VALIDATORS on Windows.
     tables_dir = tmp_path / "shipped_gemm"
     tables_dir.mkdir(parents = True)
     table_path = tables_dir / "gfx1151_torch2.11.0_hip714_qwenimage21_flux3klein_1024.csv"
@@ -240,7 +235,6 @@ def rocm_win_gfx1151(monkeypatch, tmp_path):
     monkeypatch.setattr(md, "_WARM", {"started": False})
     monkeypatch.setattr(md, "_warm_conv", lambda device: warm.append(device))
 
-    # Minimal CPU stubs for DiffusionBackend.load_pipeline -> generate -> unload on real torch.
     rocm_target = DiffusionDeviceTarget(
         device = "cuda",
         dtype = torch.bfloat16,
@@ -341,7 +335,7 @@ def test_deferred_rocm_auto_load_keeps_startup_miopen_db_warms_windows_conv_and_
     )
     _join_warm()
 
-    # Load stays on the deferred profile (`off` until render 3), while keeping both ROCm tables active.
+    # The load stays on the deferred profile (off until render 3) with both ROCm tables active.
     assert status["speed_mode"] == "off"
     assert status["resolved"]["speed_mode"]["value"] == "deferred"
     assert md.is_active() is True
@@ -356,7 +350,6 @@ def test_deferred_rocm_auto_load_keeps_startup_miopen_db_warms_windows_conv_and_
     denoiser = backend._state.pipe.transformer
     assert denoiser.__dict__.get(wp._HOOK_ATTR), "padding is not armed at the load"
 
-    # Renders 1 & 2 stay eager with the tables active; render 3 engages the deferred compile profile.
     backend.generate(prompt = "img1", steps = 4)
     backend.generate(prompt = "img2", steps = 4)
     assert backend.status()["speed_mode"] == "off"
@@ -367,7 +360,7 @@ def test_deferred_rocm_auto_load_keeps_startup_miopen_db_warms_windows_conv_and_
     assert rt.is_active() is True and md.is_active() is True
     assert "rocm_weight_pitch" in backend.status()["speed_optims"]
 
-    # Unloading releases the pipeline's TunableOp claim, while _STARTUP_OWNER keeps MIOPEN_USER_DB_PATH for Wan 2.2.
+    # Unload releases the TunableOp claim; _STARTUP_OWNER keeps MIOPEN_USER_DB_PATH for Wan 2.2.
     backend.unload()
     assert rt.is_active() is False
     assert md.is_active() is True

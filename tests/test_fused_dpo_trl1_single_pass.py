@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_FUSED_PREFERENCE_LOSS=1 on TRL >= 1.0: the entropy and token accuracy metrics come out of the same
-fused head pass as the policy log-probs, not a second projection of every completion row through the head
-(about a fifth of a Qwen3-0.6B DPO step on an L4). Loss, gradients and metrics still match TRL (float32, CPU)."""
-
 from __future__ import annotations
 
 import inspect
@@ -115,8 +111,7 @@ def test_single_pass_stats_equal_the_two_pass_stats(dpo_module, dtype, transform
         else:
             assert lssp is None
         if dtype == torch.bfloat16 and bias:
-            # The two-pass metric adds the bias to bf16-rounded logits, the kernel to float32 ones: hold both
-            # to the float32 math instead.
+            # Two-pass adds the bias to bf16-rounded logits, the kernel to float32 ones; compare to float32 math.
             exact = torch.nn.functional.linear(hidden.float(), weight.float(), head_bias.float())
             if transforms[0]:
                 exact = exact * transforms[0]

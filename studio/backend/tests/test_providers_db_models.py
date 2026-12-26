@@ -187,3 +187,66 @@ def test_rows_from_before_typed_model_ids_read_as_none_typed(isolated_providers_
     assert row["manual_models"] == []
     assert providers_db.update_provider(id = "old", manual_models = ["a"])
     assert providers_db.get_provider("old")["manual_models"] == ["a"]
+
+
+def test_each_field_updates_only_its_own_column(isolated_providers_db: Path):
+    providers_db.create_provider(
+        id = "p", provider_type = "custom", display_name = "P", base_url = "http://127.0.0.1:1/v1"
+    )
+
+    def columns():
+        conn = sqlite3.connect(isolated_providers_db)
+        conn.row_factory = sqlite3.Row
+        try:
+            return dict(conn.execute("SELECT * FROM llm_providers WHERE id = 'p'").fetchone())
+        finally:
+            conn.close()
+
+    optional = [
+        ("display_name", "display_name", "Q", "Q"),
+        ("base_url", "base_url", "http://127.0.0.1:2/v1", "http://127.0.0.1:2/v1"),
+        ("api_type", "api_type", "responses", "responses"),
+        ("is_enabled", "is_enabled", False, 0),
+        ("models", "models_json", ["a"], '["a"]'),
+        ("available_models", "available_models_json", ["a", "b"], '["a", "b"]'),
+        ("manual_models", "manual_models_json", ["c"], '["c"]'),
+        ("shared", "shared", True, 1),
+        ("request_usage", "request_usage", False, 0),
+        ("remote_tools_only", "remote_tools_only", True, 1),
+    ]
+    clearable = [
+        ("max_output_tokens", "max_output_tokens", 7, 7),
+        ("auto_compact_tokens", "auto_compact_tokens", 8, 8),
+        ("first_token_timeout_minutes", "first_token_timeout_minutes", 9, 9),
+        ("compaction_mode", "compaction_mode", "auto", "auto"),
+        ("auto_compact_percent", "auto_compact_percent", 80, 80),
+        (
+            "auto_compact_percent_by_model",
+            "auto_compact_percent_by_model_json",
+            {"a": 70},
+            '{"a": 70}',
+        ),
+        (
+            "reasoning_config",
+            "reasoning_config_json",
+            {"enabled": True, "style": "thinking"},
+            '{"enabled":true,"style":"thinking"}',
+        ),
+        ("extra_headers", "extra_headers_json", {"X-A": "1"}, '{"X-A": "1"}'),
+    ]
+    for field, column, value, stored in optional + clearable:
+        before = columns()
+        assert providers_db.update_provider("p", **{field: value})
+        after = columns()
+        assert after == {**before, column: stored, "updated_at": after["updated_at"]}
+    for field, _column, _value, _stored in optional:
+        before = columns()
+        assert providers_db.update_provider("p", **{field: None}) is False
+        assert columns() == before
+    for field, column, _value, _stored in clearable:
+        before = columns()
+        assert before[column] is not None
+        assert providers_db.update_provider("p", **{field: None})
+        after = columns()
+        assert after == {**before, column: None, "updated_at": after["updated_at"]}
+    assert providers_db.update_provider("missing", display_name = "Q") is False

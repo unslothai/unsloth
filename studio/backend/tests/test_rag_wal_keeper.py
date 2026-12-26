@@ -153,3 +153,24 @@ def test_concurrent_first_opens_share_one_keeper(db):
     rag_db.get_connection().close()
     assert rag_db._wal_keepers[db.resolve()] is keeper
     assert all(path.exists() for path in _sidecars(db))
+
+
+@requires_sqlite_vec
+def test_a_commit_does_not_wait_for_the_disk(db):
+    normal = 1
+    for _ in range(2):
+        with closing(rag_db.get_connection()) as conn:
+            assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+            assert conn.execute("PRAGMA synchronous").fetchone()[0] == normal
+    with rag_db.reuse_connections():
+        for _ in range(2):
+            with closing(rag_db.get_connection()) as conn:
+                assert conn.execute("PRAGMA synchronous").fetchone()[0] == normal
+    with closing(rag_db.get_metadata_connection()) as conn:
+        assert conn.execute("PRAGMA synchronous").fetchone()[0] == normal
+
+
+def test_a_file_not_in_wal_mode_still_waits_for_the_disk(db):
+    with closing(rag_db.get_metadata_connection()) as conn:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+        assert conn.execute("PRAGMA synchronous").fetchone()[0] == 2

@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Best-effort .pyc compile of the Studio venv after a dependency pass (uv installs without .pyc).
-
-Only adds missing .pyc, never rewrites one; always exits 0; prints nothing; skipped under 4 GiB free.
-A timeout or Ctrl+C kills the worker tree and removes exactly what this run created.
-Off by default (a whole-venv compile per update cost more than lazy compile; Defender scans each .pyc).
-Opt in: UNSLOTH_STUDIO_COMPILE_BYTECODE (or UV_COMPILE_BYTECODE) true; a false always wins. Bound:
-UNSLOTH_STUDIO_COMPILE_BYTECODE_TIMEOUT (240 s, under the desktop installer's 5 min silence report).
-Usage: python -I precompile_bytecode.py [DIR ...]
-"""
+"""Adds missing .pyc; opt in via UNSLOTH_STUDIO_COMPILE_BYTECODE or UV_COMPILE_BYTECODE; a false always wins."""
 
 import os
 import re
@@ -74,7 +66,6 @@ def _enough_space(dirs):
 
 
 def default_dirs():
-    """(site dirs, checkout dirs) for this interpreter."""
     paths = sysconfig.get_paths()
     site = []
     for key in ("purelib", "platlib"):
@@ -229,7 +220,6 @@ def _kill_tree(proc):
 
 
 def run(site, checkout, timeout):
-    """True when the child tree finished within timeout."""
     kwargs = {}
     if os.name != "nt":
         # Own process group, so a timeout kills the pool workers too.
@@ -243,7 +233,7 @@ def run(site, checkout, timeout):
             **kwargs,
         )
     except Exception:
-        return True  # nothing started, nothing written
+        return True
     try:
         proc.wait(timeout = timeout)
     except subprocess.TimeoutExpired:
@@ -265,8 +255,7 @@ def _stop(signum, frame):
 
 
 def _catch_stop_signals():
-    """The worker group is its own session, so a SIGTERM to setup's group (the desktop's Stop)
-    or a hangup must reach it through this process."""
+    """The workers have their own session, so SIGTERM or SIGHUP must reach them through this process."""
     if os.name == "nt":
         return
     import signal

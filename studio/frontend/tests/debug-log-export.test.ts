@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// isTauri is decided once at api-base evaluation, so loadWithStubs re-runs the source per test.
-// Rendered with react-dom/server, so handlers are invoked off recorded button props.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as React from "react";
@@ -314,8 +311,7 @@ test("openLogsFolder preserves the selected path with an older backend", async (
 });
 
 test("an export that works does not touch the session", async () => {
-  // refreshSession rotates the stored pair, so refreshing before every export would spend a refresh
-  // token and risk a sign-out just to click Download all logs.
+  // refreshSession rotates the token pair, so a needless refresh risks a sign-out.
   const world = makeWorld({
     isTauri: true,
     invoke: async () => SAVED_PATH,

@@ -9,10 +9,6 @@ import {
   hasUnclosedThinkTag,
 } from "../src/features/chat/utils/parse-assistant-content.ts";
 
-/**
- * The tracker takes deltas; this maps buffer-written cases to the adapter's calls:
- * an arrival appends, the trailing-fragment strip retracts.
- */
 function bufferTracker(): { update(text: string): boolean } {
   const tracker = createThinkTagTracker();
   let seen = "";

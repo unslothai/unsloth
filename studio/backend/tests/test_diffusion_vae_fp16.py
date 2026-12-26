@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""fp16 decode for a force_upcast SDXL VAE: the rescale is exact, the flag flips, the encode keeps fp32 math, and a
-non-finite decode falls back to fp32 for good."""
-
 from __future__ import annotations
 
 import copy
@@ -161,7 +158,7 @@ def test_studio_decode_compile_lands_inside_the_non_finite_check(monkeypatch):
 
     monkeypatch.setattr(torch, "compile", fake_compile)
     assert ds._compile_vae_decode(_unet_pipe(vae), None) is True
-    # The data-dependent check stays eager (outermost); only the decode is compiled, so no graph break.
+    # The data-dependent check stays eager (outermost), so compiling adds no graph break.
     assert vae.__dict__["decode"] is wrapper
     assert compiled_targets == [original]
     assert wrapper._unsloth_decode_slot.decode is not original
@@ -206,6 +203,6 @@ def test_declines_once_a_compiled_decode_owns_the_vae(monkeypatch):
     vae = _tiny_vae().to(torch.float16)
     monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: fn)
     assert ds._compile_vae_decode(_unet_pipe(vae), None) is True
-    # Wrapping now would leave the check behind the compile guard, whose eager fallback unwraps it (NaN).
+    # Wrapping now puts the check behind the compile guard, whose eager fallback unwraps it (NaN).
     assert vf.enable_fp16_vae_decode(_unet_pipe(vae), CUDA) is False
     assert vae.config.force_upcast is True

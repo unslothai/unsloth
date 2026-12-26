@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Manual mode with auto layers hands memory to --fit on; explicit layers pin with --fit off."""
-
 from __future__ import annotations
 
 import inspect
@@ -80,8 +78,6 @@ def test_response_models_emit_gpu_memory_mode(model_cls):
 
 
 class _FakeProcess:
-    """Stand-in for subprocess.Popen so _kill_process is a no-op."""
-
     def terminate(self):
         pass
 
@@ -242,7 +238,7 @@ def test_load_request_manual_defaults():
 
 @pytest.mark.parametrize("bad", [[0, 0], [-1, 2], [float("inf"), 1], [float("nan"), 1]])
 def test_load_request_rejects_degenerate_tensor_split(bad):
-    # Degenerate splits are dropped at launch but compared raw in dedupe, so reject them up front.
+    # Degenerate splits are dropped at launch but compared raw in dedupe.
     with pytest.raises(ValueError):
         LoadRequest(model_path = "owner/repo", tensor_split = bad)
 
@@ -316,7 +312,6 @@ def test_manual_properties_default_and_reflect_and_reset():
 
 
 def test_n_moe_layers_property():
-    # 0 for dense; block_count for all-MoE; else block_count - leading_dense (47 - 1 -> 46).
     b = LlamaCppBackend()
     b._n_layers = 36
     b._n_experts = None
@@ -369,7 +364,6 @@ def test_manual_reloads_on_gpu_layers_or_n_cpu_moe_or_split_change():
 
 
 def test_auto_layers_reload_tracks_only_gpu_layers():
-    # Under Auto the MoE/split knobs don't apply, so leftover values must not reload.
     backend = _loaded_backend("manual")
     backend._gpu_layers = -1
     backend._n_cpu_moe = 0
@@ -408,7 +402,7 @@ def test_status_reports_requested_context_length():
 
 
 def test_sanitize_tensor_split_clamps_negative_and_non_finite():
-    # inf passes a > 0 total gate and poisons llama.cpp's running-total shares; clamp to 0.
+    # inf passes a > 0 total gate and poisons llama.cpp's running-total shares.
     sanitize = LlamaCppBackend._sanitize_tensor_split
     assert sanitize([2, 1]) == [2.0, 1.0]
     assert sanitize([-1, 2]) == [0.0, 2.0]
@@ -423,16 +417,14 @@ def test_zero_offload_mask_honors_device_pin_spellings():
     # llama-server aborts on a device pin it cannot see, in any of its spellings.
     load_src = _load_model_source()
     assert "self._zero_offload_keeps_gpu_visible(cmd, env)" in load_src
-    block = inspect.getsource(LlamaCppBackend._cmd_has_gpu_device_pin)
-    for flag in (
-        '"--device"',
-        '"-dev"',
-        '"--spec-draft-device"',
-        '"-devd"',
-        '"--device-draft"',
-    ):
-        assert flag in block
-    assert '"LLAMA_ARG_DEVICE"' in block
+    pins = LlamaCppBackend._cmd_has_gpu_device_pin
+    for flag in ("--device", "-dev", "--spec-draft-device", "-devd", "--device-draft"):
+        assert pins(["llama-server", flag, "CUDA0"], {}) is True
+        assert pins(["llama-server", flag, "none"], {}) is False
+        assert pins(["llama-server", flag, "CUDA0", flag, "cpu"], {}) is False
+    assert pins(["llama-server"], {"LLAMA_ARG_DEVICE": "CUDA0"}) is True
+    assert pins(["llama-server", "--device", "none"], {"LLAMA_ARG_DEVICE": "CUDA0"}) is False
+    assert pins(["llama-server"], {}) is False
 
 
 def test_resolve_cpu_moe_flag():
@@ -442,7 +434,7 @@ def test_resolve_cpu_moe_flag():
     assert R(8, 0, 0) is None
     assert R(8, 40, 0) == 8
     assert R(100, 40, 0) == 40
-    assert R(5, 46, 1) == 6  # offset past the 1 dense layer
+    assert R(5, 46, 1) == 6
     assert R(46, 46, 1) == 47
 
 
@@ -462,7 +454,6 @@ def test_fit_sets_target_margin():
     caps = {"supports_fit_target": True}
     flags = LlamaCppBackend._ctx_integrity_flags(1, True, True, 0, 0, caps)
     assert flags[flags.index("--fit-target") + 1] == "512"
-    # -c 0 pins native on the legacy auto path, so the tighter margin must not ride along.
     assert "--fit-target" not in LlamaCppBackend._ctx_integrity_flags(1, True, False, 0, 0, caps)
     assert "--fit-target" not in LlamaCppBackend._ctx_integrity_flags(1, False, False, 0, 0, caps)
     assert "--fit-target" not in LlamaCppBackend._ctx_integrity_flags(
@@ -717,8 +708,6 @@ def _write_gguf_header(
     *,
     diffusion: bool = False,
 ) -> str:
-    """Smallest GGUF the header probe can classify: arch, plus the canvas marker."""
-
     def _kv_str(key: str, value: str) -> bytes:
         kb, vb = key.encode(), value.encode()
         return (
@@ -802,7 +791,7 @@ def test_start_diffusion_server_resets_tensor_parallel():
     # load_model phase 1 skips the unload reset, so diffusion startup must clear TP.
     src = inspect.getsource(llama_cpp_module.LlamaCppBackend._start_diffusion_server)
     assert "self._tensor_parallel = False" in src
-    # Taken from the request, since a forced-CPU Metal launch clears the effective pin.
+    # A forced-CPU Metal launch clears the effective pin.
     assert "_pinned = (fit_gpus or [sorted(gpu_ids)[0]]) if gpu_ids else None" in src
     assert "self._gpu_ids = _pinned if not _pv_diffusion_cpu else None" in src
 
@@ -818,7 +807,6 @@ def test_unmasked_child_gpu_map_is_known_only_for_one_gpu(monkeypatch, parent_id
 
 
 def _patch_split_pin_env(monkeypatch, *, inherited, reported):
-    """Fake an inherited mask and picker report; a None report falls back to ascending order."""
     import utils.hardware as hw
 
     monkeypatch.setattr(
@@ -837,7 +825,7 @@ def _patch_split_pin_env(monkeypatch, *, inherited, reported):
 
 
 def test_split_pin_reorders_inherited_numeric_mask(monkeypatch):
-    # The mask must be re-emitted in picker order or the shares land on the wrong cards.
+    # The mask must be re-emitted in picker order or shares land on the wrong cards.
     _patch_split_pin_env(monkeypatch, inherited = [3, 1], reported = [1, 3])
     env = {"CUDA_VISIBLE_DEVICES": "3,1"}
     LlamaCppBackend._pin_visible_gpu_order_for_split(env)
@@ -955,7 +943,6 @@ def test_cpu_only_pin_keeps_hip_even_with_prefer_rocr(monkeypatch):
 
 
 def test_cpu_only_pin_keeps_an_inherited_rocr_mask(monkeypatch):
-    # -1 hides everything; clearing ROCR would re-expose agents to HSA enumeration.
     _rocm_torch_stub(monkeypatch)
     env = {"ROCR_VISIBLE_DEVICES": "1"}
     LlamaCppBackend._emit_child_gpu_visibility(env, "-1")
@@ -974,7 +961,6 @@ def _amd_sdk_torch_stub(monkeypatch):
 
 
 def test_prefer_rocr_falls_back_to_hip_on_windows(monkeypatch):
-    # Windows HIP has no ROCr layer, so keep the HIP mask there.
     torch_stub = _types.ModuleType("torch")
     torch_stub.version = _types.SimpleNamespace(hip = "6.0")
     monkeypatch.setitem(sys.modules, "torch", torch_stub)
@@ -1007,7 +993,6 @@ def test_cuda_wheel_hip_none_gets_no_rocm_mask(monkeypatch):
 
 
 def test_resolve_physical_ids_reads_rocr_on_amd_sdk_wheel(monkeypatch):
-    # On an AMD SDK wheel an inherited ROCR mask IS the ordinal->physical mapping.
     _amd_sdk_torch_stub(monkeypatch)
     for var in ("HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
         monkeypatch.delenv(var, raising = False)
@@ -1027,7 +1012,6 @@ def test_resolve_physical_ids_ignores_rocr_on_cuda_wheel(monkeypatch):
 
 
 def test_resolve_physical_ids_ignores_rocr_on_windows(monkeypatch):
-    # Windows HIP has no ROCr layer: a stray ROCR var must not be read as the mapping.
     torch_stub = _types.ModuleType("torch")
     torch_stub.version = _types.SimpleNamespace(hip = None)
     torch_stub.__version__ = "2.9.1+rocm7.2.1"
@@ -1059,8 +1043,6 @@ def test_diffusion_gpu_arg_honors_override_and_cpu_mask(monkeypatch):
     assert LlamaCppBackend._diffusion_gpu_arg(None, cpu_only = True) == ""
 
 
-# ── Diffusion layer split when one GPU cannot hold the GGUF (#6347) ──────────
-
 _GIB = 1024**3
 
 
@@ -1071,7 +1053,7 @@ def _diffusion_fit_host(
     *,
     vulkan = False,
 ):
-    """``gpus``: (index, free MiB, total MiB) as the placement probe reports them."""
+    """gpus: (index, free MiB, total MiB)"""
     monkeypatch.delenv("DG_GPU", raising = False)
     monkeypatch.setattr(
         LlamaCppBackend, "_find_llama_server_binary", staticmethod(lambda: "/bin/ls")
@@ -1095,12 +1077,12 @@ _TWO_3090 = [(0, 23_500, 24_576), (1, 23_500, 24_576)]
 @pytest.mark.parametrize(
     ("gguf_gib", "gpu_ids", "gpu", "expected"),
     [
-        (16.8, None, "0", None),  # Q4_K_M fits one 24 GB card: unchanged single device
-        (16.8, [0, 1], "0", None),  # explicit pair, still fits the lowest: unchanged
-        (26.9, None, "0", [0, 1]),  # Q8_0: auto spreads over the visible pair
-        (26.9, [0, 1], "0", [0, 1]),  # Q8_0: explicit pair is honoured
-        (26.9, [0], "0", None),  # a single explicit GPU is never widened
-        (50.5, None, "0", None),  # BF16 fits no subset: left to the GPU / CPU layer fit
+        (16.8, None, "0", None),
+        (16.8, [0, 1], "0", None),
+        (26.9, None, "0", [0, 1]),
+        (26.9, [0, 1], "0", [0, 1]),
+        (26.9, [0], "0", None),
+        (50.5, None, "0", None),
     ],
 )
 def test_diffusion_fit_gpus_splits_only_what_one_gpu_cannot_hold(
@@ -1116,9 +1098,7 @@ def test_diffusion_fit_gpus_splits_only_what_one_gpu_cannot_hold(
 def test_diffusion_fit_gpus_keeps_explicit_pool_and_operator_overrides(monkeypatch):
     _diffusion_fit_host(monkeypatch, 26.9, _TWO_3090 + [(2, 23_500, 24_576)])
     _size = int(26.9 * _GIB)
-    # The pick bounds the pool: GPU 2 is never added to a [1, 2] pick's split.
     assert LlamaCppBackend._diffusion_fit_gpus(_size, [1, 2], "1", "/bin/vs") == [1, 2]
-    # A device token that is not a physical index (UUID / MIG / CPU mask) is left alone.
     assert LlamaCppBackend._diffusion_fit_gpus(_size, None, "GPU-abc", "/bin/vs") is None
     assert LlamaCppBackend._diffusion_fit_gpus(_size, None, "", "/bin/vs") is None
     monkeypatch.setenv("DG_GPU", "0")
@@ -1135,13 +1115,10 @@ def test_diffusion_auto_fit_only_on_pci_ids_without_an_inherited_mask(monkeypatc
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
     monkeypatch.setattr(LlamaCppBackend, "_GPU_IDS_ARE_PCI_INDICES", False)
     assert LlamaCppBackend._diffusion_fit_gpus(_size, None, "0", "/bin/vs") is None
-    # An explicit pick comes from the PCI-ordered picker and is pinned as before.
     assert LlamaCppBackend._diffusion_fit_gpus(_size, [0, 1], "0", "/bin/vs") == [0, 1]
 
 
 def test_diffusion_moved_fit_keeps_the_pool_on_a_dedup_match():
-    # The fit moved a [0, 1] pick onto GPU 1 alone: re-sending [0, 1] must keep that pick
-    # recorded, or a later pick of GPU 0 matches and the runner stays on GPU 1.
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
     backend._is_diffusion = True
     backend._last_load_intent = None
@@ -1150,15 +1127,12 @@ def test_diffusion_moved_fit_keeps_the_pool_on_a_dedup_match():
     backend._record_matching_gpu_request([0, 1])
     assert backend.requested_gpu_ids == [0, 1]
     assert not backend.matches_gpu_ids([0])
-    # The usual single-device fit still collapses to its lowest GPU.
     backend._gpu_ids, backend._requested_gpu_ids = [0], [0]
     backend._record_matching_gpu_request([1, 0])
     assert backend.requested_gpu_ids == [0]
 
 
 def test_diffusion_fit_gpus_agrees_with_the_layer_fit_on_one_card(monkeypatch):
-    # Both decide "does gpu 0 hold it" the same way, also in the runner-overhead margin, so
-    # a GGUF never gets CPU layers while a second card is free, nor a split it did not need.
     _diffusion_fit_host(monkeypatch, 1, _TWO_3090)
     _, free, total = _TWO_3090[0]
     for tenth in range(180, 260):
@@ -1169,13 +1143,11 @@ def test_diffusion_fit_gpus_agrees_with_the_layer_fit_on_one_card(monkeypatch):
 
 
 def test_diffusion_fit_gpus_moves_to_one_card_that_fits(monkeypatch):
-    # GPU 0 is busy, GPU 1 holds the whole model: one card beats a layer split.
     _diffusion_fit_host(monkeypatch, 16.8, [(0, 4_000, 24_576), (1, 23_500, 24_576)])
     assert LlamaCppBackend._diffusion_fit_gpus(int(16.8 * _GIB), [0, 1], "0", "/bin/vs") == [1]
 
 
 def test_diffusion_fit_gpus_needs_a_runner_that_can_split(monkeypatch):
-    # Older visual servers abort on the first request once split, so they keep one GPU.
     _diffusion_fit_host(monkeypatch, 26.9, _TWO_3090)
     monkeypatch.setattr(llama_cpp_module, "_visual_server_splits_gpus", lambda _bin: False)
     assert LlamaCppBackend._diffusion_fit_gpus(int(26.9 * _GIB), [0, 1], "0", "/bin/vs") is None
@@ -1201,7 +1173,6 @@ class _StopAtHealth(Exception):
 
 
 def _launch_diffusion(monkeypatch, tmp_path, *, gguf_gib, gpus, gpu_ids, **kwargs):
-    """Drive the real _start_diffusion_server to the health wait; return (argv, env, backend)."""
     _diffusion_fit_host(monkeypatch, gguf_gib, gpus)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
     monkeypatch.delenv("CUDA_DEVICE_ORDER", raising = False)
@@ -1268,6 +1239,16 @@ def test_diffusion_launch_splits_a_gguf_one_gpu_cannot_hold(monkeypatch, tmp_pat
     assert backend.requested_gpu_ids == [0, 1]
 
 
+def test_diffusion_launch_drops_a_hipblaslt_folder_set_for_torch(monkeypatch, tmp_path):
+    monkeypatch.setenv("HIPBLASLT_TENSILE_LIBPATH", "/torch/hipblaslt/library")
+    monkeypatch.setenv("ROCBLAS_USE_HIPBLASLT", "1")
+    _cmd, env, _backend = _launch_diffusion(
+        monkeypatch, tmp_path, gguf_gib = 16.8, gpus = _TWO_3090, gpu_ids = None
+    )
+    assert "HIPBLASLT_TENSILE_LIBPATH" not in env
+    assert env["ROCBLAS_USE_HIPBLASLT"] == "1"
+
+
 def test_diffusion_launch_auto_split_records_no_pin(monkeypatch, tmp_path):
     cmd, env, backend = _launch_diffusion(
         monkeypatch, tmp_path, gguf_gib = 26.9, gpus = _TWO_3090, gpu_ids = None
@@ -1310,8 +1291,8 @@ def test_diffusion_launch_manual_split_never_spreads(monkeypatch, tmp_path):
 @pytest.mark.parametrize(
     ("gguf_gib", "fit_ngl", "token", "ngl"),
     [
-        (26.9, 18, "0,1", None),  # the pair holds Q8_0: split, no CPU layers
-        (50.5, 12, "0", "12"),  # BF16 fits no subset: one card plus CPU layers (#6456)
+        (26.9, 18, "0,1", None),
+        (50.5, 12, "0", "12"),
     ],
 )
 def test_diffusion_launch_prefers_a_gpu_split_over_cpu_layers(
@@ -1326,9 +1307,6 @@ def test_diffusion_launch_prefers_a_gpu_split_over_cpu_layers(
     assert (cmd[cmd.index("--ngl") + 1] if "--ngl" in cmd else None) == ngl
     # Only a CPU split pins the context; an all-GPU split keeps the runner's auto-size.
     assert cmd[cmd.index("--maxtok") + 1] == ("4096" if ngl else "0")
-
-
-# ── Deliberate zero-offload (manual gpu_layers=0): training-skip flag ─────────
 
 
 def test_zero_offload_flag_false_without_companions():
@@ -1436,9 +1414,7 @@ def not_vulkan(monkeypatch):
 
 
 def test_zero_vram_chat_load_only_for_a_deliberate_cpu_only_offload(not_vulkan):
-    # Manual + gpu_layers=0 is the only shape launched with GPUs hidden, so it may skip the arbiter.
     zero = llama_cpp_module.zero_vram_chat_load
-    # An absent mode resolves to auto, which is GPU-bearing.
     assert zero("manual", 0, [], False, "off") is True
     assert zero("auto", 0, [], False, "off") is False
     assert zero("manual", 1, [], False, "off") is False
@@ -1509,7 +1485,6 @@ def test_a_cpu_only_chat_load_does_not_take_the_gpu_arbiter():
     assert load_impl.index("success = await load_with_tensor_fallback(", acquire) < release
     assert "if chat_load_needs_gpu and not holds(CHAT):" in load_impl
     assert "chat_load_needs_gpu and current_owner() != CHAT" not in load_impl
-    # The already-loaded fast path re-asserts ownership too; same exemption.
     assert "if not llama_backend.holds_no_vram:" in load_impl
 
 
@@ -1534,8 +1509,7 @@ def test_zero_vram_chat_load_treats_an_absent_mode_as_auto(not_vulkan):
 
 
 def test_manual_auto_layers_never_emits_two_tensor_splits(tmp_path):
-    """Manual + Auto layers must emit one --tensor-split, since llama.cpp reads the last copy it is
-    given."""
+    """llama.cpp reads the last --tensor-split copy it is given."""
     from test_llama_cpp_placement import _backend, _launch
 
     backend, gguf = _backend(
@@ -1560,8 +1534,7 @@ def test_manual_auto_layers_never_emits_two_tensor_splits(tmp_path):
 
 
 def test_manual_explicit_layers_emits_the_promoted_ratio_once(tmp_path):
-    """The control for the cell above: with layers pinned the strip DOES fire, so the
-    promoted field is the only copy and it is the one that reaches argv (#11330)."""
+    """#11330"""
     from test_llama_cpp_placement import _backend, _launch
 
     backend, gguf = _backend(
@@ -1723,7 +1696,6 @@ def test_manual_split_keeps_mask_for_named_subset(tmp_path, monkeypatch, extra_a
 
 
 def test_manual_auto_layers_does_not_judge_a_rewrite_that_never_happens():
-    """Auto layers drop the ratio, so the route must not judge a rewrite that never happens."""
     route_src = (Path(_BACKEND_DIR) / "routes" / "inference.py").read_text(encoding = "utf-8")
     for marker in (
         "reserialized = _resolved_layers >= 0",

@@ -14,3 +14,7 @@ export function getAuthSessionEpoch(): number {
 export function setAuthSessionEpochForTest(next: number): void {
   epoch = next;
 }
+
+export function authFetch(input: string, init?: RequestInit): Promise<Response> {
+  return fetch(input, init);
+}

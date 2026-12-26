@@ -108,6 +108,7 @@ export const id = {
     revealFolder: "Tampilkan di folder",
     pathCopied: "Jalur disalin",
     contentsCopied: "Isi disalin",
+    versionNotKept: "Versi {name} dari jawaban ini tidak disimpan. Ini adalah versi yang sekarang ada di folder proyek.",
     openFailed: "Tidak dapat membuka {name}.",
     revealFailed: "Tidak dapat menampilkan {name} di foldernya.",
   },
@@ -2574,6 +2575,7 @@ export const id = {
       levelHigh: "Tinggi",
       levelLow: "Rendah",
       levelHighShort: "Menambahkan isolasi OS ke Python dan Terminal",
+      levelHighFolderShort: "Nonaktif di folder proyek ini. Aktifkan di pengaturan proyek",
       editorMcpWarning: "{name} MCP menjalankan kode dengan izin aplikasi di luar sandbox Unsloth, meski tingkat sandbox Tinggi aktif. Kode itu dapat mengakses berkas di luar proyek Anda.",
       levelLowShort:
         "Hanya perangkat lunak. Kode berisiko meminta izin terlebih dahulu",
@@ -4087,6 +4089,8 @@ export const id = {
             matplotlib: "Cache font Matplotlib",
             vllm: "Cache vLLM",
             unslothCompiled: "Modul terkompilasi Unsloth",
+            mlxDiffusion: "Model gambar yang dikonversi untuk Mac",
+            unslothFp8: "Model yang dikonversi ke FP8",
             hfXet: "Cache transfer Hugging Face",
             hfAssets: "Cache aset Hugging Face",
             hfDatasets: "Cache dataset Hugging Face",
@@ -4488,6 +4492,8 @@ export const id = {
         size: "{used} / {max} KB",
         save: "Simpan",
         saved: "Memori disimpan",
+        changedElsewhere: "Teks ini telah diubah di tempat lain, jadi teks Anda tidak disimpan. Teks yang tersimpan ada di bawah. Simpan lagi untuk menggantinya dengan teks Anda, atau batalkan untuk mempertahankannya.",
+        savedText: "Teks tersimpan",
         loadError: "Gagal memuat memori.",
         saveError: "Gagal menyimpan memori.",
         keywords:
@@ -5225,6 +5231,8 @@ export const id = {
         dockerCopyData: "Untuk menyimpannya, salin ke volume baru sebelum pindah ke image terbaru. Perintah ini menghentikan Unsloth terlebih dahulu. File yang disimpan di folder lain dalam container tidak disalin. Di Windows, jalankan di Prompt Perintah (cmd), karena PowerShell dapat merusak salinannya:",
         dockerCopyDataCommand: "Perintah salin Docker",
         dockerPullThenAddVolume: "Lalu tarik image terbaru, hapus container dan jalankan lagi dengan perintah docker run yang sama, ditambah opsi volume di bawah ini:",
+        dockerModelsNotKept: "Model yang diunduh tidak berada di volume bernama atau folder host, sehingga akan hilang saat container ini dihapus. Opsi volume di bawah ini menyimpan model yang Anda unduh setelahnya. Volume tersebut awalnya kosong dan tidak mengembalikan model yang Anda miliki sekarang.",
+        dockerPullAndAddVolume: "Untuk pindah ke image terbaru, tarik image tersebut, lalu hapus container dan jalankan lagi dengan perintah docker run dan volume yang sama, ditambah opsi volume di bawah ini:",
         dockerVolumeOption: "Opsi volume docker run",
         desktopReady: "Pembaruan aplikasi desktop",
         desktopReadyDescription:
@@ -5281,6 +5289,7 @@ export const id = {
       modelLabel: "Model",
       modelTooltip: "Model dasar yang ingin Anda fine-tune.",
       methodLabel: "Metode",
+      methodNeedsTextDataset: "Perlu dataset teks, tanpa gambar atau audio",
       methodTooltip:
         "Cara model dilatih. LoRA dan QLoRA memperbarui adapter kecil, bukan setiap bobot.",
       trainAsLabel: "Latih sebagai",
@@ -6019,8 +6028,8 @@ export const id = {
         grpoGroupSize: "Ukuran batch dikali akumulasi gradien harus kelipatan generasi GRPO per prompt.",
         grpoPatternRequired: "Setiap reward regex memerlukan pola yang valid.",
         grpoCompletionLength: "Panjang jawaban maks. GRPO harus lebih pendek dari panjang konteks.",
-        grpoTextOnly: "GRPO melatih model teks di GPU dengan dataset teks; pilih model teks (bukan di Mac).",
-        preferenceTextOnly: "DPO, ORPO, dan KTO melatih model teks di GPU dari dataset teks; pilih model teks (tidak di Mac).",
+        grpoTextOnly: "GRPO melatih model teks dan visi di GPU dengan dataset teks, tanpa gambar, audio, atau streaming (tidak di Mac).",
+        preferenceTextOnly: "DPO, ORPO, dan KTO melatih model teks dan visi di GPU dengan dataset teks, tanpa gambar, audio, atau streaming (tidak di Mac).",
         preferenceBeta: "Beta harus lebih dari 0 dan paling banyak 10.",
         preferenceKtoBatchSize: "KTO membutuhkan ukuran batch minimal 2.",
         preferencePromptLength: "Panjang prompt maksimum harus lebih pendek dari panjang konteks.",
@@ -6573,7 +6582,7 @@ export const id = {
       presencePenalty: "Penalti kehadiran",
       modelDefaultHint: "Jika nonaktif, pengaturan chat itu sendiri yang dipakai.",
       webFetch: "Baca halaman web",
-      webFetchHint: "Izinkan chat baru membuka dan membaca tautan.",
+      webFetchHint: "Izinkan chat baru membuka dan membaca tautan. Mengaktifkan Cari jika model memerlukannya.",
       deepResearch: "Riset mendalam",
       deepResearchHint: "Mengaktifkan Riset mendalam di chat baru.",
       settings: "Pengaturan",
@@ -8057,6 +8066,7 @@ export const id = {
     skippedUpdates: "Pembaruan {components} dilewati untuk saat ini",
     vulkanFaster: "Lebih dari 10% lebih cepat",
     noRestart: "Tidak perlu memulai ulang",
+    takenBack: "{component} {version} bermasalah dan telah ditarik. Pembaruan mengembalikan ke {target}.",
     downloadSize: "Unduhan {size}",
     backendChange: "Backend {change}",
     updating: "Memperbarui {component}...",
@@ -8563,6 +8573,10 @@ export const id = {
         "Sidecar DFlash yang cocok tidak ditemukan. Letakkan dflash-*.gguf miliknya di samping model, lalu muat ulang model.",
       dflashNotFoundRemote:
         "Sidecar DFlash tidak dapat diunduh, sehingga model ini berjalan tanpa decoding spekulatif. Periksa jaringan atau akses Hugging Face, lalu muat ulang model.",
+      drafterNotPublished:
+        "Repositori model ini tidak memiliki drafter {drafter}, jadi model berjalan tanpa decoding spekulatif. Pilih Otomatis atau metode decoding spekulatif lain.",
+      mtpNotInModel:
+        "Model ini tidak memiliki head MTP maupun drafter MTP, jadi MTP tidak digunakan. Pilih Otomatis atau metode decoding spekulatif lain.",
       mtpNotFoundLocal:
         "Model lokal ini mendukung MTP, tetapi file drafter yang cocok tidak ditemukan. Letakkan mtp-*.gguf miliknya di samping model atau di folder MTP-nya, lalu muat ulang model.",
       mtpNotFoundRemote:
@@ -8759,8 +8773,6 @@ export const id = {
     loadingSelectedGguf: "Memuat model GGUF lokal yang dipilih.",
     loadingDroppedGguf: "Memuat model GGUF lokal yang diletakkan.",
     replacingWithDroppedGguf: "Mengganti dengan model GGUF lokal yang diletakkan.",
-    imageSnippet: "Gambar",
-    audioSnippet: "Audio",
     project: {
       newChatIn: "Chat baru di {name}",
       chats: "Chat",
@@ -9122,6 +9134,7 @@ export const id = {
       fastVerifyHint: "Mempercepat dekode spekulatif dengan pemeriksaan token drafter yang lebih cepat. Jawaban dapat sedikit berbeda dari dekode biasa, dengan cara yang sama di setiap proses. Hanya berlaku saat drafter dimuat; mengubahnya akan memuat ulang.",
       ggufHint: "Pembuatan teks lebih cepat. Otomatis memilih strategi terbaik untuk model dan platform, atau pilih salah satu untuk memaksakannya. DSpark dan DFlash mengunduh sidecar drafter (sekitar 11 GB dan 1,5 GB) dan menukar VRAM dengan kecepatan; MTP dan ngram tidak mengubah output.",
       ggufDraftTokensHint: "Token draf maksimum per langkah. Biarkan kosong untuk default (2 atau 3, tergantung strategi dan perangkat).",
+      noDrafter: "Model ini tidak memiliki drafter {drafter}.",
     },
     npu: {
       powerSaver: "Hemat daya",
@@ -10072,11 +10085,13 @@ export const id = {
         contextWindow: "Respons memenuhi jendela konteks model.",
         empty: "Model mengembalikan respons kosong.",
         quoteCut: "Respons ini mungkin berakhir terlalu cepat.",
+        repeating: "Dihentikan karena model terus mengulang teks yang sama.",
       },
       remedy: {
         contextWindow: "Mulai chat baru, atau persingkat chat ini, untuk melanjutkan.",
         empty: "Coba lagi, atau pilih model lain.",
         quoteCut: "Model mungkin mengeluarkan token khusus saat mengutipnya. Tulis token khusus dengan spasi di dalamnya, seperti < |im_end|> atau < end_of_turn>, minta model melakukan hal yang sama, lalu coba lagi.",
+        repeating: "Balasan sejauh ini tetap disimpan. Coba lagi, atau turunkan tingkat penalaran.",
       },
     },
     infoHint: {
@@ -10139,6 +10154,27 @@ export const id = {
     newFolder: "Folder baru",
     folderName: "Nama folder",
     confirm: "Gunakan folder ini",
+  },
+  recipePackages: {
+    title: "Menyiapkan Data Recipes",
+    body: "Data Recipes memerlukan beberapa paket lagi. Ini hanya terjadi sekali dan memakan waktu sekitar setengah menit; setelah itu resep Anda dilanjutkan.",
+    preparing: "Menyiapkan...",
+    waiting: "Menunggu instalasi lain selesai...",
+    downloading: "Mengunduh {packages}...",
+    installing: "Menginstal...",
+    failedTitle: "Data Recipes tidak dapat disiapkan",
+    offline: "Unsloth tidak dapat menghubungi server paket. Periksa koneksi internet Anda.",
+    diskFull: "Ruang kosong di disk tidak cukup.",
+    failed: "Instalasi tidak selesai. Detailnya ada di log server.",
+    retry: "Coba lagi",
+    notInstalled: "Paket Data Recipes belum terinstal.",
+  },
+  recipeCommand: {
+    title: "Jalankan perintah resep ini?",
+    body: "Resep ini diimpor dan memulai server MCP lokal: perintah di bawah berjalan di komputer yang menjalankan Unsloth, di luar sandbox. Jalankan hanya jika Anda memercayai asal resep ini.",
+    env: "Variabel lingkungan: {names}",
+    run: "Jalankan",
+    refused: "Perintah dari resep yang diimpor tidak disetujui.",
   },
   projectDialog: {
     removeItem: "Hapus {name}",
@@ -10241,7 +10277,7 @@ export const id = {
       instructionsHint: "Dikirim bersama setiap obrolan di proyek ini, sebelum percakapan.",
       instructionsPlaceholder: "Bagaimana model harus menjawab di proyek ini?",
       sandboxLabel: "Tetap aktifkan sandbox di folder ini",
-      sandboxHint: "Saat Sandbox diatur ke Tinggi, Python dan Terminal hanya dapat mengubah file di folder ini dan tidak dapat membaca file Anda yang lain. Build yang memerlukan folder di luarnya mungkin gagal.",
+      sandboxHint: "Saat Sandbox diatur ke Tinggi, Python dan Terminal hanya dapat mengubah file di folder ini dan tidak dapat membaca file Anda yang lain. Build yang memerlukan folder di luarnya mungkin gagal. Jika ini nonaktif, keduanya berjalan di luar sandbox OS, hanya dengan perlindungan perangkat lunak.",
       mcpLoadFailed: "Tidak dapat memuat server MCP.",
       saveFailed: "Gagal menyimpan proyek",
     },

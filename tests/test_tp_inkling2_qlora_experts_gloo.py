@@ -1,18 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Inkling 2 QLoRA under tensor parallel (gloo CPU, 2 ranks, fp32) with bitsandbytes 4-bit routed experts.
-
-- The 4-bit expert stacks (zoo moe_utils_bnb4bit layout: packed [n, 1] bytes, expert-major, logical shape in
-  _original_shape) shard by expert index like 16-bit ones: each rank keeps the bytes of its E / tp experts, the
-  partial expert outputs are summed over tp. Losses, LoRA grads and the post-step parameters match one process,
-  and generate on the gathered replica (the whole stacks regathered) matches one process.
-- A 4-bit quantize-on-load under sharded_loading keeps only this rank's shards of the 4-bit attention
-  projections and expert stacks as transformers sets them: bitwise the shards apply_tensor_parallel cuts from a
-  full load, about half the 4-bit bytes per rank, and the same training losses.
-
-The experts forward here dequantizes the 4-bit stacks and runs transformers' own forward (zoo's bnb 4-bit
-backend does the same on a GPU); a set_param_for_module wrapper quantizes the 3-D stacks on load as zoo's
-Bnb4bitQuantize patch does."""
 
 import multiprocessing
 import os
@@ -20,7 +7,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -35,8 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_tp_inkling2_gloo as ink  # noqa: E402
 
 STACKS = ("gate_up_proj", "down_proj")
-# Expert rows of whole 64-wide bitsandbytes blocks (hidden 64, expert intermediate 64), as in real checkpoints;
-# head_dim 32: the row-parallel o_proj.linear reads one 64-wide block per rank.
+# Expert rows must be whole 64-wide bnb blocks; head_dim 32 gives o_proj.linear one block per rank.
 TEXT = {"moe_intermediate_size": 64, "head_dim": 32, "swa_head_dim": 32}
 
 
@@ -45,7 +31,6 @@ def _q4(
     module,
     blocksize = 64,
 ):
-    """A stacked expert tensor as zoo's Bnb4bitQuantize patch leaves it (nf4, double quantized)."""
     import bitsandbytes as bnb
 
     data, state = bnb.functional.quantize_4bit(
@@ -70,7 +55,7 @@ def _experts(model):
 
 
 def _patch_experts_forward(model):
-    """Dequantize 4-bit stacks for the call, as zoo's forward_moe_backend_bnb4bit (W4A16), then the original."""
+    """Dequantizes the 4-bit stacks as zoo's bnb4bit MoE backend does, then runs the original forward."""
     import bitsandbytes as bnb
 
     cls = type(_experts(model)[0])
@@ -161,12 +146,10 @@ def _case_sharded(rank, world, tmp, loop):
     }
 
 
-# Per-stack blocksize of the on-load quantization, and a hook run after every tensor the load sets.
 _ON_LOAD = {"blocksize": {}, "hook": None}
 
 
 def _quantize_stacks_on_load():
-    """Wrap set_param_for_module: a stacked 3-D expert tensor is quantized right after it is set (zoo's patch)."""
     from transformers import core_model_loading as loading
 
     original = loading.set_param_for_module
@@ -219,7 +202,6 @@ def _held_4bit(model):
 
 
 def _snapshot(model):
-    """Every 4-bit parameter: (packed bytes, float32 absmax, QuantState shape)."""
     import bitsandbytes as bnb
 
     out = {}
@@ -297,7 +279,6 @@ def _case_on_load(rank, world, tmp, loop):
 
 
 def _setup(rank, tmp):
-    """(tp_native, tp mesh, the saved Mini fake, a batch) with the on-load stack quantization installed."""
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
 
@@ -321,7 +302,6 @@ def _apply_and_run(
     labels,
     forward = True,
 ):
-    """(MoE blocks sharded, apply error, one forward's loss)."""
     try:
         tpn.apply_tensor_parallel(model, mesh)
         moe = tpn._unwrap(model).__dict__["_unsloth_tp_plan"].sharded_moe
@@ -335,7 +315,6 @@ def _apply_and_run(
 
 
 def _case_ineligible(rank, world, tmp):
-    """Blocks apply keeps replicated must stay whole through the sharded load (both stacks, or neither)."""
     from transformers.models.inkling2_loop import modeling_inkling2_loop as mod
 
     tpn, mesh, ckpt, (ids, labels) = _setup(rank, tmp)
@@ -353,7 +332,6 @@ def _case_ineligible(rank, world, tmp):
         run("down_proj_blocks")
     finally:
         _ON_LOAD["blocksize"] = {}
-    # A structural refusal of apply (swapped expert LoRA factors).
     mod.Inkling2LoopExperts._unsloth_expert_lora_factors_swapped = True
     try:
         run("swapped")
@@ -379,8 +357,6 @@ def _case_refusals(
     tmp,
     only = None,
 ):
-    """A refused apply changes nothing (the model stays as loaded and a later apply succeeds). `only`: run just
-    that refusal."""
     tpn, mesh, ckpt, (ids, labels) = _setup(rank, tmp)
     with tpn.sharded_loading(mesh):
         model = _load_4bit(ckpt)
@@ -420,7 +396,7 @@ def _case_refusals(
     delattr(embed, tag)
     out["retry"] = _apply_and_run(tpn, model, mesh, ids, labels)
 
-    # Expert stacks preloaded, every projection 16-bit: a weight-dependent LoRA init is still refused.
+    # A weight-dependent LoRA init is refused even when every projection is 16-bit.
     with tpn.sharded_loading(mesh):
         model = _load_4bit(ckpt, skip_modules = [".*"])
     stats = model.__dict__["_unsloth_tp_load_stats"]
@@ -434,8 +410,6 @@ def _case_refusals(
 
 
 def _case_nested(rank, world, tmp):
-    """The sharded load touches only its own model: not a from_pretrained nested in it, and stacked
-    sharded_loading contexts shard once."""
     from transformers import AutoModelForImageTextToText
 
     tpn, mesh, ckpt, (ids, labels) = _setup(rank, tmp)
@@ -543,7 +517,6 @@ def test_tp_four_bit_experts_shard_by_index(loop):
     results = _spawn("_case_sharded", loop = loop)
     assert all(r is not None and "error" not in r for r in results), results
     for r in results:
-        # 12 MoE blocks, 2 of the 4 experts per rank, each rank's stacks bitwise its slice of the full ones.
         assert r["moe_sharded"] == 12, r["moe_sharded"]
         assert r["per_rank"] == 2
         assert r["sliced_equal"]
@@ -559,7 +532,7 @@ def test_tp_quantize_on_load_keeps_rank_shards():
         assert r["models"] == 1
         stats = r["stats"]
         assert stats.get("quantized_on_load"), stats
-        # 12 layers x (q / k / v / o / gate) column / row projections, 12 blocks x 2 expert stacks.
+        # 24 expert stacks are 12 blocks x 2; at least 60 weights are 12 layers x 5 projections.
         assert stats["sharded_expert_stacks"] == 24, stats
         assert stats["sharded_weights"] >= 60, stats
         full_bytes, held = r["bytes"]
@@ -576,10 +549,9 @@ def test_on_load_keeps_unshardable_experts_whole():
     for r in results:
         for label in ("down_proj_blocks", "swapped", "num_experts"):
             stacks, moe, error, loss = r[label]
-            # Neither stack of any block cut at load; apply keeps the experts replicated.
             assert error is None and stacks == 0 and moe == 0, (label, r[label])
         for label in ("down_proj_blocks", "swapped"):
-            assert r[label][3] == r[label][3], (label, r[label])  # a finite forward
+            assert r[label][3] == r[label][3], (label, r[label])
 
 
 def test_refused_apply_leaves_the_model_retryable():

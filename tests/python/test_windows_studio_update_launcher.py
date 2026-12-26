@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Focused regression tests for the Windows Unsloth updater launcher transaction."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -152,8 +150,7 @@ def _successful_version_run(calls = None):
 
 
 def _unrunnable_version_run(calls):
-    """Launcher stubs are not real PEs; CreateProcess can show a 16-bit dialog, so ENOEXEC is raised
-    here."""
+    """Stubs are not real PEs and CreateProcess can show a 16-bit dialog, so raise ENOEXEC."""
 
     def run(argv, **kwargs):
         calls.append((argv, Path(argv[0]).read_bytes()))
@@ -369,7 +366,7 @@ def test_non_windows_preserves_call_order_without_launcher_operations(
 
 
 def test_an_in_process_update_does_not_stage(monkeypatch, studio, tmp_path):
-    """`stage` defaults to typer's truthy OptionInfo, so a plain `if stage:` would skip every in-process update."""
+    """`stage` defaults to typer's truthy OptionInfo, so plain `if stage:` skips in-process updates."""
     monkeypatch.setattr(studio.platform, "system", lambda: "Linux")
     monkeypatch.setattr(studio.sys, "executable", str(tmp_path / "bin" / "python"))
     monkeypatch.setattr(studio, "_ensure_studio_env_exported", lambda: None)
@@ -614,7 +611,7 @@ def test_a_failed_move_aside_warns_that_unsloth_may_not_upgrade(
     assert seen["backup"] == ORIGINAL_LAUNCHER
 
 
-# Application Control (#8490): Windows can deny the unsigned unsloth.exe while the signed python.exe runs.
+# #8490: Application Control can deny the unsigned unsloth.exe while signed python.exe runs.
 POLICY_WINERRORS = [1260, 4551]
 
 
@@ -696,7 +693,7 @@ def test_smart_app_control_does_not_start_the_launcher(monkeypatch, studio, tmp_
 def test_an_update_leaves_only_the_cmd_where_smart_app_control_is_on(
     monkeypatch, studio, tmp_path, switched_on, has_cmd, kept
 ):
-    """Unsloth Desktop updates skip install.ps1 --shortcuts-only, so the update drops the .exe itself."""
+    """Unsloth Desktop updates skip install.ps1 --shortcuts-only, so the update drops the .exe."""
     _configure_windows(monkeypatch, studio, tmp_path)
     monkeypatch.setattr(studio, "smart_app_control_is_on", lambda: switched_on)
     shim = _shim(studio)
@@ -712,7 +709,7 @@ def test_an_update_leaves_only_the_cmd_where_smart_app_control_is_on(
 def test_installer_setup_survives_a_policy_blocked_launcher(
     monkeypatch, studio, tmp_path, winerror
 ):
-    """install.ps1 runs `unsloth studio setup` on every install, so a refused launcher here fails the install itself."""
+    """install.ps1 runs `unsloth studio setup` on every install, so refusal here fails the install."""
     scripts, launcher = _configure_windows(monkeypatch, studio, tmp_path)
     monkeypatch.setattr(
         studio, "_run_setup_script", lambda **_kwargs: launcher.write_bytes(b"MZ-reinstalled")
@@ -809,7 +806,7 @@ def test_the_policy_block_helper_matches_only_policy_refusals(studio, winerror, 
 
 
 def test_the_policy_block_codes_match_the_backend_code_integrity_table(studio):
-    """The backend recognises the same refusals for llama.cpp; the launcher drifted from it once (4551)."""
+    """The launcher's codes once drifted from the backend's llama.cpp table (4551)."""
     path = REPO_ROOT / "studio" / "backend" / "utils" / "code_integrity.py"
     spec = importlib.util.spec_from_file_location("code_integrity_parity_test", path)
     assert spec is not None and spec.loader is not None
@@ -825,7 +822,6 @@ def test_the_policy_block_codes_match_the_backend_code_integrity_table(studio):
 
 
 def test_a_quarantined_away_launcher_falls_back_to_the_interpreter(monkeypatch, studio, tmp_path):
-    """Quarantine removes the stub rather than denying it: nothing to run, nothing to put back."""
     scripts, launcher = _configure_windows(monkeypatch, studio, tmp_path, launcher = None)
     calls = _shared_setup_4(monkeypatch, studio)
 
@@ -835,8 +831,7 @@ def test_a_quarantined_away_launcher_falls_back_to_the_interpreter(monkeypatch, 
 
 
 def test_only_the_updater_probe_isolates_the_interpreter(studio, tmp_path):
-    """Isolation is opt-in and exactly one caller opts in: -I implies -E and -s, dropping PYTHONPATH and
-    user site-packages. Mirrors only_the_isolated_flavour_carries_the_isolation_flag in process.rs."""
+    """-I implies -E and -s; mirrors only_the_isolated_flavour_carries_the_isolation_flag in process.rs."""
     python = tmp_path / "python.exe"
 
     inherited = studio._managed_cli_argv(python, "--version")
@@ -866,7 +861,7 @@ def test_a_quarantined_away_launcher_with_a_broken_package_still_fails(
 
 
 def test_a_failed_recovery_reports_the_verdict_it_acted_on(monkeypatch, studio, tmp_path, capsys):
-    """#9804: a failed recovery reports why, not that the launcher is absent."""
+    """#9804"""
     _configure_windows(monkeypatch, studio, tmp_path, launcher = None)
     monkeypatch.setattr(studio, "_run_setup_script", lambda **_kwargs: None)
     monkeypatch.setattr(
@@ -884,7 +879,6 @@ def test_a_failed_recovery_reports_the_verdict_it_acted_on(monkeypatch, studio, 
 
 
 def test_a_failed_recovery_with_no_interpreter_says_both(monkeypatch, studio, tmp_path, capsys):
-    """No interpreter: the reason itself carries the absence."""
     scripts, _launcher = _configure_windows(monkeypatch, studio, tmp_path, launcher = None)
     (scripts / "python.exe").unlink()
     monkeypatch.setattr(studio, "_run_setup_script", lambda **_kwargs: None)
@@ -902,7 +896,6 @@ def test_a_failed_recovery_with_no_interpreter_says_both(monkeypatch, studio, tm
 def test_a_recovered_launcher_still_reports_what_setup_published(
     monkeypatch, studio, tmp_path, capsys
 ):
-    """A broken published launcher is still the reported cause after a successful restore."""
     scripts, launcher = _configure_windows(monkeypatch, studio, tmp_path)
     monkeypatch.setattr(
         studio, "_run_setup_script", lambda **_kwargs: launcher.write_bytes(b"MZ-new")
@@ -928,7 +921,6 @@ def test_a_recovered_launcher_still_reports_what_setup_published(
 def test_a_published_launcher_keeps_its_own_verdict_when_recovery_also_fails(
     monkeypatch, studio, tmp_path, capsys
 ):
-    """The restored copy's failure never replaces the published launcher's."""
     scripts, launcher = _configure_windows(monkeypatch, studio, tmp_path)
     published = b"MZ-published"
     monkeypatch.setattr(
@@ -956,13 +948,12 @@ def test_a_published_launcher_keeps_its_own_verdict_when_recovery_also_fails(
 def test_a_restorable_launcher_is_restored_before_the_interpreter_is_asked(
     monkeypatch, studio, tmp_path
 ):
-    """Absence is only excused once recovery failed, or a no-op update would quietly strip the console script."""
+    """Absence is excused only after failed recovery, else a no-op update strips the console script."""
     scripts, launcher = _configure_windows(monkeypatch, studio, tmp_path)
     _shared_setup_1(launcher, monkeypatch, studio)
 
 
 def test_the_package_answers_for_a_quarantined_console_script(monkeypatch, studio, tmp_path):
-    """What `studio run` checks instead of the deleted stub. An interpreter that will not start is covered separately."""
     scripts = tmp_path / "Scripts"
     site_packages = tmp_path / "Lib" / "site-packages"
     scripts.mkdir(parents = True)
@@ -990,7 +981,6 @@ def test_the_package_answers_for_a_quarantined_console_script(monkeypatch, studi
 
 @pytest.fixture(scope = "module")
 def real_venv(tmp_path_factory):
-    """A real, empty interpreter to ask, rather than a file named python.exe."""
     root = tmp_path_factory.mktemp("managed_cli_probe") / "venv"
     try:
         subprocess.run(
@@ -1010,7 +1000,7 @@ def real_venv(tmp_path_factory):
 
 
 def test_orphaned_install_metadata_is_not_a_runnable_cli(monkeypatch, studio, real_venv):
-    """Metadata is not an importable package, and this gate fronts the .bootstrap_password strip."""
+    """This gate fronts the .bootstrap_password strip."""
     python, site_packages = real_venv
     windows_layout = python.parent.parent / "Lib" / "site-packages"
     windows_layout.mkdir(parents = True, exist_ok = True)
@@ -1064,7 +1054,7 @@ def bare_probe_venv(real_venv):
 def test_a_package_the_trampoline_cannot_import_is_not_a_runnable_cli(
     monkeypatch, studio, bare_probe_venv, shape, files
 ):
-    """The gate must fail on everything the launch fails on: it fronts the headless-public .bootstrap_password strip."""
+    """The gate must fail on all the launch fails on: it fronts the .bootstrap_password strip."""
     python, site_packages = bare_probe_venv
     package = site_packages / "unsloth_cli"
     package.mkdir(parents = True)
@@ -1081,7 +1071,7 @@ def test_a_package_the_trampoline_cannot_import_is_not_a_runnable_cli(
 
 
 def test_a_probe_that_cannot_start_the_interpreter_fails_closed(monkeypatch, studio, tmp_path):
-    """No verdict is not no problem: the re-exec runs the same interpreter, and the caller strips .bootstrap_password first."""
+    """No verdict must fail closed: the caller strips .bootstrap_password before the re-exec."""
     scripts = tmp_path / "Scripts"
     site_packages = tmp_path / "Lib" / "site-packages"
     scripts.mkdir(parents = True)
@@ -1107,7 +1097,7 @@ def test_a_probe_that_cannot_start_the_interpreter_fails_closed(monkeypatch, stu
 
 
 def test_the_interpreter_fallback_waits_as_long_as_the_import_probe(studio):
-    """--version through the trampoline is an import, not a process start, so 10s would call a healthy update broken."""
+    """--version through the trampoline is an import, so 10s would call a healthy update broken."""
     transaction = studio._WindowsLauncherUpdateTransaction
     source = inspect.getsource(transaction._interpreter_health_error)
     assert "_MANAGED_CLI_IMPORT_PROBE_TIMEOUT" in source
@@ -1116,8 +1106,6 @@ def test_the_interpreter_fallback_waits_as_long_as_the_import_probe(studio):
 
 
 def test_a_custom_root_survives_the_launcher_being_quarantined(monkeypatch, studio, tmp_path):
-    """The sentinel decides which installation the CLI manages: on a custom-root Windows install the
-    generated unsloth.exe was the only one, and quarantine sent the CLI to the wrong tree."""
     root = tmp_path / "custom-root"
     (root / "bin").mkdir(parents = True)
     monkeypatch.setattr(studio.platform, "system", lambda: "Windows")
@@ -1182,7 +1170,6 @@ def test_posix_root_inference_is_unchanged(monkeypatch, studio, tmp_path):
 
 
 def test_the_import_probe_performs_the_trampolines_own_import(studio):
-    """A spec lookup answers a different question than the launch asks, and both failures are silent."""
     assert "from unsloth_cli import app" in studio._MANAGED_CLI_IMPORT_PROBE
     assert "find_spec" not in studio._MANAGED_CLI_IMPORT_PROBE
 
@@ -1200,7 +1187,7 @@ def test_the_import_probe_scrubs_the_cwd_exactly_as_the_trampoline_does(studio):
 def test_a_candidate_that_vanishes_mid_copy_does_not_stop_the_next_one(
     monkeypatch, studio, tmp_path
 ):
-    """The header check and the copy open the file separately, so antivirus taking the first candidate says nothing about the rest."""
+    """Antivirus taking the first candidate between header check and copy says nothing about the rest."""
     scripts, launcher = _configure_windows(monkeypatch, studio, tmp_path, launcher = None)
     backup = scripts / "unsloth.exe.update-backup"
     legacy = scripts / "unsloth.exe.deleteme"
@@ -1245,7 +1232,7 @@ def test_every_candidate_failing_is_still_an_error(monkeypatch, studio, tmp_path
 
 
 def test_an_unrecoverable_launcher_keeps_its_recovery_copies(monkeypatch, studio, tmp_path):
-    """Judged healthy through the interpreter is not repaired: the copies are the only material a later run has."""
+    """Healthy via the interpreter is not repaired: a later run needs these recovery copies."""
     scripts, launcher = _configure_windows(monkeypatch, studio, tmp_path, launcher = None)
     backup = scripts / "unsloth.exe.update-backup"
     backup.write_bytes(ORIGINAL_LAUNCHER)

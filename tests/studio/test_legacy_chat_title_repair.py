@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Checks the repair's seams by source text, since importing the module pulls in the chat API."""
+"""Source-text checks: importing pulls in the chat API."""
 
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ def _read(path: Path) -> str:
 
 
 def test_the_repair_reads_its_own_messages_as_late_as_it_can():
-    """Reads late, not via the sidebar map: it is fetched at load and merges pruned Dexie rows."""
     hook = _read(HOOK)
     assert "void repairLegacyChatTitles(threads).catch(() => undefined);" in hook
 
@@ -37,7 +36,7 @@ def test_the_repair_reads_its_own_messages_as_late_as_it_can():
 
 
 def test_the_repair_reads_only_stored_messages():
-    """Dexie keeps rows for deleted messages, so only stored messages may feed a title."""
+    """Dexie keeps rows for deleted messages, so titles use only stored ones."""
     repair = _read(REPAIR)
     assert "listUnimportedChatMessages" not in repair
     assert "mergeMessagesById" not in repair
@@ -45,8 +44,6 @@ def test_the_repair_reads_only_stored_messages():
 
 
 def test_an_emptied_chat_is_not_retried_for_the_session():
-    """An emptied chat must not be retried for the session: it reads back like one still importing,
-    and its clipped title keeps matching the pre-filter on every refresh."""
     repair = _read(REPAIR)
     assert "const withoutMessages = threadsMissingMessages(ids, messages);" in repair
     assert "if (withoutMessages.length > 0) {" in repair
@@ -58,30 +55,25 @@ def test_an_emptied_chat_is_not_retried_for_the_session():
 
 
 def test_the_repair_never_creates_anything():
-    """Never creates threads: a patch to a row deleted elsewhere must 404, not re-import it."""
     repair = _read(REPAIR)
     assert 'from "./chat-history-storage"' not in repair
     assert "await updateChatThread( repair.threadId, { title: repair.title }," in repair
 
 
 def test_the_next_page_is_scheduled_rather_than_waited_for():
-    """A page writing nothing fires no history update, so the rest of the backlog would stall."""
     repair = _read(REPAIR)
     assert "if (hasMore) { setTimeout(" in repair
-    # On `rest`: a row this page unmarked must not starve the rows behind it.
     assert "void repairLegacyChatTitles(rest)" in repair
     assert "REPAIR_PAGE_PAUSE_MS" in repair
 
 
 def test_only_one_repair_pass_runs_at_a_time():
-    """Sidebars can mount at once, so the write concurrency cap only holds if passes queue."""
     repair = _read(REPAIR)
     assert "const serial = createSerialQueue();" in repair
     assert "return serial(() => runRepairPass(threads));" in repair
 
 
 def test_a_rename_is_left_to_the_backend_guard():
-    """Renames stay with the backend guard; re-listing all threads per page would be quadratic."""
     repair = _read(REPAIR)
     assert "listChatThreads" not in repair
     assert "repairsStillValid" not in repair
@@ -90,7 +82,6 @@ def test_a_rename_is_left_to_the_backend_guard():
 
 
 def test_the_write_is_guarded_on_the_message_it_took_the_title_from():
-    """Deleting the opening prompt keeps the title, so expectedTitle alone would still match."""
     repair = _read(REPAIR)
     assert "expectedOpeningMessageId: repair.openingMessageId," in repair
 
@@ -99,11 +90,9 @@ def test_the_write_is_guarded_on_the_message_it_took_the_title_from():
 
 
 def test_the_migration_stays_off_where_the_guard_is_not_enforced():
-    """A backend from before expectedTitle drops it and writes anyway; sending a probe is the
-    destructive act, so the served schema answers, and unreadable counts as unsupported."""
+    """Backends predating expectedTitle drop it and write anyway."""
     repair = _read(REPAIR)
     assert "if (!(await backendEnforcesTitleGuard())) return 0;" in repair
-    # The thread list's advertised flag decides first; only an older backend falls back to the schema.
     assert (
         "const probe = await resolveGuardProbe( advertisedThreadPatchGuards(), probeServedSchema, );"
         in repair
@@ -113,11 +102,9 @@ def test_the_migration_stays_off_where_the_guard_is_not_enforced():
         "return readGuardProbe( response.ok, response.ok ? await response.json() : null, );"
         in repair
     )
-    # Only a settled answer is cached, or a 401 at startup parks the migration.
     assert "if (!probe.settled) guardSupport = null;" in repair
 
     backend = (BACKEND / "routes/chat_history.py").read_text(encoding = "utf-8")
-    # The probe reads the schema, so the fields must be declared on the model.
     assert "expectedTitle: Optional[str] = None" in backend
 
 

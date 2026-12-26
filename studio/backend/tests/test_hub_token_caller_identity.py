@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The forced-anonymous sentinel is False, not None or empty, so every check must use is, not ==."""
+"""The forced-anonymous sentinel is False, so checks must use `is`, not `==` or truthiness."""
 
 import asyncio
 import hashlib
@@ -50,15 +50,12 @@ from utils.transformers_version import _token_cache_key
 
 @pytest.fixture(autouse = True)
 def _isolate_repo_access_cache():
-    """``_repo_access_cache`` is a process global, so one test's memoized verdict would
-    otherwise decide the next one's. Every test in this file used to reset it by hand."""
     reset_repo_access_cache()
     yield
     reset_repo_access_cache()
 
 
 def _hub_reachable(monkeypatch, *, offline: bool = False) -> None:
-    """Pin the offline question, which is the other half of nearly every probe setup."""
     monkeypatch.setattr(hf_tokens, "_hub_offline", lambda: offline)
 
 
@@ -69,7 +66,6 @@ def _counting_probe(
     offline: Optional[bool] = None,
     delay: float = 0.0,
 ) -> dict:
-    """Stubs the access probe with a live call counter, so tests can assert the verdict and round trips."""
     if offline is not None:
         _hub_reachable(monkeypatch, offline = offline)
     calls = {"n": 0}
@@ -105,7 +101,6 @@ def _models_client(via_api_key: bool) -> TestClient:
 
 
 def _st_resolver(monkeypatch, **overrides) -> None:
-    """Stubs the sentence-transformers preamble of the embedding plan; keyword overrides replace a stub."""
     stubs = {
         "_llama_backend_active": lambda _m, _token = None: False,
         "_local_sentence_transformer_is_present": lambda _m: False,
@@ -116,7 +111,6 @@ def _st_resolver(monkeypatch, **overrides) -> None:
 
 
 def _gguf_resolver(monkeypatch, **overrides) -> None:
-    """The llama-server preamble: six stubs is what it takes to reach the candidate lookup."""
     stubs = {
         "_llama_backend_active": lambda _m, _token = None: True,
         "_llama_runtime_available": lambda: True,
@@ -135,7 +129,6 @@ def _picker_env(
     offline: bool = False,
     no_snapshots: bool = False,
 ) -> None:
-    """Stubs the picker offline flag and repo canonicalizing; no_snapshots leaves only the Hub fallback."""
     monkeypatch.setattr(picker_service, "hf_env_offline", lambda: offline)
     monkeypatch.setattr(picker_service, "resolve_cached_repo_id_case", lambda name: name)
     if no_snapshots:
@@ -145,7 +138,6 @@ def _picker_env(
 
 
 def _scan_refused(model_name: str, hf_token = "hf_dummy") -> int:
-    """Drive the remote-code scan as an api key and return the status it refused with."""
     with pytest.raises(fastapi.HTTPException) as excinfo:
         asyncio.run(
             models_routes.scan_model_remote_code(
@@ -164,7 +156,6 @@ def _one_cached_quant(
     *,
     complete: bool = True,
 ):
-    """Plants one cached Q4_K_M file; complete=False writes no bytes, covering the partial-state case."""
     snapshot = tmp_path / "snap"
     snapshot.mkdir()
     if complete:
@@ -205,7 +196,6 @@ def test_only_the_sentinel_reads_as_anonymous():
 
 
 def test_cache_reads_require_a_credential_that_reaches_the_repo(monkeypatch):
-    """A token-shaped string is not authorization to read the host cache."""
     probes = _counting_probe(monkeypatch, False, offline = False)
 
     assert cache_reads_authorized(False, repo_id = "org/private") is False
@@ -217,7 +207,6 @@ def test_cache_reads_require_a_credential_that_reaches_the_repo(monkeypatch):
 
 
 def test_a_ui_session_that_saved_a_token_still_reads_its_own_cache(monkeypatch):
-    """A UI session with a saved token keeps reading its own cache when the Hub is unreachable."""
     probes = _counting_probe(monkeypatch, None, offline = True)
 
     ui = hf_token_arg("  hf_saved  ", allow_ambient_token = True)
@@ -230,7 +219,6 @@ def test_a_ui_session_that_saved_a_token_still_reads_its_own_cache(monkeypatch):
 
 
 def test_the_ambient_marker_is_a_string_everywhere_it_is_used_as_a_value(monkeypatch):
-    """The ambient marker is a plain string as a value; only cache identity deliberately differs."""
     ui = hf_token_arg("hf_saved", allow_ambient_token = True)
 
     assert isinstance(ui, str)
@@ -245,7 +233,7 @@ def test_the_ambient_marker_is_a_string_everywhere_it_is_used_as_a_value(monkeyp
 
 
 def test_trimming_does_not_demote_a_ui_session_to_an_api_key():
-    """str.strip returns a plain str, which would put the operator back behind the probe."""
+    """str.strip returns a plain str, which would drop the ambient-authorized marker."""
     ui = hf_token_arg("  hf_saved  ", allow_ambient_token = True)
 
     assert isinstance(normalize_token(ui), hf_tokens.AmbientAuthorizedToken)
@@ -280,7 +268,6 @@ def test_the_shared_gate_refuses_only_where_a_cache_could_answer(
 
 
 def test_the_shared_gate_asks_the_cache_before_the_hub(monkeypatch):
-    """is_cached is local but the probe is a round trip, so nothing cached means no probe."""
     probes = _counting_probe(monkeypatch, False, offline = False)
 
     assert (
@@ -299,7 +286,6 @@ def test_a_verified_token_may_read_the_host_cache(monkeypatch):
 
 
 def test_offline_explicit_token_is_denied_without_a_prior_probe(monkeypatch):
-    """Fail closed: no Hub round trip means no cache for an unverified credential."""
     _hub_reachable(monkeypatch, offline = True)
 
     assert cache_reads_authorized("hf_real", repo_id = "org/private") is False
@@ -317,9 +303,7 @@ def test_offline_explicit_token_may_use_a_recent_online_probe(monkeypatch):
 
 
 def _gated_hub_error(message = "gated"):
-    """GatedRepoError without hub's response-bearing constructor (0.x vs 1.x)."""
     from huggingface_hub.errors import GatedRepoError
-
     class _Gated(GatedRepoError):
         def __init__(self, text):
             Exception.__init__(self, text)
@@ -355,8 +339,7 @@ def _ok_auth_check_response():
 
 
 def test_a_redirect_is_not_an_authorization(monkeypatch):
-    """hf_raise_for_status passes 3xx through, and a client factory installed without
-    follow_redirects would hand a bare 307 back. Legacy repo aliases do redirect."""
+    """A client without follow_redirects can return a bare 307, which must not authorize."""
     _hub_reachable(monkeypatch)
     _patch_auth_check_get(
         monkeypatch,
@@ -367,7 +350,6 @@ def test_a_redirect_is_not_an_authorization(monkeypatch):
 
 
 def test_a_hanging_auth_check_probe_times_out(monkeypatch):
-    """A stalled /auth-check must fail closed without leaving probe workers behind."""
     _hub_reachable(monkeypatch)
     monkeypatch.setattr("hub.utils.hf_tokens._REPO_ACCESS_PROBE_TIMEOUT_S", 0.2)
 
@@ -392,7 +374,7 @@ def test_a_hanging_auth_check_probe_times_out(monkeypatch):
 @pytest.mark.parametrize(
     "exc_factory, is_timeout",
     [
-        # A "httpx." prefix matched none of these: httpx's exceptions live in ``httpx``.
+        # httpx exceptions live in `httpx`, so an "httpx." prefix match misses them.
         (lambda: __import__("httpx").TimeoutException("stalled"), True),
         (lambda: __import__("httpx").ConnectTimeout("stalled"), True),
         (lambda: __import__("httpx").PoolTimeout("stalled"), True),
@@ -406,8 +388,6 @@ def test_a_hanging_auth_check_probe_times_out(monkeypatch):
     ],
 )
 def test_could_not_ask_is_told_apart_from_told_no(exc_factory, is_timeout):
-    """The unreachable TTL is short and the denial TTL is long, so misclassifying either way
-    is a real outage: a stall that denies for a minute, or a revocation re-probed forever."""
     pytest.importorskip("httpx")
     assert hf_tokens._is_probe_timeout(exc_factory()) is is_timeout
 
@@ -415,10 +395,10 @@ def test_could_not_ask_is_told_apart_from_told_no(exc_factory, is_timeout):
 @pytest.mark.parametrize(
     "endpoint, repo_id, expected_url",
     [
-        # A raw "?" ends the path at /api/models/{id}, the repo_info weakness this avoids.
+        # A raw "?" in the repo id would end the URL path before /auth-check.
         (None, "org/gated?ignored=", "/api/models/org/gated%3Fignored%3D/auth-check"),
         (None, "unsloth/Llama-3.2-1B", "/api/models/unsloth/Llama-3.2-1B/auth-check"),
-        # HfApi().endpoint returns HF_ENDPOINT verbatim, so a scheme-less mirror built an invalid URL.
+        # HfApi().endpoint returns HF_ENDPOINT verbatim, so it may lack a scheme.
         (
             "hf-mirror.example",
             "org/repo",
@@ -432,7 +412,6 @@ def test_could_not_ask_is_told_apart_from_told_no(exc_factory, is_timeout):
     ],
 )
 def test_the_probe_url_is_built_safely(monkeypatch, endpoint, repo_id, expected_url):
-    """The probe hand-builds the URL, so it must quote the repo id and normalize HF_ENDPOINT."""
     _hub_reachable(monkeypatch)
     if endpoint is not None:
         monkeypatch.setenv("HF_ENDPOINT", endpoint)
@@ -446,7 +425,7 @@ def test_the_probe_url_is_built_safely(monkeypatch, endpoint, repo_id, expected_
 
 @pytest.mark.parametrize("repo_id", ["org/../x", "../x", "org/./x", "..", "."])
 def test_a_dot_segment_repo_id_is_refused_before_the_wire(monkeypatch, repo_id):
-    """Dot-segment repo ids are refused before any request, since org/../x resolves to another repo."""
+    """org/../x resolves to another repo, so dot segments must never reach the wire."""
     _hub_reachable(monkeypatch)
     session = _patch_auth_check_get(monkeypatch, lambda *_a, **_k: _ok_auth_check_response())
 
@@ -455,8 +434,6 @@ def test_a_dot_segment_repo_id_is_refused_before_the_wire(monkeypatch, repo_id):
 
 
 def test_an_unreachable_probe_takes_the_short_ttl_and_spans_the_next_request(monkeypatch):
-    """A timeout says nothing about the credential, so it must not deny it for the full minute,
-    and the short TTL must still outlive the probe or every caller re-pays the stall."""
     _hub_reachable(monkeypatch)
     monkeypatch.setattr(hf_tokens, "_REPO_ACCESS_PROBE_TIMEOUT_S", 0.2)
     probes = {"n": 0}
@@ -471,7 +448,6 @@ def test_an_unreachable_probe_takes_the_short_ttl_and_spans_the_next_request(mon
     assert cache_reads_authorized("hf_dummy", repo_id = "org/repo") is False
     assert probes["n"] == 1, "the unreachable answer did not survive to the next request"
 
-    # Memoized as UNKNOWN under the short TTL, not as a denial the Hub never gave.
     (expiry, allowed) = next(iter(hf_tokens._repo_access_cache.values()))
     assert allowed is None
     assert expiry - time.monotonic() <= hf_tokens._REPO_ACCESS_UNREACHABLE_TTL_S
@@ -484,8 +460,6 @@ def test_an_unreachable_probe_takes_the_short_ttl_and_spans_the_next_request(mon
 
 @pytest.mark.parametrize("repo_type", ["model", "dataset"])
 def test_a_gated_repo_denies_cache_reads_for_an_invalid_token(monkeypatch, repo_type):
-    """Invalid token must deny cache reads: auth_check 401s and serving host cache would bypass the
-    gate; probe auth_check, not repo_info, whose public-metadata success authorizes nothing."""
     _hub_reachable(monkeypatch)
     seen = {}
 
@@ -507,7 +481,6 @@ def test_a_gated_repo_denies_cache_reads_for_an_invalid_token(monkeypatch, repo_
 
 @pytest.mark.parametrize("value", [True, 0, 1, 1.5, b"hf_bytes", ["hf"], {"t": 1}, object()])
 def test_a_token_that_is_not_a_string_is_denied_rather_than_read_as_ambient(value):
-    """A non-string token is denied rather than read as ambient, so an untyped read cannot bypass."""
     assert cache_reads_authorized(value, repo_id = "org/private") is False
 
 
@@ -516,7 +489,7 @@ def test_a_token_that_is_not_a_string_is_denied_rather_than_read_as_ambient(valu
     ["/home/u/models/foo", "C:\\models\\foo", "\\\\srv\\share\\foo", "./rel/model", "~/m/foo"],
 )
 def test_a_local_path_is_not_probed_against_the_hub(monkeypatch, path):
-    """A local path must never reach auth_check, which would send the bearer token to the Hub."""
+    """Probing a local path would send the bearer token to the Hub."""
     _hub_reachable(monkeypatch)
     probes = []
     monkeypatch.setattr(hf_tokens, "_probe_repo_access", lambda *a, **k: probes.append(a) or True)
@@ -526,7 +499,6 @@ def test_a_local_path_is_not_probed_against_the_hub(monkeypatch, path):
 
 
 def test_the_local_config_probe_stays_local_for_an_explicit_token(monkeypatch, tmp_path):
-    """A local folder is not Hub cache, so a token must not send its config probe over the wire."""
     _counting_probe(monkeypatch, False)
     local_dir = tmp_path / "my-model"
     local_dir.mkdir()
@@ -567,14 +539,12 @@ def test_the_local_config_probe_stays_local_for_an_explicit_token(monkeypatch, t
 @pytest.mark.parametrize(
     "hf_token, probe, cached, may_download, metadata_ok",
     [
-        # The hf_hub_download fallback serves cache without the credential; unreachable != env offline.
+        # The hf_hub_download fallback serves cache without checking the credential.
         ("hf_dummy", False, True, False, False),
         (None, None, True, True, False),
-        # Nothing cached: refusing would break the ordinary first-run download.
         ("hf_dummy", False, False, True, False),
-        # Gated repos can expose file metadata publicly, so a get_paths_info 200 is not permission.
+        # Gated repos can expose file metadata publicly, so a 200 there is not permission.
         ("hf_dummy", False, True, False, True),
-        # The sentinel can still read public repos.
         (False, True, True, True, True),
         (False, False, True, False, True),
     ],
@@ -621,7 +591,6 @@ def test_the_chat_template_fallback_follows_the_caller(
 
 
 def test_normalizing_a_token_does_not_launder_the_sentinel():
-    # `(hf_token or "").strip() or None` turns "stay anonymous" into "use the backend's".
     assert normalize_token(False) is False
     assert normalize_token(None) is None
     assert normalize_token("  tok  ") == "tok"
@@ -670,7 +639,6 @@ def test_config_metadata_cache_keys_separate_anonymous_from_ambient():
 
 
 def test_capability_fingerprint_does_not_raise_on_the_sentinel():
-    # `if token is None` let False through to `.encode()`: /check-vision and /config 500d.
     assert capability_fingerprint(False) == ANONYMOUS_CACHE_IDENTITY
     assert hashlib.sha256(b"x").hexdigest() != capability_fingerprint(False)
 
@@ -708,13 +676,12 @@ def test_an_explicit_token_replaces_the_ambient_one_in_the_child():
     env = _child_env("hf_caller_token")
 
     assert env["HF_TOKEN"] == "hf_caller_token"
-    # An inherited "1" would 401 a gated repo the caller does have access to.
+    # An inherited "1" would 401 a gated repo the caller can access.
     assert env["HF_HUB_DISABLE_IMPLICIT_TOKEN"] == "0"
 
 
 @pytest.mark.parametrize("via_api_key", [True, False])
 def test_capability_routes_answer_both_callers_without_a_server_error(monkeypatch, via_api_key):
-    """The blocker this file was written for: /check-vision 500ed for an API-key caller."""
     seen = {}
 
     def _fake_is_vision_model(
@@ -758,7 +725,6 @@ def test_gguf_variants_token_precedence_survives_the_conversion(header, query, e
 
 
 def test_seed_inspection_derives_its_policy_from_the_caller(monkeypatch):
-    """A UI session on an ambient-token install keeps gated seed inspection."""
     seen = {}
 
     def _fake_list(*, dataset_name, token):
@@ -815,10 +781,8 @@ def test_the_request_dependency_keeps_the_caller_boundary(hf_token, allow_ambien
 
 
 def test_the_media_load_models_still_reject_the_sentinel():
-    """Media load models still take Optional[str], so the sentinel would fail validation there."""
     import pydantic
     from models.inference import DiffusionLoadRequest, VideoLoadRequest
-
     for model in (DiffusionLoadRequest, VideoLoadRequest):
         assert model.model_fields["hf_token"].annotation == Optional[str]
         with pytest.raises(pydantic.ValidationError):
@@ -830,7 +794,6 @@ def test_the_media_load_models_still_reject_the_sentinel():
     [("audio/stt/download", True), ("audio/stt/validate", True)],
 )
 def test_the_stt_routes_keep_the_caller_boundary(route_line, expected):
-    """The STT pair is converted: it downloads a whole repo and has no pydantic sink."""
     source = (Path(__file__).resolve().parent.parent / "routes" / "inference.py").read_text(
         encoding = "utf-8"
     )
@@ -840,7 +803,6 @@ def test_the_stt_routes_keep_the_caller_boundary(route_line, expected):
 
 
 def test_an_explicit_token_evicts_the_ambient_aliases_too():
-    """Granting HF_TOKEN alone leaves the operator's credential in a legacy alias."""
     env = _child_env("hf_caller_token")
 
     assert env["HF_TOKEN"] == "hf_caller_token"
@@ -849,7 +811,6 @@ def test_an_explicit_token_evicts_the_ambient_aliases_too():
 
 
 def test_the_audio_tokenizer_fallback_does_not_reach_for_the_ambient_token(monkeypatch):
-    """`hf_token or os.environ.get("HF_TOKEN")` reads past the sentinel to the operator's."""
     monkeypatch.setenv("HF_TOKEN", "ambient-operator-token")
     seen = {}
 
@@ -878,9 +839,7 @@ def test_the_audio_tokenizer_fallback_does_not_reach_for_the_ambient_token(monke
 
 
 def test_the_stt_sidecars_pass_the_sentinel_through_unchanged():
-    """`hf_token or None` before spawn_download makes the child-env scrub unreachable."""
     from pathlib import Path as _Path
-
     root = _Path(__file__).resolve().parent.parent / "core" / "inference"
     for name in ("stt_sidecar.py", "stt_ggml_sidecar.py", "stt_mtmd_sidecar.py"):
         source = (root / name).read_text()
@@ -890,7 +849,6 @@ def test_the_stt_sidecars_pass_the_sentinel_through_unchanged():
 
 
 def test_an_anonymous_caller_does_not_get_the_unauthenticated_preview_cache(monkeypatch):
-    """The disk fast path returns real rows without asking the Hub anything."""
     called = {"cache": 0, "processed": 0}
     monkeypatch.setattr(
         formatting,
@@ -917,11 +875,10 @@ def test_an_anonymous_caller_does_not_get_the_unauthenticated_preview_cache(monk
     assert formatting._load_any_cached_hf_preview_slice(request, 5, "hf_dummy") is None
     assert called["processed"] == 0, "the raw slice answered; the processed cache is extra reach"
 
-    # Reading our own disk is not the leak, returning it is; a cache miss never reaches the probe.
     called["cache"] = 0
     monkeypatch.setattr(formatting, "_load_cached_hf_preview_slice", lambda *_a, **_k: None)
     monkeypatch.setattr(formatting, "_load_processed_hf_preview_slice", lambda *_a, **_k: None)
-    # The verdict above is memoized for 60s, which would hide the round trip this asserts.
+    # The verdict is memoized, which would hide the round trip asserted below.
     hf_tokens.reset_repo_access_cache()
     probes["n"] = 0
     assert formatting._load_any_cached_hf_preview_slice(request, 5, "hf_dummy") is None
@@ -929,7 +886,6 @@ def test_an_anonymous_caller_does_not_get_the_unauthenticated_preview_cache(monk
 
 
 def test_an_anonymous_caller_does_not_read_a_cached_chat_template(monkeypatch):
-    """The snapshot walk runs for everyone, but only an authorized caller gets the raw template back."""
     monkeypatch.setattr(
         picker_service, "iter_snapshots_preferring_whole", lambda *_a, **_k: [Path("/snap")]
     )
@@ -953,7 +909,6 @@ def test_an_anonymous_caller_does_not_read_a_cached_chat_template(monkeypatch):
 
 
 def test_the_config_inspection_target_still_uses_the_cache_for_the_ambient_caller():
-    """The ambient caller keeps the cache fast path, so a missing snapshot raises the resolver 404."""
     with pytest.raises(fastapi.HTTPException):
         models_routes._model_config_inspection_target("org/private", True, None, None)
 
@@ -973,14 +928,12 @@ def test_the_config_inspection_target_uses_the_cache_for_a_verified_token(monkey
 
 
 def test_the_config_inspection_target_skips_the_cache_for_anonymous():
-    """The snapshot read returns private metadata without consulting the token."""
     target = models_routes._model_config_inspection_target("org/private", True, None, False)
 
     assert target == "org/private", "the anonymous caller was pointed at the cache"
 
 
 def test_resolving_the_hub_token_keeps_the_anonymous_sentinel():
-    """Rebuilding the sentinel must not quietly restore ambient access."""
     assert models_routes._resolve_hub_token(False, None) is False
     assert models_routes._resolve_hub_token(False, "  ") is False
     assert models_routes._resolve_hub_token(None, None) is None
@@ -989,7 +942,6 @@ def test_resolving_the_hub_token_keeps_the_anonymous_sentinel():
 
 
 def test_resolving_the_hub_token_never_returns_an_unresolved_dependency():
-    """Direct callers pass a Depends object as the token; it must never reach the cache fingerprint."""
     from fastapi import Depends
 
     unresolved = Depends(lambda: None)
@@ -1000,7 +952,6 @@ def test_resolving_the_hub_token_never_returns_an_unresolved_dependency():
 
 
 def test_an_anonymous_caller_gets_no_template_from_the_offline_fallback(monkeypatch):
-    """Offline hf_hub_download reads disk without checking credentials, so the fallback must also refuse."""
     _picker_env(monkeypatch, offline = True)
 
     def _exploded(*args, **kwargs):
@@ -1012,7 +963,7 @@ def test_an_anonymous_caller_gets_no_template_from_the_offline_fallback(monkeypa
 
 
 def test_an_anonymous_config_read_does_not_strip_the_process_credential(monkeypatch):
-    """Anonymous reads pass token=False, since without_hf_auth strips HF_TOKEN for every thread."""
+    """without_hf_auth strips HF_TOKEN for every thread, so pass token=False."""
     monkeypatch.setenv("HF_TOKEN", "ambient-operator-token")
     seen = {}
 
@@ -1042,7 +993,6 @@ def test_an_anonymous_config_read_does_not_strip_the_process_credential(monkeypa
 def test_the_config_probes_do_not_go_local_only_for_an_anonymous_caller(
     monkeypatch, hf_token, expected_local_only
 ):
-    """An anonymous caller must not go local_files_only, which reads the cache without any authorization."""
     _counting_probe(monkeypatch, False)
     seen = {}
 
@@ -1084,7 +1034,6 @@ def test_the_config_probes_do_not_go_local_only_for_an_anonymous_caller(
 
 
 def test_offline_embedding_detection_does_not_read_the_cache_anonymously(monkeypatch):
-    """The marker read answers for a private repo without ever authorizing."""
     monkeypatch.setattr(model_config_module, "is_local_path", lambda _n: False)
     monkeypatch.setattr("utils.utils.hf_env_offline", lambda: True, raising = False)
 
@@ -1098,7 +1047,6 @@ def test_offline_embedding_detection_does_not_read_the_cache_anonymously(monkeyp
 
 @pytest.mark.parametrize("hf_token", [None, "hf_tok", False])
 def test_gguf_variants_serve_the_hf_cache_only_to_an_authorized_caller(monkeypatch, hf_token):
-    """A GGUF listing reveals cached filenames and sizes, so an unauthorized caller must not get it."""
     _counting_probe(monkeypatch, False)
     reads = {"snapshot": 0, "state": 0}
 
@@ -1137,7 +1085,6 @@ def test_gguf_variants_serve_the_hf_cache_only_to_an_authorized_caller(monkeypat
 
 @pytest.mark.parametrize("hf_token", [None, "hf_tok", False])
 def test_offline_capability_probes_do_not_read_the_cache_anonymously(monkeypatch, hf_token):
-    """Offline, local_files_only comes from the environment, so an anonymous probe reads the cache."""
     _counting_probe(monkeypatch, False)
     monkeypatch.setattr(model_config_module, "hf_env_offline", lambda: True)
     reached = {"vision": 0, "audio": 0}
@@ -1169,7 +1116,6 @@ def test_offline_capability_probes_do_not_read_the_cache_anonymously(monkeypatch
 
 @pytest.mark.parametrize("hf_token", [None, "hf_tok", False])
 def test_the_config_json_fallbacks_do_not_reach_the_cache_anonymously(monkeypatch, hf_token):
-    """Keying the memo apart is not enough when the value came off disk to begin with."""
     _counting_probe(monkeypatch, False)
     monkeypatch.setattr(transformers_version, "hf_env_offline", lambda: True)
     monkeypatch.setattr(transformers_version, "_safe_is_file", lambda _p: False)
@@ -1193,7 +1139,7 @@ def test_the_config_json_fallbacks_do_not_reach_the_cache_anonymously(monkeypatc
 
 
 def test_a_cache_only_gguf_listing_is_refused_for_an_anonymous_caller(monkeypatch):
-    """A None siblings result means the cache already answered; falling through would serialize it."""
+    """A None siblings result means the cache already answered."""
 
     monkeypatch.setattr(
         gguf_variants,
@@ -1210,7 +1156,6 @@ def test_a_cache_only_gguf_listing_is_refused_for_an_anonymous_caller(monkeypatc
 
 
 def test_the_scan_route_derives_its_caller_rather_than_trusting_an_absent_body_token():
-    """An absent body token must not read as ambient-authorized."""
     signature = inspect.signature(models_routes.scan_model_remote_code)
 
     assert (
@@ -1256,7 +1201,6 @@ def test_a_seed_preview_off_the_cache_is_refused(monkeypatch, reason, hf_token, 
 
 @pytest.mark.parametrize("hf_token", [None, "hf_tok", False])
 def test_the_lora_resolver_does_not_launder_the_sentinel(monkeypatch, hf_token):
-    """`hf_token if hf_token else None` turned the sentinel back into ambient access."""
     seen = {}
 
     def _absent(
@@ -1281,7 +1225,7 @@ def test_the_lora_resolver_does_not_launder_the_sentinel(monkeypatch, hf_token):
 
 @pytest.mark.parametrize("hf_token", [None, "hf_tok", False])
 def test_the_audio_tokenizer_probe_does_not_read_the_cache_anonymously(monkeypatch, hf_token):
-    """The cache root is walked before any network branch, online as well as offline."""
+    """The cache root is walked before any network branch, online too."""
     _counting_probe(monkeypatch, False)
     reads = {"n": 0}
 
@@ -1304,7 +1248,6 @@ def test_the_audio_tokenizer_probe_does_not_read_the_cache_anonymously(monkeypat
 
 
 def test_the_embedding_transient_fallback_is_denied_to_an_anonymous_caller(monkeypatch):
-    """The anonymous 404 for a private repo lands in the same except branch."""
     monkeypatch.setattr(model_config_module, "is_local_path", lambda _n: False)
     monkeypatch.setattr("utils.utils.hf_env_offline", lambda: False, raising = False)
     monkeypatch.setattr(model_config_module, "_embedding_detection_cache", {})
@@ -1323,7 +1266,7 @@ def test_the_embedding_transient_fallback_is_denied_to_an_anonymous_caller(monke
 
 
 def test_a_public_model_keeps_its_size_when_the_cache_is_bypassed():
-    """The anonymous bypass returns a bare repo id, not a path, so sizing it would return None."""
+    """The anonymous bypass returns a bare repo id, not a path, so sizing it returns None."""
     source = inspect.getsource(models_routes.get_model_config)
 
     assert (
@@ -1333,7 +1276,7 @@ def test_a_public_model_keeps_its_size_when_the_cache_is_bypassed():
 
 @pytest.mark.parametrize("hf_token", [None, "hf_tok", False])
 def test_the_offline_autoconfig_read_is_denied_to_an_anonymous_caller(monkeypatch, hf_token):
-    """token=False disables auth, not the local cache, so a cached repo is denied to anonymous callers."""
+    """token=False disables auth, not reads from the local cache."""
 
     _counting_probe(monkeypatch, False)
     monkeypatch.setattr(model_config_module, "hf_env_offline", lambda: True)
@@ -1357,7 +1300,6 @@ def test_the_offline_autoconfig_read_is_denied_to_an_anonymous_caller(monkeypatc
 
 
 def test_the_prefer_local_scan_branch_carries_the_anonymous_guard():
-    """Only the exact-snapshot branch was gated; the sibling resolved the cache anyway."""
     # Bound by indentation; a fixed character window drifted with edits.
     lines = inspect.getsource(models_routes._scan_model_remote_code_sync).splitlines()
     start = next(i for i, line in enumerate(lines) if "prefer_local_cache is True" in line)
@@ -1384,18 +1326,13 @@ def test_the_prefer_local_scan_branch_carries_the_anonymous_guard():
     ],
 )
 def test_the_offline_anonymous_rule_is_stated_once(hf_token, offline, denied, monkeypatch):
-    """Anonymous offline reads share one rule; per-reader fixes each moved the boundary."""
     import utils.utils as utils_module
-
     monkeypatch.setattr(utils_module, "hf_env_offline", lambda: offline)
 
     assert utils_module.anonymous_and_offline(hf_token) is denied
 
 
 def test_every_offline_reachable_route_refuses_before_it_reads(monkeypatch):
-    """The three routes that reach disk offline all consult a shared rule rather than
-    open-coding one, which is how the per-site version drifted six times before."""
-
     shared_rules = ("anonymous_and_offline", "refuse_unauthorized_dataset_preview")
     for owner, name in (
         (models_routes.get_model_config, "/config"),
@@ -1409,7 +1346,6 @@ def test_every_offline_reachable_route_refuses_before_it_reads(monkeypatch):
 
 
 def test_an_unreachable_hub_is_a_503_not_a_404_and_not_a_500():
-    """An unreachable Hub is a 503: a 404 would suppress the repo for ten minutes and a 500 is wrong."""
     from huggingface_hub.errors import LocalEntryNotFoundError, OfflineModeIsEnabled
     from hub.utils.hf_errors import hf_error_status
 
@@ -1419,8 +1355,7 @@ def test_an_unreachable_hub_is_a_503_not_a_404_and_not_a_500():
 
 
 def test_a_forced_offline_window_does_not_quarantine_a_repo_for_ten_minutes():
-    """The regression the mapping above caused: ``_admit_and_start`` reads the status, and
-    404 both reports "not found on Hugging Face" and pins the repo in ``_not_servable``."""
+    """A 404 here pins the repo in _not_servable as "not found on Hugging Face"."""
     from unittest import mock
 
     import huggingface_hub
@@ -1449,7 +1384,6 @@ def test_a_forced_offline_window_does_not_quarantine_a_repo_for_ten_minutes():
 
 
 def test_a_ui_sessions_marker_survives_the_route_level_token_normalizer():
-    """Normalizer strip() returns plain str and drops AmbientAuthorizedToken, demoting UI sessions."""
     ui = hf_token_arg("  hf_saved  ", allow_ambient_token = True)
     resolved = models_routes._normalize_hf_token(ui)
 
@@ -1469,7 +1403,6 @@ def test_a_ui_sessions_marker_survives_the_route_level_token_normalizer():
     ids = ["api-key-denied", "ui-session-served"],
 )
 def test_the_format_check_gates_the_streaming_tiers_by_caller(monkeypatch, via_api_key, gated):
-    """Offline, load_dataset serves streaming from its own cache without the token; the gate precedes it."""
     probes = _counting_probe(monkeypatch, False)
     monkeypatch.setattr(dataset_cache, "dataset_cache_can_answer", lambda *_a, **_k: True)
 
@@ -1501,7 +1434,7 @@ def test_the_format_check_gates_the_streaming_tiers_by_caller(monkeypatch, via_a
     ids = ["explicit-token-re-derives", "ambient-keeps-memo"],
 )
 def test_the_offline_config_memo_follows_the_caller(monkeypatch, explicit, memoized):
-    """_config_json_cache has no TTL, so explicit callers must not memoize values read from disk."""
+    """_config_json_cache has no TTL, so explicit callers must not memoize disk reads."""
     transformers_version._config_json_cache.clear()
     monkeypatch.setattr(transformers_version, "hf_env_offline", lambda: True)
     reads = {"n": 0}
@@ -1530,13 +1463,12 @@ def test_the_offline_config_memo_follows_the_caller(monkeypatch, explicit, memoi
 
 
 def test_the_vision_config_read_refuses_an_unauthorized_cache_fallback(monkeypatch, tmp_path):
-    """An unreachable Hub makes hf_hub_download serve cached config.json with no credential check."""
     tmp_config = tmp_path / "config.json"
     tmp_config.write_text('{"vision_config": {}, "model_type": "secret"}')
     monkeypatch.setattr(model_config_module, "_config_json_already_cached", lambda *_a, **_k: True)
     monkeypatch.setattr(model_config_module, "cache_reads_authorized", lambda *_a, **_k: False)
 
-    # Counted, not raised: the reader swallows exceptions, so an assert here would pass silently.
+    # Calls are counted because the reader swallows an assert raised inside the download.
     calls = {"n": 0}
 
     def _download(*_a, **_k):
@@ -1554,8 +1486,6 @@ def test_the_vision_config_read_refuses_an_unauthorized_cache_fallback(monkeypat
 
 
 def test_a_failed_cache_check_does_not_open_the_path_it_guards(monkeypatch):
-    """If the cache lookup itself raises, the guard must assume a hit and authorize."""
-
     def _boom(*_a, **_k):
         raise OSError("cache unreadable")
 
@@ -1564,7 +1494,6 @@ def test_a_failed_cache_check_does_not_open_the_path_it_guards(monkeypatch):
 
 
 def test_the_remote_code_scan_refuses_a_cached_repo_it_cannot_authorize(monkeypatch):
-    """The remote-code scan also reads the cache via hf_hub_download, so it needs the same gate."""
     _counting_probe(monkeypatch, False, offline = False)
     monkeypatch.setattr(models_routes, "_repo_in_any_hf_cache", lambda *_a, **_k: True)
     monkeypatch.setattr("huggingface_hub.try_to_load_from_cache", lambda **_k: "/cache/config.json")
@@ -1583,7 +1512,6 @@ def test_the_remote_code_scan_refuses_a_cached_repo_it_cannot_authorize(monkeypa
 
 
 def test_the_legacy_body_token_keeps_its_caller_class():
-    """The legacy body token must get the same caller class as the header, since it is one credential."""
     from routes import datasets as datasets_routes
 
     app = FastAPI()
@@ -1618,7 +1546,7 @@ def test_the_legacy_body_token_keeps_its_caller_class():
 
 
 def test_the_same_token_from_two_caller_classes_takes_two_cache_identities():
-    """The marker is a str subclass with the same value, so fingerprints hashing the token alone collide."""
+    """The marker is a str subclass, so hashing the token alone collides across caller classes."""
     from hub.utils import inventory_scan
     from core.inference import diffusion_compat as dc
 
@@ -1639,7 +1567,7 @@ def test_the_same_token_from_two_caller_classes_takes_two_cache_identities():
 
 
 def test_the_legacy_query_token_is_classified_like_the_header(monkeypatch):
-    """A ?hf_token= query value arrives as a bare str, so normalize_token cannot create the marker."""
+    """A ?hf_token= value is a bare str, so normalize_token cannot create the marker."""
     _counting_probe(monkeypatch, False)
 
     ui_header_absent = hf_token_arg(None, allow_ambient_token = True)
@@ -1664,7 +1592,6 @@ def test_the_legacy_query_token_is_classified_like_the_header(monkeypatch):
 
 
 def test_the_embedding_memo_does_not_cross_caller_classes(monkeypatch):
-    """Memo keyed on the raw token let a UI result reach an API caller; key on the fingerprint instead."""
     ui = hf_token_arg("hf_saved", allow_ambient_token = True)
     api = hf_token_arg("hf_saved", allow_ambient_token = False)
 
@@ -1690,7 +1617,6 @@ def test_the_embedding_memo_does_not_cross_caller_classes(monkeypatch):
 
 
 def test_an_offline_request_is_fail_closed_but_keeps_a_paid_for_answer(monkeypatch):
-    """Offline requests fail closed, but the memo is consulted first so a paid-for answer is kept."""
     probes = _counting_probe(monkeypatch, True, offline = False)
 
     assert cache_reads_authorized("hf_explicit", repo_id = "acme/private", offline = True) is False
@@ -1704,7 +1630,6 @@ def test_an_offline_request_is_fail_closed_but_keeps_a_paid_for_answer(monkeypat
 
 
 def test_an_uncached_dataset_is_not_denied_for_an_unavailable_probe(monkeypatch):
-    """Only deny where a cache read could be served; uncached datasets stay open if the probe fails."""
     _counting_probe(monkeypatch, False)
     monkeypatch.setattr(dataset_cache, "dataset_cache_can_answer", lambda *_a, **_k: False)
 
@@ -1734,8 +1659,7 @@ def test_an_uncached_dataset_is_not_denied_for_an_unavailable_probe(monkeypatch)
 
 
 def test_the_dataset_cache_predicate_counts_both_caches(monkeypatch):
-    """`datasets` answers a streaming load from its own PREPARED cache, which is where the
-    measured leak was; the hub snapshot backs the file-level readers. Either can answer."""
+    """`datasets` answers streaming loads from its PREPARED cache; hub snapshots serve file readers."""
     from hub.utils import dataset_cache as dc
 
     monkeypatch.setattr(dc, "latest_processed_dataset_cache_path", lambda *_a, **_k: None)
@@ -1757,8 +1681,7 @@ def test_the_dataset_cache_predicate_counts_both_caches(monkeypatch):
 
 
 def test_a_redirected_probe_does_not_authorize_the_repo_it_left(monkeypatch):
-    """get_session builds httpx.Client(follow_redirects=True), so the 3xx check never sees
-    the hop: a redirect to a login page returns a 200 that approved somewhere else."""
+    """httpx follows redirects, so a login page's 200 would pass the 3xx check."""
     _hub_reachable(monkeypatch)
     _patch_auth_check_get(
         monkeypatch,
@@ -1773,9 +1696,6 @@ def test_a_redirected_probe_does_not_authorize_the_repo_it_left(monkeypatch):
 
 
 def test_a_cache_only_caller_is_never_put_on_the_wire(monkeypatch):
-    """`local_files_only` and `prefer_local_cache` are promises, not hints. Both gates read
-    only the process env, so on a host with no offline variables they probed anyway: one Hub
-    round trip per cached repo in the /loras scan, for an answer neither branch would use."""
     probes = _counting_probe(monkeypatch, True, offline = False)
 
     assert (
@@ -1796,8 +1716,7 @@ def test_a_cache_only_caller_is_never_put_on_the_wire(monkeypatch):
 def test_an_anonymous_caller_keeps_a_public_cached_dataset_and_loses_a_private_one(
     monkeypatch, public, refused
 ):
-    """An unreachable Hub is not declared absent, so ask whether the repo is public at all."""
-    # Asking /api/models/<dataset id>/auth-check 404s, which would read as private.
+    # A dataset id probed as a model 404s, which would read as private.
     monkeypatch.setattr(
         hf_tokens,
         "_probe_repo_access",
@@ -1818,8 +1737,7 @@ def test_an_anonymous_caller_keeps_a_public_cached_dataset_and_loses_a_private_o
 
 
 def test_the_public_probe_does_not_borrow_the_operators_login(monkeypatch):
-    """`build_hf_headers(token=None)` falls back to the ambient login, which would call
-    every private repo the operator can reach public. False is the value meaning none."""
+    """build_hf_headers(token=None) uses the ambient login; only False means no token."""
     _hub_reachable(monkeypatch)
     seen: dict = {}
 
@@ -1845,7 +1763,7 @@ def test_the_public_verdict_takes_its_own_memo_key(monkeypatch):
 
 
 def test_a_cached_alias_repo_is_authorized_in_its_own_right(monkeypatch):
-    """An alias or -GGUF conversion needs its own probe: base auth-check accepts any string when public."""
+    """A public base repo's auth-check accepts any string, so aliases need their own probe."""
     reachable = {"acme/base"}
     monkeypatch.setattr(
         hf_tokens,
@@ -1868,7 +1786,6 @@ def test_a_cached_alias_repo_is_authorized_in_its_own_right(monkeypatch):
 
 
 def test_the_gguf_listing_withholds_local_readiness_from_a_denied_caller(monkeypatch, tmp_path):
-    """Public file metadata of a gated repo is no authorization, so the listing must withhold readiness."""
     _one_cached_quant(monkeypatch, tmp_path)
     _hub_reachable(monkeypatch)
 
@@ -1885,7 +1802,6 @@ def test_the_gguf_listing_withholds_local_readiness_from_a_denied_caller(monkeyp
 
 
 def test_the_context_length_lookup_honours_the_listings_refusal(monkeypatch):
-    """Without a directory, the lookup uses the bare repo id and walks local caches; refusal must carry."""
     from models.models import GgufVariantsResponse as ServiceResponse
 
     reads: list = []
@@ -1916,8 +1832,7 @@ def test_the_context_length_lookup_honours_the_listings_refusal(monkeypatch):
 
 
 def test_every_scan_target_is_authorized_not_only_the_one_named(monkeypatch):
-    """Scan targets (base, native-audio deps, auto_map repos) use the same token; each must be
-    authorized and refused, not dropped, or has_remote_code under-reports."""
+    """Unauthorized scan targets must be refused, not dropped, or has_remote_code under-reports."""
     reachable = {"acme/adapter"}
     monkeypatch.setattr(
         hf_tokens,
@@ -1936,8 +1851,6 @@ def test_every_scan_target_is_authorized_not_only_the_one_named(monkeypatch):
 
 
 def test_the_embedding_resolver_gates_the_base_repo_too(monkeypatch):
-    """A cache hit under the requested id defers to the base decision; that leg is the one needing
-    its own test row."""
     _counting_probe(monkeypatch, False, offline = False)
     _st_resolver(monkeypatch, _cached_st_source = lambda m: (m, Path("/cache/snap")))
 
@@ -1947,7 +1860,7 @@ def test_the_embedding_resolver_gates_the_base_repo_too(monkeypatch):
 
 
 def test_the_embedding_resolver_does_not_probe_before_a_cache_lookup(monkeypatch):
-    """Authorize each cache hit against its matched repo; an up-front probe wastes up to 10s per resolve."""
+    """An up-front probe wastes up to 10s per resolve."""
     probes = _counting_probe(monkeypatch, True, offline = False)
     _st_resolver(monkeypatch, _local_sentence_transformer_is_present = lambda _m: True)
 
@@ -1958,7 +1871,7 @@ def test_the_embedding_resolver_does_not_probe_before_a_cache_lookup(monkeypatch
 
 
 def test_the_backend_probe_is_asked_with_the_callers_token(monkeypatch):
-    """Which backend serves a private repo depends on files only the caller's token can read (#13005)."""
+    """Private repo backend choice depends on files only the caller's token can read (#13005)."""
     seen = []
 
     def _probe(model, token = None):
@@ -1977,7 +1890,6 @@ def test_the_backend_probe_is_asked_with_the_callers_token(monkeypatch):
 
 
 def test_the_scan_is_refused_before_it_expands_its_targets(monkeypatch):
-    """Expansion reads the cache and calls the Hub with the caller's token, so refuse the primary first."""
     _counting_probe(monkeypatch, False, offline = False)
     monkeypatch.setattr(models_routes, "_repo_in_any_hf_cache", lambda *_a, **_k: True)
     monkeypatch.setattr("huggingface_hub.try_to_load_from_cache", lambda **_k: "/cache/config.json")
@@ -1991,9 +1903,6 @@ def test_the_scan_is_refused_before_it_expands_its_targets(monkeypatch):
 
 
 def test_local_only_audio_detection_refuses_without_asking(monkeypatch):
-    """The twin of the vision gate, and its own call site. /loras drives this one with
-    local_files_only=True over every adapter it finds, so an unentitled caller must be told
-    no from the disk state alone, without a probe and without a cached answer."""
     probes = _counting_probe(monkeypatch, True, offline = False)
     monkeypatch.setattr(model_config_module, "hf_env_offline", lambda: False)
 
@@ -2007,7 +1916,6 @@ def test_local_only_audio_detection_refuses_without_asking(monkeypatch):
 
 @pytest.mark.parametrize("public", [True, False])
 def test_an_anonymous_caller_keeps_a_cached_public_gguf(monkeypatch, tmp_path, public):
-    """The sentinel can never authorize itself, so a downloaded public quant was reported absent."""
     _one_cached_quant(monkeypatch, tmp_path)
     monkeypatch.setattr(hf_tokens, "_probe_repo_access", lambda *_a, **_k: public)
     _hub_reachable(monkeypatch)
@@ -2019,7 +1927,6 @@ def test_an_anonymous_caller_keeps_a_cached_public_gguf(monkeypatch, tmp_path, p
 
 
 def test_the_safetensors_fallback_authorizes_the_repo_it_found(monkeypatch):
-    """Like the GGUF branch, the safetensors fallback must authorize the repo it reports as cached."""
     _counting_probe(monkeypatch, False, offline = False)
     _gguf_resolver(monkeypatch)
     monkeypatch.setattr(settings_routes, "_remote_embedding_gguf_plan", lambda *_a, **_k: None)
@@ -2043,7 +1950,6 @@ def test_the_safetensors_fallback_authorizes_the_repo_it_found(monkeypatch):
 
 
 def test_the_config_memo_is_rechecked_before_it_is_served(monkeypatch):
-    """The config memo is untimed and was read before the auth check, so a revoked token kept its answer."""
     _hub_reachable(monkeypatch)
     key = transformers_version._token_cache_key("acme/private", "hf_dummy")
     monkeypatch.setitem(transformers_version._config_json_cache, key, {"model_type": "llama"})
@@ -2062,7 +1968,6 @@ def test_the_config_memo_is_rechecked_before_it_is_served(monkeypatch):
 
 
 def test_the_inner_preview_gate_does_not_veto_the_outer_one(monkeypatch):
-    """The inner preview gate lacked the public check, so a prefer-local request missed a public dataset."""
     monkeypatch.setattr(hf_tokens, "_probe_repo_access", lambda *_a, **_k: True)
     _hub_reachable(monkeypatch)
     monkeypatch.setattr(formatting, "_load_cached_hf_preview_slice", lambda *_a, **_k: ("ROWS", 3))
@@ -2075,7 +1980,6 @@ def test_the_inner_preview_gate_does_not_veto_the_outer_one(monkeypatch):
 
 
 def test_the_gguf_partial_state_is_withheld_with_the_rest(monkeypatch, tmp_path):
-    """Partial-download state is gated with the snapshot walk; a denied caller must not learn of it."""
     reads: list = []
     _one_cached_quant(monkeypatch, tmp_path, complete = False)
     monkeypatch.setattr(
@@ -2104,7 +2008,6 @@ def test_the_gguf_partial_state_is_withheld_with_the_rest(monkeypatch, tmp_path)
 
 
 def test_a_repo_directory_is_not_a_cached_template(monkeypatch):
-    """The gate asks whether one template file is cached, so a weights-only repo should not be refused."""
     _counting_probe(monkeypatch, False, offline = False)
     _picker_env(monkeypatch, no_snapshots = True)
     monkeypatch.setattr("huggingface_hub.try_to_load_from_cache", lambda **_k: None)
@@ -2140,8 +2043,6 @@ def test_the_transformers_cache_key_separates_the_caller_classes():
 
 
 def test_a_resolved_gguf_plan_does_not_report_an_unauthorized_cache(monkeypatch):
-    """A gated repo can publish its filenames, and the plan may name a different repo; neither is
-    permission to report the operator's cached copy."""
     _counting_probe(monkeypatch, False, offline = False)
     _gguf_resolver(monkeypatch)
     monkeypatch.setattr(
@@ -2191,7 +2092,6 @@ def test_a_weights_only_cache_does_not_block_the_scan(monkeypatch):
 
 
 def test_an_external_auto_map_repo_is_authorized_before_it_is_scanned(monkeypatch):
-    """auto_map repos are found after the loop, so each must be authorized before its files are scanned."""
     reachable = {"acme/adapter"}
     monkeypatch.setattr(
         hf_tokens, "_probe_repo_access", lambda repo_id, *_a, **_k: repo_id in reachable
@@ -2212,9 +2112,7 @@ def test_an_external_auto_map_repo_is_authorized_before_it_is_scanned(monkeypatc
 
 
 def test_the_cached_alias_is_looked_up_before_the_literal_name_is_judged(monkeypatch):
-    """A slashless alias caches under sentence-transformers/, so gating the lookup on the
-    literal name's verdict skipped it entirely when that name has no repo to authorize, and
-    a public alias already fully cached came back as a download to run."""
+    """A slashless alias caches under sentence-transformers/, so look it up before judging the name."""
     reachable = {"sentence-transformers/all-MiniLM-L6-v2"}
     monkeypatch.setattr(
         hf_tokens, "_probe_repo_access", lambda repo_id, *_a, **_k: repo_id in reachable
@@ -2237,7 +2135,7 @@ def test_the_cached_alias_is_looked_up_before_the_literal_name_is_judged(monkeyp
 @pytest.mark.parametrize(
     "endpoint, final_url, authorized",
     [
-        # httpx lower-cases the host and drops default ports, so compare normalized, not as strings.
+        # httpx lower-cases the host and drops default ports, so URLs must be compared normalized.
         (
             "https://HF-MIRROR.example",
             "https://hf-mirror.example/api/models/org/repo/auth-check",
@@ -2268,7 +2166,6 @@ def test_the_cached_alias_is_looked_up_before_the_literal_name_is_judged(monkeyp
     ],
 )
 def test_the_probe_compares_targets_not_spellings(monkeypatch, endpoint, final_url, authorized):
-    """A 200 counts only from the repo asked about; clients may rewrite URL parts that carry no meaning."""
     _hub_reachable(monkeypatch)
     monkeypatch.setenv("HF_ENDPOINT", endpoint)
     _patch_auth_check_get(
@@ -2282,7 +2179,6 @@ def test_the_probe_compares_targets_not_spellings(monkeypatch, endpoint, final_u
 
 
 def test_a_recorded_redirect_is_refused_whatever_the_final_url(monkeypatch):
-    """Any recorded redirect hop means the answer came from elsewhere than the memo's endpoint key."""
     _hub_reachable(monkeypatch)
     _patch_auth_check_get(
         monkeypatch,
@@ -2300,7 +2196,7 @@ def test_a_recorded_redirect_is_refused_whatever_the_final_url(monkeypatch):
     "cached_name", ["config.json", "tokenizer_config.json", "video_preprocessor_config.json"]
 )
 def test_the_scan_predicate_covers_every_config_the_scanner_reads(monkeypatch, cached_name):
-    """auto_map may be in any REMOTE_CODE_CONFIG_FILES file; lookups must use the scanner cache root."""
+    """auto_map may be in any REMOTE_CODE_CONFIG_FILES file."""
     seen: list = []
     _counting_probe(monkeypatch, False, offline = False)
     monkeypatch.setattr(models_routes, "_repo_in_any_hf_cache", lambda *_a, **_k: True)
@@ -2321,15 +2217,13 @@ def test_the_scan_predicate_covers_every_config_the_scanner_reads(monkeypatch, c
     monkeypatch.setattr("huggingface_hub.try_to_load_from_cache", _lookup)
 
     assert _scan_refused("acme/private") == 404
-    # Compared as paths: Windows spells the str() round trip with backslashes.
+    # Compare as paths: Windows spells the str() round trip with backslashes.
     assert all(
         Path(root) == Path("/studio/cache") for _n, root in seen
     ), "asked the wrong cache root"
 
 
 def test_the_template_predicate_asks_the_active_cache(monkeypatch):
-    """The download names active_hf_hub_cache(), so a predicate that omits it reports a miss
-    for a template living only in the operator's chosen root and opens the gate on it."""
     roots: list = []
     _counting_probe(monkeypatch, False, offline = False)
     _picker_env(monkeypatch, no_snapshots = True)
@@ -2368,8 +2262,6 @@ def test_the_template_predicate_asks_the_active_cache(monkeypatch):
 
 
 def test_a_tokenless_api_caller_keeps_a_public_cached_embedder(monkeypatch):
-    """The sentinel cannot authorize itself, so the raw check refused it whatever the repo
-    was: an online resolve offered a multi-gigabyte download of something already on disk."""
     monkeypatch.setattr(hf_tokens, "_probe_repo_access", lambda *_a, **_k: True)
     _hub_reachable(monkeypatch)
     _st_resolver(monkeypatch, _cached_st_source = lambda m: (m, Path("/cache/snap")))
@@ -2380,8 +2272,6 @@ def test_a_tokenless_api_caller_keeps_a_public_cached_embedder(monkeypatch):
 
 
 def test_a_local_only_config_read_stays_off_the_wire(monkeypatch):
-    """local_files_only is a contract. The guard tested the caller's flag and did not
-    forward it, so the read it protects dialled /auth-check anyway."""
     probes = _counting_probe(monkeypatch, True, offline = False)
     monkeypatch.setattr(model_config_module, "_config_json_already_cached", lambda *_a, **_k: True)
 
@@ -2394,13 +2284,11 @@ def test_a_local_only_config_read_stays_off_the_wire(monkeypatch):
 
 
 def test_a_slow_denial_is_still_a_denial(monkeypatch):
-    """Elapsed time is not evidence: a 401 that takes the whole budget is still a denial, not None."""
     monkeypatch.setattr(hf_tokens, "_REPO_ACCESS_PROBE_TIMEOUT_S", 0.05)
     calls = _counting_probe(monkeypatch, False, offline = False, delay = 0.2)
 
     assert hf_tokens._explicit_token_reaches_repo("org/private", "hf_revoked", "model") is False
     assert calls["n"] == 1
-    # Memoized as a denial under the denial TTL.
     (expiry, allowed) = next(iter(hf_tokens._repo_access_cache.values()))
     assert allowed is False
     assert expiry - time.monotonic() > hf_tokens._REPO_ACCESS_UNREACHABLE_TTL_S

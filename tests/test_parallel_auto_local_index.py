@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_PARALLEL=auto sizes only the safetensors files the load reads, also offline and in a Hub subfolder."""
-
 import json
 import os
 import sys
@@ -19,8 +17,6 @@ _KEYS = ("model.layers.0.mlp.up_proj.weight", "model.layers.0.mlp.down_proj.weig
 
 
 def _write_checkpoint(root, layout):
-    """Two 1024 x 1024 bf16 linears (4 MiB) as `layout`: "indexed" (two shards + index), "single" (model.safetensors),
-    each with a consolidated.safetensors copy of the same weights beside it."""
     from safetensors.torch import save_file
 
     os.makedirs(root, exist_ok = True)
@@ -60,7 +56,6 @@ def test_local_subfolder_uses_its_index(clean, tmp_path):
 
 
 def test_local_folder_without_index_or_with_a_missing_shard_sizes_every_file(clean, tmp_path):
-    """An adapter dir (adapter_model.safetensors) and an incomplete index keep the glob: never an undercount."""
     from safetensors.torch import save_file
 
     _, _, auto = clean
@@ -70,7 +65,7 @@ def test_local_folder_without_index_or_with_a_missing_shard_sizes_every_file(cle
     assert [k for k, _, _ in auto._checkpoint_tensors(str(adapter))] == ["a"]
     root = _write_checkpoint(str(tmp_path / "broken"), "indexed")
     os.remove(os.path.join(root, "model-00002-of-00002.safetensors"))
-    # shard 1 (2 MiB) + consolidated (4 MiB): the glob, as before.
+    # Shard 1 (2 MiB) plus the consolidated copy (4 MiB).
     assert _bytes(auto, auto._checkpoint_tensors(root)) == 6 * 2**20
 
 
@@ -80,7 +75,6 @@ def _hub_cache(
     layout,
     subfolder = "",
 ):
-    """A huggingface_hub cache holding `repo`'s snapshot (refs/main -> snapshots/<sha>)."""
     sha = "0" * 40
     base = os.path.join(cache_dir, "models--" + repo.replace("/", "--"))
     os.makedirs(os.path.join(base, "refs"), exist_ok = True)
@@ -141,7 +135,7 @@ def test_hub_subfolder_is_sized_from_its_index(clean, tmp_path):
 
 
 def test_hub_subfolder_prefers_the_single_file(clean, tmp_path):
-    """A stale index beside model.safetensors is not read: transformers loads the single file."""
+    """transformers loads model.safetensors, so a stale index beside it is not read."""
     mp, _, auto = clean
     import huggingface_hub
 
@@ -165,7 +159,6 @@ def test_hub_subfolder_prefers_the_single_file(clean, tmp_path):
 
 
 def test_local_variant_sizes_the_variant_files(clean, tmp_path):
-    """variant="fp32": model.fp32.safetensors is sized, not the default model.safetensors beside it."""
     from safetensors.torch import save_file
 
     _, _, auto = clean
@@ -181,7 +174,7 @@ def test_local_variant_sizes_the_variant_files(clean, tmp_path):
 
 
 def test_config_transformers_weights_keeps_the_glob(clean, tmp_path):
-    """config.json transformers_weights loads another file: every file is sized, never only the default ones."""
+    """config.json transformers_weights loads another file, so every file is sized."""
     _, _, auto = clean
     root = _write_checkpoint(str(tmp_path / "ckpt"), "single")
     with open(os.path.join(root, "config.json"), "w") as f:
@@ -190,7 +183,7 @@ def test_config_transformers_weights_keeps_the_glob(clean, tmp_path):
 
 
 def test_load_with_a_consolidated_copy_keeps_ddp(clean, tmp_path):
-    """End to end: a 16-bit LoRA load of the indexed folder fits 9 MiB; sizing the consolidated copy too did not."""
+    """9 MiB fits the indexed shards, but not with the consolidated copy sized too."""
     mp, _, auto = clean
     mp.setenv("UNSLOTH_PARALLEL_AUTO_EP", "0")
     root = _write_checkpoint(str(tmp_path / "ckpt"), "indexed")

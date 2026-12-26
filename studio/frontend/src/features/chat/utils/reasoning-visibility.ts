@@ -27,7 +27,6 @@ export function reasoningTailCapped({
   return visibility === "auto";
 }
 
-/** Whether the block sits where the setting alone would put it. */
 export function reasoningFollowsPreference(
   open: boolean,
   isStreaming: boolean,
@@ -36,7 +35,6 @@ export function reasoningFollowsPreference(
   return open === defaultOpenFor(visibility, isStreaming);
 }
 
-/** Regenerate reuses the component, so clear the override in the same render. */
 export function startsNewReasoningRound(
   isStreaming: boolean,
   wasStreaming: boolean,

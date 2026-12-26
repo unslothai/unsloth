@@ -83,7 +83,7 @@ _PANDAS_SENTINELS_READY = False
 
 
 def _is_pandas_missing(value: Any) -> bool:
-    """Identity check, not pd.isna (element-wise on arrays); pandas' sentinels are singletons."""
+    """Identity check, because pd.isna is element-wise on arrays."""
     global _PANDAS_NA, _PANDAS_NAT, _PANDAS_SENTINELS_READY
     if not _PANDAS_SENTINELS_READY:
         try:
@@ -96,17 +96,16 @@ def _is_pandas_missing(value: Any) -> bool:
 
 
 def to_jsonable(value: Any) -> Any:
-    """Convert numpy/pandas-ish values into plain JSON-safe values."""
     try:
         import numpy as np  # type: ignore
     except ImportError:  # pragma: no cover
         np = None  # type: ignore
 
-    # Ahead of everything below: NaT isoformat()s to "NaT" and NA hits the str() fallback.
+    # Must run early: NaT isoformat()s to "NaT" and NA hits the str() fallback.
     if _is_pandas_missing(value):
         return None
 
-    # DuckDB hands a DECIMAL back as a float and pyarrow as a Decimal: 1.2 against "1.20".
+    # DuckDB returns a DECIMAL as float and pyarrow as Decimal, so make them match.
     if isinstance(value, Decimal):
         return float(value)
 
@@ -118,7 +117,7 @@ def to_jsonable(value: Any) -> Any:
             if not isinstance(value, float):
                 return value
 
-    # pandas' missing number is NaN; Starlette refuses NaN/inf, so one blank cell 500'd the page.
+    # pandas' missing number is NaN, and Starlette refuses NaN/inf.
     if isinstance(value, float):
         return value if math.isfinite(value) else None
 
@@ -152,7 +151,6 @@ def _to_preview_image_payload(value: Any) -> dict[str, Any] | None:
 
 
 def to_preview_jsonable(value: Any) -> Any:
-    """Convert values into JSON-safe preview values, including PIL images."""
     image_payload = _to_preview_image_payload(value)
     if image_payload is not None:
         return image_payload
@@ -170,7 +168,7 @@ def to_preview_jsonable(value: Any) -> Any:
 
 
 def to_preview_jsonable_row(row: Any) -> Any:
-    """Per column: a row with bytes or path keys looks like one image and replaces every column."""
+    """Per column: a row with bytes or path keys would be taken as one image."""
     if isinstance(row, list):
         return [to_preview_jsonable_row(item) for item in row]
     if not isinstance(row, dict):

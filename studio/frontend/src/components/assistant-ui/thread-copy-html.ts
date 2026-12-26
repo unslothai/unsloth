@@ -22,10 +22,7 @@ const isCopied = (style: CSSStyleDeclaration) => style.visibility === "visible" 
 const isCodeBlock = (element: Element) =>
   element.tagName === "PRE" || /\baui-reasoning-code-lines\b/.test(element.getAttribute("class") ?? "");
 
-/**
- * The selection as a small text/html without the styles that make the browser's own slow. Empty when
- * plain text loses nothing, or when the words are not those of `text`, the plain copy.
- */
+/** Empty when plain text loses nothing or the words differ from `text`. */
 export function selectionHtml(range: Range, text: string): string {
   const { startContainer, startOffset, endContainer, endOffset } = range;
   const ancestor = range.commonAncestorContainer;
@@ -39,10 +36,9 @@ export function selectionHtml(range: Range, text: string): string {
   const tag = top.tagName.toLowerCase();
   const outside = AROUND.test(tag) ? top.parentElement : top;
   let words = "";
-  // Long reasoning is drawn in pieces, which would be pasted as separate blocks, steps and headers.
+  // Long reasoning is drawn in pieces that would paste as separate blocks.
   let split = false;
 
-  // Only where it changes, as the place it is pasted in reads left to right.
   const direction = (element: Element): string => {
     const parent = element.parentElement;
     const side = getComputedStyle(element).direction;
@@ -58,7 +54,7 @@ export function selectionHtml(range: Range, text: string): string {
   const codeBlock = (pre: Element, cut: boolean): string => {
     const frame = pre.parentElement;
     if (pre.tagName !== "PRE" && !/\baui-reasoning-code-first\b/.test(frame?.className ?? "")) split = true;
-    // Each line is drawn as its own block, with no line break in the page.
+    // Each code line is a block with no line break in the page.
     const lines = Array.from(pre.querySelectorAll("code > .block"));
     let code = "";
     for (const line of lines.length > 0 ? lines : [pre]) {
@@ -72,7 +68,6 @@ export function selectionHtml(range: Range, text: string): string {
       }
       code += data.endsWith("\n") ? data : `${data}\n`;
     }
-    // The selection only touches the block at its edge.
     if (cut && !code.trim()) return "";
     words += code;
     const language = /(?:^|\s)(language-[\w+#-]+)/.exec(
@@ -105,7 +100,7 @@ export function selectionHtml(range: Range, text: string): string {
     }
     return nodes.map((node, index) => {
       if (index < first && parent !== top && /^T[DH]$/.test(node.nodeName)) {
-        // Cells before the selection keep the others under their own column.
+        // Empty cells keep selected ones under their own column.
         const cell = node.nodeName.toLowerCase();
         return `<${cell}${spans(node as Element)}></${cell}>`;
       }
@@ -132,7 +127,6 @@ export function selectionHtml(range: Range, text: string): string {
   const write = (element: Element, cutStart: boolean, cutEnd: boolean): string => {
     const tag = element.tagName.toLowerCase();
     const { display } = getComputedStyle(element);
-    // A diagram brings its own style sheet.
     if (display === "none" || tag === "style") return "";
     if (tag === "br" || tag === "hr") return `<${tag}>`;
     if (PIECES.some((piece) => element.hasAttribute(piece))) split = true;
@@ -145,10 +139,8 @@ export function selectionHtml(range: Range, text: string): string {
 
     const parts = children(element, cutStart, cutEnd);
     const inner = parts.join("");
-    // The selection only touches an empty item or cell at its edge; elsewhere they keep the count.
     const counts = tag === "li" ? !cutStart && !cutEnd : (tag === "td" || tag === "th") && !cutEnd;
     const inline = /^(?:inline|contents)/.test(display);
-    // The space between two words can have an element of its own.
     if (!inner.trim() && !counts) return inline ? inner : "";
     if (tag === "a") return link(element, inner);
     const name = element.getAttribute("data-streamdown") === "strong" ? "strong" : tag;
@@ -163,7 +155,6 @@ export function selectionHtml(range: Range, text: string): string {
       const nodes = element.childNodes;
       const items = parts.filter((_, index) => nodes[index].nodeName === "LI");
       const first = items.findIndex(Boolean);
-      // The words of one step are not a list.
       if (element === top && items.filter(Boolean).length === 1) return items[first].replace(/^<li[^>]*>|<\/li>$/g, "");
       const start = Number(element.getAttribute("start") ?? 1) + first;
       if (tag === "ol" && start !== 1) attributes += ` start="${start}"`;

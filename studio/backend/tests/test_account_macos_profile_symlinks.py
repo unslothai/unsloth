@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""macOS profile must not grant file-write*, which covers symlink creation that Linux withholds."""
 
 import sys
 from pathlib import Path
@@ -29,6 +28,6 @@ def test_macos_profile_refuses_symlink_creation_in_the_writable_roots(tmp_path, 
 
     deny = "(deny file-write-create (vnode-type SYMLINK))"
     assert deny in profile, "file-write* grants symlink creation unless it is subtracted back out"
-    # Later rules win, so the deny must follow every writable grant.
+    # Later rules win: the deny follows all writable grants.
     assert profile.rstrip().endswith(deny)
     assert profile.index(deny) > profile.rindex("(allow file-read* file-write* (subpath")

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Core runs the python floor check on one leg only, so that leg must exist in the matrix:
-a mistyped id would schedule the HARD GATE on zero legs and leave every Core run green."""
+"""A mistyped leg id skips the HARD GATE."""
 
 import re
 import sys
@@ -26,7 +25,6 @@ def test_the_floor_gate_selects_exactly_one_existing_leg():
     assert condition.startswith("${{ !cancelled() &&"), condition
     selected = re.findall(r"matrix\.combo\.id == '([^']+)'", condition)
     assert len(selected) == 1 and selected[0] in ids, (selected, ids)
-    # Exclude is computed per run; it must never name the floor leg.
     assert job["strategy"]["matrix"]["exclude"] == (
         "${{ fromJSON(needs.resolve-zoo-ref.outputs.exclude) }}"
     )

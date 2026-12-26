@@ -141,8 +141,6 @@ export function HubListHeader({
           </button>
         )}
         <div className="min-w-0 space-y-0.5">
-          {/* truncate keeps the heading on one line and clips a long search
-              query with an ellipsis instead of overflowing the pills. */}
           <h2 className="truncate text-ui-18 font-semibold tracking-[-0.02em] text-foreground">
             {title}
           </h2>
@@ -484,8 +482,6 @@ export const ResultCard = memo(function ResultCard({
   );
 });
 
-// Compact master-pane row for split view: avatar + name/owner left, stats right,
-// with a selected highlight for the model shown in the detail pane.
 export const ResultSplitRow = memo(function ResultSplitRow({
   row,
   deviceType,

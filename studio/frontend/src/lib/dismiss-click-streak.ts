@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The OS counts a menu-dismissing press as click 1; later presses select as if it had not (caret, word, block).
+// The OS counts a menu-dismissing press as click 1; later presses must ignore it.
 
 const FLOATING_WRAPPER = "[data-radix-popper-content-wrapper]";
 const OPEN_FLOATING = `${FLOATING_WRAPPER} :is([role="menu"],[role="listbox"],[role="dialog"])`;
@@ -69,7 +69,6 @@ function selectAt(event: MouseEvent, target: Element | null): Extend | null {
   selection.removeAllRanges();
   const anchor =
     target && unitRangeAt(event.clientX, event.clientY, event.detail, target);
-  // Native selection never starts in unselectable text or outside the pressed element.
   if (
     !anchor ||
     !target?.contains(anchor.startContainer) ||
@@ -102,7 +101,7 @@ function selectAt(event: MouseEvent, target: Element | null): Extend | null {
   };
 }
 
-/** Segmenter, not `Selection.modify`: its word steps differ by platform. */
+/** Segmenter, since `Selection.modify` word steps differ by platform. */
 export function wordBounds(text: string, offset: number): [number, number] {
   if (!text) return [0, 0];
   const at = Math.min(offset, text.length - 1);

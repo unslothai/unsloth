@@ -108,6 +108,7 @@ export const vi = {
     revealFolder: "Hiển thị trong thư mục",
     pathCopied: "Đã sao chép đường dẫn",
     contentsCopied: "Đã sao chép nội dung",
+    versionNotKept: "Phiên bản {name} của câu trả lời này không được giữ lại. Đây là phiên bản hiện có trong thư mục dự án.",
     openFailed: "Không thể mở {name}.",
     revealFailed: "Không thể hiển thị {name} trong thư mục chứa nó.",
   },
@@ -2577,6 +2578,7 @@ export const vi = {
       levelHigh: "Cao",
       levelLow: "Thấp",
       levelHighShort: "Thêm lớp cô lập hệ điều hành cho Python và Terminal",
+      levelHighFolderShort: "Đang tắt trong thư mục của dự án này. Bật trong cài đặt dự án",
       editorMcpWarning: "{name} MCP chạy mã với quyền của ứng dụng bên ngoài sandbox của Unsloth, ngay cả khi chọn mức sandbox Cao. Mã này có thể truy cập các tệp bên ngoài dự án của bạn.",
       levelLowShort: "Chỉ phần mềm. Mã rủi ro sẽ hỏi trước",
       levelFullAccessNote:
@@ -4083,6 +4085,8 @@ export const vi = {
             matplotlib: "Bộ nhớ đệm phông chữ Matplotlib",
             vllm: "Bộ nhớ đệm vLLM",
             unslothCompiled: "Mô-đun đã biên dịch của Unsloth",
+            mlxDiffusion: "Mô hình hình ảnh đã chuyển đổi cho Mac",
+            unslothFp8: "Mô hình đã chuyển sang FP8",
             hfXet: "Bộ nhớ đệm truyền tải Hugging Face",
             hfAssets: "Bộ nhớ đệm tài nguyên Hugging Face",
             hfDatasets: "Bộ nhớ đệm tập dữ liệu Hugging Face",
@@ -4482,6 +4486,8 @@ export const vi = {
         size: "{used} / {max} KB",
         save: "Lưu",
         saved: "Đã lưu bộ nhớ",
+        changedElsewhere: "Văn bản này đã được thay đổi ở nơi khác nên văn bản của bạn chưa được lưu. Văn bản đã lưu nằm bên dưới. Lưu lại để thay bằng văn bản của bạn, hoặc hủy để giữ nguyên.",
+        savedText: "Văn bản đã lưu",
         loadError: "Không thể tải bộ nhớ.",
         saveError: "Không thể lưu bộ nhớ.",
         keywords:
@@ -5225,6 +5231,8 @@ export const vi = {
         dockerCopyData: "Để giữ lại, hãy sao chép chúng vào một volume mới trước khi chuyển sang image mới nhất. Lệnh này dừng Unsloth trước. Các tệp lưu trong thư mục khác của container sẽ không được sao chép. Trên Windows, hãy chạy lệnh trong Command Prompt (cmd), vì PowerShell có thể làm hỏng bản sao:",
         dockerCopyDataCommand: "Lệnh sao chép Docker",
         dockerPullThenAddVolume: "Sau đó pull image mới nhất, xóa container và khởi động lại bằng cùng lệnh docker run, thêm tùy chọn volume bên dưới:",
+        dockerModelsNotKept: "Các mô hình đã tải xuống không nằm trên volume có tên hay thư mục trên máy chủ, nên sẽ mất khi container này bị xóa. Tùy chọn volume bên dưới giữ các mô hình bạn tải xuống từ lúc đó. Volume này ban đầu trống và không đưa các mô hình bạn đang có trở lại.",
+        dockerPullAndAddVolume: "Để chuyển sang image mới nhất, hãy pull image đó, sau đó xóa container và khởi động lại bằng cùng lệnh docker run và cùng các volume, thêm tùy chọn volume bên dưới:",
         dockerVolumeOption: "Tùy chọn volume của docker run",
         desktopReady: "Cập nhật ứng dụng máy tính",
         desktopReadyDescription:
@@ -5280,6 +5288,7 @@ export const vi = {
       modelLabel: "Mô hình",
       modelTooltip: "Mô hình gốc mà bạn muốn tinh chỉnh.",
       methodLabel: "Phương pháp",
+      methodNeedsTextDataset: "Cần tập dữ liệu văn bản, không có hình ảnh hay âm thanh",
       methodTooltip:
         "Cách mô hình được huấn luyện. LoRA và QLoRA cập nhật các adapter nhỏ thay vì toàn bộ trọng số.",
       trainAsLabel: "Huấn luyện thành",
@@ -6012,8 +6021,8 @@ export const vi = {
         grpoGroupSize: "Kích thước batch nhân tích lũy gradient phải là bội số của số lần sinh GRPO mỗi prompt.",
         grpoPatternRequired: "Mỗi phần thưởng regex cần một mẫu hợp lệ.",
         grpoCompletionLength: "Độ dài câu trả lời tối đa của GRPO phải ngắn hơn độ dài ngữ cảnh.",
-        grpoTextOnly: "GRPO huấn luyện mô hình văn bản trên GPU với tập dữ liệu văn bản; hãy chọn mô hình văn bản (không dùng trên Mac).",
-        preferenceTextOnly: "DPO, ORPO và KTO huấn luyện mô hình văn bản trên GPU từ tập dữ liệu văn bản; hãy chọn mô hình văn bản (không dùng trên Mac).",
+        grpoTextOnly: "GRPO huấn luyện mô hình văn bản và thị giác trên GPU với tập dữ liệu văn bản, không có hình ảnh, âm thanh hay streaming (không dùng trên Mac).",
+        preferenceTextOnly: "DPO, ORPO và KTO huấn luyện mô hình văn bản và thị giác trên GPU với tập dữ liệu văn bản, không có hình ảnh, âm thanh hay streaming (không dùng trên Mac).",
         preferenceBeta: "Beta phải lớn hơn 0 và tối đa là 10.",
         preferenceKtoBatchSize: "KTO cần kích thước batch tối thiểu là 2.",
         preferencePromptLength: "Độ dài prompt tối đa phải ngắn hơn độ dài ngữ cảnh.",
@@ -6566,7 +6575,7 @@ export const vi = {
       presencePenalty: "Phạt hiện diện",
       modelDefaultHint: "Khi tắt, dùng cài đặt riêng của cuộc trò chuyện.",
       webFetch: "Đọc trang web",
-      webFetchHint: "Cho phép cuộc trò chuyện mới mở và đọc liên kết.",
+      webFetchHint: "Cho phép cuộc trò chuyện mới mở và đọc liên kết. Bật Tìm kiếm nếu mô hình cần.",
       deepResearch: "Nghiên cứu chuyên sâu",
       deepResearchHint: "Bật Nghiên cứu chuyên sâu trong cuộc trò chuyện mới.",
       settings: "Cài đặt",
@@ -8054,6 +8063,7 @@ export const vi = {
     skippedUpdates: "Tạm thời bỏ qua các bản cập nhật {components}",
     vulkanFaster: "Nhanh hơn trên 10%",
     noRestart: "Không cần khởi động lại",
+    takenBack: "{component} {version} có lỗi và đã bị thu hồi. Bản cập nhật sẽ quay về {target}.",
     downloadSize: "Dung lượng tải xuống {size}",
     backendChange: "Backend {change}",
     updating: "Đang cập nhật {component}...",
@@ -8557,6 +8567,10 @@ export const vi = {
         "Không tìm thấy tệp sidecar DFlash phù hợp. Hãy đặt tệp dflash-*.gguf cạnh mô hình rồi nạp lại mô hình.",
       dflashNotFoundRemote:
         "Không thể tải xuống tệp sidecar DFlash, nên mô hình này đang chạy mà không có giải mã suy đoán. Hãy kiểm tra mạng hoặc quyền truy cập Hugging Face rồi nạp lại mô hình.",
+      drafterNotPublished:
+        "Kho của mô hình này không có drafter {drafter}, nên mô hình đang chạy mà không có giải mã suy đoán. Hãy chọn Tự động hoặc một phương pháp giải mã suy đoán khác.",
+      mtpNotInModel:
+        "Mô hình này không có đầu MTP lẫn drafter MTP, nên MTP không được dùng. Hãy chọn Tự động hoặc một phương pháp giải mã suy đoán khác.",
       mtpNotFoundLocal:
         "Mô hình cục bộ này hỗ trợ MTP nhưng không tìm thấy tệp mô hình nháp phù hợp. Hãy đặt tệp mtp-*.gguf cạnh mô hình hoặc trong thư mục MTP của mô hình rồi nạp lại mô hình.",
       mtpNotFoundRemote:
@@ -8752,8 +8766,6 @@ export const vi = {
     loadingSelectedGguf: "Đang nạp mô hình GGUF cục bộ đã chọn.",
     loadingDroppedGguf: "Đang nạp mô hình GGUF cục bộ đã thả.",
     replacingWithDroppedGguf: "Đang thay bằng mô hình GGUF cục bộ đã thả.",
-    imageSnippet: "Hình ảnh",
-    audioSnippet: "Âm thanh",
     project: {
       newChatIn: "Cuộc trò chuyện mới trong {name}",
       chats: "Trò chuyện",
@@ -9115,6 +9127,7 @@ export const vi = {
       fastVerifyHint: "Tăng tốc giải mã suy đoán bằng cách kiểm tra token của mô hình nháp nhanh hơn. Câu trả lời có thể hơi khác so với giải mã thường, theo cùng một cách ở mọi lần chạy. Chỉ áp dụng khi nạp mô hình nháp; thay đổi sẽ nạp lại.",
       ggufHint: "Tạo nhanh hơn. Tự động chọn chiến lược tốt nhất cho mô hình và nền tảng, hoặc chọn một chiến lược để buộc dùng. DSpark và DFlash tải xuống tệp sidecar mô hình nháp (khoảng 11 GB và 1,5 GB) và đổi VRAM lấy tốc độ; MTP và ngram không làm thay đổi đầu ra.",
       ggufDraftTokensHint: "Số token nháp tối đa mỗi bước. Để trống để dùng mặc định (2 hoặc 3, tùy chiến lược và thiết bị).",
+      noDrafter: "Mô hình này không có drafter {drafter}.",
     },
     npu: {
       powerSaver: "Tiết kiệm điện",
@@ -10065,11 +10078,13 @@ export const vi = {
         contextWindow: "Phản hồi đã lấp đầy cửa sổ ngữ cảnh của mô hình.",
         empty: "Mô hình trả về phản hồi trống.",
         quoteCut: "Phản hồi này có thể đã kết thúc sớm.",
+        repeating: "Đã dừng vì mô hình cứ lặp lại cùng một đoạn văn bản.",
       },
       remedy: {
         contextWindow: "Bắt đầu cuộc trò chuyện mới, hoặc rút ngắn cuộc trò chuyện này, để tiếp tục.",
         empty: "Hãy thử lại hoặc chọn mô hình khác.",
         quoteCut: "Mô hình có thể đã phát ra một token đặc biệt khi trích dẫn nó. Hãy viết token đặc biệt có khoảng trắng bên trong, như < |im_end|> hoặc < end_of_turn>, yêu cầu mô hình làm tương tự rồi thử lại.",
+        repeating: "Phần trả lời đến đây vẫn được giữ lại. Hãy thử lại hoặc giảm mức suy luận.",
       },
     },
     infoHint: {
@@ -10132,6 +10147,27 @@ export const vi = {
     newFolder: "Thư mục mới",
     folderName: "Tên thư mục",
     confirm: "Dùng thư mục này",
+  },
+  recipePackages: {
+    title: "Đang chuẩn bị Data Recipes",
+    body: "Data Recipes cần thêm một vài gói. Việc này chỉ diễn ra một lần và mất khoảng nửa phút; sau đó công thức của bạn sẽ tiếp tục.",
+    preparing: "Đang chuẩn bị...",
+    waiting: "Đang chờ một lượt cài đặt khác hoàn tất...",
+    downloading: "Đang tải {packages}...",
+    installing: "Đang cài đặt...",
+    failedTitle: "Không thể chuẩn bị Data Recipes",
+    offline: "Unsloth không kết nối được với máy chủ gói. Hãy kiểm tra kết nối internet.",
+    diskFull: "Ổ đĩa không còn đủ dung lượng trống.",
+    failed: "Quá trình cài đặt chưa hoàn tất. Chi tiết nằm trong nhật ký máy chủ.",
+    retry: "Thử lại",
+    notInstalled: "Các gói của Data Recipes chưa được cài đặt.",
+  },
+  recipeCommand: {
+    title: "Chạy lệnh của công thức này?",
+    body: "Công thức này được nhập vào và khởi động một máy chủ MCP cục bộ: lệnh bên dưới chạy trên máy tính đang chạy Unsloth, bên ngoài sandbox. Chỉ chạy lệnh nếu bạn tin tưởng nguồn của công thức.",
+    env: "Biến môi trường: {names}",
+    run: "Chạy",
+    refused: "Lệnh từ công thức đã nhập chưa được chấp thuận.",
   },
   projectDialog: {
     removeItem: "Xóa {name}",
@@ -10234,7 +10270,7 @@ export const vi = {
       instructionsHint: "Được gửi kèm mọi cuộc trò chuyện trong dự án này, trước nội dung trò chuyện.",
       instructionsPlaceholder: "Mô hình nên trả lời thế nào trong dự án này?",
       sandboxLabel: "Giữ sandbox bật trong thư mục này",
-      sandboxHint: "Khi Sandbox ở mức Cao, Python và Terminal chỉ có thể thay đổi tệp trong thư mục này và không thể đọc các tệp khác của bạn. Các bản dựng cần thư mục bên ngoài có thể thất bại.",
+      sandboxHint: "Khi Sandbox ở mức Cao, Python và Terminal chỉ có thể thay đổi tệp trong thư mục này và không thể đọc các tệp khác của bạn. Các bản dựng cần thư mục bên ngoài có thể thất bại. Khi tắt mục này, chúng chạy bên ngoài sandbox của hệ điều hành, chỉ có các biện pháp bảo vệ bằng phần mềm.",
       mcpLoadFailed: "Không thể tải máy chủ MCP.",
       saveFailed: "Không thể lưu dự án",
     },

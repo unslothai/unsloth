@@ -4,8 +4,6 @@
 import { create } from "zustand";
 import type { SidebarItem } from "../hooks/use-chat-sidebar-items";
 
-/** The sidebar publishes its finished lists here so nothing recomputes a divergent copy. */
-
 const RECENTLY_VIEWED_LIMIT = 24;
 
 export interface ChatNavigationState {
@@ -20,7 +18,7 @@ export interface ChatNavigationState {
   recentlyViewedIds: string[];
   traversal: { order: string[]; index: number } | null;
   openChatItem: ((item: SidebarItem) => void) | null;
-  /** Published because bare Escape also declines a waiting tool call; one press must not do both. */
+  /** Bare Escape also declines a tool call; one press must not do both. */
   selectionActive: boolean;
 
   publishLists: (next: {
@@ -71,7 +69,7 @@ function sameStrings(a: string[], b: string[]): boolean {
   return true;
 }
 
-/** Module-level, so sign-out must reset it or the next account inherits these rows. */
+/** Sign-out must reset this or the next account inherits these rows. */
 const ACCOUNT_STATE = {
   pinnedItems: [] as SidebarItem[],
   projectItems: [] as SidebarItem[],
@@ -91,7 +89,6 @@ export const useChatNavigationStore = create<ChatNavigationState>(
     unreadThreadIds: new Set(),
     openChatItem: null,
 
-    // Published from an effect every render, so bail out when nothing moved.
     publishLists: (next) =>
       set((state) => {
         if (
@@ -108,7 +105,7 @@ export const useChatNavigationStore = create<ChatNavigationState>(
 
     setOpenChatItem: (fn) => set({ openChatItem: fn }),
 
-    // A fresh Set each time, or every account after the first shares one.
+    // Fresh Set, or accounts share one.
     resetAccountState: () =>
       set({ ...ACCOUNT_STATE, unreadThreadIds: new Set(), unreadRowIds: {} }),
 
@@ -153,7 +150,7 @@ export const useChatNavigationStore = create<ChatNavigationState>(
 
     noteViewed: (itemId) => {
       const { recentlyViewedIds, traversal } = get();
-      // Mid-walk the stack holds still, or each step would swap the top two.
+      // Hold the stack mid-walk, or each step swaps the top two.
       if (traversal && traversal.order[traversal.index] === itemId) return;
       if (recentlyViewedIds[0] === itemId) {
         if (traversal) set({ traversal: null });
@@ -207,7 +204,6 @@ export const useChatNavigationStore = create<ChatNavigationState>(
   }),
 );
 
-/** A pinned project chat is drawn twice; the first wins so the walk does not stop twice. */
 export function visibleChatItems(state: ChatNavigationState): SidebarItem[] {
   const seen = new Set<string>();
   const out: SidebarItem[] = [];
@@ -235,7 +231,6 @@ export function countUnreadRows(state: ChatNavigationState): number {
     rows += 1;
     for (const id of own) listed.add(id);
   }
-  // Also count unreads no row accounts for (e.g. archived while unread), grouped by row.
   const hidden = new Set<string>();
   for (const id of state.unreadThreadIds) {
     if (!listed.has(id)) hidden.add(state.unreadRowIds[id] ?? id);

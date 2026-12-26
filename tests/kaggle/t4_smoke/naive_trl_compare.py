@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Must never import unsloth: it patches transformers, trl and peft at import, ending the control."""
+"""Never import unsloth: it patches transformers, trl and peft, ending the control."""
 
 from __future__ import annotations
 
@@ -40,8 +40,6 @@ def _rows(path: Path) -> list[dict]:
 
 
 def run(args) -> dict:
-    """Load in 4bit, attach LoRA, train, and report the step trace."""
-    # An unsloth already imported means transformers is patched and this arm is not a control.
     if "unsloth" in sys.modules or "unsloth_zoo" in sys.modules:
         raise RuntimeError(
             "unsloth is imported in the plain-TRL process, so this is not a "
@@ -59,7 +57,6 @@ def run(args) -> dict:
 
     _seed_everything(args.seed)
 
-    # Match the Unsloth arm on T4: no bf16, so NF4 with float16 compute.
     quant = BitsAndBytesConfig(
         load_in_4bit = True,
         bnb_4bit_quant_type = "nf4",
@@ -78,11 +75,11 @@ def run(args) -> dict:
     result["load_seconds"] = round(time.time() - t0, 1)
     result["resolved_checkpoint"] = getattr(getattr(model, "config", None), "_name_or_path", None)
 
-    # Unsloth redirects to a pre-quantised -unsloth-bnb-4bit repo; this arm quantises the original.
+    # Unsloth loads a pre-quantised repo; this arm quantises the original.
 
     from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
 
-    # Gradient checkpointing on, matching the unsloth arm; without it the control can OOM.
+    # Checkpointing matches the unsloth arm; without it the control can OOM.
     model = prepare_model_for_kbit_training(model, use_gradient_checkpointing = True)
     model = get_peft_model(
         model,
@@ -152,7 +149,6 @@ def run(args) -> dict:
     return result
 
 
-# Matched by text: the exception type is unreliable once re-raised.
 _OOM_MARKERS = ("out of memory", "outofmemoryerror", "cuda oom")
 
 
@@ -167,12 +163,11 @@ def comparison_failures(
     *,
     allow_oom: bool = False,
 ) -> list[str]:
-    """Separate from run so the rule is testable on CPU; guards must also exercise run, which can raise."""
     if naive is None:
         return ["the plain-TRL arm produced no report at all"]
     if naive.get("error"):
         if allow_oom and _is_oom(naive["error"]) and not naive.get("metrics"):
-            # An OOM before any step is about the card, not the stack; only when the caller opted in.
+            # An OOM before any step is about the card, not the stack.
             return []
         return [f"the plain-TRL arm did not run: {naive['error']}"]
 
@@ -193,7 +188,6 @@ def comparison_failures(
         failures.append(f"the plain-TRL arm produced a non-finite loss: {losses}")
         return failures
 
-    # A trace that ends no lower than it started did not learn.
     if losses[-1] >= losses[0]:
         failures.append(
             f"the plain-TRL arm did not converge: first loss {losses[0]}, last "
@@ -201,7 +195,6 @@ def comparison_failures(
             f"not about agreeing with unsloth"
         )
 
-    # Not compared for equality across stacks; the step count is checked instead.
     if unsloth_metrics:
         if len(metrics) != len(unsloth_metrics):
             failures.append(
@@ -232,7 +225,6 @@ def main() -> int:
     outdir.mkdir(parents = True, exist_ok = True)
     report_path = outdir / "naive_trl_report.json"
 
-    # The control arm must not fail the leg; comparison_failures rules on it.
     try:
         result = run(args)
     except BaseException as exc:  # noqa: BLE001

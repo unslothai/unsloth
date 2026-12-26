@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""One compiled region per decoder layer (unsloth/models/_block_compile.py).
-
-CPU: sequence dims (not widths) are marked dynamic, rebound globals resolve, and a block that
-fails to compile retries with flex_attention outside, then keeps the stock forward.
-GPU: compiled Qwen3 and Qwen3.5 layers match the stock forward and gradients with no graph break
-(Qwen3.5's fla kernel runs as the opaque op inside the block).
-"""
-
 import functools
 import importlib.util
 import os
@@ -26,7 +18,7 @@ _DIR = os.path.join(os.path.dirname(__file__), "..", "unsloth", "models")
 
 @pytest.fixture(scope = "module", autouse = True)
 def _zoo_before_patches():
-    # Its first import keeps torch.compile for good, so it must not run while a test has that patched.
+    # zoo's first import keeps torch.compile for good, so it must not run while a test patches it.
     try:
         import unsloth_zoo.temporary_patches  # noqa: F401
     except Exception:
@@ -35,9 +27,15 @@ def _zoo_before_patches():
 
 @pytest.fixture(autouse = True)
 def _block_env(monkeypatch):
-    # Other test modules set these process-wide (e.g. UNSLOTH_COMPILE_DISABLE=1 at import).
+    # Other test modules set these process-wide at import.
     for key in ("UNSLOTH_BLOCK_COMPILE", "UNSLOTH_COMPILE_DISABLE", "UNSLOTH_FORCE_FLOAT32"):
         monkeypatch.delenv(key, raising = False)
+
+
+needs_compiled_blocks = pytest.mark.skipif(
+    tuple(int(x) for x in torch.__version__.split(".")[:2]) < (2, 7),
+    reason = "torch 2.6 cannot trace a module that was loaded twice; blocks are compiled from torch 2.7 on",
+)
 
 
 def _load(name = "_block_compile"):
@@ -74,14 +72,13 @@ def test_mark_batch_dynamic_marks_dim0_only(monkeypatch):
     hidden = torch.zeros(B, L, 8)
     mask4d = torch.zeros(B, 1, L, L)
     pos = torch.zeros(1, L, dtype = torch.long)  # broadcast over the batch: not marked
-    scale = torch.zeros(B)  # 1D: not marked
+    scale = torch.zeros(B)
     M._mark_batch_dynamic(B, (hidden, {"m": mask4d}, [pos, scale, "x", None]))
     assert sorted(marked) == [(3, 0), (4, 0)]
 
 
 @pytest.mark.parametrize("dynamic_batch", ["1", "0"])
 def test_batch_change_does_not_recompile(monkeypatch, dynamic_batch):
-    """An uneven last batch recompiled every compiled block (+8 graphs, 40 s on a 4-bit Qwen3-0.6B, B200)."""
     monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE_DYNAMIC_BATCH", dynamic_batch)
     M = _load()
     from torch._dynamo.testing import CompileCounter
@@ -120,16 +117,16 @@ def test_batch_change_does_not_recompile(monkeypatch, dynamic_batch):
         layer(x, attention_mask = mask, position_ids = pos).sum().backward()
 
     step(4, 16)
-    step(4, 24)  # sequence dim is dynamic: no recompile
+    step(4, 24)
     before = counter.frame_count
-    step(3, 20)  # uneven last batch
+    step(3, 20)
     step(6, 12)
     extra = counter.frame_count - before
     torch._dynamo.reset()
     if dynamic_batch == "1":
         assert extra == 0
     else:
-        assert extra >= 1  # the control: without the batch mark the batch change recompiles
+        assert extra >= 1  # The control for the batch mark.
 
 
 @torch.compiler.disable
@@ -246,7 +243,6 @@ def test_moe_warmup_skips_experts_the_triton_forward_does_not_take(monkeypatch):
 
 
 def _fake_zoo_experts_interface(monkeypatch, has_fallback = True):
-    """zoo's experts interface: dense stacks without expert LoRA take transformers' grouped_mm."""
     name = "unsloth_zoo.temporary_patches.moe_experts_interface"
     interface = types.ModuleType(name)
     stacks = ("gate_up_proj", "down_proj")
@@ -266,8 +262,6 @@ def _fake_zoo_experts_interface(monkeypatch, has_fallback = True):
 
 
 class _InterfaceExperts(ToyMoeExperts):
-    """An experts class on the transformers experts interface (a wrapped forward), set to zoo's implementation."""
-
     def __init__(self, dtype = torch.float32):
         super().__init__()
         self.config = types.SimpleNamespace(_experts_implementation = "unsloth")
@@ -290,8 +284,6 @@ def _moe_layer(*experts):
 
 @pytest.mark.parametrize("has_fallback", [True, False])
 def test_moe_warmup_skips_dense_experts_without_expert_lora(monkeypatch, has_fallback):
-    """Attention-only LoRA and full finetuning run transformers' grouped_mm on dense experts: the warmup must not
-    autotune the Triton MoE kernels (a cold autotune allocates a full synthetic expert bank) the run never uses."""
     M = _load()
     warmed = []
     _fake_zoo_triton_backend(monkeypatch, lambda experts, *args: warmed.append(experts))
@@ -304,13 +296,11 @@ def test_moe_warmup_skips_dense_experts_without_expert_lora(monkeypatch, has_fal
     if has_fallback:
         assert warmed == [lora, legacy]
     else:
-        # No grouped_mm on this card and no transformers fallback: the dense experts take Triton as well.
+        # No grouped_mm and no transformers fallback: dense experts take Triton too.
         assert warmed == [dense, lora, legacy]
 
 
 def test_moe_warmup_settles_the_dtype_the_expert_lora_route_casts_to(monkeypatch):
-    """Under autocast the expert LoRA route casts activations to the expert stack dtype before the Triton forward,
-    and traced calls cannot re-select the configs: the warmup must tune that dtype, not the block input's."""
     M = _load()
     seen = []
     _fake_zoo_triton_backend(monkeypatch, lambda experts, x, *args: seen.append(x.dtype))
@@ -324,12 +314,10 @@ def test_moe_warmup_settles_the_dtype_the_expert_lora_route_casts_to(monkeypatch
     lora = _InterfaceExperts(torch.float32)
     lora.__dict__["_unsloth_lora_gate_up_proj"] = object()
     M._warm_moe_configs(_moe_layer(lora), torch.randn(2, 4, 8, dtype = torch.bfloat16))
-    assert seen == [torch.bfloat16]  # no autocast: no cast, the input dtype reaches the kernels
+    assert seen == [torch.bfloat16]
 
 
 class PeftStackExperts(torch.nn.Module):
-    """3-D expert stacks on the experts interface, for PEFT target_parameters (ParamWrapper)."""
-
     def __init__(self, dtype = torch.float32):
         super().__init__()
         self.hidden_dim = 8
@@ -371,9 +359,6 @@ def M_experts(layer):
 
 @pytest.mark.parametrize("expert_lora", [True, False])
 def test_moe_warmup_sees_peft_expert_lora_outside_its_forward(monkeypatch, expert_lora):
-    """PEFT's ParamWrapper stashes the expert LoRA on the experts only inside its own forward, so the warmup (before
-    the block call) must read it from the wrapper: expert LoRA runs the Triton kernels and needs its configs set
-    before the first trace (else a graph break, then a recompile), attention-only LoRA runs grouped_mm."""
     M = _load()
     warmed = []
     _fake_zoo_triton_backend(monkeypatch, lambda experts, *args: warmed.append(experts))
@@ -397,7 +382,6 @@ def test_moe_warmup_tunes_the_cast_dtype_of_peft_expert_lora(monkeypatch):
 
 
 def test_moe_warmup_keeps_the_input_dtype_off_the_experts_interface(monkeypatch):
-    """Experts patched straight to zoo's MoE backend (no interface wrapper) do not cast under autocast."""
     M = _load()
     seen = []
     _fake_zoo_triton_backend(monkeypatch, lambda experts, x, *args: seen.append(x.dtype))
@@ -410,8 +394,6 @@ def test_moe_warmup_keeps_the_input_dtype_off_the_experts_interface(monkeypatch)
 
 
 class _MaskDecoderLayer(torch.nn.Module):
-    """SDPA over a mask that transformers drops (None) for an unpadded micro batch."""
-
     def __init__(self, causal = True):
         super().__init__()
         self.proj = torch.nn.Linear(8, 8)
@@ -462,7 +444,6 @@ def _padded_mask(
 
 @pytest.mark.parametrize("causal", [True, False], ids = ["causal", "bidirectional"])
 def test_unpadded_batch_reuses_the_masked_graph(monkeypatch, causal):
-    """Padded vs unpadded micro batches must not flip mask/None and recompile."""
     M = _load()
     counter = _compile_counter(monkeypatch)
     M._wrap(_MaskDecoderLayer, {})
@@ -504,7 +485,7 @@ def test_mask_rebuilt_only_after_a_mask_was_seen(monkeypatch):
     M._normalise_mask(layer, hidden, {"attention_mask": torch.tensor([[1] * 6, [1] * 4 + [0] * 2])})
     rebuilt = M._normalise_mask(layer, hidden, {"attention_mask": None})["attention_mask"]
     assert rebuilt.dtype == torch.long and rebuilt.shape == (2, 6) and bool((rebuilt == 1).all())
-    # transformers expands its 4D mask (a view) and dynamo guards the base: the rebuilt mask is a view too.
+    # transformers expands its 4D mask and dynamo guards the base, so the rebuilt mask is a view too.
     layer.self_attn = types.SimpleNamespace(is_causal = True)
     M._normalise_mask(
         layer, hidden, {"attention_mask": _padded_mask([6, 4], 6).expand(2, -1, 6, 6)}
@@ -524,7 +505,7 @@ def test_mask_rebuilt_only_after_a_mask_was_seen(monkeypatch):
         M._normalise_mask(layer, hidden, {"attention_mask": padding.expand(2, 1, 6, 6)})
         rebuilt = M._normalise_mask(layer, hidden, {"attention_mask": None})["attention_mask"]
         assert rebuilt is None if want is None else torch.equal(rebuilt, want)
-    # Batch size 1: the rebuilt causal mask owns its storage (no 2D base dynamo would guard as a view).
+    # At batch size 1 the rebuilt causal mask owns its storage, with no 2D base to guard.
     layer = _MaskDecoderLayer().train()
     layer.self_attn = types.SimpleNamespace(is_causal = True)
     M._MATERIALISED[0] = None
@@ -561,7 +542,7 @@ def test_rebind_globals_resolves():
 
 
 def test_rebind_reaches_a_forward_inside_a_wrapper_closure():
-    # Qwen4 PLE: forward = deprecate_kwarg(<compiled-cache forward>) whose globals name a module lacking the helper.
+    # Qwen4 PLE: deprecate_kwarg wraps a forward whose globals name a module lacking the helper.
     M = _load()
     name = "unsloth_test_fake_modeling_rebind_closure"
     registered = types.ModuleType(name)
@@ -599,11 +580,11 @@ def test_rebind_reaches_a_forward_inside_a_wrapper_closure():
         expected = layer(x)
         for cls in {type(m) for m in layer.modules()}:
             M._rebind_class(cls)
-        # Torch >= 2.14 resolves the stale globals itself: check the rebind, not only the compile.
+        # Torch >= 2.14 resolves stale globals itself, so check the rebind, not only the compile.
         inner = Sub.forward.__closure__[0].cell_contents
         assert inner is not ns["forward"]
         assert sys.modules[inner.__module__].__dict__ is inner.__globals__
-        assert Sub.forward.__wrapped__ is inner  # functools.wraps metadata follows the rebind
+        assert Sub.forward.__wrapped__ is inner
         torch._dynamo.reset()
         out = torch.compile(layer, backend = "eager", fullgraph = True)(x)
         assert torch.equal(out, expected)
@@ -613,7 +594,6 @@ def test_rebind_reaches_a_forward_inside_a_wrapper_closure():
 
 
 def _generated_forward(name):
-    # A compiled-cache forward whose globals name a registered module lacking its helper, behind deprecate_kwarg.
     registered = types.ModuleType(name)
     registered.torch = torch
     sys.modules[name] = registered
@@ -635,7 +615,7 @@ def _generated_forward(name):
 
 
 def test_checkpoint_wrapper_unwraps_to_the_rebound_forward():
-    # transformers >= 5.23 wraps forward in forward_with_checkpointing; _wrap compiles its __wrapped__.
+    # transformers >= 5.23 wraps forward in forward_with_checkpointing; _wrap compiles __wrapped__.
     M = _load()
     name = "unsloth_test_fake_modeling_ckpt_wrapped"
     try:
@@ -663,8 +643,7 @@ def test_checkpoint_wrapper_unwraps_to_the_rebound_forward():
 
 
 def test_accelerate_hook_follows_a_rebound_decoder_forward(monkeypatch):
-    # The rebind replaces the decoder's class forward before the block wraps it; accelerate's _old_forward
-    # still holds the load-time one and must be repointed, or the layer runs stock (no block, no checkpoint).
+    # accelerate's _old_forward keeps the load-time forward after the rebind and must be repointed.
     hooks = pytest.importorskip("accelerate.hooks")
     M = _load()
     name = "unsloth_test_fake_modeling_hooked_decoder"
@@ -691,8 +670,7 @@ def test_accelerate_hook_follows_a_rebound_decoder_forward(monkeypatch):
 
 
 def test_accelerate_hooks_inside_the_block_follow_rebound_forwards(monkeypatch):
-    # dispatch_model hooks every submodule holding weights (attention, MLP, experts, norms), not just the
-    # decoder: their _old_forward holds the load-time forward the rebind replaced.
+    # dispatch_model hooks every submodule holding weights, not just the decoder.
     hooks = pytest.importorskip("accelerate.hooks")
     M = _load()
     name = "unsloth_test_fake_modeling_hooked_inner"
@@ -737,8 +715,7 @@ def _patch_env(monkeypatch, M):
 
 
 def test_inner_hooks_of_a_second_model_hooked_before_the_first_patch(monkeypatch):
-    # Two device-map models loaded before either is patched: the second's inner hooks hold the load-time forward
-    # the first patch already replaced, so its own patch sees no change in the class forward.
+    # The second model's inner hooks hold a forward the first patch already replaced.
     hooks = pytest.importorskip("accelerate.hooks")
     M = _load()
     name = "unsloth_test_fake_modeling_hooked_inner_twice"
@@ -772,12 +749,11 @@ def test_inner_hooks_of_a_second_model_hooked_before_the_first_patch(monkeypatch
 
 
 def test_hooked_linear4bit_inside_a_block_follows_the_nf4_forward(monkeypatch):
-    # dispatch_model hooks each Linear4bit inside a block; _nf4_in_blocks replaces Linear4bit.forward afterwards.
     hooks = pytest.importorskip("accelerate.hooks")
     bnb = pytest.importorskip("bitsandbytes")
     M = _load()
     Linear4bit = bnb.nn.Linear4bit
-    monkeypatch.setattr(Linear4bit, "forward", Linear4bit.forward)  # restored after the test
+    monkeypatch.setattr(Linear4bit, "forward", Linear4bit.forward)
 
     def nf4_in_blocks():
         current = Linear4bit.forward
@@ -895,13 +871,11 @@ def test_compile_failure_falls_back(monkeypatch, fails_in):
         assert calls == ["full", "split", "split", "split"]
     else:
         assert layer._unsloth_block_mode == M._OFF
-        assert calls == ["full", "split"]  # then the stock forward, never compiled again
-    # A sibling of the same kind starts where this layer ended, without retrying what failed.
+        assert calls == ["full", "split"]
     calls.clear()
     with torch.no_grad():
         cls()(x)
     assert calls == (["split", "split"] if fails_in == ("full",) else [])
-    # Eval keeps the stock forward (logits equal transformers bit for bit).
     calls.clear()
     sibling = cls().eval()
     sibling(x)
@@ -945,6 +919,7 @@ def test_compile_failure_is_counted_and_warned_once(monkeypatch, capsys):
     stats = M.get_block_compile_stats()["ToyDecoderLayer"]
     assert stats == {
         "compiled": 0,
+        "in_parts": 0,
         "fallback": 3,
         "skipped": 0,
         "recompile_limit": 0,
@@ -963,6 +938,7 @@ def test_compile_failure_is_counted_and_warned_once(monkeypatch, capsys):
             layer(x).sum().backward()
     assert M.get_block_compile_stats()["OkDecoderLayer"] == {
         "compiled": 2,
+        "in_parts": 0,
         "fallback": 0,
         "skipped": 0,
         "recompile_limit": 0,
@@ -974,6 +950,52 @@ def test_compile_failure_is_counted_and_warned_once(monkeypatch, capsys):
     assert M.get_block_compile_stats() == {}
 
 
+@pytest.mark.parametrize("decorated", [False, True])
+def test_a_layer_compiled_only_in_parts_is_not_counted_as_compiled(monkeypatch, capsys, decorated):
+    """Dynamo gives a layer up without an error when it breaks where it cannot resume; its parts still compile."""
+    import contextlib
+    import functools
+
+    M = _load()
+    real_compile = torch.compile
+    monkeypatch.setattr(
+        torch, "compile", lambda fn, **k: real_compile(fn, backend = "eager", dynamic = False)
+    )
+    monkeypatch.setattr(M, "_mark_seq_dynamic", lambda *a, **k: None)
+    monkeypatch.setattr(M, "_mark_batch_dynamic", lambda *a, **k: None)
+    torch._dynamo.reset()
+
+    @contextlib.contextmanager
+    def region():
+        yield
+
+    def broken(self, hidden_states):
+        with region():
+            torch._dynamo.graph_break()
+            return self.proj(hidden_states)
+
+    counts = {}
+    for name in ("Whole", "Broken"):
+        cls = _toy_class()
+        cls.__name__ = cls.__qualname__ = f"{name}PartsDecoderLayer"
+        if name == "Broken":
+            cls.forward = broken
+        if decorated:
+            inner = cls.forward
+            cls.forward = functools.wraps(inner)(lambda *a, _f = inner, **k: _f(*a, **k))
+        M._wrap(cls, {})
+        layers = [cls().train() for _ in range(2)]
+        for _ in range(2):
+            for layer in layers:
+                layer(torch.randn(2, 4, 8, requires_grad = True)).sum().backward()
+        stats = M.get_block_compile_stats()[cls.__name__]
+        counts[name] = stats["compiled"], stats["in_parts"]
+        assert stats["fallback"] == stats["compile_error"] == 0
+    assert counts == {"Whole": (2, 0), "Broken": (0, 2)}
+    out = capsys.readouterr().out
+    assert out.count("could not be compiled as one region") == 1 and "WholeParts" not in out
+
+
 def test_reset_stats_forgets_layers_counted_before():
     M = _load()
     layer = torch.nn.Linear(2, 2)
@@ -982,6 +1004,7 @@ def test_reset_stats_forgets_layers_counted_before():
     M._count_layer(layer, "fallback", "boom")
     assert M.get_block_compile_stats()["Linear"] == {
         "compiled": 0,
+        "in_parts": 0,
         "fallback": 1,
         "skipped": 0,
         "recompile_limit": 0,
@@ -1027,8 +1050,7 @@ def test_recompile_limit_fallback_is_counted_and_warned(monkeypatch, capsys):
 
 
 def test_recompile_limit_reached_mid_step_keeps_the_recompute_on_the_forward_graph(monkeypatch):
-    # Layers past the limit run eager, forward and recompute alike; a recompute on another graph raises CheckpointError.
-    # The backward runs in a thread of its own, as CUDA's does.
+    # A recompute on another graph raises CheckpointError; backward runs in its own thread, as on CUDA.
     from torch.utils.checkpoint import checkpoint
 
     monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT", "2")
@@ -1060,7 +1082,7 @@ def test_recompile_limit_reached_mid_step_keeps_the_recompute_on_the_forward_gra
             attention_mask = None,
         ):
             up = self.up(hidden_states)
-            # A string: Dynamo makes an integer that differs by layer dynamic instead of compiling again.
+            # A string: Dynamo would make a per-layer integer dynamic instead of recompiling.
             return hidden_states + self.down(torch.tanh(up) * up.sigmoid() ** int(self.power))
 
     original = LimitStepDecoderLayer.forward
@@ -1099,8 +1121,6 @@ def test_recompile_limit_reached_mid_step_keeps_the_recompute_on_the_forward_gra
 
 
 def test_recompile_limit_in_a_frame_inside_the_block_is_counted(capsys):
-    """A function the block calls after a graph break is its own Dynamo frame: its limit hit still makes
-    that block run eager, so it counts for the running block."""
     M = _load()
     M.reset_block_compile_stats()
     M._RUNNING_BLOCK[0] = "InnerLimitDecoderLayer"
@@ -1221,7 +1241,6 @@ def test_dense_failure_does_not_demote_moe_layers_of_the_same_class(monkeypatch)
     ids = ["fullgraph", "default", "suppress_errors"],
 )
 def test_outer_compile_owns_the_block(monkeypatch, fullgraph, suppress):
-    """Enclosing compile: no maybe_mark_dynamic or nested compile, one graph, stock output and grads."""
     from torch._dynamo.utils import counters
 
     M = _load()
@@ -1271,8 +1290,6 @@ def test_outer_compile_owns_the_block(monkeypatch, fullgraph, suppress):
 
 @pytest.mark.parametrize("fullgraph", [True, False], ids = ["fullgraph", "default"])
 def test_compiled_region_flag_only_in_own_block(monkeypatch, fullgraph):
-    """_IN_COMPILED_REGION marks Unsloth's own block compile (a graph break is legal there), not the block
-    traced inside a user's compile, which also sets _IN_BLOCK (unsloth_zoo's sparse flex reads it)."""
     M = _load()
     real_compile = torch.compile
 
@@ -1282,7 +1299,6 @@ def test_compiled_region_flag_only_in_own_block(monkeypatch, fullgraph):
             self.proj = torch.nn.Linear(8, 8)
 
         def forward(self, hidden_states):
-            # Flags read where the zoo reads them: inside the traced layer.
             in_block = float(M._IN_BLOCK[0] != M._OFF)
             region = float(M._IN_COMPILED_REGION[0])
             return self.proj(hidden_states) + in_block + 10 * region
@@ -1301,16 +1317,15 @@ def test_compiled_region_flag_only_in_own_block(monkeypatch, fullgraph):
     stock = original(layer, x).detach()
 
     torch._dynamo.reset()
-    torch.testing.assert_close(layer(x).detach(), stock + 11)  # Unsloth's block: both flags
+    torch.testing.assert_close(layer(x).detach(), stock + 11)
     torch._dynamo.reset()
     outer = torch.compile(layer, backend = "eager", fullgraph = fullgraph)
-    torch.testing.assert_close(outer(x).detach(), stock + 1)  # user's compile: _IN_BLOCK only
+    torch.testing.assert_close(outer(x).detach(), stock + 1)
     torch._dynamo.reset()
     assert M._IN_BLOCK[0] == M._OFF and M._IN_COMPILED_REGION[0] is False
 
 
 def _install_blocks(M, model, monkeypatch):
-    """patch_block_compile on CPU with an eager inner compile, restored at teardown."""
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
     for cls in {type(m) for m in model.modules()}:
@@ -1452,7 +1467,7 @@ def _outer_loss(
 
 
 def _stock_modeling(monkeypatch, name):
-    """Reload stock modeling classes: zoo patches swap Qwen MoE experts for a compiler-disabled loop."""
+    """zoo patches swap Qwen MoE experts for a compiler-disabled loop, so reload stock classes."""
     import importlib
 
     module = importlib.import_module(f"transformers.models.{name}.modeling_{name}")
@@ -1472,20 +1487,19 @@ def _tiny_qwen3_moe(request, monkeypatch):
     _, restore = _stock_modeling(monkeypatch, "qwen3_moe")
     request.addfinalizer(restore)
     try:
-        # batched_mm: the stock grouped_mm / eager expert loops break on their own (data dependent).
+        # batched_mm: the stock grouped_mm and eager expert loops graph break on their own.
         model = AutoModelForCausalLM.from_pretrained(
             "trl-internal-testing/tiny-Qwen3MoeForCausalLM",
             dtype = torch.float32,
             experts_implementation = "batched_mm",
         )
-    except Exception as e:  # offline without the cached repo
+    except Exception as e:
         pytest.skip(f"tiny Qwen3-MoE unavailable: {e}")
     return model.train()
 
 
 @pytest.mark.parametrize("fullgraph", [True, False], ids = ["fullgraph", "default"])
 def test_outer_compile_traces_decode_aware_moe(request, monkeypatch, fullgraph):
-    """Qwen3-MoE sparse block is disable_unless_decode: an enclosing compile needs the same flag."""
     import unsloth_zoo.temporary_patches.utils as zoo_utils
 
     M = _load()
@@ -1510,7 +1524,6 @@ def test_outer_compile_traces_decode_aware_moe(request, monkeypatch, fullgraph):
 
 
 def test_outer_compile_keeps_selective_experts_eager(request, monkeypatch):
-    """Selective dequant under an enclosing compile still moves 4-bit experts out (one break)."""
     M = _load()
     torch.manual_seed(0)
     model = _tiny_qwen3_moe(request, monkeypatch)
@@ -1557,7 +1570,6 @@ def _fla_present():
 
 
 def test_outer_compile_prepares_gdn_eagerly(request, monkeypatch):
-    """GDN first reached under an enclosing compile runs _prepare_gdn eagerly; later traces stay whole."""
     from transformers import AutoModelForCausalLM
 
     M = _load()
@@ -1573,7 +1585,7 @@ def test_outer_compile_prepares_gdn_eagerly(request, monkeypatch):
     except Exception as e:
         pytest.skip(f"tiny Qwen3-Next unavailable: {e}")
     if _fla_present():
-        # The stock GDN op then resolves to fla (installed or vendored), which is compiler-disabled.
+        # The stock GDN op resolves to fla here, which is compiler-disabled.
         pytest.skip("stock GDN op resolves to fla")
     ids = torch.randint(0, 100, (2, 8))
     want = model(input_ids = ids, labels = ids, use_cache = False).loss.detach()
@@ -1589,7 +1601,7 @@ def test_outer_compile_prepares_gdn_eagerly(request, monkeypatch):
     inner = _install_blocks(M, model, monkeypatch)
     assert any(hasattr(l, "linear_attn") for l in model.model.layers)
     assert M._GDN_OP[0] is None
-    # backend "eager": stock Qwen3-Next fails aot_eager on CPU with or without blocks (a GDN view).
+    # Stock Qwen3-Next fails aot_eager on CPU even without blocks, so use backend "eager".
     loss, _, _ = _outer_loss(model, ids, fullgraph = False, backend = "eager")
     torch.testing.assert_close(loss, want)
     assert calls == [False] and M._GDN_OP[0] is not None and inner == []
@@ -1600,7 +1612,7 @@ def test_outer_compile_prepares_gdn_eagerly(request, monkeypatch):
 
 
 def test_stop_recomputation_does_not_demote(monkeypatch):
-    """#14063: checkpoint early-stop is control flow; demoting on it raised CheckpointError."""
+    """#14063: demoting on checkpoint early-stop raised CheckpointError."""
     from torch.utils.checkpoint import _StopRecomputationError
 
     M = _load()
@@ -1622,7 +1634,6 @@ def test_stop_recomputation_does_not_demote(monkeypatch):
 
 
 def test_checkpoint_error_does_not_demote(monkeypatch):
-    """A forward / recompute mismatch must surface, not rerun the block in a lower mode."""
     from torch.utils.checkpoint import CheckpointError
 
     M = _load()
@@ -1683,12 +1694,11 @@ def test_cache_calls_keep_the_stock_forward(monkeypatch):
     assert calls == []
     with torch.no_grad():
         layer(x)
-    assert calls  # no cache: compiled
+    assert calls
 
 
 @pytest.mark.parametrize("key", ["packed_seq_lengths", "prefix_seg_info"])
 def test_unsloth_host_metadata_calls_keep_the_stock_forward(monkeypatch, key):
-    """Host-read packed lengths / PrefixGrouper tables recompiled a block at every new length."""
     M = _load()
     calls = []
 
@@ -1718,11 +1728,10 @@ def test_unsloth_host_metadata_calls_keep_the_stock_forward(monkeypatch, key):
     assert calls == []
     with torch.no_grad():
         layer(x, **{key: None})
-    assert calls  # no host metadata: compiled
+    assert calls
 
 
 def test_prefix_grouper_table_keeps_the_stock_forward_on_transformers_layers(monkeypatch):
-    """prefix_grouper_hf passes the table through transformers-native layers too (Qwen3-MoE)."""
     M = _load()
     calls = []
 
@@ -1750,7 +1759,7 @@ def test_prefix_grouper_table_keeps_the_stock_forward_on_transformers_layers(mon
     layer(x, prefix_seg_info = object())
     assert calls == []
     layer(x, prefix_seg_info = None)
-    assert calls  # no table: compiled
+    assert calls
 
 
 def test_packed_stock_forward_says_blocks_run_uncompiled(monkeypatch, capsys):
@@ -1779,8 +1788,6 @@ def test_packed_stock_forward_says_blocks_run_uncompiled(monkeypatch, capsys):
 
 
 def test_compiled_block_flags_packed_attention(monkeypatch):
-    """hf_packed_attention runs packed rows outside the graph only while a block's compiled call
-    runs: set there, restored after, never on the stock forward."""
     M = _load()
     packed_mod = types.ModuleType(M._PACKED_MODULE)
     packed_mod.IN_COMPILED_BLOCK = [False]
@@ -1804,9 +1811,8 @@ def test_compiled_block_flags_packed_attention(monkeypatch):
     assert seen and all(seen)
     assert packed_mod.IN_COMPILED_BLOCK == [False]
     seen.clear()
-    layer.eval()(x)  # stock forward
+    layer.eval()(x)
     assert seen == [] and packed_mod.IN_COMPILED_BLOCK == [False]
-    # Without the module (never imported) the block still runs.
     monkeypatch.delitem(sys.modules, M._PACKED_MODULE)
     layer.train()
     with torch.no_grad():
@@ -1841,8 +1847,7 @@ def test_gemma4_band_fast_path_in_blocks(monkeypatch):
     M._gemma4_router_hook()
     wrapped = ALL_ATTENTION_FUNCTIONS["sdpa"]
     assert wrapped is not router
-    # Carries zoo's marker, so zoo's patch on a later model load does not wrap it again
-    # with it as the fallback (that loop recursed forever).
+    # zoo's marker stops a later zoo patch wrapping it as its own fallback, which recursed forever.
     assert wrapped._unsloth_gemma4_flash
     M._gemma4_router_hook()
     assert ALL_ATTENTION_FUNCTIONS["sdpa"] is wrapped
@@ -1859,7 +1864,7 @@ def test_gemma4_band_fast_path_in_blocks(monkeypatch):
     assert (short._unsloth_block_band, long._unsloth_block_band) == (True, False)
 
     q = torch.randn(1, 2, 32, 16)
-    assert wrapped(attn, q, q, q, short)[0] == "router"  # eager: the stock router
+    assert wrapped(attn, q, q, q, short)[0] == "router"
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     M._IN_BLOCK[0] = M._FULL
     try:
@@ -1874,8 +1879,7 @@ def test_gemma4_band_fast_path_in_blocks(monkeypatch):
 
 
 def _fake_gemma4_router_stack(M, monkeypatch, scans):
-    """zoo's gemma-4 router wrapped by another router from a module without _ORIG_SDPA (unsloth's
-    head_dim 512 kernel is installed on top at load, before the block hook runs)."""
+    """The top router's module has no _ORIG_SDPA, like unsloth's head_dim 512 kernel."""
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
     band = types.ModuleType("fake_banded_attention_2")
@@ -1894,7 +1898,7 @@ def _fake_gemma4_router_stack(M, monkeypatch, scans):
         calls["top"].append(mask)
         return "top", None
 
-    top._unsloth_gemma4_flash = True  # forwarded sentinels, like the real wrappers do
+    top._unsloth_gemma4_flash = True
     top.__module__ = top_mod.__name__
     zoo._ORIG_SDPA = [plain]
     for mod in (band, zoo, top_mod):
@@ -1965,7 +1969,7 @@ def test_global_interval_mask_passes_current_bounds_into_one_graph(monkeypatch):
         ),
     )
     monkeypatch.setitem(sys.modules, mod._LH_MODULE, kernel)
-    # A rebuilt (unpadded) mask takes causal bounds only once a real mask of the layer had intervals.
+    # A rebuilt mask takes causal bounds only after a real mask of the layer had intervals.
     assert (
         mod._global_interval_mask(layer, hidden, {"attention_mask": rebuilt})["attention_mask"]
         is rebuilt
@@ -1992,7 +1996,6 @@ def test_global_interval_mask_passes_current_bounds_into_one_graph(monkeypatch):
     assert counter.frame_count == 1
     packed = {**kwargs, "packed_seq_lengths": torch.tensor([6, 6])}
     assert mod._global_interval_mask(layer, hidden, packed) is packed
-    # The router is not installed, or the layer does not run SDPA: no scan, the caller's kwargs as is.
     monkeypatch.setattr(kernel, "_PATCHED", [False])
     assert mod._global_interval_mask(layer, hidden, kwargs) is kwargs
     monkeypatch.setattr(kernel, "_PATCHED", [True])
@@ -2035,7 +2038,6 @@ def test_gemma4_long_band_verdict_needs_the_kernel(monkeypatch):
     other = torch.zeros(1, 1, 96, 96)
     M._precheck_band(layer, 96, (other,), {}, hidden)
     assert other._unsloth_block_long_band is False and scans == [(96, 64)]
-    # Within the window the existing is_causal route decides; no long-band scan.
     short = torch.zeros(1, 1, 32, 32)
     M._precheck_band(layer, 32, (short,), {}, hidden)
     assert short._unsloth_block_long_band is False and short._unsloth_block_band is True
@@ -2047,7 +2049,7 @@ def test_gemma4_band_kernel_kill_switch(monkeypatch):
     monkeypatch.setenv("UNSLOTH_BLOCK_SLIDING_KERNEL", "0")
     assert M._band_kernel_ready(layer, torch.zeros(1, 4, 8)) is False
     monkeypatch.delenv("UNSLOTH_BLOCK_SLIDING_KERNEL")
-    assert M._band_kernel_ready(layer, torch.zeros(1, 4, 8)) is False  # CPU tensor
+    assert M._band_kernel_ready(layer, torch.zeros(1, 4, 8)) is False
 
 
 def test_gemma4_long_band_routes_to_the_interval_kernel(monkeypatch):
@@ -2078,9 +2080,7 @@ def test_gemma4_long_band_routes_to_the_interval_kernel(monkeypatch):
         mask._unsloth_block_long_band = False
         assert wrapped(attn, q, kv, kv, mask, scaling = 1.0)[0] == "plain"
         mask._unsloth_block_long_band = True
-        assert (
-            wrapped(attn, q, kv, kv, mask, dropout = 0.1, scaling = 1.0)[0] == "plain"
-        )  # training dropout
+        assert wrapped(attn, q, kv, kv, mask, dropout = 0.1, scaling = 1.0)[0] == "plain"
         assert wrapped(attn, q.float(), kv.float(), kv.float(), mask, scaling = 1.0)[0] == "plain"
     finally:
         M._IN_BLOCK[0] = M._OFF
@@ -2255,8 +2255,7 @@ def test_gemma4_padded_batches_carry_segments_at_every_length(monkeypatch):
 @pytest.mark.parametrize("sliding", [True, False])
 @pytest.mark.parametrize("seen", [True, False])
 def test_a_recompute_rebuilds_the_bounds_of_its_own_forward(sliding, seen, checkpoint, monkeypatch):
-    """Pipeline stages run a padded micro-batch forward between an unpadded one's forward and its recompute. With the
-    offload hooks of the default checkpointing, the recompute gets new tensor objects."""
+    """With the default checkpointing's offload hooks, the recompute gets new tensor objects."""
     run = torch.utils.checkpoint.checkpoint
     run = getattr(run, "_unsloth_original", run)
     if checkpoint != "plain":
@@ -2490,7 +2489,10 @@ def test_gemma4_long_band_past_int32_keeps_the_plain_route(monkeypatch):
     monkeypatch.setattr(M, "_band_kernel_checked", lambda q: True)
     import importlib
 
-    lh = importlib.import_module(M._LH_MODULE)
+    try:
+        lh = importlib.import_module(M._LH_MODULE)
+    except RuntimeError as error:
+        pytest.skip(str(error))
     q = torch.randn(1, 4, 48, 32, dtype = torch.bfloat16)
     kv = torch.randn(1, 2, 48, 32, dtype = torch.bfloat16)
     mask = torch.zeros(1, 1, 48, 48)
@@ -2522,7 +2524,7 @@ def test_kill_switch(monkeypatch):
 
 @pytest.mark.parametrize("version", ["2.6.0+cu124", "2.5.1"])
 def test_old_torch_installs_nothing(monkeypatch, version):
-    """#10744: torch < 2.7 keeps every layer on the stock forward (no class wrapped, nothing compiled)."""
+    """#10744: torch < 2.7 keeps every layer on the stock forward."""
     M = _load()
     calls = []
     monkeypatch.setattr(torch, "compile", lambda fn, **kw: calls.append(1) or fn)
@@ -2563,7 +2565,7 @@ def test_forced_float32_is_decided_per_model(monkeypatch):
             model._unsloth_forced_float32 = forced
         return model
 
-    # Forced by this load's env (the stamp lands after the first post_patch_model).
+    # Forced by this load's env; the stamp lands after the first post_patch_model.
     monkeypatch.setenv("UNSLOTH_FORCE_FLOAT32", "1")
     forced = model_of(None)
     assert M.patch_block_compile(forced) == []
@@ -2581,7 +2583,7 @@ def test_forced_float32_is_decided_per_model(monkeypatch):
     with torch.no_grad():
         plain.layers[1](x)
     assert len(calls) == 4
-    # get_peft_model re-patches a wrapper after another load reset the env: the stamp holds.
+    # get_peft_model re-patches after another load reset the env: the stamp must hold.
     monkeypatch.setenv("UNSLOTH_FORCE_FLOAT32", "0")
 
     class Delegating(torch.nn.Module):
@@ -2639,9 +2641,57 @@ def test_checkpoint_recompute_keeps_the_no_grad_mode(monkeypatch):
     assert calls == [("split", True)]
 
 
+@pytest.mark.parametrize("world", [1, 2])
+def test_a_recompute_gets_inputs_of_the_layout_its_forward_had(world, monkeypatch):
+    """Dynamo guards on strides, and offloaded checkpointing may hand a slice back dense."""
+    from torch.utils.checkpoint import checkpoint
+
+    M = _load()
+    strides = []
+
+    def fake_compile(fn, **kwargs):
+        def compiled(self, hidden_states, per_layer, *args, **kw):
+            if not M._IN_TRIAL[0]:
+                strides.append((torch._C._current_graph_task_id() != -1, per_layer.stride()))
+            return fn(self, hidden_states, per_layer, *args, **kw)
+
+        return compiled
+
+    monkeypatch.setattr(torch, "compile", fake_compile)
+    monkeypatch.setattr(M, "_auto_world", lambda: world)
+
+    class SlicedDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(8, 8)
+
+        def forward(self, hidden_states, per_layer):
+            return torch.sigmoid(self.proj(hidden_states) * per_layer)
+
+    M._wrap(SlicedDecoderLayer, {})
+    with torch.random.fork_rng():
+        torch.manual_seed(0)
+        layer = SlicedDecoderLayer()
+        x, table = (
+            torch.randn(2, 4, 8, requires_grad = True),
+            torch.randn(2, 4, 3, 8, requires_grad = True),
+        )
+
+    def dense(t):
+        return t.detach().clone(memory_format = torch.contiguous_format)
+
+    with torch.autograd.graph.saved_tensors_hooks(dense, lambda t: t):
+        out = checkpoint(layer, x, table[:, :, 1], use_reentrant = False)
+    kept = layer(x, table[:, :, 1])  # a layer whose activations are kept
+    out.square().sum().backward()
+    forward = (32, 8, 1) if world > 1 else (96, 24, 1)  # one GPU: the caller's own tensor, no copy
+    assert strides == [(False, forward)] * 2 + [(True, (32, 8, 1))]
+    torch.testing.assert_close(out, kept)
+    assert table.grad[:, :, 1].abs().sum() > 0 and not table.grad[:, :, 0].any()
+
+
 def test_failed_attempt_stays_out_of_a_non_reentrant_checkpoint(monkeypatch):
-    """A SPLIT attempt that ran part of the block, then failed, packed its tensors into the checkpoint:
-    CheckpointError "saved during forward: 94, during recomputation: 70" (tiny Gemma3, head_dim 8)."""
+    """A failed SPLIT attempt must not leave its saved tensors in the checkpoint."""
     from torch.utils.checkpoint import checkpoint
 
     M = _load()
@@ -2649,7 +2699,7 @@ def test_failed_attempt_stays_out_of_a_non_reentrant_checkpoint(monkeypatch):
     def fake_compile(fn, **kwargs):
         def compiled(self, hidden_states, *args, **kw):
             if M._IN_BLOCK[0] == M._SPLIT:
-                self.proj(hidden_states * 2).sum()  # ran compiled, then the next graph fails
+                self.proj(hidden_states * 2).sum()
             raise _Boom("lowering failed")
 
         return compiled
@@ -2697,7 +2747,7 @@ def _record_proj(layer, style, recorded):
 
 @pytest.mark.parametrize("style", ["hook", "forward"])
 def test_trial_forward_is_not_recorded_as_a_model_output(monkeypatch, style):
-    # Qwen3-MoE tiny: trial forward added an extra router_logits entry (grad norm 1.04 vs 1.21).
+    # A recorded trial forward added an extra router_logits entry on Qwen3-MoE.
     from torch.utils.checkpoint import checkpoint
 
     if style == "hook":
@@ -2719,7 +2769,7 @@ def test_trial_forward_is_not_recorded_as_a_model_output(monkeypatch, style):
 
 
 class _TraceableCollector:
-    """unsloth_zoo's compiled-code mirror of transformers' collector: dynamo traces get() and guards on it."""
+    """Mirrors unsloth_zoo's traceable version of transformers' collector."""
 
     def __init__(self):
         self.value = None
@@ -2736,9 +2786,7 @@ class _TraceableCollector:
 
 
 def test_non_reentrant_trial_graph_is_freed(monkeypatch):
-    # Qwen3-30B-A3B shape (router aux loss on, so non-reentrant), 4 layers, 32K tokens: every block's
-    # trial graph stayed alive for the whole run, 14 GiB between steps. An identity pack hook saves an
-    # op's output on its own node, a cycle through the C++ graph that gc.collect() cannot break.
+    # An identity pack hook makes a C++ graph cycle that gc.collect() cannot break.
     import gc
     import weakref
 
@@ -2787,7 +2835,6 @@ def test_non_reentrant_trial_graph_is_freed(monkeypatch):
     assert len(trial_outputs) == 1, "the non-reentrant trial did not run"
     assert trial_outputs[0]() is None, "the trial forward's graph outlived the trial"
     assert calls[0] == 3, "expected the trial, the real call and the checkpoint recompute"
-    # The real call and its recompute are unchanged.
     x_ref = x.detach().requires_grad_()
     original(ref, x_ref).square().sum().backward()
     torch.testing.assert_close(x.grad, x_ref.grad)
@@ -2795,9 +2842,7 @@ def test_non_reentrant_trial_graph_is_freed(monkeypatch):
 
 
 def test_no_grad_trial_stays_out_of_an_outer_non_reentrant_checkpoint(monkeypatch):
-    # A reentrant-checkpointed layer inside a non-reentrant parent: the layer's no-grad call trials in
-    # grad mode, and without our own hooks those saves landed in the parent's checkpoint frame, so its
-    # recompute (no trial left to run) saved fewer: CheckpointError "A different number of tensors".
+    # Without our own hooks, the trial's saves land in the parent's non-reentrant checkpoint.
     from torch.utils.checkpoint import checkpoint
 
     M = _load()
@@ -2839,7 +2884,7 @@ def test_no_grad_trial_stays_out_of_an_outer_non_reentrant_checkpoint(monkeypatc
         return checkpoint(layer, h * 1.5, use_reentrant = True).tanh()
 
     checkpoint(parent, x, use_reentrant = False).square().sum().backward()
-    # The trial ran, and still saw the outer non-reentrant checkpoint (cudagraph eligibility reads it).
+    # The trial must still see the outer non-reentrant checkpoint for cudagraph eligibility.
     assert seen == [True]
     x_ref = x.detach().requires_grad_()
     original(ref, x_ref * 1.5).tanh().square().sum().backward()
@@ -2848,7 +2893,7 @@ def test_no_grad_trial_stays_out_of_an_outer_non_reentrant_checkpoint(monkeypatc
 
 
 def test_trial_forward_graph_is_reused_by_the_real_call(monkeypatch):
-    # tiny Gemma-4 vision: a trial hidden from the collector (None) compiled graphs no real call matched.
+    # A trial hidden from the collector compiled graphs no real call matched.
     from torch._dynamo.utils import counters
 
     output_capturing = pytest.importorskip("transformers.utils.output_capturing")
@@ -2876,9 +2921,9 @@ def test_trial_forward_graph_is_reused_by_the_real_call(monkeypatch):
     torch._dynamo.reset()
     counters.clear()
     x = torch.randn(2, 4, 8)
-    with torch.no_grad():  # reentrant checkpoint forward: grad-mode trial, then the real call
+    with torch.no_grad():
         layer(x)
-    layer(x.requires_grad_()).sum().backward()  # the recompute
+    layer(x.requires_grad_()).sum().backward()
     assert counters["stats"]["unique_graphs"] == 2, dict(counters["stats"])
 
 
@@ -2933,12 +2978,12 @@ def test_gdn_self_check_stays_out_of_a_non_reentrant_checkpoint(monkeypatch):
 
     checkpoint(layer, torch.randn(4, 8), use_reentrant = False).sum().backward()
     assert G._FLA
-    assert len(calls) == 2  # forward, then one recompute in backward
+    assert len(calls) == 2
     assert w.grad is not None
 
 
 def test_sm_count_is_read_outside_the_trace(monkeypatch):
-    # Stands in for Triton's hip_utils.get_device_properties, which Dynamo cannot trace.
+    # Stands in for Triton's get_device_properties, which Dynamo cannot trace.
     M = _load()
     fla = types.ModuleType("fake.fla.modules.fused_norm_gate")
     calls = []
@@ -2975,7 +3020,6 @@ def _grads_after_step(layers, run, x):
 
 
 def _check_block(layers, run, x, cls):
-    """Stock forward + backward vs the compiled block, two sequence lengths, no graph break."""
     from torch._dynamo.utils import counters
 
     import unsloth.models._block_compile as M
@@ -3026,7 +3070,6 @@ def test_qwen3_block_matches_stock():
 
 
 def test_block_flex_forces_the_main_kernel(monkeypatch):
-    """Inside a block every flex call asks for the main kernel; a caller's choice is kept."""
     M = _load()
     seen = []
     funcs = {"flex_attention": lambda *a, **kw: seen.append(kw.get("kernel_options"))}
@@ -3052,7 +3095,7 @@ def test_block_flex_forces_the_main_kernel(monkeypatch):
 @pytest.mark.skipif(not has_real_cuda(), reason = "compiled block needs CUDA")
 @pytest.mark.parametrize("guard", ["0", "1"], ids = ["no_align_guard", "torch_guard"])
 def test_block_does_not_recompile_per_length_mod_8(monkeypatch, guard):
-    """torch 2.14 SDPA lowering guards `Mod(s, 8)` on strides: a block recompiled per alignment class."""
+    """torch 2.14 SDPA lowering guards `Mod(s, 8)` on strides."""
     import inspect
 
     import torch._inductor.lowering as lowering
@@ -3125,7 +3168,6 @@ def test_block_does_not_recompile_per_length_mod_8(monkeypatch, guard):
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "flex_attention kernels need CUDA")
 def test_block_flex_options_lower_short_gqa_training_queries():
-    """Qwen3.5 GRPO shapes: with the block options, compiled flex fwd + bwd lower and match eager."""
     from torch.nn.attention.flex_attention import create_block_mask, flex_attention
 
     M = _load()
@@ -3157,7 +3199,6 @@ def test_block_flex_options_lower_short_gqa_training_queries():
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "compiled block needs CUDA")
 def test_short_gqa_flex_block_stays_compiled():
-    """Short GQA head_dim 256 batches used to fail flex decoding lowering and demote every block."""
     pytest.importorskip("unsloth")
     from transformers.models.qwen3 import modeling_qwen3 as modeling
     from transformers.models.qwen3.configuration_qwen3 import Qwen3Config
@@ -3284,7 +3325,7 @@ def test_qwen3_5_gdn_block_has_no_break(family):
         got = [_grads_after_step(layers, run, xi.clone().requires_grad_()) for xi in x]
         assert sum(counters["graph_break"].values()) == 0, dict(counters["graph_break"])
         assert M.get_gdn_stats()["op"] > traced, M.get_gdn_stats()
-        # A stock-forward fallback also has no break: assert the block ran (grouped heads demoted it on 5.23).
+        # A stock-forward fallback also has no break, so assert the block ran.
         for layer in layers:
             assert layer.__dict__.get("_unsloth_block_mode") == M._FULL, layer.__dict__.get(
                 "_unsloth_block_mode"
@@ -3305,7 +3346,7 @@ def test_qwen3_5_gdn_block_has_no_break(family):
 
 
 def test_gdn_op_name_pins_its_fake_meta():
-    """Inductor's disk cache keys on the op name, not its fake meta: changing the fake requires a new op name."""
+    """Inductor's disk cache keys on the op name, not its fake meta: a new fake needs a new name."""
     M = _load("_gdn_op")
     if M._gdn_chunk is None:
         pytest.skip("torch without torch.library.custom_op")
@@ -3323,8 +3364,7 @@ def test_gdn_op_name_pins_its_fake_meta():
 @pytest.mark.skipif(not has_real_cuda(), reason = "fla kernels need a GPU")
 @pytest.mark.parametrize("qk_heads", [4, 2], ids = ["equal_heads", "grouped_value_heads"])
 def test_opaque_fla_op_matches_fla_function(qk_heads):
-    """grouped_value_heads: transformers 5.23 passes q / k unrepeated (huggingface/transformers#49141); the fake
-    meta of A had the q / k head count, so Inductor's output check failed and every GVA layer ran stock."""
+    """transformers 5.23 passes q / k unrepeated (huggingface/transformers#49141)."""
     pytest.importorskip("fla.ops.gated_delta_rule.chunk")
     M = _load("_gdn_op")
     gen = torch.Generator(device = "cuda").manual_seed(0)
@@ -3335,7 +3375,6 @@ def test_opaque_fla_op_matches_fla_function(qk_heads):
     beta = mk(B, T, H).sigmoid()
     assert M._fla_ops(lambda: (q, k, v, g, beta))
     assert M._VARLEN[0], "the packed (cu_seqlens) layout failed its self-check"
-    # A wrong fake meta or a numeric mismatch must keep the op out of the block.
     M._FLA = None
     orig = M._chunk_meta
     M._chunk_meta = lambda *a: orig(*a)[:-1] + (((1,), torch.bfloat16),)
@@ -3376,7 +3415,6 @@ def test_gdn_adapter_routes_only_the_self_checked_call(monkeypatch):
 
 
 def test_gdn_adapter_routes_packed_batches_once_self_checked(monkeypatch):
-    """Packed (cu_seqlens) fla calls stay in the block once the op's packed self-check passed."""
     M = _load()
     seen = []
     monkeypatch.setattr(M, "_GDN_OP", [True])
@@ -3416,8 +3454,7 @@ def _hub_wrapper(implementation, applicable_params):
 
 
 def test_gdn_adapter_ignores_kwargs_the_hub_wrapper_drops(monkeypatch):
-    # The decoder's TransformersKwargs (num_items_in_batch, use_cache, ...) reach the hub wrapper,
-    # which drops them; the adapter declined on them, so the op never ran in training.
+    # The hub wrapper drops the decoder's TransformersKwargs, so the adapter must not decline on them.
     M = _load()
     seen = []
     monkeypatch.setattr(M, "_GDN_OP", [True])
@@ -3440,8 +3477,7 @@ def test_gdn_adapter_ignores_kwargs_the_hub_wrapper_drops(monkeypatch):
 
 
 def test_route_fla_kernel_sees_a_frozen_heap(monkeypatch):
-    # Trainer.train() gc.freeze()s the heap (_gc_train_scope) before the first GatedDeltaNet
-    # forward routes the kernel, and gc.get_referrers skips frozen objects: nothing was routed.
+    # Trainer gc.freeze()s the heap before routing, and gc.get_referrers skips frozen objects.
     import gc
 
     if gc.get_freeze_count():
@@ -3456,7 +3492,7 @@ def test_route_fla_kernel_sees_a_frozen_heap(monkeypatch):
     gc.freeze()
     try:
         assert M._route_fla_kernel() >= 1
-        assert gc.get_freeze_count() > 0  # the caller's freeze is kept
+        assert gc.get_freeze_count() > 0
     finally:
         gc.unfreeze()
     assert getattr(modeling.torch_chunk_gated_delta_rule, "_unsloth_block_adapter", False)
@@ -3549,7 +3585,6 @@ def test_causal_depthwise_conv_dilation_matches_conv1d():
 
 
 def test_causal_conv_adapter_keeps_dilation():
-    """Qwen4's PLE short conv calls the routed causal_conv1d_fn with dilation = ngram_size."""
     M = _load()
     G = _load("_gdn_op")
 
@@ -3591,10 +3626,10 @@ def test_causal_conv_adapter_keeps_dilation():
         torch._dynamo.reset()
 
 
+@needs_compiled_blocks
 @pytest.mark.parametrize("call", ["positional", "x_keyword"])
 def test_causal_conv_adapter_takes_both_call_conventions(call):
-    """transformers < 5.15 GatedDeltaNet calls self.causal_conv1d_fn(x = ..., weight = ..., ...): the adapter
-    required `hidden_states`, so a Qwen3-Next model built after the first block forward raised TypeError."""
+    """transformers < 5.15 GatedDeltaNet passes `x = ...`, not `hidden_states`."""
     M = _load()
     G = _load("_gdn_op")
     seen = []
@@ -3624,7 +3659,7 @@ def test_causal_conv_adapter_takes_both_call_conventions(call):
         return f(x = x, weight = w, bias = b, activation = "silu", seq_idx = None)
 
     want = call_it(legacy)
-    torch.testing.assert_close(call_it(fn), want)  # eager: passes through unchanged
+    torch.testing.assert_close(call_it(fn), want)
     M._IN_BLOCK[0] = M._FULL
     try:
         seen.clear()
@@ -3653,11 +3688,10 @@ def test_disable_unless_decode_keeps_original_traceable_on_old_torch(monkeypatch
         return fn
 
     monkeypatch.setattr(torch.compiler, "disable", old_disable)
-    monkeypatch.setattr(
-        zoo_utils,
-        "torch_compiler_disable_unless_decode",
-        zoo_utils.torch_compiler_disable_unless_decode,
-    )
+    current = zoo_utils.torch_compiler_disable_unless_decode
+    if getattr(current, "_unsloth_disable_copy", False):
+        current = current.__wrapped__
+    monkeypatch.setattr(zoo_utils, "torch_compiler_disable_unless_decode", current)
     F.fix_torch_compiler_disable_unless_decode()
     fixed = zoo_utils.torch_compiler_disable_unless_decode
     assert fixed._unsloth_disable_copy
@@ -3681,7 +3715,7 @@ def test_moe_experts_run_outside_the_block(monkeypatch):
         def forward(self, x):
             return x * 2
 
-    class LoraWrapper(torch.nn.Module):  # PEFT-style wrapper around the experts
+    class LoraWrapper(torch.nn.Module):
         def __init__(self):
             super().__init__()
             self.base_layer = ToyExperts()
@@ -3708,7 +3742,6 @@ def test_moe_experts_run_outside_the_block(monkeypatch):
     counters.clear()
     out = torch.compile(lambda x: layer.mlp.experts(x) * 3, backend = "eager")(torch.ones(2))
     assert out.tolist() == [9.0, 9.0] and sum(counters["graph_break"].values()) >= 1
-    # A stash-reading experts forward (no fold) stays inside; so does everything under "inside".
     monkeypatch.setattr(M, "_lora_would_fold", lambda experts: False)
     other = torch.nn.Module()
     other.experts = LoraWrapper()
@@ -3723,7 +3756,7 @@ def test_moe_experts_run_outside_the_block(monkeypatch):
 
 
 def test_selective_dequant_keeps_bnb4bit_experts_outside_the_block(monkeypatch):
-    # The zoo plan reads token counts on the host and declines in a trace; opted-in experts stay eager.
+    # The zoo plan reads token counts on the host and declines in a trace.
     M = _load()
 
     class Params4bit(torch.nn.Parameter):
@@ -3801,7 +3834,7 @@ def test_checkpointed_bnb4bit_experts_leave_the_block_for_keep_base(monkeypatch)
         return bool(getattr(module.mlp.experts, "_unsloth_block_outside", False))
 
     monkeypatch.setattr(M, "_lora_would_fold", lambda experts: False)
-    # Independent of the installed zoo: a zoo with unsloth-zoo#3076 and keep-base on.
+    # Fakes a zoo with unsloth-zoo#3076 and keep-base on, whatever is installed.
     for name in ("unsloth_zoo", "unsloth_zoo.temporary_patches"):
         monkeypatch.setitem(sys.modules, name, sys.modules.get(name) or types.ModuleType(name))
     new_zoo = types.ModuleType("unsloth_zoo.gradient_checkpointing")
@@ -3840,7 +3873,6 @@ def test_checkpointed_bnb4bit_experts_leave_the_block_for_keep_base(monkeypatch)
 
 
 def test_small_bnb4bit_experts_stay_compiled_when_keep_base_saves_little(monkeypatch):
-    """Small NF4 expert stacks stay compiled: keep-base's saved dequant is smaller than what eager experts lose."""
     M = _load()
 
     class Params4bit(torch.nn.Parameter):
@@ -4074,7 +4106,7 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
 
 
 def test_keep_base_sizes_hyper_connection_layers_by_their_experts():
-    # Qwen4-35B-A3B shapes; experts see one stream: 2048 tokens x top 8 x (2I 1024 + D 2048) bf16.
+    # Experts see one stream: 2048 tokens x top 8 x (2I 1024 + D 2048) bf16.
     M = _load()
 
     class Experts(torch.nn.Module):
@@ -4105,7 +4137,7 @@ def test_keep_base_sizes_hyper_connection_layers_by_their_experts():
 
 
 def test_selective_dequant_off_never_reads_a_packed_expert_stack(monkeypatch):
-    # MXFP4 experts expose gate_up_proj as a property that dequantizes the whole stack.
+    # MXFP4 experts' gate_up_proj property dequantizes the whole stack.
     M = _load()
     reads = []
 
@@ -4130,7 +4162,6 @@ def test_selective_dequant_off_never_reads_a_packed_expert_stack(monkeypatch):
     layer.mlp.experts = PackedExperts()
     M._experts_outside(layer)
     assert reads == []
-    # Opted in, a packed stack is still not a bnb 4-bit one: never read, never moved out.
     monkeypatch.setenv("UNSLOTH_MOE_SELECTIVE_DEQUANT", "1")
     layer.__dict__.pop("_unsloth_block_moe_done", None)
     M._experts_outside(layer)
@@ -4169,15 +4200,14 @@ def test_zero3_partitioned_training_keeps_the_stock_forward(monkeypatch):
     model.layers = torch.nn.ModuleList([cls(), cls()])
     assert M.patch_block_compile(model) == []
 
-    # ZeRO-3 configured after the load (TrainingArguments built later): the forward checks.
+    # ZeRO-3 may be configured after load, so the forward checks too.
     ds._hf_deepspeed_config_weak_ref = None
     assert M.patch_block_compile(model) == [cls.__name__]
     x = torch.randn(2, 4, 8, requires_grad = True)
     ds._hf_deepspeed_config_weak_ref = weakref.ref(config)
     model.layers[0](x).sum().backward()
     assert calls == []
-    # Parameters partitioned by deepspeed.zero.Init (ds_id) without a live HF config; the first
-    # parameter can be an unpartitioned adapter.
+    # deepspeed.zero.Init marks params with ds_id; the first one can be an unpartitioned adapter.
     ds._hf_deepspeed_config_weak_ref = None
     monkeypatch.setitem(sys.modules, "deepspeed", types.ModuleType("deepspeed"))
     params = list(model.layers[1].parameters())
@@ -4190,10 +4220,7 @@ def test_zero3_partitioned_training_keeps_the_stock_forward(monkeypatch):
 
 
 def test_router_logits_after_a_forward_without_them(request, monkeypatch):
-    """transformers installs router_logits hooks on first forward asking; Dynamo does not guard
-    hooks (skip_nnmodule_hook_guards), so a block compiled earlier lost its gate hook (IndexError
-    in load_balancing_loss_func); hooks exist before compile; hook body (guarded on collector
-    keys) decides per call."""
+    """Dynamo does not guard module hooks, so router_logits hooks must exist before compile."""
     misc = pytest.importorskip("unsloth_zoo.temporary_patches.misc")
     if not hasattr(misc, "output_capture_scratch"):
         pytest.skip("needs an unsloth_zoo with output_capture_scratch (unsloth-zoo#2041)")
@@ -4227,8 +4254,7 @@ def test_router_logits_after_a_forward_without_them(request, monkeypatch):
 
 @pytest.mark.parametrize("registry_kind", ["dict", "model_keyed"])
 def test_router_hooks_install_with_either_registry_api(monkeypatch, registry_kind):
-    """transformers 5.23 (huggingface/transformers#49594) made _CAN_RECORD_REGISTRY.get take the
-    model, so a class-string get returned {} and no router hook was installed."""
+    """transformers 5.23 (huggingface/transformers#49594): _CAN_RECORD_REGISTRY.get takes the model."""
     M = _load()
 
     class Registry(dict):
@@ -4259,8 +4285,6 @@ def test_router_hooks_install_with_either_registry_api(monkeypatch, registry_kin
 
 
 def test_router_hooks_are_not_installed_twice_after_an_eager_capture(request, monkeypatch):
-    """Failing before: an eager capturing forward hooks the inner model; installing on the unflagged outer
-    CausalLM recursed into it again and every captured tuple held each layer twice."""
     misc = pytest.importorskip("unsloth_zoo.temporary_patches.misc")
     if not hasattr(misc, "output_capture_scratch"):
         pytest.skip("needs an unsloth_zoo with output_capture_scratch (unsloth-zoo#2041)")
@@ -4282,9 +4306,7 @@ def test_router_hooks_are_not_installed_twice_after_an_eager_capture(request, mo
 
 
 def test_router_logits_capture_compiles_one_graph_for_every_layer(monkeypatch):
-    """A capture hook appends to an empty scratch list per call, so Dynamo does not guard on the
-    collector's length, which compiled one graph per layer; now at most 2 graphs across 10 layers
-    and 10 lengths, with logits matching the stock forward."""
+    """An empty scratch list per call keeps Dynamo from guarding on the collector's length."""
     output_capturing = pytest.importorskip("transformers.utils.output_capturing")
     misc = pytest.importorskip("unsloth_zoo.temporary_patches.misc")
     if not hasattr(misc, "output_capture_scratch"):
@@ -4308,9 +4330,7 @@ def test_router_logits_capture_compiles_one_graph_for_every_layer(monkeypatch):
             self.proj = torch.nn.Linear(8, 8)
             self.router = torch.nn.Linear(8, 4)
 
-            def hook(
-                module, args, output
-            ):  # transformers' capture hook for a non hidden_states key
+            def hook(module, args, output):
                 collected = var.get()
                 if collected is None or "router_logits" not in collected.keys():
                     return
@@ -4348,7 +4368,7 @@ def test_router_logits_capture_compiles_one_graph_for_every_layer(monkeypatch):
 
 @pytest.mark.parametrize("backend", ["AUTO", "TRITON"])
 def test_training_flex_options_keep_a_callers_backend(backend):
-    """BACKEND supersedes FORCE_USE_FLEX_ATTENTION, and torch 2.10+ raises when both are set."""
+    """torch 2.10+ raises when both BACKEND and FORCE_USE_FLEX_ATTENTION are set."""
     M = _load()
     options = {"BACKEND": backend}
     assert M._training_flex_options(options) == options
@@ -4357,9 +4377,8 @@ def test_training_flex_options_keep_a_callers_backend(backend):
         "FORCE_USE_FLEX_ATTENTION": True,
     }
     flex = pytest.importorskip("torch.nn.attention.flex_attention")
-    if (
-        not hasattr(flex, "_apply_kernel_options")
-        or "BACKEND" not in getattr(flex, "FlexKernelOptions", {}).__annotations__
+    if not hasattr(flex, "_apply_kernel_options") or "BACKEND" not in getattr(
+        getattr(flex, "FlexKernelOptions", None), "__annotations__", {}
     ):
         return
     q = torch.randn(1, 1, 16, 16)
@@ -4371,7 +4390,6 @@ def test_training_flex_options_keep_a_callers_backend(backend):
     reason = "torch < 2.13: no isolate_recompiles",
 )
 def test_recompile_storm_stops_at_the_region_limit(monkeypatch):
-    """A recompile storm stops at _region_recompile_limit (not the global 1024) and runs eager."""
     M = _load()
     from torch._dynamo.testing import CompileCounter
 
@@ -4419,7 +4437,6 @@ def test_recompile_storm_stops_at_the_region_limit(monkeypatch):
 
 
 def test_graphs_off_compile_gets_the_same_region_limit(monkeypatch):
-    # The graphs-off compile from UNSLOTH_BLOCK_CUDAGRAPHS needs the same isolation options.
     M = _load()
     if not M._ISOLATE_RECOMPILES:
         pytest.skip("torch < 2.13: no per-region recompile limit")
@@ -4438,7 +4455,7 @@ def test_graphs_off_compile_gets_the_same_region_limit(monkeypatch):
 
 
 def test_shared_kv_writer_recompute_reuses_the_forward_graph(monkeypatch):
-    """Gemma-4 E2B: recompute saw `shared_kv_states` filled and compiled a second graph (CheckpointError)."""
+    """Gemma-4 E2B: a filled `shared_kv_states` on recompute compiled a second graph (CheckpointError)."""
     from collections import UserDict
     from torch._dynamo.testing import CompileCounter
     from torch.utils.checkpoint import checkpoint
@@ -4521,7 +4538,7 @@ def test_shared_kv_writer_recompute_reuses_the_forward_graph(monkeypatch):
 
 
 class _InjectSharedKVGrad(torch.autograd.Function):
-    # Identity on the output whose backward also hands `grad` to the writer's K (unsloth_zoo's Gemma 3n fix).
+    # Identity whose backward also hands `grad` to the writer's K.
     @staticmethod
     def forward(ctx, out, k, grad):
         ctx.save_for_backward(grad)
@@ -4533,8 +4550,6 @@ class _InjectSharedKVGrad(torch.autograd.Function):
 
 
 def _gemma3n_style_kv_layers(M):
-    """Writer / reader sharing K via carrier leaves, as unsloth_zoo's Gemma 3n reentrant-checkpoint fix does."""
-
     class Attn(torch.nn.Module):
         def __init__(self, store, shared):
             super().__init__()
@@ -4596,7 +4611,6 @@ def _gemma3n_style_kv_layers(M):
 
 
 def test_shared_kv_writer_recompute_sees_the_carriers_gradient_leaves(monkeypatch):
-    """A writer's scratch carrier without the leaves lost every reader's gradient into its k projection."""
     from collections import UserDict
     from torch.utils.checkpoint import checkpoint
 
@@ -4626,7 +4640,6 @@ def test_shared_kv_writer_recompute_sees_the_carriers_gradient_leaves(monkeypatc
     for i, (a, b) in enumerate(zip(stock, layers)):
         for (name, pa), pb in zip(a.named_parameters(), b.parameters()):
             torch.testing.assert_close(pb.grad, pa.grad, msg = f"layer {i} {name}")
-    # The writer consumed every leaf.
     assert not vars(shared).get("_unsloth_kv_leaves")
 
 
@@ -4642,8 +4655,7 @@ def test_shared_kv_writer_recompute_sees_the_carriers_gradient_leaves(monkeypatc
 def test_mistral_large4_shared_kv_keeps_its_gradients_under_checkpointing(
     monkeypatch, layout, use_reentrant
 ):
-    """The zoo's K/V state, created inside the first writer's block, stayed on the scratch: the writers' K/V
-    gradients were lost, or backward failed."""
+    """K/V state left on the scratch lost the writers' K/V gradients or broke backward."""
     modeling = pytest.importorskip("transformers.models.mistral_large4.modeling_mistral_large4")
     zoo = pytest.importorskip("unsloth_zoo.temporary_patches.mistral_large4")
     from transformers.models.mistral_large4.configuration_mistral_large4 import (
@@ -4720,14 +4732,13 @@ def test_shared_kv_scratch_carries_side_state_but_no_kv():
 
 
 def test_parametrized_class_is_reused_per_module(monkeypatch):
-    """PEFT's ParamWrapper registers a parametrization per forward: each module keeps one
-    Parametrized<Class> (a stable type id for Dynamo), and two modules never share one."""
+    """PEFT registers a parametrization per forward; each module needs a stable type id for Dynamo."""
     from torch.nn.utils import parametrize
 
     monkeypatch.setattr(parametrize, "_inject_new_class", parametrize._inject_new_class)
     bc = _load()
     bc._stable_parametrized_classes()
-    bc._stable_parametrized_classes()  # idempotent
+    bc._stable_parametrized_classes()
 
     class Double(torch.nn.Module):
         def forward(self, w):
@@ -4760,14 +4771,13 @@ def test_relax_strict_dynamic_aliases_only_marked_tensors():
     alias = out[2]["ple_input_ids"]
     assert alias is not ids and alias.data_ptr() == ids.data_ptr() and alias.shape == ids.shape
     assert not getattr(alias, "_dynamo_dynamic_indices", None)
-    assert ids._dynamo_dynamic_indices == {1}  # the caller's tensor keeps its own mark
+    assert ids._dynamo_dynamic_indices == {1}
     unmarked = (other, {"a": other})
     assert M._relax_strict_dynamic(unmarked) is unmarked
 
 
 def test_strict_marked_kwarg_does_not_demote_the_block(monkeypatch, capsys):
-    """Qwen4Exp passes input_ids (strictly marked by unsloth_zoo's loss bookkeeping) as
-    ple_input_ids; a specialized length raised ConstraintViolationError, demoting the layer."""
+    """Qwen4Exp passes strictly marked input_ids as ple_input_ids."""
     M = _load()
     real_compile = torch.compile
     monkeypatch.setattr(
@@ -4789,7 +4799,7 @@ def test_strict_marked_kwarg_does_not_demote_the_block(monkeypatch, capsys):
             **kwargs,
         ):
             out = self.proj(hidden_states)
-            if ple_input_ids.shape[1] == 16:  # a block that specializes the length
+            if ple_input_ids.shape[1] == 16:
                 out = out + 1
             return out
 
@@ -4805,8 +4815,6 @@ def test_strict_marked_kwarg_does_not_demote_the_block(monkeypatch, capsys):
 
 
 def _like_transformers_5_23(forward):
-    """GradientCheckpointingLayer.__init_subclass__ (transformers >= 5.23): checkpoint in `forward`."""
-
     @functools.wraps(forward)
     def forward_with_checkpointing(self, *args, **kwargs):
         if (
@@ -4829,7 +4837,7 @@ def _checkpointed_layer(cls, reentrant = False):
 
     def checkpoint(fn, *args):
         calls.append(len(args))
-        if reentrant:  # the forward of a reentrant checkpoint runs without grad
+        if reentrant:  # A reentrant checkpoint runs forward without grad.
             with torch.no_grad():
                 return fn(*args)
         return fn(*args)
@@ -4839,7 +4847,6 @@ def _checkpointed_layer(cls, reentrant = False):
 
 
 def test_block_keeps_transformers_layer_checkpointing(monkeypatch):
-    # The block replaced the class forward, hiding transformers' wrapper, so nothing was checkpointed.
     M = _load()
     monkeypatch.setattr(torch, "compile", lambda fn, **kw: fn)
     cls = _toy_class()
@@ -4854,11 +4861,10 @@ def test_block_keeps_transformers_layer_checkpointing(monkeypatch):
     assert calls == [1]
     layer.eval()(x)
     assert calls == [1]
-    # Wrapping again (a second model load) keeps one checkpoint.
     M._wrap(cls, {})
     layer.train()(x)
     assert calls == [1, 1]
-    # The grad-mode trial must call the block, not the checkpoint shim (that recursed until RecursionError).
+    # The grad-mode trial must call the block, not the checkpoint shim, which recurses.
     fresh, fresh_calls = _checkpointed_layer(cls, reentrant = True)
     out = fresh(x)
     torch.testing.assert_close(out, fresh.proj(x) + x)
@@ -4873,7 +4879,7 @@ def test_block_leaves_call_level_checkpointing_alone(monkeypatch):
     assert not getattr(cls.forward, "_unsloth_block_checkpoint_outside", False)
     layer, calls = _checkpointed_layer(cls)
     layer(torch.randn(1, 4, 8))
-    assert calls == []  # transformers <= 5.22 checkpoints in __call__, outside the block already
+    assert calls == []  # transformers <= 5.22 checkpoints in __call__, outside the block
 
 
 def test_block_keeps_real_transformers_checkpointing(monkeypatch):
@@ -4903,7 +4909,7 @@ def test_block_keeps_real_transformers_checkpointing(monkeypatch):
 
 @pytest.mark.parametrize("extra_fwd", [0, 1], ids = ["fla_0.5_six_outputs", "fla_main_seven_outputs"])
 def test_opaque_gdn_op_takes_any_fla_return_length(monkeypatch, extra_fwd):
-    # fla main (#1731) returns an extra h; a fixed 6-way unpack silently disabled the op.
+    # fla main (#1731) returns an extra h; the op must not assume six outputs.
     import contextlib
 
     M = _load("_gdn_op")
@@ -4936,9 +4942,7 @@ def test_opaque_gdn_op_takes_any_fla_return_length(monkeypatch, extra_fwd):
 
 
 def test_block_keeps_checkpointing_under_accelerate_device_map_hooks(monkeypatch):
-    # A model split over GPUs: accelerate's hook calls `_old_forward`, bound at load to transformers' wrapper. After
-    # the block replaced the class forward that wrapper stopped checkpointing (and the block never ran), so every
-    # layer kept its activations: Inkling-2-Mini on 2x T4 grew ~0.45 GB per layer and ran out of memory.
+    # accelerate hooks call `_old_forward`, bound at load to transformers' checkpoint wrapper.
     hooks = pytest.importorskip("accelerate.hooks")
     M = _load()
     monkeypatch.setattr(torch, "compile", lambda fn, **kw: fn)
@@ -4951,14 +4955,13 @@ def test_block_keeps_checkpointing_under_accelerate_device_map_hooks(monkeypatch
     M._wrap(cls, {})
     x = torch.randn(1, 4, 8, requires_grad = True)
     layer(x)
-    assert calls == []  # the stale bound wrapper: no checkpoint
+    assert calls == []
     holder = torch.nn.Module()
     holder.layer = layer
     assert M._rebind_hooked_instances(holder, cls, before) == 1
     out = layer(x)
     torch.testing.assert_close(out, layer.proj(x) + x)
     assert calls == [1]
-    # Unhooked instances and other classes are left alone.
     plain, plain_calls = _checkpointed_layer(cls)
     holder.plain = plain
     assert M._rebind_hooked_instances(holder, cls, before) == 0
@@ -4967,8 +4970,6 @@ def test_block_keeps_checkpointing_under_accelerate_device_map_hooks(monkeypatch
 
 
 def _like_transformers_5_24(forward):
-    """transformers >= 5.24: checkpoint only under grad, and clear the renamed `cache` keyword first."""
-
     @functools.wraps(forward)
     def forward_with_checkpointing(self, *args, **kwargs):
         if (
@@ -4999,7 +5000,7 @@ def _cache_writing_class():
             cache = None,
             use_cache = False,
         ):
-            if cache is not None:  # stands in for DynamicCache.update
+            if cache is not None:
                 cache.append(hidden_states.shape[1])
             return self.proj(hidden_states) + hidden_states
 
@@ -5007,8 +5008,7 @@ def _cache_writing_class():
 
 
 def test_block_checkpoint_shim_keeps_the_5_24_cache_contract(monkeypatch):
-    # transformers 5.24 renamed `past_key_values` to `cache` and runs a training-mode layer as is without grad.
-    # The shim checkpointed under no_grad and passed `cache` into the block, which wrote it on each run.
+    # transformers 5.24 renamed `past_key_values` to `cache`; without grad the layer runs as is.
     M = _load()
     monkeypatch.setattr(torch, "compile", lambda fn, **kw: fn)
     cls = _cache_writing_class()
@@ -5018,21 +5018,19 @@ def test_block_checkpoint_shim_keeps_the_5_24_cache_contract(monkeypatch):
     layer.train()
     x = torch.randn(1, 4, 8, requires_grad = True)
     cache = []
-    with torch.no_grad():  # generate() from a model left in training mode
+    with torch.no_grad():
         out = layer(x, cache = cache, use_cache = True)
     torch.testing.assert_close(out, layer.proj(x) + x)
     assert calls == [] and cache == [4]
     cache = []
-    out = layer(x, cache = cache, use_cache = True)  # a training forward handed a cache
+    out = layer(x, cache = cache, use_cache = True)
     out.sum().backward()
     assert calls == [1] and cache == []
-    assert M._has_cache(
-        (), {"cache": []}
-    )  # cache calls keep the stock forward, as `past_key_values` does
+    assert M._has_cache((), {"cache": []})
 
 
 def _like_transformers_5_23_cache(forward):
-    """transformers 5.23: checkpoint a training-mode layer even without grad, clearing `past_key_values`."""
+    """transformers 5.23 checkpoints a training layer even without grad, clearing `past_key_values`."""
 
     @functools.wraps(forward)
     def forward_with_checkpointing(self, *args, **kwargs):
@@ -5053,8 +5051,7 @@ def _like_transformers_5_23_cache(forward):
 
 
 def test_block_checkpoint_shim_keeps_the_5_23_cache_contract(monkeypatch):
-    # The 5.24 no-grad rule is read off the installed wrapper: on 5.23 a training-mode layer under no_grad is
-    # still checkpointed with its cache cleared, so the shim must not write a cache stock 5.23 drops.
+    # On 5.23 no_grad training layers are still checkpointed, so the shim must not write the cache.
     M = _load()
     monkeypatch.setattr(torch, "compile", lambda fn, **kw: fn)
 
@@ -5089,8 +5086,7 @@ def test_block_checkpoint_shim_keeps_the_5_23_cache_contract(monkeypatch):
 
 
 def test_block_rebinds_hooked_layers_of_a_second_model(monkeypatch):
-    # Two models of one layer class, both dispatched (accelerate hooks bound) before either was patched: the
-    # class was wrapped for the first, so the second's rebind was skipped and it ran with no checkpointing.
+    # Both models are hooked before patching; the second still needs its rebind.
     hooks = pytest.importorskip("accelerate.hooks")
     M = _load()
     monkeypatch.setattr(torch, "compile", lambda fn, **kw: fn)
@@ -5107,7 +5103,7 @@ def test_block_rebinds_hooked_layers_of_a_second_model(monkeypatch):
         models.append(model)
         counts.append(calls)
     assert M.patch_block_compile(models[0]) == [cls.__name__]
-    assert M.patch_block_compile(models[1]) == []  # already wrapped
+    assert M.patch_block_compile(models[1]) == []
     x = torch.randn(1, 4, 8, requires_grad = True)
     for model, calls in zip(models, counts):
         layer = model.layers[0].train()
@@ -5130,8 +5126,7 @@ def test_mask_rebuilt_in_inference_mode_is_safe_for_training():
 
 
 def test_a_layer_major_no_compile_refusal_does_not_demote(monkeypatch):
-    """A layer-major window runs under torch's fail_on_recompile stance: a cache miss there is a rollback signal for
-    the window, not a broken block, so the block keeps its mode and the error reaches the window."""
+    """A cache miss under fail_on_recompile is the window's rollback signal, not a broken block."""
     M = _load()
     message = (
         "Detected recompile when torch.compile stance is 'fail_on_recompile'. filename: 'x.py'"
@@ -5154,8 +5149,6 @@ def test_a_layer_major_no_compile_refusal_does_not_demote(monkeypatch):
 
 
 def test_layer_major_sees_the_block_compiled_forward_as_compiled(monkeypatch):
-    """Layer-major windows wait for torch.compile to settle when the decoder layers run compiled code: the forward
-    the block compile installs carries its marker."""
     M = _load()
     spec = importlib.util.spec_from_file_location(
         "_u_layer_major_ga_probe", os.path.join(_DIR, "_layer_major_ga.py")
@@ -5169,8 +5162,8 @@ def test_layer_major_sees_the_block_compiled_forward_as_compiled(monkeypatch):
     assert lmga._compiled_code(layers)
 
 
+@needs_compiled_blocks
 def test_gemma4_router_padded_mask_does_not_guard_on_the_window(monkeypatch):
-    """A padded batch (both band flags False) must not split the dynamic length at the window."""
     M = _load()
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
     import torch._dynamo
@@ -5226,7 +5219,7 @@ def test_gemma4_router_padded_mask_does_not_guard_on_the_window(monkeypatch):
 
 
 def _shared_kv_layers(attention_name):
-    """Gemma 4's shared K/V: `kind` own computes its K/V, store also keeps them for later layers, read uses them."""
+    """own computes K/V, store also keeps them for later layers, read uses them."""
 
     class Attn(torch.nn.Module):
         def __init__(self, kind):
@@ -5270,8 +5263,6 @@ def _shared_kv_layers(attention_name):
 def test_shared_kv_layers_compile_once_for_every_length_and_role(
     monkeypatch, attention_name, graphs
 ):
-    """Gemma 4 E2B: layers reading shared K/V compiled again at the second length (the K/V sit in a UserDict, so
-    their length was not marked), and the two layers storing K/V compiled graphs of their own."""
     from collections import UserDict
     from torch._dynamo.testing import CompileCounter
 
@@ -5291,9 +5282,8 @@ def test_shared_kv_layers_compile_once_for_every_length_and_role(
     for a, b in zip(stock, layers):
         b.load_state_dict(a.state_dict())
     M._wrap(cls, {})
-    # One group per graph, also for the recompile limit and for rare layer kinds.
     assert len({M._guard_signature(layer) for layer in layers}) == graphs
-    # Old torch cannot trace a UserDict; the transformers versions that use one need a newer torch.
+    # Old torch cannot trace a UserDict.
     carrier = UserDict if M._ISOLATE_RECOMPILES else dict
     for layer in stock:
         layer.__dict__["_unsloth_block_mode"] = M._OFF
@@ -5305,7 +5295,7 @@ def test_shared_kv_layers_compile_once_for_every_length_and_role(
         h.sum().backward()
         return h, shared
 
-    # Batch 3 and length 4 = the head width: a K/V's width must stay a fixed size.
+    # Length 4 equals the head width: a K/V's width must stay a fixed size.
     for batch, length in ((2, 5), (2, 7), (3, 11), (2, 4), (2, 9)):
         x = torch.randn(batch, length, 8)
         want, want_shared = step(stock, x.clone().requires_grad_())
@@ -5316,7 +5306,6 @@ def test_shared_kv_layers_compile_once_for_every_length_and_role(
     frames = counter.frame_count
     torch._dynamo.reset()
     assert frames == graphs
-    # The role a layer reports outside its compiled call is its own.
     assert [layer.self_attn.store_full_length_kv for layer in layers] == [
         k == "store" for k in kinds
     ]
@@ -5327,7 +5316,7 @@ def test_shared_kv_layers_compile_once_for_every_length_and_role(
 
 @pytest.mark.parametrize("asked", [False, True])
 def test_kv_stored_for_no_layer_are_not_stored(monkeypatch, asked):
-    """Gemma 4 12B, 26B, 31B: the last layer of each type stores its K/V though no layer reads them."""
+    """Gemma 4's last layer of each type stores K/V that no layer reads."""
     import types
     from collections import UserDict
     from torch._dynamo.testing import CompileCounter
@@ -5391,8 +5380,7 @@ def test_a_failed_block_leaves_the_kv_role_alone(monkeypatch):
 
 
 def test_recompile_limit_counts_the_module_mixes(monkeypatch):
-    """A dynamic 4-bit Gemma 4 E2B has 8 mixes of 4-bit / 16-bit parts and K/V roles; counted as 2 kinds, it hit the
-    limit in DPO and ran new shapes uncompiled."""
+    """4-bit Gemma 4 E2B has 8 module mixes; each counts toward the recompile limit."""
     M = _load()
 
     class QuantizedLinear(torch.nn.Linear):

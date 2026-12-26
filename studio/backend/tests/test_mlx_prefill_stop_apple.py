@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stop during prefill on real mlx-lm (random init, no download), on Apple Silicon only."""
-
 from __future__ import annotations
 
 import platform
@@ -19,7 +17,7 @@ pytestmark = pytest.mark.skipif(
 _VOCAB = 320
 _PROMPT = list(range(2, 202))
 _STEP = 16
-# 199 prompt tokens go through chunked prefill before the last one is sampled from.
+# Chunked prefill runs before the last prompt token is sampled from.
 _PREFILL_CHUNKS = -(-(len(_PROMPT) - 1) // _STEP)
 
 

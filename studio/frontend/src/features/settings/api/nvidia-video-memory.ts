@@ -3,7 +3,6 @@
 
 export interface NvidiaVideoMemoryStatus {
   release: boolean;
-  /** Linux with the NVIDIA driver loaded. */
   available: boolean;
   restartRequired: boolean;
 }

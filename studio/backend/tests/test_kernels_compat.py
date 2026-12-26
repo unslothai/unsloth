@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""kernels >= 0.15 next to transformers < 5.13 breaks `import transformers.activations` at import time."""
+"""kernels >= 0.15 with transformers < 5.13 breaks `import transformers.activations`."""
 
 from __future__ import annotations
 
@@ -37,8 +37,6 @@ class _Logger:
 
 
 class _Run:
-    """Recorded subprocess.run: pip calls succeed; the import check answers from ``import_ok``."""
-
     def __init__(self, import_ok):
         self.calls: list = []
         self.import_ok = list(import_ok)
@@ -64,7 +62,7 @@ def _isolated(monkeypatch):
     monkeypatch.setattr(kc.importlib, "invalidate_caches", lambda: None)
     monkeypatch.delitem(sys.modules, "kernels", raising = False)
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ATTENTION_INSTALL", "auto")
-    # The host's real Studio sidecars must not leak in; the sidecar tests below set their own.
+    # Keep the host's real Studio sidecars from leaking in.
     monkeypatch.setattr(kc, "_sidecar_transformers_versions", lambda: [], raising = False)
     yield
     if sys.modules.get("kernels", object()) is None:
@@ -165,7 +163,6 @@ def test_failed_import_check_rolls_the_install_back_and_hides_kernels(monkeypatc
     assert sys.modules["kernels"] is None
     assert refreshed == []
     assert any("removed it again" in w and "default attention backend" in w for w in log.warnings)
-    # The hidden package is reported with the real reason on the next request.
     assert "breaks `import transformers.activations`" in att._ensure_backend_package("sage", log)
     with pytest.raises(ImportError):
         import kernels  # noqa: F401
@@ -207,7 +204,6 @@ def test_heal_repairs_a_broken_install(monkeypatch):
     assert run.pip()[0][-1] == "kernels==0.12.3" and "--no-deps" in run.pip()[0]
     assert "kernels" not in sys.modules
     assert any("reinstalled" in w for w in log.warnings)
-    # Once per process.
     assert kc.heal_kernels_conflict(log) is None and len(run.calls) == 3
 
 
@@ -259,7 +255,6 @@ def test_heal_runs_before_every_diffusers_import_window(monkeypatch):
 
 
 def test_hidden_kernels_lets_real_transformers_import(tmp_path):
-    """A kernels whose LayerRepository raises like 0.15+ does breaks the real transformers import; hidden, it imports."""
     pytest.importorskip("transformers")
     fake = tmp_path / "kernels"
     fake.mkdir()
@@ -276,14 +271,14 @@ def test_hidden_kernels_lets_real_transformers_import(tmp_path):
     )
     from transformers.utils import import_utils
 
-    # A version this transformers treats as available, so hub_kernels really imports it.
+    # A version transformers treats as available, so hub_kernels really imports it.
     ver = getattr(import_utils, "KERNELS_MIN_VERSION", "0.18.2")
     meta = tmp_path / f"kernels-{ver}.dist-info"
     meta.mkdir()
     (meta / "METADATA").write_text(f"Metadata-Version: 2.1\nName: kernels\nVersion: {ver}\n")
     backend = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     env = dict(os.environ, PYTHONPATH = os.pathsep.join([str(tmp_path), backend]))
-    # Studio exports USE_HUB_KERNELS=NO process wide; inherited, transformers skips kernels and "broken" imports fine.
+    # Studio exports USE_HUB_KERNELS=NO; inherited, transformers skips kernels and the import passes.
     env.pop("USE_HUB_KERNELS", None)
     code = "import transformers.activations"
     broken = subprocess.run([sys.executable, "-c", code], env = env, capture_output = True, timeout = 300)
@@ -343,7 +338,7 @@ def test_sidecar_scan_reads_every_tier_and_skips_staging(monkeypatch, tmp_path):
 
 
 def test_the_install_spec_keys_on_the_oldest_transformers_that_imports_kernels(monkeypatch):
-    # Main env on 5.13+ would allow any kernels, but the 5.3 / 5.5 sidecars import the same kernels.
+    # Sidecars import the same kernels as the main env, so their older transformers count.
     _dists(monkeypatch, transformers = "5.13.1", huggingface_hub = "1.33.0")
     monkeypatch.setattr(kc, "_sidecar_transformers_versions", lambda: ["5.15.1", "5.5.4", "5.3.0"])
     assert kc.oldest_transformers_version() == "5.3.0"

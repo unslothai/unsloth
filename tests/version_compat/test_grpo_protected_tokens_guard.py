@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Gated on TRL's own truncate_with_protected_tokens call, since its names only exist from 0.20.0."""
+"""TRL's truncate_with_protected_tokens needs 0.20.0."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import pytest
 os.environ.setdefault("UNSLOTH_COMPILE_DISABLE", "1")
 os.environ.setdefault("TORCHDYNAMO_DISABLE", "1")
 
-# daily-fresh-fetch collects this directory with only pytest installed.
+# daily-fresh-fetch installs only pytest here.
 if importlib.util.find_spec("torch") is None:
     pytest.skip("torch not installed", allow_module_level = True)
 
@@ -62,13 +62,10 @@ def _injected(source: str) -> str:
 
 
 class _TrainerWithoutVisionIds:
-    """A stand-in for GRPOTrainer on a TRL that never sets the three ids."""
-
     max_prompt_length = 8
 
 
 def _protected_lines(emitted: str) -> str:
-    """The emitted `protected = [...]` statements, dedented so they can be executed."""
     match = re.search(
         r"^(\s*)protected = \[.*?^\1protected = \[token for token in protected if token is not None\]",
         emitted,
@@ -83,9 +80,6 @@ def _protected_lines(emitted: str) -> str:
 
 
 def test_the_pre_0_20_block_is_left_alone() -> None:
-    """The regression: 0.18.2 and 0.19.1 have no truncate_with_protected_tokens, no
-    self.pad_token and no self.image_token, so the injected block cannot run there. TRL's
-    own slicing has to survive untouched."""
     source = _TRL_0_18_BLOCK
     emitted = _injected(source)
     assert "truncate_with_protected_tokens" not in emitted, (
@@ -100,8 +94,6 @@ def test_the_pre_0_20_block_is_left_alone() -> None:
 
 
 def test_the_substitution_still_fires_on_the_0_20_shape() -> None:
-    """Vacuity guard: everything below is about the emitted block, so a guard that stopped
-    matching the supported shape would make all of it pass while testing nothing."""
     emitted = _injected(_TRL_0_22_BLOCK)
     assert 'getattr(self, "image_token_id", None)' in emitted, (
         "the prompt-trim substitution did not fire on the trl 0.20.0+ block shape, so the "
@@ -110,7 +102,6 @@ def test_the_substitution_still_fires_on_the_0_20_shape() -> None:
 
 
 def test_the_emitted_block_runs_without_the_vision_token_ids() -> None:
-    """Belt and braces: a trainer that sets none of the three must not raise."""
     lines = _protected_lines(_injected(_TRL_0_22_BLOCK))
     scope = {"self": _TrainerWithoutVisionIds()}
     exec(lines, scope)  # noqa: S102 - executing our own generated source is the point
@@ -121,8 +112,6 @@ def test_the_emitted_block_runs_without_the_vision_token_ids() -> None:
 
 
 def test_the_ids_are_still_protected_when_trl_does_set_them() -> None:
-    """The guard must not quietly stop protecting vision tokens where they exist."""
-
     class _TrainerWithVisionIds:
         max_prompt_length = 8
         image_token_id = 151655
@@ -139,8 +128,6 @@ def test_the_ids_are_still_protected_when_trl_does_set_them() -> None:
 
 
 def test_one_missing_id_does_not_discard_the_others() -> None:
-    """Partial support is the realistic case, and the None filter has to survive it."""
-
     class _TrainerWithOneId:
         max_prompt_length = 8
         image_token_id = 151655
@@ -152,7 +139,7 @@ def test_one_missing_id_does_not_discard_the_others() -> None:
 
 
 def test_bare_attribute_access_would_still_have_failed() -> None:
-    """Pre-fix bare attribute spelling must still raise, else the tests above pass trivially."""
+    """Must raise, else the tests above pass trivially."""
     pre_fix = (
         "protected = [self.image_token_id, self.vision_start_token_id, self.vision_end_token_id]\n"
         "protected = [token for token in protected if token is not None]\n"

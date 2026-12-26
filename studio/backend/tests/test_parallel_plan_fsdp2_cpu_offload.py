@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Automatic plans native FSDP2 with Core's auto CPU offload units for a full fine-tune whose shards do not fit,
-instead of Layer split, only when host RAM holds the offloaded blocks."""
-
 from __future__ import annotations
 
 import os
@@ -83,9 +80,7 @@ def _model(
     }
 
 
-# 2 bfloat16 GPUs at 14.5 GB free: need 30 = 28 GB of weights, gradients and optimizer state + 2 GB per GPU, so a shard is
-# 14 + 2 = 16 GB (over 0.9 x 14.5). Core keeps 0.6 x 14.5 = 8.7 GB of shards per GPU: 5.3 GB per GPU on host, and
-# host RAM must hold 2 x (1.5 x 5.3 + 4) = 23.9 GB.
+# need 30 = 28 GB state + 2 GB/GPU; 8.7 GB stays per GPU, 5.3 on host; host needs 2x(1.5x5.3+4) GB.
 _BIG = (30.0, 16.0)
 
 
@@ -96,13 +91,12 @@ def test_auto_plans_fsdp2_cpu_offload_when_shards_do_not_fit():
     assert plan["launcher"] == "multi_process" and plan["world_size"] == 2, plan
     assert "CPU offload" in plan["reason"] and "5.3 GB per GPU in host RAM" in plan["reason"], plan
     assert any("host RAM" in note for note in plan["notes"]), plan
-    # The panel's per-GPU figure is what stays on the GPU: 2 GB + the 8.7 GB budget.
+    # Per-GPU figure: 2 GB + the 8.7 GB budget.
     assert plan["estimate"]["per_gpu_gb"]["fsdp2"] == pytest.approx(10.7), plan
 
 
 def test_gpus_without_bfloat16_keep_layer_split():
-    # T4: Core trains full fine-tuning in float32 there and the offloaded blocks step on the host, far slower
-    # than Layer split.
+    # T4 has no bfloat16: Core trains full fine-tuning in float32, so CPU offload is far slower.
     t4 = pp.plan({"parallel_mode": "auto"}, _host(ram = 512.0, sm = 7), _model(*_BIG))
     assert t4["mode"] == "layer_split" and t4["env"] == {}, t4
     unknown = pp.plan({"parallel_mode": "auto"}, _host(sm = None), _model(*_BIG))
@@ -122,7 +116,7 @@ def test_low_host_ram_keeps_layer_split():
 
 
 def test_runs_layer_split_holds_across_the_gpus_keep_layer_split():
-    # 25 GB fits 2 x 0.9 x 14.5 = 26.1 GB across both GPUs: Layer split trains it with every step on the GPU.
+    # 25 GB fits 2 x 0.9 x 14.5 = 26.1 GB across both GPUs.
     plan = pp.plan({"parallel_mode": "auto"}, _host(), _model(25.0, 14.5))
     assert plan["mode"] == "layer_split" and plan["env"] == {}, plan
     explicit = pp.plan({"parallel_mode": "fsdp2"}, _host(), _model(25.0, 14.5))
@@ -132,7 +126,7 @@ def test_runs_layer_split_holds_across_the_gpus_keep_layer_split():
 def test_lora_and_runs_offload_cannot_save_keep_layer_split():
     lora = pp.plan({"parallel_mode": "auto"}, _host(), _model(*_BIG, mode = "lora"))
     assert lora["mode"] == "layer_split", lora
-    # 22 GB per GPU of activations: no offload of the shards makes room for them.
+    # 22 GB per GPU is activations, which offloading shards cannot free.
     activations = pp.plan({"parallel_mode": "auto"}, _host(), _model(30.0, 22.0))
     assert activations["mode"] == "layer_split", activations
 
@@ -173,7 +167,7 @@ def test_launcher_passes_the_offload_env_to_ranks():
 
 
 def test_bnb_optimizer_cpu_fallback_keeps_layer_split(monkeypatch):
-    # bitsandbytes without CPU 8-bit Adam: Core steps the offloaded shards with fp32 AdamW, about 4x the state.
+    # Without bitsandbytes CPU 8-bit Adam, Core steps offloaded shards with fp32 AdamW.
     old_bnb = dict(_host(), bnb_steps_cpu = False)
     assert pp.plan({"parallel_mode": "auto"}, old_bnb, _model(*_BIG))["mode"] == "layer_split"
     assert (

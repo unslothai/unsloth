@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 # "cmd" is Command on macOS, the Windows key on Windows and Super on Linux.
 MODIFIERS = ("ctrl", "alt", "shift", "cmd")
@@ -108,6 +108,7 @@ NAMED_KEYS = frozenset(
 # What a US keyboard types without Shift; a chord's key has to be one physical key.
 _PLAIN_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./`")
 _SHIFTED = dict(zip('~!@#$%^&*()_+{}|:"<>?', "`1234567890-=[]\\;',./"))
+_WITH_SHIFT = {plain: shifted for shifted, plain in _SHIFTED.items()}
 
 MAX_CHORDS = 8
 MAX_REPEAT = 50
@@ -196,6 +197,28 @@ def parse_keys(value: Any) -> list[Chord]:
 def chord_text(chord: Chord) -> str:
     mods, key = chord
     return "+".join([*mods, *([key] if key else [])])
+
+
+def is_shortcut(mods: tuple[str, ...]) -> bool:
+    return any(mod != "shift" for mod in mods)
+
+
+def chord_char(mods: tuple[str, ...], key: str) -> str:
+    """The character a one-character key stands for, as a US keyboard types it."""
+    return (_WITH_SHIFT.get(key) or key.upper()) if "shift" in mods else key
+
+
+def layout_chord(
+    mods: tuple[str, ...], key: str, find: Callable[[str], Optional[tuple[int, bool]]]
+) -> Optional[tuple[int, tuple[str, ...]]]:
+    """`find` gives (code, needs Shift)."""
+    plain = find(key)
+    if plain and (key.isalpha() or is_shortcut(mods) and (key.isdigit() or not plain[1])):
+        return plain[0], mods
+    found = None if key.isalpha() else find(chord_char(mods, key))
+    if found is None:
+        return None
+    return found[0], tuple(m for m in MODIFIERS if (found[1] if m == "shift" else m in mods))
 
 
 _PRINTABLE_RE = re.compile(r"[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*\Z")

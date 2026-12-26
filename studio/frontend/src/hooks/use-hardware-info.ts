@@ -28,29 +28,24 @@ export interface HardwareInfo {
     torch: string | null;
     cuda: string | null;
     rocm: string | null;
-    // Without it an Arc host shows no runtime row, since cuda and rocm are null.
     xpu: string | null;
     transformers: string | null;
     unsloth: string | null;
     mlx: string | null;
     llamaCpp: string | null;
     audioCpp: string | null;
-    // Whether export can run here (true only on a supported accelerator), with a torch-aware
-    // reason. `null` until the authoritative response lands, so callers don't briefly enable
-    // export; `loaded` flips true once a real (non-error) response arrives.
     exportSupported: boolean | null;
     exportUnsupportedReason: string | null;
     exportUnsupportedMessage: string | null;
-    // LoRA adapters export although exportSupported is false (CPU-backend training); absent = false.
+    // LoRA adapters may export without exportSupported.
     adapterExportSupported: boolean;
-    // False only on Windows ROCm without a loadable torchao; absent from older backends = true.
+    // False only on Windows ROCm without loadable torchao; absent means true.
     torchaoExportSupported: boolean;
-    // `null` until loaded and on older backends; only an explicit `false` hides the generator.
+    // Only false hides the generator; null is unknown.
     videoSupported: boolean | null;
     videoUnsupportedReason: string | null;
     videoUnsupportedMessage: string | null;
-    // True when video is supported only because Developer mode admitted a CPU-only host; the
-    // Video page keeps a warning up while it is. False against an older backend.
+    // True when only Developer mode admitted a CPU-only host for video.
     videoCpuExperimental: boolean;
     loaded: boolean;
 }
@@ -151,10 +146,8 @@ async function fetchOnce(): Promise<HardwareInfo> {
                 notifyHardwareInfo(info);
                 return info;
             }
-            // Superseded, so it must not become the cache, but it is still a real 200 for its callers.
             return cached ?? info;
         } catch {
-            // Reset so later calls retry (e.g. backend wasn't ready).
             if (generation === cacheGeneration) fetchPromise = null;
             return DEFAULT;
         }
@@ -173,7 +166,7 @@ export function useHardwareInfo(): HardwareInfo {
         };
 
         listeners.add(listener);
-        // Retry a failed probe, or pages gated on `loaded` wait out the session on one blip.
+        // Retry failed probes, or `loaded`-gated pages stay stuck.
         let retry: ReturnType<typeof setTimeout> | undefined;
         const load = () => {
             fetchOnce().then((hw) => {
@@ -181,7 +174,6 @@ export function useHardwareInfo(): HardwareInfo {
                 if (!cancelled && !hw.loaded) retry = setTimeout(load, RETRY_MS);
             });
         };
-        // The listener joins after render, so a probe that resolved in between never reached it.
         if (cached) listener(cached);
         else load();
         return () => {

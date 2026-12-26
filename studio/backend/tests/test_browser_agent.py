@@ -682,8 +682,7 @@ def test_browser_tools_are_offered_only_when_the_tab_asks_for_them(monkeypatch):
 def test_repeated_browser_calls_run_again_and_keep_the_tools():
     from core.inference.tool_loop_controller import ToolLoopController
 
-    # The page changes between calls: a second scroll down is new work, not a repeat to refuse,
-    # and two refused repeats used to strip the tools and end the turn mid-task.
+    # The page changed, so a repeated scroll is not refused.
     controller = ToolLoopController(tools = browser_agent.BROWSER_TOOLS)
     scroll = {
         "id": "c1",
@@ -1032,3 +1031,12 @@ def test_a_link_swapped_in_after_the_checks_is_not_read(workspace, monkeypatch, 
     else:
         assert b"secret" not in __import__("base64").b64decode(request["data"])
         pytest.fail("a swapped link was opened")
+
+
+def test_a_direction_given_with_a_ref_scrolls_around_it():
+    def request(arguments):
+        return browser_agent._validated_request("browser_scroll", arguments, None)
+
+    assert request({"ref": "r3"})["within"] is False
+    assert request({"ref": "r3", "direction": "down"})["within"] is True
+    assert "within" not in request({"direction": "down"})

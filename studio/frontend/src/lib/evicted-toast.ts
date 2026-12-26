@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// What a load unloaded to make room, as one notice. Chat raises it as its own toast; Images and
-// Video put it on their "Model loaded" toast, so a swap never stacks two toasts.
-
 import {
   notifyModelEjected,
   notifyModelLifecycle,
@@ -19,7 +16,6 @@ function isKind(value: unknown): value is EvictedKind {
   return KINDS.includes(value as EvictedKind);
 }
 
-/** Reads `evicted_slots`; falls back to `evicted: string[]` as chat models; anything else is []. */
 export function evictedSlotsFrom(answer: unknown): EvictedSlot[] {
   if (!answer || typeof answer !== "object") return [];
   const { evicted_slots: slots, evicted } = answer as {
@@ -77,7 +73,6 @@ export function evictedNotice(
   return { title: `Unloaded ${models.join(", ")} to make room`, description };
 }
 
-/** For the Images and Video "Model loaded" toast: the notice as its description, or nothing. */
 export function evictedToastOptions(slots: EvictedSlot[]): {
   description?: string;
 } {
@@ -92,10 +87,7 @@ export function toastEvicted(slots: EvictedSlot[]): void {
   if (notice) toast.info(notice.title, { description: notice.description });
 }
 
-/**
- * Tell the other runtimes their model is gone. Never `self`: the Images page treats its own
- * eject as a cancel of the load in flight, which is this very load.
- */
+/** Never `self`: an Images eject cancels the load in flight, which is this one. */
 export function resyncEvicted(slots: EvictedSlot[], self: EvictedKind): void {
   const kinds = new Set(slots.map((slot) => slot.kind));
   kinds.delete(self);

@@ -4,7 +4,6 @@
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
-/** Cancel this account's connection runs; no retry, abortable. Not in api.ts (startup bundle). */
 export async function cancelConnectionImageGeneration(
   signal?: AbortSignal,
 ): Promise<{ cancelled: boolean }> {

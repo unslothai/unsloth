@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The rounded-weight marker in a QAT model's state_dict must name the fake quantization recipe.
-
-It held only a checksum of the values, so an int8-prepared model's state_dict loaded into an int4-prepared model
-kept the int8-rounded weights verbatim with the int4 quantizer off, instead of what per call int4 fake
-quantization of those weights gives. CPU only."""
-
 import io
 import os
 
@@ -41,6 +35,6 @@ def test_state_dict_from_another_recipe_is_rounded_for_this_one(
         state = torch.load(buffer, weights_only = True)
     ref.load_state_dict(state)
     destination.load_state_dict(state)
-    # Same as per call fake quantization with this model's recipe (UNSLOTH_QAT_ROUND_INPLACE=0).
+    # Must equal per-call fake quant with this recipe.
     assert torch.equal(_out(destination, x), _out(ref, x))
     assert _base(destination).weight_fake_quantizer.enabled is False

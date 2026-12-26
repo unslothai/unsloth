@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { readText } from "./helpers/kit.ts";
 
-// Asserted against the type, so adding a failure kind without a panel branch fails here.
+// Read from the type so new failure kinds fail here.
 
 const NOT_RENDERED = new Set(["aborted"]);
 

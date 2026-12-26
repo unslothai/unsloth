@@ -22,7 +22,7 @@ async function allow(origin: string) {
   }
 }
 
-// The refusal happens in the person's browser, so say so here: one prompt per newly refused page.
+// The browser sees the refusal, so announce it here.
 export function BlockedOriginPrompt() {
   const isOwner = useIsAccountOwner();
 

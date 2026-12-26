@@ -175,9 +175,7 @@ MAX_FLAT = 2**31
 
 
 def fits_int32(source_h: int, source_w: int, height: int, width: int) -> bool:
-    """Whether every per-image buffer a resize of ``source_h x source_w`` to ``height x width`` touches (source,
-    either pass order's intermediate, output) has fewer than 2**31 elements, so the kernels' int32 offsets cannot wrap.
-    """
+    """True if source, either pass order's intermediate and output each have < 2**31 elements (int32 offsets)."""
     return 3 * max(source_h, height) * max(source_w, width) < MAX_FLAT
 
 
@@ -191,12 +189,7 @@ def lanczos_resize(
     std: Optional[tuple[float, float, float]] = None,
     vertical_first: bool = False,
 ) -> torch.Tensor:
-    """Resize CUDA uint8 HWC/NHWC RGB to ``height x width`` matching Pillow's Lanczos rounding.
-
-    ``crop=(top, left, h, w)`` crops the resized image; ``mean`` + ``std`` fuse normalisation (float32 out).
-    ``vertical_first`` runs the vertical pass first, as Pillow >= 13 does when the height shrinks by more than twice
-    the width.
-    """
+    """Matches Pillow's Lanczos rounding; crop=(top, left, h, w) applies to the resized image."""
     from .rocm_bf16 import is_rocm_torch
 
     if not image.is_cuda or is_rocm_torch(torch):

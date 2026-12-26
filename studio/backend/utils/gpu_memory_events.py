@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Generation counter bumped when Studio changes GPU residency; import-free to avoid utils.hardware."""
+"""Import-free to avoid utils.hardware."""
 
 import functools
 import threading
@@ -25,8 +25,6 @@ def invalidate_gpu_memory(reason: str = "") -> int:
 
 
 def invalidates_gpu_memory(reason: str) -> Callable[[_F], _F]:
-    """Invalidate on entry and on exit (success or failure)."""
-
     def decorate(fn: _F) -> _F:
         @functools.wraps(fn)
         def wrapper(*args: Any, **kwargs: Any) -> Any:

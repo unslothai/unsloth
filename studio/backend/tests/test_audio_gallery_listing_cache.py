@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The audio listing scans the folder once per request and reads a sidecar again only after it
-changed, with the same records, order and cursors as a fresh read."""
-
 from __future__ import annotations
 
 import json
@@ -14,6 +11,7 @@ from pathlib import Path
 
 import core.inference.audio_gallery as gallery
 from core.inference import gallery_flags
+from core.inference.sidecar_cache import SidecarCache
 
 import pytest
 
@@ -21,9 +19,7 @@ import pytest
 @pytest.fixture(autouse = True)
 def _tmp_gallery(monkeypatch, tmp_path):
     monkeypatch.setattr(gallery, "studio_root", lambda: tmp_path)
-    with gallery._sidecar_cache_lock:
-        gallery._sidecar_cache.clear()
-        gallery._sidecar_cache_chars = 0
+    gallery._sidecar_cache = SidecarCache()
 
 
 def _meta(**over):
@@ -68,9 +64,7 @@ def _reads(monkeypatch):
 
 
 def _fresh(limit = 10_000, **kwargs):
-    with gallery._sidecar_cache_lock:
-        gallery._sidecar_cache.clear()
-        gallery._sidecar_cache_chars = 0
+    gallery._sidecar_cache = SidecarCache()
     return gallery.list_audio_page(limit, **kwargs)
 
 
@@ -149,7 +143,7 @@ def test_unreadable_sidecar_is_not_kept(monkeypatch):
 
     monkeypatch.setattr(Path, "read_text", flaky)
     assert gallery.list_audio() == []
-    assert str(directory / "a1.json") not in gallery._sidecar_cache
+    assert str(directory / "a1.json") not in gallery._sidecar_cache._items
     fail["on"] = False
     assert [r["id"] for r in gallery.list_audio()] == ["a1"]
 
@@ -221,16 +215,15 @@ def test_a_read_error_mid_scan_lists_nothing(monkeypatch):
 
 def test_cache_stays_within_its_budget(monkeypatch):
     directory = gallery.gallery_dir()
-    monkeypatch.setattr(gallery, "_SIDECAR_CACHE_MAX", 3)
+    monkeypatch.setattr(SidecarCache, "max_items", 3)
     for i in range(5):
         _clip(directory, f"c{i}", 1_700_000_000 + i)
-    _clip(
-        directory, "big", 1_699_000_000, _meta(prompt = "x" * (gallery._SIDECAR_CACHE_ITEM_MAX + 1))
-    )
+    _clip(directory, "big", 1_699_000_000, _meta(prompt = "x" * (SidecarCache.max_item_chars + 1)))
     assert len(gallery.list_audio()) == 6
-    assert len(gallery._sidecar_cache) == 3
-    assert str(directory / "big.json") not in gallery._sidecar_cache
-    assert gallery._sidecar_cache_chars == sum(len(v[1]) for v in gallery._sidecar_cache.values())
+    assert len(gallery._sidecar_cache._items) == 3
+    assert str(directory / "big.json") not in gallery._sidecar_cache._items
+    cache = gallery._sidecar_cache
+    assert cache._chars == sum(len(v[1]) for v in cache._items.values())
 
 
 def test_concurrent_writers_never_mix_records():

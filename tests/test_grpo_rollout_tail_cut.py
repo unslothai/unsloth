@@ -1,18 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Opt-in GRPO rollout tail cut (UNSLOTH_ROLLOUT_TAIL_CUT): a fake vLLM engine checks which rows are cut, that cut
-rows come back as partial completions and are reported as truncated, and that nothing changes when it is off."""
-
 import types
 
 import pytest
 
 try:
     from vllm.sampling_params import RequestOutputKind, SamplingParams
-except (
-    Exception
-):  # no vLLM (or one that needs another transformers): the two names the tail cut uses
+except Exception:  # No usable vLLM: stub the two names the tail cut uses.
     import copy
     import enum
 
@@ -42,8 +37,6 @@ EOS, PAD = 2, 0
 
 
 class FakeEngine:
-    """Stops at EOS after lengths[i]; length_stop omits EOS; same_tokens lets rows match."""
-
     def __init__(
         self,
         lengths,
@@ -108,7 +101,6 @@ class FakeEngine:
 
 
 def run_engine(engine, n, params):
-    """What vLLM's LLM.generate does: add every request, step until done, keep finished outputs in order."""
     params.output_kind = RequestOutputKind.FINAL_ONLY  # LLM._add_request sets this
     for i in range(n):
         engine.add_request(str(i), {"prompt_token_ids": engine.prompts[i]}, params)
@@ -148,10 +140,8 @@ def test_cut_only_when_every_running_row_is_expendable():
     engine = FakeEngine(lengths, prompts)
     state = _wrap(engine, G = 4, k_min = 3, frac = 0.1, min_tokens = 128)
     out = run_engine(engine, len(lengths), params.clone())
-    # Cumulative outputs were requested, so a partial completion exists to return.
     assert set(engine.kinds) == {RequestOutputKind.CUMULATIVE}
     assert [o.request_id for o in out] == [o.request_id for o in base]
-    # Row 7 (group 1, the 400-token straggler) is cut once it is the only row left (step 180).
     assert engine.aborted == ["7"]
     assert len(out[7].outputs[0].token_ids) == 180
     assert out[7].outputs[0].token_ids[-1] != EOS and out[7].outputs[0].finish_reason == "abort"
@@ -167,8 +157,8 @@ def test_cut_only_when_every_running_row_is_expendable():
     "kw",
     [
         dict(k_min = 4, frac = 0.1, min_tokens = 128),  # needs every sibling: never
-        dict(k_min = 3, frac = 0.05, min_tokens = 128),  # budget int(0.05 * 16) = 0
-        dict(k_min = 3, frac = 0.1, min_tokens = 1000),  # too few tokens generated
+        dict(k_min = 3, frac = 0.05, min_tokens = 128),
+        dict(k_min = 3, frac = 0.1, min_tokens = 1000),
     ],
 )
 def test_no_cut_outside_the_limits(kw):
@@ -185,12 +175,11 @@ def test_no_cut_when_groups_do_not_line_up():
     prompts[5] = [
         1,
         99,
-    ]  # group 1 holds two prompts: the arrival-order grouping is wrong, never cut
+    ]  # group 1 holds two prompts: never cut
     engine = FakeEngine(lengths, prompts)
     _wrap(engine, G = 4, k_min = 3, frac = 0.1, min_tokens = 128)
     run_engine(engine, len(lengths), SamplingParams(max_tokens = 500))
     assert engine.aborted == []
-    # A partial batch (not a multiple of G) is never cut either.
     lengths, prompts = _batch()
     engine = FakeEngine(lengths[:15], prompts[:15])
     _wrap(engine, G = 4, k_min = 3, frac = 0.2, min_tokens = 128)
@@ -217,23 +206,20 @@ def test_cut_rows_count_as_truncated_and_off_is_unchanged():
     rows = [[5, 6, EOS], [7, 8, 9], [7, 8, 9], [3] * 500]
     eos_and_pad = [EOS, PAD]
     off = is_trunc(_trainer(), rows, None, eos_and_pad)
-    assert off == [False, False, False, True]  # [7, 8, 9] ends on a stop string, not truncated
+    assert off == [False, False, False, True]  # ends on a stop string, not truncated
     assert is_trunc(_trainer([]), rows, None, eos_and_pad) == off
     assert is_trunc(_trainer(None), rows, None, eos_and_pad) == off
-    # The cut row is named by position: its uncut stop-string twin before it stays unflagged.
     cut = _record([(2, (7, 8, 9))], 4)
     assert is_trunc(_trainer(cut), rows, None, eos_and_pad) == [False, False, True, True]
-    # Called twice per rollout in TRL (metrics, then the mask): the record is not consumed.
+    # TRL calls this twice per rollout, so the record must not be consumed.
     t = _trainer(cut)
     assert is_trunc(t, rows, None, eos_and_pad) == is_trunc(t, rows, None, eos_and_pad)
-    # Misaligned rollouts flag each cut-token row; an extra mask is safe, a missed one is not.
+    # Misaligned rollouts flag each cut-token row; a missed mask is unsafe.
     for record in (_record([(2, (7, 8, 9))], 5), _record([(0, (7, 8, 9))], 4)):
         assert is_trunc(_trainer(record), rows, None, eos_and_pad) == [False, True, True, True]
 
 
 def test_cut_row_masked_when_an_earlier_finished_row_has_the_same_tokens():
-    # Row 3 (group 0) stops at the context limit without EOS after 180 tokens; row 7 (group 1) is cut at
-    # step 180 with the same 180 tokens. Both must be truncated: the cut row has to leave the loss.
     lengths, prompts = _batch()
     engine = FakeEngine(lengths, prompts, length_stop = {3}, same_tokens = True)
     state = _wrap(engine, G = 4, k_min = 3, frac = 0.1, min_tokens = 128)
@@ -279,7 +265,7 @@ def test_scope_needs_mask_truncated_completions(monkeypatch):
     with tc.rollout_tail_cut_scope(trainer):
         assert "step" not in engine.__dict__
     trainer.mask_truncated_completions = True
-    # SimpleNamespace has no TRL _generate_and_score_completions, so the masking-site gate keeps it off.
+    # No TRL _generate_and_score_completions here, so the masking-site gate keeps it off.
     with tc.rollout_tail_cut_scope(trainer):
         assert "step" not in engine.__dict__
 
@@ -300,13 +286,11 @@ def test_scope_installs_and_restores(monkeypatch):
     )  # fmt: skip
     with tc.rollout_tail_cut_scope(trainer):
         out = run_engine(engine, len(lengths), SamplingParams(max_tokens = 500))
-        # Visible inside the scope: TRL's _generate runs its truncation check (clipped_ratio) before returning.
         assert trainer._unsloth_tail_cut_rows == [(7, tuple(out[7].outputs[0].token_ids))]
     assert "step" not in engine.__dict__ and "add_request" not in engine.__dict__
     assert engine.aborted == ["7"] and len(out) == 16
     assert trainer._unsloth_tail_cut_rows == [(7, tuple(out[7].outputs[0].token_ids))]
     assert metrics["train"]["completions/tail_cut_ratio"] == [1 / 16]
-    # Eval rollouts are never cut.
     engine = FakeEngine(lengths, prompts)
     trainer.llm = types.SimpleNamespace(llm_engine = engine)
     trainer.model.training = False
@@ -319,7 +303,7 @@ def test_masking_site_gate_sees_through_method_wrappers():
     def _generate_and_score_completions(self):
         return _unsloth_grpo_is_truncated(self, completion_ids_list, prompt_ids_list, eos_and_pad)  # noqa: F821
 
-    def wrap(original):  # the shape of rl.py's _wrap_grpo_generate_and_score
+    def wrap(original):
         def wrapped(self, *a, **k):
             return original(self, *a, **k)
 

@@ -34,8 +34,7 @@ type ThreadImportExport = {
 
 type ContentPart = { type: "text" | "reasoning" | "tool"; text: string; slot?: number };
 
-// Raw strings are prose without a marker; they must count as editable or slots misalign.
-// A typed part whose text is not a string cannot be edited: it joins the placeholders.
+// Raw strings must count as editable or slots misalign.
 function isEditablePart(part: any): boolean {
   if (typeof part === 'string') return true;
   if (part?.type !== 'text' && part?.type !== 'reasoning') return false;
@@ -62,10 +61,6 @@ function unescapeMarkers(text: string): string {
     .replace(/<\\(\\*)TOOL (\d+: )/g, "<$1TOOL $2");
 }
 
-/**
- * Extracts the editable text and reasoning from a message, with a numbered placeholder
- * marker recording where each non-editable part sat among the prose.
- */
 export function extractTaggedText(content: any): string {
   if (typeof content === 'string') return escapeMarkers(content);
   if (!Array.isArray(content)) return "";
@@ -87,7 +82,7 @@ export function extractTaggedText(content: any): string {
       const text = part.text || part.content || "";
       if (!text) return "";
 
-      // Trim first so newlines do not accumulate around the tags on every save.
+      // Trim so saves do not pile up newlines.
       if (part.type === 'reasoning') {
         return `${open}THINK${close}\n${escapeMarkers(text.trim())}\n${open}/THINK${close}`;
       }
@@ -107,7 +102,6 @@ function stripSeparators(text: string, afterTag: boolean, beforeTag: boolean): s
 
 function parseTaggedTextToContent(text: string): ContentPart[] {
   const parts: ContentPart[] = [];
-  // Requiring the slot number keeps prose and half-deleted markers from matching.
   const tagRegex = /<\/?THINK>|<TOOL (\d+): ([^<>\r\n]*)>/g;
   let lastIndex = 0;
   let match;
@@ -166,7 +160,7 @@ export async function updateThreadMessage(args: {
     const originalContent = m.message.content;
     const finalContent: any[] = [];
 
-    // Merge into the previous text part this save made, so parts never multiply; restored cards keep their payload.
+    // Merge only into text parts this save made; restored cards keep their payload.
     const ownTextParts = new Set<object>();
     const pushText = (text: string) => {
       const last = finalContent[finalContent.length - 1];
@@ -200,7 +194,6 @@ export async function updateThreadMessage(args: {
         }
       }
 
-      // A card whose marker the user deleted still belongs to the reply.
       nonEditableParts.forEach((part, i) => {
         if (!restored.has(i)) finalContent.push(part);
       });
@@ -218,7 +211,7 @@ export async function updateThreadMessage(args: {
     const previousText = extractTaggedText(previousContent);
     const unchanged = extractTaggedText(finalContent) === previousText
       && JSON.stringify(finalContent.filter((part) => part && !isEditablePart(part))) === JSON.stringify(previousTools);
-    // Not `unchanged`: tagged text trims reasoning, which would drop a whitespace-only reasoning edit.
+    // Not `unchanged`: tagged text trims reasoning, dropping whitespace-only edits.
     const untouched = newText === previousText && Array.isArray(previousContent);
 
     return {

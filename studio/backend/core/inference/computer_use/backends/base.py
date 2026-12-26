@@ -1,20 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What a platform backend provides. Positions are desktop points, not capture pixels."""
+"""Positions are desktop points, not capture pixels."""
 
 from __future__ import annotations
 
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 _OWN_INPUT_SLACK_S = 0.5
 
 
 class BackendError(RuntimeError):
-    """The message is shown to the model, so it says what to do next."""
+    """Shown to the model, so say what to do next."""
 
 
 @dataclass(frozen = True)
@@ -52,6 +52,8 @@ class Backend:
     os_name = "this computer"
     last_synthetic_input_at: float = 0.0
     last_chat_input_at: float = 0.0
+    # Set for the length of a run: a long wait asks it a few times a second and ends once it is true.
+    cancelled: Optional[Callable[[], bool]] = None
     _user_input_at: Optional[float] = None
     _user_input_lock = threading.Lock()
 
@@ -74,6 +76,10 @@ class Backend:
                 self._user_input_at = last - _OWN_INPUT_SLACK_S
             return now - self._user_input_at
 
+    def _cancelled(self) -> bool:
+        cancelled = self.cancelled
+        return cancelled is not None and cancelled()
+
     def unavailable_reason(self) -> Optional[str]:
         return None
 
@@ -81,7 +87,7 @@ class Backend:
         return {"screen": None, "input": None}
 
     def request_permission(self, kind: str) -> None:
-        """Ask the OS for a grant. Only ever called from Settings, never by a tool call."""
+        """Only called from Settings, never by a tool call."""
 
     def displays(self) -> list[Display]:
         raise NotImplementedError
@@ -102,7 +108,7 @@ class Backend:
         raise NotImplementedError
 
     def scroll(self, dx: int, dy: int) -> None:
-        """Notches at the pointer: positive dy scrolls the content down, positive dx right."""
+        """Notches: positive dy scrolls down, positive dx right."""
         raise NotImplementedError
 
     def key(self, mods: tuple[str, ...], key: Optional[str]) -> None:
@@ -115,12 +121,11 @@ class Backend:
         return FrontWindow()
 
     def window_at(self, x: float, y: float) -> Optional[FrontWindow]:
-        """The window a click at this point would land on, or None when it can't be told."""
         front = self.front_window()
         return front if front.bounds is not None and front.contains(x, y) else None
 
     def window_stack(self) -> Optional[list[tuple[Any, tuple[float, float, float, float]]]]:
-        """Shown windows, topmost first, as (identity, bounds), or None when they can't be listed."""
+        """Shown windows as (identity, bounds), topmost first; None when they can't be listed."""
         return None
 
     def resolve_app(self, name: str) -> str:

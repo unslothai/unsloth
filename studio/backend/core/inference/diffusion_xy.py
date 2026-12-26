@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""X/Y grid over /images/generate (AUTOMATIC1111's X/Y plot): cell requests and the labelled grid image."""
+"""X/Y grid over /images/generate: cell requests and the labelled grid image."""
 
 from __future__ import annotations
 
@@ -102,7 +102,7 @@ def _apply(data: dict[str, Any], axis: Any, value: Any) -> None:
 
 
 def expand(request: Any, rng: Optional[random.Random] = None) -> XYPlan:
-    """Cell requests for ``request.xy``, validated as full generate requests. Raises ValueError naming the cell."""
+    """Validates each cell as a full generate request; raises ValueError naming the cell."""
     from models.inference import DiffusionGenerateRequest
 
     spec = request.xy
@@ -117,7 +117,7 @@ def expand(request: Any, rng: Optional[random.Random] = None) -> XYPlan:
         and (spec.y is None or spec.y.field != "seed")
         and base.get("seed") is None
     ):
-        # One seed for every cell, so only the swept setting differs (A1111 fix_seed).
+        # One seed for every cell, so only the swept setting differs.
         base["seed"] = (rng or random).randrange(2**32)
     fields = {spec.x.field, spec.y.field if spec.y else None}
     if (
@@ -159,13 +159,12 @@ def expand(request: Any, rng: Optional[random.Random] = None) -> XYPlan:
                 cell = cell.model_copy(update = {"seed": random_seeds[index]})
                 label = ", ".join(part for part in (x_labels[ix], y_labels[iy]) if part)
             if cell.loras:
-                # Weight 0 drops the adapter, as the Images page sends it; read after validation parsed "0".
                 # All dropped stays [] (none): an omitted list means the load's adapters.
                 active = [l for l in cell.loras if l.weight != 0]
                 if len(active) != len(cell.loras):
                     cell = cell.model_copy(update = {"loras": active})
             cells.append(XYCell(ix, iy, label, cell))
-    # Adapter-free cells last: Speed Auto may compile on an adapter-free run, and a compiled load refuses LoRA after.
+    # Adapter-free cells last: Speed Auto may compile on one, and a compiled load refuses LoRA after.
     order = sorted(range(len(cells)), key = lambda i: not cells[i].request.loras)
     return XYPlan(cells, len(x_values), len(y_values), x_labels, y_labels, order, random_seeds)
 
@@ -174,12 +173,11 @@ def _font(size: int):
     from PIL import ImageFont
     try:
         return ImageFont.load_default(size = size)
-    except (TypeError, OSError):  # Pillow without FreeType: the fixed bitmap font
+    except (TypeError, OSError):  # Pillow without FreeType
         return ImageFont.load_default()
 
 
 def fit_cell(image: Any, plan: XYPlan) -> Any:
-    """``image`` scaled to its share of MAX_GRID_PIXELS, so a 64-cell grid holds no full-size renders meanwhile."""
     budget = MAX_GRID_PIXELS / (plan.nx * plan.ny)
     if image.width * image.height <= budget:
         return image
@@ -215,8 +213,7 @@ def _wrap(text: str, width: float, font) -> list[str]:
 
 
 def compose_grid(images: list[Any], plan: XYPlan):
-    """The labelled grid, laid out after A1111's draw_grid_annotations: column labels above, row labels in a left
-    band 3/4 of a cell wide, font size (w + h) / 25. Cells are scaled down to keep the grid under MAX_GRID_PIXELS."""
+    """Layout follows A1111's draw_grid_annotations."""
     from PIL import Image, ImageDraw
 
     full_w = max(im.width for im in images)

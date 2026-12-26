@@ -43,7 +43,6 @@ def _initials(name: str) -> str:
 
 
 def placeholder_png(name: str) -> bytes:
-    """A 400x600 gradient in the name's hue with its initials, as the app shows it."""
     from PIL import Image, ImageDraw, ImageFont
 
     size = (400, 600)
@@ -52,7 +51,7 @@ def placeholder_png(name: str) -> bytes:
     bottom = Image.new("RGB", size, _hsl_to_rgb((hue + 28) % 360, 0.46, 0.40))
     placeholder = Image.composite(bottom, top, Image.linear_gradient("L").resize(size))
     initials = _initials(name)
-    # Pillow's built-in font covers Latin only; other scripts keep the plain gradient, not boxes.
+    # Pillow's default font is Latin only.
     if initials.isascii() and initials.isalnum():
         try:
             font = ImageFont.load_default(size = 150)

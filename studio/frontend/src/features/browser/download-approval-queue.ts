@@ -11,20 +11,18 @@ import { isDangerousDownload } from "./download-safety";
 import { useDownloadSitesStore } from "./download-sites-store";
 import { useBrowserPrefsStore } from "./prefs-store";
 
-/** `dangerous`: the file runs code when opened (download-safety.ts), so it asks whatever was remembered. */
 export type DownloadRequest = {
   origin: string;
   label: string;
   name: string;
   dangerous: boolean;
-  /** From the browser agent's tab: asked under its own rules, so another file's answer never settles it. */
+  /** Agent's tab: another file's answer never settles it. */
   agent: boolean;
   resolve: (allow: boolean) => void;
 };
 
 export const useApprovalStore = create<{ queue: DownloadRequest[] }>(() => ({ queue: [] }));
 
-/** Origin (scheme, host, port) an answer is kept under, as browsers scope permissions; a blob: URL counts as its creator's origin. "" for data:, about:, opaque blobs. */
 export function downloadSiteOf(site: string): string {
   if (!isWebUrl(site) && !/^blob:/i.test(site)) return "";
   try {
@@ -35,7 +33,7 @@ export function downloadSiteOf(site: string): string {
   }
 }
 
-/** Remembered answer for site, else ask; web origins only (blank would cover blob: and data:). */
+/** Web origins only: a blank key would cover blob: and data:. */
 export function approveDownload(
   url: string,
   name: string,
@@ -52,7 +50,7 @@ export function approveDownload(
     return Promise.resolve(false);
   }
   const prefs = useBrowserPrefsStore.getState();
-  // A file that runs code asks unless the user allowed those in particular, never on the agent's say.
+  // Programs ask unless explicitly allowed, never on the agent's say.
   const allowed = dangerous
     ? agentRule == null && (remembered === "allowAll" || !prefs.askBeforeProgramDownloads)
     : agentRule === "allow" ||
@@ -61,7 +59,6 @@ export function approveDownload(
   return ask(origin, label, shown, dangerous, agentRule != null);
 }
 
-/** Picked from the context menu: no site answer applies, and only a file that runs code asks, unless those were allowed everywhere. */
 export function approveChosenDownload(url: string, name: string): Promise<boolean> {
   const shown = safeDownloadName(name);
   if (!isDangerousDownload(shown) || !useBrowserPrefsStore.getState().askBeforeProgramDownloads) return Promise.resolve(true);
@@ -76,14 +73,11 @@ function ask(origin: string, label: string, name: string, dangerous: boolean, ag
   );
 }
 
-/** `true`: for this site. `"all"`: Download without asking anywhere; a Cancel isn't kept for every site. */
 export type RememberDownload = boolean | "all";
 
-/** Ignored unless it's the download being asked about. Remembered, it also settles the other waiting downloads it covers. */
 export function answerDownload(request: DownloadRequest, allow: boolean, remember: RememberDownload): void {
   const { queue } = useApprovalStore.getState();
   if (queue[0] !== request) return;
-  // Allowing a file that runs code is remembered for those too; allowing any other file isn't.
   const programs = allow && request.dangerous;
   const everywhere = remember === "all" && allow;
   const site = remember === true && request.origin !== "";

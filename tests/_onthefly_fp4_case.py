@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""One LoRA case per process for load_in_4bit = "nvfp4" / "mxfp4" (and bf16 / nf4 references).
-
-python tests/_onthefly_fp4_case.py --build DIR [--moe]      write a tiny 16-bit Qwen3 checkpoint
-python tests/_onthefly_fp4_case.py --case MODEL API MODE OUT_DIR [--steps N] [--merge]
-    prints `ONTHEFLY_CASE {json}`; MODE is bf16, nf4, nvfp4 or mxfp4.
-"""
+"""One case per process; prints `ONTHEFLY_CASE {json}`."""
 
 import argparse
 import json
@@ -89,8 +84,7 @@ def run_case(
 
     nv.NVFP4Linear_matmul.forward = staticmethod(counted_fwd)
     nv.NVFP4Linear_matmul.backward = staticmethod(counted_bwd)
-    # Runtime counters (compiled LoRA forwards trace the autograd Function, so its Python body is not one):
-    # every dense dequantize of a packed weight, fused or not, goes through _nvfp4_dequantize_triton on CUDA.
+    # Compiled LoRA forwards skip the autograd Function's Python body, so count dequantizes here.
     dequant = {"n": 0}
     real_dequant = nv._nvfp4_dequantize_triton
 
@@ -111,7 +105,7 @@ def run_case(
     lm_head = model.get_output_embeddings()
     base_save = None
     if merge:
-        # A full save of the quantized base must reload as the model it is (dequantized 16-bit weights).
+        # A full save of the quantized base must reload as the same model (16-bit weights).
         from transformers import AutoModelForCausalLM
 
         probe = torch.randint(0, 1000, (1, 16), generator = torch.Generator().manual_seed(1)).cuda()
@@ -147,7 +141,6 @@ def run_case(
     g = torch.Generator().manual_seed(0)
     ids = torch.randint(0, vocab, (batch, seq), generator = g).cuda()
     if os.environ.get("ONTHEFLY_CASE_TEXT"):
-        # Real text for real checkpoints: the loss and LoRA grads then mean something.
         words = open(os.environ["ONTHEFLY_CASE_TEXT"], encoding = "utf-8").read()
         ids = (
             tokenizer(words, return_tensors = "pt")
@@ -166,7 +159,7 @@ def run_case(
     experts0 = dict(PACKED_EXPERT_STATS)
     mx = {"n": 0}
     try:
-        # MXFP4 expert stacks run either the fused decode-in-GEMM kernel or a dequantize + grouped GEMM.
+        # MXFP4 expert stacks run either the fused GEMM kernel or dequantize + grouped GEMM.
         import unsloth_zoo.mxfp4_gemm as mxg
         from unsloth_zoo.mxfp4_dequant import Mxfp4ExpertParam
 
@@ -260,7 +253,6 @@ def run_case(
         with torch.no_grad():
             ref16 = base16(input_ids = ids).logits.float()
         report["merged_vs_16bit_base_rel"] = float((got - ref16).norm() / ref16.norm())
-        # PEFT's in-memory merge decodes each packed base layer and folds the delta into it.
         unloaded = model.merge_and_unload()
         with torch.no_grad():
             folded = unloaded(input_ids = ids).logits.float()

@@ -1,16 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGUF image picks PyTorch cannot hold on this Mac: they load on the native engine instead of being refused.
-
-PyTorch keeps the image model, a 16-bit or INT8 text encoder and the VAE in memory together. sd.cpp maps every file, so
-its weights stay file pages, and its auto-fit reads what does not fit from the disk. Only a text encoder or VAE may end
-up there (one read per picture): a Mac whose GPU cannot keep the image model itself, 8 GB ones included, is refused."""
-
 from __future__ import annotations
 
 import logging
 import os
+import sys
 from pathlib import Path
 from typing import Any, Optional
 
@@ -22,17 +17,19 @@ from core.inference.diffusion_families import (
     family_sd_cpp_supported,
     named_variant_base,
     resolve_base_repo,
+    sd_cpp_text_encoder_quant,
 )
 
 logger = logging.getLogger(__name__)
 
 MAC_NATIVE_WHEN_SHORT_ENV = "UNSLOTH_DIFFUSION_MAC_NATIVE_WHEN_SHORT"
+APU_NATIVE_WHEN_SHORT_ENV = "UNSLOTH_DIFFUSION_APU_NATIVE_WHEN_SHORT"
 
-# sd.cpp's auto-fit (src/core/backend_fit.cpp): the image model stays on the GPU when it fits beside these.
+# Mirrors sd.cpp's auto-fit (src/core/backend_fit.cpp).
 _ENGINE_COMPUTE_MIB = 2048
 _ENGINE_GPU_MARGIN_MIB = 512
 
-# Hosted INT8 encoder file + VAE at bf16, as the load counts them; the rounded-up family table would move picks that fit.
+# Hosted INT8 encoder plus bf16 VAE; the rounded-up family table would move picks that fit.
 _HOSTED_COMPANIONS_MIB = {
     "flux.2-dev": 23491,
     "flux.3-klein": 5164,
@@ -44,7 +41,27 @@ _HOSTED_COMPANIONS_MIB = {
 }
 _TABLE_ROUNDING_MIB = 64
 
-# Hub sizes already read, so the plan and the load of one pick answer alike.
+_ENGINE_ENCODER_MIB = {
+    "flux.2-klein": (2382, 7678),
+    "flux.2-klein-9b": (4795, 15629),
+    "flux.3-klein": (4082,),
+    "flux.3-klein-base": (4082,),
+    "qwen-image-2.1": (6015,),
+    "z-image": (2382, 7678),
+}
+
+_LISTED_GGUFS = (
+    "unsloth/FLUX.2-klein-4B-GGUF",
+    "unsloth/FLUX.2-klein-9B-GGUF",
+    "unsloth/Z-Image-Turbo-GGUF",
+    "unsloth/flux-3-image-klein-GGUF",
+    "unsloth/flux-3-image-klein-base-GGUF",
+    "unsloth/Qwen-Image-2.1-GGUF",
+    "unsloth/Qwen-Image-2.1-Turbo-GGUF",
+)
+_LISTED_UP_TO_RAM_MIB = 20480
+
+# Cached so the plan and the load of one pick answer alike.
 _GGUF_BYTES: dict[tuple[str, str], int] = {}
 
 
@@ -72,11 +89,18 @@ def _gguf_bytes(repo_id: str, name: str, hf_token: Optional[str], allow_network:
     return int(size)
 
 
-def _outgrows(fam: DiffusionFamily, base: str, gguf_bytes: int, target: Any) -> bool:
-    """Whether the load's own weight check refuses this pick even on a Mac with little else open."""
+def _outgrows(
+    fam: DiffusionFamily,
+    base: str,
+    gguf_bytes: int,
+    target: Any,
+    best: Any = None,
+) -> bool:
     from core.inference.diffusion_auto_policy import family_bf16_components_gb
     from core.inference.diffusion_memory import (
+        apu_pool_offload_fits,
         estimate_gguf_resident_mib,
+        estimate_image_runtime_mib,
         mac_memory_at_best,
         plan_diffusion_memory,
         unified_memory_shortfall,
@@ -85,7 +109,12 @@ def _outgrows(fam: DiffusionFamily, base: str, gguf_bytes: int, target: Any) -> 
     from core.inference.diffusion_te_prequant import te_prequant_sources_for_base
 
     table = family_bf16_components_gb(fam, base)
-    memory = mac_memory_at_best(target)
+    ram = headroom = None
+    if target.backend == "mps":
+        memory = mac_memory_at_best(target)
+    else:
+        memory, ram = best or (None, None)
+        headroom = estimate_image_runtime_mib(width = None, height = None, family = fam.name)
     if table is None or memory is None:
         return False
     mode, _auto = resolve_te_quant_request(None, getattr(fam, "te_quant_auto", None))
@@ -100,20 +129,45 @@ def _outgrows(fam: DiffusionFamily, base: str, gguf_bytes: int, target: Any) -> 
         device_memory = memory,
         model_dense_mib = estimate_gguf_resident_mib(gguf_bytes // 1024**2) + companions,
         companion_dense_mib = companions,
-        runtime_headroom_mib = None,
+        runtime_headroom_mib = headroom,
     )
-    return unified_memory_shortfall(plan)
+    if not unified_memory_shortfall(plan):
+        return False
+    return ram is None or not apu_pool_offload_fits(plan, fam.name, ram_mib = ram)
 
 
-def _native_holds(gguf_bytes: int) -> bool:
-    """Whether the native engine keeps the image model in memory for every step."""
+def _windows_encoder_mib(fam: DiffusionFamily, base: str) -> Optional[int]:
+    name = "flux.2-klein-9b" if fam.name == "flux.2-klein" and "9b" in base.lower() else fam.name
+    sizes = _ENGINE_ENCODER_MIB.get(name)
+    if sizes is None:
+        return None
+    return sizes[0 if "Q4_K_M" == sd_cpp_text_encoder_quant() else -1]
+
+
+def _native_holds(
+    fam: DiffusionFamily,
+    base: str,
+    gguf_bytes: int,
+    target: Any,
+    best: Any = None,
+) -> bool:
     from core.inference import diffusion_memory as dm
 
+    if target.backend != "mps":
+        if best is None:
+            return False
+        need = gguf_bytes // 1024**2 + _ENGINE_COMPUTE_MIB
+        if sys.platform == "win32":
+            encoder = _windows_encoder_mib(fam, base)
+            room = best[1] + dm.apu_dedicated_mib() - dm.SHARED_GPU_KEEP_FREE_MIB
+            if encoder is None or need + encoder > room:
+                return False
+        return need <= min(int(best[0].free_mib), best[1]) - _ENGINE_GPU_MARGIN_MIB
     total, _free = dm._system_memory_mib()
     if total is None:
         return False
     working_set, _in_use = dm._metal_working_set_mib()
-    room = int(total) - dm.MAC_OTHER_USE_MIB
+    room = int(total) - dm.OTHER_USE_MIB
     if working_set is not None:
         room = min(room, int(working_set) - _ENGINE_GPU_MARGIN_MIB)
     return gguf_bytes // 1024**2 + _ENGINE_COMPUTE_MIB <= room
@@ -126,7 +180,7 @@ def _published_base(fam: DiffusionFamily, base_repo: str) -> bool:
     return base in {k.lower() for k in known}
 
 
-def gguf_outgrows_mac(
+def gguf_outgrows_torch(
     fam: Optional[DiffusionFamily],
     repo_id: str,
     gguf_filename: Optional[str],
@@ -138,25 +192,23 @@ def gguf_outgrows_mac(
     load_blocker: Optional[str] = None,
     allow_oversized: bool = False,
     allow_network: bool = True,
+    gpu_ordinal: Optional[int] = None,
 ) -> bool:
-    """True when an automatic load of this GGUF belongs on the native engine because PyTorch would refuse it here.
-    ``load_blocker`` (``mlx_load_blocker``) names an option only PyTorch honours; ``allow_oversized`` is the user's
-    Load anyway, which PyTorch never refuses. Anything unread answers False."""
-    from core.inference.diffusion_memory import _unified_oversize_env
+    """load_blocker names an option only PyTorch honours; allow_oversized is the user's Load anyway."""
+    from core.inference.diffusion_memory import _unified_oversize_env, apu_memory_at_best
 
-    off = os.environ.get(MAC_NATIVE_WHEN_SHORT_ENV, "").strip().lower() in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
-    if off or fam is None or model_kind != "gguf" or not gguf_filename or load_blocker:
+    if fam is None or model_kind != "gguf" or not gguf_filename or load_blocker:
         return False
     if allow_oversized or _unified_oversize_env():
         return False
     try:
         target = resolve_diffusion_device_target()
-        if target.backend != "mps" or not family_sd_cpp_supported(fam):
+        switch = {"mps": MAC_NATIVE_WHEN_SHORT_ENV, "rocm": APU_NATIVE_WHEN_SHORT_ENV}.get(
+            target.backend
+        )
+        if switch is None or not family_sd_cpp_supported(fam):
+            return False
+        if os.environ.get(switch, "").strip().lower() in ("0", "false", "no", "off"):
             return False
         if getattr(fam, "single_file_is_pipeline", False):
             return False
@@ -170,7 +222,55 @@ def gguf_outgrows_mac(
                 return False
         size = _gguf_bytes(repo_id, gguf_filename, hf_token, allow_network)
         base = resolve_base_repo(fam, base_repo or named_variant_base(fam, repo_id, gguf_filename))
-        return bool(size) and _native_holds(size) and _outgrows(fam, base, size, target)
+        best = None if target.backend == "mps" else apu_memory_at_best(target, gpu_ordinal)
+        if target.backend != "mps" and best is None:
+            return False
+        return (
+            bool(size)
+            and _native_holds(fam, base, size, target, best)
+            and _outgrows(fam, base, size, target, best)
+        )
     except Exception as exc:  # noqa: BLE001 -- unread: PyTorch stays the engine
-        logger.debug("mac native route: could not size %s: %s", repo_id, exc)
+        logger.debug("native route: could not size %s: %s", repo_id, exc)
         return False
+
+
+_LARGEST: dict[int, dict[str, float]] = {}
+
+
+def largest_gguf_gib() -> dict[str, float]:
+    from core.inference import diffusion_memory as dm
+    from core.inference.diffusion_families import detect_family
+
+    target = resolve_diffusion_device_target()
+    total, _free = dm._system_memory_mib()
+    if target.backend != "rocm" or total is None or total > _LISTED_UP_TO_RAM_MIB:
+        return {}
+    best = dm.apu_memory_at_best(target)
+    if best is None or total + dm.apu_dedicated_mib() > _LISTED_UP_TO_RAM_MIB:
+        return {}
+    if total in _LARGEST:
+        return _LARGEST[total]
+    native = os.environ.get(APU_NATIVE_WHEN_SHORT_ENV, "").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+    found = {}
+    for repo in _LISTED_GGUFS:
+        fam = detect_family(repo)
+        if fam is None:
+            continue
+        base = resolve_base_repo(fam, named_variant_base(fam, repo, None))
+        loads = lambda mib: (  # noqa: E731, B023
+            (native and _native_holds(fam, base, mib << 20, target, best))
+            or not _outgrows(fam, base, mib << 20, target, best)
+        )
+        low, high = 0, total
+        while high - low > 16:
+            middle = (low + high) // 2
+            low, high = (middle, high) if loads(middle) else (low, middle)
+        found[repo.lower()] = round(low / 1024, 2)
+    _LARGEST[total] = found
+    return found

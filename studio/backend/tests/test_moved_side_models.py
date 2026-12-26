@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Curated side models (dictation, the FLUX.3 prompt upsampler, the mask segmenter) moved out of the active Hub cache:
-into a custom folder, or left behind by a Models folder change."""
-
 import asyncio
 import json
 import threading
@@ -53,7 +50,6 @@ def _forget_custom_folder_memos(monkeypatch):
 
 @pytest.fixture
 def caches(monkeypatch, tmp_path):
-    """An empty active cache, no other known cache and no custom folder until a test registers one."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
     active = tmp_path / "active"
     active.mkdir()
@@ -131,7 +127,7 @@ def test_other_known_caches_are_searched_like_chat_loads(caches, tmp_path, root)
         ("", False, True),
         ("asr", False, True),
         ("audio/asr", True, True),
-        # <publisher>/<model>/: the Model Hub's LM Studio scan lists it in any custom folder.
+        # The Model Hub's LM Studio scan lists <publisher>/<model>/ in any custom folder.
         ("audio/asr", False, True),
         ("a/b/asr", True, True),
         ("a/b/asr", False, False),
@@ -169,7 +165,6 @@ def test_active_cache_wins_and_a_hit_there_reads_no_custom_folder(caches, monkey
 
 
 def test_explicit_cache_keeps_the_single_root_download_check(caches, tmp_path):
-    """The download worker verifies the files landed in the cache it wrote, not a copy elsewhere."""
     _asr_tree(tmp_path / "custom")
     _asr_pair(tmp_path / "loose")
     _register(caches, tmp_path / "custom")
@@ -253,13 +248,12 @@ def test_a_folder_holding_another_model_beside_the_pair_stays_visible(tmp_path, 
 def test_a_status_poll_lists_a_custom_folder_once_and_probes_only_candidates(
     caches, monkeypatch, tmp_path
 ):
-    """Every curated model missing: one bounded listing per location per poll window, then no thread or file probe."""
     from hub.services.models import local_inventory
 
     folder = tmp_path / "custom"
     for index in range(30):
         (folder / f"group{index // 10}" / f"model{index}").mkdir(parents = True)
-    (folder / "group0" / "model0" / _SPEC.model_file).write_bytes(b"GGUF")  # no mmproj beside it
+    (folder / "group0" / "model0" / _SPEC.model_file).write_bytes(b"GGUF")
     _register(caches, folder, recursive = True)
     bounded, probes = [], []
     real_bounded = local_inventory.run_custom_folder_bounded_sync
@@ -286,7 +280,6 @@ def test_a_status_poll_lists_a_custom_folder_once_and_probes_only_candidates(
 def test_a_hung_custom_folder_is_skipped_within_the_hub_budget(
     caches, monkeypatch, tmp_path, stall
 ):
-    """A folder that blocks is given up within the budget and marked slow; the next folder is still searched."""
     from hub.services.models import local_inventory
     from utils.paths.scan_folder_health import STATUS_SLOW, scan_folder_status
 
@@ -337,7 +330,6 @@ def test_a_hung_custom_folder_is_skipped_within_the_hub_budget(
 def test_a_hung_previous_models_folder_does_not_hide_other_locations(
     caches, monkeypatch, tmp_path, stall, model_in
 ):
-    """A previous Models folder that hangs is given up within its own budget and marked slow; the rest are searched."""
     from hub.services.models import local_inventory
     from utils.paths.scan_folder_health import STATUS_SLOW, scan_folder_status
 
@@ -395,7 +387,6 @@ def test_a_hung_previous_models_folder_does_not_hide_other_locations(
 
 
 def test_a_dead_stored_models_folder_does_not_hide_a_healthy_one(caches, monkeypatch, tmp_path):
-    """A dead stored Models folder does not stop the healthy one from answering within the budget."""
     from hub.services.models import local_inventory
 
     monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_TIMEOUT_S", _BUDGET_S)
@@ -438,7 +429,7 @@ def test_a_dead_stored_models_folder_does_not_hide_a_healthy_one(caches, monkeyp
 
 
 def test_known_caches_are_listed_without_resolving_them(monkeypatch):
-    """Resolving a stored Models folder on a dead mount hangs, so the location list takes the paths as written."""
+    """Resolving a stored Models folder on a dead mount hangs, so paths are taken as written."""
     from utils import hf_cache_settings
 
     monkeypatch.setattr(hf_cache_settings, "_stored_cache_home_value", lambda: "/mnt/dead/models")
@@ -455,7 +446,7 @@ def test_known_caches_are_listed_without_resolving_them(monkeypatch):
 
 
 def test_a_known_cache_registered_as_a_custom_folder_is_listed_both_ways(caches, tmp_path):
-    """Its repos-only listing as a known cache must not stand in for its listing as a custom folder."""
+    """The repos-only listing as a known cache must not replace the custom folder listing."""
     previous = tmp_path / "previous" / "hub"
     previous.mkdir(parents = True)
     _asr_pair(previous / "asr")
@@ -581,7 +572,6 @@ def test_upsampler_current_quant_elsewhere_beats_an_older_one_in_the_active_cach
 
 
 def test_upsampler_download_size_counts_only_the_active_cache(upsampler, tmp_path):
-    """The download writes to the active cache, so a copy elsewhere saves no bytes."""
     previous = tmp_path / "previous" / "hub"
     _upsampler_tree(previous, _UD, mmproj = False)
     upsampler["known"].append(previous)
@@ -595,7 +585,7 @@ def test_upsampler_download_size_counts_only_the_active_cache(upsampler, tmp_pat
 def test_upsampler_loose_files_are_not_matched_but_an_override_projector_is_searched(
     upsampler, monkeypatch, tmp_path
 ):
-    """mmproj-F16.gguf is the name many models give their projector, so only a Hub cache counts."""
+    """mmproj-F16.gguf is a common projector name, so only a Hub cache counts."""
     loose = tmp_path / "loose"
     loose.mkdir()
     for name in (_UD, pup.UPSAMPLER_MMPROJ_FILE):
@@ -637,7 +627,6 @@ def test_segmenter_moved_into_a_custom_folder_is_found(segmenter, tmp_path):
 
 
 def test_segmenter_in_a_previous_models_folder_keeps_the_default_variant(segmenter, tmp_path):
-    """The default is used whenever it is downloaded; another variant only stands in when the default is not."""
     _segmenter_tree(segmenter["active"], "sam3")
     previous = tmp_path / "previous" / "hub"
     snapshot = _segmenter_tree(previous, diffusion_segment.DEFAULT_VARIANT)

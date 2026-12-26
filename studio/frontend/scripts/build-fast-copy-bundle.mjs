@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Bundles as IIFE SBFastCopy; lives here so bare `vite` resolves from frontend/node_modules.
-
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
@@ -22,7 +20,7 @@ await build({
   logLevel: "error",
   build: {
     outDir: path.resolve(outDir),
-    // The caller provides a fresh dir; never empty a path outside the vite root.
+    // Never empty a dir outside vite root.
     emptyOutDir: false,
     copyPublicDir: false,
     minify: false,

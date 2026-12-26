@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An Unsloth LoRA model under a plain Trainer on two GPUs trains on one (Kaggle T4x2 Whisper,
-EmbeddingGemma). Extracted with ast so no GPU is needed."""
-
 import ast
 import os
 
@@ -64,8 +61,8 @@ def test_a_marked_model_trains_on_one_gpu():
 @pytest.mark.parametrize(
     "model, args",
     [
-        (_wrapped(marked = False), _Args(2)),  # not an Unsloth LoRA model: DataParallel as before
-        (_wrapped(), _Args(1)),  # one GPU already
+        (_wrapped(marked = False), _Args(2)),
+        (_wrapped(), _Args(1)),
         (_wrapped(), _Args(2, ParallelMode.DISTRIBUTED)),  # DDP owns placement
         (_wrapped(), None),
         (None, _Args(2)),

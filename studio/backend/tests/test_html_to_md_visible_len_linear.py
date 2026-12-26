@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""_visible_len scores page text for main-content selection. A line full of link destinations
-that never close used to rescan its tail once per candidate (quadratic in page text); it must
-stay linear and count exactly what the rescanning scanner counted."""
+"""_visible_len must stay linear on unclosed link destinations."""
 
 from __future__ import annotations
 
@@ -20,7 +18,7 @@ from core.inference._html_to_md import _visible_len, html_to_markdown
 
 
 def _rescanning_visible_len(line: str) -> int:
-    """The scanner before it indexed destinations: one forward scan per candidate."""
+    """Reference scanner: one forward scan per candidate."""
     if "[" not in line and "\\" not in line:
         return len(line)
     total, i, n = 0, 0, len(line)

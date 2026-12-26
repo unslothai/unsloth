@@ -1,18 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FSDP2 wrap through accelerate's real `fsdp2_prepare_model`, two gloo ranks on CPU.
-
-What Unsloth adds after accelerate shards the model (unsloth/models/fsdp2.py):
-- a layer that reads `.weight` directly (the fused LoRA kernels) sees whole, unsharded weights
-  inside a per-block unit's forward, so the fused path is kept there;
-- a finer wrap (a LoRA submodule as its own unit) would hand that layer a DTensor shard, so the
-  fused path is declined on every rank;
-- lm_head read directly by the CausalLM forward (Unsloth's fused CE) is gathered first;
-- the last decoder block stays gathered after forward;
-- losses and gradients match an unsharded copy of the model.
-"""
-
 from __future__ import annotations
 
 import os
@@ -57,7 +45,6 @@ def _spy_mlp(self, X):
 
 
 def _spy_causal_forward(self, input_ids, labels):
-    """Unsloth's CausalLM forward reads lm_head.weight for the fused CE instead of calling it."""
     hidden = self.model(input_ids = input_ids, use_cache = False).last_hidden_state
     logits = hidden @ self.lm_head.weight.t()
     return torch.nn.functional.cross_entropy(
@@ -176,12 +163,10 @@ def _worker(rank, port, case, out_dir):
         assert fsdp2.install_fsdp2_prepare_hook()
         accelerator = _fake_accelerator(rank, mesh, plugin)
         if case == "checkpointed":
-            # What Accelerator._prepare_fsdp2 does before sharding when the plugin asks for it.
             from accelerate.utils.fsdp_utils import fsdp2_apply_ac
             model = fsdp2_apply_ac(accelerator, model)
         if case == "causal_unit":
-            # What accelerate <= 1.13 builds for transformer_cls_names_to_wrap = ["LlamaForCausalLM"]
-            # (1.14+ refuses that wrap).
+            # accelerate <= 1.13 builds this for a LlamaForCausalLM wrap; 1.14+ refuses it.
             from torch.distributed.fsdp import fully_shard
 
             fully_shard(model.base_model.model, mesh = mesh)
@@ -226,7 +211,6 @@ def _worker(rank, port, case, out_dir):
             if p.grad is None:
                 continue
             g = p.grad.full_tensor() if isinstance(p.grad, DTensor) else p.grad
-            # FSDP averages over the 2 ranks; each rank's loss is the mean over its half.
             r = ref_params[name.replace("._checkpoint_wrapped_module", "")].grad
             worst = max(worst, (g - r).abs().max().item() / (r.abs().max().item() + 1e-12))
         result["grad_rel_err"] = worst
@@ -265,7 +249,6 @@ def test_per_block_wrap_keeps_fused_layers_on_whole_weights(tmp_path):
             r["direct_read_units"] >= 1
         ), "lm_head's unit is not gathered before the CausalLM forward"
     else:
-        # Older accelerate leaves lm_head in the root unit, which its own pre-forward gathers.
         assert r["direct_read_units"] == 0
     assert r["last_block_gathered"] is True
     assert r["first_block_gathered"] is False
@@ -283,7 +266,7 @@ def test_a_finer_wrap_declines_the_fused_layers(tmp_path):
 
 
 def test_a_unit_above_the_blocks_declines_the_fused_layers(tmp_path):
-    """peft's LoraModel calls the CausalLM's .forward directly, so a CausalLM unit's gather can be skipped."""
+    """peft's LoraModel calls CausalLM.forward directly, so a CausalLM unit's gather can be skipped."""
     r = _run("causal_unit", tmp_path)
     assert r["blocks"] == 0
     assert r["fused_kept"] == 0
@@ -291,7 +274,6 @@ def test_a_unit_above_the_blocks_declines_the_fused_layers(tmp_path):
 
 
 def test_the_fused_lora_opt_out_is_honoured_after_wrapping(tmp_path):
-    """A raw Accelerator loop patches the model before any FSDP plugin exists."""
     r = _run("opt_out", tmp_path)
     assert r["fused_kept"] == 0
     assert r["spy_left"] == 0

@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from real_accelerator import has_real_cuda
 
 from tests.test_cpu_backend_tiled_mlp import _tiny_checkpoint
 
@@ -69,6 +70,7 @@ def test_patched_steps_leave_unsloths_names_alone():
 
 
 @pytest.mark.gpu
+@pytest.mark.skipif(not has_real_cuda(), reason = "only a GPU load replaces the training loop")
 def test_loading_and_training_leaves_unsloths_names_alone(tmp_path):
     result = _run(_tiny_checkpoint(str(tmp_path / "ckpt")))
     assert result["loop"] == "_fast_inner_training_loop" and len(result["loss"]) == 2, result

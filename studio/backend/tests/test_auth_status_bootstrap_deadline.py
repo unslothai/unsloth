@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The shutdown deadline has to reach the browser: it arms only for an exposed web
-UI (`--secure`, external bind), and those launches run detached or tunneled, where
-nothing reads stderr."""
-
 import time
 
 import pytest
@@ -40,9 +36,7 @@ def _status(client):
 
 
 def _password_state(monkeypatch, *, requires_change: bool):
-    """Pin what the route reads. ``is_initialized`` goes with it: the route answers
-    True for an uninitialized instance without consulting the other call, and a fresh
-    checkout (CI) has no users."""
+    """is_initialized is patched too: an uninitialized instance skips the password read."""
     monkeypatch.setattr(auth_routes.storage, "is_initialized", lambda: True)
     monkeypatch.setattr(
         auth_routes.storage, "requires_password_change", lambda _username: requires_change
@@ -51,7 +45,6 @@ def _password_state(monkeypatch, *, requires_change: bool):
 
 class TestTheFieldIsPresent:
     def test_absent_deadline_is_null_not_missing(self, client):
-        """A client that always reads the key must not find undefined there."""
         body = _status(client)
         assert "bootstrap_deadline_seconds" in body
         assert body["bootstrap_deadline_seconds"] is None
@@ -74,8 +67,6 @@ class TestTheFieldIsPresent:
 
 
 class TestItIsNotReportedWhenItCannotFire:
-    """A countdown after the password changed would promise a shutdown the handler declines."""
-
     def test_a_changed_password_reports_no_deadline(self, client, monkeypatch):
         record_bootstrap_deadline(3600)
         _password_state(monkeypatch, requires_change = False)
@@ -94,7 +85,6 @@ class TestItIsNotReportedWhenItCannotFire:
 
 class TestTheNumberIsUsable:
     def test_an_expired_deadline_reads_zero_not_negative(self, client, monkeypatch):
-        """A negative would print as "shuts down in -12 minutes"."""
         _password_state(monkeypatch, requires_change = True)
         record_bootstrap_deadline(1)
         import auth.bootstrap_timeout as bt
@@ -103,7 +93,6 @@ class TestTheNumberIsUsable:
         assert _status(client)["bootstrap_deadline_seconds"] == 0
 
     def test_the_endpoint_stays_anonymous(self, client, monkeypatch):
-        """The deadline is implied by requires_password_change, already returned here."""
         _password_state(monkeypatch, requires_change = True)
         record_bootstrap_deadline(3600)
         response = client.get("/api/auth/status")

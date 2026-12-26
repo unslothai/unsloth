@@ -1,30 +1,22 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 on a GPU without native bfloat16 (T4, V100) whose host cannot hold the float32 load: the low-RAM route.
-
-The load reads what a bfloat16 card reads (the hosted int8 DiT as native Linears, the bf16 companions, the hosted int8
-Gemma 4 in the encoder worker) and runs it in float32: Linear weights stay at their stored bf16 and are cast as each
-layer runs, everything else converts at load. ``UNSLOTH_DIFFUSION_SMALL_HOST=0`` keeps the float32 load (and its
-refusal); ``=1`` takes the route on any fp16-only card. Must import nothing heavy at module level."""
+"""LTX-2.5 low-RAM route for no-bf16 cards whose host can't hold float32. No heavy module-level imports."""
 
 from __future__ import annotations
 
 import dataclasses
 from typing import Any, Optional
 
-# Video VAE, latent upsampler, audio VAE and vocoder widen to float32 (convs, no per-layer cast):
-# anonymous memory; 6.34 GB Linear connectors stay bf16, mapped, read only while encoding.
+# GB at bf16: video VAE, latent upsampler, audio VAE and vocoder, all widened to float32.
 _WIDENED_COMPANIONS_GB = 1.45 + 1.0 + 0.37
 _CONNECTORS_GB = 6.34
-# Host RAM beside the weights: two torch+CUDA processes, offload staging and page cache; calibrated
-# on a Colab T4 High-RAM host at 42.8 GiB peak for 768x512x121, priced here at 42.7 GiB.
+# Host GB beside the weights: two torch+CUDA processes, offload staging and page cache.
 _RUNTIME_GB = 10.5
 _FALLBACK_INT8_DIT_GB = 25.11
 _TE_EMBED_BF16_GB = 262144 * 3840 * 2 / 1e9
-# A GGUF DiT keeps its quantized blocks and dequantizes per layer (in float32 here); the route serves its companions.
 _ROUTE_KINDS = ("pipeline", "gguf")
-# Turing: the floor of the fp16-card int8 path (diffusion_transformer_quant._FP16_CARD_INT8_CAPS).
+# Turing: keep in sync with diffusion_transformer_quant._FP16_CARD_INT8_CAPS.
 _MIN_CAPABILITY = (7, 5)
 
 
@@ -39,7 +31,6 @@ class Ltx25LowRam:
 
 
 def lowram_ineligible(fam: Any, target: Any, *, model_kind: str) -> Optional[str]:
-    """Why the route cannot serve this load whatever the host holds, else None; known before any download."""
     try:
         import torch
 
@@ -71,8 +62,7 @@ def lowram_ineligible(fam: Any, target: Any, *, model_kind: str) -> Optional[str
 
 
 def _te_embed_stays_mapped() -> bool:
-    """Whether the float32 encoder keeps the bf16 input embedding mapped: Linux with the gather on (card assumed discrete)
-    and the tied lm_head truncated away (a head still reading the table widens it)."""
+    """Whether the bf16 input embedding stays mapped: Linux, gather on, and tied lm_head truncated away."""
     import sys
 
     from .diffusion_te_embed_host import enabled
@@ -96,9 +86,7 @@ def lowram_need_gb(
     hosted_dit: bool = True,
     dit_gb: Optional[float] = None,
 ) -> Optional[float]:
-    """Host GB: anonymous memory (float32 conv companions, encoder's dense tensors, two processes'
-    runtime) plus the larger of two mapped working sets (int8 DiT while denoising, or encoder
-    int8 codes and connectors while encoding); an idle mapped set is paged out and re-read."""
+    """Host GB: anonymous memory plus the larger mapped working set."""
     sizes = tuple(float(x) for x in (getattr(fam, "bf16_components_gb", None) or ()))
     if len(sizes) != 3:
         return None
@@ -108,16 +96,14 @@ def lowram_need_gb(
         text_encoder_quant, base or getattr(fam, "base_repo", None), bf16_gb = sizes[1], scale = 2.0
     )
     if te_gb < sizes[1] * 2.0:
-        # hosted int8 encoder: codes stay mapped, the dense tensors widen to float32
         dense = max(0.0, 2.0 * LTX25_TE_INT8_GB - LTX25_TE_BF16_GB)
         te_mapped, te_anon = LTX25_TE_INT8_GB - dense, dense * 2.0
         if _te_embed_stays_mapped():
-            # the bf16 input embedding stays file-mapped, so its float32 copy (2x bf16 bytes) is not counted
+            # The bf16 input embedding stays file-mapped, so its float32 copy is not counted.
             te_anon = max(0.0, te_anon - 2.0 * _TE_EMBED_BF16_GB)
     else:
         te_mapped, te_anon = 0.0, te_gb
     anon = _WIDENED_COMPANIONS_GB * 2.0 + te_anon + _RUNTIME_GB
-    # the hosted int8 file, else the dense bf16 shards (explicit "none", LoRAs, the hosted read off)
     dit = dit_gb if dit_gb is not None else (_int8_dit_gb(fam) if hosted_dit else sizes[0])
     return anon + max(dit, te_mapped + _CONNECTORS_GB)
 
@@ -129,7 +115,6 @@ def fp32_need(
     *,
     dit_gb: Optional[float] = None,
 ) -> Optional[tuple[int, float]]:
-    """(MiB, encoder GB) of the float32 load: DiT and companions widened, plus the encoder worker at float32."""
     sizes = tuple(float(x) for x in (getattr(fam, "bf16_components_gb", None) or ()))
     if len(sizes) != 3:
         return None
@@ -154,8 +139,6 @@ def decide_lowram(
     loras_active: bool = False,
     resolve_te: bool = True,
 ) -> Ltx25LowRam:
-    """Whether this LTX-2.5 load takes the low-RAM route, else a refusal; never raises. Prices the
-    encoder (resolve_te; Speed off keeps dense) and the hosted int8 DiT where read."""
     skip = lowram_ineligible(fam, target, model_kind = model_kind)
     if skip:
         return Ltx25LowRam(False, skip)
@@ -170,7 +153,7 @@ def decide_lowram(
                 fam, text_encoder_quant, base = base, speed_mode = speed_mode
             )[0]
             text_encoder_quant = ltx25_resolve_te_request(text_encoder_quant, base)
-        # A GGUF DiT is the same mapped file on both loads (dequantized per layer): neither price counts it.
+        # A GGUF DiT is the same mapped file on both loads, so neither price counts it.
         gguf = model_kind == "gguf"
         gguf_dit = 0.0 if gguf else None
         hosted = not gguf and _ltx25_lowram_hosted_dit(
@@ -196,7 +179,7 @@ def decide_lowram(
                 total,
                 fp32[0],
             )
-        # GGUF has no up-front refusal: the route only replaces a heavier float32 load, so it engages however short.
+        # GGUF is never refused here: the route only replaces a heavier float32 load.
         if total and need > int(total) and not gguf and not host_ram_check_disabled():
             label = getattr(fam, "label", None) or "LTX-2.5"
             refusal = (
@@ -220,8 +203,7 @@ def decide_lowram(
 
 
 def gguf_dit_dtype(kind: str, dtype: Any, engaged: bool) -> Any:
-    """Dtype a GGUF DiT loads at: float32 on the route, as on the float32 load. Its F32 tensors (AdaLN tables, norms,
-    biases) would otherwise round through bf16 and change the clip; the quantized blocks are not widened either way."""
+    """Float32 on the route: a GGUF's F32 tensors would round through bf16 and change the clip."""
     if engaged and kind == "gguf":
         import torch
         return torch.float32
@@ -229,7 +211,6 @@ def gguf_dit_dtype(kind: str, dtype: Any, engaged: bool) -> Any:
 
 
 def storage_target(target: Any) -> Any:
-    """``target`` reading as a bfloat16 card: what the route plans and loads with (it computes in float32)."""
     import torch
     try:
         return dataclasses.replace(target, dtype = torch.bfloat16)
@@ -242,8 +223,7 @@ def storage_target(target: Any) -> Any:
 
 
 def eager_target(target: Any) -> Any:
-    """Real card with torch.compile off: casts are Python hooks and float32 compute is unmeasured
-    under compile; flag keeps compile_eligible's fp16 decline true if family or card change."""
+    """torch.compile off: the casts are Python hooks, and float32 compute is unmeasured under compile."""
     try:
         return dataclasses.replace(target, supports_default_torch_compile = False)
     except TypeError:
@@ -255,7 +235,6 @@ def eager_target(target: Any) -> Any:
 
 
 def compute_components(pipe: Any) -> list[tuple[str, Any]]:
-    """(name, module) of every LTX-2.5 component this process runs (the encoder runs in its worker)."""
     import torch
 
     out = []
@@ -274,7 +253,7 @@ _WIDEN_SLICE_BYTES = 64 << 20
 
 
 def _widened_on(card: Any, data: Any, dtype: Any) -> Any:
-    """``data`` on ``card`` at ``dtype``, in slices: never whole on the card in both widths."""
+    """Widens in slices: never whole on the card in both widths."""
     import torch
 
     if data.ndim < 2:
@@ -287,11 +266,8 @@ def _widened_on(card: Any, data: Any, dtype: Any) -> Any:
 
 
 def _storage_cast_hook_class():
-    """Diffusers hook: casts bf16 weights per call, restored even on error; mapping kept."""
     from diffusers.hooks.layerwise_casting import LayerwiseCastingHook
-
     class StorageCastHook(LayerwiseCastingHook):
-        # set by ``widen_from_host_``: the call itself brings the weights over from host RAM
         card = None
 
         def initialize_hook(self, module: Any) -> Any:
@@ -328,9 +304,7 @@ def _storage_cast_hook_class():
 
 
 def upcast_compute_(pipe: Any, compute_dtype: Any) -> dict[str, int]:
-    """Runs the bf16-stored pipeline in compute_dtype: Linear/conv weights stay bf16, cast per call;
-    int8 codes never read; other bf16 tensors convert now; returns MiB left at bf16; eager as
-    casts are Python hooks (compile_eligible declines fp16-incompatible families on fp16)."""
+    """Linear/conv weights stay bf16, cast per call; other bf16 tensors convert now."""
     import torch
     from diffusers.hooks import HookRegistry
 
@@ -350,7 +324,6 @@ def upcast_compute_(pipe: Any, compute_dtype: Any) -> dict[str, int]:
         for name, module in compute_components(pipe):
             kept = 0
             for sub in module.modules():
-                # the type first: never touch ``weight`` on anything else
                 if isinstance(sub, streamable):
                     own = [t for t in sub.parameters(recurse = False) if t.dtype == torch.bfloat16]
                     if any(t is sub._parameters.get("weight") for t in own):
@@ -372,7 +345,6 @@ def upcast_compute_(pipe: Any, compute_dtype: Any) -> dict[str, int]:
 
 # "0" keeps the text connectors at float32 in host RAM.
 CONNECTORS_BF16_ENV = "UNSLOTH_LTX2_CONNECTORS_BF16"
-# "0" restores prior low-RAM / short-pin-budget connector placement without host-side widening.
 LOWRAM_CONNECTORS_HOST_ENV = "UNSLOTH_LTX25_LOWRAM_CONNECTORS_HOST"
 
 
@@ -387,8 +359,7 @@ def lowram_connectors_host_enabled() -> bool:
 
 
 def connectors_widen_from_host(module: Any) -> bool:
-    """Whether ``module`` is an ``LTX2TextConnectors`` carrying bf16 CPU weights behind ``_CAST_HOOK``. Not with a LoRA
-    baked in: merged weights are anonymous memory, 6 GB a short host only gets back by moving them to the card."""
+    """Whether connectors widen from bf16 host weights; not with a baked-in LoRA, whose RAM a move to card frees."""
     from .video_lora import LORAS_BAKED_ATTR
 
     if (
@@ -418,7 +389,6 @@ def connectors_widen_from_host(module: Any) -> bool:
 
 
 def widened_layers(module: Any) -> list:
-    """The layers ``widen_from_host_`` switched: each reads its weights from RAM or disk inside its own call."""
     if type(module).__name__ != "LTX2TextConnectors":
         return []
     out = []
@@ -431,7 +401,7 @@ def widened_layers(module: Any) -> list:
 
 
 def _exact_bf16(tensor: Any) -> Optional[Any]:
-    """Float32 ``tensor`` as bfloat16, or None when a value would round (its low 16 bits are not zero)."""
+    """None when a value would round (its low 16 bits are not zero)."""
     import sys
 
     import torch
@@ -445,8 +415,7 @@ def _exact_bf16(tensor: Any) -> Optional[Any]:
 
 
 def keep_connectors_bf16_(pipe: Any) -> int:
-    """Store the float32 load's text connectors at bf16 and widen each layer as it runs. Weights a LoRA changed stay
-    float32. Returns the MiB kept at bf16."""
+    """Stores the float32 load's text connectors at bf16; weights a LoRA changed stay float32."""
     import os
 
     import torch
@@ -474,7 +443,7 @@ def keep_connectors_bf16_(pipe: Any) -> int:
         and weight.dtype == torch.float32
         and weight.device.type == "cpu"
     ]
-    # Smallest first: what they free covers the largest layer's second copy, so the load's RAM peak does not rise.
+    # Smallest first, so the largest layer's second copy does not raise the load's RAM peak.
     layers.sort(key = lambda pair: pair[1].numel())
     with torch.no_grad():
         for sub, weight in layers:
@@ -491,9 +460,7 @@ def keep_connectors_bf16_(pipe: Any) -> int:
 
 
 def widen_from_host_(pipe: Any, *, unpinned_only: bool = False) -> int:
-    """After placement: group-offloaded bf16 connector layers stay in RAM and their call widens them on the card. The
-    stock offload holds a layer there in both widths and, unpinned, copies it back into new RAM. ``unpinned_only`` leaves
-    page-locked layers (a copy stream) as placed. Returns the count."""
+    """After placement, offloaded bf16 connectors stay in RAM and widen on card; unpinned_only skips pinned ones."""
     import torch
 
     from .diffusion_memory import _BG_PIN_ATTR, _offload_groups

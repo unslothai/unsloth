@@ -24,7 +24,6 @@ export type BrowserDownload = {
   url: string | null;
   site?: string;
   temporary?: boolean;
-  /** Saved from the browser agent's tab: its Downloads permission (agent/permissions.ts). */
   agentRule?: DownloadsRule | null;
   chosen?: boolean;
 };
@@ -48,14 +47,10 @@ function asksWhereToSave(): boolean {
   return !isTauri && saveFilePicker() !== null && useBrowserPrefsStore.getState().askWhereToSave;
 }
 
-/** True when Settings asks where to save but the click that started this has expired,
- *  so the dialog can't open without another one. */
 export function saveNeedsClick(): boolean {
   return asksWhereToSave() && !navigator.userActivation?.isActive;
 }
 
-/** The browser's save dialog when Settings asks for it; null when off or it can't open
- *  (e.g. no recent click). Throws DownloadCancelledError if the reader cancels. */
 async function pickSaveTarget(name: string): Promise<SaveHandle | null> {
   const picker = saveFilePicker();
   if (!picker || !asksWhereToSave()) return null;
@@ -117,7 +112,6 @@ export function saveLinkedFile(url: string, name: string, file: LinkedFile, askF
   else void save();
 }
 
-/** Loads the file whose text a tab shows, or null when only the text is left. */
 export const shownOriginals = new WeakMap<Blob, () => Promise<File | null>>();
 
 export async function saveShownFile(download: BrowserDownload): Promise<void> {
@@ -131,10 +125,10 @@ export async function saveShownFile(download: BrowserDownload): Promise<void> {
   }
 }
 
-/** Website files wait for approval first. `target`: a location already picked, null for none; omitted, the dialog opens when Settings asks. */
+/** If target is omitted, the dialog opens when Settings asks. */
 export async function saveBrowserDownload(given: BrowserDownload, target?: SaveHandle | null): Promise<void> {
   const download = { ...given, name: downloadName(given.name, given.contentType) };
-  // Taken now: the fetch, approval and the save dialog can outlast the temporary chat.
+  // Read now: the temporary chat can end during fetch, approval or save.
   const temporary = download.temporary ?? useChatRuntimeStore.getState().incognito;
   if (target === undefined) {
     const allowed =
@@ -142,7 +136,7 @@ export async function saveBrowserDownload(given: BrowserDownload, target?: SaveH
         ? await approveChosenDownload(download.url, download.name)
         : await approved(download.url, download.name, download.site, download.agentRule);
     if (!allowed) return;
-    // A save dialog needs a fresh click; a late approval waits for a click on Save instead.
+    // A save dialog needs a fresh click.
     if (saveNeedsClick()) {
       offerSave(download.name, () => writeDownload(download, undefined, temporary));
       return;
@@ -164,7 +158,7 @@ async function writeDownload(
   beginDownload(key, name);
   try {
     if (isTauri) {
-      // The app keeps the path so Download history can reveal it.
+      // Download history can reveal the saved path.
       saved = await saveNativeDownload(blob, name, useBrowserPrefsStore.getState().askWhereToSave, url);
       if (!saved) {
         abandonDownload(key);
@@ -177,7 +171,7 @@ async function writeDownload(
         await writable.write(blob);
         await writable.close();
       } else {
-        // The browser must not infer an unapproved extension from its MIME registry.
+        // Stops the browser inferring an unapproved extension from the MIME type.
         await downloadFile(blob.slice(0, blob.size, "application/octet-stream"), name);
       }
     }
@@ -189,7 +183,6 @@ async function writeDownload(
   const savedName = saved?.name || picked?.name || name;
   const item = { name: savedName, url, size: blob.size, contentType, nativeId: saved?.id };
   const historyId = useBrowserHistoryStore.getState().recordDownload(item, temporary);
-  // Open uses the saved file when the app kept it; only otherwise does this session hold the bytes.
   const shown = finishDownload(
     key,
     { name: savedName, size: blob.size, contentType, url, nativeId: saved?.id, historyId, failed: false },
@@ -202,7 +195,7 @@ async function writeDownload(
   }
 }
 
-// Well inside the ~5 s a click lets a page open the save dialog.
+// Under the ~5 s a click lets a page open the save dialog.
 const RESOLVE_BEFORE_ASK_MS = 1000;
 
 function linkDownload(page: BrowserPage, url: string, linkName = ""): BrowserDownload {
@@ -227,7 +220,7 @@ function withoutScripts(html: string): string {
   }
   const policy = page.createElement("meta");
   policy.httpEquiv = "Content-Security-Policy";
-  // Another document in a frame or object would run its own scripts, outside the panel's sandbox.
+  // Framed or object documents would run scripts outside the panel's sandbox.
   policy.content = "script-src 'none'; frame-src 'none'; object-src 'none'";
   page.head.prepend(policy);
   return `<!doctype html>${page.documentElement.outerHTML}`;
@@ -240,13 +233,11 @@ export async function savePage(source: string, url: string, title: string, tempo
   await saveBrowserDownload({ blob: new Blob([page], { type: "text/html" }), name, contentType: "text/html", url, temporary, chosen: true });
 }
 
-/** Save what a link points at, fetched through the panel's proxy so any site works. */
 export async function saveLinkAs(url: string): Promise<void> {
   const temporary = useChatRuntimeStore.getState().incognito;
   const controller = new AbortController();
   const pending = fetchBrowserPage({ url }, controller.signal).then((page) => linkDownload(page, url));
-  // The dialog needs the menu click, which a slow fetch outlasts: ask with the resolved name
-  // when the fetch is quick, else with the URL's.
+  // A slow fetch can outlast the menu click the dialog needs.
   let target: SaveHandle | null | undefined;
   let asked: string | undefined;
   if (asksWhereToSave()) {
@@ -257,7 +248,6 @@ export async function saveLinkAs(url: string): Promise<void> {
       ),
       new Promise<null>((resolve) => setTimeout(() => resolve(null), RESOLVE_BEFORE_ASK_MS)),
     ]);
-    // A link that already failed has nothing to save: report it without asking for a name.
     if (quick && "error" in quick) throw quick.error;
     const name = quick?.download.name ?? fileNameFromUrl(url);
     asked = name;
@@ -265,7 +255,6 @@ export async function saveLinkAs(url: string): Promise<void> {
       if (!(await approved(url, name))) throw new DownloadCancelledError();
       target = await pickSaveTarget(name);
     } catch (error) {
-      // No save after all: stop the fetch, which the backend drops on disconnect.
       controller.abort();
       pending.catch(() => undefined);
       if (isDownloadCancelled(error)) return;
@@ -273,7 +262,7 @@ export async function saveLinkAs(url: string): Promise<void> {
     }
   }
   const download = await pending;
-  // Approved under the address's name: a file that turns out to run code asks again, by its own name.
+  // A file that turns out to run code asks again under its own name.
   if (asked !== undefined && isDangerousDownload(download.name) && !isDangerousDownload(asked)) {
     if (!(await approved(url, download.name))) return;
   }

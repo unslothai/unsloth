@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gated DeltaNet (linear attention) layers sharded by heads under tensor parallelism, gloo CPU, 2 ranks, fp32,
-vs one process: Qwen3.5, Qwen3.5-MoE, Qwen3.8 (Qwen4Exp) and Qwen3-Next (in_proj_qkvz / in_proj_ba grouped per
-key head), 16-bit and bitsandbytes 4-bit, LoRA on every projection. A wrong head split must break parity.
-
-The configs are tiny shrinks of each model type's config, built offline (GQA grouping kept: 2 key heads, 4 value
-heads)."""
-
 import multiprocessing
 import os
 
@@ -29,7 +22,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _load(name):
-    """unsloth/models/<name>.py without importing the unsloth package (which needs a GPU)."""
+    """Importing the unsloth package needs a GPU."""
     full = f"unsloth.models.{name}"
     if full in sys.modules:
         return sys.modules[full]
@@ -63,7 +56,7 @@ _BASE = dict(
     head_dim = 16,
     linear_conv_kernel_dim = 4,
     linear_num_key_heads = 2,
-    linear_num_value_heads = 4,  # two value heads per key head (Qwen3.5 / 3.8 GQA-style grouping)
+    linear_num_value_heads = 4,
     linear_key_head_dim = 16,
     linear_value_head_dim = 16,
     tie_word_embeddings = False,
@@ -75,14 +68,12 @@ _MOE = dict(
     shared_expert_intermediate_size = 32,
 )
 _LAYERS = ["linear_attention", "full_attention", "linear_attention"]
-# arch -> (model_type, config kwargs)
 CONFIGS = {
     "qwen3_5": ("qwen3_5_text", {**_BASE, "num_hidden_layers": 3, "layer_types": _LAYERS}),
     "qwen3_5_moe": (
         "qwen3_5_moe_text",
         {**_BASE, **_MOE, "num_hidden_layers": 3, "layer_types": _LAYERS},
     ),
-    # unsloth/Qwen3.8-Flash-Next's text config shrunk: hyper-connection streams, PLE n-gram table, QSA indexer.
     "qwen3_8": (
         "qwen4_exp_text",
         {
@@ -117,7 +108,7 @@ CONFIGS = {
         {**_BASE, **_MOE, "num_hidden_layers": 3, "layer_types": _LAYERS, "decoder_sparse_step": 1},
     ),
 }
-# 4-bit: bitsandbytes blocks of 64 along in_features, so out_proj needs value_dim / tp = 64.
+# bitsandbytes 4-bit blocks of 64 require out_proj's value_dim / tp = 64.
 FOUR_BIT = {"linear_value_head_dim": 32}
 
 
@@ -135,9 +126,7 @@ def _bnb():
 
 
 def _quantize_linear_attention(model):
-    """Every Linear inside a Gated DeltaNet -> a bitsandbytes NF4 Linear4bit (same bytes in every process)."""
     import bitsandbytes as bnb
-
     for name, module in list(model.named_modules()):
         if not name.endswith("linear_attn"):
             continue
@@ -186,18 +175,16 @@ def build(
     with torch.no_grad():
         for name, p in model.named_parameters():
             if "norm" in name and p.ndim == 1:
-                p.add_(
-                    torch.randn_like(p) * 0.1
-                )  # per-head gated norm weights: their placement matters
+                p.add_(torch.randn_like(p) * 0.1)
             elif name.endswith(("A_log", "dt_bias")):
-                p.add_(
-                    torch.randn_like(p) * 0.5
-                )  # per value head: a wrong head split changes the decay
+                p.add_(torch.randn_like(p) * 0.5)  # A wrong value-head split changes the decay.
             elif name.endswith("conv1d.weight"):
                 p.normal_(0, 0.5)
             elif name.endswith("gate.weight") and p.ndim == 2:
                 p.normal_(0, 0.5)  # routers start at zero: spread the routing
-    if four_bit:
+    if callable(four_bit):
+        four_bit(model)
+    elif four_bit:
         _quantize_linear_attention(model)
     if not lora:
         return model.train()
@@ -205,7 +192,7 @@ def build(
 
     names = {n.rsplit(".", 1)[-1] for n, m in model.named_modules() if "Linear" in type(m).__name__}
     names.discard("lm_head")
-    # Every linear but the QSA indexer (integer top-k, no gradient) and MoE routers (replicated either way).
+    # Skip the QSA indexer (no gradient) and MoE routers (replicated).
     regex = r"^(?!.*\.indexer\.).*\.(" + "|".join(sorted(names - {"gate"})) + r")$"
     torch.manual_seed(seed + 1)
     config = LoraConfig(r = 4, lora_alpha = 8, target_modules = regex, init_lora_weights = False)
@@ -246,8 +233,7 @@ def _train(
 
 
 def _linear_attention_bytes(model):
-    """(this rank's bytes, whole bytes) of the Gated DeltaNet base parameters (4-bit: packed codes). LoRA A of
-    a column projection (B of a row projection) is replicated by design: left out."""
+    """LoRA factors are excluded: some are replicated by design."""
     local = whole = 0
     for name, p in model.named_parameters():
         if ".linear_attn." not in name or "lora_" in name:
@@ -265,7 +251,6 @@ def _linear_attention_bytes(model):
 
 
 def _sharded_projections(model):
-    """{module path: local out / in features} of the Gated DeltaNet projections apply_tensor_parallel took."""
     out = {}
     for name, module in model.named_modules():
         style = module.__dict__.get("_unsloth_tp_style")
@@ -283,9 +268,7 @@ _MODELING = {
 
 
 def _force_conv_module(arch):
-    """Run the Gated DeltaNet convolution as self.conv1d(mixed_qkv), as transformers 4.57 - 5.16 do without
-    causal_conv1d (later versions always call causal_conv1d_fn, whose torch fallback reads only conv1d.weight):
-    the module's in / out channels and groups must then be the local ones. Returns the conv1d call counter."""
+    """Forces self.conv1d, as transformers 4.57 - 5.16 do without causal_conv1d; channels must be local."""
     import importlib
 
     from transformers.activations import ACT2FN
@@ -351,14 +334,10 @@ def _case_parity(
     state = tpn.tp_full_state_dict(model)
     conv_equal = all(torch.equal(state[n], p) for n, p in whole_conv.items())
     tp = _train(model, ids, labels, full = tpn._full)
-    # generate gathers a whole replica (tp_replica): the global head counts and conv1d channels come back.
     kw = dict(input_ids = ids[:1, :5], max_new_tokens = 4, do_sample = False, pad_token_id = 0)
-    # Train mode (no dropout here): bitsandbytes repacks 4-bit weights for its CPU inference kernel in eval
-    # mode, which needs out_features to be a multiple of its block (in_proj_b / in_proj_a have 4 rows).
+    # Train mode: bnb's CPU eval kernel needs 4-bit out_features in whole blocks.
     with torch.no_grad():
         generated = (ref_model.generate(**kw), model.generate(**kw))
-    # Fault injection: rank r keeps contiguous rows of the fused [q, k, v] (Qwen3.5) / treats the per key head
-    # groups of in_proj_qkvz as [q, k, v, z] blocks (Qwen3-Next): heads mismatched across q, k, v and conv1d.
     original = tpn._gdn_parts
 
     def wrong(module, layout):
@@ -382,6 +361,14 @@ def _case_parity(
         "ref": ref,
         "tp": tp,
         "fault": fault,
+        # Packed GGUF: all but out_proj, whose stored columns mix the heads of both ranks.
+        "packed": sorted(
+            {
+                n.split(".")[-2 if ".base_layer" in n else -1]
+                for n, m in model.named_modules()
+                if "weight_packed" in m._parameters
+            }
+        ),
         "regions": sorted({r.kind for r in plan.regions}),
         "linear_regions": sum(r.kind == "linear_attention" for r in plan.regions),
         "sharded": _sharded_projections(model),
@@ -461,11 +448,9 @@ def _check(results, arch, four_bit):
         assert res["linear_regions"] >= 2, res["regions"]
         assert res["sharded"] == expected, res["sharded"]
         local, whole = res["bytes"]
-        # Everything but the per-head gated norm weight (head_v_dim floats, replicated) is split in two.
+        # Only the per-head gated norm weight is replicated.
         assert local < 0.55 * whole, (local, whole)
-        # tp_full_state_dict puts the conv1d channels back in [q, k, v] order.
         assert res["conv_equal"]
-        # generate on a whole replica: the global head counts and conv1d channels are back.
         assert torch.equal(*res["generated"]), res["generated"]
         ref, tp = res["ref"], res["tp"]
         assert tp["losses"] == pytest.approx(ref["losses"], abs = 1e-5, rel = 0), (
@@ -482,7 +467,7 @@ def _check(results, arch, four_bit):
             scale = float(want.abs().max())
             diff = float((tp["grads"][name] - want).abs().max())
             assert diff <= 1e-3 * scale + 1e-9, (rank, name, diff, scale)
-        # A wrong head split runs (same local shapes) but no longer computes the model.
+        # A wrong head split runs (same local shapes) but computes the wrong model.
         assert abs(res["fault"]["losses"][0] - ref["losses"][0]) > 1e-3, (
             res["fault"]["losses"],
             ref["losses"],
@@ -506,7 +491,6 @@ def test_gdn_heads_sharded_4bit_matches_one_process(arch):
 
 @pytest.mark.parametrize("arch", ["qwen3_5", "qwen3_next"])
 def test_gdn_heads_sharded_through_the_conv1d_module(arch):
-    # causal_conv1d unavailable on transformers 4.57 - 5.16: the forward calls self.conv1d(mixed_qkv).
     if not _available(arch):
         pytest.skip(f"transformers has no {CONFIGS[arch][0]}")
     results = _spawn("parity", 2, arch = arch, conv_module = True)
@@ -534,7 +518,7 @@ def test_gdn_plan_shards_by_heads(arch):
         assert parts["in_proj_z"] == ("colwise", (v,))
         assert parts["in_proj_b"] == parts["in_proj_a"] == ("colwise", (4,))
     assert parts["out_proj"] == ("rowwise", (64,))
-    assert [tuple(p) for _, _, p in region.child_params] == [(k, k, v)]  # conv1d channels
+    assert [tuple(p) for _, _, p in region.child_params] == [(k, k, v)]
     assert region.head_params == ["A_log", "dt_bias"]
     assert [name for name, _ in region.norms] == ["norm"]
 

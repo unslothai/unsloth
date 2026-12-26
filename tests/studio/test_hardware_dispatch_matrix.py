@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Unsloth hardware dispatch matrix: spoofs platform/torch/mlx per PROFILES to exercise CUDA/ROCm/XPU/MLX/CPU paths without real hardware."""
 
 from __future__ import annotations
 
@@ -148,8 +147,6 @@ PROFILE_IDS = [p.name for p in PROFILES]
 
 @pytest.fixture
 def spoof_hardware(monkeypatch):
-    """Return a function that applies a HardwareProfile to the live process; monkeypatch cleans up on exit."""
-
     def _apply(profile: HardwareProfile) -> None:
         import platform
         import torch
@@ -204,8 +201,7 @@ def spoof_hardware(monkeypatch):
             fake_mlx.core = fake_mlx_core
             monkeypatch.setitem(sys.modules, "mlx", fake_mlx)
             monkeypatch.setitem(sys.modules, "mlx.core", fake_mlx_core)
-            # detect_hardware gates MLX via utils.mlx_repair (real mlx_lm/mlx_vlm dists); stub both
-            # entry points, since the gate reads the blocker list too.
+            # detect_hardware gates MLX via utils.mlx_repair, reading blockers too; stub both.
             if str(STUDIO_BACKEND) not in sys.path:
                 sys.path.insert(0, str(STUDIO_BACKEND))
             import utils.mlx_repair as _mlx_repair  # type: ignore
@@ -250,7 +246,7 @@ def spoof_hardware(monkeypatch):
 
 
 def _evaluate_unsloth_is_mlx_gate() -> bool:
-    """Re-evaluate the exact expression from unsloth/__init__.py:20-24."""
+    """Mirrors unsloth/__init__.py:20-24."""
     import importlib.util
     import platform
 
@@ -262,7 +258,6 @@ def _evaluate_unsloth_is_mlx_gate() -> bool:
 
 
 def _import_studio_hardware_module():
-    """Lazy-load Unsloth's hardware module under the bare-imports layout."""
     if str(STUDIO_BACKEND) not in sys.path:
         sys.path.insert(0, str(STUDIO_BACKEND))
     sys.modules.pop("utils.hardware.hardware", None)
@@ -274,7 +269,6 @@ def _import_studio_hardware_module():
 
 @pytest.mark.parametrize("profile", PROFILES, ids = PROFILE_IDS)
 def test_unsloth_is_mlx_gate_matches_profile(profile, spoof_hardware):
-    """The _IS_MLX expression in unsloth/__init__.py flips correctly per profile."""
     spoof_hardware(profile)
     actual = _evaluate_unsloth_is_mlx_gate()
     assert actual is profile.expect_is_mlx, (
@@ -285,7 +279,6 @@ def test_unsloth_is_mlx_gate_matches_profile(profile, spoof_hardware):
 
 @pytest.mark.parametrize("profile", PROFILES, ids = PROFILE_IDS)
 def test_studio_detect_hardware_matches_profile(profile, spoof_hardware):
-    """Unsloth's detect_hardware() routes to the right DeviceType per profile."""
     spoof_hardware(profile)
     hw = _import_studio_hardware_module()
     detected = hw.detect_hardware()
@@ -301,7 +294,6 @@ def test_studio_detect_hardware_matches_profile(profile, spoof_hardware):
 
 @pytest.mark.parametrize("profile", PROFILES, ids = PROFILE_IDS)
 def test_studio_is_apple_silicon_matches_profile(profile, spoof_hardware):
-    """Unsloth's is_apple_silicon() helper agrees with platform spoof."""
     spoof_hardware(profile)
     hw = _import_studio_hardware_module()
     assert hw.is_apple_silicon() is profile.expect_apple_silicon, (
@@ -311,7 +303,6 @@ def test_studio_is_apple_silicon_matches_profile(profile, spoof_hardware):
 
 
 def test_cuda_takes_priority_over_mlx_when_both_available(spoof_hardware):
-    """CUDA wins over MLX when both available: canary against GPU users being routed to MLX after refactors."""
     profile = HardwareProfile(
         name = "cuda_plus_mlx",
         system = "Darwin",
@@ -332,7 +323,6 @@ def test_cuda_takes_priority_over_mlx_when_both_available(spoof_hardware):
 
 
 def test_xpu_takes_priority_over_mlx_when_both_available(spoof_hardware):
-    """XPU is selected over MLX in the dispatch order."""
     profile = HardwareProfile(
         name = "xpu_plus_mlx",
         system = "Darwin",
@@ -352,12 +342,11 @@ def test_xpu_takes_priority_over_mlx_when_both_available(spoof_hardware):
     assert hw.detect_hardware() == hw.DeviceType.XPU
 
 
-# The loader upgrades "sequential" to the "unsloth" planner under UNSLOTH_AUTO_DEVICE_MAP=1.
-# Safe because multi-GPU uses "balanced" and single-GPU runs in a narrowed worker.
+# Upgrading "sequential" to "unsloth" is safe: multi-GPU uses "balanced", single-GPU a narrowed worker.
 
 
-def _loader_device_map_helpers():
-    """Reads loader_utils via ast, not import, since importing it pulls the CUDA chain the spoofs mimic."""
+def _loader_device_map_helpers(monkeypatch):
+    """Read via ast: importing loader_utils pulls the CUDA chain the spoofs mimic."""
     import ast as _ast
 
     source = (REPO_ROOT / "unsloth" / "models" / "loader_utils.py").read_text(encoding = "utf-8")
@@ -398,10 +387,8 @@ def _loader_device_map_helpers():
                 "_SIZE_UNITS",
             ):
                 exec(_ast.get_source_segment(source, node), namespace)
-        sys.modules.pop("unsloth_zoo.device_map_planner", None)
-        sys.modules["unsloth_zoo.device_map_planner"] = types.ModuleType(
-            "unsloth_zoo.device_map_planner"
-        )
+        name = "unsloth_zoo.device_map_planner"
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
         return namespace
 
     return build
@@ -413,7 +400,6 @@ def _loader_device_map_helpers():
 def test_studio_placement_survives_the_loader_opt_in(
     profile, gpu_ids, opt_in, spoof_hardware, monkeypatch
 ):
-    """A multi-GPU ask must never come back as 'sequential', which fills cuda:0 first."""
     spoof_hardware(profile)
     hw = _import_studio_hardware_module()
 
@@ -430,7 +416,7 @@ def test_studio_placement_survives_the_loader_opt_in(
 
     # The worker narrows CUDA_VISIBLE_DEVICES before torch initialises.
     visible = len(gpu_ids) if gpu_ids else 1
-    loader = _loader_device_map_helpers()(visible)
+    loader = _loader_device_map_helpers(monkeypatch)(visible)
 
     resolved = loader["resolve_unsloth_device_map"](
         loader["requested_device_map"](device_map), "unsloth/Qwen3-0.6B"
@@ -444,7 +430,6 @@ def test_studio_placement_survives_the_loader_opt_in(
 
 @pytest.mark.parametrize("profile", PROFILES, ids = PROFILE_IDS)
 def test_studio_never_speaks_the_planning_sentinel(profile, spoof_hardware):
-    """get_device_map must never return the 'unsloth' sentinel; its fallback 'sequential' fills cuda:0."""
     spoof_hardware(profile)
     hw = _import_studio_hardware_module()
     answers = {hw.get_device_map(None), hw.get_device_map([])}

@@ -25,15 +25,11 @@ const INITIAL: HfPaginatedState<never> = {
   hasMore: false,
   error: null,
 };
-// listModels returns up to 500 per fetch, so a larger batch just walks the in-memory page.
 const BATCH = 48;
 export const MAX_RAW_ITEMS_PER_BATCH = BATCH * 4;
 type BusyKind = "initial" | "more";
 
-/**
- * Min gap between fetchMore() calls, since sibling observers can fire in one tick. A blocked
- * call queues a trailing-edge fire so starved filters keep paginating.
- */
+/** Calls blocked by this gap queue a trailing fire, or filters starve. */
 const MIN_FETCH_INTERVAL_MS = 350;
 
 // Mirrors the modelInfo TTL in hf-cache.ts.
@@ -53,7 +49,7 @@ export async function pullBatch<T>(
       return { items, done: true, scanned };
     }
     scanned += 1;
-    // A throw from mapItem means skip; letting it out kills the generator on the same row every restart.
+    // A throw from mapItem must not escape: it kills the generator on every restart.
     let mapped: T | null = null;
     try {
       mapped = mapItem(result.value);
@@ -71,7 +67,7 @@ function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === "AbortError";
 }
 
-// The SDK message includes the request URL, which carries the user's search query.
+// SDK errors include the URL with the user's query.
 function hubErrorText(err: unknown, fallback: string): string {
   return err instanceof Error
     ? sanitizeHubErrorMessage(err.message)
@@ -98,7 +94,6 @@ export function useHubPaginatedSearch<T>(
   const revalidatingRef = useRef(false);
   const pageAfterRefreshRef = useRef(false);
   const fetchMoreRef = useRef<() => boolean>(() => false);
-  // A thrown async generator is closed, so a failed page can only be restarted.
   const iterDeadRef = useRef(false);
   const queryKey = useMemo(
     () => ({ createIter, mapItem, retryNonce }),
@@ -117,18 +112,17 @@ export function useHubPaginatedSearch<T>(
   const versionRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
 
-  // Restart only when the query identity changes, never on `enabled`, so tab switches stay instant.
+  // Never restart on `enabled`, so tab switches stay instant.
   const loadedFactoryRef = useRef<typeof createIter | null>(null);
   const loadedMapItemRef = useRef<typeof mapItem | null>(null);
   const loadedNonceRef = useRef(-1);
   const loadedAtRef = useRef(0);
 
-  // Synchronous guard set before any setState so back-to-back calls cannot both pass.
+  // Set before any setState so back-to-back calls cannot both pass.
   const busyRef = useRef(false);
   const busyKindRef = useRef<BusyKind | null>(null);
   const busyTokenRef = useRef(0);
   const lastFireAtRef = useRef(0);
-  // Trailing-edge fire so a time-gated request is not lost when no later event re-triggers.
   const trailingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const queuedAfterBusyRef = useRef(false);
   const queuedWhileHiddenRef = useRef(false);
@@ -168,7 +162,6 @@ export function useHubPaginatedSearch<T>(
         busyRef.current = false;
         busyKindRef.current = null;
       }
-      // Keep `error` so disabling the feed does not erase why the last attempt failed.
       setState((prev) =>
         prev.isLoading || prev.isLoadingMore
           ? {
@@ -190,7 +183,6 @@ export function useHubPaginatedSearch<T>(
     if (sameQuery && fresh && iterRef.current !== null) {
       return;
     }
-    // A stale refresh keeps its rows until the new page lands; clearing them flashed the list.
     const revalidate =
       sameQuery &&
       stateRef.current.queryKey === queryKey &&
@@ -242,7 +234,6 @@ export function useHubPaginatedSearch<T>(
       })
       .catch((err) => {
         if (versionRef.current !== v || isAbortError(err)) return;
-        // Keep the rows; fetchMore reruns it.
         if (revalidate) {
           iterDeadRef.current = true;
           staleFailedRef.current = true;
@@ -263,8 +254,7 @@ export function useHubPaginatedSearch<T>(
           busyRef.current = false;
           busyKindRef.current = null;
           revalidatingRef.current = false;
-          // A refresh changes no loading flag, so a sentinel already in view would not ask again.
-          // A failed one retries once from a sentinel's request; the page waits for one that lands.
+          // A refresh flips no loading flag, so the in-view sentinel won't re-ask.
           const owed = refreshed && pageAfterRefreshRef.current;
           if (revalidate && (queuedAfterBusyRef.current || owed)) {
             queuedAfterBusyRef.current = false;
@@ -308,7 +298,7 @@ export function useHubPaginatedSearch<T>(
       return false;
     }
 
-    // A thrown generator would return done and clear hasMore, swallowing the error; only restart resumes.
+    // A thrown generator reports done, hiding the error; restart it.
     if (iterDeadRef.current) {
       queuedAfterBusyRef.current = false;
       queuedWhileHiddenRef.current = false;
@@ -381,7 +371,6 @@ export function useHubPaginatedSearch<T>(
       .catch((err) => {
         if (versionRef.current !== v || isAbortError(err)) return;
         shouldScheduleFollowUp = false;
-        // Keep rows and hasMore so the footer survives; continuing needs a restart.
         iterDeadRef.current = true;
         setState((prev) => ({
           ...prev,

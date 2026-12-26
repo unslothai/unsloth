@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""transformers 5.25 removed FalconMambaMixer's fused `mamba_inner_fn` branch, but its forward still computes
-``self.dt_proj.weight @ time_step`` (JambaMambaMixer too). The Mamba LoRA patch only engaged on mixers that call
-a fused kernel, so a LoRA adapter on dt_proj was silently skipped: unmerged logits stopped matching the merged
-model and the adapter got no gradient."""
-
 import importlib.util
 import pathlib
 import sys
@@ -21,7 +16,6 @@ _FIX = pathlib.Path(__file__).resolve().parents[1] / "unsloth" / "models" / "_ma
 
 @pytest.fixture(autouse = True)
 def _restore_mixer_classes(monkeypatch):
-    # Undo the patch's class and module edits so later test files see stock mixers.
     classes = [modeling.FalconMambaMixer]
     try:
         from transformers.models.jamba import modeling_jamba as jamba

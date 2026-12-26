@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The scripts only report UNSLOTH_LLAMA_CPP_BACKEND; install_llama_prebuilt.py reads it."""
-
 import os
 import re
 import shutil
@@ -30,7 +28,7 @@ def _backend_block() -> str:
 
 
 def _run(value: str | None, system: str = "Linux") -> tuple[list[str], str]:
-    # Pass the value via env so whitespace survives; stub the setup.sh log helpers.
+    # Pass the value via env so whitespace survives.
     env = {
         k: v
         for k, v in os.environ.items()
@@ -119,8 +117,7 @@ def test_backend_unknown_warns(value):
 
 @_SKIP_NO_BASH
 def test_arm64_recovery_uses_transient_cpu_fallback():
-    # The arm64 Linux GPU-build recovery must stay transient (--cpu-fallback), never
-    # the persisted --force-cpu, so a later update can still heal to a GPU bundle (#6097).
+    # The arm64 recovery must use --cpu-fallback, never persisted --force-cpu, so updates can heal (#6097).
     text = _SETUP_SH.read_text(encoding = "utf-8")
     m = re.search(r"_ARM64_CPU_CMD=\((.*?)\)", text, re.DOTALL)
     assert m, "arm64 CPU recovery command not found in setup.sh"
@@ -130,7 +127,7 @@ def test_arm64_recovery_uses_transient_cpu_fallback():
 
 
 def test_ordinary_prebuilt_failure_does_not_re_derive_the_backend():
-    # An unhonoured request (env or marker) exits 5 and fails closed; exit 2 means no concrete backend.
+    # An unhonoured request exits 5 and fails closed; exit 2 means no concrete backend.
     sh = _SETUP_SH.read_text(encoding = "utf-8")
     failure = sh.index('step "llama.cpp" "prebuilt install failed"')
     branch = sh[failure : sh.index("_NEED_LLAMA_SOURCE_BUILD=true", failure)]
@@ -184,7 +181,6 @@ def test_explicit_backend_source_build_fails_closed():
 
 
 def test_force_compile_sets_need_source_build_before_backend_guard():
-    # The source-build state must be set before the explicit-backend guard runs.
     sh = _SETUP_SH.read_text(encoding = "utf-8")
     force_compile_set = sh.index(
         'if [ "$_LLAMA_FORCE_COMPILE" = "1" ]; then\n    _NEED_LLAMA_SOURCE_BUILD=true'

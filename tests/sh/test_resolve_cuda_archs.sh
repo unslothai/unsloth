@@ -1,6 +1,5 @@
 #!/bin/bash
-# _resolve_cuda_archs() from studio/setup.sh: compute_cap text to a deduped ';' arch list;
-# empty means a CPU build, and an explicit override wins.
+# SPDX-License-Identifier: AGPL-3.0-only
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

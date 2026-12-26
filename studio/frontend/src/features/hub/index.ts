@@ -140,6 +140,7 @@ export {
   removeScanFolderFromStore,
   setScanFolderRecursive,
   revalidateScanFolders,
+  useScanFolderList,
   useScanFolders,
   type AddScanFolderResult,
   type ScanFoldersState,

@@ -1,20 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Muse Spark Open GGUFs (arch ``muse-spark``) load the right files, sampling and effort.
-
-- Sampling: the model card recommends temperature 1.0, top_p 1.0 and no top-k cutoff.
-  Without a family entry every id fell through to ``default.yaml`` (0.7 / 0.95 / min_p 0.01).
-  top_k is stored as -1 ("disabled"), which the llama-server payload sends as 0.
-- Reasoning: the template's ``reasoning_effort`` accepts only low / medium / high / xhigh
-  (default xhigh) and ``raise_exception``s on anything else. Studio forwarded the OpenAI
-  ``none`` sentinel as-is, and ``max`` reached the template from the default-effort path,
-  so both failed the render. The model cannot turn reasoning off, so ``none`` and
-  ``minimal`` take the smallest budget and ``max`` the largest.
-- Files: eight split quant folders plus a root ``imatrix_unsloth.gguf``, which must never
-  be offered as a variant or picked as the model.
-"""
-
 from __future__ import annotations
 
 import json
@@ -54,8 +40,6 @@ def _model_info(files):
         sha = "0" * 40,
     )
 
-
-# ---------------------------------------------------------------- sampling
 
 EXPECTED_SAMPLING = {
     "temperature": 1.0,
@@ -107,9 +91,6 @@ def test_neighbouring_families_are_untouched():
     assert load_inference_config("unsloth/gemma-2-9b-it")["top_k"] == 64
 
 
-# ---------------------------------------------------------------- files
-
-
 def test_variant_menu_lists_exactly_the_eight_quants(monkeypatch):
     from utils.models import model_config
 
@@ -148,8 +129,6 @@ def test_imatrix_is_never_picked_as_the_model(tmp_path):
     assert model_config.detect_gguf_model(str(tmp_path / "imatrix_unsloth.gguf")) is None
     assert model_config.detect_gguf_model(str(tmp_path)) is None
 
-
-# ---------------------------------------------------------------- reasoning
 
 # Shipped template verbatim, covering effort handling and the self-channel opener.
 MUSE_TEMPLATE = """

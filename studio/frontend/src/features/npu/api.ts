@@ -47,9 +47,8 @@ export interface NpuStatus {
   loaded_model: string | null;
   context_length: number | null;
   loading_model: string | null;
-  /** Installed runtime versions; absent from servers that predate them. */
+  /** Installed runtime versions; absent from older servers. */
   versions?: { lemonade: string | null; fastflowlm: string | null };
-  /** About how much memory this PC can give the NPU, in GB; null when unknown. */
   memory_window_gb?: number | null;
 }
 
@@ -65,29 +64,24 @@ export interface NpuModel {
   supports_tools: boolean;
   max_context_length: number | null;
   resume_percent: number | null;
-  /** FastFlowLM's Hugging Face repo (owner/name) and revision; absent from older servers. */
   hf_repo?: string | null;
   hf_revision?: string | null;
-  /** Size plus load overhead, in GB. */
   memory_needed_gb?: number | null;
-  /** false when the model is larger than the NPU memory window; null when unknown. */
   fits_memory?: boolean | null;
-  /** A Q4NX folder converted on the Export page; absent from servers that predate them. */
   local?: NpuLocalModel | null;
-  /** The Lemonade recipe serving it: "flm" (FastFlowLM) or "ryzenai-llm" (ONNX Runtime GenAI). */
+  /** "flm" is FastFlowLM, "ryzenai-llm" is ONNX Runtime GenAI. */
   recipe?: string | null;
-  /** "hybrid" for an ONNX model that prefills on the NPU and decodes on the iGPU. */
+  /** "hybrid": ONNX prefills on NPU, decodes on iGPU. */
   execution?: "npu" | "hybrid" | null;
 }
 
 export const NPU_ONNX_RECIPE = "ryzenai-llm";
 
-/** Whether AMD's ONNX Runtime GenAI serves it, so FastFlowLM's settings do not apply. */
+/** FastFlowLM's settings do not apply to ONNX models. */
 export function isNpuOnnxModel(model: Pick<NpuModel, "recipe">): boolean {
   return model.recipe === NPU_ONNX_RECIPE;
 }
 
-/** Where the model runs, as rows show it: "NPU", or "NPU + iGPU" for an ONNX hybrid model. */
 export function npuEngineLabel(
   model: Pick<NpuModel, "recipe" | "execution">,
 ): string {
@@ -126,7 +120,6 @@ export function npuRowsFor(
     .sort((a, b) => npuRank(a.checkpoint) - npuRank(b.checkpoint));
 }
 
-// The popular NPU models, pinned first in every NPU list; the backend's order follows.
 const NPU_POPULAR = [
   "qwen3.6-moe:35b-a3b",
   "qwen3.8-mtp:27b",
@@ -169,12 +162,11 @@ export function npuSizeLabel(sizeGb: number | null): string | null {
     : `${sizeGb.toFixed(1)} GB`;
 }
 
-/** Row tag for a model the backend says is larger than the NPU memory window. */
 export function npuMemoryTag(model: NpuModel): string | null {
   return model.fits_memory === false ? "May not fit NPU memory" : null;
 }
 
-/** The full warning for such a model, or null. It only warns: the window is an estimate. */
+/** Only warns: the memory window is an estimate. */
 export function npuMemoryWarning(
   model: NpuModel,
   status: Pick<NpuStatus, "memory_window_gb">,
@@ -188,7 +180,7 @@ export function npuMemoryWarning(
   return `Needs about ${Math.round(needed)} GB of NPU memory; this PC can give the NPU about ${Math.round(window)} GB.`;
 }
 
-/** FastFlowLM pins repos by branch, which moves; only a commit revision matches the hash-checked files. */
+/** FastFlowLM pins by branch, which moves; only a commit matches the hashed files. */
 export function npuReadmeNote(model: NpuModel): string | null {
   return model.hf_repo && !/^[0-9a-f]{40}$/i.test(model.hf_revision ?? "")
     ? "Latest on Hugging Face (may be newer than the installed files)"
@@ -214,7 +206,7 @@ export function npuRowDetails(model: NpuModel): string[] {
 export function npuRowTooltip(model: NpuModel): string | null {
   if (!model.local) return null;
   const { folder, problem } = model.local;
-  // A folder saved outside the exports root comes as its full path.
+  // A folder outside the exports root comes as a full path.
   const where = /^(\/|[A-Za-z]:\/)/.test(folder) ? folder : `exports/${folder}`;
   return problem
     ? translate("composerModelPicker.npu.cantLoad", { folder, problem })
@@ -227,7 +219,7 @@ export function npuDeleteDescription(model: NpuModel): string {
   );
 }
 
-/** Rehashing kept files before a resume, or Lemonade registering the files after the download. */
+/** "verifying" rehashes kept files; "finishing" is Lemonade registering them. */
 export type NpuDownloadPhase = "verifying" | "finishing";
 
 const NPU_PROGRESS = {

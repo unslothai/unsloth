@@ -8,10 +8,9 @@ import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 
-// Below the unload request budget; restored legacy recipes may be longer.
+// Stays under the unload request budget.
 export const NEGATIVE_PROMPT_MAX_LENGTH = 20_000;
 
-// Prompt boxes: scrollbar inset from the corners.
 export const PROMPT_BOX_CLASS = "image-prompt-box rounded-xl";
 
 export function NegativePromptField({
@@ -42,7 +41,7 @@ export function NegativePromptField({
         </button>
         <button
           type="button"
-          // The labelled button above is the accessible toggle; this is decoration.
+          // Decorative: the button above is the accessible toggle.
           aria-hidden={true}
           tabIndex={-1}
           onClick={() => onOpenChange(!open)}

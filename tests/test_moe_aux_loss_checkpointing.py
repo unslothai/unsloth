@@ -1,16 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""MoE aux loss keeps its gradient under "unsloth" GC: reentrant GC's no_grad pass dropped it, so non-reentrant is used."""
-
 import pytest
 
 from real_accelerator import (
     has_real_accelerator,
-)  # tests/_shared, on sys.path via tests/conftest.py
+)
 
 torch = pytest.importorskip("torch")
-# The CPU shards run gpu-marked tests too; the recorded real-accelerator answer is the gate the CUDA spoof cannot flip.
+# The CUDA spoof cannot flip has_real_accelerator() on CPU shards.
 pytestmark = [
     pytest.mark.gpu,
     pytest.mark.skipif(
@@ -57,7 +55,7 @@ def _grads(repo, gc):
             if "lora_B" in name:
                 p.copy_((torch.randn(p.shape, generator = generator) * 0.02).to(p.dtype))
     ids = torch.randint(10, 1000, (2, 48), generator = torch.Generator().manual_seed(2)).cuda()
-    # The first forward asking for router logits switches checkpointing to non-reentrant: count after it.
+    # The first router-logits forward makes GC non-reentrant, so count after it.
     with torch.no_grad():
         model(input_ids = ids, output_router_logits = True)
     calls = [0]

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""float8_training on a real fp8 GPU: token counts not divisible by 16 train in eager and compiled mode,
-an offloaded (CPU) embedding does not block CUDA-linear conversion."""
-
 from __future__ import annotations
 
 import importlib.util

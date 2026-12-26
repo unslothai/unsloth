@@ -30,7 +30,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 @pytest.fixture(scope = "module")
 def url():
-    # Module scope: a stale connection is reused only for the same origin, so all tests must share this server.
+    # Stale connections are reused only per origin, so all tests must share this server.
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     threading.Thread(target = server.serve_forever, daemon = True).start()
     yield f"http://127.0.0.1:{server.server_port}/"

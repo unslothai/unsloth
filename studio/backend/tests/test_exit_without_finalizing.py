@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Skip interpreter finalization, but still finish what a normal exit finishes: threads, atexit hooks, stdout."""
+"""Exit skips finalization but must still finish threads, atexit hooks and stdout."""
 
 import subprocess
 import sys

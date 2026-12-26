@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A VirusTotal delta must report regressions and treat unmeasurable results as VOID, not clean."""
-
 from __future__ import annotations
 
 import copy
@@ -35,7 +33,6 @@ def _baseline():
 
 
 def test_the_baseline_hash_is_the_file_the_reporter_ran() -> None:
-    """The baseline SHA-256 is recomputed from install.ps1 in git history, not copied from an issue."""
     # Shape check is unconditional: the git half below skips on the shallow clones CI uses.
     assert len(vtd.BASELINE_SHA256) == 64, "the baseline is not a SHA-256"
     assert all(
@@ -62,7 +59,6 @@ def test_the_baseline_hash_is_the_file_the_reporter_ran() -> None:
 
 
 def test_the_recorded_baseline_note_matches_the_fixture() -> None:
-    """Prose note and fixture must state the same fact, since readers may trust either one."""
     baseline = _baseline()
     assert baseline.sigma_total == 17
     assert baseline.sigma == {"high": 1, "medium": 11, "low": 5}
@@ -82,7 +78,6 @@ def test_a_new_high_severity_sigma_rule_is_worse() -> None:
 
 
 def test_a_different_engine_flagging_is_worse_even_at_the_same_count() -> None:
-    """A count-only comparison misses an engine swap; a new engine flagging must count as worse."""
     payload = copy.deepcopy(vtd._BASELINE_FIXTURE)
     payload["data"]["attributes"]["last_analysis_results"] = {
         "Microsoft": {"category": "malicious", "result": "Trojan:Script/Wacatac.B!ml"},
@@ -105,9 +100,7 @@ def test_a_new_yara_hit_is_worse() -> None:
 
 
 def test_severity_is_compared_per_bucket_and_not_in_total() -> None:
-    """Compare per bucket: a total would misjudge high-for-lows trades in either direction."""
     payload = copy.deepcopy(vtd._BASELINE_FIXTURE)
-    # 17 rules before, 17 after, but one medium became a high.
     payload["data"]["attributes"]["sigma_analysis_stats"] = {"high": 2, "medium": 10, "low": 5}
     delta = vtd.compare(_baseline(), _snap(payload))
     assert delta.exit_code() == 2
@@ -115,7 +108,6 @@ def test_severity_is_compared_per_bucket_and_not_in_total() -> None:
 
 
 def test_trading_a_high_for_several_lows_is_the_improvement_the_comment_claims() -> None:
-    """Trading a high for several lows must pass; per-bucket comparison cannot express a trade."""
     payload = copy.deepcopy(vtd._BASELINE_FIXTURE)
     payload["data"]["attributes"]["sigma_analysis_stats"] = {"high": 0, "medium": 11, "low": 8}
     delta = vtd.compare(_baseline(), _snap(payload))
@@ -126,7 +118,6 @@ def test_trading_a_high_for_several_lows_is_the_improvement_the_comment_claims()
 
 
 def test_a_low_traded_for_a_high_is_still_a_regression() -> None:
-    """The reverse of the trade above, which a total would have called an improvement."""
     payload = copy.deepcopy(vtd._BASELINE_FIXTURE)
     payload["data"]["attributes"]["sigma_analysis_stats"] = {"high": 2, "medium": 11, "low": 0}
     delta = vtd.compare(_baseline(), _snap(payload))
@@ -135,7 +126,7 @@ def test_a_low_traded_for_a_high_is_still_a_regression() -> None:
 
 
 def test_a_baseline_with_no_engine_verdicts_is_void_like_the_candidate() -> None:
-    """A baseline with no engine verdicts must be VOID, or every finding reads as newly introduced."""
+    """A baseline with no engine verdicts must be VOID, or every finding reads as new."""
     empty = {
         "data": {"attributes": {"size": 1, "last_analysis_stats": {}, "last_analysis_results": {}}}
     }
@@ -155,7 +146,6 @@ def test_a_clear_improvement_passes_and_is_named() -> None:
 
 
 def test_an_unmoved_engine_verdict_is_reported_as_unchanged() -> None:
-    """Cloud verdict is not recomputed on deletion; an unchanged verdict is not a clean bill."""
     payload = copy.deepcopy(vtd._BASELINE_FIXTURE)
     payload["data"]["attributes"]["sigma_analysis_stats"] = {"medium": 4}
     delta = vtd.compare(_baseline(), _snap(payload))
@@ -173,7 +163,6 @@ def test_an_unknown_candidate_hash_is_void() -> None:
 
 
 def test_a_known_but_never_analysed_file_is_void() -> None:
-    """The subtle one. Zero engine verdicts is not sixty engines clearing the file."""
     payload = {
         "data": {"attributes": {"size": 1, "last_analysis_stats": {}, "last_analysis_results": {}}}
     }
@@ -213,7 +202,6 @@ def test_the_self_test_passes() -> None:
 
 
 def test_the_self_test_can_fail() -> None:
-    """A control that cannot fail is decoration."""
     original = vtd.compare
     try:
         vtd.compare = lambda base, cand: vtd.Delta()
@@ -225,7 +213,6 @@ def test_the_self_test_can_fail() -> None:
 
 @pytest.mark.parametrize("raw", [None, [], "high", {"high": "two"}, {"high": True}])
 def test_the_sigma_parser_survives_a_schema_change(raw) -> None:
-    """The sigma parser must survive schema change: VirusTotal has renamed and added buckets."""
     assert vtd.parse_sigma(raw) == {}
 
 
@@ -262,7 +249,6 @@ def test_the_tool_has_no_upload_path_at_all() -> None:
 
 
 def test_the_workflow_reads_the_secret_this_repository_actually_has() -> None:
-    """The workflow must read the VIRUS_TOTAL_API_TOKEN secret, since a misnamed one voids every run."""
     import yaml as _yaml
 
     workflow = REPO / ".github" / "workflows" / "virustotal-installer-delta.yml"
@@ -285,7 +271,6 @@ def test_the_workflow_reads_the_secret_this_repository_actually_has() -> None:
 
 
 def test_two_rulesets_sharing_a_rule_name_stay_distinct() -> None:
-    """YARA hits are keyed by ruleset and rule name, as rule names repeat across rulesets."""
     parsed = vtd.parse_yara(
         [
             {"ruleset_name": "set_a", "rule_name": "SUSP_Script"},
@@ -309,7 +294,6 @@ def test_two_rulesets_sharing_a_rule_name_stay_distinct() -> None:
 
 
 def test_third_party_text_cannot_break_the_job_summary() -> None:
-    """Engine and rule names must go through virustotal_scan._md_text before reaching the job summary."""
     payload = copy.deepcopy(vtd._BASELINE_FIXTURE)
     payload["data"]["attributes"]["last_analysis_results"] = {
         "Evil|Engine": {"category": "malicious", "result": "x | y\n| broken | row |<img src=x>"},
@@ -326,7 +310,6 @@ def test_third_party_text_cannot_break_the_job_summary() -> None:
 
 
 def test_an_overridden_baseline_is_not_labelled_as_the_recorded_one() -> None:
-    """Overridden baselines must not carry the recorded install.ps1 label, or scores are misattributed."""
     # The real recorded hash: the label is chosen by comparing against it.
     real = _snap(copy.deepcopy(vtd._BASELINE_FIXTURE), "baseline", vtd.BASELINE_SHA256)
     recorded = vtd.render(real, _snap(copy.deepcopy(vtd._BASELINE_FIXTURE)), vtd.Delta())
@@ -341,8 +324,6 @@ def test_an_overridden_baseline_is_not_labelled_as_the_recorded_one() -> None:
 
 
 def test_a_spent_deadline_becomes_a_void_row_and_not_a_crash() -> None:
-    """A spent deadline raises TimeoutError, not RuntimeError, so fetch must catch it to void the row."""
-
     class _Expired:
         def request(self, *args, **kwargs):
             raise TimeoutError("deadline reached before GET /files/x")
@@ -353,7 +334,6 @@ def test_a_spent_deadline_becomes_a_void_row_and_not_a_crash() -> None:
 
 
 def test_a_renamed_sigma_bucket_is_not_silently_dropped() -> None:
-    """parse_sigma must keep unrecognised buckets, since a rule in a renamed bucket would vanish."""
     assert vtd.parse_sigma({"informational": 3}) == {
         "informational": 3
     }, "an unrecognised severity bucket is still dropped by the parser"
@@ -369,7 +349,6 @@ def test_a_renamed_sigma_bucket_is_not_silently_dropped() -> None:
 
 
 def test_an_unranked_bucket_never_overrides_the_ordered_tradeoff() -> None:
-    """An unranked bucket that did not move must not turn a high-for-lows trade into a regression."""
     base_payload = copy.deepcopy(vtd._BASELINE_FIXTURE)
     base_payload["data"]["attributes"]["sigma_analysis_stats"] = {
         "high": 1,
@@ -387,7 +366,6 @@ def test_an_unranked_bucket_never_overrides_the_ordered_tradeoff() -> None:
 
 
 def test_engines_that_answered_in_a_newer_bucket_still_count() -> None:
-    """ScanStats.total must count the type-unsupported and failure buckets, or engines go uncounted."""
     payload = copy.deepcopy(vtd._BASELINE_FIXTURE)
     stats = payload["data"]["attributes"]["last_analysis_stats"]
     before = vtd.snapshot_from_payload("candidate", "b" * 64, payload).total_engines
@@ -406,7 +384,6 @@ def test_engines_that_answered_in_a_newer_bucket_still_count() -> None:
 
 
 def test_a_non_numeric_bucket_cannot_inflate_the_engine_count() -> None:
-    """VirusTotal sends counts; a bool or a string in that position must not add one each."""
     payload = copy.deepcopy(vtd._BASELINE_FIXTURE)
     clean = vtd.snapshot_from_payload("candidate", "b" * 64, payload).total_engines
     payload["data"]["attributes"]["last_analysis_stats"]["weird"] = True
@@ -415,7 +392,7 @@ def test_a_non_numeric_bucket_cannot_inflate_the_engine_count() -> None:
 
 
 def test_an_engine_that_did_not_answer_has_not_cleared_us() -> None:
-    """An engine absent from the results has not cleared the file, so absence must not read as clean."""
+    """An engine absent from the results must not read as having cleared the file."""
     base_payload = copy.deepcopy(vtd._BASELINE_FIXTURE)
     base_payload["data"]["attributes"]["last_analysis_results"] = {
         "Skyhigh": {"category": "malicious", "result": "BehavesLike.PS.Suspicious.gr"},
@@ -423,7 +400,6 @@ def test_an_engine_that_did_not_answer_has_not_cleared_us() -> None:
     }
     baseline = _snap(base_payload, "baseline", "a" * 64)
 
-    # Skyhigh did not run on the candidate at all.
     silent = copy.deepcopy(vtd._BASELINE_FIXTURE)
     silent["data"]["attributes"]["last_analysis_results"] = {
         "Microsoft": {"category": "undetected", "result": None},
@@ -448,12 +424,7 @@ def test_an_engine_that_did_not_answer_has_not_cleared_us() -> None:
     "category", ["timeout", "confirmed-timeout", "failure", "type-unsupported"]
 )
 def test_an_inconclusive_result_does_not_clear_a_prior_detection(category: str) -> None:
-    """An engine that timed out has not cleared us any more than one that never ran.
-
-    The responder set was built on the truthiness of `category`, so these four entries counted as
-    answers while `parse_detections` correctly excluded them from the flagging list. The engine then
-    appeared in neither set and was reported as having stopped flagging the candidate.
-    """
+    """An inconclusive result, such as a timeout, must not clear a prior detection."""
     base_payload = copy.deepcopy(vtd._BASELINE_FIXTURE)
     base_payload["data"]["attributes"]["last_analysis_results"] = {
         "Skyhigh": {"category": "malicious", "result": "BehavesLike.PS.Suspicious.gr"},

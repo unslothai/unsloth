@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A trained MTP head attached as `_unsloth_mtp_head` must reach every export: the merge
-copies the STOCK head through from the original shards, so without the stitch a fine-tuned
-model ships a head that was never aligned to it."""
+"""The merge copies the stock MTP head from the original shards, so exports must stitch the trained one."""
 
 import ast
 from types import SimpleNamespace
@@ -197,8 +195,7 @@ def test_plain_save_pretrained_keeps_the_head(save_module, tmp_path):
 
 
 def test_internal_savers_stitch_once(save_module, tmp_path, monkeypatch):
-    """Inside `_internal_mtp_save` the plain-save wrapper does not stitch, even under an outer wrapper
-    (an export reload wraps `save_pretrained` again), so one save writes the head once."""
+    """Inside `_internal_mtp_save` an outer wrapper must not stitch the head again."""
     import torch
     from unsloth.models.speculative import _wrap_save_pretrained
 
@@ -270,7 +267,6 @@ def _tiny_glm(tmp_path, torch):
 
 
 def test_nextn_head_round_trips_through_save_pretrained(save_module, tmp_path):
-    """A GLM-style head (model.layers.{N}.*) is appended on a plain save and reloads identically."""
     import torch
     from safetensors.torch import load_file
 
@@ -306,8 +302,6 @@ def test_nextn_head_round_trips_through_save_pretrained(save_module, tmp_path):
 
 
 class _AdapterSaver:
-    """A model whose save_pretrained writes an adapter folder, like PEFT's."""
-
     def __init__(self, torch):
         self.module = torch.nn.Module()
         self.saved = []
@@ -694,7 +688,7 @@ def test_get_mtp_head_reads_the_loaded_commit(tmp_path):
 
 @pytest.mark.parametrize("adapter_name", ["default", "task"])
 def test_named_peft_adapter_save_keeps_the_head(save_module, tmp_path, adapter_name):
-    """PEFT writes a non-default adapter under `<out>/<adapter_name>/`; the head goes beside it."""
+    """PEFT writes a non-default adapter under `<out>/<adapter_name>/`."""
     import torch
     from peft import LoraConfig, get_peft_model
 
@@ -757,7 +751,6 @@ def test_lora_save_method_keeps_the_head_beside_a_named_adapter(
 
 
 def test_every_saved_adapter_folder_gets_the_head(save_module, tmp_path, monkeypatch):
-    """A save of several adapters writes the head beside each folder and pushes each one."""
     import torch
     from unsloth.models.speculative import _wrap_save_pretrained
     from unsloth_zoo.speculative.stitch import load_saved_mtp_head
@@ -828,7 +821,6 @@ def _two_adapter_model(torch, active):
 
 @pytest.mark.parametrize("positional", [False, True])
 def test_selected_adapters_save_leaves_other_folders_alone(save_module, tmp_path, positional):
-    """`default` saved a moment earlier is not rewritten by a save of `task` only."""
     import torch
 
     model = _two_adapter_model(torch, active = "task")
@@ -894,7 +886,6 @@ def test_transformers_native_adapter_head_goes_to_the_root(
 
 
 def test_an_empty_adapter_selection_saves_no_head(save_module, tmp_path, monkeypatch):
-    """`selected_adapters = []` saves nothing: no head, no `default` fallback, no checkpoint stitch."""
     import torch
     import unsloth.save as save
 

@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Automatic saved attention (UNSLOTH_GC_SAVE_ATTENTION unset) routes a long training call only where a
-saved-attention frame can exist: under Unsloth's smart checkpoint, and when traced, inside Unsloth's own
-compiled block. Elsewhere saved_attention_call has no frame and runs the plain call behind
-torch.compiler.disable, which is a graph break per layer for nothing (Unsupported under fullgraph=True)."""
-
 import pytest
 import torch
 import torch.utils.checkpoint
@@ -20,7 +15,6 @@ H, KV, D, S = 4, 2, 16, 32
 
 @pytest.fixture
 def auto_mode(monkeypatch):
-    # What unsloth_zoo's automatic mode gives on a measured GPU, with a threshold below S.
     monkeypatch.delenv("UNSLOTH_GC_SAVE_ATTENTION", raising = False)
     monkeypatch.setattr(ad, "_SAVE_ATTENTION", True)
     monkeypatch.setattr(ad, "_SAVE_ATTENTION_MIN_SEQ", 16)
@@ -67,7 +61,7 @@ def _graph_breaks(fullgraph = False):
     torch._dynamo.reset()
     counters.clear()
     q, k, v = _inputs()
-    # aot_eager: graph breaks and the backward trace, no C++ compiler needed (Windows without MSVC).
+    # aot_eager needs no C++ compiler (Windows without MSVC).
     out = torch.compile(_block, fullgraph = fullgraph, backend = "aot_eager")(q, k, v)
     out.backward()
     torch.testing.assert_close(out, _block(*_inputs()))
@@ -92,7 +86,6 @@ def _context(q_len):
 
 
 def test_auto_mode_routes_only_under_the_unsloth_checkpoint(monkeypatch, auto_mode):
-    # use_gradient_checkpointing True / False: torch's own CheckpointFunction, no frame ever.
     assert torch.utils.checkpoint.CheckpointFunction.__name__ != "UnslothCheckpointFunction"
     assert ad._auto_saves_attention(*_context(S)) is False
     _smart_checkpoint(monkeypatch)
@@ -102,7 +95,6 @@ def test_auto_mode_routes_only_under_the_unsloth_checkpoint(monkeypatch, auto_mo
 
 @pytest.mark.parametrize("smart", [False, True])
 def test_auto_mode_adds_no_graph_break_outside_unsloth_block(monkeypatch, auto_mode, smart):
-    # A user's torch.compile (not Unsloth's block): the long call stays in the graph.
     if smart:
         _smart_checkpoint(monkeypatch)
     assert _graph_breaks() == 0
@@ -114,7 +106,6 @@ def test_auto_mode_compiles_under_fullgraph(monkeypatch, auto_mode):
 
 
 def test_auto_mode_still_routes_inside_unsloth_block(monkeypatch, auto_mode):
-    # Unsloth's own block (fullgraph=False, a break is legal) under the smart checkpoint keeps routing.
     _smart_checkpoint(monkeypatch)
     monkeypatch.setattr(block, "_IN_COMPILED_REGION", [True])
     assert _graph_breaks() >= 1
@@ -122,9 +113,7 @@ def test_auto_mode_still_routes_inside_unsloth_block(monkeypatch, auto_mode):
 
 @pytest.mark.parametrize("zoo", ["frame_aware", "older"])
 def test_explicit_setting_outside_a_frame(monkeypatch, auto_mode, zoo):
-    # UNSLOTH_GC_SAVE_ATTENTION=1 (min_seq None), no checkpoint frame. A zoo with saved_attention_skip_slot makes
-    # the route frame-aware (#19112): the call stays in the caller's graph, so fullgraph=True compiles. An older
-    # zoo keeps the previous rule: every training call routed (a break per layer), except on ROCm.
+    # Without saved_attention_skip_slot (#19112), zoo routes every training call except on ROCm.
     monkeypatch.setattr(ad, "_SAVE_ATTENTION_MIN_SEQ", None)
     if zoo == "older":
         monkeypatch.delattr(SA, "saved_attention_skip_slot", raising = False)
@@ -139,7 +128,7 @@ def test_explicit_setting_outside_a_frame(monkeypatch, auto_mode, zoo):
 
 @pytest.mark.parametrize("setting", ["0", "false"])
 def test_kill_switch_set_after_import_stops_routing(monkeypatch, auto_mode, setting):
-    # zoo creates no frame once the setting leaves "auto": the routed call would be a break for nothing.
+    # Once the setting leaves "auto", zoo creates no frame.
     _smart_checkpoint(monkeypatch)
     monkeypatch.setenv("UNSLOTH_GC_SAVE_ATTENTION", setting)
     assert ad._auto_saves_attention(*_context(S)) is False

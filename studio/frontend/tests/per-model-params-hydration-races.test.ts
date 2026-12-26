@@ -99,7 +99,7 @@ test("a model that loaded mid-flight keeps its own context", async () => {
 });
 
 test("a pre-hydration edit survives on an install that has no model map", async () => {
-  // Legacy settings carry only inferenceParams, with no entry to replay.
+  // Legacy settings carry only inferenceParams, no entry to replay.
   settingsHttp.settings = { inferenceParams: { temperature: 0.55 } };
   reset({ checkpoint: A });
   settingsHttp.hold();
@@ -145,7 +145,6 @@ test("setCheckpoint clamps a replayed budget to the context it is given", () => 
 });
 
 test("the loaded context caps the budget even with nothing remembered", () => {
-  // The cap describes the load, so it cannot depend on a replay happening.
   reset(
     { checkpoint: "small", maxTokens: 32768 },
     { settingsHydrated: true, paramsByModel: {} },
@@ -196,8 +195,7 @@ test("a model left before hydration keeps the globals it was running with", asyn
   assert.equal(params.systemPrompt, "A's prompt");
 });
 
-// #10671: the global set A inherits records its Max as Max, as every other
-// snapshot of a model on Max does.
+// #10671: the global set A inherits records its Max as Max.
 test("a model left before hydration on Max inherits Max, not its window", async () => {
   const { REMEMBERED_MAX_TOKENS_MAX } = await import(
     "../src/features/chat/lib/per-model-params.ts"

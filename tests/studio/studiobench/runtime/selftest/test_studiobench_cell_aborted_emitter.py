@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Drives the real CellRunner and Recorder: a schema entry alone cannot show cell_aborted is written."""
+"""Uses the real CellRunner and Recorder: a schema entry cannot show cell_aborted is written."""
 
 from __future__ import annotations
 
@@ -22,7 +22,6 @@ class Boom(Exception):
 
 
 def _aborted_payload(tmp_path: Path) -> list[dict]:
-    """Run one cell that writes seven window rows and then dies. Return the payload rows in order."""
     rec = Recorder(tmp_path / "payload.jsonl", new_session_id())
     ctx = BenchContext(recorder = rec, log = lambda *_a, **_k: None)
     sess = session_mod.Session(ctx = ctx, instruments = [])
@@ -73,7 +72,6 @@ def _aborted_payload(tmp_path: Path) -> list[dict]:
 
 
 def test_a_cell_that_dies_writes_a_terminal_cell_aborted_row(tmp_path):
-    """The emitter runs at all, and the row lands AFTER the cell row it disowns."""
     rows = _aborted_payload(tmp_path)
     kinds = [r["row_type"] for r in rows]
     assert "cell_aborted" in kinds, (
@@ -88,7 +86,6 @@ def test_a_cell_that_dies_writes_a_terminal_cell_aborted_row(tmp_path):
 
 
 def test_the_emitted_row_carries_the_keys_the_schema_demands(tmp_path):
-    """Omitting a required key such as `reason` makes the real CellRunner raise on its first failed cell."""
     rows = _aborted_payload(tmp_path)
     aborted = [r for r in rows if r["row_type"] == "cell_aborted"]
     assert len(aborted) == 1
@@ -99,7 +96,6 @@ def test_the_emitted_row_carries_the_keys_the_schema_demands(tmp_path):
 
 
 def test_a_forward_reader_can_discard_the_orphans_without_joining_backwards(tmp_path):
-    """A one-pass reader must be able to drop orphan window rows without joining back to the cell row."""
     rows = _aborted_payload(tmp_path)
     disowned: set[str] = set()
     windows: list[dict] = []

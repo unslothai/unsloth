@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-# Row counts are runtime arguments that Triton would otherwise specialize
-# (== 1, divisible by 16): every new token count could compile another copy of the same kernel.
+# Triton specializes row counts, so new token counts may recompile.
 
 import pytest
 import torch

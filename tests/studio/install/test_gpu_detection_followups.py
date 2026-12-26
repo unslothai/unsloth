@@ -1,4 +1,4 @@
-"""GPU-detection follow-ups to PR 6174: NVIDIA precedence + /proc/driver/nvidia/gpus fallback ported to install_llama_prebuilt.py and setup.sh. Mocks/source-level only, no GPU."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import importlib.util
 import shutil
@@ -50,8 +50,6 @@ BASH = _usable_bash()
 
 
 def _make_run_capture(rocminfo_stdout: str = ""):
-    """Fake run_capture: rocminfo returns rocminfo_stdout, everything else empty."""
-
     def _run_capture(cmd, *args, **kwargs):
         exe = str(cmd[0]) if cmd else ""
         result = MagicMock()
@@ -76,7 +74,6 @@ def _run_detect_host(
     rocminfo_stdout: str = "",
     env: dict | None = None,
 ):
-    """Drive detect_host() against a fully synthetic host."""
     which_map = which_map or {}
     proc_dir_entries = proc_dir_entries if proc_dir_entries is not None else []
 
@@ -120,15 +117,13 @@ def _run_detect_host(
 
 class TestDetectHostProcFallback:
     def test_proc_fallback_marks_physical_nvidia_when_smi_absent(self):
-        """No nvidia-smi, but /proc/driver/nvidia/gpus is populated -> NVIDIA."""
         host = _run_detect_host(
-            which_map = {},  # nvidia-smi resolves to None
+            which_map = {},
             proc_dir_entries = ["0000:01:00.0"],
         )
         assert host.has_physical_nvidia is True
 
     def test_proc_fallback_has_usable_nvidia_when_devices_visible(self):
-        """Default CUDA_VISIBLE_DEVICES (unset) -> visible tokens non-empty -> usable."""
         host = _run_detect_host(
             which_map = {},
             proc_dir_entries = ["0000:01:00.0"],
@@ -136,7 +131,6 @@ class TestDetectHostProcFallback:
         assert host.has_usable_nvidia is True
 
     def test_proc_fallback_not_usable_when_devices_hidden(self):
-        """CUDA_VISIBLE_DEVICES='' hides all GPUs -> physical yes, usable no."""
         host = _run_detect_host(
             which_map = {},
             proc_dir_entries = ["0000:01:00.0"],
@@ -146,12 +140,10 @@ class TestDetectHostProcFallback:
         assert host.has_usable_nvidia is False
 
     def test_empty_proc_dir_does_not_mark_nvidia(self):
-        """A driver dir that exists but is empty must not assert a GPU."""
         host = _run_detect_host(which_map = {}, proc_dir_entries = [])
         assert host.has_physical_nvidia is False
 
     def test_proc_fallback_is_linux_only(self):
-        """The /proc fallback must not run on Windows (path is Linux-only)."""
         host = _run_detect_host(
             system = "Windows",
             machine = "amd64",
@@ -163,7 +155,6 @@ class TestDetectHostProcFallback:
 
 class TestDetectHostNvidiaPrecedence:
     def test_rocm_probe_skipped_when_proc_nvidia_present(self):
-        """rocminfo reports gfx1100, but a proc-detected NVIDIA GPU wins."""
         host = _run_detect_host(
             which_map = {"rocminfo": "/usr/bin/rocminfo"},
             proc_dir_entries = ["0000:01:00.0"],
@@ -173,7 +164,6 @@ class TestDetectHostNvidiaPrecedence:
         assert host.has_rocm is False
 
     def test_rocm_detected_when_no_nvidia(self):
-        """With no NVIDIA signal at all, rocminfo gfx1100 -> has_rocm True."""
         host = _run_detect_host(
             which_map = {"rocminfo": "/usr/bin/rocminfo"},
             proc_dir_entries = [],
@@ -238,7 +228,7 @@ class TestSetupShHardening:
         assert "command -v timeout" in body
 
     def test_cuda_source_build_gated_on_a_real_nvidia_gpu(self, setup_src):
-        """nvcc is searched in one function, twice, and a toolkit alone must never select a CUDA build."""
+        """nvcc is searched in one function, twice; a toolkit alone must never select a CUDA build."""
         anchor = setup_src.find("_select_nvcc() {")
         assert anchor >= 0, "the nvcc search must be one function, not two copies"
         window = setup_src[anchor : setup_src.find('_BUILD_DESC="building"', anchor)]
@@ -250,7 +240,6 @@ class TestSetupShHardening:
         assert window.index("hipcc") < window.rindex("_select_nvcc")
 
     def test_nvidia_helper_honours_hidden_cvd(self, setup_src):
-        """_setup_has_usable_nvidia_gpu must consult the hidden-CVD helper so CVD ""/-1 suppresses NVIDIA before AMD gating."""
         assert "_setup_cvd_hides_nvidia()" in setup_src
         start = setup_src.find("_setup_has_usable_nvidia_gpu() {")
         end = setup_src.find("\n}", start)
@@ -258,7 +247,6 @@ class TestSetupShHardening:
         assert "_setup_cvd_hides_nvidia" in body
 
     def test_rocm_source_build_gated_on_amd_detected(self, setup_src):
-        """The hipcc source-build search must be gated on _setup_amd_detected."""
         anchor = setup_src.find('ROCM_HIPCC=""')
         assert anchor >= 0
         window = setup_src[anchor : anchor + 400]
@@ -288,7 +276,7 @@ class TestSetupShHardening:
 
 
 class TestBackendExportLeafClassification:
-    """A mirror base path containing "rocm"/"gfx" must not mislabel a cu*/cpu index; classification uses TORCH_INDEX_URL's leaf only."""
+    """A mirror path containing "rocm"/"gfx" must not mislabel an index; only the URL leaf counts."""
 
     @pytest.fixture(scope = "class")
     def install_src(self) -> str:
@@ -341,8 +329,6 @@ _STACK_SPEC.loader.exec_module(stack_mod)
 
 
 def _stack_nvidia_usable(cvd):
-    """Drive _has_usable_nvidia_gpu with a mocked nvidia-smi that always reports a GPU; cvd=None unsets the env var."""
-
     def fake_run(cmd, *args, **kwargs):
         result = MagicMock()
         result.returncode = 0
@@ -365,8 +351,6 @@ def _stack_nvidia_usable(cvd):
 
 
 class TestHiddenCvdNotUsable:
-    """CVD ""/-1 hides every NVIDIA device; all three _has_usable_nvidia_gpu impls must report not-usable so AMD/CPU routes run."""
-
     def test_python_unset_cvd_is_usable(self):
         assert _stack_nvidia_usable(None) is True
 
@@ -386,8 +370,6 @@ class TestHiddenCvdNotUsable:
         assert _stack_nvidia_usable("0,1") is True
 
     def test_hidden_nvidia_restores_rocm_detection(self):
-        """Mixed host, NVIDIA hidden via CVD=-1: _has_rocm_gpu must pass the NVIDIA guard and return True (pre-fix it ignored CVD)."""
-
         def fake_run(cmd, *args, **kwargs):
             result = MagicMock()
             result.returncode = 0
@@ -411,7 +393,6 @@ class TestHiddenCvdNotUsable:
 
     @staticmethod
     def _run_sh_helper(tmp_path, src: str, fn_names: list, cvd):
-        """Extract shell functions, run the usable-GPU one against a fake nvidia-smi; return "usable"/"not_usable"."""
         import os as _os
         import subprocess as sp
 
@@ -476,8 +457,7 @@ class TestHiddenCvdNotUsable:
 
 
 class TestSetupShPhysicalNvidiaSurvivesTheMask:
-    """The nvcc source-build search must gate on the physical NVIDIA probe, which stays true under
-    any mask; gating on usable let a masked host activate a CPU-only binary."""
+    """Usable is false under a mask, so gating nvcc search on it gave masked hosts a CPU-only binary."""
 
     @pytest.mark.parametrize("cvd", [None, "", "-1", "0"])
     def test_the_physical_probe_ignores_every_mask(self, tmp_path, cvd):
@@ -509,8 +489,7 @@ class TestSetupShSourceBuildBackendChoice:
         src = SETUP_SH.read_text(encoding = "utf-8")
         start = src.index("_select_nvcc() {")
         end = src.index('_BUILD_DESC="building"', start)
-        # The toolkit fallbacks probe fixed install paths; a real ROCm / CUDA host has them, so point
-        # them somewhere empty and let the command stub alone decide what is installed.
+        # Real ROCm/CUDA hosts have the fixed toolkit paths, so point them somewhere empty.
         missing = (tmp_path / "missing").as_posix()
         body = (
             src[start:end]
@@ -537,13 +516,13 @@ class TestSetupShSourceBuildBackendChoice:
     @pytest.mark.parametrize(
         "usable, physical, amd, hipcc, expected",
         [
-            ("true", "true", "false", "false", "cuda"),  # visible NVIDIA, no AMD
-            ("true", "true", "true", "true", "cuda"),  # visible NVIDIA wins over AMD
-            ("false", "true", "false", "false", "cuda"),  # masked NVIDIA beats a CPU build
-            ("false", "true", "true", "true", "rocm"),  # masked NVIDIA yields to a usable AMD
-            ("false", "true", "true", "false", "cuda"),  # ... but not when ROCm cannot build
-            ("false", "false", "true", "true", "rocm"),  # AMD only
-            ("false", "false", "false", "false", "cpu"),  # a toolkit with no GPU is refused
+            ("true", "true", "false", "false", "cuda"),
+            ("true", "true", "true", "true", "cuda"),
+            ("false", "true", "false", "false", "cuda"),
+            ("false", "true", "true", "true", "rocm"),
+            ("false", "true", "true", "false", "cuda"),
+            ("false", "false", "true", "true", "rocm"),
+            ("false", "false", "false", "false", "cpu"),
         ],
     )
     def test_the_source_build_backend(self, tmp_path, usable, physical, amd, hipcc, expected):
@@ -554,9 +533,6 @@ class TestSetupShSourceBuildBackendChoice:
 
 
 class TestRedactInstallOutput:
-    """_redact_install_output scrubs index-URL credentials from a captured install log
-    before it is printed on failure (uv/pip embeds the failing --index-url verbatim)."""
-
     def test_userinfo_redacted(self):
         out = stack_mod._redact_install_output(
             "ERROR: failed https://alice:s3cr3t@download.pytorch.org/whl/cu128"
@@ -603,8 +579,7 @@ class TestRedactInstallOutput:
 
 
 class TestTrimIndexPathSlashes:
-    """_trim_index_path_slashes strips trailing PATH slashes only; a ?query/#fragment token
-    ending in "/" must survive (a whole-URL rstrip would corrupt a base64 token)."""
+    """A ?query/#fragment token ending in "/" must survive; a whole-URL rstrip would corrupt it."""
 
     def test_double_path_slash_collapsed(self):
         assert stack_mod._trim_index_path_slashes("https://h/whl/cu128//") == "https://h/whl/cu128"
@@ -629,8 +604,7 @@ class TestTrimIndexPathSlashes:
 
 
 class TestRocmFamilyLeafParity:
-    """_is_pip_rocm_family_leaf must match re.fullmatch(rocm\\d+(?:\\.\\d+)?): a trailing dot
-    (rocm7.) is a CUSTOM pin, not a family (the historical bash/py validator asymmetry)."""
+    """A trailing dot (rocm7.) is a custom pin, not a ROCm family."""
 
     @pytest.mark.parametrize(
         "leaf, expected",
@@ -652,9 +626,6 @@ class TestRocmFamilyLeafParity:
 
 
 class TestTorchIndexLeafAllSlashes:
-    """_torch_index_leaf drops query/fragment then strips ALL trailing slashes, so a
-    double-slash index still yields the real leaf (not an empty string)."""
-
     @pytest.mark.parametrize(
         "url, expected",
         [
@@ -669,8 +640,7 @@ class TestTorchIndexLeafAllSlashes:
 
 
 class TestUvIndexEnvVarsScrub:
-    """The pinned-install env scrub must drop PIP_NO_INDEX (which makes the pip fallback
-    ignore ALL indexes, defeating the pin) and PIP_INDEX_URL (replaces the pinned index)."""
+    """PIP_NO_INDEX makes the pip fallback ignore all indexes; PIP_INDEX_URL replaces the pinned one."""
 
     def test_pip_no_index_scrubbed(self):
         assert "PIP_NO_INDEX" in stack_mod._UV_INDEX_ENV_VARS

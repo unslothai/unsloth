@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The Tools section was hidden for external models while Unsloth's tool loop still applied
-// its 25-call budget to them (#13243). The section is too large to render here, so its JSX is
-// walked with isExternalModel / the capability gate fixed to each side.
+// #13243: external models had no Tools section, yet the tool-call budget applied.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -68,7 +66,6 @@ function evalGate(expr: ts.Expression, gates: Gates): boolean {
   throw new Error(`unexpected gate in Tools section: ${name}`);
 }
 
-// Component names rendered under the given gates, following ternaries around and inside the section.
 function rendered(gates: Gates): string[] {
   const out: string[] = [];
   const visit = (node: ts.Node): void => {
@@ -104,7 +101,7 @@ test("external models with Unsloth tools see the tool loop's budget, duration an
   ]) {
     assert.ok(external.includes(control), `${control} hidden for external`);
   }
-  // Nudge is forced off on external turns, so its toggle would do nothing there.
+  // Nudge is forced off on external turns.
   assert.ok(!external.includes("NudgeToolCallsToggle"));
 });
 
@@ -141,7 +138,6 @@ test("the gate matches the external request's own Unsloth-tools test", () => {
     adapter,
     /externalUsesStudioTools =\s*providerModelSupportsStudioTools\([^)]*\) === true;/,
   );
-  // Every knob shown for external is one the external tool-loop body sends.
   const loopBody = adapter.slice(
     adapter.indexOf("run_tools_locally: true") - 2500,
     adapter.indexOf("run_tools_locally: true"),

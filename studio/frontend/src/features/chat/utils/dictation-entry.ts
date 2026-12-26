@@ -16,7 +16,7 @@ function isLoopbackHostname(hostname: string): boolean {
   );
 }
 
-/** Only insecure remote HTTP (no page mic) falls back; else live path keeps its errors visible. */
+/** Only insecure remote HTTP falls back; live errors stay visible. */
 export function dictationEntryMode({
   isSecureContext,
   protocol,
@@ -49,7 +49,7 @@ export function insecureDictationGuidance(mode: DictationEntryMode): string {
 
 export type RecordingPickerPlatform = "android" | "ios" | "other";
 
-/** Touch check because iPadOS can identify as Macintosh. */
+/** iPadOS can pose as Macintosh. */
 export function recordingPickerPlatform({
   userAgent,
   platform = "",

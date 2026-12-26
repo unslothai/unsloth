@@ -108,6 +108,7 @@ export const nl = {
     revealFolder: "Weergeven in map",
     pathCopied: "Pad gekopieerd",
     contentsCopied: "Inhoud gekopieerd",
+    versionNotKept: "De versie van {name} uit dit antwoord is niet bewaard. Dit is de versie die nu in de projectmap staat.",
     openFailed: "Kan {name} niet openen.",
     revealFailed: "Kan {name} niet in de map weergeven.",
   },
@@ -2592,6 +2593,7 @@ export const nl = {
       levelHigh: "Hoog",
       levelLow: "Laag",
       levelHighShort: "Voegt OS-isolatie toe aan Python en Terminal",
+      levelHighFolderShort: "Uit in de map van dit project. Zet het aan in de projectinstellingen",
       editorMcpWarning: "{name} MCP voert code uit met de rechten van de app, buiten de sandbox van Unsloth, ook als het sandboxniveau Hoog is. De code kan bestanden buiten je project openen.",
       levelLowShort: "Alleen software. Riskante code vraagt eerst",
       levelFullAccessNote:
@@ -4124,6 +4126,8 @@ export const nl = {
             matplotlib: "Matplotlib-lettertypecache",
             vllm: "vLLM-cache",
             unslothCompiled: "Gecompileerde Unsloth-modules",
+            mlxDiffusion: "Voor Mac geconverteerde afbeeldingsmodellen",
+            unslothFp8: "Naar FP8 omgezette modellen",
             hfXet: "Hugging Face-overdrachtscache",
             hfAssets: "Hugging Face-assetcache",
             hfDatasets: "Hugging Face-datasetcache",
@@ -4528,6 +4532,8 @@ export const nl = {
         size: "{used} / {max} KB",
         save: "Opslaan",
         saved: "Geheugen opgeslagen",
+        changedElsewhere: "Deze tekst is ergens anders gewijzigd, dus die van jou is niet opgeslagen. De opgeslagen tekst staat hieronder. Sla opnieuw op om die door jouw tekst te vervangen, of annuleer om die te behouden.",
+        savedText: "Opgeslagen tekst",
         loadError: "Kan geheugen niet laden.",
         saveError: "Kan geheugen niet opslaan.",
         keywords:
@@ -5272,6 +5278,8 @@ export const nl = {
         dockerCopyData: "Kopieer ze naar een nieuw volume voordat je naar de nieuwste image gaat om ze te behouden. De opdracht stopt Unsloth eerst. Bestanden in andere mappen van de container worden niet gekopieerd. Voer hem in Windows uit in de Opdrachtprompt (cmd), omdat PowerShell de kopie kan beschadigen:",
         dockerCopyDataCommand: "Docker-kopieeropdracht",
         dockerPullThenAddVolume: "Haal daarna de nieuwste image op, verwijder de container en start hem opnieuw met dezelfde docker run-opdracht, aangevuld met de volume-optie hieronder:",
+        dockerModelsNotKept: "Gedownloade modellen staan niet op een volume met een naam of in een map op de host, dus ze gaan verloren wanneer deze container wordt verwijderd. De volume-optie hieronder bewaart de modellen die je daarna downloadt. Het volume begint leeg en brengt de modellen die je nu hebt niet terug.",
+        dockerPullAndAddVolume: "Om naar de nieuwste image te gaan: haal hem op, verwijder dan de container en start hem opnieuw met dezelfde docker run-opdracht en dezelfde volumes, aangevuld met de volume-optie hieronder:",
         dockerVolumeOption: "Volume-optie voor docker run",
         desktopReady: "Updates van de desktop-app",
         desktopReadyDescription:
@@ -5328,6 +5336,7 @@ export const nl = {
       modelLabel: "Model",
       modelTooltip: "Het basismodel dat je wilt finetunen.",
       methodLabel: "Methode",
+      methodNeedsTextDataset: "Heeft een tekstdataset nodig, zonder afbeeldingen of audio",
       methodTooltip:
         "Hoe het model wordt getraind. LoRA en QLoRA werken kleine adapters bij in plaats van elk gewicht.",
       trainAsLabel: "Trainen als",
@@ -6066,8 +6075,8 @@ export const nl = {
         grpoGroupSize: "Batchgrootte maal gradiëntaccumulatie moet een veelvoud zijn van de GRPO-generaties per prompt.",
         grpoPatternRequired: "Elke regex-beloning heeft een geldig patroon nodig.",
         grpoCompletionLength: "De maximale GRPO-antwoordlengte moet korter zijn dan de contextlengte.",
-        grpoTextOnly: "GRPO traint tekstmodellen op een GPU met een tekstdataset; kies een tekstmodel (niet op Mac).",
-        preferenceTextOnly: "DPO, ORPO en KTO trainen tekstmodellen op een GPU met een tekstdataset; kies een tekstmodel (niet op Mac).",
+        grpoTextOnly: "GRPO traint tekst- en visionmodellen op een GPU met een tekstdataset, zonder afbeeldingen, audio of streaming (niet op Mac).",
+        preferenceTextOnly: "DPO, ORPO en KTO trainen tekst- en visionmodellen op een GPU met een tekstdataset, zonder afbeeldingen, audio of streaming (niet op Mac).",
         preferenceBeta: "Beta moet groter dan 0 en hoogstens 10 zijn.",
         preferenceKtoBatchSize: "KTO heeft een batchgrootte van minstens 2 nodig.",
         preferencePromptLength: "De maximale promptlengte moet korter zijn dan de contextlengte.",
@@ -6619,7 +6628,7 @@ export const nl = {
       presencePenalty: "Aanwezigheidsstraf",
       modelDefaultHint: "Uit gebruikt de eigen instelling van de chat.",
       webFetch: "Webpagina's lezen",
-      webFetchHint: "Laat nieuwe chats links openen en lezen.",
+      webFetchHint: "Laat nieuwe chats links openen en lezen. Zet Zoeken aan als het model dat nodig heeft.",
       deepResearch: "Diepgaand onderzoek",
       deepResearchHint: "Zet Diepgaand onderzoek aan in nieuwe chats.",
       settings: "Instellingen",
@@ -8114,6 +8123,7 @@ export const nl = {
     skippedUpdates: "De updates van {components} voorlopig overgeslagen",
     vulkanFaster: "Meer dan 10% sneller",
     noRestart: "Opnieuw starten niet nodig",
+    takenBack: "{component} {version} bevat een fout en is teruggetrokken. De update gaat terug naar {target}.",
     downloadSize: "{size} downloaden",
     backendChange: "Backend {change}",
     updating: "{component} bijwerken...",
@@ -8629,6 +8639,10 @@ export const nl = {
         "Geen bijpassende DFlash-sidecar gevonden. Zet de bijbehorende dflash-*.gguf naast het model en laad het model opnieuw.",
       dflashNotFoundRemote:
         "De DFlash-sidecar kon niet worden gedownload, dus dit model draait zonder speculatieve decodering. Controleer het netwerk of de toegang tot Hugging Face en laad het opnieuw.",
+      drafterNotPublished:
+        "De repository van dit model bevat geen {drafter}-drafter, dus het draait zonder speculatieve decodering. Kies Auto of een andere methode voor speculatieve decodering.",
+      mtpNotInModel:
+        "Dit model heeft geen MTP-kop en geen MTP-drafter, dus MTP wordt niet gebruikt. Kies Auto of een andere methode voor speculatieve decodering.",
       mtpNotFoundLocal:
         "Dit lokale model ondersteunt MTP, maar er is geen bijpassend drafterbestand gevonden. Zet de bijbehorende mtp-*.gguf naast het model of in de MTP-map ervan en laad het model opnieuw.",
       mtpNotFoundRemote:
@@ -8825,8 +8839,6 @@ export const nl = {
     loadingSelectedGguf: "Geselecteerd lokaal GGUF-model laden.",
     loadingDroppedGguf: "Neergezet lokaal GGUF-model laden.",
     replacingWithDroppedGguf: "Vervangen door neergezet lokaal GGUF-model.",
-    imageSnippet: "Afbeelding",
-    audioSnippet: "Audio",
     project: {
       newChatIn: "Nieuwe chat in {name}",
       chats: "Chats",
@@ -9190,6 +9202,7 @@ export const nl = {
       fastVerifyHint: "Versnelt speculatieve decodering door de tokens van de drafter sneller te controleren. Antwoorden kunnen iets afwijken van gewoon decoderen, bij elke run op dezelfde manier. Geldt alleen als er een drafter wordt geladen; wijzigen laadt het model opnieuw.",
       ggufHint: "Sneller genereren. Automatisch kiest de beste strategie voor het model en platform, of kies er een om die af te dwingen. DSpark en DFlash downloaden een drafter-sidecar (ongeveer 11 GB en 1,5 GB) en ruilen VRAM in voor snelheid; MTP en ngram veranderen de uitvoer niet.",
       ggufDraftTokensHint: "Maximaal aantal drafttokens per stap. Leeg laten voor de standaard (2 of 3, afhankelijk van de strategie en het apparaat).",
+      noDrafter: "Dit model heeft geen {drafter}-drafter.",
     },
     npu: {
       powerSaver: "Energiebesparing",
@@ -10140,11 +10153,13 @@ export const nl = {
         contextWindow: "Het antwoord heeft het contextvenster van het model gevuld.",
         empty: "Het model gaf een leeg antwoord.",
         quoteCut: "Dit antwoord is mogelijk te vroeg gestopt.",
+        repeating: "Gestopt omdat het model steeds dezelfde tekst herhaalde.",
       },
       remedy: {
         contextWindow: "Start een nieuwe chat of maak deze korter om door te gaan.",
         empty: "Probeer het opnieuw of kies een ander model.",
         quoteCut: "Het model heeft mogelijk een speciaal token uitgevoerd terwijl het dat citeerde. Schrijf speciale tokens met een spatie erin, zoals < |im_end|> of < end_of_turn>, vraag het model hetzelfde te doen en probeer het opnieuw.",
+        repeating: "Het antwoord tot nu toe blijft bewaard. Probeer het opnieuw of verlaag het redeneerniveau.",
       },
     },
     infoHint: {
@@ -10207,6 +10222,27 @@ export const nl = {
     newFolder: "Nieuwe map",
     folderName: "Mapnaam",
     confirm: "Deze map gebruiken",
+  },
+  recipePackages: {
+    title: "Data Recipes wordt voorbereid",
+    body: "Data Recipes heeft nog een paar pakketten nodig. Dit gebeurt maar één keer en duurt ongeveer een halve minuut; daarna gaat je recept verder.",
+    preparing: "Voorbereiden...",
+    waiting: "Wachten tot een andere installatie klaar is...",
+    downloading: "{packages} downloaden...",
+    installing: "Installeren...",
+    failedTitle: "Data Recipes kon niet worden voorbereid",
+    offline: "Unsloth kon de pakketserver niet bereiken. Controleer je internetverbinding.",
+    diskFull: "Er is niet genoeg vrije schijfruimte.",
+    failed: "De installatie is niet voltooid. De details staan in het serverlogboek.",
+    retry: "Opnieuw proberen",
+    notInstalled: "De pakketten voor Data Recipes zijn nog niet geïnstalleerd.",
+  },
+  recipeCommand: {
+    title: "Opdracht van dit recept uitvoeren?",
+    body: "Dit recept is geïmporteerd en start een lokale MCP-server: de opdracht hieronder wordt buiten de sandbox uitgevoerd op de computer waarop Unsloth draait. Voer deze alleen uit als je de herkomst van het recept vertrouwt.",
+    env: "Omgevingsvariabelen: {names}",
+    run: "Uitvoeren",
+    refused: "De opdracht uit het geïmporteerde recept is niet goedgekeurd.",
   },
   projectDialog: {
     removeItem: "{name} verwijderen",
@@ -10309,7 +10345,7 @@ export const nl = {
       instructionsHint: "Meegestuurd met elke chat in dit project, vóór het gesprek.",
       instructionsPlaceholder: "Hoe moet het model antwoorden in dit project?",
       sandboxLabel: "Sandbox aan laten in deze map",
-      sandboxHint: "Als Sandbox op Hoog staat, kunnen Python en Terminal alleen bestanden in deze map wijzigen en je andere bestanden niet lezen. Builds die mappen daarbuiten nodig hebben, kunnen mislukken.",
+      sandboxHint: "Als Sandbox op Hoog staat, kunnen Python en Terminal alleen bestanden in deze map wijzigen en je andere bestanden niet lezen. Builds die mappen daarbuiten nodig hebben, kunnen mislukken. Als dit uit staat, draaien ze buiten de OS-sandbox, met alleen softwarebescherming.",
       mcpLoadFailed: "Kan MCP-servers niet laden.",
       saveFailed: "Project opslaan mislukt",
     },

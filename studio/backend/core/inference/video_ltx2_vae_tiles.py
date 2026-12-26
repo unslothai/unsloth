@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Seam-free LTX-2/2.3 VAE tiling: widest tiles that fit VRAM, spanning every frame (never
-framewise); UNSLOTH_VIDEO_VAE_WIDE_TILES=0 reverts; UNSLOTH_VIDEO_VAE_UNTILED=0 keeps >=2 tiles."""
+"""Seam-free LTX-2/2.3 VAE tiling; UNSLOTH_VIDEO_VAE_WIDE_TILES=0 reverts, ..._UNTILED=0 keeps >=2 tiles."""
 
 from __future__ import annotations
 
@@ -14,18 +13,19 @@ from .diffusion_compiling import is_compiling as _thread_compiling
 from .diffusion_vae_oom import clear_partial_decode
 from .diffusion_vae_oom import free_first as oom_free_first
 from .diffusion_vae_tiling import axis_weights as _axis_weights
+from .video_vae_untiled import TIGHT_TILES_ATTR
 
 WIDE_TILES_ENV = "UNSLOTH_VIDEO_VAE_WIDE_TILES"
 # =0: the full-clip fp32 accumulator stays on the card
 BANDED_OUTPUT_ENV = "UNSLOTH_LTX_VAE_BANDED_OUTPUT"
 # =0: price the full-clip fp32 accumulator even when host bands run
 BANDED_PRICE_ENV = "UNSLOTH_LTX_VAE_BANDED_PRICE"
-# Budgeted multi-row decode without host bands: only the unfinished rows stay fp32 on the card. "0" = off.
+# Budgeted multi-row decode without host bands: only unfinished rows stay fp32 on the card. "0" = off.
 DEVICE_STRIPS_ENV = "UNSLOTH_LTX_VAE_DEVICE_STRIPS"
-# Budgeted one-row decode without host bands: columns wait in decoder precision, fp32 only after the last. "0" = off.
+# Budgeted one-row decode without host bands: columns stay in decoder dtype until the last call. "0" = off.
 DEFER_COLUMNS_ENV = "UNSLOTH_LTX_VAE_DEFER_COLUMNS"
 _HOST_RESERVE_BYTES = 4 * 2**30
-# Headroom over the priced band peak: L4 / A100 ran up to 82 MiB over it (1920x1088x241 at 6 GiB free).
+# Headroom: real decodes ran over the priced band peak.
 _BANDED_RESERVE_MARGIN_BYTES = 256 * 2**20
 
 # Stock tile side: the smallest tile, so the tightest tier never needs more per tile than stock.
@@ -34,23 +34,22 @@ OVERLAP_LATENTS = 8
 MARGIN_LATENTS = 3
 RAMP_LATENTS = 2
 
-# Decode peak MiB per output frame x latent pixel (bf16, B200, 2.3 VAE): measured 0.102-0.105 stock, ~0.071 fused.
+# Decode peak MiB per output frame x latent pixel, measured in bf16.
 DECODE_MIB_PER_FRAME_LATENT = 0.11
 DECODE_MIB_PER_FRAME_LATENT_FUSED = 0.075
-# Measured 0.0391 (bf16), rounded up; excludes the chunk workspace, which admission_decode_mib adds.
+# Excludes the chunk workspace, which admission_decode_mib adds.
 DECODE_MIB_PER_FRAME_LATENT_CHUNKED = 0.04
-# B200: 399-403 MiB at the 128 MiB budget (3.15 budgets); 11-14 conv_out input frames at the smallest (12).
+# Chunk workspace: 3.15 chunk budgets, or 12 conv_out input frames at the smallest budget.
 CHUNK_WORKSPACE_BUDGETS = 3.15
 CHUNK_WORKSPACE_FRAMES = 12
-# Coefficients already sit ~5% over measured peaks; an OOM still retries in stock-size tiles.
 _MARGIN = 1.05
 _MARGIN_BYTES = 512 * 2**20
-# Smallest batch x frames x tile latents that ran out of Metal memory: that size and larger are not tried again.
+# Ryzen AI Max, Linux, 1280x704x121: two tiles took 8.5 to 8.7 GB with 9.1 estimated and ran out once with 9.3 GB free,
+# three ran out once with 8.1 and never with 8.7 or more. This asks for 10.2 and 8.4 GB.
+_MARGIN_TIGHT_POOL = 1.2
+# Smallest batch x frames x tile latents that ran out of Metal memory; that and larger are not retried.
 MPS_OOM_ATTR = "_unsloth_ltx2_mps_oom_work"
-# Request admission prices the decode from measured peaks (MiB above the weights, per output frame x latent pixel):
-# stock 0.1024 on the LTX-2.5 VAE (L4, 1280x704x121 at 16x16 and 16x19 tiles, the same on both); fused as the tile
-# planner above (0.071 measured). Plus the live clip buffer the tile path keeps (fp32 when budgeted, else the decoder
-# dtype), all times the headroom.
+# Measured stock decode peak in MiB above the weights, per output frame x latent pixel.
 ADMISSION_MIB_PER_FRAME_LATENT = 0.1024
 ADMISSION_HEADROOM = 1.15
 
@@ -71,7 +70,6 @@ def tile_starts(
     tile: int,
     overlap: Optional[int] = None,
 ) -> list[int]:
-    """Evenly spread starts of the fewest tiles covering ``length`` with overlaps >= ``overlap``; last ends at length."""
     overlap = OVERLAP_LATENTS if overlap is None else overlap
     length, tile, overlap = int(length), int(tile), int(overlap)
     if length <= tile:
@@ -93,7 +91,7 @@ def axis_weights(
     margin: Optional[int] = None,
     ramp: Optional[int] = None,
 ) -> list:
-    """Per-tile fp32 weights along one axis summing to 1: 0 within ``margin`` of a shared edge, then a linear ``ramp``."""
+    """Weights sum to 1: 0 within ``margin`` of a shared edge, then a linear ``ramp``."""
     return _axis_weights(
         starts,
         tile,
@@ -112,7 +110,7 @@ _WEIGHTS_ATTR = "_unsloth_ltx2_tile_weights"
 def _cached_weights(
     vae: Any, starts: list[int], tile: int, length: int, scale: int, torch: Any, device: Any
 ) -> list:
-    """``axis_weights`` memoised per VAE (a repeat decode syncs no device)."""
+    """Memoised per VAE so a repeat decode syncs no device."""
     cache = vae.__dict__.setdefault(_WEIGHTS_ATTR, {}) if hasattr(vae, "__dict__") else {}
     key = (tuple(starts), int(tile), int(length), int(scale), str(device))
     hit = cache.get(key)
@@ -152,7 +150,7 @@ def frame_chunked(
 
 
 def _final_stage_chunks(vae: Any, batch: int, frames: int, th: int, tw: int) -> bool:
-    """Whether ``ltx_chunk_frames`` splits the full-res stage; False if the budget is raised or geometry unreadable."""
+    """Whether the full-res stage is split into chunks; False if the budget is raised or the geometry unreadable."""
     try:
         from .diffusion_vae_fused import _LTX2_CHUNK_MIB, ltx_chunk_budget_mib
 
@@ -197,7 +195,6 @@ def tile_bytes(
     fused: bool = False,
     chunked: bool = False,
 ) -> int:
-    """Estimated extra bytes of one decode of a (th, tw)-latent tile over ``frames`` output frames."""
     if fused:
         coef = DECODE_MIB_PER_FRAME_LATENT_CHUNKED if chunked else DECODE_MIB_PER_FRAME_LATENT_FUSED
     else:
@@ -206,7 +203,6 @@ def tile_bytes(
 
 
 def _axis_side(length: int, count: int) -> Optional[int]:
-    """Smallest tile side (>= MIN_TILE_LATENTS) covering ``length`` in ``count`` tiles with the overlap."""
     if count == 1:
         return length
     side = max(MIN_TILE_LATENTS, -(-(length + (count - 1) * OVERLAP_LATENTS) // count))
@@ -219,7 +215,7 @@ def choose_tiles(
     fits: Any,
     allow_single: bool = True,
 ) -> tuple[int, int]:
-    """Fewest-latent (h, w) tile (overlaps counted) that fits accepts; none: stock 16-latent."""
+    """Fewest-latent tile that ``fits`` accepts, overlaps counted; else the stock floor."""
     floor = (min(MIN_TILE_LATENTS, height), min(MIN_TILE_LATENTS, width))
     best, best_cost = floor, None
     for nh in range(1, len(tile_starts(height, floor[0])) + 1):
@@ -256,7 +252,6 @@ def plan_tiles(
     z: Any,
     free: Optional[int] = None,
 ) -> tuple[int, int]:
-    """The decode tile for ``z`` (B, C, T, H, W) given ``free`` bytes (read from the device when None)."""
     return _plan(vae, z, free)[0]
 
 
@@ -265,7 +260,7 @@ def _plan(
     z: Any,
     free: Optional[int] = None,
 ) -> tuple[tuple[int, int], bool]:
-    """``(tile, budgeted)``; not budgeted (nothing fit) means no room was priced in for the fp32 accumulator."""
+    """``(tile, budgeted)``; not budgeted means no room was priced in for the fp32 accumulator."""
     batch, _, latent_frames, height, width = (int(x) for x in z.shape)
     device = getattr(z, "device", None)
     if free is None:
@@ -313,7 +308,7 @@ def _banded_price(
     itemsize: int,
     device: Any,
 ) -> bool:
-    """Price one host band, not the clip: fixed segments fragment around it (L4 OOM at 1920x1088x241, 6 GiB)."""
+    """Price one host band, not the clip, only with expandable segments: fixed ones fragment around the band."""
     return (
         not banded_price_disabled()
         and _host_band_eligible(vae, batch, latent_frames, height, width, ratio, itemsize, device)
@@ -362,7 +357,7 @@ def _is_mps(device: Any) -> bool:
 def _device_margins(device: Any) -> tuple[float, int]:
     if not _is_mps(device):
         return _MARGIN, _MARGIN_BYTES
-    # Metal convolutions hold workspace outside torch's allocator: the margins measured for the Wan decode.
+    # Metal convolutions hold workspace outside torch's allocator.
     from .video_vae_seamfree_tiles import _MPS_MARGIN_BYTES, _mps_margin
     return _mps_margin(), _MPS_MARGIN_BYTES
 
@@ -376,7 +371,6 @@ def _plan_shape(
     free: Optional[int],
     device: Any = None,
 ) -> tuple[tuple[int, int], bool]:
-    """``_plan`` for a latent shape (no tensor): ``free`` bytes, None when unreadable."""
     frames = output_frames(vae, latent_frames)
     ratio = int(vae.spatial_compression_ratio)
     allow_single = _untiled_allowed()
@@ -389,6 +383,8 @@ def _plan_shape(
     accum = 4 * batch * 3 * frames * height * ratio * width * ratio
     banded = _banded_price(vae, batch, latent_frames, height, width, ratio, itemsize, device)
     margin, margin_bytes = _device_margins(device)
+    if getattr(vae, TIGHT_TILES_ATTR, False):
+        margin = max(margin, _MARGIN_TIGHT_POOL)
     oom_work = getattr(vae, MPS_OOM_ATTR, float("inf"))
 
     def fits(th: int, tw: int) -> bool:
@@ -407,7 +403,7 @@ def _plan_shape(
 
     tile = choose_tiles(height, width, fits, allow_single)
     if banded and tile == floor:
-        # Bands reach no wider tile: re-plan as full-clip (measured 1.5% faster than fp32 bands at the floor tile).
+        # Bands reach no wider tile: the full clip is faster at the floor tile.
         banded = False
         tile = choose_tiles(height, width, fits, allow_single)
     return tile, fits(*tile)
@@ -423,8 +419,7 @@ def admission_decode_mib(
     batch: int = 1,
     device: Any = None,
 ) -> Optional[int]:
-    """MiB above the weights a width x height x frames tiled decode peaks at with free_mib free,
-    headroom included; None when not wide-tiled (not installed, tiling off, unreadable VAE)."""
+    """Peak MiB above the weights, headroom included; None when not wide-tiled."""
     if (
         vae is None
         or not getattr(vae, "_unsloth_wide_tiles", False)
@@ -448,7 +443,7 @@ def admission_decode_mib(
         )
         out_frames = output_frames(vae, lat_f)
         itemsize = _itemsize(vae)
-        # a fused module that failed once runs stock for good (diffusion_vae_fused._guard): price stock then
+        # A fused module that failed once runs stock for good: price stock.
         fused = bool(getattr(vae, "_unsloth_vae_fused_installed", 0)) and not any(
             getattr(m, "_unsloth_vae_fused_failed", False) for m in vae.modules()
         )
@@ -474,7 +469,6 @@ def admission_decode_mib(
                     max(work + band / 2**20, handoff / 2**20) + _BANDED_RESERVE_MARGIN_BYTES / 2**20
                 )
             else:
-                # clip buffer: fp32 when the planner budgeted the tile, else decoder dtype
                 clip = (
                     (4 if budgeted else itemsize)
                     * batch
@@ -488,7 +482,7 @@ def admission_decode_mib(
                 )
                 peak = work + clip
         need = int(-(-(peak * ADMISSION_HEADROOM) // 1))
-        # a tile the planner budgeted fits its own (margined) pricing in ``free_mib``: never refuse it here
+        # A budgeted tile fits its own margined pricing in ``free_mib``: never refuse it here.
         return min(need, max(0, int(free_mib))) if budgeted else need
     except Exception:  # noqa: BLE001 -- unpriced: the caller keeps its flat estimate
         return None
@@ -508,7 +502,6 @@ def _host_band_eligible(
     itemsize: int,
     device: Any,
 ) -> bool:
-    """Discrete NVIDIA card only, with host RAM for the clip above a reserve."""
     if banded_output_disabled() or getattr(device, "type", None) != "cuda":
         return False
     import torch
@@ -542,7 +535,7 @@ def _to_host(
     torch: Any,
     stream: Any = None,
 ) -> Any:
-    """Contiguous pinned-RAM copy (one DMA), pageable if pinning is refused; overlaps the next decode on ``stream``."""
+    """Pinned-RAM copy, pageable if pinning is refused; overlaps the next decode on ``stream``."""
     try:
         host = torch.empty(chunk.shape, dtype = chunk.dtype, pin_memory = True)
     except Exception:  # noqa: BLE001 - pinned allocation refused (e.g. Windows limits)
@@ -568,7 +561,7 @@ def _decode_bands(
     wy: list,
     wx: list,
 ) -> Any:
-    """``_decode_tiles``'s math with one band on the card; done bands wait in host RAM, the last stays on the card."""
+    """``_decode_tiles``'s math with one band on the card; done bands wait in host RAM."""
     import torch
 
     _, _, _, height, width = (int(x) for x in z.shape)
@@ -650,7 +643,7 @@ class _DeviceStrips:
 def _blend_columns(
     first: Any, vae: Any, z: Any, temb: Any, causal: Any, tw: int, ws: list, wy: list, wx: list
 ) -> Any:
-    """Keep the one-row grid's columns in decoder precision; blend in fp32 only after the last decoder call."""
+    """Columns stay in decoder precision; fp32 blending waits for the last decoder call."""
     import torch
 
     tiles = [first]
@@ -660,7 +653,7 @@ def _blend_columns(
     frames = first.shape[2]
     weights = [wy[0].view(-1, 1) * col.view(1, -1) for col in wx]
     result = first.new_empty((*first.shape[:-1], z.shape[-1] * ratio))
-    # fp32 workspace bounded to one frame slab: same per-pixel addcmul order as the full accumulator.
+    # fp32 bounded to one frame slab, in the full accumulator's per-pixel addcmul order.
     step = min(8, frames // 12)
     for start in range(0, frames, step):
         dst = result[:, :, start : start + step]
@@ -700,7 +693,7 @@ def _decode_tiles(
             tile = vae.decoder(z[:, :, :, y : y + th, x : x + tw], temb, causal = causal)
             if out is None:
                 dtype = tile.dtype
-                # One tile row cannot use device strips: retain the columns (at most 1.6 clip widths) instead.
+                # One tile row cannot use device strips: keep the columns (at most 1.6 clip widths) instead.
                 if (
                     fp32_accum
                     and len(hs) == 1
@@ -713,7 +706,7 @@ def _decode_tiles(
                     and tile.shape[2] >= 17
                 ):
                     return _blend_columns(tile, vae, z, temb, causal, tw, ws, wy, wx)
-                # Unbudgeted (nothing fit): accumulate in the tile dtype, else the fp32 buffer exceeds stock's peak.
+                # Unbudgeted: accumulate in the tile dtype, else the fp32 buffer exceeds stock's peak.
                 strips = (
                     fp32_accum
                     and len(hs) > 1
@@ -754,7 +747,7 @@ def tiled_decode(
     causal: Any = None,
     return_dict: bool = True,
 ) -> Any:
-    """Decode ``z`` in the tiles ``plan_tiles`` picks; on OOM, once more in the stock-size 16-latent tiles."""
+    """On OOM, falls back to the stock-size 16-latent tiles."""
     from diffusers.models.autoencoders.vae import DecoderOutput
 
     from .video_vae_untiled import _is_oom  # CPU allocator refusals too: tiles plan from host RAM
@@ -788,7 +781,6 @@ def tiled_decode(
                 with torch.cuda.device(z.device):
                     if torch.cuda.is_current_stream_capturing():
                         raise
-        # The failed attempt's traceback is gone. Keep the same tiles, overlaps and accumulator dtype.
         clear_partial_decode(vae, z)
         torch.cuda.empty_cache()
         _count("ltx2_floor_min_chunks")
@@ -803,7 +795,7 @@ def tiled_decode(
             raise
         failed = True
     if failed and oom_free_first(vae, z):
-        # the OOM retry freed the card (rest of the pipeline off it): the same tiles again before the floor tile
+        # The OOM retry freed the card: try the same tiles again before the floor tile.
         failed = False
         clear_partial_decode(vae, z)  # the failed attempt's causal state goes before any retry
         try:
@@ -813,7 +805,7 @@ def tiled_decode(
                 raise
             failed = True
     if failed:
-        # Retried outside the handler so the failed attempt's tensors (held by the traceback) are gone first.
+        # Retry outside the handler so the failed attempt's tensors, held by the traceback, are gone first.
         import torch
 
         stats["oom_fallback"] += 1
@@ -842,7 +834,6 @@ def _covered(vae: Any) -> bool:
 
 
 def install(vae: Any, logger: Any = None) -> bool:
-    """Route ``vae``'s tiled decode through tiles sized to the free VRAM. Idempotent; False when not covered."""
     if not _covered(vae) or wide_tiles_disabled():
         return False
     if getattr(vae, "_unsloth_wide_tiles", False):

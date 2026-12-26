@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""16-bit LoRA generate through an exact in-place fold (unsloth/models/_lora_fold_generate.py).
-
-CPU: the zoo's Triton kernel needs CUDA, so a pure-torch fold with the same contract (in place, fix-up
-store of the elements whose round trip is inexact, checksum on unfold) stands in for it. The kernel itself
-is covered by the zoo's self-check and the GPU benchmark."""
+"""A pure-torch fold stands in for the zoo's CUDA-only Triton kernel."""
 
 import ast
 import importlib.util
@@ -32,7 +28,7 @@ MODELS = [
 
 
 def _load_module():
-    # By path: `import unsloth` needs an accelerator, this module needs only torch (+ peft lazily).
+    # Loaded by path because `import unsloth` needs an accelerator.
     spec = importlib.util.spec_from_file_location(
         "_unsloth_lora_fold_generate_under_test", MODULE_PATH
     )
@@ -119,9 +115,8 @@ def _clean(monkeypatch):
         "FSDP_VERSION",
     ):
         monkeypatch.delenv(name, raising = False)
-    # The tiny models here are bf16, which folds only when opted in; the default is checked on its own.
+    # bf16 folds only when opted in.
     monkeypatch.setenv("UNSLOTH_LORA_FOLD_GENERATE", "1")
-    # Tiny generates: test the mechanism at 16 tokens; the default (128) is checked on its own.
     monkeypatch.setenv("UNSLOTH_LORA_FOLD_GENERATE_MIN_TOKENS", "16")
     api = _RefApi()
     monkeypatch.setattr(fold, "_exact_api", lambda: api)
@@ -243,11 +238,10 @@ def test_fold_engages_skips_lora_and_restores_bits(model_id, _clean):
     s = fold.stats()
     assert s["engaged"] == 1 and s["restored"] == 1 and s["refused"] == {}
     assert s["last"]["targets"] > 0 and s["last"]["elements"] > 0
-    # 4 bytes of index + 2 of value per fix-up element; CPU tensors here are not pinned.
+    # 4 bytes of index + 2 of value per fix-up element.
     assert s["last"]["host_store_bytes"] == 6 * s["last"]["bad"]
     assert s["last"]["host_store_pinned"] in (False, None)
     assert _clean.folds == 1 and _clean.unfolds == 1
-    # The unfolded path does run LoRA: the counter above can fail.
     calls, handles = _count_lora_calls(model)
     with torch.inference_mode():
         model(_inputs())
@@ -267,7 +261,7 @@ def test_folded_logits_match_unfolded(model_id, monkeypatch):
     _, plain = _generate(model, new, output_logits = True, return_dict_in_generate = True)
     assert fold.stats()["engaged"] == 1 and fold.stats()["refused"] == {"kill_switch": 1}
     monkeypatch.setenv("UNSLOTH_LORA_FOLD_GENERATE", "1")
-    # Teacher-force the unfolded tokens through every arm; fp32 LoRA (same seed) is the oracle.
+    # The fp32 LoRA model with the same seed is the oracle.
     seq = plain.sequences
     with torch.inference_mode():
         ref = oracle(seq).logits[:, ids.shape[1] - 1 : -1].float()
@@ -279,7 +273,6 @@ def test_folded_logits_match_unfolded(model_id, monkeypatch):
     err_folded = (folded_tf - ref).abs().max().item()
     scale = ref.abs().max().item()
     assert err_folded <= 2 * err_unfolded + 1e-2 * scale, (err_folded, err_unfolded, scale)
-    # Generated logits step by step agree with the teacher-forced ones up to bf16 noise.
     gen = torch.stack(folded.logits, 1).float()
     agree = (folded.sequences == seq).all(1)
     if agree.any():
@@ -367,7 +360,6 @@ def test_checksum_mismatch_raises_and_poisons():
     for n in (32, 1):
         with pytest.raises(RuntimeError, match = "Reload the model"):
             _generate(model, n)
-    # Other models generate normally but never fold again in this process.
     assert _generate(_make(MODELS[0]), 32)[0] is False
     assert fold.stats()["refused"] == {"poisoned": 1}
 
@@ -386,7 +378,7 @@ def test_short_calls_and_threshold(monkeypatch):
     assert fold.requested_new_tokens(model, (), {"max_new_tokens": 127}) < fold._min_tokens()
     monkeypatch.setenv("UNSLOTH_LORA_FOLD_GENERATE_MIN_TOKENS", "bad")
     assert fold._min_tokens() == 128
-    # Decode CUDA graphs already remove most of the per-token LoRA cost: folding pays back later.
+    # Decode CUDA graphs cut most per-token LoRA cost, so folding pays back later.
     monkeypatch.delenv("UNSLOTH_LORA_FOLD_GENERATE_MIN_TOKENS")
     monkeypatch.setattr(fold, "_graphs_enabled", lambda: True)
     assert fold._min_tokens() == 512
@@ -396,7 +388,7 @@ def test_short_calls_and_threshold(monkeypatch):
 
 
 def _package_modules(monkeypatch):
-    # Both modules under one stand-in package, so the fold's relative import of _decode_graphs resolves.
+    # One stand-in package lets the fold's relative import of _decode_graphs resolve.
     pkg_name = "_unsloth_models_under_test"
     pkg = types.ModuleType(pkg_name)
     pkg.__path__ = [str(MODULE_PATH.parent)]
@@ -413,7 +405,6 @@ def _package_modules(monkeypatch):
 
 
 def test_threshold_follows_the_call_plan(monkeypatch):
-    # Inside generate_scope() graphs are allowed, but the call's plan decides what this call decodes with.
     loaded = _package_modules(monkeypatch)
     G, fold = loaded["_decode_graphs"], loaded["_lora_fold_generate"]
     monkeypatch.delenv("UNSLOTH_LORA_FOLD_GENERATE_MIN_TOKENS", raising = False)
@@ -427,7 +418,6 @@ def test_threshold_follows_the_call_plan(monkeypatch):
     with G.plan_scope("graph"):
         assert fold._min_tokens() == 512
     assert fold._min_tokens() == 128
-    # RL rollouts keep the eager threshold under graphed decode too.
     monkeypatch.setattr(G, "ENABLED", True)
     with G.plan_scope("graph"), G.rl_generation():
         assert fold._min_tokens() == 128
@@ -436,7 +426,7 @@ def test_threshold_follows_the_call_plan(monkeypatch):
         monkeypatch.delenv("UNSLOTH_LORA_FOLD_GENERATE_MIN_TOKENS")
     with G.plan_scope("graph"):
         assert fold._min_tokens() == 512
-    # Plain / Studio generate() scopes count as rl_depth for the graph default, not as rollouts.
+    # Plain and Studio generate() scopes count as rl_depth but are not rollouts.
     with G.plan_scope("graph"), G.generate_scope(), G.studio_generation():
         assert fold._min_tokens() == 512
         with G.rl_generation():
@@ -445,8 +435,7 @@ def test_threshold_follows_the_call_plan(monkeypatch):
 
 
 def test_rollouts_with_caller_callbacks_keep_the_graphs_threshold(monkeypatch):
-    # Caller code inside the fold (a logits processor entering disable_adapter(), a streamer waiting on
-    # another generate()) keeps the graphs threshold, as plain generate() does.
+    # Caller code may run inside the fold, so those calls keep the graphs threshold.
     loaded = _package_modules(monkeypatch)
     G, fold = loaded["_decode_graphs"], loaded["_lora_fold_generate"]
     monkeypatch.delenv("UNSLOTH_LORA_FOLD_GENERATE_MIN_TOKENS", raising = False)
@@ -492,7 +481,7 @@ def test_other_threads_wait_for_restore(_clean):
         t.start()
     inside.wait(30)
     time.sleep(0.3)
-    assert order == [("first", True)]  # the second call waits while weights are folded
+    assert order == [("first", True)]
     release.set()
     for t in threads:
         t.join(30)
@@ -525,7 +514,7 @@ def test_nested_call_keeps_the_outer_ownership(_clean):
         t.start()
     inside.wait(30)
     time.sleep(0.3)
-    assert order == [("nested", False)]  # still waiting: the outer fold owns the weights
+    assert order == [("nested", False)]
     release.set()
     for t in threads:
         t.join(30)
@@ -685,7 +674,7 @@ def test_environment_refusals(monkeypatch, _clean):
     with torch.inference_mode(), fold.lora_fold_generate(model, (), kw) as engaged:
         assert engaged is False
     monkeypatch.setenv("UNSLOTH_LORA_FOLD_GENERATE", "1")
-    # Mixed-adapter batches: PEFT refuses adapter_names on merged layers.
+    # PEFT refuses adapter_names on merged layers.
     with (
         torch.inference_mode(),
         fold.lora_fold_generate(
@@ -693,7 +682,6 @@ def test_environment_refusals(monkeypatch, _clean):
         ) as engaged,
     ):
         assert engaged is False
-    # Grad on: refused (the Unsloth wrappers enter it inside their inference-mode scope).
     with fold.lora_fold_generate(model, (), kw) as engaged:
         assert engaged is False
     _clean.available = False
@@ -747,7 +735,6 @@ def test_training_after_generate_is_bitwise_unchanged(pending_graph):
         opt = torch.optim.AdamW(params, lr = 1e-3)
         _train_step(model, opt, ids)
         if pending_graph:
-            # A loss computed before generate() backpropagates through the restored weights.
             model.train()
             out = model(ids, labels = ids)
             model.eval()
@@ -812,7 +799,6 @@ def test_every_generate_path_is_wrapped(path, name):
 
 
 def test_oom_redo_runs_unfolded_after_the_restore(monkeypatch, _clean):
-    # Llama: the graphed attempt's fold is undone before the eager redo, and the redo does not fold.
     loaded = _package_modules(monkeypatch)
     G, G_fold = loaded["_decode_graphs"], loaded["_lora_fold_generate"]
     monkeypatch.setattr(G_fold, "_exact_api", lambda: _clean)
@@ -858,8 +844,7 @@ def test_fastmodel_oom_redo_runs_unfolded():
 
 
 def test_restore_unfolds_one_bounded_fold_group_at_a_time(_clean, monkeypatch):
-    """exact_fold keeps one store per call and exact_unfold uploads a store whole, so the fold is split into
-    weight-bounded groups and the restore (KV cache still live) unfolds exactly those groups, one per call."""
+    """exact_unfold uploads a whole store, so the fold is split into weight-bounded groups."""
     monkeypatch.setattr(fold, "_FOLD_GROUP_BYTES", 1, raising = False)
     folded, unfolded = [], []
     fold_call, unfold_call = _clean.exact_fold, _clean.exact_unfold
@@ -885,7 +870,7 @@ def test_restore_unfolds_one_bounded_fold_group_at_a_time(_clean, monkeypatch):
 
 
 def test_bf16_folds_only_when_opted_in(_clean, monkeypatch):
-    """bf16 rounding of W + B @ A is less accurate than the unfolded path, so the default refuses it."""
+    """bf16 W + B @ A rounding is less accurate than unfolded LoRA, so the default refuses it."""
     monkeypatch.delenv("UNSLOTH_LORA_FOLD_GENERATE", raising = False)
     model = _make(MODELS[0])
     before = _bits(model)
@@ -898,8 +883,7 @@ def test_bf16_folds_only_when_opted_in(_clean, monkeypatch):
 
 
 class _StreamApi(_RefApi):
-    """_RefApi with the position-free store of newer unsloth_zoo: a per-tile correction stream (host_words), its word
-    counts (host_wcnt) and the escapes (host_idx / host_val), sized by the target's own host_store_bytes()."""
+    """Mimics the position-free store of newer unsloth_zoo."""
 
     def exact_fold(
         self,
@@ -921,8 +905,6 @@ class _StreamApi(_RefApi):
 
 
 def test_position_free_store_is_counted_whole(monkeypatch):
-    """With the position-free store the stream and word counts hold most of the bytes: the stats and the restore
-    chunks count every host buffer (through host_store_bytes), not only the escape positions and values."""
     api = _StreamApi()
     monkeypatch.setattr(fold, "_exact_api", lambda: api)
     sizes = []
@@ -944,7 +926,7 @@ def test_position_free_store_is_counted_whole(monkeypatch):
 
 
 def test_fold_that_overflows_is_undone_and_refused(_clean):
-    # W + B @ A past fp16's 65504: the fold is undone before any forward, LoRA path taken.
+    # W + B @ A goes past fp16's 65504.
     model = _make(MODELS[0], dtype = torch.float16)
     module = next(m for m in model.modules() if hasattr(m, "lora_A") and "default" in m.lora_A)
     with torch.no_grad():
@@ -970,7 +952,7 @@ def test_fold_that_overflows_is_undone_and_refused(_clean):
 
 
 def test_restore_out_of_memory_frees_and_retries(_clean, monkeypatch):
-    # An OOM inside the unfold before any weight changed: decode memory is freed and the unfold rerun.
+    # An OOM before any weight changed is safe to retry.
     model = _make(MODELS[0])
     before = _bits(model)
     real, calls = _clean.exact_unfold, []
@@ -991,7 +973,7 @@ def test_restore_out_of_memory_frees_and_retries(_clean, monkeypatch):
 
 
 def test_restore_out_of_memory_after_restoring_started_poisons(_clean, monkeypatch):
-    # Past the zoo's restoring mark a rerun would subtract the delta twice: poisoned as before.
+    # After the zoo's restoring mark, a rerun would subtract the delta twice.
     model = _make(MODELS[0])
 
     def oom_mid_restore(targets, stream = None):
@@ -1005,7 +987,7 @@ def test_restore_out_of_memory_after_restoring_started_poisons(_clean, monkeypat
 
 
 def test_fp16_fold_past_the_headroom_limit_is_refused(_clean):
-    # Finite after the fold but at 2**12 or more: refused, the unfolded LoRA path runs.
+    # A finite fold reaching 2**12 or more is still refused.
     model = _make(MODELS[0], dtype = torch.float16)
     module = next(m for m in model.modules() if hasattr(m, "lora_A") and "default" in m.lora_A)
     with torch.no_grad():
@@ -1019,6 +1001,6 @@ def test_fp16_fold_past_the_headroom_limit_is_refused(_clean):
     assert fold.stats()["refused"] == {"fold_nonfinite": 1}, fold.stats()
     assert _same_bits(before, _bits(model))
     with torch.no_grad():
-        module.lora_B["default"].weight[0, 0] = 20  # 1920
+        module.lora_B["default"].weight[0, 0] = 20
     fold.reset_stats()
     assert _generate(model)[0] is True

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One person's image queue on two cards: two queued pictures render at once, one whole picture per card. The queue, the
-routes, the engine and a tiny random Z-Image pipeline are real; both "cards" are the CPU."""
-
 from __future__ import annotations
 
 import asyncio
@@ -48,8 +45,7 @@ def _queue_run(
     during_pair = None,
     fails = None,
 ):
-    """Queue ``bodies`` while the first one renders. Returns the prompts of every engine call, the finished jobs, the
-    saved pictures and the most jobs seen running at once."""
+    """Queues `bodies` while the first renders; returns engine prompts, jobs, saved, peak running, router."""
     app, _fake, saved = studio
     engine, pipe, router = _backend(monkeypatch, two_cards = two_cards)
     engine.status = lambda: {
@@ -61,7 +57,7 @@ def _queue_run(
     monkeypatch.setattr(D, "get_diffusion_backend", lambda: engine)
     monkeypatch.setattr(engine_router, "get_active_diffusion_engine", lambda: engine)
     monkeypatch.setattr(inference_routes, "_image_queue", None)
-    # nobody else from the tests before this one
+    # Forget accounts seen by earlier tests.
     monkeypatch.setattr(inference_routes, "_image_accounts_seen", {})
     calls, at_once = [], []
     started, release = threading.Event(), threading.Event()
@@ -176,7 +172,6 @@ def test_a_job_that_fails_does_not_take_the_other_with_it(monkeypatch, studio, b
     calls, jobs, saved, _at_once, _router = _queue_run(
         monkeypatch, studio, bodies, fails = PROMPTS[bad]
     )
-    # the shared call fails, then each job has its own call
     assert calls[1] == list(PROMPTS[1:3]) and sorted(calls[2:]) == sorted(
         [[p] for p in PROMPTS[1:3]]
     )
@@ -198,7 +193,7 @@ def test_a_stop_ends_one_job_of_the_pair_and_keeps_the_other(
     assert calls[1] == list(PROMPTS[1:3])
     assert jobs[PROMPTS[stopped]]["status"] == "cancelled" and PROMPTS[stopped] not in saved
     assert jobs[PROMPTS[other]]["status"] == "done" and PROMPTS[other] in saved
-    # The first job runs the shared call: its Stop ends the call and the other picture starts again, alone.
+    # The first job runs the shared call, so its Stop restarts the other picture alone.
     assert calls[2:] == ([[PROMPTS[other]]] if stopped == 1 else [])
 
 

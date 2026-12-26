@@ -9,7 +9,6 @@ export type AuthFetchHandler = (
 
 let handler: AuthFetchHandler | null = null;
 
-/** Answer authFetch from `next`; null restores the failing default. */
 export function setAuthFetchHandler(next: AuthFetchHandler | null): void {
   handler = next;
 }

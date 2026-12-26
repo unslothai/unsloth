@@ -1,6 +1,4 @@
-//! tao's `extern "C"` `sendEvent:` overrides abort on any Objective-C exception beneath them
-//! (macOS 27.0 NSCampoLightweightUIController throws one); catch it at AppKit's `sendEvent:`.
-//! Upstream fix: tauri-apps/tao#1354.
+//! tao's sendEvent: aborts on ObjC exceptions; guard AppKit's (tauri-apps/tao#1354).
 
 use std::ffi::CStr;
 use std::panic::AssertUnwindSafe;
@@ -15,12 +13,12 @@ use objc2::{class, msg_send, sel};
 
 type SendEvent = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject);
 
-/// NSWindow also covers TaoApp's Cmd+key-up path, which calls the key window's `sendEvent:`.
+/// NSWindow also covers TaoApp's Cmd+key-up path.
 const GUARDED_CLASSES: [&CStr; 2] = [c"NSApplication", c"NSWindow"];
 static APPKIT_SEND_EVENT: [OnceLock<SendEvent>; 2] = [OnceLock::new(), OnceLock::new()];
 static CAUGHT_EXCEPTIONS: AtomicU64 = AtomicU64::new(0);
 
-/// Call on the main thread before the event loop starts.
+/// Main thread only, before the event loop starts.
 pub fn install() {
     install_guard::<0>();
     install_guard::<1>();
@@ -61,18 +59,17 @@ unsafe extern "C-unwind" fn guarded_send_event<const I: usize>(
     }
 }
 
-/// Catches Objective-C exceptions only. Rust panics pass through and stay fatal.
+/// Catches only Objective-C exceptions; Rust panics pass through and stay fatal.
 unsafe fn dispatch(send_event: SendEvent, this: *mut AnyObject, cmd: Sel, event: *mut AnyObject) {
     // SAFETY: Upheld by the caller.
     let result =
         objc2::exception::catch(AssertUnwindSafe(|| unsafe { send_event(this, cmd, event) }));
     if let Err(exception) = result {
-        // Null only in tests, which must not touch NSApp off the main thread.
+        // Null only in tests, which must not touch NSApp off-main.
         unsafe { report(!this.is_null(), exception) };
     }
 }
 
-/// Like `-[NSApplication run]`, honoring NSApplicationCrashOnExceptions. Powers of two only.
 unsafe fn report(to_app: bool, exception: Option<Retained<Exception>>) {
     let count = CAUGHT_EXCEPTIONS.fetch_add(1, Ordering::Relaxed) + 1;
     if !count.is_power_of_two() {
@@ -86,7 +83,7 @@ unsafe fn report(to_app: bool, exception: Option<Retained<Exception>>) {
     if !to_app {
         return;
     }
-    // Skip nil: msg_send! panics on it in debug builds, and a panic here aborts.
+    // msg_send! panics on nil in debug, and a panic here aborts.
     let app: Option<Retained<AnyObject>> =
         unsafe { msg_send![class!(NSApplication), sharedApplication] };
     if let Some(app) = app {

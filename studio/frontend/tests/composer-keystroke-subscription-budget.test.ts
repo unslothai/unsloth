@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Every useAuiState selector runs per keystroke, so per-block subscriptions scale with the
-// thread. These source-shape checks pin the two seams.
+// useAuiState selectors run on every keystroke.
 
 import assert from "node:assert/strict";
 import test from "node:test";

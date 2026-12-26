@@ -22,7 +22,7 @@ import { openExternalLink, openLink } from "@/lib/open-link";
 import { MenuTickIcon } from "@/lib/tick-icon";
 import { titleWhenCut } from "@/lib/title-when-cut";
 import { cn } from "@/lib/utils";
-import { useAuiState } from "@assistant-ui/react";
+import { useAui, useAuiState } from "@assistant-ui/react";
 import {
   Attachment01Icon,
   CheckListIcon,
@@ -133,7 +133,15 @@ export function useChatHasMessages(): boolean {
   return useSummaryStore((state) => state.hasMessages);
 }
 
+let composerFiles: () => readonly File[] = () => [];
+
+/** The browser overlay renders outside the chat's runtime provider, so it cannot ask `useAui`. */
+export function unsentChatFiles(): readonly File[] {
+  return chatHasMessages() ? [] : composerFiles();
+}
+
 export function SummaryBridge() {
+  const aui = useAui();
   const settled = useAuiState(({ thread }) => (thread.isRunning ? null : thread.messages));
   const hasMessages = useAuiState(({ thread }) => thread.messages.length > 0);
   const shownId = useAuiState(({ threadListItem }) => threadListItem.remoteId ?? null);
@@ -163,6 +171,13 @@ export function SummaryBridge() {
       useSummaryStore.setState({ sources: [], hasMessages: false, shownId: null, unsentId: null }),
     [],
   );
+  useEffect(() => {
+    if (!shown) return;
+    composerFiles = () => aui.composer().getState().attachments.flatMap(({ file }) => file ?? []);
+    return () => {
+      composerFiles = () => [];
+    };
+  }, [aui, shown]);
   return null;
 }
 

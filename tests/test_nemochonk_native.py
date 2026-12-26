@@ -1,18 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import json
 import os
@@ -104,6 +91,21 @@ def test_mixed_padding_in_one_batch(checkpoint):
     assert (out[1, :31] - alone).abs().max() < 1e-12
     want = torch.cat([alone, expected, alone])
     assert (rows - want).abs().max() < 1e-12
+
+
+def test_packed_rows_report_the_tokens_their_layers_get(checkpoint):
+    """Gradient checkpointing sizes the layers it keeps from this count."""
+    from unsloth.models._utils import find_decoder_layers
+
+    model, told, seen = load(checkpoint[1]), [], []
+    model.model._unsloth_on_relayout = told.append
+    find_decoder_layers(model)[0].register_forward_pre_hook(
+        lambda module, args: seen.append(args[0].shape[0] * args[0].shape[1])
+    )
+    positions = torch.cat([torch.arange(n) for n in [31] + [2] * 20])[None]
+    with torch.no_grad():
+        model(torch.ones_like(positions), position_ids = positions, use_cache = False)
+    assert len(seen) == 2 and told == [sum(seen)]
 
 
 def test_router_reads_the_streams_from_before_the_attention_write(checkpoint, monkeypatch):
@@ -399,6 +401,15 @@ def test_the_activation_keeps_its_dtype_under_autocast():
             assert clamped_relu2(x.cuda().bfloat16(), 16.0).dtype == torch.bfloat16
 
 
+def test_offloading_can_read_the_routed_experts(checkpoint):
+    """offload_layers finds the expert ids by the argument's name; without it every generated token copies whole layers."""
+    offloaded = pytest.importorskip("unsloth_zoo.offloaded_experts")
+    from unsloth.models.nemochonk.modeling import NemoChonkExperts
+
+    experts = next(m for m in load(checkpoint[1]).modules() if isinstance(m, NemoChonkExperts))
+    assert offloaded._id_argument(experts)[1] == 1
+
+
 def _expert_step(
     experts,
     dtype = torch.float32,
@@ -678,6 +689,231 @@ def test_the_download_options_reach_the_hub(monkeypatch):
     monkeypatch.setattr(convert, "_released_folder", lambda name, files, **hub: seen.update(hub))
     assert resolve_nemochonk("a/NemoChonk", "t", "r", "/big", None) == "a/NemoChonk"
     assert seen == dict(token = "t", revision = "r", cache_dir = "/big", local_files_only = False)
+
+
+def _static(
+    model,
+    slots,
+    growable = False,
+):
+    from transformers import StaticCache
+
+    cache = StaticCache(config = model.config, max_cache_len = slots)
+    if growable:
+        from unsloth.models import _kv_cache as KV
+        KV.make_growable(cache)
+    return cache
+
+
+@pytest.mark.parametrize("growable", [False, True])
+@pytest.mark.parametrize("slots", [TOKENS, 64, 2048])
+def test_a_cache_of_fixed_size_gives_the_reference_logits(checkpoint, slots, growable):
+    from unsloth.models.nemochonk.static_cache import static_supported
+
+    if not static_supported():
+        pytest.skip("this transformers has no fixed linear attention cache")
+    _, converted, ids, expected = checkpoint
+    model = load(converted)
+    cache = _static(model, slots, growable)
+    with torch.no_grad():
+        for _ in range(2):
+            parts, at = [], 0
+            for size in (15, 1, 1, 4, 1, *[1] * (TOKENS - 22)):
+                step = ids[:, at : at + size]
+                parts.append(model(step, past_key_values = cache, use_cache = True).logits)
+                at += size
+                if at == 15:
+                    places = [
+                        t.data_ptr()
+                        for l in cache.layers
+                        for t in (
+                            [l.conv_states[0], l.recurrent_states[0]]
+                            if hasattr(l, "conv_states")
+                            else [l.keys, l.values]
+                        )
+                    ]
+            assert at == TOKENS and int(cache.get_seq_length()) == TOKENS
+            assert (torch.cat(parts, 1)[0].double() - expected).abs().max() < 1e-12
+            assert places[0] == cache.layers[0].conv_states[0].data_ptr()
+            cache.reset()
+
+
+def test_generate_over_a_fixed_cache_with_padded_rows(checkpoint):
+    from unsloth.models.nemochonk.static_cache import static_supported
+
+    if not static_supported():
+        pytest.skip("this transformers has no fixed linear attention cache")
+    _, converted, ids, _ = checkpoint
+    model = load(converted)
+    rows = torch.zeros(3, 30, dtype = torch.long)
+    mask = torch.zeros_like(rows)
+    for row, size in enumerate((30, 9, 14)):
+        rows[row, 30 - size :], mask[row, 30 - size :] = ids[0, row : row + size], 1
+    seen = []
+    forward = model.model.forward
+
+    def watched(*args, **kwargs):
+        seen.append({k: tuple(v.shape) for k, v in kwargs.items() if isinstance(v, torch.Tensor)})
+        return forward(*args, **kwargs)
+
+    kwargs = dict(max_new_tokens = 12, do_sample = False, eos_token_id = None, pad_token_id = 0)
+    with torch.no_grad():
+        for batch, hides in ((rows, mask), (ids[:, :20], None)):
+            hides = torch.ones_like(batch) if hides is None else hides
+            want = model.generate(batch, attention_mask = hides, **kwargs)
+            model.model.forward = watched
+            got = model.generate(
+                batch, attention_mask = hides, cache_implementation = "static", **kwargs
+            )
+            del model.model.forward
+            assert torch.equal(got, want)
+            assert len(seen) == 12 and len({tuple(s.items()) for s in seen[1:]}) == 1
+            assert ("attention_mask" in seen[1]) == (not hides.all())
+            seen.clear()
+
+
+def test_generate_over_a_fixed_cache_from_embeddings(checkpoint):
+    from unsloth.models.nemochonk.static_cache import static_supported
+
+    if not static_supported():
+        pytest.skip("this transformers has no fixed linear attention cache")
+    model, ids = load(checkpoint[1]), checkpoint[2][:, :20]
+    embeds = model.get_input_embeddings()(ids)
+    kwargs = dict(max_new_tokens = 8, do_sample = False, eos_token_id = None, pad_token_id = 0)
+    with torch.no_grad():
+        want = model.generate(ids, **kwargs)[:, 20:]
+        for extra in ({}, {"cache_implementation": "static"}):
+            assert torch.equal(model.generate(inputs_embeds = embeds, **extra, **kwargs), want)
+
+
+@pytest.mark.parametrize("padded", [False, True])
+def test_decode_steps_are_recorded_once_and_replayed(checkpoint, monkeypatch, padded):
+    from unsloth.models.nemochonk.static_cache import static_supported
+
+    if not static_supported():
+        pytest.skip("this transformers has no fixed linear attention cache")
+    from test_generic_decode_graphs import _Host
+    from unsloth.models import _generic_decode_graphs as GG, vision
+
+    monkeypatch.setattr(GG, "_BACKEND", type("Host", (_Host,), {"graphs": []}))
+    # The CPU's torch path for packed experts builds a table no real recording builds.
+    from unsloth_zoo import mxfp4_dequant
+
+    decode, tensor = mxfp4_dequant._mxfp4_dequantize_torch, torch.tensor
+
+    def decoded(*args, **kwargs):
+        with monkeypatch.context() as patched:
+            patched.setattr(torch, "tensor", tensor)
+            return decode(*args, **kwargs)
+
+    monkeypatch.setattr(mxfp4_dequant, "_mxfp4_dequantize_torch", decoded)
+    _, converted, ids, _ = checkpoint
+    model = load(converted, torch.float32)
+    rows = torch.cat([ids[:, :20], ids[:, 5:25]])
+    mask = torch.ones_like(rows)
+    if padded:
+        rows[1, :7], mask[1, :7] = 0, 0
+    kwargs = dict(attention_mask = mask, max_new_tokens = 30, do_sample = False)
+    kwargs.update(eos_token_id = None, pad_token_id = 0, disable_compile = True)
+    with torch.no_grad():
+        want = model.generate(rows, **kwargs)
+        with vision._GraphDecodeSteps(model, {"attention_mask": mask}):
+            got = model.generate(rows, cache_implementation = "static", **kwargs)
+            stats = GG.stats(model)
+    assert torch.equal(got, want)
+    assert not stats["refusals"] and stats["captures"] == 1 and stats["replays"] == 28
+
+
+def _routed_experts(self, x, top_k_index, weights):
+    """Stands in for the CPU path, which splits rows by counts read on the host."""
+    from unsloth.models.nemochonk.modeling import clamped_relu2
+
+    up, down = self.gate_up_proj[top_k_index], self.down_proj[top_k_index]
+    hidden = clamped_relu2((up @ x[:, None, :, None]).squeeze(-1), self.clamp_scale)
+    return ((down @ hidden.unsqueeze(-1)).squeeze(-1) * weights.unsqueeze(-1)).sum(1)
+
+
+@pytest.mark.parametrize("slots", [8, 64])
+@pytest.mark.parametrize("split", [0, 0.5])
+def test_a_model_split_over_devices_decodes_over_a_fixed_cache(
+    checkpoint, monkeypatch, slots, split
+):
+    """The meta device stands in for the second card: torch refuses to mix its tensors with the CPU's."""
+    import contextlib
+
+    from accelerate.hooks import AlignDevicesHook, add_hook_to_module
+
+    from unsloth.models.deepseek_v41 import indexer_score as indexer
+    from unsloth.models.nemochonk import modeling
+    from unsloth.models.nemochonk.static_cache import static_supported
+
+    if not static_supported():
+        pytest.skip("this transformers has no fixed linear attention cache")
+    config = modeling.NemoChonkConfig.from_pretrained(checkpoint[1])
+    config.unsloth_experts_format = None
+    monkeypatch.setattr(modeling.NemoChonkExperts, "forward", _routed_experts)
+    monkeypatch.setattr(modeling, "indexer_score", indexer.indexer_score_reference)
+    monkeypatch.setattr(
+        torch, "autocast", lambda **_: contextlib.nullcontext()
+    )  # no autocast for meta
+    model = modeling.NemoChonkForCausalLM(config).float().eval()
+    layers, core = model.model.layers, model.model
+    parts = [(core.embed_tokens, "cpu")]
+    parts += [(l, "cpu" if i < len(layers) * split else "meta") for i, l in enumerate(layers)]
+    parts += [(m, "meta") for m in (core.streams_read, core.norm, model.lm_head)]
+    for module, device in parts:
+        skip = model._skip_keys_device_placement
+        add_hook_to_module(module.to(device), AlignDevicesHook(device, skip_keys = skip))
+    cache = _static(model, slots)
+    ids, mask = torch.zeros(2, 5, dtype = torch.long), torch.ones(2, slots, dtype = torch.long)
+    with torch.no_grad():
+        model(ids, past_key_values = cache, use_cache = True)
+        for hides in (None, mask):
+            out = model(ids[:, :1], attention_mask = hides, past_key_values = cache, use_cache = True)
+            assert out.logits.device.type == "meta"
+
+
+@pytest.mark.parametrize("padded", [False, True])
+def test_a_decode_step_reads_no_value_on_the_host(checkpoint, monkeypatch, padded):
+    from torch.fx.experimental.proxy_tensor import make_fx
+
+    from unsloth.models.deepseek_v41 import indexer_score as indexer
+    from unsloth.models.nemochonk import modeling
+    from unsloth.models.nemochonk.static_cache import static_supported
+
+    if not static_supported():
+        pytest.skip("this transformers has no fixed linear attention cache")
+    _, converted, ids, _ = checkpoint
+    config = modeling.NemoChonkConfig.from_pretrained(converted)
+    config.unsloth_experts_format = None  # packed stacks cannot be traced
+    torch.manual_seed(0)
+    model = modeling.NemoChonkForCausalLM(config).float().eval()
+
+    monkeypatch.setattr(modeling.NemoChonkExperts, "forward", _routed_experts)
+    monkeypatch.setattr(modeling, "indexer_score", indexer.indexer_score_reference)
+    rows = torch.cat([ids[:, :20], ids[:, 5:25]])
+    mask = torch.ones_like(rows)
+    if padded:
+        rows[1, :7], mask[1, :7] = 0, 0
+    steps = ids[0, :TOKENS].repeat(2, 1)
+    with torch.no_grad():
+        plain = model(rows, attention_mask = mask, use_cache = True)
+        cache, old = _static(model, 64), plain.past_key_values
+        model(rows, attention_mask = mask, past_key_values = cache, use_cache = True)
+        mask = modeling.full_width(cache, mask)
+        token, full = steps[:, :1].clone(), torch.ones(2, 20, dtype = torch.long)
+        full = full if mask is None else mask[:, :20]
+
+        def step():
+            return model(token, attention_mask = mask, past_key_values = cache, use_cache = True).logits
+
+        traced = make_fx(step)()  # runs the first step too
+        for t in range(12):
+            token.copy_(steps[:, t : t + 1])
+            full = torch.cat([full, torch.ones(2, 1, dtype = torch.long)], 1)
+            want = model(token, attention_mask = full, past_key_values = old, use_cache = True)
+            if t:
+                assert (traced() - want.logits).abs().max() < 2e-5
 
 
 def test_lora_gguf_export_needs_no_llama_cpp(checkpoint, tmp_path, monkeypatch):

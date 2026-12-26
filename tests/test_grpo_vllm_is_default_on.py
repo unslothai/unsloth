@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The vLLM importance sampling correction is on by default for GRPO.
-
-History: from 2025-10-29 (unsloth #3390, unsloth-zoo #308) every use_vllm GRPO run passed the vLLM
-sampling logprobs to grpo_compute_loss, which weighted the loss by clamp(exp(old - sampling), max = cap).
-On 2026-01-15 the chunked logprob refactor (unsloth #3628, unsloth-zoo #357) gated those logprobs on
-vllm_importance_sampling_correction, whose Unsloth default was False, so the correction silently
-stopped. These tests fail if the default, or the wiring that carries the rollout logprobs from
-generation to the loss, is dropped again."""
+"""vLLM IS correction must stay on by default (unsloth #3628, unsloth-zoo #357)."""
 
 from __future__ import annotations
 
@@ -69,7 +62,6 @@ def _zoo_loss():
 
 
 def _loss(trainer, sampling_ratio):
-    """grpo_compute_loss fed as grpo_accumulated_loss feeds it from this trainer, on-policy (old = new)."""
     torch.manual_seed(0)
     new = -torch.rand(2, 4, dtype = torch.float64, requires_grad = True)
     old = new.detach().clone()
@@ -80,7 +72,7 @@ def _loss(trainer, sampling_ratio):
     clip_min = getattr(args, "vllm_importance_sampling_clip_min", None)
     clip_max = getattr(args, "vllm_importance_sampling_clip_max", None)
     if clip_max is None and cap is not None:
-        # grpo_accumulated_loss maps TRL < 1.6's single cap onto the clip bounds the same way.
+        # TRL < 1.6 has one cap; grpo_accumulated_loss maps it to clip bounds this way.
         clip_min, clip_max = 0, cap
     out = _zoo_loss()(
         None,
@@ -139,7 +131,6 @@ def test_paths_without_the_correction_are_unweighted(case):
 
 
 def test_rollout_logprobs_reach_the_loss():
-    """The 2026-01-15 regression dropped these links; each must hold for the default to act."""
     from unsloth.models.rl_replacements import (
         grpo_trainer__generate_and_score_completions,
         grpo_trainer_compute_loss,
@@ -165,7 +156,7 @@ def test_rollout_logprobs_reach_the_loss():
 
 
 def test_async_grpo_config_keeps_trls_default():
-    """AsyncGRPO has its own objective and is not patched by rl.py: its config default must not move."""
+    """rl.py does not patch AsyncGRPO: its config default must not move."""
     import unsloth  # noqa: F401
 
     try:

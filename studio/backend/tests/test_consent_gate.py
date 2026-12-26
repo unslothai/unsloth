@@ -946,8 +946,6 @@ class TestStructuredFindingsForDialog:
         in_cache,
         seen_targets = None,
     ):
-        """Call scan_model_remote_code with all network/cache deps stubbed; in_cache(repo)
-        decides whether a repo pre-existed in cache (so it is not reported scan-created)."""
         import asyncio
 
         import routes.models as models_route
@@ -2222,8 +2220,7 @@ class TestDiscardRemoteCodeDownload:
 
 
 class TestModelFileCountsAsRemoteCode:
-    """mlx-lm / mlx-vlm exec_module a config's ``model_file`` with no trust check, so it is remote
-    code exactly like ``auto_map`` and must reach the scan and approval dialog."""
+    """mlx-lm and mlx-vlm exec_module a config's model_file unchecked, so it is remote code like auto_map."""
 
     def test_local_model_file_is_remote_code(self, tmp_path):
         (tmp_path / "config.json").write_text(json.dumps({"model_file": "custom_model.py"}))

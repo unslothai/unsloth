@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every context fit load_model prices, so a test can check each call instead of counting call sites."""
-
 from __future__ import annotations
 
 import ast
@@ -15,14 +13,14 @@ FIT = "_fit_context_to_vram"
 
 
 class FitCall(NamedTuple):
-    owner: str  # innermost function holding the call
-    params: tuple[str, ...]  # that function's parameters
+    owner: str
+    params: tuple[str, ...]
     keywords: dict[str, str]
 
 
 class Calls(NamedTuple):
     fits: list[FitCall]
-    others: list[tuple[str, list[str]]]  # (name, argument sources) of every other call
+    others: list[tuple[str, list[str]]]
 
 
 def _name(call: ast.Call) -> str:
@@ -60,12 +58,11 @@ def load_model_calls() -> Calls:
 
 
 def unpooled(fits: list[FitCall]) -> list[FitCall]:
-    """Fits whose absolute pool budget would pay the card reserve twice."""
+    """Absolute pool budgets pay the card reserve twice."""
     want = {"budget_frac": "1.0", "pooled": "True", "total_mib": "None"}
     return [f for f in fits if any(f.keywords.get(k) != v for k, v in want.items())]
 
 
-# Metal unified memory and the CPU-only host RAM fit: checkpoints live in the memory being budgeted.
 HOST_FITS = {"_apple_ctx_fit", "_fit_host"}
 _WHOLE_LOAD_COUNTS = {
     "_fit_ctx_checkpoints",
@@ -76,14 +73,13 @@ _WHOLE_LOAD_COUNTS = {
 
 
 def mispriced_checkpoints(calls: Calls) -> list[tuple[str, str]]:
-    """Fits that charge checkpoints to the wrong memory: a host fit takes the host count, a card fit its subset's."""
     bad = []
     for fit in calls.fits:
         got = fit.keywords.get("ctx_checkpoints", "missing")
         if fit.owner in HOST_FITS:
             ok = got == "_fit_ctx_checkpoints"
         elif got in fit.params:
-            # A helper handed the count: no caller may hand it the whole load's.
+            # Helpers must not get the whole load's count.
             callers = [args for name, args in calls.others if name == fit.owner]
             ok = bool(callers) and not any(_WHOLE_LOAD_COUNTS & set(args) for args in callers)
         else:

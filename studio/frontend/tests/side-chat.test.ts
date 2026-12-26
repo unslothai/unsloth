@@ -32,13 +32,215 @@ test("a long message is shortened, and keeps the question before it", () => {
   }
 });
 
+const { tokensAtMost, withLongerFiles } = await import("../src/features/chat/lib/side-chat.ts");
+
+test("only a file that was cut gets longer, nothing else changes, and the room is never exceeded", () => {
+  let seed = 1;
+  const pick = <T,>(items: T[]) => items[(seed = (seed * 48_271) % 2_147_483_647) % items.length];
+  let words = 0;
+  const text = (size: number, letter = "w") => Array.from({ length: Math.ceil(size / 40) }, () => `<${words++}>`.padEnd(40, letter)).join("");
+  const marks = (content: string) => content.match(/<\d+>/g) ?? [];
+  let longer = 0;
+  for (let chat = 0; chat < 150; chat++) {
+    const files: string[][] = [];
+    const messages = Array.from({ length: pick([2, 7, 40]) }, (_, index) => {
+      files.push(Array.from({ length: index % 2 ? 0 : pick([0, 0, 1, 1, 3]) }, () => text(pick([400, 11_960, 30_000, 200_000]), pick(["w", "7", "字", "я"]))));
+      return say(index % 2 ? "assistant" : "user", text(pick([40, 800, 4_000, 30_000])), {
+        attachments: files[index].map((file) => ({ name: "a.txt", content: [{ type: "text", text: file }] })),
+      });
+    });
+    const usual = sideChatHistory(messages);
+    const had = new Set(usual.flatMap(({ content }) => marks(content)));
+    const cuts = files.some((sent) => {
+      const inFiles = marks(sent.join(""));
+      return inFiles.some((mark) => had.has(mark)) && !inFiles.every((mark) => had.has(mark));
+    });
+    for (const tokens of [0, 4_000, 16_000, 60_000, 200_000]) {
+      const context = withLongerFiles(usual, messages, tokens);
+      const kept = context.flatMap(({ content }) => marks(content));
+      assert.equal(new Set(kept).size, kept.length);
+      assert.deepEqual([...had].filter((mark) => !kept.includes(mark)), []);
+      const inFiles = new Set(marks(files.flat().join("")));
+      assert.deepEqual(kept.filter((mark) => !had.has(mark) && !inFiles.has(mark)), []);
+      if (!cuts) assert.deepEqual(context, usual);
+      if (JSON.stringify(context) === JSON.stringify(usual)) continue;
+      longer++;
+      assert.deepEqual(context.map(({ role }) => role), usual.map(({ role }) => role));
+      assert.ok(tokensAtMost(context.map(({ content }) => content).join("")) <= tokens);
+    }
+  }
+  assert.ok(longer > 100, String(longer));
+});
+
+test("tables, sequences and codes never cost over half more than the room they are given", () => {
+  const counted: [string, number][] = [
+    ["p,x,s,n,t,p,f,c,n,k\n", 20],
+    ["y\tn\ty\tn\tn\ty\n", 12],
+    ["1 0 0 7 3 0 2\n", 14],
+    ["        1 gatcctccat atacaacggt atctccacct caggtttaga\n", 25],
+    ["gatcctccatatacaacggtatctccacctcaggtttagatctcaacaacggaaccattg\n", 31],
+    ["qzjxkvbwyp ", 7.1],
+    ["gct ", 2],
+    ["gctgctgct ", 6],
+    [" \t \t \t \t1\n", 10],
+    ["900\t\t\t\t\t\t\t\t\n", 12],
+    [`900${" ".repeat(128)}\n`, 12],
+    ["ይህ የኪራይ ውል ነው። ", 33],
+    ["ຜູ້ເຊົ່າຈ່າຍຄ່າເຊົ່າ ", 53],
+    ["🏠💶📅✅🔑🧾 ", 22],
+    ["user_k3v9qz7tm2xw,ok\n", 15],
+  ];
+  for (const [text, tokens] of counted) assert.ok(tokensAtMost(text.repeat(50)) * 1.5 >= tokens * 50, text);
+  assert.ok(tokensAtMost("The tenant pays a late fee of 47 euros. ".repeat(50)) < 12 * 50 * 1.5);
+});
+
+test("a file far too long for the room is never read to its end", () => {
+  const text = "The rent is due. ".repeat(60_000);
+  const file = { name: "lease.txt", content: [{ type: "text", text }] };
+  const messages = [say("user", "See", { attachments: [file] }), say("assistant", "A lease.")];
+  const usual = sideChatHistory(messages);
+  let longest = 0;
+  const { matchAll } = String.prototype;
+  String.prototype.matchAll = function (this: string, pattern: RegExp) {
+    longest = Math.max(longest, this.length);
+    return matchAll.call(this, pattern);
+  };
+  try {
+    for (const tokens of [-Infinity, 0]) assert.equal(withLongerFiles(usual, messages, tokens), usual);
+    assert.equal(longest, 0);
+    assert.ok(withLongerFiles(usual, messages, 8_000)[0].content.length > 15_000);
+    assert.ok(longest < 100_000, String(longest));
+  } finally {
+    String.prototype.matchAll = matchAll;
+  }
+});
+
+test("a file whose message the history only just reaches is lengthened too", () => {
+  const file = "The rent is due. ".repeat(2_800);
+  const typed = `${"cut away ".repeat(100)}What is the late fee?`;
+  const messages = [
+    say("user", typed, { attachments: [{ name: "lease.txt", content: [{ type: "text", text: file }] }] }),
+    say("assistant", "a".repeat(30_000)),
+    say("user", "And then?"),
+    say("assistant", "b".repeat(30_000)),
+  ];
+  const usual = sideChatHistory(messages);
+  assert.equal(usual[0].content.length, 200);
+  const [asked, ...rest] = withLongerFiles(usual, messages, 60_000);
+  assert.ok(asked.content.includes(file));
+  assert.equal(asked.content.split("cut away").length, usual[0].content.split("cut away").length);
+  assert.ok(asked.content.endsWith("What is the late fee?"));
+  assert.deepEqual(rest, usual.slice(1));
+  assert.deepEqual(withLongerFiles(usual, messages, 20_000), usual);
+  const room = tokensAtMost(usual.map(({ content }) => content).join("")) + 1_000;
+  const [some] = withLongerFiles(usual, messages, room);
+  assert.ok(some.content.length > 1_500 && some.content.length < 6_000, String(some.content.length));
+});
+
+test("a longer file does not bring back typed text that was cut", () => {
+  const typed = Array.from({ length: 2_500 }, (_, index) => `w${index}`.padEnd(8)).join("");
+  const file = "The rent is due. ".repeat(3_000);
+  const messages = [say("user", typed, { attachments: [{ name: "lease.txt", content: [{ type: "text", text: file }] }] })];
+  const usual = sideChatHistory(messages);
+  const words = ([{ content }]: { content: string }[]) => content.match(/w\d+/g);
+  const longer = withLongerFiles(usual, messages, 60_000);
+  assert.ok(longer[0].content.includes(file));
+  assert.deepEqual(words(longer), words(usual));
+});
+
+test("a longer file keeps the typed text that is there, also around a mark like the one for a cut", () => {
+  const typed = `${Array.from({ length: 2_500 }, (_, index) => `w${index}`.padEnd(8)).join("")}\n[…]\nConclusion.`;
+  const attachments = ["a.txt", "b.txt"].map((name) => ({ name, content: [{ type: "text", text: "The rent is due. ".repeat(1_800) }] }));
+  const messages = [say("user", typed, { attachments })];
+  const usual = sideChatHistory(messages);
+  const words = ([{ content }]: { content: string }[]) => content.match(/w\d+/g)!;
+  const longer = withLongerFiles(usual, messages, 60_000);
+  assert.notEqual(longer, usual);
+  assert.ok(words(usual).length > 100);
+  assert.deepEqual(words(longer), words(usual));
+  assert.ok(longer[0].content.endsWith("\n[…]\nConclusion."));
+});
+
 test("a side chat knows attached files and tool results, and which folders tools wrote to", () => {
   const tool = { type: "tool-call", toolName: "terminal", args: { command: "pytest" }, result: { text: "KeyError", sessionId: "s1" } };
   const messages = [say("user", "Check", { attachments: [{ name: "plan.md", content: [{ type: "text", text: "Friday" }] }] }), { role: "assistant", content: [tool, tool] }];
   const ran = "(Used terminal: pytest\nOutput: KeyError)";
   assert.deepEqual(sideChatHistory(messages).map(({ content }) => content), ["(Attached file plan.md:\nFriday)\n\nCheck", `${ran}\n\n${ran}`]);
   assert.deepEqual(sideChatFileSessions({ messages: messages.map((message) => ({ message })) }), ["s1"]);
+  const inProject = { message: { content: [{ ...tool, result: { text: "", sessionId: "project-p1" } }] } };
+  assert.deepEqual(sideChatFileSessions({ messages: [inProject] }), []);
   assert.match(readSrc("features/chat/components/chat-files-menu.tsx"), /\[sessionKey, leftKey, running, uploads, sideSessions\]/);
+});
+
+const photo = (name: string, extra = {}) => ({ name, content: [{ type: "image", image: `data:image/jpeg;base64,${name}`, ...extra }], ...extra });
+const { sideChatTurns } = await import("../src/features/chat/lib/side-chat.ts");
+const shown = (name: string) => ({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${name}` } });
+
+test("a side chat sees the user's pictures, and only their names when the model sees none", () => {
+  const generated = { type: "image", image: "data:image/png;base64,chart" };
+  const history = sideChatHistory([
+    say("user", "Which shop?", { attachments: [photo("receipt.jpg"), { name: "plan.md", content: [{ type: "text", text: "Friday" }] }] }),
+    { role: "assistant", content: [{ type: "text", text: "Aldi" }, generated] },
+    say("user", "", { attachments: [photo("a.jpg")] }),
+    say("user", "And these?", { attachments: [photo("b.jpg"), photo("private.jpg", { mcpToolOnly: true })] }),
+    { role: "assistant", content: [{ type: "text", text: "Two cats" }] },
+    { role: "user", content: [{ type: "image", image: "https://example.com/dog.jpg" }] },
+  ]);
+  assert.match(JSON.stringify(history[0]), /data:image\/jpeg;base64,receipt\.jpg/);
+  assert.doesNotMatch(JSON.stringify(history), /base64,(?:private|chart)/);
+  const plan = "(Attached file plan.md:\nFriday)\n\nWhich shop?";
+  const these = "(Attached file private.jpg)\n\nAnd these?";
+  assert.deepEqual(sideChatTurns(history, true), [
+    { role: "user", content: [{ type: "text", text: plan }, shown("receipt.jpg")] },
+    { role: "assistant", content: "Aldi" },
+    { role: "user", content: [{ type: "text", text: these }, shown("a.jpg"), shown("b.jpg")] },
+    { role: "assistant", content: "Two cats" },
+    { role: "user", content: [{ type: "image_url", image_url: { url: "https://example.com/dog.jpg" } }] },
+  ]);
+  assert.deepEqual(sideChatTurns(history, false).map(({ content }) => content), [
+    `(Attached file receipt.jpg)\n\n${plan}`,
+    "Aldi",
+    `(Attached file a.jpg)\n\n(Attached file b.jpg)\n\n${these}`,
+    "Two cats",
+    "(Attached file image)",
+  ]);
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  assert.match(adapter, /\/gemma-\?4\/i\.test\(params\.checkpoint\);\s*outboundMessages = \[\s*\.\.\.sideChatTurns\(history, seesPictures, firstPictureLeads\)/);
+  assert.match(adapter, /const lonePicture = sideContext\.some\(\(\{ pictures \}\) => pictures\)\s*\? undefined/);
+});
+
+test("a side chat gets the newest eight pictures, and the picture behind a long answer", () => {
+  const names = Array.from({ length: 10 }, (_, index) => `${index}.jpg`);
+  const history = sideChatHistory([
+    say("user", "First", { attachments: names.slice(0, 4).map((name) => photo(name)) }),
+    say("assistant", "ok"),
+    say("user", "Then", { attachments: names.slice(4).map((name) => photo(name)) }),
+  ]);
+  assert.equal(JSON.stringify(history).match(/base64,/g)?.length, 10);
+  const [first, , then] = sideChatTurns(history, true).map(({ content }) => content);
+  assert.deepEqual(first, [{ type: "text", text: "(Attached file 0.jpg)\n\n(Attached file 1.jpg)\n\nFirst" }, shown("2.jpg"), shown("3.jpg")]);
+  assert.deepEqual(then, [{ type: "text", text: "Then" }, ...names.slice(4).map(shown)]);
+  const album = Array.from({ length: 900 }, (_, index) => say(index % 2 ? "assistant" : "user", "ok", index % 2 ? {} : { attachments: [photo(`${index} ${"n".repeat(100)}.jpg`)] }));
+  const named = sideChatTurns(sideChatHistory(album), false).map(({ content }) => content).join("");
+  assert.ok(named.length > 40_000 && named.length < 49_000, String(named.length));
+  const long = sideChatHistory([say("user", "", { attachments: [photo("page.jpg")] }), say("assistant", "a".repeat(500)), say("user", "b".repeat(500))], 1000);
+  assert.deepEqual(sideChatTurns(long, true)[0], { role: "user", content: [shown("page.jpg")] });
+});
+
+test("Gemma 4 gets the first picture of the main chat before its question, unless another file came with it", () => {
+  const order = (...first: unknown[]) =>
+    sideChatTurns(
+      sideChatHistory([
+        say("user", "What is this?", { attachments: first }),
+        say("assistant", "A cat"),
+        say("user", "And this?", { attachments: [photo("b.jpg")] }),
+      ]),
+      true,
+      true,
+    ).flatMap(({ content }) => (typeof content === "string" ? [] : [content.map(({ type }) => type)]));
+  assert.deepEqual(order(photo("a.jpg")), [["image_url", "text"], ["text", "image_url"]]);
+  const paper = { name: "plan.md", content: [{ type: "text", text: "Friday" }] };
+  for (const other of [paper, photo("c.jpg")]) assert.deepEqual(order(photo("a.jpg"), other)[0][0], "text");
 });
 
 test("a side chat still answering saves its question, and on leaving the answer so far", () => {
@@ -63,6 +265,7 @@ test("a side chat reads only its own chat, once, and is never saved or published
   const snapshot = run.indexOf("const sideContext = options.side?.context() ?? [];");
   assert.ok(snapshot > 0 && snapshot < run.indexOf("await "));
   assert.match(panel, /\.chat === chatRef\.current\s*\? sideChatHistory\(mainThreadMessages\(\)\)\s*: \[\]/);
+  assert.match(run, /await rememberSideChatProject\(\s*resolvedThreadId,\s*options\.side\.chat\(\),\s*besideProjectIdAtSend,\s*creationClaim\?\.projectId,\s*\)[\s\S]*const readThreadRecord = /);
   assert.match(panel, /detached=\{true\}\s+side=\{side\}\s+syncActiveThreadId=\{false\}\s+listThreads=\{false\}/);
   assert.match(panel, /if \(tab\) titled = tab\.customTitle;/);
   assert.match(panel, /shareLevelWithSideChat\(\(\) =>\s*shown\(\) \? aui\.threadListItem\(\)\.getState\(\)\.remoteId : undefined,?\s*\)/);

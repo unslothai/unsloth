@@ -8,7 +8,7 @@ import {
 
 import type { MessageRecord } from "../types";
 
-/** Moving a chat changes only `projectId`, so use the session ids recorded on tool results. */
+/** Moves only change projectId; use recorded sessions. */
 export function allRecordedSandboxSessionIds(
   messages: MessageRecord[],
 ): string[] {

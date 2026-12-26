@@ -205,6 +205,21 @@ def test_responses_sends_extended_cache_retention_only_where_supported(monkeypat
         assert "prompt_cache_retention" not in body, (model, body)
 
 
+def test_responses_rate_limit_in_an_open_stream_stays_named(monkeypatch):
+    """Translate reads the name at the end; the tool loop retries the 502."""
+    failure = {
+        "type": "response.failed",
+        "response": {"error": {"code": "rate_limit_exceeded", "message": "Try again in 1.2s."}},
+    }
+    _mock_http_client(
+        monkeypatch, lambda request: httpx.Response(200, content = _responses_sse([failure]))
+    )
+    line = next(line for line in _drive(run()) if '"error"' in line)
+    error = json.loads(line[len("data:") :])["error"]
+    assert error["message"] == "Try again in 1.2s. (rate_limit_exceeded)"
+    assert error["code"] == "502"
+
+
 def test_responses_failed_without_details_has_actionable_fallback(monkeypatch):
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
@@ -460,9 +475,6 @@ def test_responses_function_call_output_translates_to_delta_tool_calls(monkeypat
 
 
 def test_responses_parallel_function_calls_get_distinct_indices(monkeypatch):
-    """Parallel function_call items must get distinct delta.tool_calls[].index slots, or index-keyed
-    clients merge the second call into the first."""
-
     def handler(request: httpx.Request) -> httpx.Response:
         events = [
             {"type": "response.created"},

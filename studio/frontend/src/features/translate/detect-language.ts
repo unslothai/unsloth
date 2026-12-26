@@ -5,7 +5,6 @@ import { TRANSLATE_LANGUAGES } from "./languages.ts";
 
 const SAMPLE_CHARS = 2000;
 
-// Scripts that only one of the Translate languages uses.
 const SINGLE_SCRIPT: readonly [RegExp, string][] = [
   [/\p{Script=Hangul}/gu, "ko"],
   [/\p{Script=Thai}/gu, "th"],
@@ -32,7 +31,6 @@ const hits = (tokens: readonly string[], known: ReadonlySet<string>) =>
 const words = (list: string): ReadonlySet<string> =>
   new Set(list.normalize("NFC").split(" "));
 
-/** The best code, or null when it does not clearly beat the runner-up. */
 function clearWinner(
   scores: readonly [string, number][],
   closeOk?: (a: string, b: string) => boolean,
@@ -40,11 +38,10 @@ function clearWinner(
   const [best, second] = [...scores].sort((a, b) => b[1] - a[1]);
   if (!best || best[1] < 2) return null;
   if (!second || best[1] >= second[1] * 1.5) return best[0];
-  // Near-identical languages that only a few words tell apart.
   return closeOk?.(best[0], second[0]) && best[1] > second[1] ? best[0] : null;
 }
 
-// Same characters in the same order: each pair differs only by the Simplified / Traditional form.
+// SIMPLIFIED and TRADITIONAL pair up character by character, in order.
 const SIMPLIFIED =
   "这个们说来时国会对为发学过还没么吗见让经关东车门长问间开电话语书写买卖头气样亲爱听觉现应该种实点从无机进动业产员万与区处将并体华军网线级认识论设计证记议农场报声类务达运选际传统济战权历观两难题风飞马鱼鸟龙医药钱银铁错乐";
 const TRADITIONAL =
@@ -58,7 +55,6 @@ function chinese(text: string): string | null {
   return traditional > simplified ? "zh-Hant" : "zh";
 }
 
-// Uyghur and Urdu letters first; Persian and Arabic differ in ye, kaf and ta marbuta.
 function arabicScript(text: string): string | null {
   if (countOf(text, "ېۆۈۇۋە") > 0) return "ug";
   if (countOf(text, "ےٹڈڑںہ") > 0) return "ur";
@@ -74,7 +70,7 @@ const MONGOLIAN = words("нь юм бол энэ вэ болон байна ба
 
 function cyrillic(text: string): string | null {
   if (countOf(text, "әғқңұһ") > 0) return "kk";
-  // Kazakh shares ө and ү with Mongolian; і is Kazakh only of the two.
+  // Kazakh and Mongolian share ө and ү; only Kazakh has і.
   if (countOf(text, "өү") > 0) return countOf(text, "і") > 0 ? "kk" : "mn";
   const tokens = tokensOf(text);
   if (hits(tokens, MONGOLIAN) > hits(tokens, RUSSIAN)) return "mn";
@@ -98,7 +94,7 @@ function devanagari(text: string): string | null {
   return marathi > hindi ? "mr" : "hi";
 }
 
-// Common function words, letters only that language uses among these, then a word shape for languages that glue words together.
+// Per language: function words, unique letters, optional word shape.
 const LATIN: Record<string, [ReadonlySet<string>, string, RegExp?]> = {
   en: [
     words(
@@ -189,7 +185,6 @@ const LATIN: Record<string, [ReadonlySet<string>, string, RegExp?]> = {
       "na ya wa kwa ni za katika kuwa cha vya hii hiyo huo hizo pia lakini kama au ili kwamba sana tu bado kila wote yote zote mimi wewe yeye sisi ninyi wao yangu yako yake yetu yenu yao wangu wako wake zao langu lako lake nini gani wapi lini vipi nani je hapa kutoka hadi mpaka baada kabla kuna hakuna ndiyo hapana habari asante karibu sasa leo kesho jana mtu watu siku zaidi bila pamoja juu chini ndani nje kati hivyo yoyote",
     ),
     "",
-    // Subject then tense prefixes.
     /^(?:ni|tu|wa|m|ki|vi)(?:na|li|ta|me)[a-z]{2,}a$/,
   ],
   ha: [
@@ -215,11 +210,9 @@ const LATIN: Record<string, [ReadonlySet<string>, string, RegExp?]> = {
       "futhi ukuthi kodwa ngoba uma noma kakhulu lapho khona kanye yonke wonke bonke zonke konke lokho lokhu leli lesi labo lezi kule kulo kuze ngakho nje kahle manje namuhla yebo mina wena yena thina nina bona yini kanjani unjani ngubani sawubona ngiyabonga abantu umuntu izinto ukuba ngokuthi ngaphandle phakathi ngaphansi ngaphezu ukuze kwa akukho lami lakho lakhe wami yami sami bami zami",
     ),
     "",
-    // Noun-class and verb prefixes.
     /^(?:ngi|nge|ngo|uku|oku|kwe|ezi|isi|izi|umu|ubu)[a-z]{3,}$/,
   ],
   af: [
-    // The shared words also on the Dutch list, then its own.
     words(
       "het en van is dat op te met wat maar ook hoe die om of aan uit dit tot nie ek jy hy sy hulle julle vir baie sal mekaar hul sê hoekom mense dankie asseblief hom sodat elkeen kry dis hierdie daardie moenie gewees geword",
     ),
@@ -230,17 +223,16 @@ const LATIN: Record<string, [ReadonlySet<string>, string, RegExp?]> = {
       "iyo ee ka ku u la ay waa oo ah ayaa wax waxaa waxay wuxuu kale kasta ama haddii laakiin sida markii inuu inay inaan aan uu loo lagu laga si dad dadka qof qofka kuwa mid hal aad badan wanaagsan maanta berri halkan halkaas sidee maxaa xagee haa maya nabad iska isku ugu dhammaan ahaan leh jira mahadsanid waxaan waxaad ayuu ayay ayaan iyada isaga anigu adiga waan",
     ),
     "",
-    // Long a with x, q or dh.
     /^(?=[a-z]*aa)[a-z]*(?:x|q|dh)[a-z]*$/,
   ],
 };
 
-// Scored only beside ẹ ị ọ ụ, for Vietnamese whose marked letters are all ones Yoruba and Igbo share.
+// Scored only beside ẹ ị ọ ụ, which Vietnamese shares with Yoruba and Igbo.
 const VIETNAMESE = words(
   "tôi bạn anh chị em mẹ bố họ chúng ta mình nó bị gọi có không là và của các những một được này đó cho với để đã sẽ đang rất ngày hôm nay mai đi về làm biết muốn thì mà nhưng nhà người",
 );
 
-// Words on the chat-only lists that Hy-MT2 languages also write, though not on their lists.
+// Words on chat-only lists that Hy-MT2 languages also write.
 const ELSEWHERE = words(
   "tau ua pom lub cov zoo cas tom ces na ya ni za cha au tu je da shi mu ku sun ne ce yi ko ga har bayan game kan dai ba a ta aka ti si mo mi ka ha m maka site ma mana uma ee u la ay ah uu mid hal badan",
 );
@@ -260,15 +252,13 @@ const HY_MT2_WORDS = new Set(
 const CLOSE = [new Set(["id", "ms"]), new Set(["nl", "af"])];
 
 function latin(text: string): string | null {
-  // Yoruba and Igbo write ẹ ị ọ ụ too, but none of Vietnamese's other letters nor its closed syllables;
-  // â ê ô count only beside those vowels, as Portuguese and French write them too.
+  // Portuguese and French also write â ê ô, so those count only beside ẹ ị ọ ụ.
   const dotBelow = countOf(text, "ẹịọụ");
   const vietnamese =
     count(text, /(?![ẹịọụ])[ơưđăạ-ỹ]/gu) +
     count(text, /[ẹịọụ](?:ch|c|ng|nh|p|t)(?![\p{L}\p{M}])/gu) +
     (dotBelow > 0 ? countOf(text, "âêô") : 0);
   if (vietnamese > 0 && vietnamese + dotBelow >= 2) return "vi";
-  // Elisions split too: French "l'homme" counts "l".
   const tokens = tokensOf(text);
   const viWords = dotBelow > 0 ? hits(tokens, VIETNAMESE) : 0;
   return clearWinner(
@@ -296,14 +286,13 @@ function latin(text: string): string | null {
   );
 }
 
-/** A Translate language code for the text, or null when it is too short or mixed to tell. */
 export function detectTranslateLanguage(text: string): string | null {
   const sample = text
     .slice(0, SAMPLE_CHARS)
     .normalize("NFC")
     .replace(/https?:\/\/\S+/gi, " ")
     .toLowerCase();
-  // Marks too: the script patterns below count Devanagari vowel signs and the like.
+  // Count marks too: script patterns match Devanagari vowel signs.
   const letters = count(sample, /[\p{L}\p{M}]/gu);
   if (letters < 2) return null;
   const dominant = (pattern: RegExp) => count(sample, pattern) >= letters * 0.6;

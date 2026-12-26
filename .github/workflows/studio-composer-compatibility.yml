@@ -6,8 +6,7 @@ name: Composer compatibility
 on:
   pull_request:
     paths:
-      # The smoke pages' import graph reaches most of src/, including src/i18n which the
-      # localization driver asserts, so the whole source tree is listed.
+      # The smoke pages' import graph reaches most of src/, so the whole source tree is listed.
       - 'studio/frontend/src/**'
       - 'studio/frontend/.npmrc'
       - 'studio/frontend/tsconfig*.json'
@@ -72,10 +71,6 @@ jobs:
         id: npm
         working-directory: studio/frontend
         run: npm ci --ignore-scripts --no-fund --no-audit
-      # The typing gate has one owner per OS (tests/studio/test_browser_gates_have_one_owner.py): Linux
-      # and Windows run it in studio-frontend-ci.yml, macOS here. Runs first so a long-chat typing
-      # regression fails within minutes; ratio, not timing: selector matching per keystroke, 200-turn
-      # over 40-turn chat, plus :has() budget; slow runners pass.
       - name: Chromium for the long-chat typing gate
         if: matrix.os == 'macos-latest'
         timeout-minutes: 10
@@ -86,7 +81,7 @@ jobs:
         if: matrix.os == 'macos-latest'
         timeout-minutes: 15
         run: python tests/studio/playwright_long_thread_gate.py
-      # From here on also after a red typing gate, so the browser and Safari checks keep their own verdicts.
+      # Runs even after a red typing gate, so browser and Safari checks keep their own verdicts.
       - name: Create isolated test environment
         id: env
         if: ${{ !cancelled() && steps.npm.outcome == 'success' }}
@@ -142,7 +137,6 @@ jobs:
         run: |
           mkdir -p temp/queue-validation/compatibility
           status=0
-          # One retry per driver per browser for hosted-runner flakes; a real regression fails both.
           # The command is passed through so test_playwright_suites_run_in_ci.py finds it.
           run_driver() {
             log="$1"
@@ -150,9 +144,6 @@ jobs:
             if "$@" > "$log" 2>&1; then return 0; fi
             echo "::warning::$* failed on $browser, retrying once"
             printf '\n=== first attempt failed, retrying ===\n\n' >> "$log"
-            # The retry logs the browser process too (launch, stderr, exit), so a webkit
-            # target that closes twice leaves why in the artifact instead of only
-            # TargetClosedError. Seen on two unrelated PRs, not reproducible off the runner.
             if DEBUG=pw:browser env -u BASE_URL -u PW_BASE_URL "$@" >> "$log" 2>&1; then
               echo "::notice::$* passed on $browser after one retry"
               return 0
@@ -160,8 +151,7 @@ jobs:
             echo "::error::$* failed twice on $browser"
             return 1
           }
-          # One dev server for every first attempt, so the pages compile once and not in each of the
-          # 20 driver runs. The retry unsets the URL and boots its own server.
+          # One shared dev server for first attempts; the retry unsets the URL and boots its own.
           python tests/studio/_shared_smoke_server.py --port 5430 \
             > temp/queue-validation/compatibility/vite.log 2>&1 &
           server=$!
@@ -174,8 +164,7 @@ jobs:
               firefox|webkit) export PW_ENGINE="$browser" ;;
               chrome|msedge) export PW_CHANNEL="$browser" ;;
             esac
-            # One at a time: the queue driver limits the frame time of a drag, and with three browsers
-            # at once a menu item in WebKit did not settle within 30 s.
+            # One browser at a time: the queue driver limits the frame time of a drag.
             run_driver "temp/queue-validation/compatibility/$browser-queue.log" \
               python tests/studio/playwright_prompt_queue_actions.py || status=1
             run_driver "temp/queue-validation/compatibility/$browser-composer.log" \
@@ -187,7 +176,7 @@ jobs:
           done
           exit "$status"
       - name: Native Safari simulations
-        # In the macOS job, not one of its own: a macOS slot for one minute of checks costs four.
+        # In the macOS job because a separate macOS slot costs more than this short check.
         if: ${{ !cancelled() && steps.env.outcome == 'success' && matrix.os == 'macos-latest' }}
         run: |
           sudo safaridriver --enable

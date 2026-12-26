@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Split out so it runs under `node --test`, which cannot resolve the "@/" alias.
-
 import type { ApiMonitorEntry } from "../chat/types/api";
 
 export interface MonitorStats {
@@ -16,7 +14,7 @@ export interface MonitorStats {
   totalTokens: number;
   inputTokens: number;
   outputTokens: number;
-  /** Share of finished requests that failed, 0-1. Null when nothing finished. */
+  /** 0-1; null when nothing finished. */
   errorRate: number | null;
   tokensPerSecond: number | null;
 }
@@ -29,7 +27,6 @@ function completionTokens(entry: ApiMonitorEntry): number | null {
   if (entry.completion_tokens != null) {
     return entry.completion_tokens;
   }
-  // Some providers report only a total, so subtract the prompt to estimate generated.
   if (entry.total_tokens != null && entry.prompt_tokens != null) {
     return Math.max(0, entry.total_tokens - entry.prompt_tokens);
   }
@@ -54,14 +51,12 @@ export function computeStats(entries: ApiMonitorEntry[]): MonitorStats {
   let durationSum = 0;
   let durationCount = 0;
   let maxDurationMs: number | null = null;
-  // Total tokens over total time: averaging rates lets one tiny request outweigh a long one.
   let generatedTokens = 0;
   let generatedDurationMs = 0;
 
   let requests = 0;
 
   for (const entry of entries) {
-    // Lifecycle rows are not HTTP calls; the backend leaves them out of active_count too.
     if (entry.kind === "lifecycle") {
       continue;
     }
@@ -85,11 +80,15 @@ export function computeStats(entries: ApiMonitorEntry[]): MonitorStats {
       maxDurationMs =
         maxDurationMs == null ? duration : Math.max(maxDurationMs, duration);
       const generated = completionTokens(entry);
-      // Rate the decode window: duration_ms includes queue wait and prefill.
+      // Rate over decode time only: duration_ms also counts queue wait and prefill.
       const decodeMs = entry.decode_ms;
-      if (decodeMs != null && decodeMs > 0 && generated != null && generated > 0) {
-        generatedTokens += generated;
-        generatedDurationMs += decodeMs;
+      if (decodeMs != null && decodeMs > 0 && generated != null) {
+        const rate = entry.tok_per_sec;
+        const decoded = rate != null ? (rate * decodeMs) / 1000 : generated - 1;
+        if (decoded > 0) {
+          generatedTokens += decoded;
+          generatedDurationMs += decodeMs;
+        }
       }
     }
   }

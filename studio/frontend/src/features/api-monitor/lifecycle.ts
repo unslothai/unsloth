@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Own module: importing from the page would pull it into the eager bundle via __root.tsx.
-
 import type { ApiMonitorEntry } from "@/features/chat/types/api";
 
 export function isLifecycleEntry(entry: ApiMonitorEntry): boolean {
@@ -23,7 +21,7 @@ export function lifecycleLabel(entry: ApiMonitorEntry): string {
     if (entry.status === "completed") {
       return "Model downloaded";
     }
-    // A cancel is deliberate, so calling it a failure misreads the user's action.
+    // A cancel is deliberate, not a failure.
     return entry.status === "cancelled"
       ? "Model download cancelled"
       : "Model download failed";

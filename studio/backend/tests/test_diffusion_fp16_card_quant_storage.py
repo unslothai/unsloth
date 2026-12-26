@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""fp16-card native quant of bf16 Linears as stored matches the float32-widened build."""
-
 from __future__ import annotations
 
 import ast

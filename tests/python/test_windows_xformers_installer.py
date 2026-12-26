@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""install.ps1 must pin the xFormers wheel built for its torch: PyPI ships only the CUDA-12.8 flavour."""
-
 from __future__ import annotations
 
 import re
@@ -29,7 +27,6 @@ def _extract(pattern: str, source: str) -> str:
 
 
 def _selector_harness() -> str:
-    """`$script:XformersWheelVersions` + the two pure helpers, ready to dot-source."""
     source = _source()
     return "\n".join(
         (
@@ -47,7 +44,6 @@ def _selector_harness() -> str:
 
 
 def _run_pwsh(script: str) -> str:
-    # run_pwsh: a pwsh killed by a signal never ran this script and must not read as a wrong answer.
     result = run_pwsh(
         ["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
         check = True,
@@ -68,21 +64,19 @@ SELECTION_CASES = [
     ("2.9.0+cu126", "0.0.33.post1"),
     ("2.8.0+cu129", "0.0.32.post2"),
     ("2.7.1+cu128", "0.0.31.post1"),
-    # 0.0.30 predates the abi3 switch and has no cp313 wheel.
+    # 0.0.30 has no cp313 wheel.
     ("2.7.0+cu128", ""),
-    # No cu130 xFormers for torch <= 2.8 and no cu118/cu124 win_amd64 build: refuse, do not serve a neighbour.
+    # No matching win_amd64 wheel exists: refuse, do not serve a neighbour.
     ("2.8.0+cu130", ""),
     ("2.9.0+cu118", ""),
     ("2.10.0+cu124", ""),
     # 0.0.35 is stable-ABI (built against 2.10.0) and loads on any later torch.
     ("2.11.0+cu130", "0.0.35"),
     ("2.13.0+cu128", "0.0.35"),
-    # Unlisted releases above the floor also get 0.0.35, since they ship after this script.
     ("2.10.1+cu130", "0.0.35"),
     ("2.11.1+cu128", "0.0.35"),
     ("2.12.4+cu126", "0.0.35"),
     ("2.14.0+cu130", "0.0.35"),
-    # Below the floor there is no stable ABI, and a CUDA family that publishes nothing gains no wheel.
     ("2.9.2+cu130", ""),
     ("2.12.0+cu124", ""),
     ("2.10.0+cpu", ""),
@@ -128,7 +122,7 @@ def test_installer_installs_xformers_from_the_torch_index():
     assert "--default-index $_xfIndexUrl" in block
     assert "xformers==$_xfVersion" in block
     assert "UNSLOTH_SKIP_XFORMERS" in block
-    # A full-URL pin is reused whole: it may be an authenticated mirror whose leaf is not a CUDA family.
+    # A full-URL pin may be an authenticated mirror whose leaf is not a CUDA family.
     assert (
         "if ($TorchIndexUrl -and -not [string]::IsNullOrWhiteSpace($env:UNSLOTH_TORCH_INDEX_URL))"
         in block
@@ -136,12 +130,10 @@ def test_installer_installs_xformers_from_the_torch_index():
     assert "$_xfIndexUrl = $TorchIndexUrl" in block
     assert '$_xfWheelUrl = Join-UrlPath $_xfBase "$_xfCudaTag/$_xfWheelName"' in block
     assert "--reinstall-package xformers $_xfWheelUrl" in block
-    # Compare against the wheel's own build target: the stable-ABI wheel records the floor release.
     assert "Get-XformersExpectedTorchBuild -Version $_xfVersion" in block
 
 
 def test_a_family_pin_still_gets_the_direct_wheel_url():
-    """A family pin keeps the direct wheel URL, since --index is additive and can resolve the wrong CUDA."""
     block = _extract(
         r"    # -- Pin xFormers to the wheel built for the torch.*?^    \}\n", _source()
     )
@@ -153,7 +145,6 @@ def test_a_family_pin_still_gets_the_direct_wheel_url():
 
 
 def test_a_full_url_override_naming_a_cuda_leaf_gets_a_direct_url():
-    """Every CUDA family publishes the same xFormers version, so an index resolve can pick the wrong one."""
     block = _extract(
         r"    # -- Pin xFormers to the wheel built for the torch.*?^    \}\n", _source()
     )
@@ -163,8 +154,6 @@ def test_a_full_url_override_naming_a_cuda_leaf_gets_a_direct_url():
 
 
 def test_the_index_fallback_hides_the_machine_level_indexes():
-    """Only a mirror root whose leaf is not a CUDA family still resolves; UV_INDEX and
-    UV_EXTRA_INDEX_URL are cleared so the chosen index is the only one, then restored."""
     block = _extract(
         r"    # -- Pin xFormers to the wheel built for the torch.*?^    \}\n", _source()
     )
@@ -177,7 +166,6 @@ def test_the_index_fallback_hides_the_machine_level_indexes():
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "PowerShell is unavailable")
 def test_the_url_join_keeps_a_tokenized_mirrors_query():
-    """Run, not read: a query-string token must stay out of the wheel path; see join_wheel_url."""
     joiner = _extract(r"^    function Join-UrlPath \{.*?^    \}", _source())
     out = _run_pwsh(
         f"{joiner}\n"
@@ -193,16 +181,14 @@ def test_the_url_join_keeps_a_tokenized_mirrors_query():
 
 
 def test_installer_never_installs_an_unpinned_xformers():
-    """Bare xformers may pick another CUDA family's build; each spec must pin torch and cuda."""
     source = _source()
-    # The WoA drop list names packages to REMOVE, so a bare name must match the requirement line exactly.
+    # The WoA drop list names packages to remove, so bare names there are fine.
     drop_list = re.search(r"\$WoaDropCandidates = @\(.*?\n\s*\)\n", source, re.DOTALL)
     drop_span = drop_list.span() if drop_list else (-1, -1)
     floors = re.search(r"\$WoaDropFloors = @\{[^}]*\}", source, re.DOTALL)
     floor_span = floors.span() if floors else (-1, -1)
     for match in re.finditer(r'"xformers[^"]*"', source):
         spec = match.group(0)
-        # A wheel filename names one exact file, which is the point of preferring it.
         if spec.endswith('.whl"'):
             continue
         if drop_span[0] <= match.start() < drop_span[1]:
@@ -213,7 +199,6 @@ def test_installer_never_installs_an_unpinned_xformers():
 
 
 def test_xformers_step_runs_after_the_torch_flavor_repair():
-    """The repair may reinstall torch from another index, so the xFormers pin must come after it."""
     source = _source()
     repair = source.index("$expectedTorchTag = Get-ExpectedTorchFlavorTag")
     xformers = source.index("xformers==$_xfVersion")
@@ -226,23 +211,19 @@ def test_xformers_step_is_skipped_for_no_torch_installs():
         r"    # -- Pin xFormers to the wheel built for the torch.*?^    \}\n", _source()
     )
     assert "if (-not $SkipTorch" in block
-    # cpu / rocm / xpu torch has no xFormers wheel on any index.
     assert "'^cu\\d+$'" in block
 
 
 def test_installed_build_probe_reads_cpp_lib_json():
-    """The version string cannot tell cu128 from cu130, so check the build xFormers reports."""
     block = _extract(r"    function Get-InstalledXformersBuild \{.*?^    \}", _source())
     assert "cpp_lib.json" in block
     assert "find_spec" in block
-    # Reading cpp_lib.json, not importing xformers, keeps a mismatched .pyd's warning out of the probe.
-    # Every release since 0.0.31 ships it, so absence means an unbuilt or source install.
+    # Importing xformers would leak a mismatched .pyd's warning into the probe.
     assert "import xformers" not in block
-    # Invoke-BoundedPythonProbe interpolates the code into a double-quoted -c argument.
+    # Invoke-BoundedPythonProbe puts the code into a double-quoted -c argument.
     assert '"' not in block.split("$code = ", 1)[1].split("\n", 1)[0].strip("'")
 
 
-# install.ps1 and wheel_utils resolve the same machine, so both must give the same fallback answer.
 STABLE_ABI_PARITY_CASES = [
     ("2.10.1+cu130", "13.0", "0.0.35"),
     ("2.11.1+cu128", "12.8", "0.0.35"),
@@ -278,8 +259,6 @@ def test_both_selectors_agree_outside_the_exact_tables(torch_version, cuda_versi
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "PowerShell is unavailable")
 def test_the_already_installed_check_uses_the_wheels_own_build_target():
-    """Resident 0.0.35 records the torch it was built against (stable-ABI floor), not the running
-    torch; comparing to it forced reinstalls and false warnings if the index was unreachable."""
     out = _run_pwsh(
         f"{_selector_harness()}\n"
         "Write-Output \"[$(Get-XformersExpectedTorchBuild -Version '0.0.35' "
@@ -287,7 +266,6 @@ def test_the_already_installed_check_uses_the_wheels_own_build_target():
         "Write-Output \"[$(Get-XformersExpectedTorchBuild -Version '0.0.34' "
         "-TorchVersion '2.10.0+cu128' -CudaTag 'cu128')]\"\n"
     )
-    # The stable-ABI wheel reports the floor release; an exact-era wheel reports the resident torch.
     assert out.splitlines() == ["[2.10.0+cu130]", "[2.10.0+cu128]"]
 
 

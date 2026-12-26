@@ -13,26 +13,22 @@ from ..scoring.schema import Measure
 
 
 class Invariance(enum.Enum):
-    """How strongly an arm claims the rendered output is unchanged."""
-
     EXACT = "EXACT"
     EQUIVALENT = "EQUIVALENT"
     DOM_CHANGING = "DOM_CHANGING"
 
 
 class ArmStatus(enum.Enum):
-    """The five things an arm run can be. Only two of them produce a number."""
-
-    QUOTED = "QUOTED"  # invariance held, potency fired: a point estimate
-    BOUND = "BOUND"  # DOM-changing but potent: an upper bound, printed as `<= x`
-    VOIDED = "VOIDED"  # claimed invariance and drifted: measured, unattributable, not quoted
-    NOT_RUN = "NOT_RUN"  # potency counter did not move: the treatment never happened
+    QUOTED = "QUOTED"
+    BOUND = "BOUND"  # DOM-changing but potent: an upper bound
+    VOIDED = "VOIDED"
+    NOT_RUN = "NOT_RUN"  # the treatment never happened
     UNAVAILABLE = "UNAVAILABLE"
 
 
 @dataclass(frozen = True)
 class PotencyCounter:
-    """Direction matters: a knob that removes work must show its counter go down, not merely move."""
+    """A removed-work counter must go down, not merely move."""
 
     name: str
     min_delta: float
@@ -60,7 +56,7 @@ class PotencyCounter:
 
 @dataclass(frozen = True)
 class DeclaredDiff:
-    """Observed diff keys must equal the declared set exactly; an extra key voids the arm."""
+    """Observed diff keys must equal this set, or the arm is voided."""
 
     normaliser: str
     keys: tuple[str, ...]
@@ -76,8 +72,6 @@ class DeclaredDiff:
 
 @dataclass(frozen = True)
 class Arm:
-    """One ablation arm: what it does, what it claims, and how it proves it fired."""
-
     arm_id: str
     title: str
     mechanism: str
@@ -119,8 +113,6 @@ class Arm:
 
 @dataclass
 class ArmOutcome:
-    """One arm, run once, with its verdict and the evidence behind it."""
-
     arm: Arm
     cost: Measure
     status: ArmStatus
@@ -139,7 +131,7 @@ class ArmOutcome:
         return self.status in (ArmStatus.QUOTED, ArmStatus.BOUND)
 
     def quote(self) -> str:
-        """DOM-changing arms print a bound: cost includes whatever else the change altered."""
+        """A DOM-changing arm's cost is only an upper bound."""
 
         if self.status is ArmStatus.QUOTED:
             return self.cost.display()
@@ -191,7 +183,7 @@ def judge(
     available: bool = True,
     unavailable_reason: str = "",
 ) -> ArmOutcome:
-    """Order matters: invariance before potency, so a voided arm cannot hide behind NOT RUN."""
+    """Check invariance first so a voided arm cannot show as NOT RUN."""
 
     counters = dict(potency_counters or {})
 

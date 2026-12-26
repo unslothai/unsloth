@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every registered image and video family needs a label in the frontend family picker.
-
-``studio/frontend/tests/family-override.test.ts`` checks the same thing, but only Frontend CI runs it and Frontend CI
-does not trigger on a backend-only change. A family added to the registry without a label then turns the frontend
-job red for every later frontend PR instead of the PR that added it. This copy runs with the backend tests, where the
-family is added.
-"""
+"""family-override.test.ts copy: CI skips it on backend-only PRs."""
 
 from __future__ import annotations
 

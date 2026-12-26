@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A GGUF run is priced from its own header at start (it has no safetensors / config.json to size), and a
-single-GPU plan that cannot hold the run with offload_layers 0 says so before it starts."""
-
 from __future__ import annotations
 
 from unittest.mock import patch

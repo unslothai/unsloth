@@ -358,7 +358,8 @@ export async function openChatFile(
   const opaque = !blob.type || blob.type === "application/octet-stream";
   const plain = opaque && !canShowFile(file.name, "application/octet-stream") && (await looksLikeText(blob));
   const contentType = opaque ? (plain ? "text/plain" : undefined) : blob.type;
-  openFileInBrowser({ blob, name: file.name, contentType, key, diff });
+  const sandbox = file.sandbox && { sessionId: file.sandbox.sessionId, file: file.sandbox.name };
+  openFileInBrowser({ blob, name: file.name, contentType, key, diff, sandbox });
   const tabId = useBrowserStore.getState().activeTabId;
   if (diff && tabId) {
     useBrowserStore.getState().setFileView(tabId, { mode: options.view ?? "changes", ...(options.view === "preview" ? {} : { wrap: true }) });

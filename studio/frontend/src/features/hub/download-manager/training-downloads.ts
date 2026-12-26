@@ -9,7 +9,6 @@ export function isTrainingDownloadVariant(
   return /^@training-[0-9a-f]{32}$/.test(variant ?? "");
 }
 
-/** Only real server-owned jobs are adopted; a selected model alone is no download. */
 export function trainingDownloads(downloads: readonly ActiveModelDownload[]) {
   return downloads.filter(
     (job) =>
@@ -21,7 +20,7 @@ export function trainingDownloads(downloads: readonly ActiveModelDownload[]) {
   );
 }
 
-/** Drop late responses after a session switch or global-view teardown. */
+/** Drops stale responses after switch/teardown. */
 export class TrainingDownloadDiscovery {
   private epoch = 0;
   private disposed = false;
@@ -48,7 +47,7 @@ export class TrainingDownloadDiscovery {
       if (current())
         for (const job of trainingDownloads(jobs)) this.ports.adopt(job);
     } catch {
-      /* Transient failures retain regular manager rows and their own polling. */
+      /* Regular rows keep polling. */
     }
     return current();
   }

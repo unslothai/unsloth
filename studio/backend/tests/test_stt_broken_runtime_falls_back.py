@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A whisper.cpp build can start yet fail every inference, so availability needs a real inference."""
-
 from __future__ import annotations
 
 import threading
@@ -51,7 +49,6 @@ def test_the_serving_engine_then_falls_back_to_transformers(monkeypatch):
 
 
 def test_a_cancelled_transcription_does_not_disable_the_engine():
-    """A deliberate cancel closes the socket; it must not disable whisper.cpp for the session."""
     cancel_event = threading.Event()
     cancel_event.set()
 
@@ -67,9 +64,7 @@ def test_a_later_success_clears_the_failure():
 
 
 def test_an_amd_box_does_not_report_its_dictation_device_as_cuda(monkeypatch):
-    """Torch's ROCm build keeps the "cuda" device name for HIP, which is correct for the
-    API and misleading on screen: the Loaded models entry read "Transformers - cuda" on a
-    Radeon card (reported on Windows against PR 7984)."""
+    """Torch's ROCm build names HIP devices "cuda", which is misleading on screen."""
     torch = pytest.importorskip("torch")
 
     from core.inference.stt_sidecar import _reported_device
@@ -84,7 +79,6 @@ def test_an_amd_box_does_not_report_its_dictation_device_as_cuda(monkeypatch):
 
 
 def test_the_fallback_fetches_the_transformers_snapshot_it_needs(monkeypatch):
-    """The fallback must fetch the Transformers snapshot, or retries swap a 501 for a 409 not-downloaded."""
     from core.inference import stt_sidecar
     from routes import inference as inference_routes
 
@@ -114,7 +108,6 @@ def test_an_already_downloaded_snapshot_is_not_fetched_again(monkeypatch):
 
 
 def test_a_plain_transformers_pick_is_left_alone(monkeypatch):
-    """Only broken-runtime GGUF redirects need preparing; never-installed engines need none."""
     from core.inference import stt_sidecar
     from routes import inference as inference_routes
 
@@ -125,7 +118,7 @@ def test_a_plain_transformers_pick_is_left_alone(monkeypatch):
     inference_routes._prepare_runtime_fallback_checkpoint("mtmd", "mtmd", "small")
     assert started == []
 
-    # A download that cannot start is not fatal: report "not downloaded", not a 500.
+    # A download that cannot start must report "not downloaded", not a 500.
     def refuse(
         model,
         token = None,

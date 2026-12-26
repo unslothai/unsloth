@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Local inventory names have real slashes, so the lora first-segment strip must not apply.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -89,8 +87,9 @@ test("the composer picker shows the export tag on its rows, its chip and its Del
   assert.match(picker, /\{row\.variant \? \(\s*<span[^>]*>\s*\{row\.variant\}/);
   assert.match(
     picker,
-    /\{chosenVariant \? \(\s*<span[^>]*composer-model-chip-detail/,
+    /\{chipVariant \? \(\s*<span[^>]*composer-model-chip-detail/,
   );
+  assert.match(picker, /const chipVariant = ownModel \? \(ownModel\.variant \?\? ownRow\?\.variant\) : chosenVariant;/);
   assert.equal(
     enText("composerModelPicker.dialogs.deleted", { model: "Run · Q4_K_M" }),
     "Deleted Run · Q4_K_M",
@@ -160,7 +159,6 @@ test("the trigger's suffix keeps the space in its ' - ' separator", () => {
   const selector = readSrc(
     "features/model-picker/components/model-selector.tsx",
   );
-  // Blockified flex items drop leading space; the separator gets its own whitespace-pre span.
   assert.match(
     selector,
     /\{subtitle \? <span className="whitespace-pre"> - <\/span> : null\}\s*\{currentModel\.descriptionSuffix\}/,
@@ -176,6 +174,5 @@ test("an audio page's loaded quant names the trigger only for the model it belon
     selector,
     /const triggerGgufVariant =\s*loadedGgufVariantOverride !== undefined\s*\? selected &&\s*loadedModelIdOverride &&\s*selected\.toLowerCase\(\) === loadedModelIdOverride\.toLowerCase\(\)\s*\? loadedGgufVariantOverride\s*: null\s*: activeGgufVariant;/,
   );
-  // Only task pages use this picker now, and their quants are GGUF.
   assert.match(selector, /const desc = `GGUF · \$\{triggerGgufVariant\}`;/);
 });

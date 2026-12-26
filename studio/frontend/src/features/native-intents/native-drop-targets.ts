@@ -9,7 +9,7 @@ export interface NativeDropTargetHandlers {
   onDragOver?: (over: boolean) => void;
 }
 
-// Tauri delivers OS drops window-wide and suppresses webview drop events, so targets are hit-tested here.
+// Tauri drops are window-wide, so hit-test targets here.
 const targets = new Map<HTMLElement, NativeDropTargetHandlers>();
 
 let scaleFactor =
@@ -61,12 +61,9 @@ function listen(): void {
         setHovered(null);
         if (target) targets.get(target)?.onDrop(payload.paths);
       });
-      // Only now can a target be claimed, else window-wide handlers defer to a dead listener.
       ready = true;
 
-      // Scale is a refinement; the devicePixelRatio seed holds until it lands.
-      // Failing here must not reset `listening`, or the next registration would
-      // stack a second drop listener and double every drop.
+      // Don't reset `listening` on scale errors: a second listener doubles drops.
       const currentWindow = getCurrentWindow();
       let scaleReported = false;
       await currentWindow
@@ -83,7 +80,6 @@ function listen(): void {
     });
 }
 
-// Install at app start, not under the user's first drop.
 listen();
 
 export function registerNativeDropTarget(

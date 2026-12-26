@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""DDP(find_unused_parameters = True) on a layer-skipping model: a synced micro-batch that drops every trainable
-layer must not leave the reducer unfinalized (the next backward then fails with "Encountered gradient which is
-undefined, but still allreduced by DDP reducer"). Two gloo ranks on CPU, gradient accumulation 2."""
 
 from __future__ import annotations
 
@@ -44,7 +41,7 @@ def test_layerdrop_step_that_skips_every_layer_trains_and_matches_one_process():
     for rank, out in results.items():
         assert "error" not in out, (rank, out["error"])
         assert out["installed"] is True
-        # Rank 0 drops every layer in steps 1 and 3, rank 1 in step 3 only.
+        # Rank 0 drops all layers in steps 1 and 3, rank 1 in step 3.
         assert out["anchored"] == (2 if rank == 0 else 1)
     _assert_matches_reference(results, worker.reference())
 
@@ -56,7 +53,7 @@ def _assert_matches_reference(results, want):
                 got = results[rank]["grads"][step][i]
                 got = None if got is None else torch.tensor(got)
                 if ref is None:
-                    # No rank used it: None, as in one process (even an exact zero makes AdamW step it).
+                    # Unused on all ranks: keep None, AdamW steps a zero.
                     assert got is None, (step, i, rank, got)
                 else:
                     torch.testing.assert_close(got, ref, rtol = 1e-6, atol = 1e-7)
@@ -66,7 +63,6 @@ def test_no_gradient_accumulation_keeps_ranks_in_step():
     results = _run(anchor = True, plans = worker.PLANS_NO_GA)
     for rank, out in results.items():
         assert "error" not in out, (rank, out["error"])
-    # Checked before the engagement count: without the anchor the gradients are wrong.
     _assert_matches_reference(results, worker.reference(worker.PLANS_NO_GA))
     assert [results[r]["anchored"] for r in range(2)] == [1, 0]
 
@@ -76,7 +72,7 @@ def test_anchor_parameter_no_rank_used_keeps_no_gradient():
     for rank, out in results.items():
         assert "error" not in out, (rank, out["error"])
     want = worker.reference(worker.PLANS_ANCHOR_UNUSED)
-    assert want[1][0] is None  # layer 0's weight, the anchor, in the step rank 0 anchored
+    assert want[1][0] is None
     _assert_matches_reference(results, want)
     assert [results[r]["anchored"] for r in range(2)] == [1, 0]
 

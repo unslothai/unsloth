@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An image load whose streamed text encoders miss the pin budget at plan time reads that budget again when the
-pinner starts (after the load has placed the denoiser), instead of streaming the encoder from disk every prompt."""
-
 import types
 
 import pytest
@@ -54,7 +51,7 @@ def test_the_cap_is_read_at_pin_start_after_a_heap_trim(budget):
     # plan time: the load still holds the denoiser's host copy
     budget["mib"] = 0
     assert budget["trims"] == 0
-    # pin start: the denoiser is on the card (standard Colab T4 klein: ~6 GiB pinnable)
+    # pin start: the denoiser is on the card
     budget["mib"] = 6000
     assert cap() == 6000 << 20
     assert budget["trims"] == 1
@@ -187,16 +184,13 @@ def test_routing_a_plan_time_miss_defers_with_the_late_cap(budget, monkeypatch):
 
 
 def test_routing_the_kill_switch_keeps_the_plan_time_prefix(budget, monkeypatch):
-    # nothing fit at plan time: the encoder streams from its memory-mapped file, as before
     applied, deferred = _route(monkeypatch, late = False)
     assert deferred == [] and [kw.get("low_cpu_mem_usage") for kw in applied] == [True]
-    # a plan-time prefix: the fixed cap, as before
     _applied, deferred = _route(monkeypatch, late = False, leftover = 5)
     assert len(deferred) == 1 and deferred[0]["byte_cap"] == 5 << 20
 
 
 def test_routing_a_forced_pin_off_queues_no_encoder_pinner(budget, monkeypatch):
-    # GROUP_OFFLOAD_PIN=0 never pins: the encoder streams from its memory-mapped file with no pinner, as before
     monkeypatch.setenv(dm.GROUP_OFFLOAD_PIN_ENV, "0")
     assert not dm._late_image_encoder_pin_enabled(False)
     applied, deferred = _route(monkeypatch, late = True)

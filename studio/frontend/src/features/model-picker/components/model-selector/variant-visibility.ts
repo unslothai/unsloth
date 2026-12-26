@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** On Device with "All quantizations" off: complete and torn quants only. Browse shows all. */
 export function visibleGgufVariants<
   T extends { downloaded?: boolean; partial?: boolean },
 >(
@@ -12,7 +11,6 @@ export function visibleGgufVariants<
   return variants.filter((v) => v.downloaded === true || v.partial === true);
 }
 
-/** Auto-expansion waits for the sole-quant probe, else every row opens and fetches before collapsing. */
 export function shouldMountVariantExpander({
   expanded,
   autoExpand,
@@ -25,7 +23,6 @@ export function shouldMountVariantExpander({
   return expanded && !(autoExpand && soleQuantsPending);
 }
 
-/** `showing` is what the row renders, not the collapse set: a probe-held row shows nothing. */
 export function toggleAutoExpandedRow(
   state: { collapsed: ReadonlySet<string>; reopened: ReadonlySet<string> },
   { repoId, showing }: { repoId: string; showing: boolean },

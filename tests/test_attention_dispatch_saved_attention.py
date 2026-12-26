@@ -1,14 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""UNSLOTH_GC_SAVE_ATTENTION=1 through run_attention: inside an Unsloth gradient checkpoint the replay
-reuses the first pass's attention kernel output (CPU: SDPA's CPU flash kernel, which returns the
-logsumexp its backward needs)."""
-
 import pytest
 import torch
 import torch.utils.checkpoint
-from fake_torch_build import set_torch_build  # tests/_shared, on sys.path via tests/conftest.py
+from fake_torch_build import set_torch_build
 from torch.utils._python_dispatch import TorchDispatchMode
 
 ad = pytest.importorskip("unsloth.utils.attention_dispatch")
@@ -106,13 +102,11 @@ def _grads(weights, attend):
 
 def _force_saved_attention(monkeypatch):
     monkeypatch.setattr(ad, "_SAVE_ATTENTION", True)
-    # The explicit route (every call). Import on a GPU with a measured automatic length (gfx1151, sm75,
-    # sm80, sm89) binds that length instead, which these short CPU calls are below.
+    # Unset the automatic minimum length that import binds on measured GPUs; these calls are short.
     monkeypatch.setattr(ad, "_SAVE_ATTENTION_MIN_SEQ", None)
     monkeypatch.setattr(ad, "_saved_attention_call", SA.saved_attention_call)
     monkeypatch.setenv("UNSLOTH_GC_SAVE_ATTENTION", "1")
-    # A ROCm build keeps the explicit setting off (its GPU SDPA kernels are not intercepted); these tests
-    # run the CPU kernel, which is intercepted on every build.
+    # ROCm builds keep the setting off; fake a non-ROCm build to run the CPU kernel.
     set_torch_build(monkeypatch, None)
 
 
@@ -124,14 +118,12 @@ def test_replay_reuses_the_attention_output(monkeypatch, checkpointing):
     torch.testing.assert_close(saved[0], full[0])
     for a, b in zip(saved[1], full[1]):
         torch.testing.assert_close(a, b)
-    # 2 layers: today 2 forwards + 2 replays; saved: the replays reuse the first pass.
     assert full[2] == 4 and saved[2] == 2
     assert SA.SAVED_ATTENTION_STATS["reused"] == 2
 
 
 def test_inference_and_unset_flag_take_the_plain_call(monkeypatch, checkpointing):
     calls = []
-    # The explicit route inside a frame (a frameless call stays plain: tested below).
     monkeypatch.setattr(ad, "_ROCM_SDPA_GUARD", False)
     monkeypatch.setattr(ad, "_saved_attention_call", lambda fn, *t: calls.append(1) or fn(*t))
     monkeypatch.setattr(ad, "_saved_attention_active", lambda: True)
@@ -147,8 +139,7 @@ def test_inference_and_unset_flag_take_the_plain_call(monkeypatch, checkpointing
 
 
 def test_a_traced_caller_keeps_its_traced_backend_choice(monkeypatch, checkpointing):
-    """Under compile, plain causal xformers calls take SDPA; the saving call graph breaks into eager code,
-    which must still take SDPA (xformers' grad layout has no kernel on some GPUs, none on CPU)."""
+    """Saving graph breaks into eager code, which must still take SDPA: xformers lacks grads on some devices."""
     _force_saved_attention(monkeypatch)
     seen = []
     original = ad._run_attention
@@ -170,8 +161,7 @@ def test_a_traced_caller_keeps_its_traced_backend_choice(monkeypatch, checkpoint
 
 
 def test_eager_saving_call_keeps_the_operand_device_guard(monkeypatch):
-    """The saving call runs eagerly even under a traced caller: xformers' grouped forward still needs the
-    operand's device made current (device_map), which only Inductor's own device guard provided."""
+    """The eager saving call must still make the operand's device current for xformers (device_map)."""
 
     class _Device:
         type, index = "cuda", 1
@@ -191,9 +181,6 @@ def test_eager_saving_call_keeps_the_operand_device_guard(monkeypatch):
     assert ad._on_tensor_device(_X()) == "guard" and entered == [1]
 
 
-# Automatic mode (UNSLOTH_GC_SAVE_ATTENTION unset / =auto): long SDPA training calls only.
-
-
 def _fake_gpu(monkeypatch, capability = (8, 0)):
     import types
 
@@ -203,8 +190,7 @@ def _fake_gpu(monkeypatch, capability = (8, 0)):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: capability)
-    # A faked ROCm build reads gcnArchName: an unmeasured arch unless a test sets its own, so the
-    # host's real GPU (gfx1151 is measured) never decides the answer.
+    # Fake an unmeasured ROCm arch so the host GPU (gfx1151 is measured) never decides.
     monkeypatch.setattr(
         torch.cuda, "get_device_properties", lambda *a: types.SimpleNamespace(gcnArchName = "gfx1100")
     )
@@ -259,13 +245,11 @@ def test_auto_mode_on_measured_rocm_registers_the_selector(monkeypatch):
     assert SA._ROCM_SDPA_SELECT is SA._default_rocm_sdpa_selector
 
 
-# (6, 1) is never measured, so the off branch runs whatever the zoo table holds.
+# (6, 1) is never measured, so the off branch always runs.
 @pytest.mark.parametrize(
     "capability", [(6, 1), (7, 5), (8, 0), (8, 6), (8, 9), (9, 0), (10, 0), (12, 0)]
 )
 def test_auto_mode_follows_the_zoo_measured_table_on_nvidia(monkeypatch, capability):
-    """unsloth_zoo decides which cards were measured (``_AUTO_MIN_SEQ``; sm120 joined in zoo #2796), so the
-    expectation is read from that table: a measured card routes from its threshold, every other one stays off."""
     _fake_gpu(monkeypatch, capability)
     if capability in SA._AUTO_MIN_SEQ:
         assert ad._load_saved_attention() == (SA.saved_attention_call, SA._AUTO_MIN_SEQ[capability])
@@ -331,14 +315,12 @@ def _routed(
 def test_auto_mode_routes_only_long_unpacked_sdpa_calls(monkeypatch):
     assert _routed(monkeypatch, 32) is True
     assert _routed(monkeypatch, 16) is True
-    # Shorter calls keep the plain (traceable) call: no graph break.
     assert _routed(monkeypatch, 15) is False
     assert _routed(monkeypatch, 32, backend = ad.XFORMERS) is False
     assert _routed(monkeypatch, 32, packed = True) is False
 
 
 def test_auto_mode_reuses_through_run_attention(monkeypatch, checkpointing):
-    """End to end on CPU: first step measured, second step kept and reused, same grads."""
     weights = _weights()
     full = [_grads(weights, _attend()) for _ in range(2)]
     monkeypatch.setattr(torch.utils.checkpoint, "CheckpointFunction", G.UnslothCheckpointFunction)
@@ -363,12 +345,8 @@ def test_auto_mode_reuses_through_run_attention(monkeypatch, checkpointing):
     assert SA.SAVED_ATTENTION_STATS["reused"] == 2
 
 
-# ROCm with UNSLOTH_GC_SAVE_ATTENTION=1: unsloth_zoo decides per checkpoint frame and device.
-
-
 def test_rocm_explicit_setting_binds_from_configuration(monkeypatch):
-    """Routing is bound from the setting at import, never from the current GPU's eligibility (which
-    would freeze the first GPU's answer and allocate on it before ranks are placed)."""
+    """Binding from the current GPU would freeze its answer and allocate before ranks are placed."""
     if not hasattr(SA, "save_attention_requested"):
         pytest.skip(
             "unsloth_zoo without per-device ROCm eligibility: the setting is read as before"
@@ -391,13 +369,10 @@ def test_rocm_explicit_setting_binds_from_configuration(monkeypatch):
 
 @pytest.fixture(params = [True, False], ids = ["rocm", "not_rocm"])
 def rocm(request):
-    """The explicit route is the same on every build: these tests run as ROCm and as CUDA / CPU."""
     return request.param
 
 
 def test_explicit_routing_without_a_frame_compiles_fullgraph(monkeypatch, checkpointing, rocm):
-    """No frame (no Unsloth checkpoint, or a device whose SDPA keeps nothing): the call stays in the
-    caller's graph, so fullgraph=True training compiles; inside a checkpoint the replay still reuses."""
     if not hasattr(SA, "save_attention_requested"):
         pytest.skip(
             "unsloth_zoo without per-device ROCm eligibility keeps ROCm saved attention off"
@@ -437,9 +412,7 @@ def _explicit_routing(monkeypatch, rocm):
 
 
 def test_explicit_routing_inside_a_frame_compiles_fullgraph(monkeypatch, checkpointing, rocm):
-    """A live checkpoint frame on an eligible device (CPU tensors are kept): a user's fullgraph=True
-    training compile must not reach the compiler-disabled saved_attention_call. Both checkpoint passes
-    stay in the graph, so forward + backward compile and the frame keeps nothing."""
+    """A user's fullgraph=True compile must not reach the compiler-disabled saved_attention_call."""
     _explicit_routing(monkeypatch, rocm)
     q = torch.randn(1, H, S, D, requires_grad = True)
     k = torch.randn(1, KV, S, D, requires_grad = True)
@@ -466,8 +439,6 @@ def test_explicit_routing_inside_a_frame_compiles_fullgraph(monkeypatch, checkpo
 
 
 def test_explicit_routing_inside_an_unsloth_block_still_reuses(monkeypatch, checkpointing, rocm):
-    """Unsloth's own block compile (fullgraph=False) may break the graph: there a live frame keeps the
-    first pass's kernel output and the replay reuses it."""
     import sys
     import types
 
@@ -494,8 +465,6 @@ def test_explicit_routing_inside_an_unsloth_block_still_reuses(monkeypatch, chec
 def test_explicit_routing_inside_a_frame_user_compile_may_break_the_graph(
     monkeypatch, checkpointing, rocm
 ):
-    """A user's fullgraph=False compile inside a frame may graph break, so it keeps the first pass's
-    kernel output like eager code does and the replay reuses it."""
     _explicit_routing(monkeypatch, rocm)
     q = torch.randn(1, H, S, D, requires_grad = True)
     k = torch.randn(1, KV, S, D, requires_grad = True)
@@ -517,9 +486,7 @@ def test_explicit_routing_inside_a_frame_user_compile_may_break_the_graph(
 def test_explicit_routing_first_pass_compiled_replay_eager(
     monkeypatch, checkpointing, rocm, fullgraph
 ):
-    """A checkpoint whose first pass is traced by a fullgraph=False compile and whose replay runs eager
-    (two same-shaped calls): both passes must route alike, or the replay of the first call consumes
-    the second call's kept output (zoo matches by position) and the gradients are wrong."""
+    """Both passes must route alike: zoo matches kept outputs by position, else gradients are wrong."""
     _explicit_routing(monkeypatch, rocm)
     attend = _attend()
     if fullgraph and not hasattr(SA, "saved_attention_skip_slot"):
@@ -550,9 +517,7 @@ def test_explicit_routing_first_pass_compiled_replay_eager(
 
 
 def test_explicit_routing_strict_compile_falls_back_on_replay(monkeypatch, checkpointing, rocm):
-    """A fullgraph=False compile under error_on_graph_break keeps the call in the graph; at its
-    recompile limit the grad replay falls back to eager and enters the saving helpers. The in-graph
-    pass must still fill that call's entry, or the replay takes the second call's kept output."""
+    """At the recompile limit replay runs eager, so the in-graph pass must still fill its entry."""
     if not hasattr(SA, "saved_attention_skip_slot"):
         pytest.skip("unsloth_zoo without saved_attention_skip_slot")
     if not hasattr(torch._dynamo, "error_on_graph_break"):
@@ -597,7 +562,6 @@ def test_explicit_routing_strict_compile_falls_back_on_replay(monkeypatch, check
 
 @pytest.mark.parametrize("rocm", [True, False])
 def test_explicit_routing_with_an_older_zoo_routes_as_before(monkeypatch, rocm):
-    """A zoo without saved_attention_skip_slot: ROCm keeps the plain call, other builds always route."""
     import sys
     import types
 
@@ -635,7 +599,6 @@ def test_rocm_saved_attention_selector_applies_the_sdpa_check(monkeypatch):
     verdict = {"flash": True, "efficient": True}
     monkeypatch.setattr(check, "rocm_sdpa_verdict", lambda index = 0: verdict)
     assert ad._select_rocm_saved_sdpa(q) == int(SDPBackend.FLASH_ATTENTION)
-    # Flash failed rocm_sdpa_check: never reported as a kept kernel, even when it is the only one enabled.
     verdict = {"flash": False, "efficient": True}
     assert ad._select_rocm_saved_sdpa(q) not in (
         int(SDPBackend.FLASH_ATTENTION),

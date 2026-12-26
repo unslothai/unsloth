@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A long transcript's token count gets time to finish, so compaction can run (#15800)."""
-
 from __future__ import annotations
 
 import httpx
@@ -12,7 +10,6 @@ import core.inference.llama_cpp as llama_cpp
 from core.inference.checkpoint import fit_checkpoint_context
 from core.inference.context_window import fit_rolling_context
 
-# The reporter's llama-server: 11.1 s to tokenize a 1.68M-token prompt.
 SERVER_CHARS_PER_S = 600_000
 
 
@@ -23,8 +20,6 @@ class _Backend(llama_cpp.LlamaCppBackend):
 
 
 def _slow_llama_server(clients: list):
-    """Renders and tokenizes at SERVER_CHARS_PER_S; times out when the client's read timeout is shorter."""
-
     class _Resp:
         status_code = 200
 
@@ -79,7 +74,7 @@ def _transcript(turns: int) -> list[dict]:
     return messages
 
 
-# About 7.2M characters: 12 s for the stand-in, past the old fixed 10 s.
+# Long enough to outlast a 10 s read timeout on the stand-in server.
 LONG = _transcript(600)
 
 

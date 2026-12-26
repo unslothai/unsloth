@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 Klein on a 16 GB gfx1201 card (RX 9070 / 9070 XT): AUTO reads the hosted INT8-ConvRot file like the 16 GB
-RX 9060 XT; the 32 GB R9700, the same chip, keeps bf16."""
-
 from __future__ import annotations
 
 import json
@@ -57,7 +54,6 @@ def _card(
     arch = "gfx1201",
     total_mib = RX9070_MIB,
 ):
-    """The card as torch reports it: chip name and memory both come from ``get_device_properties``."""
     from core.inference import diffusion_layer_split_plan as lsp
 
     props = types.SimpleNamespace(gcnArchName = arch, total_memory = total_mib << 20)
@@ -78,7 +74,6 @@ def _card(
 
 
 def _planned(monkeypatch, pair = KLEIN):
-    """What the backend plans to fetch and load for an AUTO pipeline load, through its real memory planner."""
     from core.inference import diffusion_prequant as pq
 
     fam = _fam(pair)
@@ -120,7 +115,7 @@ def test_other_cards_keep_what_they_do(monkeypatch, arch, total_mib):
 
 
 def test_a_12gb_card_plans_as_before(monkeypatch):
-    """The int8 DiT does not stay on 12 GB (RX 9070 GRE) by the planner's estimate, so the dense route stays."""
+    """By the planner's estimate, the int8 DiT does not stay on 12 GB (RX 9070 GRE)."""
     _card(monkeypatch, total_mib = 12_272)
     assert _planned(monkeypatch) is None
 
@@ -148,7 +143,6 @@ def test_two_cards_the_one_that_is_used_decides(monkeypatch, current, ordinal):
 
 
 def test_offline_with_only_the_16_bit_files_builds_int8_from_them(monkeypatch, tmp_path):
-    """No network and no hosted file on disk: the plan drops the hosted seed, and the load builds int8 itself."""
     from core.inference import diffusion_denoiser_prequant as DP
 
     _card(monkeypatch)
@@ -176,7 +170,6 @@ def test_unreadable_memory_keeps_the_old_build(monkeypatch):
 
 
 def test_the_switch_restores_the_build_from_the_16_bit_files(monkeypatch):
-    """Without the hosted file the card builds weight-only int8 from the 16-bit shards."""
     _card(monkeypatch)
     fam, base, target = _fam(), KLEIN[0], _target()
     build = dict(rdna_auto_w8a8 = None, rdna_explicit_int8 = "compiled")

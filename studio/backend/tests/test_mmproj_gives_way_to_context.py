@@ -44,7 +44,7 @@ def test_projector_placement_over_free_vram(tmp_path):
     )
     below, at, headless, full, user_ctx, edge_kept = (_plan(got[c]) for c in q36)
     user_kept = _plan(resident[q36[-1]])
-    # On the GPU these three would leave under 65,536 tokens, so the projector moves to the CPU.
+    # On the GPU these three would leave under 65,536 tokens.
     for p in (below, at, headless):
         assert p["cpu"] and p["ctx"] >= 65536, p
     assert below["ctx"] <= at["ctx"] <= headless["ctx"]
@@ -52,7 +52,6 @@ def test_projector_placement_over_free_vram(tmp_path):
     assert not user_ctx["cpu"] and user_ctx["ctx"] == 8192, user_ctx
     assert not user_kept["cpu"] and user_kept["ctx"] < 65536, user_kept
     assert not edge_kept["cpu"] and edge_kept["ctx"] >= 65536, edge_kept
-    # A smaller projector file goes first: it keeps pictures on the GPU.
     muse = _plan(got[MUSE + "f21500"])
     assert not muse["cpu"] and muse["ctx"] >= 65536 and "BF16" not in muse["mmproj"], muse
     unified = _plan(got[GB10])

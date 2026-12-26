@@ -1,26 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Bind-host trust policy for the Unsloth backend. Stdlib only, so it is safe to import without the rest of the backend. `is_external_host` mirrors the CLI's `unsloth_cli/_tool_policy.py`: a loopback bind is the user's own machine, any other address is network-reachable. The logic is duplicated rather than shared because the backend is self-contained (see run.py: "can be moved to any directory") and runs from a venv that may not have `unsloth_cli` on sys.path. Keep the two in sync."""
-
 from __future__ import annotations
 
 import ipaddress
 import os
 import socket
 
-# Only the exact aliases the rest of the stack hard-codes for loopback (health checks, banner URLs and run.py all hard-code 127.0.0.1); other 127.0.0.0/8 addresses are deliberately left out, since they are not supported launch hosts.
+# Exact loopback aliases; other 127.x are deliberately unsupported launch hosts.
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
-# Whether a loopback launch in THIS process auto-enabled the gate. run_server normally runs once per process, but if it is reused with a different host (embedders, tests) we only ever take back a value we set ourselves.
+# If run_server is reused in one process, only take back a value we set ourselves.
 _auto_enabled = False
 _loopback_bind = False
-# Whether the last launch bound loopback off Colab: this machine's user is the only caller.
 _local_bind = False
 _remote_connector_active = False
 _lan_connector_active = False
 
 
+# Same rule as is_external_host in unsloth_cli/_tool_policy.py, which the backend's venv may not have.
 def is_external_host(host: str) -> bool:
     return host.lower() not in _LOOPBACK_HOSTS
 
@@ -79,7 +77,6 @@ def _resolved_ip_addresses(host: str):
 
 
 def wildcard_ip_versions(host: str) -> tuple[int, ...]:
-    """IP versions for every unspecified address this host resolves to."""
     versions = {
         address.version for address in _resolved_ip_addresses(host) if address.is_unspecified
     }
@@ -104,7 +101,6 @@ def resolved_bind_address_count(host: str) -> int:
 
 
 def is_wildcard_host(host: str) -> bool:
-    """True when the host resolves to an unspecified bind address."""
     return bool(wildcard_ip_versions(host))
 
 
@@ -170,16 +166,15 @@ def _bracket_ipv6(host: str) -> str:
 
 
 def published_url_host(host: str) -> str:
-    """Authority host for a URL Studio hands out - a banner line, `server_url`, a tunnel origin."""
     return _bracket_ipv6(host.replace("%", "%25"))
 
 
 def dial_host(host: str) -> str:
-    """Authority host for a URL this process dials itself. The IPv6 zone id stays literal: httpx hands the RFC 6874 escaping `published_url_host` applies to the resolver unchanged."""
+    """The IPv6 zone id stays literal: httpx hands RFC 6874 escaping to the resolver unchanged."""
     return _bracket_ipv6(host)
 
 
-# Self-call address resolution. A `--host` other than a wildcard binds one interface only, so loopback is not served and a hardcoded `127.0.0.1` self-call cannot connect.
+# A non-wildcard --host binds one interface, so a 127.0.0.1 self-call cannot connect.
 LOOPBACK_FALLBACK_HOST = "127.0.0.1"
 
 
@@ -189,7 +184,6 @@ def is_loopback_host(host: str) -> bool:
 
 
 def scope_request_host(server) -> "str | None":
-    """Accepting address from an ASGI `scope["server"]`. Never carries an IPv6 zone id."""
     if not isinstance(server, (tuple, list)) or len(server) < 2:
         return None
     host = server[0]
@@ -199,21 +193,20 @@ def scope_request_host(server) -> "str | None":
 
 
 def prefer_loopback(current: "str | None", candidate: str) -> str:
-    """Keep loopback once seen: a wildcard bind reports whichever interface each request arrived on, and that address can change while the loopback it also serves stays valid."""
+    """A wildcard bind reports each request's interface, which can change; loopback stays valid."""
     if current is not None and is_loopback_host(current):
         return current
     return candidate
 
 
 def self_request_host(app_state, server = None) -> str:
-    """`server_request_host` is authoritative, since run_server publishes it from the live listener sockets; the scope pair covers running outside run_server."""
+    """server_request_host is authoritative: run_server publishes it from the live listener sockets."""
     published = getattr(app_state, "server_request_host", None)
     if isinstance(published, str) and published:
         return published
     return scope_request_host(server) or LOOPBACK_FALLBACK_HOST
 
 
-# Tauri desktop webview origins. api-only serving (the desktop app calling a local backend) locks CORS to these.
 _TAURI_CORS_ORIGINS = (
     "tauri://localhost",
     "http://tauri.localhost",
@@ -226,12 +219,11 @@ _LOOPBACK_ORIGIN_REGEX = r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]{1,5
 
 
 def _is_desktop_cors_lockdown(api_only: bool, secure: bool) -> bool:
-    """Secure mode publishes the API over Cloudflare, so only plain api-only is locked down."""
     return api_only and not secure
 
 
 def cors_origins_for_mode(*, api_only: bool, secure: bool) -> list[str]:
-    """Tauri origins plus UNSLOTH_CORS_ORIGINS under lockdown, else ["*"] (never narrowed: the webview would lose access when a tunnel drops)."""
+    """Without desktop lockdown this is ["*"], never narrowed: the webview would lose access when a tunnel drops."""
     if not _is_desktop_cors_lockdown(api_only, secure):
         return ["*"]
     custom = [
@@ -243,8 +235,7 @@ def cors_origins_for_mode(*, api_only: bool, secure: bool) -> list[str]:
 
 
 def cors_origin_regex_for_mode(*, api_only: bool, secure: bool) -> str | None:
-    """Loopback-any-port regex, only with UNSLOTH_CORS_ALLOW_LOOPBACK=1 under lockdown.
-    Never an operator regex: Origin is matched pre-auth, so a nested quantifier is a ReDoS."""
+    """Never an operator regex: Origin is matched pre-auth, so a nested quantifier is a ReDoS."""
     if not _is_desktop_cors_lockdown(api_only, secure):
         return None
     if os.environ.get("UNSLOTH_CORS_ALLOW_LOOPBACK") == "1":
@@ -253,15 +244,14 @@ def cors_origin_regex_for_mode(*, api_only: bool, secure: bool) -> str | None:
 
 
 def apply_stdio_mcp_loopback_default(host: str, *, is_colab: bool = False) -> None:
-    """Default stdio MCP servers on when bound to loopback. A loopback bind is the user's own machine, the same trust boundary the Tauri desktop app relies on (see main.py, which uses this same helper). Colab is excluded: even its loopback is a hosted VM reachable through Colab's proxy, so it stays off unless opted in. An explicit operator value wins: a pre-set `UNSLOTH_STUDIO_ALLOW_STDIO_MCP=0` force-disables and `=1` opts in, including on a network bind. We only ever set or clear a default we applied ourselves, so reusing run_server with a public host after a loopback one does not leave the gate on."""
+    """Colab is excluded: its loopback is a hosted VM reachable through Colab's proxy."""
     global _auto_enabled, _local_bind, _loopback_bind
     _loopback_bind = not is_external_host(host)
     _local_bind = _loopback_bind and not is_colab
     current = os.environ.get("UNSLOTH_STUDIO_ALLOW_STDIO_MCP")
-    # If our prior auto-default was changed out from under us, relinquish ownership: an explicit =0 is then a sticky force-disable, while a cleared var falls back to the host default.
+    # If our auto-default was changed, relinquish it: =0 stays disabled, cleared uses the host default.
     if _auto_enabled and current != "1":
         _auto_enabled = False
-    # An explicit operator value is one we did not set; never touch it.
     if current is not None and not _auto_enabled:
         return
     if is_colab or is_external_host(host):
@@ -274,12 +264,10 @@ def apply_stdio_mcp_loopback_default(host: str, *, is_colab: bool = False) -> No
 
 
 def serves_this_machine_only() -> bool:
-    """A loopback bind off Colab with no tunnel or LAN listener. No environment variable widens it."""
     return _local_bind and not remote_connector_active()
 
 
 def loopback_default_active() -> bool:
-    """True when stdio MCP is on only because a loopback bind auto-enabled it, rather than an explicit operator opt-in. Lets the gate tell the two apart."""
     return _auto_enabled
 
 
@@ -310,7 +298,6 @@ def remote_connector_active() -> bool:
 
 
 def _reset_loopback_default_state() -> None:
-    """Test hook: forget runtime trust state applied earlier in this process."""
     global \
         _auto_enabled, \
         _local_bind, \

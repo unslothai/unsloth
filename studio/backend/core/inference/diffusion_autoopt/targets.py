@@ -5,19 +5,16 @@
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable
 
 # The DiT attributes every denoise loop may run, in the order the speed / attention layers have always visited them.
 DIT_ATTRS: tuple[str, ...] = ("transformer", "transformer_2", "unconditional_transformer")
 # Attributes an offload hook may move (the graph layer's stale-pointer check).
 HOOKED_ATTRS: tuple[str, ...] = DIT_ATTRS + ("unet",)
-# Named partitions a modular workflow compiles through a view (MiniMax-H3's reference DiT).
 PARTITION_ATTRS: tuple[str, ...] = ("transformer_ref",)
 
 # Whole-module U-Net compile only under max-autotune or UNSLOTH_DIFFUSION_UNET_REGIONAL=0.
 UNET_WHOLE_COMPILE: frozenset[str] = frozenset({"UNet2DConditionModel"})
-# SDXL 1024^2 on A100: 19 graphs, 55 s cold vs 154 s whole. Resnets/samplers are needed: step 97.3 ms eager,
-# transformer blocks only 91.2, all four 83.1, whole module 82.5.
 UNET_REGIONAL_BLOCKS: tuple[str, ...] = (
     "BasicTransformerBlock",
     "ResnetBlock2D",
@@ -33,7 +30,6 @@ def unet_regional_enabled() -> bool:
     return raw not in ("0", "false", "no", "off")
 
 
-# Component names that are never a denoiser even when they are a ModelMixin with repeated blocks.
 _NOT_DENOISERS = (
     "vae",
     "controlnet",
@@ -73,7 +69,6 @@ def denoiser_unet(pipe: Any) -> Any:
 
 
 def guarded_dits(pipe: Any) -> list:
-    """:func:`denoiser_dits` plus a modular workflow's named partition (compiled through a view)."""
     dits = denoiser_dits(pipe)
     for attr in PARTITION_ATTRS:
         extra = getattr(pipe, attr, None)
@@ -83,11 +78,9 @@ def guarded_dits(pipe: Any) -> list:
 
 
 def hooked_denoisers(pipe: Any) -> list:
-    """The modules whose offload hooks make a captured graph replay stale pointers."""
     return [m for m in (getattr(pipe, a, None) for a in HOOKED_ATTRS) if m is not None]
 
 
-# ----------------------------------------------------------------------------------------------- by-type resolver
 def _is_model_mixin(module: Any) -> bool:
     try:
         from diffusers.models.modeling_utils import ModelMixin  # noqa: PLC0415
@@ -131,12 +124,5 @@ def denoisers(pipe: Any, family: Any = None) -> list:
 
 
 def discovered_only(pipe: Any, family: Any = None) -> list:
-    """Denoisers the by-type resolver finds that the attribute contracts above miss (what the generic path adds)."""
     known = guarded_dits(pipe) + [m for m in [getattr(pipe, "unet", None)] if m is not None]
     return [m for m in denoisers(pipe, family) if not any(m is k for k in known)]
-
-
-# ------------------------------------------------------------------------------------------------------- runners
-def runner_for(base: Any, runner: Optional[Any] = None) -> Any:
-    """Pipe that runs a call: runner if a workflow swapped one in (img2img, I2V), else base."""
-    return runner if runner is not None else base

@@ -79,7 +79,7 @@ def _real_state(name, model):
         for k, v in st.items()
         if k.startswith("qmap") and torch.is_tensor(v)
     }
-    # Code maps are shared, not per-weight state: at most two distinct tensors.
+    # Code maps are shared, not per-weight state.
     assert len(shared) <= 2, shared
     return {
         id(p): sum(
@@ -99,7 +99,7 @@ def test_planned_state_equals_the_real_bitsandbytes_state(mods, name, dtype):
     model = _Model(dtype)
     params = list(model.parameters())
     real = _real_state(name, model)
-    # CPU bitsandbytes never pages: compare the full layout (paged_on_host is False).
+    # CPU bitsandbytes never pages, so compare the full layout.
     fn = S.state_bytes_fn(name, model)
     for n, p in model.named_parameters():
         assert fn(p) == real[id(p)], (name, n, fn(p), real[id(p)])
@@ -107,7 +107,7 @@ def test_planned_state_equals_the_real_bitsandbytes_state(mods, name, dtype):
     assert sum(per_element(p) * p.numel() for p in params) == sum(real.values())
     planned = af._state_bytes(name, None, params, model)
     if "paged" in name:
-        # auto_fit charges only the GPU part: the 131072-element weight's states are paged, its absmax is not.
+        # auto_fit charges only the GPU part: big's states page, its absmax does not.
         big = model.big.weight
         states = {"lion": 1, "ademamix": 3}.get(name.split("_")[1], 2)
         paged = states * big.numel() * (1 if "8bit" in name else 4)
@@ -139,7 +139,7 @@ def test_state_counts_per_family(mods):
 
 
 def test_fsdp2_shard_keeps_the_full_weights_precision(mods):
-    """A 6144-element weight on two ranks: 3072-element shards stay 8-bit, as fsdp2_bnb_optim decides on the full size."""
+    """3072-element shards stay 8-bit: fsdp2_bnb_optim decides on the full size."""
     _, _, S = mods
     w = torch.nn.Parameter(torch.zeros(6144, 1))
     per_rank = 2 * (3072 + 12 * 4)
@@ -192,8 +192,6 @@ def _plan(af, monkeypatch, **kw):
 def test_bitsandbytes_steps_weight_by_weight_without_a_foreach_temporary(
     mods, monkeypatch, name, twin
 ):
-    """bitsandbytes updates one weight at a time: lion_32bit / ademamix hold no moment-sized foreach temporary,
-    so they plan exactly like a same-state twin whose label already said bitsandbytes."""
     af, _, _ = mods
     plan, ref = _plan(af, monkeypatch, optim = name), _plan(af, monkeypatch, optim = twin)
     assert plan["states"] == ref["states"] > 0
@@ -219,8 +217,6 @@ def _bnb_cls(name):
 def test_custom_bitsandbytes_kwargs_set_precision_and_paging(
     mods, monkeypatch, cls_name, kwargs, same_as
 ):
-    """optimizer_cls_and_kwargs with a base bitsandbytes class (how the Trainer builds them): optim_bits and is_paged
-    decide the layout, as they do for the optimizer."""
     af, _, S = mods
     custom = _plan(af, monkeypatch, custom = (_bnb_cls(cls_name), kwargs))
     named = _plan(af, monkeypatch, optim = same_as)

@@ -23,6 +23,7 @@ from loggers import get_logger
 from storage import rag_db
 
 from . import config, vec_cache
+from .page_text import UNSPACED_OR_SELECTOR as _UNSPACED_OR_SELECTOR
 
 logger = get_logger(__name__)
 
@@ -43,17 +44,15 @@ CONVERSATION_ARCHIVE_PREFIX = "convarchive_"
 
 
 def conversation_archive_scope(thread_id: str) -> str:
-    """Not thread_scope: under THREAD_WHOLE_DOC it renders whole into every request, re-injecting turns."""
+    """Not thread_scope: under THREAD_WHOLE_DOC it would re-inject turns into every request."""
     return f"{CONVERSATION_ARCHIVE_PREFIX}{thread_id}"
 
 
 def _scopes(scope) -> list[str]:
-    """Search helpers accept one scope or several (e.g. project + thread)."""
     return [scope] if isinstance(scope, str) else list(scope)
 
 
 def _f32(vector) -> bytes:
-    """Pack a vector into float32 bytes for vec0."""
     np = sys.modules.get("numpy")
     if (
         np is not None
@@ -63,7 +62,7 @@ def _f32(vector) -> bytes:
         and vector.dtype.isnative
         and not np.isnan(vector).any()
     ):
-        # float32 -> float -> 'f' is exact, so the buffer is the packed bytes; NaN keeps the struct path.
+        # The float32 buffer equals the packed bytes; NaN keeps the struct path.
         return vector.tobytes()
     return struct.pack(f"{len(vector)}f", *(float(x) for x in vector))
 
@@ -72,18 +71,11 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-# Combining marks stay inside the word; FTS5 reads the quoted word as its fragments in order. Unspaced scripts
-# (Thai, Lao, Myanmar, Khmer, Tai, Javanese, Balinese) and kana voicing marks stay split: CJK becomes bigrams.
-_UNSPACED_OR_SELECTOR = re.compile(
-    "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u1980-\u19df\u1a00-\u1aaf\u1b00-\u1b7f\ua980-\ua9ff"
-    "\uaa60-\uaadf\ufe00-\ufe0f]"
-)
-
 _CJK_RUN = re.compile(f"([{rag_db.CJK}]+)")
 
 
 def _class(chars) -> str:
-    # Ranges, not ~2000 literals: sre scans a literal list per non-word character.
+    # Ranges are used because sre scans a literal list per non-word character.
     runs = []
     for c in sorted(map(ord, chars)):
         if runs and runs[-1][1] == c - 1:
@@ -102,7 +94,7 @@ _MARKS = [
 ]
 _TOKEN = re.compile(f"\\w[\\w{_class(_MARKS)}]*", re.UNICODE)
 _NON_LATIN_MARK = re.compile("[%s]" % _class(c for c in _MARKS if not "\u0300" <= c <= "\u036f"))
-# NFC leaves these decomposed (e.g. nukta letters), so an index may hold either spelling.
+# NFC leaves these decomposed, so an index may hold either spelling.
 _EXCLUDED = {
     unicodedata.normalize("NFD", c): c
     for c in map(chr, range(0x20000))
@@ -110,7 +102,7 @@ _EXCLUDED = {
 }
 _EXCLUDED_RE = re.compile("|".join(sorted(map(re.escape, _EXCLUDED), key = len, reverse = True)))
 _FRAGMENT = re.compile(r"[^\W_]+")
-# Quotes mark a word being named rather than used; non-greedy and single-line so an unclosed quote spans nothing.
+# Quotes mark a named word; non-greedy and single-line, so an unclosed quote spans nothing.
 _QUOTED = re.compile(r"\"([^\"\n]+)\"|\u201c([^\u201d\n]+)\u201d|'([^'\n]+)'|`([^`\n]+)`")
 
 
@@ -151,12 +143,11 @@ def _or_terms(tokens) -> str:
 
 
 def _match_query(query: str) -> str:
-    """User text -> safe FTS5 OR-of-quoted-terms query; quoting defuses FTS5
-    operators. "" (no tokens) means no lexical results."""
+    """Quoting defuses FTS5 operators; "" means no lexical results."""
     return _or_terms(_TOKEN.findall(query.lower()))
 
 
-# Fixed list for reproducibility; 'no'/'not' deliberately excluded (they carry meaning).
+# 'no' and 'not' are deliberately not stopwords, since they carry meaning.
 _ARCHIVE_STOPWORDS = frozenset(
     """
 a about all am an and any are as at be been being but by can could did do does doing
@@ -182,14 +173,14 @@ def _is_identifier(token: str, raw_tokens: frozenset[str]) -> bool:
 
 
 def conversation_match_queries(query: str) -> list[str]:
-    """Identifier tokens are required first (ORed), then content words, as BM25 rewards incidental words."""
+    """Identifiers are required first because BM25 rewards incidental words."""
     tokens = list(dict.fromkeys(_TOKEN.findall(query.lower())))
     if not tokens:
         return []
     # All-caps queries disable the capitals rule: every word would pass it.
     raw_tokens = frozenset() if query == query.upper() else frozenset(_TOKEN.findall(query))
     identifiers = [t for t in tokens if _is_identifier(t, raw_tokens)]
-    # Quoted words are the subject even if stopwords; quoted tokens stay out of identifiers.
+    # Quoted stopwords are kept as content; quoting does not make a token an identifier.
     quoted = frozenset(
         token
         for match in _QUOTED.findall(query.lower())
@@ -211,7 +202,7 @@ def lexical_matching_ids(conn: sqlite3.Connection, chunk_ids, expression: str) -
     if not ids or not expression:
         return set()
     found: set = set()
-    # Chunked to stay under SQLITE_MAX_VARIABLE_NUMBER, which is 999 on older builds.
+    # SQLITE_MAX_VARIABLE_NUMBER is 999 on older builds.
     for start in range(0, len(ids), 500):
         batch = ids[start : start + 500]
         placeholders = ",".join("?" * len(batch))
@@ -259,7 +250,6 @@ def delete_kb(
     commit: bool = True,
     delete_documents: bool = True,
 ) -> None:
-    """Delete a knowledge base, optionally retaining documents for durable cleanup."""
     try:
         if commit:
             conn.execute("BEGIN IMMEDIATE")
@@ -301,7 +291,7 @@ def create_document(
     rowid: int | None = None,
     commit: bool = True,
 ) -> str:
-    """On a rewrite, carry created_at and rowid over so archived turns keep their place."""
+    """A rewrite carries created_at and rowid over so archived turns keep their place."""
     document_id = document_id or str(uuid.uuid4())
     conn.execute(
         "INSERT INTO documents(rowid, id, scope, kb_id, thread_id, project_id, filename, sha256, "
@@ -350,9 +340,7 @@ def set_document_status(
 def set_document_embedding_model(
     conn: sqlite3.Connection, document_id: str, embedding_model: str
 ) -> None:
-    """Record which embedder actually produced this document's vectors. Written after
-    the encode, because the process can swap backends part way through a job. Same value is skipped:
-    the rag_vec_epoch trigger fires on any SET and would drop the warm vec cache."""
+    """Written after encoding; an equal value is skipped because any SET drops the warm vec cache."""
     conn.execute(
         "UPDATE documents SET embedding_model=? WHERE id=? AND embedding_model IS NOT ?",
         (embedding_model, document_id, embedding_model),
@@ -373,7 +361,6 @@ def list_documents(conn: sqlite3.Connection, scope: str) -> list[dict]:
 
 
 def list_all_documents(conn: sqlite3.Connection) -> list[dict]:
-    """Lists uploaded documents across scopes; archived turns are excluded, since no user uploaded them."""
     rows = conn.execute(
         "SELECT id, scope, kb_id, thread_id, project_id, filename, sha256, status, error, "
         "num_chunks, stored_path, created_at, linked_folder_id "
@@ -386,7 +373,7 @@ def list_all_documents(conn: sqlite3.Connection) -> list[dict]:
 
 
 def next_archive_ordinal(conn: sqlite3.Connection, scope: str) -> int:
-    """A counter, not created_at, since one compaction writes its turns microseconds apart."""
+    """A counter, not created_at, because one compaction writes its turns microseconds apart."""
     row = conn.execute(
         "SELECT COALESCE(MAX(archive_ordinal), -1) + 1 AS n FROM documents WHERE scope=?",
         (scope,),
@@ -400,7 +387,7 @@ def get_document(conn: sqlite3.Connection, document_id: str) -> dict | None:
 
 
 def document_rewrite_identity(conn: sqlite3.Connection, document_id: str) -> dict | None:
-    """What a re-embed needs of the row it replaces; SELECT * would omit rowid."""
+    """SELECT * would omit rowid."""
     row = conn.execute(
         "SELECT rowid, archive_ordinal, created_at, embedding_model FROM documents WHERE id=?",
         (document_id,),
@@ -431,7 +418,7 @@ def document_by_hash(conn: sqlite3.Connection, scope: str, sha256: str) -> str |
 def reusable_document_by_hash(
     conn: sqlite3.Connection, scope: str, sha256: str, ext: str, identity: str
 ) -> dict | None:
-    """rowid DESC uses idx_documents_hash (no sort over every copy) and is newest-first."""
+    """rowid DESC uses idx_documents_hash, avoiding a sort, and is newest-first."""
     for row in conn.execute(
         "SELECT * FROM documents WHERE scope=? AND sha256=? AND status='completed' "
         "AND num_chunks > 0 AND NOT EXISTS "
@@ -460,7 +447,6 @@ def documents_by_hash(conn: sqlite3.Connection, scope: str, sha256: str) -> list
 
 
 def set_archive_ordinal(conn: sqlite3.Connection, document_id: str, ordinal: int) -> None:
-    """Re-stamp one document's position. Used to migrate rows numbered by archive time."""
     conn.execute("UPDATE documents SET archive_ordinal=? WHERE id=?", (int(ordinal), document_id))
 
 
@@ -476,7 +462,6 @@ def failed_documents_by_hash(conn: sqlite3.Connection, scope: str, sha256: str) 
 def _insert_chunk(
     conn: sqlite3.Connection, scope: str, document_id: str, chunk, regions_json
 ) -> int:
-    """Writes one chunks row and its FTS5 row; returns the chunks rowid."""
     chunk_id = f"{document_id}:{chunk.chunk_index}"
     cur = conn.execute(
         "INSERT OR REPLACE INTO chunks("
@@ -517,11 +502,8 @@ def add_chunks(
     *,
     model_name: str | None = None,
 ) -> None:
-    """Incrementally index one document's chunks into chunks + FTS5 + vec0.
-    ``vectors`` parallels ``chunks``; optional ``regions`` (also parallel) holds
-    per-chunk PDF highlight rects, stored as JSON. ``model_name`` made ``vectors``; see ``vectors_refused``."""
     if len(vectors) != len(chunks):
-        # zip() below would silently drop the unpaired chunks from all three indexes.
+        # zip() would silently drop the unpaired chunks.
         raise ValueError(
             f"{len(chunks)} chunks but {len(vectors)} vectors for document {document_id}"
         )
@@ -570,7 +552,7 @@ def add_chunks(
         appended = conn.execute(
             "SELECT count(*) FROM chunks WHERE scope=? AND rowid > ?", (scope, epoch_before[2])
         ).fetchone()[0]
-    # Another writer's width change may have marked this document while it was encoding.
+    # Another writer's width change may have marked this document during encoding.
     rag_db.restore_dropped_identity(conn, document_id)
     conn.commit()
     _remember_vec_rowids(conn, document_id, vec_rowids)
@@ -589,7 +571,6 @@ def add_chunks(
 
 
 def _vector_identity(conn: sqlite3.Connection, document_id: str) -> str | None:
-    """The identity ``document_id``'s vectors were encoded under, without another writer's drop mark."""
     row = conn.execute(
         "SELECT embedding_model FROM documents WHERE id=?", (document_id,)
     ).fetchone()
@@ -600,15 +581,14 @@ def _vector_identity(conn: sqlite3.Connection, document_id: str) -> str | None:
 def vectors_refused(
     conn: sqlite3.Connection, dim: int, model_name: str | None, identity: str | None
 ) -> bool:
-    """True when writing would resize ``chunks_vec`` (dropping every other document's vectors) for a model, or
-    connection server, that is no longer selected, or when the setting cannot be read. Call under the write lock."""
+    """True if writing would resize chunks_vec for a stale model/server or unreadable setting; hold write lock."""
     if model_name is None:
         return False
     existing = rag_db.vec_table_dim(conn)
     if existing is None or existing == int(dim):
         return False
     try:
-        # Uncached: the switch may have been saved moments ago, or by another process.
+        # Uncached: another process may have just saved a model switch.
         if config.effective_embedding_model(fresh = True) != model_name:
             return True
         return bool(identity) and _connection_moved(model_name, identity)
@@ -624,7 +604,7 @@ def add_lexical_chunks(
     chunks,
     regions = None,
 ) -> None:
-    """chunks + FTS5 rows only, no vec0 row: keyword search finds them, dense search never does. Uncommitted."""
+    """Writes no vec0 row, so dense search never finds these; does not commit."""
     for i, chunk in enumerate(chunks):
         chunk_regions = regions[i] if regions and i < len(regions) else None
         _insert_chunk(
@@ -649,15 +629,7 @@ def replace_document_vectors(
     model_name: str,
     known_rowids: dict[str, list[int]] | None = None,
 ) -> bool:
-    """Swap a document's vectors in place and stamp ``identity``, keeping its id and chunk ids.
-
-    Writes only while the row is still the one that was encoded: present, still under
-    ``stale_model``, with the same chunks, and ``model_name`` still the configured model on the same
-    connection server. A delete, a re-upload, another re-embed, a model switch or a connection moved
-    to another server in between wins, and False is returned.
-
-    ``known_rowids`` (vec_rowids_by_document) spares the partition scan when its entry still holds
-    exactly this document's vectors, and takes the new rowids on a swap."""
+    """Swaps only if row, chunks, model and server are unchanged, else returns False; updates known_rowids."""
     conn.execute("BEGIN IMMEDIATE")
     try:
         row = conn.execute(
@@ -691,7 +663,7 @@ def replace_document_vectors(
                 conn, scope, current, (known_rowids or {}).get(document_id)
             )
         if stale_rowids is None:
-            # One partition scan for the document's rows ('; sorts right after ':').
+            # ';' sorts right after ':'.
             stale_rowids = [
                 r["rowid"]
                 for r in conn.execute(
@@ -699,11 +671,7 @@ def replace_document_vectors(
                     (scope, f"{document_id}:", f"{document_id};"),
                 )
             ]
-        for start in range(0, len(stale_rowids), _ID_BATCH):
-            batch = stale_rowids[start : start + _ID_BATCH]
-            conn.execute(
-                f"DELETE FROM chunks_vec WHERE rowid IN ({','.join('?' * len(batch))})", batch
-            )
+        _delete_vec_rowids(conn, stale_rowids)
         rowids = [
             conn.execute(
                 "INSERT INTO chunks_vec(scope, chunk_id, embedding) VALUES(?,?,?)",
@@ -723,7 +691,6 @@ def replace_document_vectors(
 
 
 def vec_rowids_by_document(conn: sqlite3.Connection, scope: str) -> dict[str, list[int]]:
-    """Every document's chunks_vec rowids in ``scope``, from one partition scan."""
     by_document: dict[str, list[int]] = {}
     if not rag_db.vec_table_exists(conn):
         return by_document
@@ -733,7 +700,6 @@ def vec_rowids_by_document(conn: sqlite3.Connection, scope: str) -> dict[str, li
 
 
 def _verified_vec_rowids(conn, scope: str, chunk_ids: list[str], rowids) -> list[int] | None:
-    """``rowids`` if they are exactly the vectors of ``chunk_ids`` in ``scope``, else None."""
     if not rowids or len(rowids) != len(chunk_ids):
         return None
     rows = []
@@ -747,13 +713,18 @@ def _verified_vec_rowids(conn, scope: str, chunk_ids: list[str], rowids) -> list
     return list(rowids) if found == sorted(chunk_ids) else None
 
 
+def _delete_vec_rowids(conn: sqlite3.Connection, rowids: list[int]) -> None:
+    for start in range(0, len(rowids), _ID_BATCH):
+        batch = rowids[start : start + _ID_BATCH]
+        conn.execute(f"DELETE FROM chunks_vec WHERE rowid IN ({','.join('?' * len(batch))})", batch)
+
+
 def delete_document(
     conn: sqlite3.Connection,
     document_id: str,
     *,
     commit: bool = True,
 ) -> None:
-    """Remove a document and all its chunks (+ fts + vec rows)."""
     delete_documents(conn, [document_id], commit = commit)
 
 
@@ -769,22 +740,42 @@ def fts_rowids_by_document(conn: sqlite3.Connection, scope: str) -> dict[str, li
     return by_document
 
 
-def delete_vectorless_document(
-    conn: sqlite3.Connection, document_id: str, fts_rowids: list[int] | None
+def delete_document_by_rowids(
+    conn: sqlite3.Connection,
+    document_id: str,
+    fts_rowids: list[int] | None,
+    vec_rowids: list[int] | None = None,
 ) -> None:
-    """``fts_rowids`` may be stale; current ones spare a scan of every scope's rows."""
-    chunks = conn.execute(
-        "SELECT count(*) FROM chunks WHERE document_id=?", (document_id,)
-    ).fetchone()[0]
-    if fts_rowids and len(fts_rowids) == chunks <= _ID_BATCH:
-        gone = conn.execute(
-            f"DELETE FROM chunks_fts WHERE rowid IN ({','.join('?' * chunks)}) "
-            "AND chunk_id IN (SELECT id FROM chunks WHERE document_id=?)",
-            (*fts_rowids, document_id),
-        ).rowcount
-        if gone == chunks:
+    """Does not commit; the rowids may be stale."""
+    row = conn.execute(
+        "SELECT scope, COALESCE(embedding_model, '') AS model FROM documents WHERE id=?",
+        (document_id,),
+    ).fetchone()
+    ids = [
+        r["id"] for r in conn.execute("SELECT id FROM chunks WHERE document_id=?", (document_id,))
+    ]
+    # The prefix is written only where no vectors are left.
+    vec = row is None or not row["model"].startswith(rag_db.VECTORS_DROPPED)
+    if not vec:
+        vec_rowids = []
+    elif row is None or not vec_rowids:
+        vec_rowids = None
+    else:
+        vec_rowids = _verified_vec_rowids(conn, row["scope"], ids, vec_rowids)
+    if vec_rowids is not None and fts_rowids and len(fts_rowids) == len(ids):
+        gone = 0
+        for start in range(0, len(ids), _ID_BATCH):
+            batch = fts_rowids[start : start + _ID_BATCH]
+            gone += conn.execute(
+                f"DELETE FROM chunks_fts WHERE rowid IN ({','.join('?' * len(batch))}) "
+                "AND chunk_id IN (SELECT id FROM chunks WHERE document_id=?)",
+                (*batch, document_id),
+            ).rowcount
+        if gone == len(ids):
+            _delete_vec_rowids(conn, vec_rowids)
             conn.execute("DELETE FROM chunks WHERE document_id=?", (document_id,))
-    delete_documents(conn, [document_id], commit = False, vec = False)
+    # Scans only if chunks are left.
+    delete_documents(conn, [document_id], commit = False, vec = vec)
 
 
 def delete_documents(
@@ -805,7 +796,7 @@ def delete_documents(
 def _copy_chunk_rows(
     conn: sqlite3.Connection, source_id: str, target_id: str, scope: str
 ) -> dict[str, str]:
-    """Uncommitted chunk + FTS copy; returns source -> target ids (chunks_vec has no FK)."""
+    """Does not commit."""
     chunk_ids: dict[str, str] = {}
     for r in conn.execute(
         "SELECT id, chunk_index FROM chunks WHERE document_id=?", (source_id,)
@@ -874,7 +865,7 @@ def _donor_vectors(conn: sqlite3.Connection, source: dict, chunk_ids) -> list:
     rows = _donor_vectors_by_rowid(conn, source, chunk_ids)
     if rows is not None:
         return rows
-    # One pass over the partition: chunk ids are "<document id>:<index>" and ';' sorts right after ':'.
+    # ';' sorts right after ':', so this range covers one document's chunk ids.
     rows = conn.execute(
         "SELECT scope, chunk_id, embedding FROM chunks_vec "
         "WHERE scope=? AND chunk_id > ? AND chunk_id < ?",
@@ -884,7 +875,7 @@ def _donor_vectors(conn: sqlite3.Connection, source: dict, chunk_ids) -> list:
 
 
 def prefetch_donor_vectors(conn: sqlite3.Connection, source: dict) -> list | None:
-    """Read ``source``'s vector rows outside any write transaction, for copy_document_index."""
+    """Call outside any write transaction."""
     if not rag_db.vec_table_exists(conn):
         return None
     ids = [
@@ -900,8 +891,7 @@ def copy_document_index(
     scope: str,
     prefetched: list | None = None,
 ) -> int:
-    """Uncommitted chunk + FTS + vector copy; returns vector rows copied (0 without chunks_vec).
-    ``prefetched`` (prefetch_donor_vectors) is used only if it still covers exactly the donor's chunks."""
+    """Does not commit."""
     chunk_ids = _copy_chunk_rows(conn, source["id"], target_id, scope)
     if not rag_db.vec_table_exists(conn):
         return 0
@@ -932,8 +922,7 @@ def copy_documents(
     *,
     thread_id: str,
 ) -> dict[str, str]:
-    """Copy completed documents, paired with their file copies, into ``scope`` without
-    committing. Returns the source-to-copy document id map."""
+    """Does not commit."""
     document_ids: dict[str, str] = {}
     chunk_ids: dict[str, str] = {}
     for source, stored_path in documents:
@@ -972,7 +961,7 @@ def copy_documents(
 
 
 def linked_folder_rows_exist(conn: sqlite3.Connection) -> bool:
-    """Purged tombstones do not count, or every knowledge base delete would end the fast path."""
+    """Purged tombstones don't count, or every knowledge base delete would end the fast path."""
     return bool(
         conn.execute(
             "SELECT EXISTS(SELECT 1 FROM linked_folders) "
@@ -983,7 +972,6 @@ def linked_folder_rows_exist(conn: sqlite3.Connection) -> bool:
 
 
 def _lexical_scope_filter(conn: sqlite3.Connection, scopes: list[str], placeholders: str):
-    """scope IN (...) on this snapshot as (SQL, params); (None, None) when no scope has a row."""
     if not rag_db.fts_scope_index_exists(conn):
         return f"chunks_fts.scope IN ({placeholders})", scopes
     lo = hi = None
@@ -999,7 +987,7 @@ def _lexical_scope_filter(conn: sqlite3.Connection, scopes: list[str], placehold
     if lo is None:
         return None, None
     if len(scopes) > 1:
-        # The index probe costs one seek per scope per match; past one scope the content read is cheaper.
+        # Past one scope, reading content is cheaper than one index seek per scope per match.
         return f"chunks_fts.rowid BETWEEN ? AND ? AND chunks_fts.scope IN ({placeholders})", [
             lo,
             hi,
@@ -1022,7 +1010,7 @@ def search_lexical(
     newest_first: bool = False,
     oldest_first: bool = False,
 ):
-    """Ties newest-first; must match conversation_archive._conversation_order exactly (LIMIT k)."""
+    """Tie order must match conversation_archive._conversation_order exactly (LIMIT k)."""
     mq = match_query if match_query is not None else _match_query(query)
     if not mq:
         return []
@@ -1044,9 +1032,9 @@ def search_lexical(
                 " AND chunks_fts.chunk_id IN (SELECT id FROM chunks WHERE document_id=?)"
             )
             scope_params = [*scope_params, document_id]
-        # Subqueries run before LIMIT; skip them unless a folder is linked (linked_folder_rows_exist).
+        # Subqueries run before LIMIT; skip them unless a folder is linked.
         if oldest_first:
-            # Mirrors _conversation_order; uses document rowid since re-embeds rewrite chunk rows.
+            # Uses the document rowid because re-embeds rewrite chunk rows.
             sql = (
                 f"SELECT chunks_fts.chunk_id, bm25(chunks_fts) AS s FROM chunks_fts "
                 f"JOIN chunks c ON c.id=chunks_fts.chunk_id "
@@ -1056,7 +1044,6 @@ def search_lexical(
                 f"d.created_at ASC, d.rowid ASC, c.chunk_index ASC LIMIT ?"
             )
         elif newest_first:
-            # The mirror of the clause above, so the two halves cut the run at opposite ends.
             sql = (
                 f"SELECT chunks_fts.chunk_id, bm25(chunks_fts) AS s FROM chunks_fts "
                 f"JOIN chunks c ON c.id=chunks_fts.chunk_id "
@@ -1087,7 +1074,7 @@ def search_lexical(
     finally:
         if own_read_txn:
             conn.commit()
-    # bm25() is negative (more negative = better); flip to higher-is-better.
+    # bm25() is negative, so flip it to higher-is-better.
     return [(r["chunk_id"], -r["s"]) for r in rows]
 
 
@@ -1099,17 +1086,8 @@ def search_dense(
     *,
     embedding_model: str | None = None,
 ):
-    """Cosine KNN over vec0 for one scope or several. Returns
-    [(chunk_id, 1 - distance)]. vec0 KNN constrains its partition key by
-    equality, so multi-scope runs one query per scope and merges by score.
-    ``embedding_model`` is the querying embedder's identity (backend plus model, see
-    ``embeddings.embedding_identity``); it drops hits from documents indexed by a
-    different embedder of the same width, whose vectors live in another space. Rows
-    written before identities carried a backend match on the model name alone, and
-    NULL-model legacy documents are assumed current, matching the ingestion dedupe
-    rule."""
-    # One snapshot for the KNN and the identity filter, as in search_lexical: a re-embed swap committed
-    # between them would pass an old-space distance under the new identity.
+    """embedding_model drops hits from a different embedder; NULL-model documents are kept."""
+    # One snapshot: a re-embed between KNN and filter would pass an old-space distance.
     own_read_txn = not conn.in_transaction
     if own_read_txn:
         conn.execute("BEGIN")
@@ -1125,11 +1103,11 @@ def _search_dense(conn: sqlite3.Connection, scope, vector, k: int, embedding_mod
         return []
     dim = rag_db.vec_table_dim(conn)
     if dim is not None and dim != len(vector):
-        # The stale table cannot answer new-model queries: vec0 errors on the MATCH.
+        # vec0 errors on a MATCH of another width.
         return []
-    # The pre-tag spelling of the same request, kept acceptable so an existing index keeps answering after an upgrade.
+    # The pre-tag identity stays accepted so existing indexes answer after an upgrade.
     untagged = config.embedding_identity_model(embedding_model) or embedding_model
-    # dict.fromkeys dedupes scopes: a repeated scope would double its fetch and hits in the merge.
+    # Dedupe, since a repeated scope would double its hits.
     scopes = list(
         dict.fromkeys(
             s
@@ -1139,7 +1117,6 @@ def _search_dense(conn: sqlite3.Connection, scope, vector, k: int, embedding_mod
             ).fetchone()
         )
     )
-    # Widen per scope until k same-model hits survive: vec0 partitions by scope equality.
     kept: dict[str, list[tuple[str, float]]] = {}
     fetches = dict.fromkeys(scopes, max(k * 3, k + 10))
     pending = list(scopes)
@@ -1152,8 +1129,7 @@ def _search_dense(conn: sqlite3.Connection, scope, vector, k: int, embedding_mod
             rows, cap, complete = _knn(conn, db_file, s, vector, query, fetch)
             kept[s] = _drop_incompatible(
                 conn,
-                # A NaN vector written by an fp16 embedder reads back as a NULL distance: skip it, or the
-                # subtraction raises and the whole retrieval fails.
+                # A NaN vector from an fp16 embedder reads back as a NULL distance, so skip it.
                 [(cid, 1.0 - d) for cid, d in rows if d is not None and math.isfinite(d)],
                 embedding_model,
                 untagged,
@@ -1175,18 +1151,17 @@ def _search_dense(conn: sqlite3.Connection, scope, vector, k: int, embedding_mod
     return out[:k]
 
 
-# 4096 is vec0's own ceiling; raising this errors the query.
+# 4096 is vec0's own ceiling; a larger k errors.
 _MAX_DENSE_FETCH = 4096
 
 
 def _knn(conn, db_file, scope: str, vector, query: bytes, fetch: int):
-    """(chunk_id, distance) rows, the largest fetch worth asking for (the cache's row count, or vec0's cap), and
-    whether the rows already cover the whole scope."""
+    """Returns (rows, largest fetch worth asking for, whether rows cover the whole scope)."""
     if db_file is not None:
         hit = vec_cache.search(conn, db_file, scope, vector, fetch)
         if hit is not None:
             return hit
-    # SQLite < 3.41 does not pass LIMIT to vec0's KNN planner; bind k explicitly.
+    # SQLite < 3.41 does not pass LIMIT to vec0's KNN planner, so bind k.
     rows = conn.execute(
         "SELECT chunk_id, distance FROM chunks_vec "
         "WHERE scope=? AND embedding MATCH ? AND k=? ORDER BY distance",
@@ -1195,7 +1170,7 @@ def _knn(conn, db_file, scope: str, vector, query: bytes, fetch: int):
     return [(r["chunk_id"], r["distance"]) for r in rows], _MAX_DENSE_FETCH, False
 
 
-# One id per bound parameter, kept under the oldest SQLITE_MAX_VARIABLE_NUMBER.
+# Kept under the oldest SQLITE_MAX_VARIABLE_NUMBER.
 _ID_BATCH = 900
 
 _COMPATIBLE_CHUNKS = (
@@ -1208,7 +1183,7 @@ _COMPATIBLE_CHUNKS = (
 
 
 def _search_compatible_dense(conn, scope, query, embedding_model, untagged):
-    # Prefilter on rowid, not chunk_id: vec0 matches a TEXT metadata IN list per row x per value.
+    # Prefilter on rowid because vec0 matches a TEXT IN list per row x per value.
     rows = conn.execute(
         "SELECT chunk_id, distance FROM chunks_vec "
         "WHERE scope=? AND embedding MATCH ? AND k=? AND rowid IN ("
@@ -1230,8 +1205,6 @@ def _drop_incompatible(
     embedding_model: str | None,
     untagged: str | None,
 ) -> list[tuple[str, float]]:
-    """Keep the KNN candidates whose document is still live and whose vectors this
-    query can be compared against."""
     valid: set[str] = set()
     ids = [cid for cid, _ in candidates]
     for start in range(0, len(ids), _ID_BATCH):
@@ -1249,7 +1222,6 @@ def _drop_incompatible(
 
 
 def count_untagged_documents(conn: sqlite3.Connection) -> int:
-    """Counts documents whose embedding_model predates backend tagging; they are still served as-is."""
     tags = " ".join(f"AND embedding_model NOT LIKE '{t}:%'" for t in config.EMBEDDING_IDENTITY_TAGS)
     row = conn.execute(
         f"SELECT COUNT(*) AS n FROM documents WHERE embedding_model IS NOT NULL {tags} "
@@ -1260,7 +1232,6 @@ def count_untagged_documents(conn: sqlite3.Connection) -> int:
 
 
 def chunks_by_id(conn: sqlite3.Connection, ids) -> dict:
-    """Hydrate chunk rows (joined with document filename), keyed by id."""
     if not ids:
         return {}
     placeholders = ",".join("?" * len(ids))
@@ -1280,9 +1251,6 @@ def chunks_by_id(conn: sqlite3.Connection, ids) -> dict:
 
 
 def all_chunks_for_scope(conn: sqlite3.Connection, scope) -> list[dict]:
-    """Every completed-document chunk for a scope, ordered document-then-index and
-    joined with the document filename. Backs whole-document context injection, so
-    it does no retrieval or embedding."""
     scopes = _scopes(scope)
     if not scopes:
         return []
@@ -1335,9 +1303,7 @@ def opening_chunks(
 
 
 def scope_token_estimate(conn: sqlite3.Connection, scope) -> int:
-    """Upper-bound token total for a scope's completed chunks without hydrating text.
-    Mirrors ``all_chunks_for_scope`` + whole-document token budgeting (unique stored
-    count, else full stored count, else length/4), so the budget can be checked before loading text."""
+    """Upper bound; must mirror all_chunks_for_scope's whole-document token budgeting."""
     scopes = _scopes(scope)
     if not scopes:
         return 0

@@ -8,13 +8,7 @@ export type LazyWithoutSuspense<P extends object> = ComponentType<P> & {
   preload: () => Promise<ComponentType<P>>;
 };
 
-/**
- * A code-split component that never suspends. React 19 holds a Suspense reveal for up to
- * 300 ms after its fallback commits, so a `lazy()` panel waits that long on its first open
- * even when its chunk is already loaded. This renders nothing until the module resolves,
- * then the component itself; once loaded it renders synchronously. A failed import is
- * thrown from render (as `lazy()` would) and retried on the next mount.
- */
+/** Never suspends, unlike lazy(), so React 19 cannot delay the first open by up to 300 ms. */
 export function lazyWithoutSuspense<P extends object>(
   load: () => Promise<ComponentType<P>>,
 ): LazyWithoutSuspense<P> {
@@ -26,7 +20,6 @@ export function lazyWithoutSuspense<P extends object>(
     const Component = loader.current();
     const renderedLoaded = Component !== null;
     useEffect(() => {
-      // A load that finished between this render and the effect still re-renders: load() resolves at once.
       if (renderedLoaded) return;
       let live = true;
       loader.load().then(
@@ -53,10 +46,8 @@ type IdleWindow = Window & {
   cancelIdleCallback?: (handle: number) => void;
 };
 
-/** Starts `preload` once the page is idle (a timer where idle callbacks are missing, as in Safari); returns a cancel. */
 export function preloadWhenIdle(preload: () => Promise<unknown>, fallbackDelayMs = 1500): () => void {
   const warm = () => {
-    // A failed warm-up is retried by the next mount; the panel itself reports the error.
     preload().catch(() => {});
   };
   const idle = window as IdleWindow;

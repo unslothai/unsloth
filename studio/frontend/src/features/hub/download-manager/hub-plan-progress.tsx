@@ -10,7 +10,6 @@ import { DownloadProgressBar } from "./download-progress-bar";
 import { assetLabel } from "./required-assets";
 import type { Plan } from "./use-hub-download-queue";
 
-/** "Model file · 1 of 2" while a step runs, "Queued" before. */
 export function hubPlanStepLabel(plan: Plan, running: boolean): string {
   const entry = plan.remaining[0];
   if (!entry || !running) return "Queued";
@@ -22,8 +21,7 @@ export function hubPlanStepLabel(plan: Plan, running: boolean): string {
     : what;
 }
 
-// The bar is the running step's, with the same numbers as its row in the downloads panel: a
-// plan-wide total beside that row read as the two disagreeing (#14061).
+// Show the running step's bytes, not plan totals, to match the downloads panel row (#14061).
 export function HubPlanProgress({ plan }: { plan: Plan }) {
   const entry = plan.remaining[0];
   const job = useDownloadManagerStore((s) =>

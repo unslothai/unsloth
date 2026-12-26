@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Media ownership follows account_scope(), as deactivation leaves in-flight generations running."""
+"""Media ownership follows account_scope(): deactivation leaves generations running."""
 
 from __future__ import annotations
 
@@ -27,7 +27,6 @@ ALICE = AccountContext("a" * 32, "alice")
 
 @pytest.fixture
 def deactivatable(monkeypatch, tmp_path):
-    """A one-managed-account install whose account can be deactivated mid-generation."""
     multi = {"value": True}
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(policy, "installation_is_multi_user", lambda: multi["value"])

@@ -19,7 +19,6 @@ test("Archive chats reads every chat in the project, not the sidebar's loaded pa
   );
   assert.match(menu, /await archiveChatItems\(all\);/);
   assert.match(menu, /onSelect=\{\(\) => void archiveProjectChats\(\)\}/);
-  // A collapsed folder lists no rows, so gating on them would disable the item for a full project.
   assert.doesNotMatch(menu, /listedChatsByProjectId/);
   assert.doesNotMatch(menu, /disabled=\{projectChats/);
 });

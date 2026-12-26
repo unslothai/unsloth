@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image with a LoRA on Radeon: merged into the hosted int8 DiT, on Linux and with Windows' torchao stub."""
-
 from __future__ import annotations
 
 import sys
@@ -59,7 +57,7 @@ def test_the_plan_with_a_lora_reads_the_int8_file(
 
 @pytest.fixture
 def radeon(release, monkeypatch, tmp_path):
-    """``load(lora path or None, quant)`` through the RDNA route on the CPU; ``fetched`` lists the patterns asked for."""
+    """`fetched` lists the patterns asked for."""
     root, te = release
     hosted = tmp_path / "MiniMax-H3-Image-INT8-ConvRot.safetensors"
     ref, rotated = _write_hosted(hosted, REPO)

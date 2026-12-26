@@ -47,7 +47,6 @@ export function markProjectSourcesPending(projectId: string): void {
   projectsWithPendingSources.add(projectId);
 }
 
-/** Read-only, so it is safe in a render pass that React may replay. */
 export function hasProjectSourcesPending(projectId: string): boolean {
   return projectsWithPendingSources.has(projectId);
 }
@@ -80,7 +79,7 @@ export async function uploadStagedSources(
   if (staged.length === 0) return;
   invalidateProjectSources(projectId);
   markProjectSourcesPending(projectId);
-  // Counted as project work so another tab gates sends on files still uploading.
+  // Project work, so other tabs gate sends on these uploads.
   noteProjectWork(projectId, 1);
   try {
     await uploadStaged(projectId, staged);
@@ -102,7 +101,7 @@ async function uploadStaged(
       if (isExpired(entry, Date.now())) {
         throw new Error(translate("projectDialog.sources.dropExpired"));
       }
-      // Leases are short-lived, so mint one per file as its turn comes up.
+      // Leases are short-lived: mint just before upload.
       const source =
         entry.upload instanceof File
           ? entry.upload
@@ -112,7 +111,6 @@ async function uploadStaged(
               ).nativePathLease,
             };
       const result = await uploadProjectDocument(projectId, source, ocr, caption);
-      // The backend hashes content, so this is a document already uploaded under another name.
       if (documentIds.has(result.documentId)) merged.push(entry.name);
       else {
         documentIds.add(result.documentId);
@@ -143,20 +141,18 @@ export function ProjectSourceDropzone({
   staged: StagedSource[];
   onChange: (next: StagedSource[]) => void;
   disabled?: boolean;
-  /** Native drops settle asynchronously; Create must wait or it commits without them. */
   onPendingChange?: (pending: boolean) => void;
 }) {
   const t = useT();
   const inputRef = useRef<HTMLInputElement>(null);
-  // Count enter/leave pairs: children fire dragleave on the parent.
   const dragDepth = useRef(0);
   const [dragging, setDragging] = useState(false);
-  // Native drop registration is async, so merge against these rather than stale props.
+  // Drops resolve async, so merge against refs.
   const stagedRef = useRef(staged);
   stagedRef.current = staged;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
-  // Set on setup, or StrictMode's replayed cleanup would leave it false forever.
+  // StrictMode replays cleanup, so set true on setup.
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -164,7 +160,7 @@ export function ProjectSourceDropzone({
       mounted.current = false;
     };
   }, []);
-  // Any array this component did not hand off is an external reset (by identity, not length).
+  // An array not from commit is an external reset.
   const generation = useRef(0);
   const handedOff = useRef<StagedSource[] | null>(null);
   useEffect(() => {
@@ -174,7 +170,7 @@ export function ProjectSourceDropzone({
   }, [staged]);
 
   const commit = useCallback((next: StagedSource[]) => {
-    // Update the ref now: two drops settling in one tick would otherwise lose the first.
+    // Set now, or two drops in one tick lose the first.
     stagedRef.current = next;
     handedOff.current = next;
     onChangeRef.current(next);
@@ -185,12 +181,11 @@ export function ProjectSourceDropzone({
   const pending = useRef(0);
   const addPending = useCallback((delta: number) => {
     pending.current += delta;
-    // A drop from a previous mount must not re-enable Create for the live dropzone.
+    // An old mount's drop must not enable Create.
     if (!mounted.current) return;
     onPendingChangeRef.current?.(pending.current > 0);
   }, []);
 
-  // Prune desktop drops past their token TTL, so Create never commits against sources already pruned.
   useEffect(() => {
     const expiries = staged
       .map(nativeExpiryMs)
@@ -228,7 +223,7 @@ export function ProjectSourceDropzone({
           { description: t("projectDialog.sources.supportedHint") },
         );
       }
-      // Name, size and mtime can match for two different files, so never drop one silently.
+      // Name, size and mtime may collide, so never drop silently.
       if (duplicates.length > 0) {
         toast.info(
           duplicates.length === 1
@@ -281,10 +276,9 @@ export function ProjectSourceDropzone({
     [addSources, addPending, t],
   );
 
-  // Stay claimed while disabled, or the chat-wide handler attaches the drop to the chat behind.
+  // Stay claimed while disabled, or drops attach to chat.
   const nativeDropRef = useNativeDropTarget({
     onDrop: (paths) => {
-      // Claimed but refusing, so tell the user instead of making the file vanish.
       if (disabled) {
         toast.error(t("projectDialog.sources.stillUploading"), {
           description: t("projectDialog.sources.stillUploadingDescription"),
@@ -308,7 +302,7 @@ export function ProjectSourceDropzone({
       </p>
       <div
         ref={nativeDropRef}
-        // preventDefault even while disabled, or the browser navigates to the file and kills uploads.
+        // preventDefault even if disabled, or the browser opens the file.
         onDragEnter={(e) => {
           e.preventDefault();
           if (disabled) return;

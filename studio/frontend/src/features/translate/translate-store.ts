@@ -121,7 +121,6 @@ type TranslateState = {
   historyUnsaved: boolean;
   clipped: boolean;
   sourceFile: string | null;
-  /** An image Tesseract read, while the box still holds its text. */
   imageSource: (ImageOverlaySource & { text: string }) | null;
   /** Models that served a translation this session: translating as you type never starts a download. */
   readyModels: string[];
@@ -136,7 +135,6 @@ type TranslateState = {
   setPrefs: (patch: Partial<TranslatePrefs>) => void;
   setFrom: (from: string) => void;
   setTarget: (target: string) => void;
-  /** `detected` stands in for an automatic source. */
   swap: (detected?: string | null) => void;
   outputToSource: () => void;
   /** `auto` runs come from typing: each replaces the draft's previous auto entry in the history. */
@@ -198,7 +196,7 @@ const suggestedTarget = () =>
     ? DEFAULT_TARGET_LANGUAGE
     : suggestedTargetLanguage(navigator.languages ?? []);
 
-/** Switching to Hy-MT drops a chat-only pick; the recent tabs keep it for the next chat model. */
+/** Hy-MT drops a chat-only pick; recent tabs keep it for the next chat model. */
 function fitLanguages(prefs: TranslatePrefs): TranslatePrefs {
   if (!translatesWithDedicated(prefs)) return prefs;
   const fits = (code: string) => translatesLanguage(code, true);
@@ -515,7 +513,6 @@ function changedRange(before: string, after: string) {
   return { start, end };
 }
 
-// A browser undo may group several input events. Keep only each edit's changed text.
 type DraftEdit = {
   start: number;
   removed: string;
@@ -658,7 +655,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     const { prefs, output, phase, result } = state;
     const from = prefs.from === AUTO_SOURCE ? detected : prefs.from;
     if (!from || !findTranslateLanguage(from) || phase) return;
-    // Text already in the target: swapping would leave automatic detection with nothing to do.
+    // Text already in the target: a swap would leave auto-detection nothing to do.
     if (prefs.from === AUTO_SOURCE && from === prefs.target) return;
     // Only a finished translation of the current draft replaces it; an edit is never lost.
     const current = output && result !== null && !translationIsStale(state);
@@ -889,8 +886,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         translateModelKey(CUSTOM_TRANSLATE_MODEL, prefs.customModel)
           ? CUSTOM_TRANSLATE_MODEL
           : usableModelId(saved.modelKey, null);
-      // Local only, like the languages: opening an entry must not switch the model on other devices.
-      // A model read already in flight must not undo it either.
+      // The restored model pick stays on this device, and a model read already in flight must not undo it.
       if (modelId && modelId !== prefs.modelId) modelPicks += 1;
       picked ??= sharedModel(prefs);
       const next = fitLanguages({
@@ -915,8 +911,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     const clipped =
       entry.clipped ?? entry.source.length >= TRANSLATE_SOURCE_MAX_CHARS - 1;
     const attempt = resultOf(entry.source, get().prefs, clipped);
-    // Hy-MT2 may refuse the saved languages: the output keeps them and reads as stale, while
-    // `attempt` matches the settings so translating as you type does not replace it.
+    // Hy-MT2 may refuse saved languages: output reads stale, and `attempt` blocks an as-you-type rerun.
     set({
       source: entry.source,
       output: entry.output,

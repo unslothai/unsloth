@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests that read checked-in files must name their encoding; the locale default is cp1252 on Windows."""
-
 # `str | None` below is evaluated at import on Python 3.9 without this.
 from __future__ import annotations
 
@@ -15,12 +13,11 @@ import pytest
 
 TESTS = Path(__file__).resolve().parent
 REPO = TESTS.parent
-# Walk every tree, not a hand list, so new test dirs are covered the day they land.
+# Walk every tree, not a hand list, so new test dirs are covered.
 SKIP_DIRS = {".git", ".venv", "build", "dist", "frontend", "node_modules", "site-packages"}
 
 
 def _walked_test_files(repo: Path):
-    """Every *.py under a tests directory, found by walking."""
     found = []
     for dirpath, dirnames, filenames in os.walk(repo):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
@@ -31,7 +28,7 @@ def _walked_test_files(repo: Path):
 
 
 def _tracked_test_files(repo: Path):
-    """Lists tracked *.py files only, so scratch dirs, worktrees and vendored code are not scanned."""
+    """Tracked files only, so scratch dirs, worktrees and vendored code are not scanned."""
     try:
         listed = subprocess.run(
             ["git", "-C", str(repo), "ls-files", "-z", "--", "*.py"],
@@ -54,8 +51,7 @@ SOURCES = _tracked_test_files(REPO)
 if SOURCES is None:
     SOURCES = _walked_test_files(REPO)
 
-# Walks are cached: fixed-point passes re-walk the same unmutated AST ~170M times.
-# Keyed on id(), so entries hold the node and _scan clears the cache per file.
+# _WALKS is keyed on id(), so entries hold the node and _scan clears the cache per file.
 _WALKS: dict = {}
 _KIDS: dict = {}
 _CONSUMED: dict = {}
@@ -76,8 +72,7 @@ def _kids(node):
 
 
 GUARDED_METHODS = {"read_text", "write_text"}
-# Foreign openers are found via the file's imports. They default to "rb"; lzma takes
-# encoding keyword-only.
+# Foreign openers default to "rb"; lzma takes encoding keyword-only.
 COMPRESSED_OPENERS = {"bz2": 3, "gzip": 3, "lzma": None}
 LAZY_ADAPTERS = {"enumerate", "filter", "islice", "map", "reversed", "zip"}
 EAGER_CONSUMERS = {
@@ -95,11 +90,11 @@ EAGER_CONSUMERS = {
     "tuple",
 }
 PLATFORM_DEFAULT_ENCODINGS = (None, "locale")
-# `Path.read_text(p)` is the unbound `p.read_text()`: arguments shift one place right.
+# Unbound `Path.read_text(p)` shifts arguments one place right.
 PATH_CLASSES = {"Path", "PosixPath", "PurePath", "WindowsPath"}
 BUILTIN_OPEN_MODULES = {"builtins", "io"}
 SELF_NAMES = {"cls", "self"}
-# Module-level names are normally anchors, but names rooted in these are temp I/O.
+# Names rooted in these are temp I/O, not checked-in anchors.
 TEMP_FACTORIES = {
     "NamedTemporaryFile",
     "TemporaryDirectory",
@@ -131,20 +126,18 @@ PATH_METHODS = {
     "with_stem",
     "with_suffix",
 }
-# Positional encoding slot for each API's bound call.
+# Positional index of `encoding` in each bound call.
 ENCODING_POSITION = {"read_text": 0, "write_text": 1, "Path.open": 2, "open": 3}
-# Distinct from None so that "no mode argument at all" still means text.
+# Not None, so that a missing mode argument still means text.
 UNKNOWN_MODE = object()
 NO_MODULES: dict = {}
 
 
 def _static_truth(node: ast.AST):
-    """Whether a condition is a literal true or false, else None for "depends"."""
     return bool(node.value) if isinstance(node, ast.Constant) else None
 
 
 def _live_branches(node: ast.AST):
-    """Skips branches that can never run, such as if False: or the right side of False and ...."""
     if isinstance(node, ast.If):
         taken = _static_truth(node.test)
         if taken is None:
@@ -167,12 +160,10 @@ def _live_branches(node: ast.AST):
 
 
 def _callee_name(func: ast.AST):
-    """The bare name a callee ends in, whether or not it is qualified."""
     return func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
 
 
 def _is_main_guard(node: ast.AST) -> bool:
-    """Matches if __name__ == "__main__" only, since a != guard does run at import."""
     if not isinstance(node, ast.If) or not isinstance(node.test, ast.Compare):
         return False
     if not all(isinstance(op, ast.Eq) for op in node.test.ops):
@@ -184,15 +175,12 @@ def _is_main_guard(node: ast.AST) -> bool:
 
 
 def _is_eager_consumer(func: ast.expr) -> bool:
-    """Lazy builtins like zip or map return another lazy object, so a genexp passed to them has not run."""
     if isinstance(func, ast.Attribute):
         return func.attr in {"join", "extend", "update", "writelines"}
     return isinstance(func, ast.Name) and func.id in EAGER_CONSUMERS
 
 
 def _import_time_calls(tree: ast.Module):
-    """Yields Call nodes that run at import: module and class bodies, and helpers they call."""
-    # Defs reachable from import-time scopes: module body, class bodies, and nested helpers.
     helpers: dict = {}
 
     def _collect(body):
@@ -213,7 +201,6 @@ def _import_time_calls(tree: ast.Module):
         while stack:
             node = stack.pop()
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                # The body waits for a call; decorators and defaults run right now.
                 stack.extend(node.decorator_list)
                 stack.extend(d for d in node.args.defaults if d is not None)
                 stack.extend(d for d in node.args.kw_defaults if d is not None)
@@ -239,7 +226,7 @@ def _import_time_calls(tree: ast.Module):
                 func = node.func
                 if isinstance(func, ast.Name) and func.id in helpers and func.id not in entered:
                     helper = helpers[func.id]
-                    # Calling a generator function only builds the generator; its body waits for a consumer.
+                    # A generator function's body runs only if its generator is consumed.
                     if not _is_generator(helper) or id(node) in consumed:
                         entered.add(func.id)
                         body = list(helper.body)
@@ -249,7 +236,6 @@ def _import_time_calls(tree: ast.Module):
 
 
 def _eagerly_consumed(tree: ast.Module) -> set:
-    """Both rules ask for this, so compute it once per file. See _walk."""
     cached = _CONSUMED.get(id(tree))
     if cached is None:
         cached = _CONSUMED[id(tree)] = (tree, _eagerly_consumed_uncached(tree))
@@ -257,8 +243,6 @@ def _eagerly_consumed(tree: ast.Module) -> set:
 
 
 def _eagerly_consumed_uncached(tree: ast.Module) -> set:
-    """Generator expressions and generator calls drained where written; an unconsumed one has not run."""
-    # A generator consumed through a name must lead back to its definition.
     named: dict = {}
     for node in _walk(tree):
         if isinstance(node, ast.Assign) and len(node.targets) == 1:
@@ -278,7 +262,6 @@ def _eagerly_consumed_uncached(tree: ast.Module) -> set:
             consumed.update(id(_resolve(k.value)) for k in node.keywords)
         elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
             consumed.add(id(_resolve(node.iter)))
-    # `list(enumerate(_paths()))` drains _paths() as well, one wrapper down.
     by_id = {id(n): n for n in _walk(tree)}
     queue = [by_id[i] for i in list(consumed) if i in by_id]
     while queue:
@@ -293,7 +276,6 @@ def _eagerly_consumed_uncached(tree: ast.Module) -> set:
 
 
 def _temp_rooted_names(tree: ast.Module) -> set:
-    """Module-level names anchored on a directory the run itself created."""
     names = set()
     for node in tree.body:
         value = node.value if isinstance(node, (ast.Assign, ast.AnnAssign)) else None
@@ -308,7 +290,6 @@ def _temp_rooted_names(tree: ast.Module) -> set:
 
 
 def _non_path_names(tree: ast.Module) -> set:
-    """Module names bound to calls that do not build a path, such as requests.get, are not pathlib I/O."""
     names = set()
     for node in tree.body:
         if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Call):
@@ -321,7 +302,6 @@ def _non_path_names(tree: ast.Module) -> set:
 
 
 def _is_generator(func) -> bool:
-    """Only yields in this function's own body count; yields inside a nested def belong to that def."""
     stack = list(func.body)
     while stack:
         node = stack.pop()
@@ -334,8 +314,6 @@ def _is_generator(func) -> bool:
 
 
 def _module_level_names(tree: ast.Module) -> set:
-    """Names assigned at module scope."""
-
     def _bound(target):
         if isinstance(target, ast.Name):
             yield target.id
@@ -354,7 +332,7 @@ def _module_level_names(tree: ast.Module) -> set:
     for node in tree.body:
         if isinstance(node, ast.Assign):
             if _is_temp(node.value):
-                continue  # TMP = Path(tempfile.mkdtemp()) is not checked in
+                continue
             for target in node.targets:
                 names.update(_bound(target))
         elif isinstance(node, ast.AnnAssign):
@@ -362,13 +340,11 @@ def _module_level_names(tree: ast.Module) -> set:
                 continue
             names.update(_bound(node.target))
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            # An imported module-scope path from another module is an anchor like any constant.
             names.update((a.asname or a.name).split(".")[0] for a in node.names)
     return names
 
 
 def _local_names(func) -> set:
-    """Every name the function binds, so a shadowed module constant is not treated as a path."""
     args = func.args
     names = {a.arg for a in [*args.posonlyargs, *args.args, *args.kwonlyargs]}
     for extra in (args.vararg, args.kwarg):
@@ -378,7 +354,7 @@ def _local_names(func) -> set:
     while stack:
         node = stack.pop()
         if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            # A comprehension target binds in its own scope, so it shadows nothing out here.
+            # A comprehension target binds in its own scope, so it shadows nothing here.
             for gen in node.generators:
                 stack.append(gen.iter)
                 stack.extend(gen.ifs)
@@ -393,7 +369,6 @@ def _local_names(func) -> set:
 
 
 def _imported_names(node) -> dict:
-    """Maps import-bound names to their origin; a nested function's imports stay with that function."""
     bound = {}
     stack = list(_kids(node))
     while stack:
@@ -408,7 +383,6 @@ def _imported_names(node) -> dict:
 
 
 def _import_bindings(node) -> dict:
-    """What one import statement binds, mapped to where each name came from."""
     if isinstance(node, ast.Import):
         return {(a.asname or a.name).split(".")[0]: a.name for a in node.names}
     return {
@@ -418,7 +392,6 @@ def _import_bindings(node) -> dict:
 
 
 def _imports_at_each_call(tree: ast.Module) -> dict:
-    """A function's imports leave view on exit, and within a scope they apply in statement order."""
     visible_at = {}
 
     def walk(node, visible):
@@ -428,7 +401,7 @@ def _imports_at_each_call(tree: ast.Module) -> dict:
             visible.update(_import_bindings(node))
             return
         if isinstance(node, ast.If):
-            # Only a branch that certainly runs may bind a name for later code; others use a copy.
+            # Only a branch that certainly runs may bind a name for later code.
             taken = _static_truth(node.test)
             walk(node.test, visible)
             for arm, runs in ((node.body, taken is not False), (node.orelse, taken is not True)):
@@ -449,7 +422,6 @@ def _imports_at_each_call(tree: ast.Module) -> dict:
 
 
 def _open_alias(name, modules):
-    """Maps a bare callable to builtin, a COMPRESSED_OPENERS key or None, so PIL's open gives None."""
     origin = modules.get(name)
     if origin is None:
         return "builtin" if name == "open" else None
@@ -462,12 +434,10 @@ def _open_alias(name, modules):
 
 
 def _origin_root(name, modules) -> str:
-    """The top-level module a bound name came from, or the name itself."""
     return modules.get(name, name).split(".")[0]
 
 
 def _compressed_key(name, modules):
-    """The COMPRESSED_OPENERS entry this receiver resolves to, if any."""
     for candidate in (name, _origin_root(name, modules)):
         if candidate in COMPRESSED_OPENERS:
             return candidate
@@ -475,25 +445,21 @@ def _compressed_key(name, modules):
 
 
 def _is_path_class(name, modules) -> bool:
-    """Matches pathlib classes under any alias, since P.read_text(SOURCE) passes the path in slot 0."""
     if name is None:
         return False
     return (modules.get(name) or name).split(".")[-1] in PATH_CLASSES
 
 
 def _is_path_attr(node: ast.AST) -> bool:
-    """True for a qualified path class, as in `pathlib.Path` or `pl.Path`."""
     return isinstance(node, ast.Attribute) and node.attr in PATH_CLASSES
 
 
 def _is_path_preserving(func) -> bool:
-    """Qualified spellings like pathlib.Path(p) or os.path.join(p, x) count the same as bare names."""
     name = _callee_name(func)
     return name in PATH_CLASSES or name in PATH_FUNCTIONS
 
 
 def _is_module_receiver(name, modules) -> bool:
-    """True for a receiver that is not itself a path."""
     return (
         name in modules
         or _is_path_class(name, modules)
@@ -503,8 +469,6 @@ def _is_module_receiver(name, modules) -> bool:
 
 
 def _path_expr(call: ast.Call, modules = NO_MODULES):
-    """The path a read targets: the receiver, or the first argument when the receiver is Path or a
-    module."""
     func = call.func
     if isinstance(func, ast.Attribute):
         if _is_path_attr(func.value) or (
@@ -518,7 +482,6 @@ def _path_expr(call: ast.Call, modules = NO_MODULES):
 
 
 def _path_keyword(call: ast.Call):
-    """The path passed by keyword: `file` for open, `filename` for gzip and kin."""
     for kw in call.keywords:
         if kw.arg in ("file", "filename"):
             return kw.value
@@ -526,7 +489,6 @@ def _path_keyword(call: ast.Call):
 
 
 def _path_root(node: ast.AST) -> ast.AST:
-    """Anchor decides scope: a checked-in root keeps a path in scope, while tmp_path / SUBDIR does not."""
     while True:
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
             node = node.left
@@ -540,13 +502,11 @@ def _path_root(node: ast.AST) -> ast.AST:
             node = node.value
         elif isinstance(node, ast.Call):
             func = node.func
-            # `p.rglob(...)` anchors on p; Path(x), str(x), os.path.join(x, ...) anchor on the argument.
             if isinstance(func, ast.Attribute) and func.attr in PATH_METHODS:
                 node = func.value
             elif _is_path_preserving(func) and node.args:
                 node = node.args[0]
             else:
-                # An unrecognised call says nothing about where its result points.
                 return node
         else:
             return node
@@ -559,7 +519,6 @@ def _is_checked_in_root(
     derived = (),
     attrs = (),
 ) -> bool:
-    """True when a path expression anchors on something that ships in the repo."""
     if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
         return bool(node.elts) and all(
             _is_checked_in_root(
@@ -573,7 +532,7 @@ def _is_checked_in_root(
         )
     root = _path_root(node)
     if isinstance(root, ast.Constant) and isinstance(root.value, str):
-        # A runtime-created path is not in the tree, so only existing relative literals count.
+        # Only existing relative literals count; runtime-created paths are not checked in.
         value = root.value
         if not value or "\n" in value or "\0" in value or os.path.isabs(value):
             return False
@@ -591,7 +550,6 @@ def _is_checked_in_root(
 
 
 def _class_path_attrs(tree: ast.Module, module_names: set) -> set:
-    """Class attributes holding a checked-in path, read as self.NAME, are as provable as module names."""
     attrs, mixed = set(), set()
     for node in _walk(tree):
         if not isinstance(node, ast.ClassDef):
@@ -611,7 +569,6 @@ def _class_path_attrs(tree: ast.Module, module_names: set) -> set:
 
 
 def _reads_itself(name: str, value: ast.AST) -> bool:
-    """A name rebound from its own read_text() still held the checked-in path at that read, so it counts."""
     if not isinstance(value, ast.Call):
         return False
     expr = _path_expr(value)
@@ -619,7 +576,6 @@ def _reads_itself(name: str, value: ast.AST) -> bool:
 
 
 def _unpack(target, value, paired: bool):
-    """Destructured names take their own element when the sides line up, else the whole iterable."""
     if isinstance(target, ast.Name):
         yield target, value
         return
@@ -640,8 +596,6 @@ def _checked_in_locals(
     shadowed,
     seed = (),
 ) -> set:
-    """Locals that only ever hold a checked-in path, iterated to a fixpoint so chained locals still
-    count."""
     assignments = []
     targets = set()
     bad = set()
@@ -659,7 +613,6 @@ def _checked_in_locals(
             if not _reads_itself(name_node.id, bound):
                 assignments.append((name_node.id, bound))
     for node in _walk(func):
-        # A with-as or an augassign says nothing about the value it binds.
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             if id(node) not in targets:
                 bad.add(node.id)
@@ -673,7 +626,6 @@ def _checked_in_locals(
             for name, value in assignments
             if name not in bad and _is_checked_in_root(value, module_names, shadowed, good)
         }
-        # A name assigned both a checked-in path and something else stays out.
         grown -= {
             name
             for name, value in assignments
@@ -685,7 +637,6 @@ def _checked_in_locals(
 
 
 def _unwrap_param(node: ast.AST) -> ast.AST:
-    """`pytest.param(SOURCE, id = "x")` is a wrapper around the real value."""
     if (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
@@ -697,7 +648,6 @@ def _unwrap_param(node: ast.AST) -> ast.AST:
 
 
 def _parametrized_values(func) -> dict:
-    """Reads parameter values from @pytest.mark.parametrize, the only call site a parametrized test has."""
     supplied: dict = {}
     for decorator in func.decorator_list:
         if not isinstance(decorator, ast.Call) or len(decorator.args) < 2:
@@ -719,8 +669,6 @@ def _parametrized_values(func) -> dict:
 
 
 def _checked_in_params(tree: ast.Module, module_names: set) -> set:
-    """Parameters that only receive a checked-in path, one call hop out; defs are matched by identity."""
-    # Record each def's scope so calls resolve to the nearest enclosing def, as Python does.
     scope_of: dict = {}
     defs_in: dict = {}
 
@@ -755,7 +703,6 @@ def _checked_in_params(tree: ast.Module, module_names: set) -> set:
             _mark(child, child if nested else owning)
 
     _mark(tree, None)
-    # So `self._read(...)` resolves to this class's method, not a sibling class's.
     in_class: dict = {}
 
     def _mark_class(node, cls):
@@ -781,7 +728,7 @@ def _checked_in_params(tree: ast.Module, module_names: set) -> set:
             for argname, values in _parametrized_values(fnode).items():
                 ok = all(_is_checked_in_root(v, module_names, ()) for v in values)
                 (grown if ok else bad).add((id(fnode), argname))
-        # Recomputed each pass so a parameter resolved last time can feed a local this time.
+        # Recomputed each pass so a resolved parameter can feed a local.
         scope: dict = {}
         for call in _walk(tree):
             if not isinstance(call, ast.Call):
@@ -810,7 +757,7 @@ def _checked_in_params(tree: ast.Module, module_names: set) -> set:
                 scope[id(caller)] = here
             positional = [a.arg for a in [*func.args.posonlyargs, *func.args.args]]
             if bound:
-                positional = positional[1:]  # the receiver already fills `self`
+                positional = positional[1:]
             params = positional + [a.arg for a in func.args.kwonlyargs]
             supplied = dict(zip(positional, call.args))
             supplied.update({k.arg: k.value for k in call.keywords if k.arg in params})
@@ -829,7 +776,6 @@ def _checked_in_path_calls(
     modules = NO_MODULES,
     visible_at = None,
 ):
-    """Calls at any depth whose path is provably checked in; tmp_path and tempfile I/O stay out of scope."""
     module_names = _module_level_names(tree)
     consumed = _eagerly_consumed(tree)
     visible_at = _imports_at_each_call(tree) if visible_at is None else visible_at
@@ -843,7 +789,7 @@ def _checked_in_path_calls(
     ):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             shadowed = shadowed | _local_names(node)
-            # Seed parameters first: `p = root / "x.py"` needs `root` known as checked-in.
+            # Seed parameters first: `p = root / "x.py"` needs `root` known.
             seeded = {p for f, p in params if f == id(node)}
             derived = _checked_in_locals(node, module_names, shadowed, seeded)
         elif _is_main_guard(node):
@@ -871,7 +817,6 @@ def _checked_in_path_calls(
 
 
 def _open_mode(call: ast.Call, mode_index: int):
-    """A splat or non-literal mode is UNKNOWN_MODE, not "r", since "rb" would reject an encoding."""
     if any(isinstance(a, ast.Starred) for a in call.args):
         return UNKNOWN_MODE
     if any(kw.arg is None for kw in call.keywords):
@@ -891,7 +836,6 @@ def _is_text(call: ast.Call, mode_index: int) -> bool:
 
 
 def _names_encoding(call: ast.Call) -> bool:
-    """Only a real encoding pins one: encoding = None or "locale" re-selects the platform default."""
     for kw in call.keywords:
         if kw.arg is None:
             return True
@@ -904,7 +848,7 @@ def _names_encoding(call: ast.Call) -> bool:
 
 
 def _pins_encoding(call: ast.Call, position: int | None) -> bool:
-    """A splat makes positions meaningless, so it counts as naming an encoding."""
+    """A splat hides positions, so it counts as naming an encoding."""
     if any(isinstance(a, ast.Starred) for a in call.args):
         return True
     if position is not None and len(call.args) > position:
@@ -916,17 +860,14 @@ def _pins_encoding(call: ast.Call, position: int | None) -> bool:
 
 
 def _offender(call: ast.Call, modules = NO_MODULES) -> str | None:
-    """The call's name if it reads text without an encoding, else None."""
     func = call.func
     if isinstance(func, ast.Attribute):
         receiver = func.value.id if isinstance(func.value, ast.Name) else None
-        # Unbound `Path.read_text(p)` (or `pathlib.Path...`) puts the instance in slot 0.
         shift = 1 if _is_path_class(receiver, modules) or _is_path_attr(func.value) else 0
         if func.attr in GUARDED_METHODS:
             if func.attr == "read_text" and not shift and call.args:
                 first = call.args[0]
-                # Bound read_text takes encoding first; any other positional is importlib.metadata's
-                # Distribution, which takes a filename and no encoding.
+                # A non-encoding positional means importlib.metadata's Distribution.read_text(filename).
                 if isinstance(first, ast.Constant) and first.value in PLATFORM_DEFAULT_ENCODINGS:
                     return "read_text()"
                 return None
@@ -947,7 +888,7 @@ def _offender(call: ast.Call, modules = NO_MODULES) -> str | None:
                     if _pins_encoding(call, COMPRESSED_OPENERS[compressed])
                     else f"{compressed}.open()"
                 )
-            # Other module receivers are foreign openers: tarfile takes a compression mode, Image binary.
+            # Other module receivers are foreign openers, e.g. tarfile or Image.
             if (
                 receiver is not None
                 and receiver in modules
@@ -976,7 +917,6 @@ def _offender(call: ast.Call, modules = NO_MODULES) -> str | None:
 
 
 def _scan(tree: ast.Module, rel: str):
-    """Offenders from both rules, reported once each and in source order."""
     try:
         yield from _scan_one(tree, rel)
     finally:
@@ -1001,17 +941,16 @@ def _scan_one(tree: ast.Module, rel: str):
             and isinstance(func.value, ast.Name)
             and func.value.id in not_paths
         ):
-            continue  # ZipFile.open and friends have no encoding to name
+            continue
         expr = _path_expr(call, visible_at.get(id(call), modules))
         root = _path_root(expr) if expr is not None else None
         if isinstance(root, ast.Name) and root.id in temp_roots:
-            continue  # the run made this file, so the platform default is safe
+            continue
         name = _offender(call, visible_at.get(id(call), modules))
         if name is not None:
             yield f"{rel}:{call.lineno}: {name}"
 
 
-# Batched so the scan spreads across xdist workers; each file is still scanned once.
 _BATCHES = 16
 
 

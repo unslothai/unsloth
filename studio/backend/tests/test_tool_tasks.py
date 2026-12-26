@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A python/terminal call still running at the time limit keeps running as a background task."""
-
 import json
 import os
 import re
@@ -44,7 +42,7 @@ def _run(
     session_id = None,
     result_budget_tokens = None,
 ):
-    """Like stream_tool_execution: a short-lived worker thread that ends when the tool returns."""
+    """Like stream_tool_execution: the worker thread ends when the tool returns."""
     out: dict = {}
 
     def target():
@@ -114,7 +112,7 @@ def test_long_call_moves_to_background_and_keeps_running(thread_id):
     assert "Still running after 1 second" in result
     assert "Do not start it again" in result
     assert "line 1" in result
-    # The worker thread that launched it has ended; the process must not have died with it.
+    # The launching worker thread has ended; the process must not have died with it.
     task = _task(thread_id, label)
     assert task.running()
     status = execute_tool("background_task", {"task_id": label}, thread_id = thread_id)
@@ -137,7 +135,7 @@ def test_a_task_that_outlives_its_call_keeps_the_room_of_that_call(thread_id, co
     result, _ = _run(
         "terminal", {"command": command}, thread_id, timeout = 1, result_budget_tokens = room
     )
-    # The chat goes on after this, and the room would be that of a later prompt.
+    # The chat goes on, so the room would be that of a later prompt.
     assert len(calls) == asked, result
 
 
@@ -384,7 +382,6 @@ def test_with_background_tools_adds_schema_without_mutating():
     assert "background" not in PYTHON_TOOL["function"]["parameters"]["properties"]
     assert tool_tasks.offers_background_tasks(out)
     assert not tool_tasks.offers_background_tasks(tools)
-    # Without a code tool nothing is offered.
     assert tool_tasks.with_background_tools([WEB_SEARCH_TOOL]) == [WEB_SEARCH_TOOL]
 
 
@@ -473,6 +470,43 @@ def test_a_running_task_keeps_its_folder_busy_and_claims_no_files(thread_id):
     assert "__FILES__" in after and "later.txt" in after
 
 
+def test_a_call_keeps_its_folder_when_another_one_starts(thread_id, monkeypatch):
+    from core.inference import tools
+
+    class _DroppedAtOnce(dict):
+        def __setitem__(self, key, value):
+            super().__setitem__(key, value)
+            self.pop(key)
+
+    monkeypatch.setattr(tools, "_workdirs", _DroppedAtOnce())
+    for session in (None, thread_id):
+        assert os.path.isdir(tools._get_workdir(session))
+
+
+def test_calls_starting_together_share_one_folder_in_a_chosen_root(tmp_path, monkeypatch):
+    from core.inference import tools
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", str(tmp_path))
+    monkeypatch.setattr(tools, "_workdirs", {})
+    claim, claiming, second_done = tools._claim_sandbox, threading.Event(), threading.Event()
+
+    def slow_claim(workdir, name):
+        if not claiming.is_set():
+            claiming.set()
+            second_done.wait(0.5)
+        return claim(workdir, name)
+
+    monkeypatch.setattr(tools, "_claim_sandbox", slow_claim)
+    folders = []
+    first = threading.Thread(target = lambda: folders.append(tools._get_workdir(None)))
+    first.start()
+    assert claiming.wait(10)
+    folders.append(tools._get_workdir(None))
+    second_done.set()
+    first.join(10)
+    assert folders == [str(tmp_path / "_default")] * 2
+
+
 @posix_only
 def test_calls_reaching_the_limit_together_respect_the_cap(thread_id, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_BACKGROUND_TASKS_PER_CHAT", "1")
@@ -512,7 +546,7 @@ def test_ended_records_expire_in_every_chat_and_go_with_their_chat(thread_id, mo
     ended = _task(thread_id, _label(result))
     assert ended.done.wait(10)
     tool_tasks.stop_threads([thread_id])
-    assert tool_tasks.get_task(ended.uid) is None  # an ended record goes at once
+    assert tool_tasks.get_task(ended.uid) is None
     assert running.done.wait(10)
     assert tool_tasks.get_task(running.uid) is None  # a running one when it has ended
 
@@ -530,7 +564,7 @@ def test_the_off_switch_also_hides_the_tools(monkeypatch):
 
 
 def _fits(text, budget):
-    """Measured the way the executor measures a timed-out result, on what the model is shown."""
+    """Measured as the executor measures a timed-out result, on what the model is shown."""
     from core.inference import tools
 
     cut = [i for i in (text.find("\n__FILES__:"), text.find("\n__IMAGES__:")) if i != -1]
@@ -546,14 +580,12 @@ def _fits(text, budget):
 @posix_only
 def test_every_return_path_fits_the_result_budget(thread_id, monkeypatch):
     budget = 100
-    # Moved: the notice plus whatever output still fits.
     moved, _ = _run("python", {"code": _DENSE}, thread_id, timeout = 1, result_budget_tokens = budget)
     _label(moved)
     assert _fits(moved, budget), moved
     assert (
         "Do not start it again.\n- See its progress: background_task" in moved
     )  # the card's anchor
-    # Refused at the handoff for lack of a slot: stopped as before, fitted the same way.
     monkeypatch.setenv("UNSLOTH_STUDIO_BACKGROUND_TASKS_PER_CHAT", "1")
     monkeypatch.setattr(tool_tasks, "has_room", lambda _thread: True)  # reach the handoff itself
     refused, _ = _run(
@@ -611,7 +643,7 @@ def test_a_call_refused_at_the_handoff_matches_an_ordinary_timeout(thread_id, mo
         session_id = thread_id,
     )
     monkeypatch.setenv("UNSLOTH_STUDIO_BACKGROUND_TASKS_PER_CHAT", "1")
-    monkeypatch.setattr(tool_tasks, "has_room", lambda _thread: True)  # decided at the handoff
+    monkeypatch.setattr(tool_tasks, "has_room", lambda _thread: True)
     holder, _ = _run(
         "terminal", {"command": "echo hold; sleep 30"}, thread_id, timeout = 1, session_id = thread_id
     )
@@ -631,7 +663,7 @@ def test_a_call_refused_at_the_handoff_matches_an_ordinary_timeout(thread_id, mo
 def test_labels_are_reserved_when_drawn_and_never_reused(monkeypatch):
     import itertools
 
-    # The same candidate is drawn twice in a row, as two handoffs at once could.
+    # The same candidate is drawn twice, as two handoffs at once could.
     draws = itertools.chain("a" * 8, "a" * 8, "b" * 8)
     monkeypatch.setattr(tool_tasks.secrets, "choice", lambda _alphabet: next(draws))
     monkeypatch.setattr(tool_tasks, "_issued_labels", set())
@@ -646,7 +678,6 @@ def test_labels_are_reserved_when_drawn_and_never_reused(monkeypatch):
 def test_a_call_that_ends_during_the_handoff_decision_returns_its_result(
     thread_id, monkeypatch, code, expected, decision
 ):
-    """Whatever the decision would have been, a process that already exited is a finished call."""
     from core.inference import tools
 
     budget = None
@@ -672,7 +703,7 @@ def test_a_call_that_ends_during_the_handoff_decision_returns_its_result(
         result_budget_tokens = budget,
     )
     body, envelope = tools._split_ui_envelope(result)
-    assert body.strip() == expected, result  # no timeout line, and the real exit code
+    assert body.strip() == expected, result
     assert "report.txt" in envelope
     assert sum(1 for t in tool_tasks.thread_tasks(thread_id) if "report.txt" in t.command) == 0
 
@@ -690,7 +721,7 @@ def test_a_detached_helper_holding_stdout_does_not_hold_the_reply(thread_id, mon
 
     monkeypatch.setattr(tools, "_model_text_fits", slow_measure)
     pidfile = tmp_path / "helper.pid"
-    # Python's start_new_session, not the setsid utility, which macOS does not ship.
+    # Python's start_new_session, because macOS does not ship the setsid utility.
     launcher = tmp_path / "helper.py"
     launcher.write_text(
         "import subprocess, sys\n"
@@ -743,10 +774,10 @@ def test_a_running_command_is_not_started_twice(thread_id, monkeypatch):
     assert (
         again.startswith("Not started: the same python call is already running") and label in again
     )
-    # Under Max nothing moves, yet a retry still must not launch a second copy.
+    # Under Max nothing moves, yet a retry must not launch a second copy.
     again, _ = _run("python", {"code": code}, thread_id, timeout = None)
     assert label in again
-    # In a nearly full chat the reply shrinks, but the id survives (alone, if nothing else fits).
+    # In a nearly full chat the reply shrinks, but the id survives.
     for budget in (6, 32):
         again, _ = _run("python", {"code": code}, thread_id, timeout = 1, result_budget_tokens = budget)
         assert label in again and (again == label or _fits(again, budget)), (budget, again)

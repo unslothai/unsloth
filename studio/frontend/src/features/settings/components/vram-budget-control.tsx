@@ -33,7 +33,6 @@ export function VramBudgetControl({
   showMoeReserve = false,
 }: { modelLoading?: boolean; image?: boolean; showMoeReserve?: boolean }) {
   const t = useT();
-  // macOS sizes Metal from _APPLE_UNIFIED_MEMORY_FRACTION and ignores this budget.
   const isMac = usePlatformStore((s) => s.deviceType === "mac");
   const [settings, setSettings] = useState<VramBudgetSettings | null>(null);
   const [percent, setPercent] = useState<number | null>(null);
@@ -41,11 +40,10 @@ export function VramBudgetControl({
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const adviceId = useId();
   const wasModelLoading = useRef(false);
-  // Locked while Run settles the budget, or an edit would be flushed with the load.
   const [locked, setLocked] = useState(isVramBudgetLocked);
   useEffect(() => subscribeVramBudgetLock(setLocked), []);
 
-  // A staged edit outranks the publish; a dropped one does not, or the slider shows a value no load uses.
+  // A dropped staged edit must not outrank the publish.
   useEffect(() => {
     if (isMac) {
       return;
@@ -74,10 +72,8 @@ export function VramBudgetControl({
     return () => {
       cancelled = true;
     };
-    // deviceType settles once /api/health answers, so re-run if the seed guess flips.
   }, [isMac]);
 
-  // reloadRequired goes stale when a load finishes; refresh on the falling edge only.
   useEffect(() => {
     const finished = wasModelLoading.current && !modelLoading;
     wasModelLoading.current = modelLoading;
@@ -85,7 +81,6 @@ export function VramBudgetControl({
       return;
     }
     let cancelled = false;
-    // Forced: an earlier read describes the child being replaced.
     loadVramBudgetSettings({ force: true }).then((loaded) => {
       if (cancelled || !loaded) {
         return;
@@ -97,7 +92,7 @@ export function VramBudgetControl({
     };
   }, [isMac, modelLoading]);
 
-  // Flush, do not drop: the fraction is held nowhere else.
+  // Flush: the fraction is held nowhere else.
   useEffect(
     () => () => {
       if (saveTimer.current) {
@@ -125,14 +120,12 @@ export function VramBudgetControl({
           size: Math.round(settings.moeReserveMib / 102.4) / 10,
         })
       : null;
-  // Stored beats UNSLOTH_VRAM_FRACTION, so once the slider has been touched there is otherwise
-  // no way back to inheriting it. Clearing is what the null the API accepts is for.
   const resetBudget = () => {
     if (saveTimer.current) {
       clearTimeout(saveTimer.current);
       saveTimer.current = null;
     }
-    // Drop a queued drag, or its debounce would store back what this clears.
+    // A queued drag's debounce would undo this reset.
     stageVramBudgetSave(null);
     updateVramBudgetSettings(null)
       .then((next) => {
@@ -149,8 +142,6 @@ export function VramBudgetControl({
   };
   const commit = (next: number) => {
     setPercent(next);
-    // Debounced: a held arrow key commits every step, so one press would be dozens of writes, each
-    // invalidating the read cache.
     if (saveTimer.current) {
       clearTimeout(saveTimer.current);
     }
@@ -160,7 +151,6 @@ export function VramBudgetControl({
       flushVramBudgetSave()
         ?.then(setSettings)
         .catch((error: unknown) => {
-          // The client re-stages it, where the write generation can tell if it is still the newest.
           toast.error(
             error instanceof Error
               ? error.message

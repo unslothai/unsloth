@@ -712,8 +712,7 @@ def test_a_warm_caption_cache_never_starts_the_encoder_worker(tiny_trainer, tmp_
 
 
 def test_resuming_onto_another_dit_is_refused(tiny_trainer, tmp_path, monkeypatch):
-    """Dev and distilled DiTs have the same shapes, so only the recorded DiT source stops a dev adapter and its
-    moments from silently continuing on the distilled base (or the reverse)."""
+    """Dev and distilled DiT weights have identical shapes."""
     from core.training.diffusion_checkpoint import ResumeError
 
     monkeypatch.setattr(dit, "retire_own_checkpoints", lambda *a, **k: None)

@@ -38,7 +38,7 @@ test("an unnamed model falls back to its position, so the two never collide", ()
 });
 
 test("a LoRA compare names the adapter halves apart, not twice the same", () => {
-  // Base/lora compare share one checkpoint, so modelId cannot tell the threads apart.
+  // Base/LoRA compare shares one checkpoint, so modelId cannot tell them apart.
   const plans = planChatItemSources(
     { id: "p1", title: "Fix my regex", type: "pair" },
     [
@@ -69,7 +69,7 @@ test("two panes on the same checkpoint fall back to their position", () => {
 });
 
 test("a pane keeps its number whichever half answered last", () => {
-  // Stored threads are sorted by updatedAt, so numbering by arrival would swap names.
+  // Stored threads sort by updatedAt, so numbering by arrival would swap names.
   const panes = [
     { id: "t1", modelId: "unsloth/Qwen3-8B-GGUF:Q4_K_M", modelType: "model1" },
     { id: "t2", modelId: "unsloth/Qwen3-8B-GGUF:Q8_0", modelType: "model2" },

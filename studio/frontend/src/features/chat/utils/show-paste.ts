@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { type EditHistoryCommand, editHistoryCommand } from "../../../lib/desktop-edit-history.ts";
+import { rememberInlinePaste } from "./pasted-text.ts";
 
 type PasteCard = { attached: () => boolean; restore: () => void; remove: () => void };
 export type ShownPaste = { before: string; after: string; undone: boolean; card: PasteCard };
@@ -58,6 +59,7 @@ export function showPasteInBox(
   const before = input.value;
   const after = `${before.trim() ? `${before}\n\n` : ""}${text.replace(/\r\n?/g, "\n")}`;
   write(after);
+  rememberInlinePaste(text);
   const paste = { before, after, undone: false, card };
   const known = watched.get(input);
   if (known) {

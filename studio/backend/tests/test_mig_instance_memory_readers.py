@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""R570+ MIG: ids in the ``cuda_device`` namespace are CUDA instance ordinals, so every free-memory reader
-sizes an instance from its own slice row, never from the nvidia-smi row of a physical card that happens to
-share the number. CPU fixtures only: nvidia-smi, the NVML probe and torch are faked."""
-
 from __future__ import annotations
 
 import contextlib
@@ -23,7 +19,7 @@ from utils.hardware import gpu_query, nvidia
 
 
 def _fixture_module():
-    # The MIG host fixture lives beside this file; "tests" also names the repo-root package.
+    # Loaded by path because "tests" also names the repo-root package.
     name = "_studio_mig_multi_instance_fixture"
     if name not in sys.modules:
         spec = importlib.util.spec_from_file_location(
@@ -41,7 +37,7 @@ hw = fx.hw
 
 OTHER = "GPU-dddddddd-0000-0000-0000-000000000000"
 THIRD = "GPU-eeeeeeee-0000-0000-0000-000000000000"
-SLICE_B = (18000, 19968)  # instance B's own free / total MiB
+SLICE_B = (18000, 19968)  # B's free / total MiB
 
 
 @pytest.fixture(autouse = True)
@@ -52,8 +48,7 @@ def _probe_script(monkeypatch):
 
 @contextlib.contextmanager
 def mig_host(mig_cards = frozenset({0}), b_row = None):
-    """Two inherited instances (A, B) plus whole cards 1 and 2, masked out. nvidia-smi rows 1 and 2
-    report far more free memory than either slice, so a physical-row join is visible."""
+    """nvidia-smi rows 1 and 2 have more free memory than either slice, exposing a physical-row join."""
     rows = copy.deepcopy(fx.ROWS) + [
         {**fx.row(OTHER, 72000, 81920), "index": "1"},
         {**fx.row(THIRD, 60000, 81920), "index": "2"},
@@ -129,7 +124,7 @@ def test_automatic_companion_budget_reads_the_slice():
 
 
 def test_an_unread_slice_is_unknown_not_another_cards_memory():
-    # A failed refresh keeps identities with zero memory: that is unknown, never physical card 1.
+    # A failed refresh keeps identities with zero memory, which means unknown.
     with mig_host(b_row = fx.row(fx.B_UUID, 0, 0, 1)):
         assert dd.smi_free_total_mib(1) == (None, None)
         token = multi._SELECTION.set(multi.MultiGpuSelection(0, (1,), automatic = True))
@@ -140,8 +135,7 @@ def test_an_unread_slice_is_unknown_not_another_cards_memory():
 
 
 def test_auto_ordinal_never_ranks_instances_by_physical_rows():
-    # The instances sit on card 2, so instance ordinals 0 and 1 collide with whole cards 0 and 1, and
-    # whole card 1 has the most free memory: ranking those rows would move the load to instance 1.
+    # Instance ordinals 0 and 1 collide with whole cards; card 1 has the most free memory.
     with mig_host(mig_cards = {2}):
         assert dd.resolve_auto_cuda_ordinal() == 0
 

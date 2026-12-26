@@ -68,10 +68,7 @@ function restoreSettingsWith(negativeCapable: boolean, supported: string[] | nul
       warning: (title: string) => (state.toastWarning = title),
     },
   };
-  // Every closure name the callback reads that is not a real global resolves to a recording no-op,
-  // so a new dependency of restoreSettings (#13569 added changeSamplerChoice / samplerOptions) does
-  // not throw a ReferenceError before the negative prompt is reached. Globals (String, Number, Array)
-  // still resolve to the real ones.
+  // Unknown closure names become recording no-ops so new dependencies don't throw; real globals still resolve.
   const scope = new Proxy(known, {
     has: (target, key) =>
       typeof key === "string" && (key in target || !(key in globalThis)),

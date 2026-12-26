@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Kept out of api.ts, which imports the auth barrel the test runner cannot load.
+// Not in api.ts: its auth barrel breaks the test runner.
 
 export interface DownloadTransportCapability {
   available: boolean | null;
@@ -11,10 +11,8 @@ export interface DownloadTransportCapability {
 export interface DownloadTransportCapabilities {
   http: DownloadTransportCapability;
   xet: DownloadTransportCapability;
-  // Server-side: only the backend sees RAM, the hf_xet build and recent Xet failures.
   auto_resolves_to?: "xet" | "http";
   auto_reason?: string | null;
-  // Server-side: only the backend knows which huggingface_hub writer is installed.
   partials_resumable?: boolean;
   speed_limited?: boolean;
 }
@@ -25,10 +23,9 @@ export const DOWNLOAD_TRANSPORT_CAPABILITIES_FALLBACK: DownloadTransportCapabili
     available: null,
     reason: "Couldn't verify Xet support with the Unsloth backend.",
   },
-  // Unknown backend state: stay on Xet; the download-time ladder still falls back to HTTP.
+  // Unknown backend: Xet; downloads can still fall back to HTTP.
   auto_resolves_to: "xet",
   auto_reason: null,
-  // Unverified means do not promise a byte resume.
   partials_resumable: false,
 };
 export function normalizeDownloadTransportCapability(
@@ -76,7 +73,6 @@ export function normalizeDownloadTransportCapabilities(
       candidate.xet,
       DOWNLOAD_TRANSPORT_CAPABILITIES_FALLBACK.xet,
     ),
-    // Carry the verdict through, or Auto always resolves to Xet.
     auto_resolves_to:
       candidate.auto_resolves_to === "http" || candidate.auto_resolves_to === "xet"
         ? candidate.auto_resolves_to

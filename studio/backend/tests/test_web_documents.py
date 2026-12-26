@@ -5,6 +5,7 @@ import functools
 import io
 import threading
 import zipfile
+from collections import OrderedDict
 
 import pytest
 
@@ -12,7 +13,7 @@ from core.inference import tools, web_documents
 from core.inference.tools import is_unreadable_page
 from core.inference.web_documents import document_text, may_be_document
 from . import test_rag_office_formats as files
-from .test_web_fetch_binary_guard import _fetch_with
+from .test_web_fetch_binary_guard import _FakeOpener, _FakeResp, _fetch_with
 
 BUILDERS = {
     "docx": files.build_word,
@@ -27,6 +28,11 @@ BUILDERS = {
     "xls": files.build_xls,
     "ppt": files.build_ppt,
 }
+
+
+@pytest.fixture(autouse = True)
+def _no_kept_texts(monkeypatch):
+    monkeypatch.setattr(tools, "_WEB_PDF_TEXTS", OrderedDict())
 
 
 def _zip(**members):
@@ -129,3 +135,105 @@ def test_the_order_of_the_entries_does_not_matter(monkeypatch, tmp_path, kind):
     in_order = _fetch_with(monkeypatch, path.read_bytes(), None)
     assert not is_unreadable_page(in_order)
     assert _fetch_with(monkeypatch, data.getvalue(), None) == in_order
+
+
+_URL = "https://example.com/thing"
+
+
+def _serve(monkeypatch, body):
+    downloads, parsed, read = [], [], web_documents.document_text
+
+    def opener(*_args, **_kwargs):
+        downloads.append(body)
+        return _FakeOpener(_FakeResp(body, "application/octet-stream"))
+
+    def counted(data, *args):
+        parsed.append(data)
+        return read(data, *args)
+
+    monkeypatch.setattr(
+        tools, "_validate_and_resolve_host", lambda host, port: (True, "", ["93.184.216.34"])
+    )
+    monkeypatch.setattr(tools.urllib.request, "build_opener", opener)
+    monkeypatch.setattr(tools, "document_text", counted)
+    return downloads, parsed
+
+
+def _built(tmp_path, kind):
+    path = tmp_path / f"a.{kind}"
+    BUILDERS[kind](path)
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize("kind", BUILDERS)
+def test_a_document_read_in_parts_is_downloaded_each_time_but_parsed_once(
+    monkeypatch, tmp_path, kind
+):
+    body = _built(tmp_path, kind)
+    whole = document_text(body, tools._MAX_FETCH_BYTES)
+    downloads, parsed = _serve(monkeypatch, body)
+    size = max(len(whole) // 3, 1)
+    starts = (0, size, 2 * size)
+    parts = [tools._fetch_page_text(_URL, max_chars = size, start = start) for start in starts]
+    assert len(downloads) == 3 and len(parsed) == 1
+    monkeypatch.setattr(tools, "_kept_web_pdf_text", lambda key, text = None: None)
+    assert parts == [tools._fetch_page_text(_URL, max_chars = size, start = s) for s in starts]
+    assert len(set(parts)) == 3 and len(parsed) == 4
+
+
+def test_a_document_without_text_is_parsed_once_and_says_so_each_time(monkeypatch):
+    _downloads, parsed = _serve(monkeypatch, b"{\\rtf1 }")
+    for _ in range(2):
+        out = tools._fetch_page_text(_URL)
+        assert out == "(document contains no text; not readable as text)"
+    assert len(parsed) == 1
+
+
+def test_a_changed_document_at_the_same_address_is_parsed_again(monkeypatch):
+    for text in ("First edition", "Second edition"):
+        _serve(monkeypatch, b"{\\rtf1 " + text.encode() + b"}")
+        assert text in tools._fetch_page_text(_URL)
+
+
+def test_a_document_that_failed_to_parse_is_tried_again(monkeypatch):
+    _downloads, parsed = _serve(monkeypatch, b"{\\rtf1 Readable text}")
+    with monkeypatch.context() as patch:
+        patch.setattr(web_documents, "_MAX_READER_BYTES", 0)
+        unreadable = "(document could not be read; not readable as text)"
+        assert tools._fetch_page_text(_URL) == unreadable
+    assert "Readable text" in tools._fetch_page_text(_URL)
+    assert len(parsed) == 2
+
+
+def test_kept_document_text_does_not_skip_the_checks(monkeypatch):
+    downloads, parsed = _serve(monkeypatch, b"{\\rtf1 Readable text}")
+    assert "Readable text" in tools._fetch_page_text(_URL)
+    policy = {"allowedDomains": [], "blockedDomains": ["example.com"]}
+    assert "Readable text" not in tools._fetch_page_text(_URL, website_policy = policy)
+    assert len(downloads) == 1
+
+    stop, may_be = threading.Event(), tools.may_be_document
+    with monkeypatch.context() as patch:
+        patch.setattr(tools, "may_be_document", lambda head: stop.set() or may_be(head))
+        out = tools._fetch_page_text(_URL, cancel_event = stop)
+    assert out == "Failed to fetch URL: cancelled."
+
+    monkeypatch.setattr(tools, "_MAX_PDF_FETCH_BYTES", 10)
+    limit = "(document exceeds the download limit; not readable as text)"
+    assert tools._fetch_page_text(_URL) == limit
+    monkeypatch.setattr(
+        tools, "_validate_and_resolve_host", lambda host, port: (False, "Blocked: private.", [])
+    )
+    assert tools._fetch_page_text(_URL) == "Blocked: private."
+    assert len(parsed) == 1
+
+
+def test_only_the_last_few_document_texts_are_kept(monkeypatch):
+    monkeypatch.setattr(tools, "_WEB_PDF_TEXTS_MAX", 2)
+    a, b, c = (b"{\\rtf1 " + name + b"}" for name in (b"a", b"b", b"c"))
+    again = []
+    for body in (a, b, a, c, a, b):
+        _downloads, parsed = _serve(monkeypatch, body)
+        tools._fetch_page_text(_URL)
+        again.append(len(parsed))
+    assert again == [1, 1, 0, 1, 0, 1]

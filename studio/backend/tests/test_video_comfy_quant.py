@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ComfyUI-format quantized VIDEO denoisers: Wan / HunyuanVideo single files on Studio's int8 / fp8 runtimes,
-LTX-2.3's bundled file, and MiniMax-H3's converter-less layout (rename + row-only splits + curve adaLN)."""
-
 from __future__ import annotations
 
 import json
@@ -130,7 +127,7 @@ class _FF(nn.Module):
 
 
 class _H3Like(nn.Module):
-    """Diffusers-side names; the file below stores ComfyUI's fused qkv and [gate; value] fc1."""
+    """Diffusers-side names; the file stores ComfyUI's fused qkv and [gate; value] fc1."""
 
     _keep_in_fp32_modules = None
     _keys_to_ignore_on_load_unexpected = None
@@ -204,12 +201,12 @@ def _load_h3like(path, **kwargs):
 def test_key_map_dequant_path_rebuilds_the_dense_layers(h3like_file):
     path, dense, _ = h3like_file
     model, prepared = _load_h3like(path, int8_backend = None)
-    assert len(prepared) == 1  # the hook ran on the freshly built model
+    assert len(prepared) == 1
     assert model._unsloth_comfy_quant["dequantized"] == 2
     for part in ("to_q", "to_k", "to_v"):
         assert _cos(getattr(model.attn, part).weight, getattr(dense.attn, part).weight) > 0.9999
-    assert _cos(model.ff.proj.weight, dense.ff.proj.weight) > 0.9999  # halves swapped back
-    # keep_dtype: the file's float16 head widens to float32 instead of narrowing to the compute dtype
+    assert _cos(model.ff.proj.weight, dense.ff.proj.weight) > 0.9999
+    # keep_dtype widens the file's float16 head to float32, not the compute dtype.
     assert model.head.weight.dtype is torch.float32 and model.head.bias.dtype is torch.float32
 
 
@@ -294,7 +291,7 @@ def test_keep_key_reads_only_the_denoiser_and_refuses_quantized_companions(tmp_p
     )
     assert not any(k.startswith("vae.") for k in seen)
     assert _cos(model.attn.to_q.weight, dense.attn.to_q.weight) > 0.9999
-    # a quantized layer the keep_key filters out would be silently dropped: refused instead
+    # A quantized layer that keep_key filters out must be refused, not silently dropped.
     tensors["vae.decoder.weight"] = q
     tensors["vae.decoder.weight_scale"] = s
     tensors["vae.decoder.comfy_quant"] = _conf(format = "int8_tensorwise")
@@ -363,7 +360,7 @@ def test_resident_mib_prices_kept_layers_as_stored_and_the_rest_at_bf16(tmp_path
     def mib(total):
         return -(-total // (1024 * 1024))
 
-    # int8 kept (minus the excluded name), fp8 dequantized, fp32 narrowed, VAE out of the read
+    # int8 kept (minus excluded), fp8 dequantized, fp32 narrowed, VAE not read
     got = cq.comfy_resident_mib(
         path,
         scan,
@@ -420,7 +417,7 @@ def test_video_backends_follow_studio_rules(monkeypatch):
         "fp8_storage": False,
         "fp8_widen_chosen": False,
     }
-    # Offloaded: int8 takes the torchao-free twin; fp8 has no GEMM, so it stays stored as fp8.
+    # Offloaded: int8 takes the torchao-free twin; fp8 has no GEMM, so it stays fp8.
     assert vid._video_comfy_backends(fam, "b", None, _plan(True), _plan(False)) == {
         "int8_backend": "native",
         "fp8_backend": None,
@@ -449,7 +446,7 @@ def test_video_backends_follow_studio_rules(monkeypatch):
 
 @pytest.mark.parametrize("required, store", [(1800, True), (1700, False)])
 def test_mps_video_stores_fp8_only_past_the_resident_margin(monkeypatch, required, store):
-    """MPS never offloads, so a plan past 0.85 of its budget is what makes fp8 storage pay."""
+    """MPS never offloads, so a plan past 0.85 of its budget makes fp8 storage pay."""
     monkeypatch.delenv(cq.FP8_STORAGE_ENV, raising = False)
     monkeypatch.setattr(vid, "comfy_int8_backend", lambda *a, **k: None)
     monkeypatch.setattr(vid, "comfy_fp8_backend", lambda *a, **k: None)
@@ -461,13 +458,11 @@ def test_mps_video_stores_fp8_only_past_the_resident_margin(monkeypatch, require
     mps = types.SimpleNamespace(device = "mps", dtype = torch.bfloat16)
     fam = types.SimpleNamespace(name = "wan2.2-ti2v-5b")
     assert vid._video_comfy_backends(fam, "b", mps, plan)["fp8_storage"] is store
-    # the shortfall check then sees the stored price, not the widened one
     assert vid._video_comfy_reprice(plan) is store
 
 
 def test_a_smaller_offloaded_price_replans_and_keeps_the_offloaded_backends(monkeypatch):
-    """fp8 stored under offload prices below the widened resident estimate: re-plan at it, and a plan that now fits
-    resident keeps fp8 storage (else the load widens past the size it was planned at)."""
+    """A re-plan that now fits resident must keep fp8 storage, or the load widens past plan."""
     fam = types.SimpleNamespace(name = "wan2.2-ti2v-5b")
     assert vid._video_offload_reprice(fam, 2000, 1000) == (1000, True)
     assert vid._video_offload_reprice(fam, 1000, 2000) == (2000, False)
@@ -513,7 +508,7 @@ def test_video_plan_size_prices_only_what_runs_quantized(monkeypatch, tmp_path):
     monkeypatch.setattr(vid, "comfy_fp8_backend", lambda *a, **k: None)
     assert vid._video_comfy_resident_mib(fam, "b", None, path, scan) == 3
     assert vid._video_comfy_resident_mib(fam, "b", None, path, scan, keep = False) == 3
-    # no fp8 GEMM under offload: the codes stay stored as fp8 (widened per layer), priced at their stored size
+    # No fp8 GEMM under offload, so codes are priced at their stored fp8 size.
     assert vid._video_comfy_resident_mib(fam, "b", None, path, scan, offload = True) == 2
     monkeypatch.setenv(cq.FP8_STORAGE_ENV, "1")
     assert vid._video_comfy_resident_mib(fam, "b", None, path, scan) == 2
@@ -617,7 +612,6 @@ def test_original_layouts_are_found_by_class_name(tmp_path):
 
 
 def test_a_class_without_a_converter_uses_its_registered_layout(h3like_file, monkeypatch):
-    """Any caller (a hosted ComfyUI-format twin included) gets the layout without passing a key map."""
     path, dense, _ = h3like_file
     monkeypatch.setattr(
         cq,
@@ -828,7 +822,6 @@ def test_offload_only_int8_is_priced_dense_for_a_resident_plan(monkeypatch, tmp_
 
 
 def _record_host_ram_checks(monkeypatch):
-    """Every pre-allocation host RAM check a load makes, by size, on a host with room for all of them."""
     import core.inference.diffusion_single_file_converters as conv
     import core.inference.diffusion_small_host as small_host
 
@@ -841,8 +834,7 @@ def _record_host_ram_checks(monkeypatch):
 
 
 def test_a_key_map_row_reorder_is_checked_before_it_is_copied(h3like_file, monkeypatch):
-    """MiniMax-H3's fc1 swaps its [gate; value] halves, so the kept int8 codes are rebuilt with
-    torch.cat: a full copy of the layer that must be checked against free host RAM first."""
+    """fc1's [gate; value] swap rebuilds the int8 codes with torch.cat, a full copy."""
     seen = _record_host_ram_checks(monkeypatch)
     path, _dense, tensors = h3like_file
     _load_h3like(path, int8_backend = "native")
@@ -851,9 +843,6 @@ def test_a_key_map_row_reorder_is_checked_before_it_is_copied(h3like_file, monke
 
 
 def test_a_stock_converter_row_reorder_of_kept_codes_is_checked(h3like_file, monkeypatch):
-    """No key map: a diffusers-style converter that swaps a gated layer's halves (Mochi's mlp_x.w1) makes
-    the loader rebuild the kept int8 codes with torch.cat, a full copy checked before it is made."""
-
     def convert(checkpoint = None, **_kwargs):
         out = {}
         for key, value in checkpoint.items():
@@ -897,8 +886,6 @@ def test_a_stock_converter_row_reorder_of_kept_codes_is_checked(h3like_file, mon
 def test_a_host_ram_refusal_in_the_narrow_pass_is_not_retried_at_full_width(
     h3like_file, monkeypatch
 ):
-    """The narrow-tag pass retries at full width on unprovable failures, but a host RAM refusal is
-    final: full-width float64 tags and unchecked converter joins would only allocate more."""
     import core.inference.diffusion_single_file_converters as conv
     import core.inference.diffusion_small_host as small_host
 
@@ -949,12 +936,10 @@ def test_a_host_ram_refusal_in_the_narrow_pass_is_not_retried_at_full_width(
             family = "minimax-h3",
             int8_backend = "native",
         )
-    assert len(calls) == 1  # refused in the narrow pass, never converted again at full width
+    assert len(calls) == 1
 
 
 def test_the_up_front_estimate_skips_tensors_the_key_filter_never_reads(tmp_path, monkeypatch):
-    """A bundled checkpoint (LTX-2.3 / LTX-2.5) is read through ``keep_key``: only the DiT. Its VAE stored in
-    float32 must not be priced as widened to the compute dtype and refuse a DiT load that fits."""
     import core.inference.diffusion_single_file_converters as conv
     import core.inference.diffusion_small_host as small_host
 
@@ -1000,8 +985,7 @@ def test_the_up_front_estimate_skips_tensors_the_key_filter_never_reads(tmp_path
 def test_a_full_width_tag_retry_that_does_not_fit_is_refused_before_converting(
     h3like_file, monkeypatch
 ):
-    """A narrow-tag failure retries at full float64 width, which a converter can materialize at 8
-    bytes per element, so that peak is checked first; a retry that does not fit is refused."""
+    """The full-width float64 retry can materialize 8 bytes per element."""
     import core.inference.diffusion_single_file_converters as conv
     import core.inference.diffusion_small_host as small_host
 
@@ -1053,13 +1037,10 @@ def test_a_full_width_tag_retry_that_does_not_fit_is_refused_before_converting(
             family = "minimax-h3",
             int8_backend = "native",
         )
-    assert len(calls) == 1  # refused before the full-width conversion ran
+    assert len(calls) == 1
 
 
 def test_a_resident_video_dit_that_fits_only_stored_gets_fp8_storage(tmp_path, monkeypatch):
-    """A resident ComfyUI fp8 video DiT whose widened form would leave under the host reserve stores fp8, as an
-    image single file does: free RAM between the stored and the widened need loads, and is refused when
-    UNSLOTH_DIFFUSION_FP8_STORAGE=0 makes the load widen."""
     import core.inference.diffusion_single_file_converters as conv
     import core.inference.diffusion_small_host as small_host
 
@@ -1137,10 +1118,8 @@ def test_a_resident_video_dit_that_fits_only_stored_gets_fp8_storage(tmp_path, m
     model = load(**picked)
     assert model._unsloth_comfy_quant["fp8_stored"] == 4
     assert model.attn.to_q.weight_q.dtype == torch.uint8
-    # room to widen: the faster widened load; H3 keeps its torchao-or-dequantize rule
     monkeypatch.setattr(small_host, "host_ram_mib", lambda: (1 << 40, 4 * widened))
     assert backends(widened_mib = widened)["fp8_storage"] is False
-    # that widen was the rule's choice, so its load refuses against the rule's reserve; no host price, no choice
     assert backends(widened_mib = widened)["fp8_widen_chosen"] is True
     assert backends()["fp8_widen_chosen"] is False
     monkeypatch.setattr(small_host, "host_ram_mib", lambda: (1 << 40, available))
@@ -1151,7 +1130,6 @@ def test_a_resident_video_dit_that_fits_only_stored_gets_fp8_storage(tmp_path, m
         ]
         is False
     )
-    # the kill switch widens, and the host RAM check refuses that load
     monkeypatch.setenv(cq.FP8_STORAGE_ENV, "0")
     widened_pick = backends(widened_mib = widened)
     assert widened_pick["fp8_storage"] is False and widened_pick["fp8_widen_chosen"] is False

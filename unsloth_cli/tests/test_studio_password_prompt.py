@@ -119,8 +119,6 @@ def _auth_db(studio_home: Path) -> Path:
 
 
 def _seed_auth(studio_mod, *, must_change = True):
-    """Create the CLI-side default admin (must_change_password=1) plus one
-    refresh token, mirroring a fresh install that served a login."""
     conn = studio_mod._connect_auth_db()
     try:
         studio_mod._ensure_cli_default_admin(conn)
@@ -669,9 +667,6 @@ def test_studio_default_non_tty_fails_closed_when_bootstrap_removal_fails(monkey
 
 
 class _FailingSelectConn:
-    """Wrap a real auth connection, raising only on the must_change SELECT, so seeding and commit
-    still happen and only the read-back fails (a locked-DB window)."""
-
     def __init__(self, inner):
         self._inner = inner
 
@@ -1697,14 +1692,7 @@ def test_cli_and_backend_agree_on_which_hosts_are_exposed(monkeypatch, host):
     "which test_windows_has_no_terminal_ownership_to_lose pins.",
 )
 def test_a_backgrounded_raw_bind_does_not_prompt(monkeypatch):
-    """`unsloth studio -H 0.0.0.0 &` must still launch.
-
-    A background job inherits the terminal, so isatty() is True on both streams,
-    but the masked prompt calls termios.tcsetattr; POSIX SIGTTOUs a background
-    process group that does, and the default action STOPS the process. The launch
-    would freeze before the socket binds, so a launch that worked before this gate
-    widened stops working. It keeps the bootstrap deadline it already had.
-    """
+    """A background job passes isatty(), but the masked prompt's tcsetattr would stop it (SIGTTOU)."""
     studio = _studio()
     monkeypatch.setattr(studio, "_prompt_streams_interactive", lambda: True)
     monkeypatch.setattr(studio.os, "tcgetpgrp", lambda _fd: 4242)

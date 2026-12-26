@@ -10,13 +10,12 @@ export function showForkCreatedToast(
   if (containerSnapshotWarning) {
     toast.info("Fork created", { description: containerSnapshotWarning });
   } else {
-    // An untitled fork names itself on its first reply, so there is nothing to show yet.
+    // An untitled fork names itself on its first reply.
     const description = title && title !== "New Chat" ? title : undefined;
     toast.success("Fork created", { description });
   }
 }
 
-/** One wording for every fork surface: a chat still generating is a refusal, not a failure. */
 export function showForkFailedToast(
   error: unknown,
   failedTitle = "Failed to fork",

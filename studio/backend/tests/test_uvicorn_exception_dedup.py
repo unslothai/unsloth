@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Drop uvicorn's duplicate traceback only for exceptions LoggingMiddleware already reported."""
-
 import asyncio
 import logging
 
@@ -49,7 +47,6 @@ async def _drop(message):
 
 
 def _uvicorn_record(exc, msg = _UVICORN_MSG):
-    """The record uvicorn builds: logger.error(msg, exc_info=exc) on uvicorn.error."""
     return logging.LogRecord(
         name = "uvicorn.error",
         level = logging.ERROR,
@@ -62,8 +59,6 @@ def _uvicorn_record(exc, msg = _UVICORN_MSG):
 
 
 def _raise_through_middleware(exc, path = "/api/rag/knowledge-bases"):
-    """Re-raise exc through the middleware and return the same object uvicorn would see."""
-
     async def app(scope, receive, send):
         raise exc
 
@@ -93,7 +88,6 @@ def test_exception_never_seen_by_the_middleware_still_logs():
 
 
 def test_other_uvicorn_error_records_pass_through(logs):
-    # Only the ASGI-application traceback is a duplicate; other uvicorn errors pass through.
     raised = _raise_through_middleware(RuntimeError("boom"))
     record = _uvicorn_record(raised, msg = "ASGI callable returned without starting response.")
     assert _DropDuplicateAsgiException().filter(record) is True
@@ -119,7 +113,6 @@ def test_verbose_keeps_both_copies(logs, monkeypatch):
 
 
 def test_installed_filter_suppresses_the_record_on_uvicorn_error(logs):
-    # The filter is attached to uvicorn.error, so the handler never sees the duplicate.
     uvicorn_logger = logging.getLogger("uvicorn.error")
     before = list(uvicorn_logger.filters)
     seen = []

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in media auto-switch (media_api_auto_switch_model); never downloads; refuses unknown names;
-waits are bounded near the ~100 s tunnel cap, and exceeding one leaves work running and asks
-retry."""
-
 from __future__ import annotations
 
 import asyncio
@@ -15,7 +11,7 @@ from typing import Any, Callable, Optional
 
 from core.inference.gpu_arbiter import DIFFUSION, MULTI_MODEL_REFUSAL_HEADERS, VIDEO
 from core.inference import media_locality
-from core.inference.media_locality import is_edit_only, missing_download_bytes
+from core.inference.media_locality import cached_build, is_edit_only
 from core.inference.media_model_index import (
     IMAGE_TASK,
     VIDEO_TASK,
@@ -60,10 +56,9 @@ logger = get_logger(__name__)
 # one end-to-end budget for the whole switch, under the ~100s tunnel window
 _SWITCH_BUDGET_S = 90.0
 
-# a generation the caller cannot see is yielded to rather than cut short, capped inside the budget
 _DRAIN_WAIT_S = 30.0
 
-# how long the gates are kept for a load that has not reached begin_load yet
+# How long the gates are held for a load that has not reached begin_load.
 _SETUP_GRACE_S = 120.0
 
 
@@ -80,7 +75,6 @@ def _resident_answers_exactly(resident: dict[str, Any], name: str) -> bool:
 def resident_answers_media_request(
     resident: dict[str, Any], requested_model: Optional[str], *, owner: str
 ) -> bool:
-    """Whether one exact resident state still answers an auto-switch request."""
     if not isinstance(requested_model, str) or not requested_model.strip():
         return False
     name = requested_model.strip()
@@ -92,8 +86,7 @@ def resident_answers_media_request(
 
 
 def _resolve_pick(owner: str, name: str, task: str) -> Optional[MediaModelPick]:
-    """The downloaded model *name* refers to. A retired FLUX.3 full copy that is not downloaded itself answers with
-    what replaced it when that is downloaded: the base it copies, which Studio stages in that base's -FP8 mirror."""
+    """A retired FLUX.3 full copy that is not downloaded answers with its downloaded base."""
     pick = resolve_local_media_model(name, task = task)
     if pick is not None and owner == DIFFUSION:
         return _prequant_base_as_repo(pick)
@@ -107,8 +100,6 @@ def _resolve_pick(owner: str, name: str, task: str) -> Optional[MediaModelPick]:
     if any(
         c and resolve_local_media_model(c, task = task) is not None for c in (base, mirror_repo(base))
     ):
-        # Under the base's identity, as the load route publishes it: locality is planned for the base (its cached
-        # mirror), and a base the Images page already loaded answers the request without a reload.
         return MediaModelPick(base, base, None, "pipeline")
     return None
 
@@ -133,8 +124,7 @@ def _prequant_base_as_repo(pick: MediaModelPick) -> MediaModelPick:
 
 
 def _retired_copy_as_base(pick: MediaModelPick) -> MediaModelPick:
-    """A retired FLUX.3 full copy loads as its base; locality is proven for the files that load
-    fetches (the FP8 mirror files), not the copy's snapshot; a complete on-disk copy stays itself"""
+    """A retired FLUX.3 copy loads as its base unless complete on disk; locality is proven for the files fetched."""
     from core.inference.diffusion_families import (
         retired_copy_loads_from_disk,
         retired_full_copy_base,
@@ -159,10 +149,10 @@ async def _require_local(
     kind: str,
     openai_errors: bool,
     hf_token: Optional[str],
-) -> None:
-    """Refuses unless the pick is fully downloaded; no side effects, so a stalled planner can drop locks."""
-    missing = await bounded(
-        asyncio.to_thread(missing_download_bytes, owner, pick, hf_token),
+) -> dict:
+    """Refuses unless fully downloaded; returns the cached build's load overrides ({} = auto)."""
+    missing, overrides = await bounded(
+        asyncio.to_thread(cached_build, owner, pick, hf_token),
         deadline,
         kind = kind,
         openai_errors = openai_errors,
@@ -181,11 +171,10 @@ async def _require_local(
             openai_errors = openai_errors,
             code = "model_not_downloaded",
         )
+    return overrides
 
 
 async def _acquire_all(locks: list, deadline: float, *, kind: str, openai_errors: bool) -> None:
-    """Takes every lock within the budget or releases them all, so a queued switch cannot blow the
-    window."""
     acquired: list = []
     try:
         for held in locks:
@@ -198,7 +187,6 @@ async def _acquire_all(locks: list, deadline: float, *, kind: str, openai_errors
 
 
 def _consume_detached_error(task: "asyncio.Task") -> None:
-    """Retrieves a detached task's exception so a handled refusal is not logged as unretrieved."""
     if task.cancelled():
         return
     exc = task.exception()
@@ -215,7 +203,6 @@ async def _await_loaded(
     kind: str,
     openai_errors: bool,
 ) -> bool:
-    """Checks the requested model, not any load; probes are bounded since load_progress walks cache dirs."""
     probe = functools.partial(bounded, deadline = deadline, kind = kind, openai_errors = openai_errors)
     while True:
         progress = await probe(asyncio.to_thread(backend.load_progress)) or {}
@@ -224,10 +211,9 @@ async def _await_loaded(
             raise RuntimeError(progress.get("error") or "The model failed to load.")
         if phase in (None, "ready"):
             status = await probe(asyncio.to_thread(backend.status))
-            # the landed check, not the skip check: this load is ours, so ambiguity is settled
+            # The landed check, not satisfied_by: this load is ours, so ambiguity is settled.
             if resident_is_pick(status, name, pick):
                 return True
-            # loaded, but not this pick: a load that landed after ours replaced it
             raise RuntimeError(f"'{pick.model_id}' was replaced by another load before it served.")
         if time.monotonic() >= deadline:
             return False
@@ -239,35 +225,35 @@ async def _start_load(
     pick: MediaModelPick,
     current_subject: str,
     hf_token: Optional[str] = None,
+    transformer_quant: Optional[str] = None,
+    text_encoder_quant: Optional[str] = None,
 ) -> None:
-    """Run the load its own route would run, as an API load rather than a user one."""
+    from core.inference.diffusion_families import retired_copy_loads_from_disk
+    from core.inference.media_locality import seeded_family_override, snapshot_load_repo
+
     partition = expected_partition(pick)
+    model_path = pick.model_path
+    seeded_repo = None if pick.gguf_filename else snapshot_load_repo(owner, pick)
+    # By id only the active cache is searched: a complete retired copy in an earlier Models folder keeps its path.
+    if seeded_repo and owner == DIFFUSION and retired_copy_loads_from_disk(pick.model_path):
+        seeded_repo = None
+    if seeded_repo:
+        model_path = seeded_repo
     if owner == DIFFUSION:
-        from core.inference.diffusion_families import retired_copy_loads_from_disk
-        from core.inference.media_locality import flux3_seeded_cache_repo, seeded_family_override
         from models.inference import DiffusionLoadRequest
         from routes.inference import load_diffusion_model_gated
-
-        # A seeded FLUX.3 snapshot loads by its repo id (an API load is cache only), so the load plans the
-        # cached seed the locality check approved instead of opening dense shards the snapshot never held.
-        model_path = pick.model_path
-        family_override = None
-        seeded_repo = None if pick.gguf_filename else flux3_seeded_cache_repo(pick.model_path)
-        # By id only the active cache is searched: a complete retired copy in an earlier Models folder keeps its path.
-        if seeded_repo and retired_copy_loads_from_disk(pick.model_path):
-            seeded_repo = None
-        if seeded_repo:
-            model_path = seeded_repo
-            # The listing named the family from the snapshot's modular_model_index.json; an opaquely named repo id
-            # carries no such evidence, so the load is told the family the manifest declared.
-            family_override = seeded_family_override(pick.model_path, seeded_repo)
         await load_diffusion_model_gated(
             DiffusionLoadRequest(
                 model_path = model_path,
                 display_repo_id = pick.model_id,
                 gguf_filename = pick.gguf_filename,
                 model_kind = pick.model_kind,
-                family_override = family_override,
+                # An opaquely named repo id carries no family evidence; the snapshot's manifest does.
+                family_override = (
+                    seeded_family_override(pick.model_path, seeded_repo) if seeded_repo else None
+                ),
+                transformer_quant = transformer_quant,
+                text_encoder_quant = text_encoder_quant,
                 hf_token = hf_token,
             ),
             current_subject,
@@ -278,11 +264,13 @@ async def _start_load(
         from routes.video import load_video_model_gated
         await load_video_model_gated(
             VideoLoadRequest(
-                model_path = pick.model_path,
+                model_path = model_path,
                 display_repo_id = pick.model_id,
                 gguf_filename = pick.gguf_filename,
                 model_kind = pick.model_kind,
                 h3_task = partition,
+                transformer_quant = transformer_quant,
+                text_encoder_quant = text_encoder_quant,
                 hf_token = hf_token,
             ),
             current_subject,
@@ -304,15 +292,14 @@ async def _gated_start_load(
     hf_token: Optional[str],
     takes_the_gpu: bool,
 ) -> bool:
-    """Chat gate first, then media gates in fixed order; the load must not be interruptible"""
+    """Chat gate first, then media gates in fixed order; the load must not be interruptible."""
     from fastapi import HTTPException
     from core.inference import gpu_arbiter, gpu_residency
     from core.inference.media_keepwarm import admission_gate
     from core.inference.llama_keepwarm import inference_lifecycle_gate
 
     try:
-        # Under Always, a chat load's GPUs are unknown: refuse now (retryable) rather than queue
-        # behind it.
+        # Under Always, a chat load's GPUs are unknown: refuse now rather than queue behind it.
         if (
             takes_the_gpu
             and gpu_residency.chat_load_in_flight()
@@ -346,22 +333,20 @@ async def _gated_start_load(
                 openai_errors = openai_errors,
             ):
                 raise busy(kind, openai_errors)
-            # Again under the gates: a chat model can have loaded since the precheck.
             from core.inference.ensure_model import ensure_media_load
 
             await asyncio.to_thread(
                 functools.partial(ensure_media_load, owner, kind, name, openai_errors = openai_errors)
             )
-            # Ranked once: the check below and the load it starts both use this card.
             planned = media_locality.pin_planned_gpu_ordinal(
                 await bounded(
-                    asyncio.to_thread(media_locality.plan_gpu_ordinal),
+                    asyncio.to_thread(media_locality.plan_gpu_ordinal, owner, pick),
                     deadline,
                     kind = kind,
                     openai_errors = openai_errors,
                 )
             )
-            await _require_local(
+            overrides = await _require_local(
                 owner,
                 pick,
                 deadline,
@@ -370,14 +355,22 @@ async def _gated_start_load(
                 hf_token = hf_token,
             )
             # Own task with a cap: a first-run native install can hold the gates for minutes
-            setup = asyncio.ensure_future(_start_load(owner, pick, current_subject, hf_token))
+            setup = asyncio.ensure_future(
+                _start_load(
+                    owner,
+                    pick,
+                    current_subject,
+                    hf_token,
+                    **(overrides or {}),
+                )
+            )
             media_locality._PLANNED_ORDINAL.reset(planned)  # the task copied the context
             setup.add_done_callback(_consume_detached_error)
             with contextlib.suppress(asyncio.TimeoutError):
                 try:
                     await asyncio.wait_for(asyncio.shield(setup), _SETUP_GRACE_S)
                 except HTTPException as exc:
-                    # The final arbiter check also covers a generation registered while load preparation was off the loop.
+                    # The arbiter also catches a generation registered while load preparation was off the loop.
                     if isinstance(exc.detail, dict) and exc.detail.get("error") == "gpu_busy":
                         raise busy(
                             kind,
@@ -396,7 +389,6 @@ async def _gated_start_load(
                             openai_errors = openai_errors,
                             code = "multi_model_always",
                         )
-                        # The arbiter's code header names the kind it would unload.
                         refusal.headers = dict(exc.headers or MULTI_MODEL_REFUSAL_HEADERS)
                         raise refusal from exc
                     raise
@@ -415,7 +407,6 @@ async def maybe_auto_switch_media_model(
     hf_token: Optional[str] = None,
     before_switch: Optional[Callable[[MediaModelPick], None]] = None,
 ) -> None:
-    """No-op unless the setting is on; then refuses a name resolving to no downloaded model."""
     from utils.openai_auto_switch_settings import get_media_auto_switch_enabled
 
     if not isinstance(requested_model, str) or not requested_model.strip():
@@ -423,7 +414,6 @@ async def maybe_auto_switch_media_model(
     if not get_media_auto_switch_enabled():
         return
 
-    # started before resolution: the cold scan is part of the wait the caller experiences
     deadline = time.monotonic() + _SWITCH_BUDGET_S
     name = requested_model.strip()
     task = IMAGE_TASK if owner == DIFFUSION else VIDEO_TASK
@@ -432,7 +422,6 @@ async def maybe_auto_switch_media_model(
     if _resident_answers_exactly(await asyncio.to_thread(backend_for(owner).status), name):
         return
 
-    # off the loop: a cold index walks the model roots and reads gguf headers
     pick = await bounded(
         asyncio.to_thread(_resolve_pick, owner, name, task),
         deadline,
@@ -459,7 +448,7 @@ async def maybe_auto_switch_media_model(
     if owner == DIFFUSION:
         pick = _retired_copy_as_base(pick)
 
-    # before anything is evicted: the load would otherwise finish and be refused for lacking txt2img
+    # Before anything is evicted: the load would finish and then be refused for lacking txt2img.
     if owner == DIFFUSION and await asyncio.to_thread(is_edit_only, pick):
         raise refuse(
             EDIT_ONLY_MSG.format(model = pick.model_id),
@@ -468,7 +457,7 @@ async def maybe_auto_switch_media_model(
             code = "invalid_value",
         )
 
-    # re-read: the index build can run for the whole budget, and an idle unload can land in it
+    # Re-read: an idle unload can land during the index build.
     if satisfied_by(await asyncio.to_thread(backend_for(owner).status), name, pick):
         return
 
@@ -488,12 +477,10 @@ async def maybe_auto_switch_media_model(
         )
 
     lock = switch_lock(owner)
-    # held only when the load takes the gpu, since a cpu-only switch takes it from nobody
     takes_the_gpu = await asyncio.to_thread(load_takes_the_gpu)
     gpu_lock = gpu_switch_lock() if takes_the_gpu else None
     locks = [held for held in (gpu_lock, lock) if held is not None]
     with note_switcher(owner):
-        # the marker covers only the wait: once this request holds the lock it is real work
         with note_waiter(owner):
             await _acquire_all(locks, deadline, kind = kind, openai_errors = openai_errors)
         handed_over = False
@@ -551,7 +538,6 @@ async def maybe_auto_switch_media_model(
             backend_for(owner), name, pick, deadline, kind = kind, openai_errors = openai_errors
         )
     except RuntimeError as exc:
-        # the loader already redacts this text; a bare raise would 500 with it
         raise refuse(
             f"'{pick.model_id}' could not be loaded: {exc}",
             status_code = 503,

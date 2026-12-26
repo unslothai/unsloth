@@ -9,7 +9,7 @@ register("./helpers/browser-executor-resolver.mjs", import.meta.url);
 const { runBrowserAction } = await import("../src/features/browser/agent/executor.ts");
 const { agentChat, answerQuestion, endBrowserAgentRun, stopBrowserAgent } = await import("../src/features/browser/agent/agent-store.ts");
 const { applyFileEdit, numberedLines } = await import("../src/features/browser/agent/file-tab.ts");
-const { browserFile, currentEntry, useBrowserStore } = await import("../src/features/browser/store.ts");
+const { browserFile, currentEntry, tabOnlyEdits, useBrowserStore } = await import("../src/features/browser/store.ts");
 const { sandboxHtmlOrigins } = await import("../src/components/assistant-ui/sandbox-html-images.ts");
 
 const globals = globalThis as Record<string, unknown>;
@@ -296,4 +296,20 @@ test("an edited sandbox page still resolves its images against the sandbox file"
   const edited = browserFile(entry.kind === "file" ? entry.fileId : "");
   assert.notEqual(edited, blob);
   assert.equal(sandboxHtmlOrigins.get(edited!), origin);
+  assert.deepEqual([tabOnlyEdits.has(blob), tabOnlyEdits.has(edited!)], [false, true]);
+});
+
+test("a PDF that is never finished ends with the agent's wait, and the next action runs", async () => {
+  endBrowserAgentRun(RUN);
+  useBrowserStore.getState().openFile({ blob: new Blob(["words"]), name: "damaged.pdf", contentType: "application/pdf", key: "pdf:never" });
+  globals.__fileText = (signal?: AbortSignal) => new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason)));
+  try {
+    for (const op of ["read_file", "find"]) {
+      const read = await act(op, { query: "words", timeoutS: 2.1 });
+      assert.deepEqual([read.ok, /expired|time/i.test(read.error ?? "")], [false, true], read.error);
+    }
+  } finally {
+    delete globals.__fileText;
+  }
+  assert.match((await act("read_file")).text ?? "", /words/);
 });

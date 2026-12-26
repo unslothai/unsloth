@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows, model whole on an NVIDIA card: the host-RAM prompt cache is sized as on Linux (UNSLOTH_WINDOWS_PROMPT_CACHE)."""
-
 from __future__ import annotations
 
 import sys
@@ -23,7 +21,12 @@ from test_llama_cpp_placement import (  # noqa: E402,F401
     _moe_cache_host,
     _pinned_host_ram,
 )
-from test_prompt_cache_sized_to_context import SINGLE_SLOT_MIB, cache_ram_flags, launch  # noqa: E402,F401
+from test_prompt_cache_sized_to_context import (  # noqa: E402,F401
+    KV_BYTES_PER_TOKEN,
+    SINGLE_SLOT_MIB,
+    cache_ram_flags,
+    launch,
+)
 
 SWITCH = "UNSLOTH_WINDOWS_PROMPT_CACHE"
 IDLE = "--no-cache-idle-slots"
@@ -68,7 +71,6 @@ def test_windows_and_linux_size_the_same_cache(launch):
 
 
 def test_a_default_that_fits_is_stated(launch):
-    # Linux leaves llama.cpp's default unstated; here the flag replaces the 0 that was emitted before.
     assert "--cache-ram" not in launch(n_ctx = 16384)
     assert cache_ram_flags(win(launch, n_ctx = 16384)) == [str(lc._LLAMA_CACHE_RAM_DEFAULT_MIB)]
 
@@ -82,7 +84,7 @@ def test_commit_bounds_the_cache(launch, monkeypatch):
     full = SINGLE_SLOT_MIB
     commit(monkeypatch, 256 * 1024)
     assert cache_ram_flags(win(launch)) == [str(full)]
-    # The whole load, VRAM included, is charged to commit: less commit, a smaller cache, then none.
+    # The whole load, VRAM included, is charged to commit.
     sizes = []
     for free in range(64 * 1024, 0, -4096):
         commit(monkeypatch, free)
@@ -99,10 +101,9 @@ def test_commit_bounds_the_cache(launch, monkeypatch):
 
 
 def test_the_commit_rule_charges_what_the_kit_measured(monkeypatch):
-    """RTX 5090, Windows: the server committed 46,045 MiB (Qwen4 Q4, table in RAM) and 27,830 MiB (Gemma 4)
-    before any chat was cached, then 1 MiB per MiB of cache. The sizing keeps that and 1 GB more."""
+    """Loop pairs are (footprint, measured Windows server commit) in MiB."""
     backend = lc.LlamaCppBackend()
-    # Commit is under test: the machine's own free RAM, which bounds the cache too, must not decide.
+    # The machine's own free RAM also bounds the cache and must not decide here.
     monkeypatch.setattr(backend, "_host_ram_budget_mib", lambda: 256 * 1024)
     monkeypatch.setattr(hardware, "is_apple_silicon", lambda: False)
     for footprint, measured in ((44_910, 46_045), (27_977, 27_830)):
@@ -149,6 +150,49 @@ def test_a_windows_build_without_cuda_keeps_the_zero(launch, monkeypatch):
     cmd = win(launch, n_parallel = 2)
     assert cache_ram_flags(cmd) == ["0"]
     assert IDLE not in cmd
+
+
+@pytest.fixture
+def radeon(monkeypatch):
+    cls = lc.LlamaCppBackend
+    monkeypatch.setattr(cls, "_sysmem_fallback_risk", staticmethod(lambda *a, **k: False))
+    monkeypatch.setattr(cls, "_llama_server_runs_on_rocm", staticmethod(lambda *a, **k: True))
+    monkeypatch.setattr(cls, "_rocm_unified_memory_gpu_ids", staticmethod(lambda *a, **k: set()))
+
+
+def test_a_windows_radeon_parks_idle_chats_in_ram(launch, radeon):
+    cmd = win(launch, n_parallel = 2)
+    assert last(cmd, "--cache-ram") == last(launch(n_parallel = 2), "--cache-ram")
+    assert IDLE not in cmd
+
+
+@pytest.mark.parametrize("avail_mib", [9 * 1024, 6 * 1024, 2048])
+def test_a_radeon_pc_short_of_ram_keeps_idle_chats_on_the_card(launch, radeon, avail_mib):
+    assert cache_ram_flags(win(launch, n_parallel = 2, avail_mib = avail_mib)) == ["0"]
+
+
+def test_a_lowered_cache_that_holds_every_chat_still_parks(launch, radeon):
+    small = win(launch, n_parallel = 2, n_ctx = 8192, avail_mib = 9 * 1024)
+    assert 8192 * KV_BYTES_PER_TOKEN <= int(last(small, "--cache-ram")) * MIB < 8192 * MIB
+
+
+def test_an_nvidia_build_beside_a_rocm_torch_keeps_idle_chats_on_the_card(
+    launch, radeon, monkeypatch
+):
+    monkeypatch.setattr(
+        lc.LlamaCppBackend, "_sysmem_fallback_risk", staticmethod(lambda *a, **k: True)
+    )
+    assert IDLE in win(launch, n_parallel = 2)
+
+
+def test_a_windows_radeon_with_one_chat_keeps_the_zero(launch, radeon):
+    assert cache_ram_flags(win(launch)) == ["0"]
+    assert cache_ram_flags(win(launch, n_parallel = 2, extra_args = ["--parallel", "1"])) == ["0"]
+
+
+def test_the_switch_restores_the_zero_on_a_radeon(launch, radeon, monkeypatch):
+    monkeypatch.setenv(SWITCH, "0")
+    assert cache_ram_flags(win(launch, n_parallel = 2)) == ["0"]
 
 
 def test_the_user_value_wins(launch, monkeypatch):

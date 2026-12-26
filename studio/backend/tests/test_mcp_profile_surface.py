@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Each caller profile reads only about the tools it was given, at a bounded cost per message."""
-
 from __future__ import annotations
 
 import asyncio
@@ -33,7 +31,7 @@ def test_chat_withholds_each_tool_by_its_facts_and_never_names_one():
     }
     tools = _texts(CHAT)
     assert not absent & set(tools)
-    # Called like a tool or named in prose; `cancel_id` and "cancel" as a verb are not the tool.
+    # `cancel_id` and "cancel" as a verb are not the tool.
     names = "|".join(sorted(re.escape(n) for n in absent - {"chat", "cancel"}))
     named = re.compile(rf"\b({names})(\(|\b(?![_ ]?(id|ids)\b))|\b(chat|cancel)\(")
     for name, t in tools.items():

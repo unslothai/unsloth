@@ -27,7 +27,7 @@ export function usePublishedCornerFrame(element: HTMLElement | null): void {
     };
     measure();
     window.addEventListener("resize", measure);
-    // Run settings and the composer lift move the rail by its padding, which resizes nothing.
+    // Padding-only moves resize nothing, so observers miss them.
     const unsubscribe = subscribeCornerInsets(measure);
     const observer =
       typeof ResizeObserver === "undefined"

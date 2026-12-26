@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""vLLM weight sync from a native FSDP2 model (UNSLOTH_FSDP2=1) sends whole merged tensors, sharded or
-replicated frozen base (CPU gloo)."""
-
 import multiprocessing
 import os
 
@@ -100,7 +97,7 @@ def _cases(rank, world):
             model = _shard(native, _peft_model(), world)
             streamed = [(n, t) for n, t, _ in R._unsloth_vllm_iter_peft_merged(model)]
             out[case] = _compare(streamed, expected)
-            # TRL < 0.28 server sync: only the main process sends, the others gather with it.
+            # TRL < 0.28 server sync: only the main process sends, others gather with it.
             sent = []
             trainer = types.SimpleNamespace(
                 model = model,
@@ -119,7 +116,6 @@ def _cases(rank, world):
             out[case] = {"crash": f"{type(exc).__name__}: {exc}\n{traceback.format_exc()[-1200:]}"}
     os.environ.pop("UNSLOTH_FSDP2_REPLICATE_FROZEN", None)
     try:
-        # Full fine-tuning: TRL's own walk (not FSDP to TRL) yields the parameters as they are.
         model = _shard(native, _peft_model(peft = False), world)
 
         class Generation:
@@ -158,7 +154,7 @@ def _cases(rank, world):
 
 
 def _trl_walk(R, model):
-    # TRL >= 1.19's PEFT walk (quantized bases, UNSLOTH_VLLM_INPLACE_MERGE=1) with its out-of-place _merge_lora.
+    # Copies TRL >= 1.19's PEFT walk with its out-of-place _merge_lora.
     from peft.tuners.lora import LoraLayer
 
     def _merge_lora(module, weight):

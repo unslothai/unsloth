@@ -3,7 +3,6 @@
 
 import type { PipelineType } from "@huggingface/hub";
 
-// Audio pipeline tasks a picker's Search Hub link can narrow the Audio filter to.
 const HUB_AUDIO_TASKS: readonly PipelineType[] = [
   "text-to-speech",
   "text-to-audio",
@@ -11,7 +10,6 @@ const HUB_AUDIO_TASKS: readonly PipelineType[] = [
   "audio-to-audio",
 ];
 
-/** The `audioTask` search param as the Hub keeps it: known audio tasks, only with the Audio filter. */
 export function hubAudioTaskSearch(
   raw: unknown,
   capability: string | undefined,
@@ -24,7 +22,6 @@ export function hubAudioTaskSearch(
   return tasks.length > 0 ? tasks : undefined;
 }
 
-/** Typed searches drop the task server-side, so rows are re-checked here; untagged rows stay. */
 export function matchesHubAudioTask(
   pipelineTag: string | null | undefined,
   tasks: readonly PipelineType[] | null | undefined,

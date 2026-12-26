@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed Ulysses position ids: one range minus document starts equals per-document ranges, with no
-launch per document."""
-
 import random
 
 import pytest
@@ -41,7 +38,6 @@ def test_document_positions_match_per_document_ranges(dtype):
         want = _per_document(lengths, total)
         assert got.dtype == want.dtype and got.shape == (1, total), (lengths, total)
         assert torch.equal(got, want), (lengths, total)
-    # A plain list is accepted too.
     assert torch.equal(U._document_positions([2, 3], 6, "cpu"), _per_document([2, 3], 6))
 
 
@@ -59,5 +55,4 @@ def test_document_positions_launch_count_does_not_grow_with_documents():
     with profile(activities = [ProfilerActivity.CPU]) as prof:
         U._document_positions(lengths, 256 * 8 + 5, "cpu")
     ranges = sum(e.count for e in prof.key_averages() if e.key == "aten::arange")
-    # One range on the head; one per document (257) before.
     assert ranges <= 2, ranges

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MPS one-pass widen: routing, gates, latch, and the kernel formula vs torch. The real kernel runs on Apple Silicon only."""
-
 from __future__ import annotations
 
 import os
@@ -61,7 +59,7 @@ class _Dev:
 
 
 class _FakeCodes:
-    """Stands in for an MPS tensor (none exists off Apple Silicon): only what the routing reads."""
+    """Stands in for an MPS tensor, which does not exist off Apple Silicon."""
 
     def __init__(
         self,
@@ -104,7 +102,7 @@ def _torch_ref(codes, scale, dtype, fmt):
 
 
 def _rne_bf16(f, nan_bits):
-    """The Metal ``unsloth_bf16_bits`` on int64 so the add cannot wrap."""
+    """The Metal `unsloth_bf16_bits` on int64 so the add cannot wrap."""
     u = f.view(torch.int32).to(torch.int64) & 0xFFFFFFFF
     u = (u + 0x7FFF + ((u >> 16) & 1)) >> 16
     u = torch.where(torch.isnan(f), torch.full_like(u, nan_bits), u)
@@ -112,7 +110,7 @@ def _rne_bf16(f, nan_bits):
 
 
 class _EmulatedLib:
-    """Each kernel computed as the Metal source does, over the uchar4 / out4 buffers it is handed."""
+    """Computes each kernel as the Metal source does, over uchar4 / out4 buffers."""
 
     def __init__(self):
         self.calls = []
@@ -143,7 +141,6 @@ class _EmulatedLib:
 @pytest.mark.parametrize("fmt", FMTS)
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_launcher_and_kernel_formula_are_bitwise(monkeypatch, fmt, dtype):
-    """Every code byte x rounding / overflow / subnormal / signed-zero scales, through the real host launcher."""
     lib = _EmulatedLib()
     monkeypatch.setattr(mk, "_LIB", [lib, None, True])
     codes = _codes(fmt)
@@ -221,7 +218,7 @@ def test_dequant_rows_routes_mps_operands_to_the_kernel(monkeypatch):
     scale = torch.ones(8)
     assert fd.dequant_rows(codes, scale, torch.bfloat16, None, "float8_e4m3fn") is sentinel
     assert seen == [(codes, torch.bfloat16, "float8_e4m3fn")]
-    # The single-file fp8 loader's ``triton_ok=False`` call keeps its own path.
+    # The single-file fp8 loader's `triton_ok=False` call keeps its own path.
     monkeypatch.setattr(fd, "int8_one_pass_ok", lambda *a: False)
     monkeypatch.setattr(fd, "chunk_rows", lambda *a: 0)
     widen_calls = []
@@ -251,7 +248,6 @@ def test_declined_kernel_keeps_the_torch_loop(monkeypatch):
 
 @pytest.mark.parametrize("fmt", FMTS)
 def test_cpu_layers_never_touch_the_kernel(monkeypatch, fmt):
-    """CPU (and so CUDA, which never reaches the branch either) widen exactly as before."""
     monkeypatch.setattr(mk, "widen", lambda *a: pytest.fail("MPS kernel on a non-MPS operand"))
     monkeypatch.setattr(mk, "_library", lambda: pytest.fail("compiled on a non-MPS operand"))
     monkeypatch.setattr(fd, "CHUNK_SCRATCH_BYTES_CPU", 4)
@@ -417,11 +413,11 @@ def test_real_kernel_matches_the_mps_torch_loop(monkeypatch, fmt):
         before = len(launches)
         monkeypatch.setenv(mk.MPS_DEQUANT_ENV, "0")
         ref = layer._stored_weight(dtype)
-        assert len(launches) == before  # the reference never used the shader
+        assert len(launches) == before
         monkeypatch.delenv(mk.MPS_DEQUANT_ENV)
         got = layer._stored_weight(dtype)
         assert mk.status()["compiled"] is True
-        # a failed launch returns the torch loop's result, which would also match ref: prove the shader ran
+        # A failed launch falls back to torch and would also match ref, so prove the shader ran.
         assert mk.status()["failed"] is False
         assert launches[before:] == [dtype]
         nan = torch.isnan(ref)

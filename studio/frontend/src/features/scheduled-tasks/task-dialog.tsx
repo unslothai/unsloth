@@ -46,6 +46,7 @@ import {
 } from "@/features/chat";
 import { ThinkingNote } from "@/features/chat/components/thinking-note";
 import { useLoadedThinking } from "@/features/chat/hooks/use-loaded-thinking";
+import { sandboxOffInFolder } from "@/features/chat/sandbox-level";
 import {
   closestThinkingLevel,
   isThinkingLevel,
@@ -626,6 +627,7 @@ export function TaskDialog({
   const [projectId, setProjectId] = field("projectId");
   const { projects } = useChatProjects();
   const openProjects = projects.filter((project) => !project.archived || project.id === projectId);
+  const sandboxOff = tools.sandboxLevel === "high" && sandboxOffInFolder(projects.find(({ id }) => id === projectId));
   const [chosenEffort, setEffort] = field("effort");
   const connection = useTaskConnection(model);
   const modelMissing = useTaskModelMissing(model);
@@ -1216,7 +1218,11 @@ export function TaskDialog({
             </Row>
           )}
           {tools.code && tools.access === "sandboxed" && (
-            <Row id={`${ids}-sandbox`} label={t("scheduledTasks.form.sandbox")} hint={t("scheduledTasks.form.sandboxHint")}>
+            <Row
+              id={`${ids}-sandbox`}
+              label={t("scheduledTasks.form.sandbox")}
+              hint={t(sandboxOff ? "settings.sandbox.levelHighFolderShort" : "scheduledTasks.form.sandboxHint")}
+            >
               <Select
                 value={tools.sandboxLevel}
                 onValueChange={(value) => patchTools({ sandboxLevel: value as TaskToolForm["sandboxLevel"] })}

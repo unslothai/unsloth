@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Video first-clip compile float seeds (CPU, ``aot_eager``): the inline counterpart of the background compile's."""
-
 from __future__ import annotations
 
 import json
@@ -91,7 +89,6 @@ def restarts(monkeypatch):
 
 
 def _clip(seed_dir, x):
-    """One load's first clip as video.py runs it: seed at the denoise entry, keep at the decode entry."""
     net = _net()
     seeds = bg.InlineFloatSeeds([net], seed_dir)
     seeds.seed()
@@ -149,7 +146,7 @@ def test_seed_and_keep_run_once_and_later_names_are_not_kept(tmp_path):
     seeds, _, _ = _clip(tmp_path, x)
     path = tmp_path / bg.FLOAT_SEEDS_FILE
     saved = path.read_text(encoding = "utf-8")
-    # A later compile in the process (the VAE decode's, another backend's) adds names after the keep.
+    # A later compile in the process adds names after the keep.
     bg._tensorify_state().specialize("zf99")
     assert seeds.seed() == 0
     seeds.keep()

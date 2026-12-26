@@ -1,21 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""An explicit `rope_scaling=` reaches the model config and vLLM (issue #3083): it used to be
-dropped, so fast_inference ran the checkpoint's RoPE past its window and hit a device assert."""
 
 import pytest
 import torch
@@ -38,8 +22,6 @@ def _qwen2_config():
 
 
 def test_user_rope_scaling_keeps_rope_theta():
-    # Assigning rope_scaling on transformers v5 replaces all of rope_parameters, so without the
-    # carried rope_theta the base falls back to 10000.
     from unsloth.models.llama import _get_rope_theta, _user_rope_scaling
 
     config = _qwen2_config()
@@ -60,7 +42,7 @@ def test_user_rope_scaling_fills_rope_type_from_legacy_type():
 
     scaling = _user_rope_scaling(_qwen2_config(), {"type": "yarn", "factor": 4.0})
     assert scaling["rope_type"] == "yarn"
-    # The checkpoint window, not the widened max_seq_length transformers would fall back to.
+    # The checkpoint window, not the widened max_seq_length transformers falls back to.
     assert scaling["original_max_position_embeddings"] == 32768
 
 
@@ -79,7 +61,6 @@ def test_user_rope_scaling_inv_freq_matches_transformers_yarn():
 
 
 def test_yarn_inv_freq_under_meta_device_context():
-    # Under a meta device context, yarn helpers made meta tensors; rotary fell back unscaled.
     from unsloth.models.llama import _compute_config_rope_inv_freq
 
     config = _qwen2_config()

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linux-only (/proc stubbed where needed); basic contract is in test_llama_cpp_load_progress.py."""
-
 from __future__ import annotations
 
 import io
@@ -84,8 +82,6 @@ def _sparse(path, size):
 
 
 def _fake_proc_reader(rss_kb):
-    """An ``open()`` replacement faking /proc reads with a VmRSS line."""
-
     def fake_open(path, *args, **kwargs):
         if str(path).startswith("/proc/"):
             return io.StringIO(f"VmRSS:\t{rss_kb}\tkB\n")
@@ -95,10 +91,7 @@ def _fake_proc_reader(rss_kb):
 
 
 class TestPlatformMatrix:
-    """Linux-first via /proc: on macOS and Windows the read must degrade to None, not crash."""
-
     def test_linux_live_proc_is_self_pid(self, tmp_path):
-        """Self-pid /proc read uses the real kernel interface."""
         gguf = tmp_path / "m.gguf"
         _sparse(gguf, 1 * 1024**3)
         inst = _make()
@@ -112,7 +105,6 @@ class TestPlatformMatrix:
         assert out["bytes_loaded"] > 0
 
     def test_macos_no_proc_returns_none(self, tmp_path):
-        """Simulate macOS: /proc open fails with FileNotFoundError."""
         gguf = tmp_path / "m.gguf"
         _sparse(gguf, 1 * 1024**3)
         inst = _make()
@@ -129,7 +121,6 @@ class TestPlatformMatrix:
         assert out is None
 
     def test_windows_no_proc_returns_none(self, tmp_path):
-        """Simulate Windows: opening /proc raises PermissionError or OSError."""
         gguf = tmp_path / "m.gguf"
         _sparse(gguf, 1 * 1024**3)
         inst = _make()
@@ -158,7 +149,6 @@ class TestVmRSSParsing:
         assert out["bytes_loaded"] == 2 * 1024**3
 
     def test_space_separated_fallback(self, tmp_path):
-        """Some kernels emit a single space, not a tab."""
         gguf = tmp_path / "m.gguf"
         _sparse(gguf, 4 * 1024**3)
         inst = _make()
@@ -175,7 +165,6 @@ class TestVmRSSParsing:
         assert out["bytes_loaded"] == 4 * 1024**3
 
     def test_missing_vmrss_line(self, tmp_path):
-        """Kernel with VmRSS stripped (zombie / kthread) -> 0."""
         gguf = tmp_path / "m.gguf"
         _sparse(gguf, 1 * 1024**3)
         inst = _make()
@@ -194,7 +183,6 @@ class TestVmRSSParsing:
         assert out["fraction"] == 0.0
 
     def test_malformed_vmrss_value(self, tmp_path):
-        """Non-integer VmRSS is treated like an absent line (ValueError is caught)."""
         gguf = tmp_path / "m.gguf"
         _sparse(gguf, 1 * 1024**3)
         inst = _make()
@@ -250,7 +238,6 @@ class TestFilesystemEdges:
         assert out["bytes_total"] == 0
 
     def test_relative_gguf_path(self, tmp_path):
-        """Relative paths must not raise; behaviour depends on the CWD."""
         cwd = os.getcwd()
         try:
             os.chdir(tmp_path)
@@ -268,7 +255,6 @@ class TestFilesystemEdges:
 
 class TestShardAggregation:
     def test_partial_multi_shard_download(self, tmp_path):
-        """Shards 2..N still ``.incomplete``: sums only fully-arrived ``.gguf`` files."""
         _sparse(tmp_path / "m-00001-of-00004.gguf", 30 * 1024**3)
         _sparse(tmp_path / "m-00002-of-00004.gguf", 30 * 1024**3)
         _sparse(tmp_path / "m-00003-of-00004.gguf.incomplete", 5 * 1024**3)
@@ -280,7 +266,6 @@ class TestShardAggregation:
         assert out["bytes_total"] == 60 * 1024**3
 
     def test_two_shard_series_in_same_dir(self, tmp_path):
-        """Two quant series share a dir: the prefix filter sums only the primary's siblings."""
         for i in range(1, 3):
             _sparse(tmp_path / f"m_q4-{i:05d}-of-00002.gguf", 10 * 1024**3)
             _sparse(tmp_path / f"m_q8-{i:05d}-of-00002.gguf", 20 * 1024**3)
@@ -292,7 +277,6 @@ class TestShardAggregation:
         assert out["bytes_total"] == 40 * 1024**3
 
     def test_mmproj_sibling_not_counted(self, tmp_path):
-        """Vision ``mmproj-*.gguf`` sidecars must not count toward a single-file primary."""
         _sparse(tmp_path / "m.gguf", 8 * 1024**3)
         _sparse(tmp_path / "mmproj-BF16.gguf", 2 * 1024**3)
         inst = _make()
@@ -303,7 +287,6 @@ class TestShardAggregation:
         assert out["bytes_total"] == 8 * 1024**3
 
     def test_single_file_model(self, tmp_path):
-        """Non-sharded model: primary only."""
         _sparse(tmp_path / "small.gguf", 4 * 1024**3)
         inst = _make()
         inst._process = _Proc(os.getpid())
@@ -316,7 +299,6 @@ class TestShardAggregation:
 
 class TestLifecycleRaces:
     def test_process_set_but_gguf_path_not_yet(self, tmp_path):
-        """Window between Popen and self._gguf_path=model_path."""
         inst = _make()
         inst._process = _Proc(os.getpid())
         inst._gguf_path = None
@@ -328,7 +310,6 @@ class TestLifecycleRaces:
         assert out["bytes_loaded"] == 1024 * 1024
 
     def test_process_died_mid_sample(self, tmp_path):
-        """/proc/<pid> disappears -> None."""
         _sparse(tmp_path / "m.gguf", 1 * 1024**3)
         inst = _make()
         inst._process = _Proc(pid = 999_999_999)
@@ -348,7 +329,7 @@ class TestLifecycleRaces:
 
 class TestConcurrentSampling:
     def test_parallel_invocations_never_raise(self, tmp_path):
-        """Many concurrent samplers on one backend must not raise; mock.patch of open is not thread-safe."""
+        """mock.patch of open is not thread-safe."""
         _sparse(tmp_path / "m.gguf", 1 * 1024**3)
         inst = _make()
         inst._process = _Proc(os.getpid())

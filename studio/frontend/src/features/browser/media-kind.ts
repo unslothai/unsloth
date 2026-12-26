@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Apart from file-kind.ts, which pulls in the chat feature, so zoom.ts can use it.
+// Avoids file-kind.ts chat import.
 
 export type Media = "image" | "video" | "audio";
 

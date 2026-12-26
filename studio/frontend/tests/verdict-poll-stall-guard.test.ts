@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Lifted from app-sidebar.tsx and run with a fake clock. An abandoned stalled read must not
-// release the guard while its replacement is in flight, or every tick fires a forced read.
+// An abandoned stalled read must not release the guard while its replacement is in flight.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -40,7 +39,6 @@ const startPoll = new Function(
   "VERDICT_POLL_STALL_MS",
   "VERDICT_UNKNOWN_POLL_MS",
   "SELF_HEAL_POLL_MS",
-  // Unused in this scenario but needed so the lifted block evaluates.
   "selfHealSettled",
   "INVENTORY_FOLLOW_UP_MS",
   body,
@@ -62,7 +60,7 @@ const startPoll = new Function(
 ) => () => void;
 
 function harness() {
-  let clock = 1_700_000_000_000; // any non-zero start: the guard reads its marker as truthy
+  let clock = 1_700_000_000_000; // Non-zero start: the guard reads its marker as truthy.
   let tick: (() => void) | undefined;
   let cadence = 0;
   const pending: Array<{ resolve: () => void; reject: () => void }> = [];

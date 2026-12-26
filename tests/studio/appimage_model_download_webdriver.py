@@ -98,8 +98,6 @@ def _wait_for(
     raise AssertionError(f"Timed out waiting for {description}; last result: {last!r}")
 
 
-# The quant list fetch has no automatic retry and the row shows a Retry button, so a transient
-# blip needs a click. Bounded, so a genuinely unreachable backend still fails.
 _VARIANT_RETRY_ATTEMPTS = 3
 _VARIANT_ERROR_TEXT = (
     "const box=[...document.querySelectorAll('div')].find("
@@ -633,8 +631,7 @@ def main() -> None:
         created = _request(base, "POST", "/session", capabilities, timeout = 60)
         session_id = str(created["value"]["sessionId"])
 
-        # The splash can finish before the session attaches, so the app shell counts as rendered too;
-        # the handoff wait below still has to see the splash gone.
+        # The splash can finish before the session attaches, so the app shell counts as rendered.
         _wait_for(
             base,
             session_id,

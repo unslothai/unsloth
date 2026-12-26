@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""llama.cpp prebuilt choice on three host edges, all I/O faked:
-Windows AMD against upstream's win-rocm-<ver> rename, Apple Silicon under Rosetta, and Jetson."""
-
 import builtins
 import hashlib
 import importlib.util
@@ -91,12 +88,9 @@ def _single_name(names, host, monkeypatch):
 @pytest.mark.parametrize(
     "names, direct, single",
     [
-        # Current upstream: only the versioned ROCm bundle.
         ([ROCM, VULKAN, CPU], [ROCM, VULKAN, CPU], ROCM),
         ([ROCM, ROCM_OLD, VULKAN, CPU], [ROCM, ROCM_OLD, VULKAN, CPU], ROCM),
-        # No HIP bundle at all: Vulkan before CPU.
         ([VULKAN, CPU], [VULKAN, CPU], VULKAN),
-        # Older tags with the legacy name keep it first.
         ([HIP_RADEON, VULKAN, CPU], [HIP_RADEON, VULKAN, CPU], HIP_RADEON),
         ([HIP_RADEON, CPU], [HIP_RADEON, CPU], HIP_RADEON),
         ([CPU], [CPU], CPU),
@@ -136,7 +130,7 @@ def test_windows_rocm_with_physical_nvidia_never_takes_vulkan(monkeypatch):
     ],
 )
 def test_windows_rocm_following_torch_keeps_nvidia_out_of_vulkan(trace, monkeypatch):
-    # Following ROCm torch clears has_physical_nvidia, but Vulkan would still enumerate the card.
+    # Following ROCm torch clears has_physical_nvidia, but Vulkan would still see the card.
     host = _host(has_rocm = True, **trace)
     assert _direct_names([ROCM, VULKAN, CPU], host) == [ROCM, CPU]
     assert _single_name([VULKAN, CPU], host, monkeypatch) == CPU
@@ -158,7 +152,6 @@ def test_windows_rocm_hip_mask_never_falls_back_to_vulkan(var, monkeypatch):
 )
 @pytest.mark.parametrize("other", ["has_intel_gpu", "has_amd_gpu_without_rocm"])
 def test_windows_rocm_beside_another_gpu_keeps_the_vulkan_guard(var, other, monkeypatch):
-    # An Intel iGPU or a non-ROCm AMD card must not bypass the ROCm mask / NVIDIA guard.
     if var:
         monkeypatch.setenv(var, "1")
         host = _host(has_rocm = True, **{other: True})
@@ -193,8 +186,7 @@ MAC_X64 = f"llama-{TAG}-bin-macos-x64.tar.gz"
 
 
 def _fake_mac(monkeypatch, machine, hw_arm64):
-    """Darwin with ``platform.machine()`` = machine and sysctl hw.optional.arm64 = hw_arm64.
-    Returns the subprocess calls made: reading the key must spawn none."""
+    """Returns the subprocess calls made; reading the key must spawn none."""
     calls = []
     real_run = subprocess.run
 
@@ -221,9 +213,9 @@ def _fake_mac(monkeypatch, machine, hw_arm64):
 @pytest.mark.parametrize(
     "machine, hw_arm64, expected_machine, expected_asset",
     [
-        ("x86_64", True, "arm64", MAC_ARM),  # Rosetta
-        ("x86_64", False, "x86_64", MAC_X64),  # Intel Mac, key absent or unreadable
-        ("arm64", True, "arm64", MAC_ARM),  # native arm64
+        ("x86_64", True, "arm64", MAC_ARM),
+        ("x86_64", False, "x86_64", MAC_X64),
+        ("arm64", True, "arm64", MAC_ARM),
     ],
 )
 def test_macos_host_machine(machine, hw_arm64, expected_machine, expected_asset, monkeypatch):
@@ -253,8 +245,7 @@ def test_sysctl_is_not_read_off_macos(monkeypatch):
 
 
 def test_the_rosetta_read_spawns_no_subprocess_and_is_cached(monkeypatch):
-    # platform_only_host() runs on every desktop launch preflight: an Intel Mac must not
-    # pay a sysctl subprocess (up to 5 s) per call for an answer that never changes.
+    # platform_only_host() runs on every launch preflight, so it must not spawn sysctl.
     calls = []
 
     def refuse(cmd, *args, **kwargs):
@@ -268,7 +259,7 @@ def test_the_rosetta_read_spawns_no_subprocess_and_is_cached(monkeypatch):
     for _ in range(3):
         ILP.platform_only_host()
     assert calls == []
-    # Off macOS the libc has no sysctlbyname: the read fails closed to x86_64.
+    # Off macOS there is no sysctlbyname; the read fails closed.
     if sys.platform.startswith("linux"):
         ILP._darwin_hw_optional_arm64.cache_clear()
         assert ILP._darwin_hw_optional_arm64() is False
@@ -389,7 +380,6 @@ def test_jetson_cuda12_source_builds(tegra_fs, monkeypatch):
 @pytest.mark.parametrize(
     "tegra_fs, driver, caps, lines, expected",
     [
-        # GH200 / DGX Spark: server ARM64, not Tegra.
         (dict(), (12, 8), ["90"], ["cuda12"], ["app-linux-arm64-cuda12-portable.tar.gz"]),
         (dict(), (13, 0), ["121"], ["cuda13"], ["app-linux-arm64-cuda13-portable.tar.gz"]),
         (
@@ -399,7 +389,7 @@ def test_jetson_cuda12_source_builds(tegra_fs, monkeypatch):
             ["cuda13"],
             ["app-linux-arm64-cuda13-portable.tar.gz"],
         ),
-        # Thor, JetPack 7: Tegra but CUDA 13 (SBSA).
+        # Thor is Tegra but CUDA 13 (SBSA).
         (
             dict(release_file = True),
             (13, 0),
@@ -407,7 +397,7 @@ def test_jetson_cuda12_source_builds(tegra_fs, monkeypatch):
             ["cuda13"],
             ["app-linux-arm64-cuda13-portable.tar.gz"],
         ),
-        # Tegra with an unknown driver version fails open.
+        # An unknown driver version fails open.
         (dict(release_file = True), None, ["87"], ["cuda12"], None),
     ],
 )
@@ -430,7 +420,6 @@ CUDA12_MARKER = {"backend": "cuda", "runtime_line": "cuda12", "supported_sms": [
 
 
 def test_jetson_rejects_an_existing_cuda_prebuilt(tmp_path, monkeypatch):
-    # Installed before the Jetson check: an update must not keep or reuse it.
     monkeypatch.setattr(ILP, "compatible_linux_runtime_lines", lambda host: ["cuda12"])
     monkeypatch.setattr(ILP, "_existing_install_runs", lambda *_a: True)
     (tmp_path / "UNSLOTH_PREBUILT_INFO.json").write_text(json.dumps(CUDA12_MARKER))
@@ -445,7 +434,7 @@ def test_jetson_rejects_an_existing_cuda_prebuilt(tmp_path, monkeypatch):
 
 
 def test_jetson_stored_cuda_request_with_lazy_plans_falls_back(monkeypatch):
-    # The fork's plans are lazy: their Jetson rejection must not surface after the try that converts it.
+    # The fork's lazy plans must not raise the Jetson rejection outside the try that converts it.
     def lazy_plans(*_a, **_k):
         def plans():
             raise ILP.PrebuiltFallback("no compatible Linux prebuilt asset was found")

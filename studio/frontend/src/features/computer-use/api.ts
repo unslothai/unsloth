@@ -9,14 +9,13 @@ const ROUTE = "/api/computer-use";
 export type ComputerUseCoordinates = "auto" | "pixels" | "grid";
 export type ComputerUsePermission = "screen" | "input";
 
-/** `available` is false when this server can't control the computer it runs on. */
 export type ComputerUseStatus = {
   available: boolean;
   reason: string | null;
   enabled: boolean;
   coordinates: ComputerUseCoordinates;
   platform: string;
-  /** null where the operating system has no such grant. */
+  /** null where the OS has no such grant. */
   permissions: Record<ComputerUsePermission, boolean | null>;
   allowedApps: string[];
   blockedApps: string[];
@@ -69,7 +68,7 @@ export async function updateComputerUseSettings(patch: {
   return checked(res, "Could not save the computer use settings.");
 }
 
-/** Raises the operating system's own prompt; only a click in Settings calls it. */
+/** Raises the OS prompt; only a click in Settings calls it. */
 export async function requestComputerUsePermission(kind: ComputerUsePermission): Promise<ComputerUseStatus> {
   const res = await authFetch(`${ROUTE}/permissions/${kind}`, { method: "POST" });
   return checked(res, "Could not open the system permission prompt.");

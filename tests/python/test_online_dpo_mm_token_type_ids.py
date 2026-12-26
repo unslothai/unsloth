@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""TRL Online DPO ``_forward`` on a tiny Qwen2-VL / Qwen2.5-VL image batch after the full
-RL_FUNCTIONS["online_dpo_trainer"] chain. TRL < 1.17 passes image_grid_thw without mm_token_type_ids, which
-transformers 5.x M-RoPE models refuse; the patched forward must run and give the log-probs of a forward fed the
-processor's mm_token_type_ids (completion tokens as text). On transformers 4.x the model takes no such argument and
-the forward must be unchanged."""
+"""TRL < 1.17 omits mm_token_type_ids, which transformers 5.x M-RoPE models refuse; 4.x takes none."""
 
 from __future__ import annotations
 

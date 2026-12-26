@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** `parallel_mode` on /api/train/start, minus "auto". Order = the override menu's order. */
 export const PARALLEL_MODES = [
   "single",
   "layer_split",
@@ -37,7 +36,7 @@ export interface ParallelCapabilities {
   multiProcessReason: string | null;
   gpus: ParallelGpu[];
   modes: ParallelModeAvailability[];
-  /** The layout axes this install can train with Offload layers; DDP alone when the backend does not say. */
+  /** Axes this install can train with Offload layers; only DDP if the backend is silent. */
   offloadAxes: string[];
 }
 
@@ -55,13 +54,11 @@ export interface ParallelPlan {
   reason: string | null;
   perGpuGb: number | null;
   warnings: string[];
-  /** Host facts (mixed GPUs), shown muted; warnings are risks of this run. */
   notes: string[];
   modes: ParallelModeAvailability[];
   error: ParallelPlanError | null;
 }
 
-/** `GET /api/train/status` `parallel`, and history `config.parallel`. */
 export interface RunParallelInfo {
   mode: ParallelMode;
   worldSize: number;
@@ -74,7 +71,6 @@ export interface ParallelOverride {
   mode: ParallelModeChoice;
   /** null = every detected GPU. */
   gpuIds: number[] | null;
-  /** Only sent with "custom", e.g. "dp=2,tp=2". */
   spec: string;
   rowShardedEmbedding?: boolean;
 }

@@ -83,11 +83,13 @@ ARG UNSLOTH_NOTEBOOKS_REF=main
 # carries an sshd program this image has no binary for.
 # UV_CACHE_DIR lives in the app dir: install.sh defaults it to
 # $UNSLOTH_STUDIO_HOME/cache/uv, which would fill a volume on the home with wheels.
+# UNSLOTH_DATA_RECIPES_PREFETCH=1 builds the Data Recipes packages in: a container may run offline.
 ENV UNSLOTH_STUDIO_HOME=/opt/unsloth-studio \
     UNSLOTH_STUDIO_APP=/opt/unsloth-studio-app \
     UNSLOTH_STUDIO_DOCUMENTS_HOME=/opt/unsloth-studio/documents \
     UNSLOTH_STUDIO_SKILLS_HOME=/opt/unsloth-studio/skills \
     UV_CACHE_DIR=/opt/unsloth-studio-app/uv-cache \
+    UNSLOTH_DATA_RECIPES_PREFETCH=1 \
     JUPYTER_PORT=8888 \
     UNSLOTH_STUDIO_PORT=8000 \
     UNSLOTH_ENABLE_SSHD=false \
@@ -154,6 +156,7 @@ RUN set -eux \
     UNSLOTH_ROCM_GFX_ARCH="${ROCM_GFX}" \
     UNSLOTH_ZOO_REF="${UNSLOTH_STUDIO_ZOO_REF}" \
     UNSLOTH_LLAMA_CPP_BACKEND=vulkan \
+    UNSLOTH_AUDIO_CPP_ACCELERATOR=vulkan \
     UNSLOTH_SKIP_WHISPER_INSTALL=1 \
     UNSLOTH_PYTHON=3.12 \
     UNSLOTH_ALLOW_CPU=1 \
@@ -171,6 +174,7 @@ RUN set -eux \
  && test -f "${UNSLOTH_STUDIO_HOME}/src/studio/frontend/dist/index.html" \
     # Shipping the CPU bundle here would put GGUF chat back on the CPU unnoticed.
  && "${UNSLOTH_STUDIO_HOME}/unsloth_studio/bin/python" -c "import json; m = json.load(open('${UNSLOTH_STUDIO_HOME}/llama.cpp/UNSLOTH_PREBUILT_INFO.json')); assert m.get('backend') == 'vulkan', 'llama.cpp installed as ' + repr(m.get('backend')) + ', not vulkan'; print('llama.cpp', m.get('release_tag'), m.get('asset'))" \
+ && "${UNSLOTH_STUDIO_HOME}/unsloth_studio/bin/python" -c "import json; m = json.load(open('${UNSLOTH_STUDIO_HOME}/audio.cpp/UNSLOTH_AUDIO_CPP_PREBUILT_INFO.json')); assert m.get('backend') == 'vulkan', 'audio.cpp installed as ' + repr(m.get('backend')) + ', not vulkan'; print('audio.cpp', m.get('release_tag'), m.get('asset'))" \
  && rm -rf "${UNSLOTH_STUDIO_HOME}/src/.git" \
           "${UNSLOTH_STUDIO_HOME}/src/studio/frontend/node_modules" \
           "${UV_CACHE_DIR}" \

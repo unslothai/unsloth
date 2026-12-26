@@ -20,9 +20,9 @@ export type SandboxCapability = {
   setupAction: SandboxSetupAction | null;
   manualCommand: string;
   canRunSetup: boolean;
-  // "no_elevation": owner is local but there is no passwordless sudo or desktop prompt.
   setupBlocked: "not_owner" | "not_local" | "no_elevation" | null;
   needsConsent: boolean;
+  windowsUpdate: { current: string; required: string } | null;
 };
 
 export type SandboxSetupState =
@@ -63,6 +63,10 @@ type ApiCapability = {
   setup_blocked?: string | null;
   // biome-ignore lint/style/useNamingConvention: API schema
   needs_consent?: boolean;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  windows_build?: string | null;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  builtin_container_build?: string | null;
 };
 
 type ApiSetupJob = {
@@ -111,6 +115,10 @@ export function capabilityFromApi(body: ApiCapability): SandboxCapability {
       canRunSetup &&
       setupAction === "windows-setup" &&
       (body.needs_consent ?? false),
+    windowsUpdate:
+      body.windows_build && body.builtin_container_build
+        ? { current: body.windows_build, required: body.builtin_container_build }
+        : null,
   };
 }
 
@@ -139,7 +147,6 @@ export function capabilityPending(capability: SandboxCapability): boolean {
 
 let cached: { at: number; value: SandboxCapability | null } | null = null;
 let inFlight: Promise<SandboxCapability | null> | null = null;
-// Only the latest request writes the cache: an older one finishing last must not replace it.
 let latestRequest = 0;
 const changeListeners = new Set<() => void>();
 
@@ -206,7 +213,6 @@ export function watchSandboxCheck(
 
 const PENDING_RETRY_MS = 1500;
 
-/** A forced read that retries a few times while the backend is still "unknown". */
 export async function loadSettledSandboxCapability({
   attempts = 3,
   delayMs = PENDING_RETRY_MS,

@@ -17,14 +17,14 @@ export function RemoteLanTab() {
   const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
   const consumeScrollTarget = useSettingsDialogStore((s) => s.consumeScrollTarget);
 
-  // Again once the sections above have loaded: their rows arrive late and push it back down.
+  // Scroll again after the late-loading rows above push the target down.
   useEffect(() => {
     if (scrollTarget !== "remote-lan-keyless") return;
     const land = () => {
       if (keylessRef.current) scrollIntoPane(keylessRef.current);
     };
     const frame = window.requestAnimationFrame(land);
-    // Consumed here, not on the first frame: clearing the target re-runs this effect and its cleanup.
+    // Consume late: clearing the target runs this cleanup.
     const settle = window.setTimeout(() => {
       land();
       consumeScrollTarget("remote-lan-keyless");

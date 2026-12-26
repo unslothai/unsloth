@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FSDP2 + PEFT FULL_STATE_DICT checkpoints (what Trainer writes for resuming), two gloo ranks on CPU.
-
-accelerate < 1.15 builds the adapter-only full state dict with `get_peft_model_state_dict`, i.e.
-each rank's DTensor shard, and rank 0 writes only its own; `install_fsdp2_peft_full_state_dict`
-backports the 1.15 gather. The saved adapter must hold whole tensors equal to the unsharded ones,
-and loading it back must restore every rank's shard.
-"""
-
 from __future__ import annotations
 
 import os
@@ -88,7 +80,7 @@ def _worker(rank, port, out_dir, backport):
         if backport:
             assert fsdp2.install_fsdp2_peft_full_state_dict()
         else:
-            # `import unsloth` installed it already; undo that to reproduce the unpatched accelerate.
+            # `import unsloth` already installed it; unwrap to reproduce the unpatched accelerate.
             for name in ("_get_model_state_dict", "_set_model_state_dict"):
                 fn = getattr(fsdp_utils, name)
                 setattr(fsdp_utils, name, getattr(fn, "__wrapped__", fn))

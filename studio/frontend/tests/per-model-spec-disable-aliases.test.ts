@@ -28,7 +28,7 @@ test("the drafter picker offers the mode's cached drafters and keeps a saved one
 const specOf = (value: string) =>
   normalizePerModelConfig({ speculativeType: value }).speculativeType;
 
-/** null means follow the global preference, so every disable alias must map to off. */
+/** null means follow the global preference. */
 test("a stored disable alias is an override, not a fall-through to the global default", () => {
   for (const spelling of [
     "off",
@@ -45,7 +45,6 @@ test("a stored disable alias is an override, not a fall-through to the global de
 });
 
 test("the rest of the mapping still resolves as before", () => {
-  // An unknown value is the follow-global sentinel the aliases must not become; Auto is kept.
   assert.equal(specOf("auto"), "auto");
   assert.equal(specOf("default"), "auto");
   assert.equal(specOf("bogus"), null);
@@ -63,10 +62,10 @@ test("MLX modes and an explicit Auto survive storage; the drafter only with a dr
     [drafterOf("auto", " o/d "), drafterOf("ngram", "o/d"), drafterOf("mtp", " ")],
     ["o/d", null, null],
   );
-  // GGUF's Auto is "follow the standing preference", which storage spells null.
+  // Storage spells GGUF's Auto as null.
   assert.equal(storedSpeculativeAuto({ speculativeType: "auto" }, false).speculativeType, null);
   assert.equal(storedSpeculativeAuto({ speculativeType: "auto" }, true).speculativeType, "auto");
-  // A drafter typed while the mode is unset pins the shown one, or storage would drop it.
+  // Storage drops a drafter typed while the mode is unset, unless pinned.
   const pinned = pinSpeculativeMode({ speculativeType: null }, "auto", { specDraftModel: "o/d" });
   assert.equal(normalizePerModelConfig(pinned).specDraftModel, "o/d");
   assert.equal(pinSpeculativeMode({ speculativeType: "mtp" }, "auto", {}).speculativeType, undefined);

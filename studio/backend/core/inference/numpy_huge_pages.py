@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""No huge page requests from numpy while page-locked weights hold most of the RAM (Linux).
-
-numpy asks for huge pages (``MADV_HUGEPAGE``) for every array of 4 MiB or more. With no free 2 MiB block left, the
-kernel compacts memory inside each page fault, and pages a GPU driver locked cannot be moved: it scans them all and
-fails, once per 2 MiB. Arrays then use normal pages, so nothing waits; the bytes in them are the same."""
+"""Linux: keeps numpy from requesting huge pages while GPU-locked weights fill RAM, as page faults then stall."""
 
 from __future__ import annotations
 
@@ -17,23 +13,21 @@ from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
-# "0" leaves numpy's setting alone. A NUMPY_MADVISE_HUGEPAGE set by the user is always kept.
 NUMPY_HUGE_PAGES_ENV = "UNSLOTH_DIFFUSION_NUMPY_HUGE_PAGES_AUTO"
 _NUMPY_ENV = "NUMPY_MADVISE_HUGEPAGE"
-# Share of the RAM still available. Measured with 51 GB: huge pages halve a 50 MB array's time from 59% up, break even
-# at 39%, cost 2-3x at 20% and 8-14x at 2-10%.
+# Shares of available RAM.
 _OFF_BELOW = 0.35
 _ON_ABOVE = 0.45
 
 _LOCK = threading.Lock()
-# What numpy had before this module turned it off; None while numpy's own setting is in place.
+# None while numpy's own setting is in place.
 _previous: Optional[bool] = None
 
 
 def _setter() -> Optional[Callable[[bool], Any]]:
     try:
         from numpy._core import multiarray
-    except ImportError:  # numpy 1.x
+    except ImportError:
         from numpy.core import multiarray
     return getattr(multiarray, "_set_madvise_hugepage", None)
 
@@ -45,7 +39,6 @@ def _available_share() -> Optional[float]:
 
 
 def refresh() -> bool:
-    """Match numpy's huge page requests to the RAM left now; whether they are held off. Never raises."""
     global _previous
     if not sys.platform.startswith("linux") or os.environ.get(_NUMPY_ENV, "").strip():
         return False

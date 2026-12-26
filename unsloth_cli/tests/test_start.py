@@ -5846,8 +5846,6 @@ def test_connect_explicit_key_skips_identity_check(fake_studio, monkeypatch):
 
 
 def _serve_identity(proof_for):
-    """Start a localhost HTTP server answering /api/auth/identity with
-    proof_for(nonce_bytes). Returns (base_url, shutdown)."""
     import base64
     import threading
     from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -6590,8 +6588,6 @@ def test_http_json_raises_a_deferred_error_as_an_http_error(monkeypatch):
 
 
 def test_http_json_deferred_error_fails_like_an_http_failure(monkeypatch, capsys):
-    """With `error` set, a late failure exits 1 with the server's detail, as an early 507
-    does, via the same _fail path."""
     monkeypatch.setattr(
         start, "urlopen_no_redirect", lambda request, timeout: _padded(_DEFERRED_OOM)
     )
@@ -11104,6 +11100,39 @@ def test_antigravity_launch_routes_selected_model_without_editing_user_settings(
     assert env["GOOGLE_GEMINI_BASE_URL"].startswith("http://127.0.0.1:")
     assert env["GEMINI_API_KEY"] and env["GEMINI_API_KEY"] != "sk-unsloth-feedfacefeedface"
     assert "UNSLOTH_API_KEY" not in env
+
+
+def _commands_with_a_temperature():
+    commands = typer.main.get_command(start.start_app).commands
+    return {
+        name: command
+        for name, command in commands.items()
+        if any(param.name == "temperature" for param in command.params)
+    }
+
+
+def test_every_agent_takes_a_temperature():
+    assert {"claude", "codex", "opencode", "openclaw", "vibe"} <= set(
+        _commands_with_a_temperature()
+    )
+
+
+@pytest.mark.parametrize("flag", ["--temperature", "--temp"])
+@pytest.mark.parametrize("agent", sorted(_commands_with_a_temperature()))
+def test_both_temperature_names_stay_with_unsloth(agent, flag):
+    command = _commands_with_a_temperature()[agent]
+    for argv in ([flag, "0.3", "-p", "hi"], [f"{flag}=0.3", "-p", "hi"]):
+        context = command.make_context(agent, argv)
+        assert context.params["temperature"] == 0.3
+        assert context.args == ["-p", "hi"]
+
+
+@pytest.mark.parametrize("flag", ["--temperature", "--temp"])
+def test_claude_launch_does_not_receive_the_temperature_flag(fake_studio, monkeypatch, flag):
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/claude")
+    captured = _capture_launch(monkeypatch, ["claude", flag, "0.3", "-p", "hi"])
+    assert flag not in captured["command"] and "0.3" not in captured["command"]
+    assert json.loads(captured["env"]["CLAUDE_CODE_EXTRA_BODY"])["temperature"] == 0.3
 
 
 def test_antigravity_no_launch_prints_replayable_launcher_command(fake_studio):

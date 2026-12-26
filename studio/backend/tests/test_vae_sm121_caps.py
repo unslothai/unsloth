@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Blackwell sm_121 (RTX Spark / GB10) VAE strip decode and folded upsample coverage."""
-
 from __future__ import annotations
 
 import types
@@ -41,7 +39,6 @@ def test_sm121_admitted_to_strip_carry_and_fold_caps_with_kill_switches(monkeypa
     monkeypatch.setattr(strips, "is_rocm_torch", lambda _t: False)
     assert strips._fold_on(fake_x) is True
 
-    # Kill switches revert cleanly
     monkeypatch.setenv(strips.UPSAMPLE_FOLD_ENV, "0")
     assert strips._fold_on(fake_x) is False
     monkeypatch.setenv(strips.KL_STRIPS_ENV, "0")

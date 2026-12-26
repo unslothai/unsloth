@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One sd-server per card, started only once a request waits on a busy primary. Off: ``UNSLOTH_SD_CPP_REPLICAS=off``."""
+"""One sd-server per card; extra servers start only once a request waits on a busy primary."""
 
 from __future__ import annotations
 
@@ -17,9 +17,9 @@ from loggers import get_logger
 logger = get_logger(__name__)
 
 REPLICAS_ENV = "UNSLOTH_SD_CPP_REPLICAS"
-# "0": a request for several pictures runs on one server, as one request for one picture does.
+# "0": a request for several pictures runs on one server.
 BATCH_SPLIT_ENV = "UNSLOTH_SD_CPP_BATCH_SPLIT"
-# Host RAM an sd-server process holds beside its weights (measured 1.3-1.5 GB anon per server on Kaggle T4).
+# Host RAM in MiB that an sd-server process holds beside its weights.
 PROCESS_HOST_MIB = 1536
 
 _OFF = ("0", "1", "off", "false", "no", "disable", "disabled", "none")
@@ -29,7 +29,7 @@ PRIMARY = "primary"
 
 
 def replica_setting() -> tuple[str, Optional[int]]:
-    """``("off", None)``, ``("auto", None)`` (one server per usable card) or ``("count", N)`` (at most N servers)."""
+    """ "auto" means one server per usable card; "count" means at most N servers."""
     raw = (os.environ.get(REPLICAS_ENV) or "").strip().lower()
     if raw in _OFF:
         return "off", None
@@ -46,7 +46,7 @@ def replica_setting() -> tuple[str, Optional[int]]:
 def host_spill_mib(
     diffusion_mib: int, text_encoder_mib: int, vae_mib: int, limit_mib: int
 ) -> Optional[int]:
-    """MiB auto-fit leaves on the host for a one-card load; None when the diffusion model does not fit the card."""
+    """MiB auto-fit leaves on the host for a one-card load; None when the diffusion model does not fit."""
     from .sd_cpp_multigpu import DENOISE_HEADROOM_MIB
 
     if diffusion_mib <= 0 or diffusion_mib + DENOISE_HEADROOM_MIB > limit_mib:
@@ -135,7 +135,6 @@ def model_sizes(files: Any) -> tuple[int, int, int]:
 
 
 def host_room_mib() -> Optional[int]:
-    """Host RAM a new server may take: cgroup-aware available less the small-host reserve."""
     from .diffusion_small_host import host_ram_mib, host_reserve_mib
 
     total, available = host_ram_mib()
@@ -151,7 +150,7 @@ def accelerator_ok(binary: Optional[str]) -> bool:
 
 
 def cuda_mask_entry(ordinal: int) -> str:
-    """The parent's CUDA_VISIBLE_DEVICES entry (index or UUID) for torch ordinal ``ordinal``."""
+    """The parent's CUDA_VISIBLE_DEVICES entry (index or UUID) for a torch ordinal."""
     raw = (os.environ.get("CUDA_VISIBLE_DEVICES") or "").strip()
     entries = [e.strip() for e in raw.split(",") if e.strip()] if raw else []
     if entries:
@@ -181,8 +180,7 @@ def plan_for_load(
     limit_of: Optional[Callable[[int], Optional[int]]] = None,
     host_room: Optional[Callable[[], Optional[int]]] = None,
 ) -> Optional[ReplicaLoadPlan]:
-    """Replica cards, None for one server. Auto only for one-card primaries; an explicit count may drop a companion
-    split if the primary's spill and one replica fit the host; a block split always keeps."""
+    """An explicit count may drop a companion split if the host has room; a block split always stays."""
     from .diffusion_multigpu import current_selection, multigpu_all_enabled, peer_selection
 
     mode, cap = replica_setting()
@@ -279,9 +277,7 @@ class _Lane:
 
 
 def _replica_failure(exc: BaseException, server: Any) -> bool:
-    """A failure of the replica itself (its process died or timed out, or its card ran out of memory, which the
-    primary recovers from by restarting): the replica is retired and the request retried once elsewhere. Anything
-    else (a cancel, a bad request, a replaced model, a job error on a healthy server) fails the same everywhere."""
+    """The replica died, timed out or ran out of memory; any other error would fail the same on every server."""
     from . import sd_cpp_args
     from .diffusion_families import DIFFUSION_CANCELLED_MSG, DiffusionModelReplacedError
 
@@ -300,8 +296,7 @@ def _replica_failure(exc: BaseException, server: Any) -> bool:
 
 
 def split_size(kwargs: dict[str, Any]) -> int:
-    """Pictures of a plain text-to-image request that may be shared by the servers, else 0 (edits, and anything the
-    one-server path refuses, keep that path)."""
+    """Pictures of a plain text-to-image request that the servers may share, else 0."""
     if (os.environ.get(BATCH_SPLIT_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return 0
     total = kwargs.get("batch_size", 1)
@@ -323,8 +318,6 @@ def split_size(kwargs: dict[str, Any]) -> int:
 
 
 class _Split:
-    """One request's pictures, each its own part on whichever server is free: one Stop and one progress count."""
-
     def __init__(self, total: int, account: Optional[str], seed: int) -> None:
         from core.inference import finished_images
         from core.inference.generation_ticket import GenerationTicket, TicketStopEvent
@@ -357,7 +350,7 @@ class _Split:
             self.running[part] = self.renderer[part] = backend
 
     def part_ticket(self) -> Any:
-        """Ends with the request's Stop. A part cancelled alone (its server went away) does not end the others."""
+        """Ends with the request's Stop; a part cancelled alone does not end the others."""
         from core.inference.generation_ticket import GenerationTicket, TicketStopEvent
 
         ticket = GenerationTicket()
@@ -369,7 +362,7 @@ class _Split:
             self.running.pop(part, None)
             if error is None:
                 self.results[part] = result
-                # In order: picture 3 waits for picture 2 on the other card. The request itself saves the last one.
+                # In order: a finished picture waits for every earlier one.
                 done = next((i for i, r in enumerate(self.results) if r is None), self.total - 1)
                 if self.finished is not None and done:
                     self._offer(self.results[:done])
@@ -388,7 +381,7 @@ class _Split:
             self._offer(self.results)
 
     def merged(self, parts: list) -> dict[str, Any]:
-        """``parts`` as one server returns them; None in place of the pictures of a missing one."""
+        """A missing part leaves None in place of its pictures."""
         out = dict(next(r for r in parts if r is not None))
         gap = [None] * len(out["images"])
         out["images"] = [image for r in parts for image in (r["images"] if r else gap)]
@@ -412,8 +405,7 @@ class _Split:
 
 
 class ReplicaPool:
-    """A load's extra servers plus the FIFO line in front of all its servers. ``owner`` provides ``_generate_impl``,
-    ``_start_replica(state, ordinal, mmap)`` and ``_stop_server(server)``."""
+    """Extra servers and the FIFO line for all; owner provides _generate_impl, _start_replica and _stop_server."""
 
     LOG_NAME = "sd_cpp.replicas"
     _splits: Any = ()
@@ -441,8 +433,7 @@ class ReplicaPool:
         primary_only: bool = False,
         on_start: Optional[Callable[[Any], None]] = None,
     ) -> Any:
-        """``primary_only``: this request may run only on the primary (it still keeps its place in the line).
-        ``on_start`` gets the backend each time the request is about to render on one."""
+        """``primary_only`` requests still keep their place in the line; ``on_start`` runs again on a retry."""
         from core.inference.generation_ticket import bind_generation_cancel
 
         waiting = threading.Event()
@@ -489,7 +480,6 @@ class ReplicaPool:
                 self._release(lane)
 
     def _split_servers(self) -> int:
-        """Servers a split may use: running ones, or ones that would start (host RAM and card priced now)."""
         with self._cond:
             if self.closed:
                 return 1
@@ -500,9 +490,7 @@ class ReplicaPool:
         return 1 + sum(self._price_lane(lane, room).fits for lane in lanes)
 
     def run_batch(self, kwargs: dict[str, Any]) -> Any:
-        """``run``, with a request for several pictures shared by the servers one picture at a time. sd.cpp seeds
-        picture ``n`` of a batch with ``seed + n`` and renders them in turn, so a part is the same picture. Every part
-        stands in the line like any request, so another user waits for one picture at most."""
+        """Shares a batch across servers per picture; sd.cpp seeds picture n with seed + n, so each renders the same."""
         import contextvars
 
         from core.inference.generation_ticket import bind_generation_cancel, generation_ticket
@@ -580,7 +568,7 @@ class ReplicaPool:
         return split.merged(split.results)
 
     def split_progress(self) -> Optional[tuple[int, int, float]]:
-        """``_Split.progress`` of the caller's oldest split request; None without one (never another account's)."""
+        """Covers the caller's oldest split request, never another account's."""
         from utils.account_context import current_account_id
 
         splits = list(self._splits)  # no lock: a progress poll never waits for the line
@@ -642,7 +630,6 @@ class ReplicaPool:
                 self._cond.notify_all()
 
     def has_waiting(self) -> bool:
-        """Lock-free check for progress and liveness probes."""
         return bool(getattr(self, "_waiting_cancels", None) or self._splits)
 
     def has_waiting_account(self, account_id: str) -> bool:
@@ -657,7 +644,7 @@ class ReplicaPool:
             )
 
     def _cancels_locked(self) -> list[tuple[threading.Event, Optional[str]]]:
-        """(cancel event, account) of every waiting request and every split one, also between two of its parts."""
+        """Includes split requests, which stay cancellable between two of their parts."""
         waiting = getattr(self, "_waiting_cancels", None) or {}
         return [*waiting.items(), *((s.stop, s.account) for s in self._splits)]
 
@@ -785,7 +772,7 @@ class ReplicaPool:
         )
 
     def publish_server(self, lane: _Lane, server: Any) -> bool:
-        """Called by the owner before ``server.start``, so a close during the load stops it. False once closed."""
+        """Call before ``server.start``, so a close during the load stops it. False once closed."""
         with self._cond:
             if self.closed:
                 return False
@@ -837,7 +824,6 @@ class ReplicaPool:
         return servers
 
     def wait_idle(self) -> None:
-        """Returns once no replica render runs."""
         for lane in self.lanes:
             lock = getattr(lane.backend, "_generate_lock", None)
             if lock is not None:

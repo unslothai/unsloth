@@ -25,6 +25,7 @@ import {
   type CacheEntry,
   type CacheInventory,
   type CacheKey,
+  type CacheReadOptions,
   bulkPurgeKeys,
   loadCacheBreakdown,
   loadCacheInventory,
@@ -34,7 +35,6 @@ import { SettingsCardRow } from "./storage-overview";
 import { HfCacheModelClear } from "./hf-cache-model-clear";
 import { NpuModelClear, refreshNpuCatalogIfListed } from "./npu-model-clear";
 
-/** Decimal units, matching the Storage section's disk readings. */
 export function formatCacheSize(bytes: number): string {
   const safe = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
   if (safe >= 1e9) {
@@ -63,6 +63,10 @@ const CACHE_NAME_KEYS: Record<CacheKey, TranslationKey> = {
   // biome-ignore lint/style/useNamingConvention: API schema
   unsloth_compiled: "settings.resources.storage.caches.names.unslothCompiled",
   // biome-ignore lint/style/useNamingConvention: API schema
+  mlx_diffusion: "settings.resources.storage.caches.names.mlxDiffusion",
+  // biome-ignore lint/style/useNamingConvention: API schema
+  unsloth_fp8: "settings.resources.storage.caches.names.unslothFp8",
+  // biome-ignore lint/style/useNamingConvention: API schema
   hf_xet: "settings.resources.storage.caches.names.hfXet",
   // biome-ignore lint/style/useNamingConvention: API schema
   hf_assets: "settings.resources.storage.caches.names.hfAssets",
@@ -90,7 +94,7 @@ const HUB_INVENTORY_KEYS: ReadonlySet<CacheKey> = new Set<CacheKey>([
 
 type PurgeTarget = { kind: "bulk" } | { kind: "single"; key: CacheKey };
 
-/** The generic text says downloaded models are untouched, which is false for the model caches. */
+/** Model caches can't promise downloaded models are untouched. */
 export function singleClearDescriptionKeys(key: CacheKey): TranslationKey[] {
   const cost = OPT_IN_COST_KEYS[key];
   const spared: TranslationKey[] =
@@ -111,7 +115,18 @@ export function presentCaches(inventory: CacheInventory | null): CacheEntry[] {
     );
 }
 
-// A slow cache can answer from its last walk while it re-walks; ask again until every size is current.
+/** Rows keep their place while the details are open, even once emptied: else a double click on Clear hits the next cache. */
+export function keepRowOrder(
+  order: readonly CacheKey[],
+  entries: readonly CacheEntry[],
+): readonly CacheKey[] {
+  const added = entries.filter((entry) => !order.includes(entry.key));
+  return added.length > 0
+    ? [...order, ...added.map((entry) => entry.key)]
+    : order;
+}
+
+// A slow cache may answer from its last walk while re-walking, so ask again until every size is current.
 const FOLLOW_UP_MS = 2000;
 const FOLLOW_UP_LIMIT = 60;
 
@@ -121,10 +136,11 @@ export function useCacheStorage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [clearing, setClearing] = useState(false);
+  const [measured, setMeasured] = useState(0);
 
-  // Only the newest measurement installs itself; overlapping ones finish in any order.
   const latestRequest = useRef(0);
   const followUp = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rechecking = useRef(false);
 
   const cancelFollowUp = useCallback(() => {
     if (followUp.current !== null) clearTimeout(followUp.current);
@@ -143,17 +159,20 @@ export function useCacheStorage() {
   );
 
   const refresh = useCallback(
-    async (options: { refresh?: boolean } = {}, firstAttempt = 0) => {
+    async (options: CacheReadOptions = {}, firstAttempt = 0) => {
       cancelFollowUp();
-      // A follow-up only swaps in the newer sizes: no measuring state, and a failed one keeps the rows.
       const load = async (attempt: number) => {
         const request = ++latestRequest.current;
+        const full =
+          attempt === 0 && options.refresh === true && !options.group;
+        if (full) rechecking.current = true;
         if (attempt === 0) setLoading(true);
         try {
           const next = await loadCacheInventory(attempt === 0 ? options : {});
           if (request !== latestRequest.current) return;
           setInventory(next);
           setLoadError(null);
+          if (attempt === 0) setMeasured((count) => count + 1);
           scheduleFollowUp(
             next.refreshing && attempt < FOLLOW_UP_LIMIT,
             request,
@@ -167,6 +186,7 @@ export function useCacheStorage() {
               : t("settings.resources.storage.caches.measureFailed"),
           );
         } finally {
+          if (full) rechecking.current = false;
           if (attempt === 0 && request === latestRequest.current) {
             setLoading(false);
           }
@@ -177,16 +197,17 @@ export function useCacheStorage() {
     [t, cancelFollowUp, scheduleFollowUp],
   );
 
-  // Saving Models Folder bumps the inventory version; re-measure so rows match the new folder.
   const inventoryVersion = useInventoryVersion();
   const measuredVersion = useRef(inventoryVersion);
 
   useEffect(() => {
-    // A move forces a re-measure; the first load does not, since a cold walk costs seconds.
     const moved = measuredVersion.current !== inventoryVersion;
     measuredVersion.current = inventoryVersion;
-    void refresh(moved ? { refresh: true } : {});
-    // Leaving the page also drops a follow-up read still in flight.
+    // A pending full Recheck must stay full when replaced.
+    const changed: CacheReadOptions = rechecking.current
+      ? { refresh: true }
+      : { refresh: true, group: "models" };
+    void refresh(moved ? changed : {});
     return () => {
       latestRequest.current += 1;
       if (followUp.current !== null) clearTimeout(followUp.current);
@@ -204,6 +225,7 @@ export function useCacheStorage() {
     const request = ++latestRequest.current;
     try {
       const outcome = await purgeCaches(keys);
+      setMeasured((count) => count + 1);
       if (request === latestRequest.current) {
         setInventory(outcome.inventory);
         scheduleFollowUp(
@@ -213,7 +235,7 @@ export function useCacheStorage() {
         );
       }
       if (keys.some((key) => HUB_INVENTORY_KEYS.has(key))) {
-        // Our own bump is marked so the rows skip a cold walk for data they already hold.
+        // Marking our own bump avoids a cold re-walk.
         bumpInventoryVersion();
         measuredVersion.current = getInventoryVersion();
       }
@@ -247,6 +269,7 @@ export function useCacheStorage() {
     loading,
     loadError,
     clearing,
+    measured,
     entries,
     bulkKeys,
     reclaimable,
@@ -267,17 +290,18 @@ export function HuggingFaceCacheFolders({
   const t = useT();
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<CacheBreakdownEntry[] | null>(null);
+  const [rowsVersion, setRowsVersion] = useState(version);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!open) {
       return;
     }
     let current = true;
-    setRows(null);
-    setError(null);
     void loadCacheBreakdown(entry.key).then(
       (next) => {
         if (current) {
+          setError(null);
+          setRowsVersion(version);
           setRows(
             next.filter((row) => row.sizeBytes > 0 || row.deleteAllowed),
           );
@@ -293,13 +317,19 @@ export function HuggingFaceCacheFolders({
       current = false;
     };
   }, [open, entry.key, version]);
+  const toggle = () => {
+    setRows(null);
+    setError(null);
+    setOpen((value) => !value);
+  };
+  const outdated = disabled || rowsVersion !== version;
   return (
     <div className="mt-1 min-w-0">
       <Button
         variant="ghost"
         size="xs"
         aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        onClick={toggle}
       >
         {t(
           open
@@ -345,7 +375,7 @@ export function HuggingFaceCacheFolders({
                       <HfCacheModelClear
                         repoId={row.repoId}
                         cachePath={row.cachePath}
-                        disabled={disabled}
+                        disabled={outdated}
                       />
                     ) : entry.key === "npu_models" &&
                       row.deleteAllowed &&
@@ -354,7 +384,7 @@ export function HuggingFaceCacheFolders({
                         name={row.name}
                         checkpoint={row.checkpoint}
                         path={row.path}
-                        disabled={disabled}
+                        disabled={outdated}
                       />
                     ) : null}
                   </span>
@@ -381,6 +411,12 @@ export function CacheStorageRows({ cache }: { cache: CacheStorage }) {
   } = cache;
   const [expanded, setExpanded] = useState(false);
   const [target, setTarget] = useState<PurgeTarget | null>(null);
+  const [order, setOrder] = useState<readonly CacheKey[]>([]);
+  const nextOrder = expanded ? keepRowOrder(order, entries) : order;
+  if (nextOrder !== order) setOrder(nextOrder);
+  const rows = nextOrder.flatMap(
+    (key) => inventory?.caches.find((entry) => entry.key === key) ?? [],
+  );
   const runPurge = async (keys: readonly CacheKey[]) => {
     if (await cache.runPurge(keys)) setTarget(null);
   };
@@ -420,7 +456,10 @@ export function CacheStorageRows({ cache }: { cache: CacheStorage }) {
           variant="outline"
           size="sm"
           disabled={loading || clearing}
-          onClick={() => setExpanded((open) => !open)}
+          onClick={() => {
+            setOrder([]);
+            setExpanded((open) => !open);
+          }}
         >
           {expanded
             ? t("settings.resources.storage.caches.hideDetailsAction")
@@ -441,12 +480,12 @@ export function CacheStorageRows({ cache }: { cache: CacheStorage }) {
 
       {expanded ? (
         <div className="flex flex-col pb-2">
-          {entries.length === 0 ? (
+          {rows.length === 0 ? (
             <p className="py-2 text-xs text-muted-foreground">
               {t("settings.resources.storage.caches.empty")}
             </p>
           ) : (
-            entries.map((entry) => (
+            rows.map((entry) => (
               <div
                 key={entry.key}
                 className="flex flex-wrap items-start justify-between gap-2 border-t border-border/60 py-2.5"
@@ -504,7 +543,6 @@ export function CacheStorageRows({ cache }: { cache: CacheStorage }) {
                     {t("settings.resources.storage.caches.clearOneAction")}
                   </Button>
                 </div>
-                {/* Own line: inside the title column it widens it and wraps the controls below. */}
                 {entry.key === "hf_hub" ||
                 entry.key === "hf_datasets" ||
                 entry.key === "npu_models" ? (
@@ -539,7 +577,6 @@ export function CacheStorageRows({ cache }: { cache: CacheStorage }) {
             </Button>
             <Button
               variant="destructive"
-              // A failed measurement is the same hazard as one still running.
               disabled={loading || clearing || loadError !== null}
               onClick={() =>
                 void runPurge(

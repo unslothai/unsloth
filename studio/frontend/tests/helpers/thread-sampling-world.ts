@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Each scenario gets its own store module via the "?scenario=" query.
-// Register thread-sampling-resolver.mjs and the localStorage fake before importing.
+// Register the resolver and localStorage fake first.
 
 import { drainMockedTimers } from "./mock-timer-drain.ts";
 import { threadRows } from "./store-stubs/chat-history-storage.ts";
@@ -76,7 +75,7 @@ const EDITS: Record<string, { temperature: number; systemPrompt: string }> = {
 
 function qwenTable(thinkingOn: boolean, checkpoint: string) {
   const base = thinkingOn
-    ? { temperature: 0.6, topP: 0.95, topK: 20, minP: 0 }
+    ? { temperature: 1.0, topP: 0.95, topK: 20, minP: 0 }
     : { temperature: 0.7, topP: 0.8, topK: 20, minP: 0 };
   const lower = checkpoint.toLowerCase();
   return lower.includes("qwen3.5") || lower.includes("qwen3.6")

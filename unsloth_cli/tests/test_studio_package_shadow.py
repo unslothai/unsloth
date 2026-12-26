@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An install broken by an `update --local` from before #25350: the bare site-packages/studio must not hide the checkout."""
+"""An old `update --local` left a bare site-packages/studio that must not hide the checkout."""
 
 import subprocess
 import sys
@@ -13,7 +13,6 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 def _run(tmp_path, code, *, leftovers):
-    """Run *code* the way an editable install does: site-packages is searched before the checkout's finder."""
     site = tmp_path / "site-packages"
     site.mkdir()
     if leftovers:
@@ -58,7 +57,7 @@ sys.meta_path.append(EditableFinder)
 
 
 def test_the_leftovers_hide_the_checkout_without_the_cli(tmp_path):
-    # Guards the two tests below: if Python stopped behaving this way they would prove nothing.
+    # Control: without this the two tests below prove nothing.
     result = _run(tmp_path, "import studio.backend.utils", leftovers = True)
     assert "No module named 'studio.backend.utils'" in result.stderr
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Engine-specific bounds on operating-system-assigned HTTP ports."""
-
 from contextlib import nullcontext
 
 import pytest
@@ -56,8 +54,7 @@ def test_only_sglang_reserves_space_for_its_derived_port(
 
 
 def test_the_suite_hands_engines_ports_no_other_process_can_be_given():
-    """conftest keeps engine ports out of the ephemeral range: a port released there can be handed
-    to any bind(0) on the runner before the engine binds it, and that listener then answers /health."""
+    """A released ephemeral port can be taken by another bind(0), which then answers /health."""
     for _ in range(3):
         port = managed_engine._free_port()
         assert 21000 <= port < 31000, port
@@ -65,7 +62,6 @@ def test_the_suite_hands_engines_ports_no_other_process_can_be_given():
 
 @pytest.mark.parametrize("workers", [1, 4, 16, 40, 41, 64, 192, 512])
 def test_every_xdist_worker_gets_its_own_engine_port_block(engine_port_block, workers):
-    """A shared block lets one worker bind a port another just released and answer its /health."""
     taken = set()
     for index in range(workers):
         base, size = engine_port_block(index, workers)
@@ -79,7 +75,7 @@ def test_every_xdist_worker_gets_its_own_engine_port_block(engine_port_block, wo
 def test_a_replacement_xdist_worker_takes_the_crashed_workers_slot(
     engine_port_block, engine_port_slot_hooks, workers, crashed
 ):
-    """xdist names any crash's replacement gw<count>; it must take the dead worker's block, not a survivor's."""
+    """xdist names a crash replacement gw<count>; it must take the dead worker's block."""
     import types
 
     configure_node, node_down = engine_port_slot_hooks
@@ -105,7 +101,6 @@ def test_a_replacement_xdist_worker_takes_the_crashed_workers_slot(
 
 @pytest.mark.parametrize("workers", [2, 4, 16])
 def test_a_replacement_without_a_controller_slot_avoids_every_survivor(engine_port_block, workers):
-    """`pytest studio -n N` never loads the slot hooks on the controller, so gw<count> falls back to its id."""
     base, size = engine_port_block(workers, workers)
     for index in range(workers):
         other, other_size = engine_port_block(index, workers)

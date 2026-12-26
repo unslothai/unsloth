@@ -9,14 +9,12 @@ export interface SoleQuantTarget {
   key: string;
 }
 
-/** A null quant (including a failed read) keeps the row expandable. */
 export interface SoleQuantEntry<T> {
   key: string;
   quant: T | null;
 }
 
-/** Collapse only after a Hub-aware response verified every dependency. Counts quants on disk,
- *  not listed ones: a Hub answer lists every published quant. */
+/** Count quants on disk; the Hub lists every published one. */
 export function verifiedSoleHubVariant<
   T extends {
     downloaded?: boolean;
@@ -30,13 +28,11 @@ export function verifiedSoleHubVariant<
   dependenciesResolved: boolean,
 ): T | null {
   if (resolvedLocally || !dependenciesResolved) return null;
-  // A torn quant keeps the expander, where resume lives.
   if (variants.some((v) => v.partial === true)) return null;
   const downloaded = variants.filter((v) => v.downloaded === true);
   if (downloaded.length !== 1) return null;
   const sole = downloaded[0];
   if (sole.pending_drafter_filename) return null;
-  // Only the expander carries the update action.
   if (sole.update_available === true) return null;
   return sole;
 }
@@ -49,7 +45,7 @@ export function soleQuantKey(
   return `${version ?? ""}::${localSource ?? ""}::${fingerprint}`;
 }
 
-/** Includes download state: a sibling cancelled before any file landed moves neither bytes nor mtime. */
+/** Download state matters: a cancelled sibling may change no bytes or mtime. */
 export function soleQuantFingerprint(repo: {
   size_bytes?: number;
   last_modified?: number;
@@ -85,7 +81,6 @@ export function partitionSoleQuants<T>(
   return { quants, pending, stale };
 }
 
-/** Each repo is read once per key; a read whose repo moved on is dropped, not committed. */
 export function createSoleQuantReader<T>({
   workers,
   read,
@@ -129,7 +124,7 @@ export function createSoleQuantReader<T>({
   };
 }
 
-/** Compares fingerprints, never keys: dropping a listing bumps the key's cache version. */
+/** Compare fingerprints, not keys: dropping a listing bumps its key. */
 export function takeDriftedRepos(
   targets: readonly SoleQuantTarget[],
   seen: Map<string, string>,

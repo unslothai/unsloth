@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image: one pass over the text encoder reads the prompts of every request and queued job that waits.
-
-Each new prompt copies (or reads from disk) the whole 27 GB encoder. Here every decoder layer also runs the other
-known prompts before its weights leave, each as its own batch-1 call, so the embeddings are those of its own encode;
-the prompt cache keeps them for their own render. ``UNSLOTH_H3_IMAGE_SHARED_ENCODE=0`` turns it off.
-"""
+"""One encoder pass also encodes waiting prompts, each as its own batch-1 call."""
 
 from __future__ import annotations
 
@@ -21,16 +16,14 @@ from loggers import get_logger
 logger = get_logger(__name__)
 
 ENV = "UNSLOTH_H3_IMAGE_SHARED_ENCODE"
-# Bounds what the request being rendered computes for the others before its own first step.
 MAX_PROMPTS = 7
 MAX_TOKENS = 2048
 ENCODER_LAYERS = 50
 CALL_PROMPTS_ATTR = "_unsloth_h3_call_prompts"
 
-# Cancel event of a request that waits for the slot -> its prompts, in arrival order.
+# Cancel event of a waiting request -> its prompts, in arrival order.
 _WAITING: "dict[threading.Event, tuple]" = {}
 _LOCK = threading.Lock()
-# The image queue's waiting prompts, next first. A job reaches the line above only once it runs.
 _queued: Callable[[], Sequence[str]] = tuple
 
 
@@ -40,7 +33,7 @@ def enabled() -> bool:
 
 @contextmanager
 def waiting(cancel: threading.Event, prompts: Sequence[Any]) -> Iterator[None]:
-    """Around the wait for the slot of a text-only request, which calls ``withdraw`` once it has it."""
+    """The request must call ``withdraw`` once it has the slot."""
     announce(cancel, prompts)
     try:
         yield
@@ -49,8 +42,6 @@ def waiting(cancel: threading.Event, prompts: Sequence[Any]) -> Iterator[None]:
 
 
 def forgets_call_prompts(call: Callable) -> Callable:
-    """The pipe outlives the call: it must not keep the call's prompts."""
-
     @functools.wraps(call)
     def wrapped(self: Any, *args: Any, **kwargs: Any) -> Any:
         try:
@@ -74,7 +65,6 @@ def withdraw(cancel: threading.Event) -> None:
 
 
 def read_queue(prompts: Callable[[], Sequence[str]]) -> None:
-    """``prompts`` is called on the render's thread."""
     global _queued
     _queued = prompts
 
@@ -91,7 +81,6 @@ def _waiting_prompts() -> list:
 
 
 def encoder_moves(pipe: Any) -> bool:
-    """Whether an encode copies encoder weights to the card: nothing to share where every layer stays on it."""
     plan = getattr(pipe, "_unsloth_h3_plan", None)
     if getattr(pipe, "_unsloth_h3_te_loader", None) is not None:
         layers = int(getattr(plan, "te_resident_layers", 0) or 0)
@@ -116,15 +105,12 @@ class _Peer:
 
 
 class SharedEncode:
-    """The prompts read beside one encode of ``prompt``: built before the encoder is loaded, filled once it is, as the
-    line fills up again meanwhile."""
-
     def __init__(self, pipe: Any, prompt: str) -> None:
         from .diffusion_batch_idle_race import racing
         from .diffusion_prompt_cache import fresh_only
 
         self.peers: list = []
-        self.dropped = False  # this prompt's own encode failed while others were read beside it
+        self.dropped = False
         self._pipe = pipe
         self._encode = getattr(pipe, "encode_prompt", None)
         is_cached = getattr(self._encode, "is_cached", None)
@@ -166,7 +152,6 @@ class SharedEncode:
 
     @contextmanager
     def beside(self, encoder: Any, processor: Any, layer: int, device: Any) -> Iterator[None]:
-        """Each of the first ``layer`` decoder layers of the encode inside also runs the peers, on the same upload."""
         layers = getattr(getattr(encoder.model, "language_model", None), "layers", None)
         try:
             if layers is not None and len(layers) >= layer:
@@ -202,7 +187,7 @@ class SharedEncode:
             self._give_up(exc)
 
     def store(self, device: Any) -> None:
-        """Embeddings to the prompt cache on the denoiser's ``device``, once the encoder left."""
+        """Call once the encoder has left the card."""
         import torch
 
         from .diffusion_minimax_h3_image import H3_IMAGE_TEXT_TAG
@@ -210,7 +195,7 @@ class SharedEncode:
         put = getattr(self._encode, "store", None)
         if not self.peers or not callable(put):
             return
-        wanted, stored = set(self._known()), 0  # not of a request that was stopped meanwhile
+        wanted, stored = set(self._known()), 0
         try:
             for peer in self.peers:
                 if peer.prompt in wanted:
@@ -226,8 +211,6 @@ class SharedEncode:
 
 
 class _FirstLayer(Exception):
-    """Carries a prompt's inputs of the first decoder layer out of the encoder's forward."""
-
     def __init__(self, args: tuple, kwargs: dict) -> None:
         super().__init__("first decoder layer reached")
         self.inputs = (args, kwargs)
@@ -236,8 +219,7 @@ class _FirstLayer(Exception):
 def _first_layer_inputs(
     encoder: Any, processor: Any, layers: Any, ids: list, layer: int, device: Any
 ) -> tuple:
-    """``(args, kwargs)`` the encoder calls its first decoder layer with; every later layer gets the same but for the
-    hidden states (text only). A stand-in takes the layer's place, so no weights move."""
+    """Returns the first decoder layer's (args, kwargs); later layers differ only in hidden states (text only)."""
     import torch
 
     from .diffusion_minimax_h3_image import qwen3vl_hidden_state

@@ -13,8 +13,6 @@ import {
 
 import { readSrc } from "./helpers/kit.ts";
 
-/** A failed lazy Streamdown chunk must degrade to the same characters, not crash the app. */
-
 const FENCE_BODY = [
   "def score(rows, cap):",
   "    total = 0.0",
@@ -55,7 +53,6 @@ test("the degraded fence keeps every character and every blank line", () => {
 });
 
 test("a fence that is still arriving degrades too", () => {
-  // The chunk is fetched while the fence is still open.
   const fallback = markdownBlockFallback("```python\n" + FENCE_BODY);
 
   assert.equal(
@@ -132,7 +129,7 @@ test("an empty fence degrades to nothing, not to its own closing backticks", () 
 });
 
 test("an opening fence the reply ends on is still a fence", () => {
-  // The parser reads an unterminated opener as an empty code block, so this is reachable.
+  // The parser reads an unterminated opener as an empty code block.
   for (const [content, language] of [
     ["```python", "python"],
     ["```", null],
@@ -171,7 +168,6 @@ test("a backtick anywhere in the info string disqualifies the opener", () => {
 });
 
 test("a tilde fence may carry backticks in its info string", () => {
-  // The restriction applies only to backtick fences.
   const fallback = markdownBlockFallback("~~~py`ok\nabc\n~~~");
 
   assert.equal(fallback.text, "abc");
@@ -312,7 +308,6 @@ function wrappersAround(tag: string): string[][] {
 const INNER_BOUNDARY = "MarkdownRendererBoundary";
 
 test("no Block renders outside the renderer boundary", () => {
-  /* Every Block site, including the unclosed streaming fence, must sit inside the inner boundary. */
   const sites = wrappersAround("Block");
   assert.ok(sites.length > 0, "no <Block> is rendered at all");
   const unguarded = sites.filter((open) => !open.includes(INNER_BOUNDARY));
@@ -324,7 +319,6 @@ test("no Block renders outside the renderer boundary", () => {
 });
 
 test("a failed renderer does not take the block's controls with it", () => {
-  /* Controls must be siblings of the boundary that catches Block, not descendants. */
   for (const control of ["CodeBlockActions", "MermaidCopyButton"]) {
     const sites = wrappersAround(control);
     assert.ok(sites.length > 0, `${control} is not rendered at all`);
@@ -347,7 +341,6 @@ test("a failed renderer does not take the block's controls with it", () => {
 });
 
 test("the whole-block boundary is still the catch-all above them", () => {
-  // The inner boundary narrows what is replaced, never what is caught.
   assert.ok(
     wrappersAroundBlockContent().includes("MarkdownBlockBoundary"),
     "the outer boundary no longer wraps the block, so narrowing the inner one narrowed the coverage too",

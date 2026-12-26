@@ -13,7 +13,7 @@ const sttDeviceApi = readSrc("features/settings/api/stt-device.ts");
 const root = readSrc("app/routes/__root.tsx");
 
 test("changing the dictation device releases only this tab's model", () => {
-  // Unscoped, the unload can tear down a model this tab never owned.
+  // Unscoped unload can drop a model this tab never owned.
   assert.match(
     voiceTab,
     /void unloadSttModel\(sttEngineFor\(sttModel\), sttModel, \{\s*wait: false,\s*\}\)/,
@@ -21,7 +21,7 @@ test("changing the dictation device releases only this tab's model", () => {
 });
 
 test("switching device never kills a transcription being decoded", () => {
-  // The default drains for 30s and then releases, discarding the recording.
+  // The default drains 30s, then releases, dropping the recording.
   assert.match(voiceTab, /wait: false/);
   assert.match(adapter, /if \(options\?\.wait === false\) params\.set\("wait", "false"\)/);
 });
@@ -35,7 +35,6 @@ test("the unload API still takes the engine and model that scoping needs", () =>
 });
 
 test("the device preference travels with every load and transcribe", () => {
-  // An omitted device reads as "no opinion", so the setting never applies.
   assert.match(adapter, /device: resolvedDevice/);
   assert.match(
     adapter,

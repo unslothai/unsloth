@@ -1,5 +1,5 @@
-"""Regression test for unsloth#4202: detect missing torchvision so the loader can
-surface the real cause instead of a misleading collator error."""
+# SPDX-License-Identifier: AGPL-3.0-only
+"""unsloth#4202: report missing torchvision."""
 
 import importlib.util
 from unittest import mock

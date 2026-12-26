@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Numerical and lifecycle tests for the eager speedup patches against real diffusers 0.38 modules."""
-
 from __future__ import annotations
 
 import pytest
@@ -87,14 +85,13 @@ def test_patched_matches_original(cls, device, dtype):
     with torch.inference_mode():
         got = _first(_call(cls, m, args))
 
-    # The fused ops are FMA-based (addcmul) / fused (F.rms_norm): within ~1 ULP of the stock mul+add and more accurate, but not bit-identical in fp32.
+    # addcmul and F.rms_norm differ from stock by ~1 ULP in fp32.
     atol, rtol = (1e-5, 1e-4) if dtype == torch.float32 else (8e-3, 8e-3)
     torch.testing.assert_close(got, ref, atol = atol, rtol = rtol)
 
 
 def test_rmsnorm_mixed_dtype_falls_back():
-    """fp32 activations into a bf16-weight RMSNorm: diffusers reduces variance in fp32 from
-    the original tensor, so the fused path must FALL BACK (identical output, not divergent)."""
+    """diffusers reduces variance in fp32 from the original tensor, so this must fall back."""
     m = RMSNorm(D, eps = 1e-6, elementwise_affine = True).to(torch.bfloat16).eval()
     x = torch.randn(B, S, D, dtype = torch.float32)
     with torch.inference_mode():
@@ -106,8 +103,7 @@ def test_rmsnorm_mixed_dtype_falls_back():
 
 
 def test_rmsnorm_tuple_dim_falls_back():
-    """diffusers RMSNorm always reduces the LAST dim even for a tuple `dim`; F.rms_norm
-    would reduce all of them, so a multi-dim `dim` must FALL BACK to the original."""
+    """diffusers RMSNorm reduces only the last dim; F.rms_norm would reduce all."""
     m = RMSNorm((2, D), eps = 1e-6, elementwise_affine = True).eval()
     x = torch.randn(B, 2, D)
     with torch.inference_mode():
@@ -142,8 +138,6 @@ def test_kill_switch_disables_patches(monkeypatch):
 
 
 def test_signature_guard_skips_changed_class(monkeypatch):
-    """A diffusers class whose forward signature differs must be left untouched."""
-
     class WeirdRMS(nn.Module):
         def forward(self, x, extra):
             return x
@@ -176,7 +170,7 @@ def test_no_graph_break_under_fullgraph():
     m = Block().to("cuda", torch.bfloat16).eval()
     x = torch.randn(B, S, D, device = "cuda", dtype = torch.bfloat16)
     cond = torch.randn(B, COND, device = "cuda", dtype = torch.bfloat16)
-    compiled = torch.compile(m, fullgraph = True)  # raises if a graph break occurs
+    compiled = torch.compile(m, fullgraph = True)
     with torch.inference_mode():
         out = compiled(x, cond)
     assert out.shape == (B, S, D)

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Loss is recorded, never asserted: with num_iterations=1 and beta=0.0 it is zero by construction."""
+"""Loss is never asserted: num_iterations=1 and beta=0.0 make it zero by construction."""
 
 from __future__ import annotations
 
@@ -42,7 +42,6 @@ def _log(msg: str) -> None:
 
 
 def _texts(completions) -> list[str]:
-    """TRL hands completions back as plain strings or as chat turns."""
     out = []
     for completion in completions:
         if isinstance(completion, str):
@@ -54,20 +53,17 @@ def _texts(completions) -> list[str]:
     return out
 
 
-# len/(len+SCALE) never saturates and is 0.5 at SCALE characters.
 _LENGTH_SCALE = 200.0
 
 
 def reward_length(completions, **kwargs) -> list[float]:
-    """A length cap saturated every completion at 1.0 and zeroed reward_std; this curve never saturates."""
+    """A length cap saturates and zeroes reward_std; this never does."""
     texts = _texts(completions)
     SEEN_COMPLETIONS.append(texts)
     return [len(t) / (len(t) + _LENGTH_SCALE) for t in texts]
 
 
 def reward_digit(completions, **kwargs) -> list[float]:
-    """A second reward of different shape, so one broken reward function can't pass for broken
-    generation."""
     return [1.0 if any(c.isdigit() for c in t) else 0.0 for t in _texts(completions)]
 
 
@@ -85,7 +81,6 @@ def memory() -> dict:
 
 
 def vllm_facts() -> dict:
-    """Recorded before the engine is built, so a crash in construction still reports what was attempted."""
     facts: dict = {"env_override": os.environ.get("VLLM_ATTENTION_BACKEND")}
     try:
         import vllm
@@ -100,7 +95,7 @@ def vllm_facts() -> dict:
         facts["capability"] = str(current_platform.get_device_capability())
     except Exception as exc:  # noqa: BLE001
         facts["platform_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
-    # The backend enum moved between releases; xformers is expected missing at this version.
+    # The backend enum moved between vllm releases.
     for path in (
         "vllm.attention.backends.registry",
         "vllm.attention.selector",
@@ -139,7 +134,7 @@ def build_dataset(rows: list[dict]):
 
 
 def train(args, report: dict | None = None) -> dict:
-    """Facts are written to report as soon as known, so a crash cannot erase that the engine was built."""
+    """Write facts to report early so a crash cannot erase them."""
     import torch
     from unsloth import FastLanguageModel
 
@@ -163,7 +158,7 @@ def train(args, report: dict | None = None) -> dict:
     record("load_seconds", round(time.time() - t0, 1))
     record("engine_built", True)
 
-    # The base model ships no chat template and TRL raises without one; set a minimal ChatML one.
+    # TRL raises without a chat template, and the base model ships none.
     if not getattr(tokenizer, "chat_template", None):
         tokenizer.chat_template = (
             "{% for message in messages %}"
@@ -234,7 +229,7 @@ def train(args, report: dict | None = None) -> dict:
         train_dataset = dataset,
     )
 
-    # Fingerprint before training: under fp16 every step can be skipped while metrics still log.
+    # Under fp16 every step can be skipped while metrics still log.
     adapter_before = adapter_fingerprint(model)
     _log(f"adapter before training: {json.dumps(adapter_before)}")
 
@@ -270,8 +265,7 @@ def train(args, report: dict | None = None) -> dict:
     result["memory_peak"] = memory()
     _log(f"trained in {result['train_seconds']}s; log {json.dumps(result['log_history'])[:1500]}")
 
-    # fast_generate is a separate path from the trainer's rollouts, and the trained LoRA reaches
-    # it only via save_lora + load_lora; generating with None would not test adapter transfer.
+    # fast_generate gets the trained LoRA only via save_lora + load_lora.
     lora_state: dict = {"requested": True, "applied": False}
     lora_request = None
     try:
@@ -307,7 +301,6 @@ def train(args, report: dict | None = None) -> dict:
 
 
 def failures_for(result: dict, args) -> list[str]:
-    """The GRPO assertions. See this file's docstring for why not the loss."""
     failures: list[str] = []
     history = result.get("log_history") or []
     # train() appends a summary entry with no loss, which is not a step.
@@ -354,8 +347,6 @@ def failures_for(result: dict, args) -> list[str]:
     if len(metrics) != args.max_steps:
         failures.append(f"expected {args.max_steps} logged steps, got {len(metrics)}")
 
-    # Under fp16 steps can be skipped while metrics still log, and an empty grad_norm list must not
-    # pass. See training_evidence.py.
     update = update_verdict(metrics, result.get("adapter_update"))
     if update["verdict"] == "not_applied":
         failures.append(
@@ -371,7 +362,6 @@ def failures_for(result: dict, args) -> list[str]:
             f"text either way."
         )
     elif update["verdict"] != "applied":
-        # Any unknown verdict fails rather than passing silently.
         failures.append(
             f"whether the optimizer applied anything could not be established: "
             f"{update['detail']}. Every other number this leg reports is produced "
@@ -395,13 +385,13 @@ def failures_for(result: dict, args) -> list[str]:
 
 
 def make_libcuda_linkable() -> dict:
-    """Kaggle has libcuda.so.1 but no libcuda.so, so -lcuda fails; LIBRARY_PATH avoids a symlink."""
+    """Kaggle lacks libcuda.so, so -lcuda fails; LIBRARY_PATH avoids a symlink."""
     facts: dict = {"needed": False, "applied": False}
     try:
         import ctypes.util
         import subprocess
 
-        # Only directories flashinfer passes with -L; the compat dir is not on the link line.
+        # Only flashinfer's -L directories; the compat dir is not on the link line.
         link_dirs = ["/usr/local/cuda/lib64", "/usr/local/cuda/lib64/stubs"]
         for d in link_dirs:
             if os.path.exists(os.path.join(d, "libcuda.so")):
@@ -425,7 +415,6 @@ def make_libcuda_linkable() -> dict:
             found = ctypes.util.find_library("cuda")
             real = found if found and os.path.exists(found) else None
         if real is None:
-            # The compat tree is useless as a -L target but fine as a symlink target.
             for candidate in (
                 "/usr/local/cuda/compat/libcuda.so",
                 "/usr/local/cuda/compat/libcuda.so.1",
@@ -462,16 +451,14 @@ def main() -> int:
     ap.add_argument("--num-generations", type = int, default = 4)
     ap.add_argument("--lora-rank", type = int, default = 32)
     ap.add_argument("--gpu-memory-utilization", type = float, default = 0.9)
-    # The notebook uses False: 16-bit weights plus engine plus trainer on a 16GB card.
     ap.add_argument("--load-in-4bit", dest = "load_in_4bit", action = "store_true", default = False)
     ap.add_argument("--no-load-in-4bit", dest = "load_in_4bit", action = "store_false")
     ap.add_argument("--probe", action = "store_true", help = "record everything, assert nothing")
-    # Illegal memory accesses surface at the next synchronising CUDA call, not the faulting kernel.
     ap.add_argument("--cuda-launch-blocking", action = "store_true")
     args = ap.parse_args()
 
     if args.cuda_launch_blocking:
-        # Must precede the first `import torch`, before any CUDA context.
+        # Must precede the first `import torch`.
         os.environ["CUDA_LAUNCH_BLOCKING"] = "1"
         os.environ["TORCH_USE_CUDA_DSA"] = "1"
 

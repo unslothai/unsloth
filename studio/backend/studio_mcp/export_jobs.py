@@ -20,7 +20,6 @@ CAPACITY = 64
 class ExportJob(job_store.Job):
     kind: str = "export"
     format: str = ""
-    # The op id sent with the step in flight; cancel stops the worker only while that op runs.
     op_id: Optional[str] = None
     output: Optional[str] = None
 

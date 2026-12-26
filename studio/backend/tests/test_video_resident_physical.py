@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""The streamed-DiT residency fit on a driver that backs an over-full card with shared system memory (Windows, WSL2).
-
-Numbers are LTX-2.5 INT8 streamed on an RTX 5090 (32607 MiB, WSL2): before the third render the fit read free 0 and
-11182 MiB of unused cache beside 16753 MiB resident and an 8956 MiB floor (36891 MiB reserved on the card), counted the
-whole cache as room and kept 21583 MiB resident; that render took 606 s in shared memory.
-"""
+"""Streamed-DiT residency fit where an over-full card spills into shared system memory (Windows, WSL2)."""
 
 from __future__ import annotations
 
@@ -32,7 +27,7 @@ def test_cache_past_the_card_is_not_room():
         free_mib = 0, total_mib = TOTAL, reserved_mib = reserved, unused_mib = UNUSED
     )
     assert phys == UNUSED - (reserved - TOTAL)
-    # nothing spilled (native Linux, or a card with room): the whole cache counts, as before
+    # Nothing spilled: the whole cache counts.
     assert (
         vr.physical_unused_mib(free_mib = 4000, total_mib = TOTAL, reserved_mib = 20000, unused_mib = 3000)
         == 3000
@@ -80,7 +75,6 @@ def test_a_spilled_cache_is_emptied_and_never_counted(card, monkeypatch):
     seen = _fit_reading(monkeypatch)
     assert card["empties"] == 1
     assert seen["unused_cache_mib"] == 0
-    # what is left on the card beside the floor and the resident groups
     assert seen["free_mib"] == TOTAL - OTHERS - FLOOR - RESIDENT
     room = vr.measured_room_mib(
         free_mib = seen["free_mib"],
@@ -88,7 +82,6 @@ def test_a_spilled_cache_is_emptied_and_never_counted(card, monkeypatch):
         resident_mib_now = RESIDENT,
         peak_extra_mib = 4599,
     )
-    # the fit no longer grows the resident set past the card (it kept 21583 MiB on main)
     assert room < RESIDENT
 
 

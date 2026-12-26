@@ -76,6 +76,7 @@ function remoteSync(
       const cancelled = false;
       const THREAD_READ_TIMEOUT_MS = 8000;
       const forgetThreadReads = () => {};
+    const adoptChatMaxTokens = () => {};
       ${source.slice(0, boundary)}
       return () => syncRemote({ key: THREAD_SETTINGS_REVISION_KEY });
     })()`),
@@ -284,6 +285,7 @@ function mountUnpaired(
     const [unsentTemporary, isThreadIncognito, forgetUnsentTemporaryChat] = [false, () => false, () => {}];
     const CHAT_HISTORY_UPDATED_EVENT = "history";
     const forgetThreadReads = () => {};
+    const adoptChatMaxTokens = () => {};
     ${source}
   })()`),
   )({

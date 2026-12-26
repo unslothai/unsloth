@@ -1,25 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Not a shell: quotes and backslashes exist only so a template or grammar can hold spaces. */
-
-// Hoisted: these run per token, and biome flags a literal in a hot path.
 const NEEDS_QUOTING = /[\s"'\\]/;
 const DOUBLE_QUOTE_ESCAPES = /(["\\$`])/g;
 const DIGIT = /[0-9]/;
 const UNDERSCORE = /_/g;
-/** What an unquoted backslash can usefully escape: parseExtraArgs's separators, quotes, itself. */
 const ESCAPABLE_UNQUOTED = /[ \t\r\n"'\\]/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: mirroring the backend's own check
-// Same rule as CONTROL_IN_ARGV below and the backend's check.
 const CONTROL_CHARACTERS = /[\u0000-\u0008\u000b-\u001f]/;
 const INTEGER = /^-?[0-9]+$/;
-/** C0 controls except tab and newline, matching backend _has_control_characters. */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: that is exactly what this finds
 const CONTROL_IN_ARGV = /[\u0000-\u0008\u000B-\u001F]/;
 
-/** Walks the string because a class would match both halves of a valid pair; only unpaired
- *  surrogates are refused, as Popen does. */
 function isUnusableInArgv(token: string): boolean {
   if (CONTROL_IN_ARGV.test(token)) {
     return true;
@@ -47,7 +39,6 @@ export const EXTRA_ARGS_MAX_TOKENS = 256;
 
 const TWO_VALUE_FLAGS = new Set(["--control-vector-layer-range"]);
 
-/** Newer llama.cpp writes the scale into the value, older took a separate token; allowed, not required. */
 const OPTIONAL_SECOND_VALUE_FLAGS = new Set([
   "--lora-scaled",
   "--control-vector-scaled",
@@ -56,20 +47,17 @@ const OPTIONAL_SECOND_VALUE_FLAGS = new Set([
 export type ExtraArgsParse = {
   tokens: string[];
   unterminatedQuote: '"' | "'" | null;
-  /** Quoted token indices: `--chat-template '- hello'` must not read the value as a flag. */
   quotedIndices: ReadonlySet<number>;
-  /** Tokens that lost an unquoted backslash before an ordinary character, as `C:\Users` does. */
   droppedBackslashIndices: ReadonlySet<number>;
 };
 
-/** Port of CPython list2cmdline (used by Popen): backslash runs before a quote double. */
+/** Port of CPython list2cmdline, which Popen uses. */
 export function windowsCommandLength(tokens: readonly string[]): number {
   const result: string[] = [];
   for (const token of tokens) {
     if (result.length > 0) {
       result.push(" ");
     }
-    // Quoted only for whitespace or emptiness, as CPython does.
     const needQuote = token.includes(" ") || token.includes("\t") || token === "";
     if (needQuote) {
       result.push('"');
@@ -94,7 +82,6 @@ export function windowsCommandLength(tokens: readonly string[]): number {
     }
     if (backslashes > 0) {
       result.push("\\".repeat(backslashes));
-      // Again inside quotes, or the run would escape the closing one.
       if (needQuote) {
         result.push("\\".repeat(backslashes));
       }
@@ -106,8 +93,7 @@ export function windowsCommandLength(tokens: readonly string[]): number {
   return result.join("").length;
 }
 
-/** Only "=" and attached shorts like -np8 carry a value; the folded name must not be compared.
- *  Mirrors _value_is_attached. */
+// Mirrors _value_is_attached in llama_server_args.py.
 function valueIsAttached(token: string, flag: string): boolean {
   const raw = token.trim();
   if (raw.includes("=")) {
@@ -127,8 +113,7 @@ function takesNextToken(
   return next !== undefined && extraArgFlagName(next) === null;
 }
 
-/** Mirrors drop_managed_flags so an install upgraded across a denylist change still loads; a flag
- *  never outlives its value (an orphan reads as the model path). */
+/** Mirrors drop_managed_flags: an orphaned value reads as the model path. */
 export function sanitizeStoredExtraArgs(
   tokens: readonly string[],
   managed: ReadonlySet<string>,
@@ -168,9 +153,7 @@ export function sanitizeStoredExtraArgs(
     }
     kept.push(token);
   }
-  // Drop shapes validate_extra_args refuses outright: ownerless tokens and half-written two-value options.
   let bounded = dropUnvalidatableTokens(dropUnusableValues(kept));
-  // Shed from the tail with the host's limits (Windows takes 24 KiB, not 32).
   const maxBytes = limits?.maxBytes || EXTRA_ARGS_MAX_BYTES;
   const commandBudget = limits?.windowsCommandBudget ?? 0;
   const overBounds = (): boolean =>
@@ -181,17 +164,15 @@ export function sanitizeStoredExtraArgs(
     bounded.pop();
     const last = bounded[bounded.length - 1];
     const lastFlag = last === undefined ? null : extraArgFlagName(last);
-    // extraArgFlagName folds underscores, so check attachment rather than the normalized spelling.
+    // extraArgFlagName folds underscores, so check attachment, not spelling.
     if (last !== undefined && lastFlag !== null && !valueIsAttached(last, lastFlag)) {
       bounded.pop();
     }
-    // Re-applied after every cut, as the backend re-validates.
     bounded = dropUnvalidatableTokens(dropUnusableValues(bounded));
   }
   return bounded;
 }
 
-/** Removes flags whose value the backend parsers refuse (a 400), keeping the rest of a legacy list. */
 function dropUnusableValues(tokens: readonly string[]): string[] {
   const out: string[] = [];
   let skipNext = false;
@@ -218,7 +199,7 @@ function dropUnusableValues(tokens: readonly string[]): string[] {
     const minimum = INTEGER_VALUE_MINIMUM[flag];
     const unusable =
       missing ||
-      // false: a stored list's mode is unknown, so drop only what no mode can run.
+      // A stored list's mode is unknown, so drop only what no mode can run.
       (RATIO_VALUE_FLAGS.has(flag) &&
         ratioValueProblem(flag, value, false) !== null) ||
       (INTEGER_VALUE_FLAGS.has(flag) &&
@@ -229,13 +210,11 @@ function dropUnusableValues(tokens: readonly string[]): string[] {
       out.push(token);
       continue;
     }
-    // The value goes too, or llama-server reads it as a model path.
     skipNext = !attached && !missing;
   }
   return out;
 }
 
-/** Drops ownerless tokens (read as model path) and incomplete two-value options. */
 function dropUnvalidatableTokens(tokens: readonly string[]): string[] {
   const out: string[] = [];
   let pending = 0;
@@ -251,7 +230,6 @@ function dropUnvalidatableTokens(tokens: readonly string[]): string[] {
     droppedOwes = 0;
     if (flag === null) {
       if (pending <= 0) {
-        // Matches drop_managed_flags.
         continue;
       }
       pending -= 1;
@@ -268,14 +246,13 @@ function dropUnvalidatableTokens(tokens: readonly string[]): string[] {
       out.length = ownerAt;
     }
     if (token.includes("=")) {
-      // llama.cpp looks up the whole token, so "--top-k=20" is an unknown option.
+      // llama.cpp treats "--top-k=20" as an unknown option.
       pending = 0;
       twoValuePending = 0;
       ownerAt = -1;
       continue;
     }
     if (token !== token.trim()) {
-      // Padding is part of the looked-up token; drop its value too or it becomes positional.
       droppedOwes = valueIsAttached(token, flag) ? 0 : 1;
       pending = 0;
       twoValuePending = 0;
@@ -363,15 +340,13 @@ const SETTING_FLAGS: [(keyof PerModelConfig)[], string[]][] = [
   ],
 ];
 
-// Unset values that are not null; a flag is then the only way the setting was saved.
 const SETTING_DEFAULTS: Partial<PerModelConfig> = {
   tensorParallel: false,
   reasoningBudget: -1,
   reasoningBudgetMessage: "",
 };
 
-/** Mirrors strip_args_shadowed_by: llama-server is last-wins, so these flags would beat the saved
- *  setting. A context flag equal to the setting stays: it opts out of the memory fit. */
+/** Mirrors strip_args_shadowed_by; a context flag equal to the setting stays: it opts out of memory fit. */
 export function dropShadowedExtraArgs(
   tokens: readonly string[],
   config: PerModelConfig,
@@ -387,7 +362,6 @@ export function dropShadowedExtraArgs(
   return dropManagedExtraArgs(tokens, new Set(shadowed));
 }
 
-/** Newlines separate like spaces, so each flag may sit on its own line. */
 export function parseExtraArgs(input: string): ExtraArgsParse {
   const tokens: string[] = [];
   const quotedIndices = new Set<number>();
@@ -416,7 +390,6 @@ export function parseExtraArgs(input: string): ExtraArgsParse {
       continue;
     }
 
-    // Backslash is literal inside single quotes, which keeps '\d' usable in a grammar.
     if (ch === "\\" && quote !== "'" && i + 1 < input.length) {
       const next = input[i + 1];
       if (quote === '"' && !['"', "\\", "$", "`", "\n"].includes(next)) {
@@ -424,7 +397,7 @@ export function parseExtraArgs(input: string): ExtraArgsParse {
         started = true;
         continue;
       }
-      // Line continuation; leave `started` alone or the next line's indent emits an empty token.
+      // Leave `started` alone, or the next indent emits an empty token.
       if (next === "\n") {
         i += 1;
         continue;
@@ -440,7 +413,6 @@ export function parseExtraArgs(input: string): ExtraArgsParse {
 
     if (quote === null && (ch === '"' || ch === "'")) {
       quote = ch;
-      // An empty quoted string is still a token.
       started = true;
       currentQuoted = true;
       continue;
@@ -469,7 +441,7 @@ export function parseExtraArgs(input: string): ExtraArgsParse {
   };
 }
 
-/** Must round-trip: quote only what needs it, or each reopen adds escaping. */
+/** Must round-trip, or each reopen adds escaping. */
 export function formatExtraArgs(
   tokens: readonly string[] | null | undefined,
 ): string {
@@ -492,7 +464,7 @@ export function formatExtraArgs(
     .join(" ");
 }
 
-/** Mirrors `_flag_name`. */
+// Mirrors _flag_name in llama_server_args.py.
 export function extraArgFlagName(token: string): string | null {
   const trimmed = token.trim();
   if (!trimmed.startsWith("-") || trimmed === "-" || trimmed === "--") {
@@ -506,7 +478,7 @@ export function extraArgFlagName(token: string): string | null {
   if (name.startsWith("--")) {
     name = name.replace(UNDERSCORE, "-");
   }
-  // Attached `-np8` normalises to `-np`, or a denied flag slips through. Mirrors _flag_name.
+  // Attached `-np8` normalises to `-np`, or a denied flag slips through.
   if (name.length > 3 && name.startsWith("-np")) {
     const suffix = name.slice(3);
     if (
@@ -530,8 +502,6 @@ export function extraArgFlags(tokens: readonly string[]): string[] {
   return [...seen];
 }
 
-// Kept here: the node test harness has no bundler, so a tested helper cannot import a sibling.
-
 import type { LlamaFlagCatalog } from "../api/llama-flags";
 import type { PerModelConfig } from "./per-model-config";
 import { currentEnglishMessages } from "../../../i18n/english.ts";
@@ -553,7 +523,6 @@ const enTranslate: ExtraArgsTranslate = (key, values = {}) => {
   );
 };
 
-/** `error` blocks the load, `warning` is unverifiable, `note` is correct usage worth stating. */
 export type ExtraArgsDiagnostic = {
   level: "error" | "warning" | "note";
   message: string;
@@ -569,14 +538,12 @@ function diagnostic(
   return { level, message: format(enTranslate), format };
 }
 
-/** Hard-coded since the backend always denies these, even before the async catalogue loads. */
 const MANAGED_CONTROL_FLAGS: Record<string, TranslationKey> = {
   "--parallel": "modelConfigPage.parallel.label",
   "--n-parallel": "modelConfigPage.parallel.label",
   "-np": "modelConfigPage.parallel.label",
 };
 
-/** The backend appends these last and reconciles sizing ones, so this explains which value wins. */
 const CONTROL_OWNED_FLAGS: Record<string, TranslationKey> = {
   "--ctx-size": "modelConfigPage.context.label",
   "-c": "modelConfigPage.context.label",
@@ -601,7 +568,6 @@ const CONTROL_OWNED_FLAGS: Record<string, TranslationKey> = {
   "--chat-template-file": "modelConfigPage.chatTemplate.label",
   "--load-mode": "modelConfigPage.loadMode.label",
   "-lm": "modelConfigPage.loadMode.label",
-  // Both halves and both spellings, since builds differ.
   "--spec-draft-type-k": "modelConfigPage.kvCache.draftLabel",
   "-ctkd": "modelConfigPage.kvCache.draftLabel",
   "--cache-type-k-draft": "modelConfigPage.kvCache.draftLabel",
@@ -610,13 +576,11 @@ const CONTROL_OWNED_FLAGS: Record<string, TranslationKey> = {
   "--cache-type-v-draft": "modelConfigPage.kvCache.draftLabel",
   "--ctx-checkpoints": "modelConfigPage.checkpoints.label",
   "-ctxcp": "modelConfigPage.checkpoints.label",
-  // Older upstream spelling.
   "--swa-checkpoints": "modelConfigPage.checkpoints.label",
   "--cache-ram": "modelConfigPage.batch.cacheRam",
   "-cram": "modelConfigPage.batch.cacheRam",
 };
 
-/** `_strip_device_extra_args` deletes these whenever gpu_ids is set. */
 const GPU_SELECTION_STRIPPED_FLAGS: Record<string, string> = {
   "--device": "GPU selection",
   "-dev": "GPU selection",
@@ -624,7 +588,6 @@ const GPU_SELECTION_STRIPPED_FLAGS: Record<string, string> = {
   "-mg": "GPU selection",
 };
 
-/** strip_shadowing_flags(strip_offload=True) drops these in manual mode; -ngl is promoted instead. */
 const MANUAL_OFFLOAD_STRIPPED_FLAGS: Record<string, string> = {
   "--n-cpu-moe": "MoE Layers on CPU",
   "-ncmoe": "MoE Layers on CPU",
@@ -634,7 +597,6 @@ const MANUAL_OFFLOAD_STRIPPED_FLAGS: Record<string, string> = {
   "-fit": "GPU Memory",
 };
 
-/** apply_model_memory_policy strips these: keep-resident owns the load mode. */
 const KEEP_RESIDENT_STRIPPED_FLAGS: Record<string, TranslationKey> = {
   "--mlock": "settings.resources.modelMemory.keepResident",
   "-mlock": "settings.resources.modelMemory.keepResident",
@@ -649,7 +611,6 @@ const KEEP_RESIDENT_STRIPPED_FLAGS: Record<string, TranslationKey> = {
   "-ndio": "settings.resources.modelMemory.keepResident",
 };
 
-/** mmap and dio hold no full host copy, so they stay. */
 const NO_RAM_RESERVE_STRIPPED_FLAGS: Record<string, TranslationKey> = {
   "--mlock": "modelConfigPage.extraArgs.diag.noRamReserveSetting",
   "-mlock": "modelConfigPage.extraArgs.diag.noRamReserveSetting",
@@ -659,7 +620,7 @@ const NO_RAM_RESERVE_STRIPPED_FLAGS: Record<string, TranslationKey> = {
   "-ndio": "modelConfigPage.extraArgs.diag.noRamReserveSetting",
 };
 
-/** Mirrors parse_ctx_override / parse_gpu_layers_override minimums. */
+// Mirrors parse_ctx_override / parse_gpu_layers_override.
 const INTEGER_VALUE_MINIMUM: Record<string, number> = {
   "--ctx-size": 0,
   "-c": 0,
@@ -669,7 +630,6 @@ const INTEGER_VALUE_MINIMUM: Record<string, number> = {
 };
 
 
-/** Read with _last_flag_value, which raises when missing or empty. */
 const VALUE_REQUIRED_FLAGS = new Set([
   "--cache-type-k",
   "-ctk",
@@ -685,7 +645,6 @@ const VALUE_REQUIRED_FLAGS = new Set([
   "--spec-draft-type-v",
   "-ctvd",
   "--cache-type-v-draft",
-  // Read with _last_flag_value, so a bare -ts is a 400.
   "--tensor-split",
   "-ts",
 ]);
@@ -716,10 +675,8 @@ function lastGpuLayersValue(tokens: readonly string[]): number | null {
   return found;
 }
 
-/** Per-GPU ratio read by parse_tensor_split_override; bad entries or a zero total are a 400. */
 const RATIO_VALUE_FLAGS = new Set(["--tensor-split", "-ts"]);
 
-/** llama.cpp splits on this class, so "3/1" is "3,1". */
 const RATIO_DELIMITER = /[,/]+/;
 
 export function tensorSplitOverrideCount(tokens: readonly string[]): number | null {
@@ -734,19 +691,17 @@ export function tensorSplitOverrideCount(tokens: readonly string[]): number | nu
 
 const NON_FINITE = /^[+-]?(nan|inf(inity)?)$/i;
 
-/** Python float() grammar: Number() accepts 0x/0b/0o and refuses PEP 515 `1_0`. */
 const PY_FLOAT =
   /^[+-]?(?:(?:\d(?:_?\d)*)?\.\d(?:_?\d)*|\d(?:_?\d)*\.?)(?:[eE][+-]?\d(?:_?\d)*)?$/;
 
-/** std::stof throws out_of_range above this. */
 const FLOAT32_MAX = 3.4028234663852886e38;
 
-/** libstdc++ std::stof reports subnormals as ERANGE too; exactly 0 is fine. */
+/** libstdc++ std::stof reports subnormals as ERANGE; exactly 0 is fine. */
 const FLOAT32_MIN_NORMAL = 1.1754943508222875e-38;
 
 const toFloat32 = (value: number): number => Math.fround(value);
 
-/** The manual launcher writes f"{x:g}" (six digits), so judge the text the child parses. */
+/** The manual launcher writes six digits, so judge the text the child parses. */
 const asEmitted = (value: number): number => Number(value.toPrecision(6));
 
 function ratioValueProblem(
@@ -761,7 +716,6 @@ function ratioValueProblem(
     return (tr) => tr("modelConfigPage.extraArgs.diag.ratioList", { flag });
   }
   const trimmed = parts.map((part) => part.trim());
-  // Readability follows Python's grammar, never Number().
   if (trimmed.some((part) => !PY_FLOAT.test(part) && !NON_FINITE.test(part))) {
     return (tr) => tr("modelConfigPage.extraArgs.diag.ratioListInvalid", { flag, value });
   }
@@ -772,7 +726,6 @@ function ratioValueProblem(
   if (numbers.reduce((total, entry) => total + entry, 0) <= 0) {
     return (tr) => tr("modelConfigPage.extraArgs.diag.ratioPositiveTotal", { flag });
   }
-  // Pass-through keeps the user's text; only manual mode rewrites to six digits.
   const shares = numbers.map((entry) =>
     toFloat32(reserialized ? asEmitted(entry) : entry),
   );
@@ -788,7 +741,7 @@ function ratioValueProblem(
     return (tr) =>
       tr("modelConfigPage.extraArgs.diag.ratioFloatMin", { flag, min: FLOAT32_MIN_NORMAL.toExponential(4) });
   }
-  // Float32 step-by-step prefix sum, as llama.cpp does; a float64 reduction disagrees near the top.
+  // Float32 prefix sum as llama.cpp does; float64 disagrees near the top.
   let running = 0;
   for (const share of shares) {
     running = toFloat32(running + share);
@@ -817,7 +770,6 @@ const INTEGER_VALUE_FLAGS = new Set([
   "--ctx-checkpoints",
   "-ctxcp",
   "--swa-checkpoints",
-  // -1 (no limit) and 0 (disable) are both valid.
   "--cache-ram",
   "-cram",
 ]);
@@ -835,13 +787,11 @@ const REQUEST_SCOPED_FLAGS = new Set([
   "--predict",
   "--n-predict",
 ]);
-// The only request-scoped flags the server doesn't read back as the API default (inference_config.py).
 const TOKEN_LIMIT_FLAGS = new Set(["-n", "--predict", "--n-predict"]);
 
 export type ExtraArgsContext = {
   gpuSelectionActive?: boolean;
   manualGpuMemory?: boolean;
-  /** Only manual mode with a resolved count >= 0 rewrites --tensor-split; at Auto it is dropped. */
   gpuLayers?: number;
   batchFloor?: number;
   keepResident?: boolean;
@@ -861,11 +811,10 @@ export function diagnoseExtraArgs(
   const out: ExtraArgsDiagnostic[] = [];
   const { tokens, unterminatedQuote, quotedIndices, droppedBackslashIndices } =
     parseExtraArgs(input);
-  // Mirrors _should_strip_tensor_split: an extras -ngl is promoted first.
   const nglOverride = lastGpuLayersValue(tokens);
   const resolvedGpuLayers = nglOverride ?? context.gpuLayers ?? -1;
   const reserializesSplit = manualGpuMemory && resolvedGpuLayers >= 0;
-  // A token in value position is a value whatever it starts with; llama.cpp takes the next argv blindly.
+  // llama.cpp takes the next argv as a value, whatever it starts with.
   const valueIndices = new Set<number>();
 
   if (unterminatedQuote) {
@@ -878,12 +827,11 @@ export function diagnoseExtraArgs(
     );
   }
   if (droppedBackslashIndices.size > 0) {
-    // Usually a Windows path, and llama-server would only report a missing file.
     const passed = [...droppedBackslashIndices]
       .map((index) => `"${tokens[index]}"`)
       .join(", ");
     out.push(
-      // Single, not double: double quotes still fold the \\ of a UNC path into one backslash.
+      // Advise single quotes: double quotes still halve a UNC path's \\.
       diagnostic("warning", (tr) =>
         tr("modelConfigPage.extraArgs.diag.droppedBackslash", { passed }),
       ),
@@ -896,7 +844,6 @@ export function diagnoseExtraArgs(
       ),
     );
   }
-  // A grammar or schema can fit the token cap yet exceed the byte cap (smaller on Windows).
   const maxBytes = catalog?.maxBytes || EXTRA_ARGS_MAX_BYTES;
   const bytes = TEXT_ENCODER.encode(tokens.join("")).length;
   if (bytes > maxBytes) {
@@ -904,7 +851,6 @@ export function diagnoseExtraArgs(
       diagnostic("error", (tr) => tr("modelConfigPage.extraArgs.diag.tooLarge", { bytes, limit: maxBytes })),
     );
   }
-  // Windows quoting doubles backslash runs, so bytes alone do not say whether it fits.
   if (catalog?.windowsCommandBudget) {
     const quoted = windowsCommandLength(tokens);
     if (quoted > catalog.windowsCommandBudget) {
@@ -918,14 +864,11 @@ export function diagnoseExtraArgs(
   if (tokens.some((token) => CONTROL_CHARACTERS.test(token))) {
     out.push(diagnostic("error", (tr) => tr("modelConfigPage.extraArgs.diag.controlCharacters")));
   } else if (tokens.some((token) => isUnusableInArgv(token))) {
-    // Unpaired surrogate (truncated paste): Popen raises encoding argv. Emoji pairs are fine.
     out.push(diagnostic("error", (tr) => tr("modelConfigPage.extraArgs.diag.incompleteCharacter")));
   }
 
-  // Ownerless tokens: llama-server refuses to start and validate_extra_args refuses them.
   let pendingValues = 0;
   let pendingOwner: string | null = null;
-  // Reported only when arity is known; unverified flags get the benefit of the doubt.
   const owedValues: string[] = [];
   const noteOwed = (owner: string | null, pending: number) => {
     if (owner === null || pending <= 0) {
@@ -972,7 +915,6 @@ export function diagnoseExtraArgs(
           : 2
         : attached
           ? 0
-          // A flag the catalogue documents as valueless claims no next token.
           :
             catalog?.switches.has(flag)
             ? 0
@@ -990,16 +932,14 @@ export function diagnoseExtraArgs(
   const memoryStripped: [string, TranslationKey][] = [];
   const reportedValues = new Set<string>();
   for (const [index, token] of tokens.entries()) {
-    // Judged as the walk above did, or a quoted hyphen value reads as an unknown flag.
     const flag = valueIndices.has(index) ? null : extraArgFlagName(token);
     if (flag === null) {
       continue;
     }
-    // Before de-duplication: llama.cpp reads the LAST occurrence, so `-ngl 20 -ngl many` must 400 here.
+    // llama.cpp reads the LAST flag, so check before de-duplication.
     if (INTEGER_VALUE_FLAGS.has(flag) || VALUE_REQUIRED_FLAGS.has(flag)) {
       const attached = valueIsAttached(token, flag);
       const value = attached ? token.split("=")[1] : tokens[index + 1];
-      // `--ctx-size --numa` reads as a missing value, as the backend parser does.
       const missing =
         value === undefined ||
         value === "" ||
@@ -1028,7 +968,7 @@ export function diagnoseExtraArgs(
         BATCH_SIZE_FLAGS.has(flag) &&
         Number(value.trim()) < Math.max(2, batchFloor)
       ) {
-        // Appended after the launcher's --batch-size so it wins; llama-server then aborts on the assertion.
+        // llama-server aborts below this batch floor.
         const floor = Math.max(2, batchFloor);
         message =
           floor > 2
@@ -1052,12 +992,10 @@ export function diagnoseExtraArgs(
       managedControl !== undefined || Boolean(catalog?.managed.has(flag));
 
     if (token !== token.trim()) {
-      // Padding is part of the looked-up token, so a quoted "--top-k " fails as an invalid argument.
       out.push(
         diagnostic("error", (tr) => tr("modelConfigPage.extraArgs.diag.spacesAround", { token })),
       );
     } else if (token.includes("=") && !isManaged) {
-      // llama.cpp rejects "--flag=value" as an invalid argument (e.g. "--top-k=20").
       out.push(
         diagnostic("error", (tr) => tr("modelConfigPage.extraArgs.diag.equalsForm", { flag })),
       );
@@ -1082,7 +1020,7 @@ export function diagnoseExtraArgs(
       manualStripped.push(flag);
       continue;
     }
-    // No-reserve first: with both settings on, its veto is the one that removes the flag.
+    // No-reserve first: with both on, its veto removes the flag.
     if (noRamReserve && NO_RAM_RESERVE_STRIPPED_FLAGS[flag]) {
       memoryStripped.push([flag, NO_RAM_RESERVE_STRIPPED_FLAGS[flag]]);
       continue;
@@ -1109,7 +1047,6 @@ export function diagnoseExtraArgs(
       );
       continue;
     }
-    // Only when the catalogue was read, so an unprobed build's flags are not all called typos.
     if (catalog?.probeOk && !(flag in catalog.flags)) {
       unknown.push(flag);
     }

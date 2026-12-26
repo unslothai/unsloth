@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio's INT8 attention on ROCm: the Triton form of the kernel (``diffusion_int8_attention_triton``).
-
-CPU: routing by gfx arch (only measured arches engage; NVIDIA keeps its capability table), the dispatch to the Triton
-kernel, and the kernel's numerics under the Triton interpreter. ROCm GPU: the kernel against fp64 attention (also
-with sharp scores), the quantisers' rounding, engagement through the registered op and the kill switch."""
-
 from __future__ import annotations
 
 import contextlib
@@ -129,9 +123,6 @@ def test_rocm_config_is_keyed_by_measured_gfx_arch(monkeypatch):
 
 
 def test_gfx1201_runs_the_short_gfx1151_kernel_at_head_dim_128_only(monkeypatch):
-    """R9700 at the Qwen-Image-2.1 1024^2 joint length (4160 / 4301 tokens, 32 heads): the gfx1151 short config was
-    within 1% of the sweep's best, 2.68 ms per call vs 5.69 ms for AOTriton flash. Long calls take 128-row tiles
-    (MiniMax-H3 video, 15431 rows). No head dim 64 entry (no gfx1201 measurement)."""
     _fake_rocm(monkeypatch, arch = "gfx1201")
     short = {
         k: v
@@ -141,7 +132,7 @@ def test_gfx1201_runs_the_short_gfx1151_kernel_at_head_dim_128_only(monkeypatch)
     config = I.device_config(0, 128)
     assert I.select_config(config, 4301) == short
     assert I.select_config(config, 15431) == {**short, "bm": 128}
-    # measured with MiniMax-H3's 56 heads; other head counts keep the 64-row tile at every length
+    # The long tile was measured with 56 heads; other head counts keep 64 rows.
     assert I._for_heads(config, 56) is config
     assert I._for_heads(config, 32) == I._for_heads(config, 24) == short
     assert I.device_config(0, 64) is None
@@ -153,12 +144,11 @@ def test_nvidia_keeps_its_capability_table(monkeypatch):
     from core.inference import rocm_bf16
 
     monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda *a, **k: False)
-    # a toolchain that targets every arch: the fallback is then the nearest listed card's entry
+    # With every arch targetable, the fallback is the nearest listed card's entry.
     monkeypatch.setattr(cuda_kernel, "nvrtc_arch_supported", lambda capability: True)
     for capability in [*I.KERNEL_CONFIGS, (9, 0), (7, 5), (11, 5), (7, 0)]:
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, c = capability, **k: c)
         for head_dim in (64, 128, 96):
-            # a listed card its own entry, an unlisted newer one the nearest lower listed card's (raced there)
             assert I.device_config(0, head_dim) == I.nearest_kernel_config(capability, head_dim)[1]
             if capability in I.KERNEL_CONFIGS:
                 assert I.device_config(0, head_dim) == I.kernel_config(capability, head_dim)
@@ -222,7 +212,7 @@ def test_rocm_call_runs_the_triton_kernel(monkeypatch):
     out = I.int8_attention(q, q, q)
     assert out.shape == q.shape
     cfg = I.ROCM_KERNEL_CONFIGS["gfx1151"][128]
-    assert calls == [((1, 8, 2, 128), cfg, None, None)]  # P.V mode and key scale ride in the config
+    assert calls == [((1, 8, 2, 128), cfg, None, None)]
     from core.inference import rocm_bf16
 
     monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda *a, **k: False)
@@ -290,8 +280,7 @@ def _interpreter_ok() -> bool:
 # Triton 3.6's interpreter fails on this kernel (InterpreterError on a 0-d array); 3.7 runs it.
 @pytest.mark.skipif(not _interpreter_ok(), reason = "needs the Triton >= 3.7 interpreter")
 def test_triton_kernel_numerics_interpreted():
-    """The kernel's algorithm (quantisers, online softmax, INT8 and 16-bit P.V, ragged key tiles) vs fp64 attention,
-    run by the Triton interpreter on CPU (fp16: the interpreter has no bf16 dot)."""
+    """The interpreter has no bf16 dot, so this runs in fp16."""
     env = dict(os.environ, TRITON_INTERPRET = "1")
     r = subprocess.run(
         [sys.executable, "-c", _INTERPRET],
@@ -341,8 +330,6 @@ _LAUNCHES = textwrap.dedent(
 
 @pytest.mark.skipif(not _interpreter_ok(), reason = "needs the Triton >= 3.7 interpreter")
 def test_fused_launches_match_one_launch_per_quantiser_interpreted():
-    """The two quantiser launches (prep_kernel, kv_kernel) and a cached launch plan give the output of one launch per
-    quantiser bit for bit (Triton interpreter, CPU)."""
     env = dict(os.environ, TRITON_INTERPRET = "1")
     r = subprocess.run(
         [sys.executable, "-c", _LAUNCHES],
@@ -375,7 +362,7 @@ def test_launch_plan_is_made_once_per_call_signature(monkeypatch):
     }
     p = T._plan(q, q, q, dict(cfg), None, None)
     assert T._plan(q, q, q, dict(cfg), None, None) is p
-    # the long overrides apply from long_keys keys on; Q tiles and the channel-major V copy share the first launch
+    # Long overrides apply from long_keys; Q tiles and V copy share the first launch.
     assert (
         p["bm"] == 128 and p["attn_meta"]["num_warps"] == 8 and p["attn_grid"] == (1024 // 128, 4)
     )
@@ -434,7 +421,6 @@ def test_kernel_matches_fp64_on_the_card(tokens, head_dim):
 
 @needs_rocm_kernel
 def test_strided_views_batch_and_cross_attention():
-    """[B, S, H, D] views cut from a fused qkv projection, batch 2, and Sq != Sk all match fp64."""
     B, S, H, D = 2, 700, 4, 128
     qkv = torch.randn(B, S, 3, H, D, device = "cuda", dtype = torch.bfloat16) * 1.6
     q, k, v = qkv.unbind(2)
@@ -447,7 +433,7 @@ def test_strided_views_batch_and_cross_attention():
 
 @needs_rocm_kernel
 def test_quantisers_round_to_nearest_on_the_card():
-    """The rounding constant must survive compilation: a backend folding (x + c) - c to x would truncate instead."""
+    """A backend folding (x + c) - c to x would truncate instead of round."""
     from core.inference import diffusion_int8_attention_triton as T
 
     q, k, v = I.probe_inputs("cuda", torch.bfloat16, 1000, 2, 128, seed = 3)
@@ -476,7 +462,7 @@ def test_op_engages_on_the_card_and_kill_switch(monkeypatch):
     monkeypatch.setenv(I.INT8_ATTENTION_ENV, "0")
     assert I.install_int8_attention(dit, device = str(dev), dtype = torch.bfloat16, force = True) == 0
     monkeypatch.setenv(I.INT8_ATTENTION_ENV, "1")
-    # gfx1151 configures head dims 128 and 64, gfx1201 only 128; 96 has no config anywhere
+    # gfx1151 configures head dims 128 and 64, gfx1201 only 128; 96 has none.
     expected = sum(_rocm_config(d) is not None for d in (128, 128, 64, 96))
     assert expected >= 2
     assert I.install_int8_attention(dit, device = str(dev), dtype = torch.bfloat16) == expected
@@ -496,9 +482,6 @@ def test_long_sequences_take_the_long_config():
 
 
 def test_direct_launch_passes_every_argument_in_parameter_order():
-    """The arguments handed to a compiled kernel's launcher after the first call are the ones JITFunction.run binds:
-    every parameter in order, constexprs from the launch keywords or their defaults, launch options left out; an
-    unexpected layout means no direct launch."""
     from core.inference import diffusion_int8_attention_triton as T
 
     P = types.SimpleNamespace
@@ -514,8 +497,7 @@ def test_direct_launch_passes_every_argument_in_parameter_order():
     compiled = P(run = 1, function = 2, packed_metadata = 3)
     got = T._launcher(kernel, compiled, ("tx", "ty"), (5,), {"BM": 64, "num_warps": 4})
     assert got == (compiled, [None, None, 5, 64, 7])
-    # the cached template must not hold the first call's tensors: the plan outlives the call, and a held buffer
-    # stays allocated next to the following call's (one extra set of quantised tensors per cached plan)
+    # The cached template must not hold tensors: the plan outlives the call.
     import gc
     import weakref
 
@@ -534,8 +516,6 @@ def test_direct_launch_passes_every_argument_in_parameter_order():
 
 
 def test_direct_launch_never_crosses_cards(monkeypatch):
-    """The cached direct launcher belongs to the card it was compiled on: a call on another card (or with operands on
-    another card than the current one) takes the regular launch, and each card gets its own cached launcher."""
     pytest.importorskip("triton")
     from core.inference import diffusion_int8_attention_triton as T
 
@@ -586,18 +566,14 @@ def test_direct_launch_never_crosses_cards(monkeypatch):
 
     monkeypatch.setattr(T.triton.runtime.jit, "JITFunction", Kernel)
     monkeypatch.setattr(T, "_FAST_LAUNCH", {"ok": True})
-    monkeypatch.setattr(
-        driver, "_active", Driver()
-    )  # restored after the test, no real driver is created
+    monkeypatch.setattr(driver, "_active", Driver())  # No real driver is created.
     plan = {"k_grid": (1, 1, 1), "k_args": (5,), "k_meta": {}}
     kernel = Kernel()
-    T._launch(
-        kernel, plan, "k", (Buf(0),)
-    )  # first call on card 0: regular, caches card 0's launcher
-    T._launch(kernel, plan, "k", (Buf(0),))  # card 0 again: direct, card 0's kernel
+    T._launch(kernel, plan, "k", (Buf(0),))
+    T._launch(kernel, plan, "k", (Buf(0),))
     current["dev"] = 1
-    T._launch(kernel, plan, "k", (Buf(1),))  # card 1: regular, never card 0's kernel
-    T._launch(kernel, plan, "k", (Buf(1),))  # card 1 again: direct, card 1's kernel
+    T._launch(kernel, plan, "k", (Buf(1),))
+    T._launch(kernel, plan, "k", (Buf(1),))
     T._launch(kernel, plan, "k", (Buf(0),))  # operands on card 0 while card 1 is current: regular
     assert log == [
         ("regular", 0),

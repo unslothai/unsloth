@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""transformers 5.21+ passes the model to update_weight_conversions. Unsloth's 4-bit subclasses (installed on the first
-compressed-tensors or fp8-to-NF4 load, then kept) and the Mistral FP8 wrapper took one argument and raised TypeError."""
-
 import inspect
 
 import pytest
@@ -41,7 +38,7 @@ def _model():
 
 
 def _call(quantizer, model):
-    # The way the installed transformers calls it (conversion_mapping.get_model_conversion_mapping).
+    # Mirrors conversion_mapping.get_model_conversion_mapping.
     if PASSES_MODEL:
         return quantizer.update_weight_conversions([], model)
     return quantizer.update_weight_conversions([])

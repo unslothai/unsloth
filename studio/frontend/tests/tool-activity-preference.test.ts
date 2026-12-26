@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The .tsx cards cannot run here (no JSX loader), so their claims go through the TS AST,
-// not a source substring. Rendered behaviour: tests/studio/playwright_tool_activity.py.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -425,8 +422,7 @@ test("fallback cards preserve manual state until the preference changes", () => 
     active: true,
     override: true,
   };
-  // Reference identity: the render-phase `if (synced !== state) setState(...)` only terminates
-  // because unchanged inputs return the very same object.
+  // syncToolActivityPreference must return the same object, or render-phase setState loops.
   assert.equal(
     syncToolActivityPreference(manuallyOpen, "collapsed", true),
     manuallyOpen,
@@ -634,8 +630,6 @@ test("every tool card that opens itself routes through the shared hook", async (
 });
 
 test("an uncontrolled fallback card takes its open state from the preference", async () => {
-  // Pinning `isOpen` to true leaves every mention of the preference intact, so only an AST
-  // check catches it.
   const source = await sourceOf(
     "../src/components/assistant-ui/tool-fallback.tsx",
   );
@@ -675,8 +669,7 @@ test("an uncontrolled fallback card takes its open state from the preference", a
 });
 
 test("a card awaiting approval opens above the preference", async () => {
-  // Approval buttons render outside the card, and Radix does not mount closed content, so a
-  // collapsed card would ask for a decision about something the user cannot read.
+  // Radix does not mount closed content, so approval needs the card open.
   const source = await sourceOf(
     "../src/components/assistant-ui/tool-fallback.tsx",
   );
@@ -850,8 +843,7 @@ test("a tool group tells its root whether its own calls are running", async () =
 });
 
 test("the Python script cell moves inside the collapsible when tool calls are collapsed", async () => {
-  // Two renders of one cell under opposite guards: outside the collapsible so a reopened chat
-  // shows the script, inside it for quiet mode.
+  // The cell renders outside the collapsible for reopened chats, inside it in quiet mode.
   const source = await sourceOf(
     "../src/components/assistant-ui/tool-ui-python.tsx",
   );

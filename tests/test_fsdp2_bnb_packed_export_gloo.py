@@ -127,8 +127,7 @@ def _case(rank, world):
             "writer_has_float32": rank != writer
             or all(dense[i]["state1"].dtype == torch.float32 for i in dense),
         }
-        # One block per decode slice: the writer decodes every shard in bounded, block-aligned slices (ragged
-        # shards end mid block) into the same bytes, never a whole shard at once.
+        # Ragged shards end mid block.
         decode, chunk, largest = B._dequantize, B._CHUNK_BLOCKS, [0]
 
         def bounded(*args, **kwargs):

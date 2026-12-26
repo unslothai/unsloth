@@ -1,13 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""The CPU route keeps the checkpoint's rotary layout and reads `rope_parameters`, as the GPU loaders do.
-
-Before, on transformers 5 the CPU route's caller rope_scaling replaced the whole of rope_parameters:
-StableLM lost partial_rotary_factor (KeyError), Gemma 3 lost its per-layer-type keying (KeyError) and
-Qwen3.5 lost its mrope sections. A `rope_parameters=` YaRN request was not read, so automatic linear scaling
-replaced it past the checkpoint's window, and with `config=` it reached the model constructor (TypeError).
-FastModel's _apply_user_rope_scaling and the CPU resolver now share _caller_rope_parameters, and the CPU
-route folds `rope_parameters` with the GPU loaders' _fold_rope_parameters."""
 
 from __future__ import annotations
 
@@ -55,7 +47,6 @@ _COMMON = dict(
 
 
 def _configs():
-    """name -> config of a real architecture, built with transformers 5's rope_parameters where it has them."""
     import transformers
 
     out = {
@@ -129,7 +120,6 @@ def test_caller_rope_scaling_keeps_the_rotary_layout():
             "mrope_interleaved": True,
             **LIN,
         }
-    # The caller's own values win; the checkpoint config is not mutated.
     before = dict(_rope_parameters(configs["stablelm"]))
     applied = rope.load_rope_overrides(
         configs["stablelm"], {**LIN, "partial_rotary_factor": 0.5}, 256

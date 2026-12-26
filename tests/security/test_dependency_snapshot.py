@@ -373,7 +373,7 @@ def test_the_workflow_is_safe_to_hold_a_write_token():
     document = yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))
     triggers = document.get(True) or document.get("on")
     assert set(triggers) == {"push", "schedule", "workflow_dispatch"}
-    assert set(triggers["push"]["branches"]) == {"main", "pip"}
+    assert triggers["push"]["branches"] == ["pip"] and triggers["schedule"]
     assert document["permissions"] == {"contents": "read"}
     assert document["concurrency"] == {
         "group": "${{ github.workflow }}",

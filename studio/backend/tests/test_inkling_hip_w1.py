@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inkling-2-Mini on one RX 7900 XTX (Linux ROCm): the measured launch swaps the selected _Old DSpark sidecar for
-the mainline one with its W1 row table on the host, prices W1 as host RAM and emits the placement flags.
-UNSLOTH_INKLING_HIP_W1=0 and every other launch keep the _Old plan."""
-
 from __future__ import annotations
 
 import os
@@ -241,8 +237,7 @@ def test_a_failed_probe_keeps_old(backend, tmp_path, monkeypatch):
 
 
 def test_load_model_wiring():
-    """The swap runs before the drafter is priced, W1 leaves the device weights and joins the host
-    bytes, and the flags follow only the swapped --model-draft."""
+    """The swap must precede drafter pricing, and flags follow only the swapped --model-draft."""
     src = Path(L.__file__).read_text(encoding = "utf-8")
     swap = src.index("if _inkling_hip_w1_launch_matches(")
     priced = src.index("_cli_draft_for_budget = _extra_args_mtp_draft_path(extra_args, env = {})")
@@ -253,7 +248,7 @@ def test_load_model_wiring():
     block = src[src.rindex("if (", 0, emit) : emit]
     assert "_ink_w1_host" in block and '"--model-draft" in spec_flags' in block
     assert src.count("_ink_w1_host = _INKLING_DSPARK_W1_BYTES") == 1
-    # Both launch commits (GPU and CPU fallback) record the _Old path the swap replaced.
+    # Both the GPU and CPU fallback launch commits record the replaced _Old path.
     assert src.count("_ink_old_path if launch_mtp_draft_path == mtp_draft_path else None") == 2
 
 
@@ -309,12 +304,9 @@ def _reuses(tmp_path, *, loaded, swapped_from, requested):
 
 
 def test_a_repeat_load_reuses_the_swapped_server(tmp_path):
-    """The W1 launch runs the mainline head for a request naming _Old; the same request again must not
-    tear the server down and relaunch it on every Apply."""
+    """A repeat request naming _Old must not relaunch the server running the mainline head."""
     old = _sidecars(tmp_path)
     main = str(tmp_path / _INKLING_DSPARK_MAINLINE)
     assert _reuses(tmp_path, loaded = main, swapped_from = old, requested = old)
-    # Without the record the mainline path reads as a changed drafter.
     assert not _reuses(tmp_path, loaded = main, swapped_from = None, requested = old)
-    # A request naming the mainline file itself is a different launch.
     assert not _reuses(tmp_path, loaded = main, swapped_from = old, requested = main)

@@ -36,7 +36,7 @@ export interface PerModelConfig {
   engineMtp?: "auto" | "on" | "off";
   engineParallelRequests?: number | null;
   engine?: InferenceEngineId;
-  /** Default engine only; optional so older blobs parse, and anything but false is the 4-bit default. */
+  /** Default engine only; 4-bit unless false. */
   loadIn4bit?: boolean;
   customContextLength: number | null;
   maxSeqLength: number | null;
@@ -46,45 +46,37 @@ export interface PerModelConfig {
   mlxAnePrefill?: boolean;
   mlxFastVerify?: boolean;
   mlxPreserveDtype?: boolean;
-  /** MLX only: share of the PLE tables / routed experts read from disk, "off", or null for Auto. */
   mlxPleOffload?: MlxOffload;
   mlxExpertOffload?: MlxOffload;
-  /** AMD NPU only, sent to FastFlowLM as flm_args; null leaves its default. */
+  /** AMD NPU only; sent to FastFlowLM as flm_args. */
   npuPowerMode?: NpuPowerMode | null;
   npuPrefillChunkLen?: number | null;
   npuImgPreResize?: number | null;
   speculativeType: string | null;
   specDraftNMax: number | null;
-  /** Draft-context KV dtype, independent of kvCacheDtype. Optional so older blobs parse. */
   specDraftCacheDtype?: string | null;
-  /** MLX companion drafter, a repo id or local path. Optional so older blobs parse. */
   specDraftModel?: string | null;
   nParallel: number | null;
   reasoningBudget: number;
   reasoningBudgetMessage: string;
   nBatch: number | null;
   nUbatch: number | null;
-  /** --load-mode; null lets the fit decide. */
   loadMode?: string | null;
-  /** --ctx-checkpoints; null follows the llama.cpp default (32). */
   ctxCheckpoints?: number | null;
   /** --cache-ram in MiB; null follows the llama.cpp default (8192). */
   cacheRam?: number | null;
   tensorParallel: boolean;
   disableVision: boolean;
-  /** GGUF only: precision of the repo's standalone Engram table to load, or null for the quant's own. */
   engramPrecision?: string | null;
   chatTemplateOverride: string | null;
-  /** Appended after Unsloth's flags. `undefined`: never read, so a save keeps the server's (CLI-set)
-    flags; `null`: cleared, sent as `[]`; a list: launch with it. */
+  /** undefined keeps the server's CLI-set flags on save; null clears them (sent as []). */
   llamaExtraArgs?: string[] | null;
-  // Optional so older blobs parse; absent or null selectedGpuIds means automatic.
   gpuMemoryMode?: "auto" | "manual";
   gpuLayers?: number;
   nCpuMoe?: number;
   selectedGpuIds?: number[] | null;
   selectedGpuIndexKind?: GpuIndexKind | null;
-  /** --tensor-split bound to selectedGpuIds in picker order. `undefined` defers to the store, `null` = default. */
+  /** tensorSplit follows selectedGpuIds order; undefined defers to the store, null is default. */
   tensorSplit?: number[] | null;
 }
 
@@ -129,7 +121,6 @@ export const DEFAULT_PER_MODEL_CONFIG: PerModelConfig = {
   chatTemplateOverride: null,
 };
 
-/** vLLM --seed / SGLang --random-seed; the backend bounds it to a non-negative int32. */
 export function normalizeEngineSeed(value: unknown): number | null {
   return typeof value === "number" &&
     Number.isInteger(value) &&
@@ -145,7 +136,6 @@ export function normalizeEngineParallelRequests(value: unknown): number | null {
     : null;
 }
 
-/** Ceiling on the share of each GPU a managed engine may claim, as the backend bounds it. */
 export function normalizeEngineGpuMemoryUtilization(
   value: unknown,
 ): number | null {
@@ -157,16 +147,15 @@ export function normalizeEngineGpuMemoryUtilization(
     : null;
 }
 
-// Mirrors llama_server_args.py PARALLEL_MIN/MAX; null = follow the server-wide default.
+// Mirrors PARALLEL_MIN/MAX in llama_server_args.py; null follows the server default.
 export const N_PARALLEL_MIN = 1;
 export const N_PARALLEL_MAX = 64;
 
-// Mirrors vram_budget_settings.py VRAM_FRACTION_MIN/MAX/DEFAULT as whole percent (the slider is integer).
-// Server-wide, so these only bound the control; the value lives in /api/settings/vram-budget.
+// Percent form of VRAM_FRACTION_* in vram_budget_settings.py.
 export const VRAM_BUDGET_PERCENT_MIN = 10;
 export const VRAM_BUDGET_PERCENT_MAX = 100;
 export const VRAM_BUDGET_PERCENT_DEFAULT = 97;
-// Tenths: a whole percent is ~245 MiB on a 24 GB card. Mirrors VRAM_FRACTION_DECIMALS = 3.
+// Matches VRAM_FRACTION_DECIMALS = 3.
 export const VRAM_BUDGET_PERCENT_STEP = 0.1;
 
 export function vramFractionToPercent(fraction: number): number {
@@ -174,24 +163,21 @@ export function vramFractionToPercent(fraction: number): number {
 }
 
 export function vramPercentToFraction(percent: number): number {
-  // Three decimals, so a drag ending where it began does not read as changed.
+  // Three decimals, so a drag back does not read as changed.
   return Math.round(percent * 10) / 1000;
 }
 
-// Mirrors llama_server_args.py BATCH_MIN/MAX; null = llama.cpp defaults (2048 / 512).
 export const N_BATCH_MIN = 1;
 export const N_BATCH_MAX = 65536;
-// A blank control still runs at this, so advisories must reckon with it.
 export const N_BATCH_LLAMA_DEFAULT = 2048;
 
 export const MAX_SEQ_LENGTH_MIN = 128;
 export const MAX_SEQ_LENGTH_MAX = 1048576;
 export const MAX_SEQ_LENGTH_STEP = 128;
-// Never fall back to an active model's runtime value, or an unconfigured pane inherits and OOMs.
+// No active-model fallback: unconfigured panes would inherit it and OOM.
 export const DEFAULT_MAX_SEQ_LENGTH = 4096;
 export const CONTEXT_LENGTH_MIN = 128;
 
-// Fallback for a backend that does not send mlx_inference; one that does is answered by it.
 const NO_MLX_REASONS = new Set([
   "mlx_unavailable",
   "no_torch",
@@ -212,7 +198,6 @@ export function isServedByMlx(
   return !NO_MLX_REASONS.has(chatOnlyReason ?? "");
 }
 
-/** Native-audio checkpoints load on Apple Silicon without MLX; `loadedIsMlx` null means not loaded. */
 export function residentIsServedByMlx(
   isGguf: boolean,
   deviceType: string | null | undefined,
@@ -240,7 +225,7 @@ export function presetLoadSettingNames(
     : "max seq length";
 }
 
-/** A context length is not evidence (MLX reports one); external providers keep a `.gguf` suffix. */
+/** A context length is not evidence of llama.cpp, since MLX reports one. */
 export function isServedByLlamaCpp(x: {
   loadedIsGguf?: boolean | null;
   activeGgufVariant?: string | null;
@@ -248,7 +233,7 @@ export function isServedByLlamaCpp(x: {
   checkpoint?: string | null;
 }): boolean {
   if (isExternalModelId(x.checkpoint)) return false;
-  // Variant and path token outlive the pick, so a reported non-GGUF backend settles it.
+  // Variant and path token outlive the pick; a non-GGUF report settles it.
   if (x.loadedIsGguf === false) return false;
   return (
     x.loadedIsGguf === true ||
@@ -271,8 +256,6 @@ export function resumesThought(x: {
   );
 }
 
-/** MLX always sizes a window; transformers echoes max_seq_length, so without a native length it
-  contributes none. The four fields move together. */
 export function loadedContextFields(resp: {
   is_gguf?: boolean;
   is_mlx?: boolean;
@@ -318,10 +301,7 @@ export function loadedContextFields(resp: {
     };
   }
   const isGguf = resp.is_gguf ?? false;
-  // Unknown, not a default: omitted when reading the window failed.
   const loaded = resp.context_length ?? null;
-  // The NPU reports the ctx_size it loaded even when Lemonade gives no model limit.
-  // A managed engine (vLLM, Strata, ...) enforces the window it launched with.
   if (
     !isGguf &&
     !resp.is_mlx &&
@@ -349,11 +329,9 @@ export function loadedContextFields(resp: {
     maxContextLength: resp.max_context_length ?? loaded,
     nativeContextLength: resp.native_context_length ?? null,
     loadedIsGguf: isGguf,
-    // Backend's answer, so native audio off the MLX path is not taken for MLX.
     loadedIsMlx: resp.is_mlx ?? null,
     // llama.cpp allocates what it reports, so GGUF is enforced by construction.
     loadedContextEnforced: isGguf ? true : (resp.context_length_enforced ?? null),
-    // Same response as the other two, so they never mix across loads.
     loadedContextUnboundedWhenBatched: isGguf
       ? false
       : (resp.context_unbounded_when_batched ?? false),
@@ -365,7 +343,7 @@ export function loadedContextFields(resp: {
   };
 }
 
-// Matches studio/backend/core/inference/llama_cpp.py _valid_cache_types, minus f16, which the dropdowns list on its own.
+// Mirrors _valid_cache_types in llama_cpp.py, minus f16, listed separately.
 export const KV_CACHE_DTYPES = [
   "bf16",
   "q8_0",
@@ -382,7 +360,7 @@ export const STORABLE_KV_CACHE_DTYPES: ReadonlySet<string> = new Set<string>([
   ...KV_CACHE_DTYPES,
 ]);
 
-/** CUDA, ROCm and Metal lack an iq4_nl FlashAttention kernel. A selected value stays listed. */
+/** CUDA, ROCm and Metal lack an iq4_nl FlashAttention kernel. */
 export function kvCacheDtypeOptions(
   backend: string | null,
   selected: string | null | undefined,
@@ -415,7 +393,6 @@ export function normalizeMlxKvQuant(
   supersededBits?: unknown,
 ): MlxKvQuant | null {
   if (typeof value === "string") {
-    // Matches the backend's reader, or one row means two settings.
     const named = value.trim().toLowerCase();
     return VALID_MLX_KV_QUANTS.has(named) ? (named as MlxKvQuant) : null;
   }
@@ -434,7 +411,7 @@ export function normalizeMlxOffload(value: unknown): MlxOffload {
     : null;
 }
 
-// Mirrors core/inference/npu_flm_args.py, itself Lemonade's flm_args allow-list. Default is null.
+// Mirrors core/inference/npu_flm_args.py.
 export const NPU_POWER_MODES = ["powersaver", "balanced", "performance", "turbo"] as const;
 export type NpuPowerMode = (typeof NPU_POWER_MODES)[number];
 export const NPU_IMG_PRE_RESIZE_MAX = 4;
@@ -472,8 +449,7 @@ export function npuLoadFields(
   };
 }
 
-// llama-server's --load-mode enum in --help order. "auto" is the default: the UI shows it, storage keeps null and
-// the backend emits no flag. Never sent verbatim; builds like b10360 reject "auto" as a value.
+// Never send "auto": builds like b10360 reject it; it is stored as null.
 export const LOAD_MODES = [
   "auto",
   "none",
@@ -485,10 +461,8 @@ export const LOAD_MODES = [
 export const LOAD_MODE_DEFAULT = "auto";
 const VALID_LOAD_MODES = new Set<string>(LOAD_MODES);
 
-// Mirrors LoadRequest.engram_precision; the label is the repo's, matched case-insensitively.
 const ENGRAM_PRECISION_PATTERN = /^[A-Za-z0-9_]{1,32}$/;
 
-/** A stored Engram table precision, or null for the table the quant ships with. */
 export function normalizeEngramPrecision(value: unknown): string | null {
   if (typeof value !== "string") {
     return null;
@@ -497,7 +471,6 @@ export function normalizeEngramPrecision(value: unknown): string | null {
   return ENGRAM_PRECISION_PATTERN.test(precision) ? precision : null;
 }
 
-/** Engram precisions compare like the backend: case-insensitively, blank as null. */
 export function sameEngramPrecision(a: unknown, b: unknown): boolean {
   return (
     (normalizeEngramPrecision(a)?.toUpperCase() ?? null) ===
@@ -505,12 +478,11 @@ export function sameEngramPrecision(a: unknown, b: unknown): boolean {
   );
 }
 
-// 0 disables; the ceiling is a sanity bound, not an upstream one.
 export const CTX_CHECKPOINTS_MIN = 0;
 export const CTX_CHECKPOINTS_MAX = 256;
 export const CTX_CHECKPOINTS_LLAMA_DEFAULT = 32;
 
-// -1 is "no limit" and 0 disables; the 1 TiB ceiling catches stray keystrokes.
+// -1 is no limit, 0 disables.
 export const CACHE_RAM_MIN = -1;
 export const CACHE_RAM_MAX = 1024 * 1024;
 export const CACHE_RAM_LLAMA_DEFAULT = 8192;
@@ -525,12 +497,7 @@ export const PER_MODEL_CONFIG_STORAGE_KEY = "unsloth_model_configs";
 const STORAGE_KEY = PER_MODEL_CONFIG_STORAGE_KEY;
 const LEGACY_STORAGE_KEY = "unsloth_load_settings";
 const LEGACY_MIGRATION_FLAG = "unsloth_model_configs_migrated";
-// would normalize the unknown field straight back out of the record.
-// v2 added nBatch/nUbatch, v3 llamaExtraArgs, v4 disableVision, v5 the llama-server tuning group
-// (loadMode / specDraftCacheDtype / ctxCheckpoints / cacheRam), v6 the reasoning budget pair,
-// v7 mlxKvQuant, v9 mlxInt8Prefill, v10 the per-GPU split, v11 the MLX drafter, v12 the MLX offload pair, v13 mlxAnePrefill, v14 mlxFastVerify, v15 engramPrecision, v16 the NPU trio, v17 mlxPreserveDtype,
-// v18 an explicit f16 KV or draft KV type (older clients fold "f16" back to Auto). v8 is skipped: nightly builds stamped it for the reverted custom
-// llama.cpp config (#12725), so a v8 client must not claim to understand an int8 prefill record.
+// Bump for new fields, or older clients drop them; skip v8 (#12725).
 const STORAGE_SCHEMA_VERSION = 18;
 const PRE_KV_F16_PIN_SCHEMA_VERSION = 17;
 const PRE_MLX_PRESERVE_DTYPE_SCHEMA_VERSION = 16;
@@ -619,7 +586,6 @@ const STORED_CONFIG_FIELDS = new Set([
   "tensorSplit",
 ]);
 
-/** Anything not an array is "not loaded" (`undefined`), never "cleared". */
 function normalizeLlamaExtraArgs(value: unknown): string[] | null | undefined {
   if (value === null) {
     return null;
@@ -691,11 +657,10 @@ function canonicalizeSpeculativeType(value: string): string | null {
   if (!s) {
     return null;
   }
-  // Kept: an MLX model's explicit Auto beats a standing "off". GGUF saves fold it via storedSpeculativeAuto.
   if (s === "auto" || s === "default") {
     return "auto";
   }
-  // _LEGACY_SPEC_MODE_MAP's off spellings; null would mean follow-global and enable a drafter under Auto.
+  // Not null: that follows the global preference, where Auto enables a drafter.
   if (s === "off" || s === "none" || s === "disable" || s === "disabled") {
     return "off";
   }
@@ -717,8 +682,6 @@ function canonicalizeSpeculativeType(value: string): string | null {
   return null;
 }
 
-/** The config as storage keeps it: GGUF reads Auto as "follow the standing preference", spelled null,
- *  while an MLX model stores its explicit Auto. */
 export function storedSpeculativeAuto<T extends Pick<PerModelConfig, "speculativeType">>(
   config: T,
   isMlx: boolean,
@@ -728,8 +691,7 @@ export function storedSpeculativeAuto<T extends Pick<PerModelConfig, "speculativ
     : config;
 }
 
-/** An edit to draft tokens or the drafter. Made while the mode is unset, it pins the shown mode:
- *  storage keeps either value only beside a mode that reads it. */
+/** Storage keeps draft values only beside a mode that reads them. */
 export function pinSpeculativeMode(
   config: Pick<PerModelConfig, "speculativeType">,
   shownMode: string,
@@ -740,13 +702,10 @@ export function pinSpeculativeMode(
     : patch;
 }
 
-/** Canonicalize a stored --load-mode, or null to follow the llama.cpp default. "auto" folds
- *  to null: it IS the default, so storing it would pin a value the build may redefine. */
 export function canonicalizeLoadMode(value: unknown): string | null {
   if (typeof value !== "string") {
     return null;
   }
-  // Whitespace and case only; unaccepted spellings are refused, not repaired.
   const mode = value.trim().toLowerCase();
   if (!mode || mode === LOAD_MODE_DEFAULT) {
     return null;
@@ -781,8 +740,7 @@ export function normalizeMaxSeqLength(value: unknown): number | null {
   return Math.max(MAX_SEQ_LENGTH_MIN, Math.min(MAX_SEQ_LENGTH_MAX, snapped));
 }
 
-/** Saved records only: MLX pins moved to `customContextLength`, older ones in `maxSeqLength`.
-  For the live store read `customContextLength` alone. */
+/** Saved records only; for the live store read customContextLength alone. */
 export function savedContextPin(config: {
   customContextLength?: number | null;
   maxSeqLength?: number | null;
@@ -793,18 +751,17 @@ export function savedContextPin(config: {
   );
 }
 
-/** Leaves the pin in exactly one field, since picker and API auto-switch prefer different ones. */
+/** One field only: picker and API auto-switch prefer different ones. */
 export function contextPinPatch(
   value: number,
   isMlx: boolean,
   npuPrefillChunkLen?: number | null,
 ): Partial<PerModelConfig> {
-  // Bounded but not rounded to the control's step.
   const pin = boundContextPin(value) ?? MAX_SEQ_LENGTH_MIN;
   const patch: Partial<PerModelConfig> = isMlx
     ? { customContextLength: pin, maxSeqLength: null }
     : { customContextLength: null, maxSeqLength: pin };
-  // The NPU load clamps the chunk to the context; a saved one past it would never match the load.
+  // The NPU load clamps the chunk to the context, so save it clamped.
   if (npuPrefillChunkLen != null && npuPrefillChunkLen > pin) {
     patch.npuPrefillChunkLen = pin;
   }
@@ -833,7 +790,6 @@ function canUseStorage(): boolean {
   return typeof window !== "undefined";
 }
 
-// Standing preference, not per-model; closed until asked for.
 export const ADVANCED_SETTINGS_OPEN_KEY = "unsloth_model_advanced_settings";
 
 function loadAdvancedSettingsOpen(): boolean | null {
@@ -848,17 +804,15 @@ function loadAdvancedSettingsOpen(): boolean | null {
   }
 }
 
-// Set only when a write is refused; `stored` detects a later write by someone else.
 let unpersisted: { open: boolean; stored: boolean | null } | null = null;
 const advancedOpenListeners = new Set<() => void>();
 
-/** Read from storage, not cached: another tab may write while every panel is unmounted. */
+/** Not cached: another tab may write while every panel is unmounted. */
 export function readAdvancedSettingsOpen(): boolean | null {
   const stored = loadAdvancedSettingsOpen();
   if (!unpersisted) {
     return stored;
   }
-  // Storage moved since the refused write, so a newer choice outranks the fallback.
   if (stored !== unpersisted.stored) {
     unpersisted = null;
     return stored;
@@ -882,7 +836,6 @@ export function saveAdvancedSettingsOpen(open: boolean): void {
   unpersisted = writeAdvancedSettingsOpen(open)
     ? null
     : { open, stored: loadAdvancedSettingsOpen() };
-  // Several mounted copies (sidebar stays mounted), so notify all.
   for (const listener of [...advancedOpenListeners]) {
     listener();
   }
@@ -898,7 +851,6 @@ export function subscribeAdvancedSettingsOpen(
     };
   }
   const onStorage = (event: StorageEvent) => {
-    // A null key is a clear(), which drops this preference too.
     if (event.key === null || event.key === ADVANCED_SETTINGS_OPEN_KEY) {
       onChange();
     }
@@ -942,7 +894,7 @@ function deleteOldestEvictableEntry(
   evicted?: string[],
 ): { key: string; value: StoredMap[string] } | null {
   for (const key of Object.keys(map)) {
-    // Never evict a future-schema entry an older client cannot interpret.
+    // Never evict a future-schema entry.
     if (
       protectedKeys?.has(key) ||
       storedConfigVersion(map[key]) > STORAGE_SCHEMA_VERSION
@@ -1132,7 +1084,6 @@ function readMap(): StoredMap {
   return readMapRaw();
 }
 
-/** Same-tab notification; the `storage` event only reaches other tabs. */
 export const PER_MODEL_CONFIG_UPDATED_EVENT =
   "unsloth-per-model-config-updated";
 
@@ -1146,7 +1097,6 @@ function writeMap(map: StoredMap): boolean {
     console.warn("Failed to persist per-model config:", err);
     return false;
   }
-  // Best-effort: the write already landed.
   if (typeof window?.dispatchEvent === "function") {
     window.dispatchEvent(new Event(PER_MODEL_CONFIG_UPDATED_EVENT));
   }
@@ -1185,7 +1135,6 @@ function normalizeV1(partial: RawConfig): PerModelConfig {
     Number.isFinite(partial.specDraftNMax)
       ? Math.max(1, Math.min(16, Math.round(partial.specDraftNMax)))
       : null;
-  // A dtype stored under a mode with no separate drafter would show a phantom row.
   const specDraftCacheDtype =
     speculativeType != null &&
     SEPARATE_DRAFT_MODEL_SPEC_TYPES.has(speculativeType) &&
@@ -1302,7 +1251,6 @@ function normalizeV1(partial: RawConfig): PerModelConfig {
   };
 }
 
-/** A config in the exact shape storage keeps, so a UI value storage drops cannot read as non-default. */
 export function normalizePerModelConfig(raw: unknown): PerModelConfig {
   return normalize(raw);
 }
@@ -1320,11 +1268,9 @@ function normalize(raw: unknown): PerModelConfig {
   return normalizeV1(partial);
 }
 
-/** Oldest version that understands every present field, so older clients can still rewrite it.
-  Only a TRUE disableVision needs v4; same for the tuning group and reasoning pair. */
+/** Oldest version knowing every present field, so older clients can rewrite it. */
 function storedSchemaVersion(normalized: PerModelConfig): number {
   const mode = normalized.speculativeType;
-  // A kept Auto and the MLX-only modes are values an older client folds back to unset.
   const mlxMode = mode === "auto" || (MLX_ONLY_SPEC_TYPES as readonly string[]).includes(mode ?? "");
   if (normalized.kvCacheDtype === "f16" || normalized.specDraftCacheDtype === "f16") {
     return STORAGE_SCHEMA_VERSION;
@@ -1560,7 +1506,7 @@ export function isDefaultConfig(config: PerModelConfig): boolean {
       DEFAULT_PER_MODEL_CONFIG.reasoningBudgetMessage &&
     config.nBatch == null &&
     config.nUbatch == null &&
-    // Compared against null: 0 checkpoints and 0 or -1 cache are values, and a default-judged entry is deleted.
+    // Compare with null: 0 and -1 are real values.
     (config.specDraftCacheDtype ?? null) === null &&
     (config.specDraftModel ?? null) === null &&
     (config.loadMode ?? null) === null &&
@@ -1592,7 +1538,6 @@ export function savePerModelConfig(
   modelId: string,
   ggufVariant: string | null | undefined,
   config: PerModelConfig,
-  /** Eviction is silent, so report evicted models or their server overrides cannot be forgotten. */
   evicted?: { modelId: string; ggufVariant: string | null }[],
 ): boolean {
   if (
@@ -1621,8 +1566,7 @@ export function savePerModelConfig(
   if (!enforceStorageBudget(map, new Set([key]), evictedKeys)) {
     return false;
   }
-  // Stamp first: a forget's cleanup in another tab between the two writes then keeps
-  // an identical re-save instead of reading it as the record it snapshotted.
+  // Stamp first, so another tab's forget cleanup keeps an identical re-save.
   const previousStamps = stampWrite(key, map);
   const written = writeMap(map);
   if (!written) {
@@ -1672,12 +1616,9 @@ export function listPerModelConfigs(): {
 export function deletePerModelConfig(
   modelId: string,
   ggufVariant?: string | null,
-  /** Keep the record under `storageKey` if it was saved after `since`. */
   unchanged?: { storageKey: string; since: PerModelConfigSnapshot },
 ): boolean {
   const map = readMap();
-  // Checked against the map this delete writes back, records then stamps, so the only
-  // window left is the store's own synchronous read-modify-write.
   if (
     unchanged &&
     perModelConfigChangedSince(unchanged.storageKey, unchanged.since, {
@@ -1696,7 +1637,6 @@ export function deletePerModelConfig(
   return writeMap(map);
 }
 
-/** Matched, not split: a colon is legal in a path, and two records can spell one key. */
 function findModelOverrideKeyOwners(
   overrideKey: string,
 ): { modelId: string; ggufVariant: string | null; storageKey: string }[] {
@@ -1712,7 +1652,6 @@ function findModelOverrideKeyOwners(
     if (!modelId) {
       continue;
     }
-    // Already lowercased by modelStorageKey, so only the tail folds below.
     const variant = normalizeGgufVariantIdentity(
       ggufVariantFromStorageKey(storageKey),
     );
@@ -1736,7 +1675,6 @@ function findModelOverrideKeyOwners(
   return owners;
 }
 
-// A unique mark per save, beside the records, so another tab's identical re-save still reads as new.
 const WRITE_STAMPS_KEY = "unsloth_model_config_stamps";
 
 function readStamps(): Record<string, string> {
@@ -1781,7 +1719,7 @@ function restoreStamps(previous: string | null): void {
       localStorage.setItem(WRITE_STAMPS_KEY, previous);
     }
   } catch {
-    // Best-effort, as in stampWrite.
+    // Best-effort.
   }
 }
 
@@ -1790,8 +1728,7 @@ export type PerModelConfigSnapshot = {
   readonly stamps: Readonly<Record<string, string>>;
 };
 
-// A save writes its stamp before its record. The baseline reads stamps first and the
-// re-read records first, so a save landing between two reads always shows as a change.
+// Saves stamp before writing; these read orders expose in-between saves.
 export function perModelConfigSnapshot(): PerModelConfigSnapshot {
   const stamps = readStamps();
   return { records: readMapRaw(), stamps };
@@ -1808,7 +1745,6 @@ export function modelOverrideKeyOwners(
   return overrideKeys.flatMap(findModelOverrideKeyOwners);
 }
 
-/** True when the record under ``storageKey`` was written after ``since`` (in any tab). */
 export function perModelConfigChangedSince(
   storageKey: string,
   since: PerModelConfigSnapshot,
@@ -1821,8 +1757,6 @@ export function perModelConfigChangedSince(
   );
 }
 
-/** Delete the records the server keys name; false when one was left behind. With
- *  `unchangedSince`, a record written after that snapshot is kept. */
 export function deletePerModelConfigsForOverrideKeys(
   overrideKeys: readonly string[],
   unchangedSince?: PerModelConfigSnapshot,
@@ -1839,10 +1773,7 @@ export function deletePerModelConfigsForOverrideKeys(
   return deleted;
 }
 
-/**
- * Rename a config keyed by an older release's snapshot path to the repo id, in one write: saving
- * then deleting could exceed the budget and silently evict an unrelated model.
- */
+/** One write: save then delete could evict an unrelated model. */
 export function adoptLegacyConfigKey(
   modelId: string,
   legacyModelId: string,
@@ -1860,7 +1791,7 @@ export function adoptLegacyConfigKey(
   if (!legacyKey) {
     return false;
   }
-  // Never interpret, move or destroy a record a newer client wrote, on either id.
+  // Never interpret, move or destroy a newer client's record, on either id.
   if (
     storedConfigVersion(map[legacyKey]) > STORAGE_SCHEMA_VERSION ||
     hasFutureConfigForModelVariant(map, legacyModelId, ggufVariant) ||
@@ -1869,7 +1800,6 @@ export function adoptLegacyConfigKey(
     return false;
   }
   const legacy = normalize(map[legacyKey]);
-  // What is already saved under modelId wins; the stale record still goes.
   const alreadySaved =
     findConfigKeyForModelVariant(map, modelId, ggufVariant) !== null;
   const bytesBefore = serializedMapSize(map);
@@ -1879,7 +1809,7 @@ export function adoptLegacyConfigKey(
     const [key] = storageKeysForModelVariant(modelId, ggufVariant);
     map[key] = toStoredConfig(legacy);
   }
-  // If the rename tips the map past its byte cap, leave storage as is: eviction is not undoable.
+  // Don't write a rename past the byte cap: eviction can't be undone.
   const bytesAfter = serializedMapSize(map);
   if (
     bytesAfter > bytesBefore &&
@@ -1928,8 +1858,6 @@ export function adoptCachedRepoConfig(
   return repoId;
 }
 
-/** An API auto-switch loads by snapshot path while settings key on repo id; only a namespaced
-  collapse is adopted, per residentModelIdMatches. */
 export function resolveResidentInitialConfig(
   modelId: string,
   ggufVariant?: string | null,
@@ -1938,13 +1866,12 @@ export function resolveResidentInitialConfig(
   if (repoId) {
     return resolveInitialConfig(repoId, null);
   }
-  // A standalone file's reported quant is a label; its settings are saved without a variant.
   const standalone = isStandaloneGgufPath(modelId);
   const direct = resolveInitialConfig(modelId, standalone ? null : ggufVariant);
   if (direct.remembered) {
     return direct;
   }
-  // Older pickers keyed loose .gguf settings by the label, and those records still exist.
+  // Old pickers keyed loose .gguf settings by quant label.
   if (standalone && ggufVariant) {
     const labelled = resolveInitialConfig(modelId, ggufVariant);
     if (labelled.remembered) {
@@ -1958,12 +1885,10 @@ export function resolveResidentInitialConfig(
   return resolveInitialConfig(alias, ggufVariant);
 }
 
-/** For another store to keep a config, schema version included. */
 export function toStoredPerModelConfig(config: PerModelConfig): PerModelConfig & { version: number } {
   return toStoredConfig(config);
 }
 
-/** Null for a schema this client cannot read. */
 export function fromStoredPerModelConfig(raw: unknown): PerModelConfig | null {
   return storedConfigVersion(raw) > STORAGE_SCHEMA_VERSION ? null : normalize(raw);
 }

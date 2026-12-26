@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { Connection } from "@xyflow/react";
 import type { LayoutDirection } from "../types";
 
 export const HANDLE_IDS = {
@@ -28,8 +27,6 @@ export const HANDLE_IDS = {
   llmInputOutTop: "llm-input-out-top",
   llmInputOutBottom: "llm-input-out-bottom",
 } as const;
-
-export type RecipeHandleId = (typeof HANDLE_IDS)[keyof typeof HANDLE_IDS];
 
 const LEGACY_HANDLE_ALIAS_MAP: Record<string, string> = {
   [HANDLE_IDS.semanticInLeft]: HANDLE_IDS.semanticIn,
@@ -115,16 +112,6 @@ export function normalizeRecipeHandleId(
     return null;
   }
   return LEGACY_HANDLE_ALIAS_MAP[handleId] ?? handleId;
-}
-
-export function normalizeRecipeConnectionHandles(
-  connection: Connection,
-): Connection {
-  return {
-    ...connection,
-    sourceHandle: normalizeRecipeHandleId(connection.sourceHandle),
-    targetHandle: normalizeRecipeHandleId(connection.targetHandle),
-  };
 }
 
 function isKnownHandle(

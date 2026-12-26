@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel finds routed expert stacks by shape, not name: Nemotron-H up/down and block-FP8 codes + scales."""
 
 import multiprocessing
 import os
@@ -25,11 +24,11 @@ from test_ep_sharded_load_gloo import _step  # noqa: E402
 
 NEMOTRON_H = "trl-internal-testing/tiny-NemotronHForCausalLM-3.5-lightning"
 NEMOTRON_STACKS = ("mixer.experts.up_proj", "mixer.experts.down_proj")
-# PEFT refuses LoRA on Mamba's out_proj / conv1d; the shared expert's up_proj / down_proj are Linear modules.
+# PEFT refuses LoRA on Mamba's out_proj / conv1d.
 NEMOTRON_MODULES = ["q_proj", "k_proj", "v_proj", "o_proj", "in_proj", "up_proj", "down_proj"]
 QWEN3_MOE = "trl-internal-testing/tiny-Qwen3MoeForCausalLM"
 FP8_BLOCK = (4, 4)
-# Attention only: PEFT's all-linear also wraps the expert stacks, and its CPU merge cannot add to float8 codes.
+# Attention only: PEFT's CPU merge cannot add to float8 expert codes.
 FP8_MODULES = ["q_proj", "k_proj", "v_proj", "o_proj"]
 
 
@@ -136,8 +135,6 @@ def _stacks(tpn, model):
 
 
 def _sliced(full, local, rank):
-    """Every local stack is bitwise rows [rank * per, (rank + 1) * per) of the full one (matched by suffix)."""
-
     def plain(k):
         return k.removeprefix("base_model.model.").replace("base_layer.", "")
 
@@ -220,7 +217,7 @@ def test_ep_nemotron_h_non_gated_experts_shard_by_shape_and_match_one_process():
 
 
 def _fp8_on_cpu():
-    """FP8Experts on CPU: transformers needs a GPU for FP8 and has no CPU kernel."""
+    """transformers needs a GPU for FP8 and has no CPU kernel."""
     from transformers.integrations import finegrained_fp8 as F8
     from transformers.quantizers import quantizer_finegrained_fp8 as Q
 
@@ -244,7 +241,6 @@ def _fp8_on_cpu():
 
 
 def _fp8_checkpoint(build, path, tmp):
-    """A tiny Qwen3-MoE whose routed experts are random block-FP8 codes + scales, saved as an FP8 checkpoint."""
     from transformers import FineGrainedFP8Config
     from transformers import AutoModelForCausalLM
 

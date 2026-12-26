@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""CSM depth decoder: per-frame generate() replays decode graphs kept across frames; codes match eager."""
-
 import os
 import sys
 import types
@@ -49,7 +47,7 @@ def csm():
         head_dim = 16,
     )
     config = CsmConfig(
-        # More codebooks than prompt + frames: input_ids' last dim must not pass for the sequence length.
+        # input_ids' last dim must not pass for sequence length.
         **small,
         num_codebooks = 16,
         vocab_size = 64,
@@ -67,11 +65,10 @@ def csm():
         config, dtype = torch.float32
     ).eval()
     if not hasattr(model.depth_decoder, "_prepare_static_cache"):
-        # transformers 4.x: no static cache on the depth decoder, so the nested routing stays off (stock generate).
         pytest.skip("CSM depth decoder has no static cache on this transformers version")
     model._old_generate = model.generate
     model.generate = types.MethodType(vision.unsloth_base_fast_generate, model)
-    # getattr: the merge base has no nested routing, so this test fails there on the counts, not on an import.
+    # getattr: without nested routing the test fails on counts, not on an import.
     getattr(vision, "_patch_nested_generate", lambda model: None)(model)
     return model
 
@@ -123,7 +120,6 @@ def test_patch_is_idempotent(csm):
 
 
 def test_graphs_off_keeps_the_stock_call(csm, monkeypatch):
-    # Kill switch (or a platform without decode graphs): the per-frame call is the stock one, no static cache.
     monkeypatch.setenv(ENV, "0")
     depth = csm.depth_decoder
     real, seen = depth._old_generate, []
@@ -140,7 +136,7 @@ def test_graphs_off_keeps_the_stock_call(csm, monkeypatch):
 
 
 def test_flash_attention_depth_decoder_keeps_the_stock_call(host, csm, monkeypatch):
-    # FlashAttention has no mask for unpadded rows: a static cache's unfilled slots would change the codes.
+    # FlashAttention cannot mask a static cache's unfilled slots.
     monkeypatch.setattr(vision, "_uses_flash_attention_for_generation", lambda config: True)
     depth = csm.depth_decoder
     real, seen = depth._old_generate, []

@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep model in memory on Apple Silicon: DeepSeek-V4.1-Flash UD-IQ1_S (217 GB) on a 128 GB M5 Max
-still launched --load-mode mmap+mlock after #24095. Metal has no GPU row, so neither the APU check
-nor the host-RAM shortfall that #24095 keys on fires. macOS refused the lock this time (EAGAIN at the
-wire cap), but a partial lock can still pin most of RAM. A load whose resident weights (the GGUF less
-lazily read tables) exceed the Metal working set or the RAM available now loads pageable."""
-
 from __future__ import annotations
 
 import sys
@@ -26,7 +20,7 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
 GIB = 1024**3
 MIB = 1024**2
-# M5 Max (0625 / 0632): recommendedMaxWorkingSetSize 115448.73 MB, 128 GB RAM.
+# M5 Max recommendedMaxWorkingSetSize, in bytes.
 WORKING_SET = 115_448_730_000
 
 
@@ -76,7 +70,7 @@ def _locked(cmd):
 
 
 def _launch(tmp_path, monkeypatch, **kw):
-    # The harness pins host RAM to unknown; this check reads it, so set it before the load.
+    # The harness pins host RAM to unknown; patch it first.
     real = g._launch
 
     def launch(*a, **k):
@@ -89,7 +83,7 @@ def _launch(tmp_path, monkeypatch, **kw):
 
 
 def test_mac_0632_an_oversized_model_loads_pageable(tmp_path, monkeypatch):
-    # 217 GB less the 103 GB Engram table read lazily: 114 GB resident, past 110 GB of working set.
+    # 103 GB of the 217 GB is a lazily read table.
     cmd, backend = _launch(tmp_path, monkeypatch, gguf_gib = 217.0, lazy_gib = 103.0)
     assert not _locked(cmd), cmd
     assert "mmap+mlock" not in cmd
@@ -104,10 +98,10 @@ def test_a_model_that_fits_keeps_the_lock(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "gguf_gib, lazy_gib, avail_gib, want",
     [
-        (217.0, 103.0, 120, True),  # 114 GiB resident, past the 115.4 GB (107.5 GiB) working set
-        (60.0, 0.0, 40, True),  # fits the working set, not the RAM available
+        (217.0, 103.0, 120, True),
+        (60.0, 0.0, 40, True),
         (60.0, 0.0, 120, False),
-        (217.0, 0.0, None, True),  # unreadable RAM: the working set alone decides
+        (217.0, 0.0, None, True),
         (261.4, 117.2, 100, True),
         # The 2 GiB host headroom alone decides these two.
         (60.0, 0.0, 61, True),

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""KV estimate route must use the loaded attention plan, not the estimator signature defaults."""
-
 from __future__ import annotations
 
 import asyncio
@@ -25,7 +23,7 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
 N_CTX = 32768
 
-# Equal K/V widths: only the f16 V floor under flash attention can move the total.
+# Equal K/V widths: only the f16 V floor under flash attention moves totals.
 _PLAIN_GQA = {
     "context_length": 131072,
     "block_count": 32,
@@ -36,7 +34,7 @@ _PLAIN_GQA = {
     "attention.value_length": 128,
 }
 
-# Gemma-class: narrower SWA V padded to model max when FA is off, so f16 moves too.
+# With FA off, narrow SWA V pads to model max, so f16 moves too.
 _RAGGED_SWA = {
     "context_length": 131072,
     "block_count": 30,
@@ -72,7 +70,7 @@ def _call_route(
     caps: dict | None = None,
     **overrides,
 ):
-    """Pass all arguments: called in-process, an omitted one arrives as a Query object, not None."""
+    """In-process, an omitted argument arrives as a Query object."""
     monkeypatch.setattr(
         models_routes,
         "_resolve_quant_gguf",
@@ -142,13 +140,11 @@ class TestFlashAttention:
         assert unsupported["kv_bytes"] > blind["kv_bytes"]
 
     def test_a_quantized_v_cache_is_not_priced_without_it(self, monkeypatch, gqa):
-        """An explicit off is not a launch that can happen: llama.cpp forces it on."""
         forced = _call_route(monkeypatch, path = gqa, cache_type_kv = "q8_0", flash_attn = False)
         resolved = _call_route(monkeypatch, path = gqa, cache_type_kv = "q8_0")
         assert forced["kv_bytes"] == resolved["kv_bytes"]
 
     def test_the_quantized_v_answer_is_the_narrow_one(self, monkeypatch, gqa):
-        """2.125 bytes per element, not the 3.0625 the loader used to contradict it with."""
         q8 = _call_route(monkeypatch, path = gqa, cache_type_kv = "q8_0")
         f16 = _call_route(monkeypatch, path = gqa, cache_type_kv = "f16")
         assert q8["kv_bytes"] == pytest.approx(f16["kv_bytes"] * (2.125 / 4.0), rel = 1e-6)
@@ -156,16 +152,14 @@ class TestFlashAttention:
 
 class TestTheOtherTwoLayoutKnobs:
     def test_swa_full_collapses_the_two_cache_sizes(self, monkeypatch, ragged):
-        # --swa-full zeroes the checkpoint share, so totals can drop while the cache grows.
+        # --swa-full zeroes the checkpoint share, so totals can drop.
         compact = _call_route(monkeypatch, path = ragged)
         full = _call_route(monkeypatch, path = ragged, swa_full = True)
-        # The share is None, not 0, when nothing is reserved.
         compact_attn = compact["kv_bytes"] - (compact["kv_checkpoint_bytes"] or 0)
         full_attn = full["kv_bytes"] - (full["kv_checkpoint_bytes"] or 0)
         assert full_attn > compact_attn
 
     def test_swa_full_drops_the_checkpoint_share(self, monkeypatch, ragged):
-        """With no sliding window to snapshot, any reported checkpoint share is memory nobody reserves."""
         compact = _call_route(monkeypatch, path = ragged, ctx_checkpoints = 8)
         full = _call_route(monkeypatch, path = ragged, ctx_checkpoints = 8, swa_full = True)
         assert compact["kv_checkpoint_bytes"]
@@ -177,7 +171,6 @@ class TestTheOtherTwoLayoutKnobs:
         assert unified["kv_bytes"] != split["kv_bytes"]
 
     def test_a_single_slot_resolves_to_the_launch_default(self, monkeypatch, ragged):
-        """Unsloth asks for a unified cache only to serve more than one slot."""
         default = _call_route(monkeypatch, path = ragged, n_parallel = 1)
         assert (
             default["kv_bytes"]

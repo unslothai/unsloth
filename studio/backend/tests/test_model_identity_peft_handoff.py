@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""PEFT copies the instance name_or_path into adapter_config.json, so the local snapshot path leaks."""
+"""PEFT copies name_or_path into adapter_config.json."""
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,7 +20,7 @@ _SNAPSHOT = (
 
 @pytest.fixture(autouse = True)
 def _snapshot_is_in_a_known_hub_cache(monkeypatch):
-    # With no expected_repo_id, the id is restored only for a path in a known Hub cache.
+    # Without expected_repo_id, only paths in a known Hub cache are restored.
     monkeypatch.setattr(
         "utils.hf_cache_settings.known_hf_hub_caches",
         lambda: [Path("/home/user/.cache/huggingface/hub")],
@@ -28,7 +28,6 @@ def _snapshot_is_in_a_known_hub_cache(monkeypatch):
 
 
 def _loaded_model(**overrides):
-    """A transformers-shaped model loaded from a pinned snapshot, pre-PEFT."""
     return SimpleNamespace(
         config = SimpleNamespace(_name_or_path = _SNAPSHOT),
         name_or_path = _SNAPSHOT,
@@ -37,7 +36,6 @@ def _loaded_model(**overrides):
 
 
 def _peft_derived_base_model_name(model) -> object:
-    """Replicate PEFT's own derivation, so this cannot pass vacuously."""
     return model.__dict__.get("name_or_path", None)
 
 

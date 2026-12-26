@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// WebKitGTK holds GPU memory for the full box of a masked, blurred or scrolling layer, visible or not.
+// WebKitGTK holds GPU memory for a masked, blurred or scrolling layer's full box, even hidden.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -35,7 +35,7 @@ const SPLIT = `${LINUX}[data-glass]`;
 
 test("WebKitGTK's glass sheet is cut into a column box and a caption box that meet at the cut", () => {
   const cut = rule((s) => s.startsWith(SPLIT) && s.endsWith("[data-run-settings-docked])")).decls.get("--glass-cut") ?? "";
-  // Whole device pixels at the usual scales, and past the blur's reach from the panel's left edge.
+  // Whole device pixels at usual scales, and past the blur's reach from the panel's left edge.
   assert.match(cut, /^round\(up, calc\(var\(--sidebar-width\) \+ var\(--radius-md\) \+ var\(--glass-blur\) \* 2\), 4px\)$/);
   const column = rule((s) => s.startsWith(`${LINUX}:is([data-glass], [data-glass-clear])`) && s.endsWith("::before")).decls;
   assert.equal(column.get("width"), "var(--glass-sheet, 100vw)");
@@ -59,7 +59,6 @@ test("the caption box takes every glass fill, grain, sheen and pause the column 
     }
   });
   assert.equal(shared, 5);
-  // The motion rule that drops the blur names no frame for ::before.
   const paused = rule((s) => s.includes("[data-glass-motion] [data-glass-moving]::before,"));
   assert.match(paused.selector, /\[data-windows-glass-frame\]\[data-glass-moving\]::after/);
   assert.equal(paused.decls.get("backdrop-filter"), "none");
@@ -79,7 +78,6 @@ test("only an unscrolled welcome outside Compare drops the thread mask", () => {
   const mask = rule((s) => s.startsWith("html.tauri.render-linux[data-chat-welcome]") && s.includes(".aui-thread-viewport"));
   assert.match(mask.selector, /:not\(\[data-chat-compare\]\)/);
   assert.match(mask.selector, /\.aui-thread-viewport:not\(\[data-thread-scrolled\] \*/);
-  // Exactly there its glass stays unblurred, as it is under the mask.
   const glass = rule((s) => s.startsWith("html.tauri.render-linux[data-glass][data-chat-welcome]") && s.endsWith(" :is(.unsloth-composer-surface, .glass-float-surface)"));
   assert.equal(glass.selector, `${mask.selector.replace("render-linux", "render-linux[data-glass]")} :is(.unsloth-composer-surface, .glass-float-surface)`);
   assert.equal(glass.decls.get("backdrop-filter"), "none");

@@ -257,6 +257,35 @@ def _asks(name, query = "x"):
     return [_sse({"tool_calls": [call]}), _sse(finish = "tool_calls"), _DONE]
 
 
+def test_a_computer_calls_approval_lookup_leaves_the_event_loop_free(executed, monkeypatch):
+    """It reads the desktop, which can take seconds; every chat and the stop request share this loop."""
+    from core.inference.tool_loop_controller import ToolCallDecision
+    from state import tool_policy
+
+    on: dict[str, bool] = {}
+    asks, start = tool_policy.needs_tool_confirmation, ToolCallDecision.tool_start_event
+
+    def spy(kind, call):
+        def spied(*args, **kwargs):
+            on[kind] = threading.current_thread() is threading.main_thread()
+            return call(*args, **kwargs)
+
+        return spied
+
+    monkeypatch.setattr(tool_policy, "needs_tool_confirmation", spy("ask", asks))
+    monkeypatch.setattr(ToolCallDecision, "tool_start_event", spy("card", start))
+    for name, held in (("computer", False), ("web_search", True)):
+        call = {"index": 0, "id": "c1", "function": {"name": name, "arguments": '{"query": "x"}'}}
+        transport = FakeTransport(
+            [
+                [_sse({"tool_calls": [call]}), _sse(finish = "tool_calls"), _DONE],
+                [_sse({"content": "ok"}), _sse(finish = "stop"), _DONE],
+            ]
+        )
+        _run(transport, tools = [_tool(name)])
+        assert on == {"ask": held, "card": held}, name
+
+
 def test_a_wrong_tool_name_does_not_end_the_run(executed):
     transport = FakeTransport(
         [
@@ -1833,8 +1862,7 @@ def test_a_thought_after_reply_and_record_is_not_nudged(
 
 def test_a_stalled_model_is_not_nudged_by_default(executed, monkeypatch):
     """The external loop must not invent a retry for an omitted opt-in flag."""
-    # Pin it: _NUDGE_DEFAULT is import-time, so otherwise this passes only where
-    # UNSLOTH_TOOL_CALL_NUDGE happens to be unset.
+    # _NUDGE_DEFAULT is read at import.
     monkeypatch.setattr(passthrough_healing, "_NUDGE_DEFAULT", False)
     transport = FakeTransport(
         [

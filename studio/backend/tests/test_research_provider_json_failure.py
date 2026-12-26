@@ -122,7 +122,7 @@ def test_rejected_json_preserves_research_and_finishes(
 @pytest.mark.parametrize(
     "phase,json_mode,error",
     [
-        ("planning", True, JSON_FAILURE),
+        ("planning", True, {"error": {"code": "401", "message": "Invalid API key"}}),
         ("synthesis", False, JSON_FAILURE),
         ("decision", False, JSON_FAILURE),
         ("decision", True, {"error": {"code": "server_error", "message": "backend died"}}),

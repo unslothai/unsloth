@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Thread settings snapshot: rebuilt writers must keep it, listings omit it, forks inherit it."""
-
 import sqlite3
 import sys
 from pathlib import Path
@@ -43,7 +41,15 @@ SETTINGS = {
     "reasoningEffort": "high",
     "temperature": 0.7,
     "temperatureEdited": True,
+    "topP": None,
     "topPEdited": False,
+    "maxTokens": 512,
+    "compare": {
+        "preset": "Creative",
+        "changed": ["maxTokens"],
+        "recommended": ["topP"],
+        "model": "org/a",
+    },
 }
 
 
@@ -206,8 +212,7 @@ def test_a_chat_can_be_created_with_memory_off(tmp_path, monkeypatch):
 
 def test_settings_column_is_added_to_an_existing_database(tmp_path, monkeypatch):
     _reset_studio_db(tmp_path, monkeypatch)
-    # a database created before this change has no settings_json, and the CREATE TABLE in
-    # _ensure_schema never runs for it, so only the ALTER keeps thread writes working.
+    # An existing table skips CREATE TABLE, so only the ALTER adds settings_json.
     db_path = Path(studio_db_path())
     db_path.parent.mkdir(parents = True, exist_ok = True)
     conn = sqlite3.connect(str(db_path))
@@ -480,8 +485,7 @@ def test_a_write_without_a_seq_still_applies(tmp_path, monkeypatch):
 
 
 def test_two_merges_of_different_fields_both_survive(tmp_path, monkeypatch):
-    # Two tabs, each knowing only its own field. Read-merge-write has to be one
-    # transaction or the second one's stale read erases the first one's field.
+    # Read-merge-write must be one transaction, or a stale read erases the other tab's field.
     _reset_studio_db(tmp_path, monkeypatch)
     studio_db.upsert_chat_thread(_thread())
 
@@ -560,7 +564,6 @@ def test_settings_and_a_passing_guard_both_land(tmp_path, monkeypatch):
 
 
 def test_another_tab_writing_does_not_clear_a_writer_watermark(tmp_path, monkeypatch):
-    # A's older request after B's write must still be compared against A's own watermark.
     _reset_studio_db(tmp_path, monkeypatch)
     studio_db.upsert_chat_thread(_thread())
 
@@ -619,7 +622,6 @@ def test_the_newest_writer_is_not_the_first_evicted(tmp_path, monkeypatch):
 
 
 def test_sampling_params_are_part_of_the_snapshot():
-    """The reported gap: a chat's system prompt and sampling did not travel with it."""
     settings = ChatThreadSettings.model_validate(
         {
             "temperature": 0.2,
@@ -652,14 +654,13 @@ def test_sampling_params_are_part_of_the_snapshot():
     ],
 )
 def test_sampling_params_take_the_slider_range_and_no_more(field, inside, outside):
-    """Both halves: extra="forbid" alone would refuse the out-of-range value too."""
     assert getattr(ChatThreadSettings.model_validate({field: inside}), field) == inside
     with pytest.raises(ValidationError):
         ChatThreadSettings.model_validate({field: outside})
 
 
 def test_the_disabled_top_k_value_round_trips():
-    """top-k -1 (disabled) must be storable, since ChatCompletionRequest allows it."""
+    """ChatCompletionRequest accepts -1, so the stored range must too."""
     assert ChatThreadSettings.model_validate({"topK": -1}).topK == -1
 
 
@@ -679,9 +680,7 @@ def test_a_long_system_prompt_is_stored_whole():
 
 
 def test_an_older_build_drops_only_the_sampling_it_cannot_read():
-    """readable_thread_settings keeps the rest of a snapshot a newer build wrote."""
     from routes.chat_history import readable_thread_settings
-
     kept = readable_thread_settings(
         {"toolsEnabled": True, "temperature": 0.3, "somethingNewer": "?"}
     )
@@ -689,8 +688,7 @@ def test_an_older_build_drops_only_the_sampling_it_cannot_read():
 
 
 def test_a_chat_carries_its_own_sampling_seed():
-    """The seed sits with the sliders the snapshot already carries, so without it a pin
-    taken in one chat fixes the draw for every other chat on the same model."""
+    """Without a per-chat seed, a pin taken in one chat fixes the draw for every other chat on the same model."""
     assert ChatThreadSettings.model_validate({"seed": 3407}).seed == 3407
     assert ChatThreadSettings.model_validate({"seed": 0}).seed == 0
     assert ChatThreadSettings.model_validate({"seed": 2**32 - 2}).seed == 2**32 - 2

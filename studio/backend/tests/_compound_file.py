@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Minimal OLE compound file writer (version 3) for building .doc/.xls/.ppt/.msg fixtures."""
-
 from __future__ import annotations
 
 import math
@@ -59,7 +57,7 @@ def compound_file(streams: dict[tuple[str, ...], bytes]) -> bytes:
         mini_fat += [start + k + 1 for k in range(count - 1)] + ([_END] if count else [])
     mini_fat_bytes = struct.pack(f"<{len(mini_fat)}I", *mini_fat) if mini_fat else b""
 
-    layout = []  # (label, n_sectors)
+    layout = []
     n_dir = sectors(len(nodes) * 128)
     layout.append(("dir", n_dir))
     layout.append(("minifat", sectors(len(mini_fat_bytes))))

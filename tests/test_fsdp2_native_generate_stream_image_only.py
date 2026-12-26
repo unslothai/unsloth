@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Streaming generate must not stream image-only decoder blocks (Mllama's cross-attention layers):
-text-only ranks skip them, so streaming them would pair one rank's gather with another block's."""
+"""Text-only ranks skip cross-attention; streaming it desyncs."""
 
 import torch.nn as nn
 

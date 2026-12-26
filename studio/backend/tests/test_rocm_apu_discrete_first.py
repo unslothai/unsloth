@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Automatic GPU selection on a ROCm host with an APU beside a discrete card: the APU's free
-reading is the shared host pool, so it must not outrank a discrete card that fits alone."""
+"""The APU's free reading is the shared host pool; it must not outrank a fitting discrete card."""
 
 from unittest.mock import patch
 

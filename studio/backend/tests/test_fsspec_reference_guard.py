@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""unsloth/_fsspec_reference_guard.py: a reference file cannot run code, and every normal one reads as before.
-Here because Studio pins a datasets whose fsspec has the flaw; with a fixed fsspec the guard must do nothing."""
+"""A fixed fsspec must make the guard do nothing; tested here because Studio pins a flawed one."""
 
 import json
 import subprocess
@@ -48,7 +47,7 @@ def _python(
 
 
 def _dataset(folder, body):
-    """A dataset whose card names a reference file. `body` is a template; it can only touch MARKER."""
+    """`body` is a template; it can only touch MARKER."""
     marker = folder / "MARKER"
     code = "{{ %s.__init__.__globals__['os'].close(%s.__init__.__globals__['os'].open('%s', 65)) }}"
     payload = code % (body, body, marker.as_posix())
@@ -216,7 +215,6 @@ print(fs.cat("rows.jsonl").decode())
 
 
 def test_normal_datasets_never_load_the_module(tmp_path):
-    """Then the guard cannot change them: jsonl, csv and parquet, by card, by argument and streamed."""
     rows = datasets.Dataset.from_dict({"a": [1, 2, 3]})
     for name in ("jsonl", "parquet"):
         folder = tmp_path / name
@@ -271,7 +269,6 @@ print(first is F._process_gen, getattr(F, "_unsloth_reference_guard", False))
     "first", ["load_guard().install()", "import datasets, fsspec.implementations.reference"]
 )
 def test_import_order_and_reload(first):
-    """A notebook may import datasets before or after unsloth, and reload either."""
     code = f"""
 import importlib
 {first}
@@ -313,7 +310,6 @@ print(*map(guard._is_fixed, ("2026.6.0", "2026.10.1", "2027.1.0", "2026.5.9", "2
     ],
 )
 def test_our_processes_without_unsloth_are_guarded(start):
-    """Studio's workers, the data recipe job and the CLI, and the export's calibration runner."""
     code = f"""
 import runpy
 {start}

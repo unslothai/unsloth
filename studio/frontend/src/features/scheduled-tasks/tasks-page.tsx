@@ -39,6 +39,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
+import { useMinuteClock } from "@/hooks/use-minute-clock";
 import {
   type InterpolationValues,
   type TranslationKey,
@@ -154,15 +155,6 @@ const NEXT_RUN_COLUMN = "hidden w-32 shrink-0 truncate md:block";
 
 function errorText(error: unknown): string | undefined {
   return error instanceof Error ? error.message : undefined;
-}
-
-function useMinuteClock(): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
-  return now;
 }
 
 function TaskRow({

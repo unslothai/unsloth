@@ -7,7 +7,6 @@ import { useSettingsDialogStore } from "@/features/settings/stores/settings-dial
 import { requireAuth } from "../auth-guards";
 import { Route as rootRoute } from "./__root";
 
-// Redirects after opening the modal; tab title comes from useSettingsDialogStore in __root.tsx.
 export const Route = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings",

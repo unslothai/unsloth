@@ -13,7 +13,7 @@ type Storage = {
   ) => () => void;
   getStoredChatThreadReadResult: (
     threadId: string,
-  ) => Promise<{ thread: ThreadRecord | undefined; cacheable: boolean }>;
+  ) => Promise<{ thread: ThreadRecord | undefined; cacheable: boolean; unread?: boolean }>;
   listStoredChatMessages: (threadId: string) => Promise<unknown[]>;
   saveStoredChatThread: (thread: ThreadRecord) => Promise<ThreadRecord>;
 };
@@ -28,7 +28,7 @@ const thread = (id: string): ThreadRecord => ({
   createdAt: 1,
 });
 
-function loadStorage() {
+function loadStorage({ legacy, offline = false }: { legacy?: ThreadRecord; offline?: boolean } = {}) {
   const rows = new Map<string, ThreadRecord>();
   const requests: string[] = [];
   const storage = loadWithStubs<Storage>(
@@ -41,6 +41,7 @@ function loadStorage() {
         ChatThreadDeletedError: class extends Error {},
         getChatThread: (threadId: string) => {
           requests.push(`GET thread ${threadId}`);
+          if (offline) return Promise.reject(new Error("offline"));
           return Promise.resolve(rows.get(threadId) ?? null);
         },
         listChatMessages: (threadId: string) => {
@@ -56,7 +57,7 @@ function loadStorage() {
       "../db": {
         DEXIE_DB_NAME: "unsloth-chat",
         db: {
-          threads: { get: () => Promise.resolve(undefined) },
+          threads: { get: () => Promise.resolve(legacy) },
           messages: {
             where: () => ({
               equals: () => ({ toArray: () => Promise.resolve([]) }),
@@ -133,4 +134,10 @@ test("each registered runtime answers for its own id until it is unregistered", 
   await storage.getStoredChatThreadReadResult(NEW_ID);
   await storage.getStoredChatThreadReadResult("__LOCALID_other_pane");
   assert.deepEqual(requests, [`GET thread ${NEW_ID}`]);
+});
+
+test("a copy from before the backend had chats says when the backend was not reached", async () => {
+  const legacy = thread("old");
+  const { storage } = loadStorage({ legacy, offline: true });
+  assert.deepEqual(await storage.getStoredChatThreadReadResult("old"), { thread: legacy, cacheable: false, unread: true });
 });

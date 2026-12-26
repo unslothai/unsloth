@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Preference, RLOO and Online DPO trainers must wrap a flag-blind fused-head forward at init, as GRPO does."""
+"""Trainers must wrap a flag-blind fused-head forward."""
 
 import importlib
 
@@ -48,7 +48,6 @@ def test_trainer_init_installs_hidden_states_fallback(name):
 
 
 def test_wrapped_forward_returns_hidden_states_for_flag_blind_model():
-    """The wrapper the trainers install turns a flag-blind *ForCausalLM into one honouring the flag."""
     import os
 
     from transformers import Qwen2Config

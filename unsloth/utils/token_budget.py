@@ -1,19 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Token-aware SFT micro-batches: UNSLOTH_TOKEN_BALANCE=1 keeps num_items_in_batch unchanged;
-UNSLOTH_TOKEN_BUDGET passes sum to the unsplit loss.
-
-Under torchrun (WORLD_SIZE > 1) balancing across ranks is the default; UNSLOTH_TOKEN_BALANCE=0 turns it off.
-
-UNSLOTH_TOKEN_BALANCE=labels also regroups rows across UNSLOTH_TOKEN_BALANCE_WINDOW (default 8)
-consecutive optimizer steps so every step carries a similar number of supervised tokens (shifted
-labels != -100). That changes which rows share a step, so it changes the data order: opt-in only.
-
-Packed rows (a `seq_lengths` column) all hold about the same number of tokens, but document-masked
-attention costs the sum of squared document lengths, so ranks are balanced on tokens plus that
-attention term (weighted from the model config). UNSLOTH_TOKEN_BALANCE_ATTN=0 balances tokens only;
-a positive number scales the attention weight."""
+"""Token-aware SFT micro-batches: UNSLOTH_TOKEN_BALANCE and UNSLOTH_TOKEN_BUDGET."""
 
 from __future__ import annotations
 
@@ -52,13 +40,7 @@ def karmarkar_karp(
     k,
     equal_size = False,
 ):
-    """Split indices of `values` into `k` groups with near-equal sums (largest differencing method).
-
-    With `equal_size`, `len(values)` must be a multiple of `k` and every group gets the same count;
-    each group then takes exactly one of every `k` consecutive values in sorted order, which is what
-    ranks stepping in lockstep need (see `balance_step_indices`), and groups come heaviest first.
-    Deterministic: ties break on index. Mirrors verl/utils/seqlen_balancing.py:karmarkar_karp.
-    """
+    """Mirrors verl/utils/seqlen_balancing.py:karmarkar_karp; equal_size groups come heaviest first."""
     k = int(k)
     if k < 1:
         raise ValueError(f"k must be >= 1, got {k}")
@@ -92,7 +74,6 @@ def karmarkar_karp(
 
 
 def _longest_first(values, k):
-    """Equal-size LPT: rows longest first, each to the lightest group that still has room."""
     size = len(values) // k
     groups = [[] for _ in range(k)]
     heap = [(0, j) for j in range(k)]
@@ -105,9 +86,7 @@ def _longest_first(values, k):
 
 
 def _swap_refine(values, groups, max_swaps):
-    """1-for-1 swaps between the heaviest group and the lightest one that has a helpful swap, taking
-    the swap that best halves their gap. Group sizes never change, the heaviest sum never grows and
-    the sum of squares strictly falls, so it stops; `max_swaps` bounds the cost."""
+    """Swaps rows 1-for-1 out of the heaviest group; group sizes never change and the heaviest sum never grows."""
     groups = [list(g) for g in groups]
     sums = [sum(values[i] for i in g) for g in groups]
     k = len(groups)
@@ -142,13 +121,7 @@ def _swap_refine(values, groups, max_swaps):
 
 
 def equal_size_partition(values, k):
-    """`k` equal-count groups of the indices of `values` with the smallest heaviest sum this finds:
-    the better (heaviest sum, then spread) of equal-size differencing and a size-capped longest-first
-    fill, each improved by 1-for-1 swaps. Equal-size differencing alone leaves the heaviest group
-    several % (2 groups) to 20%+ (8 groups) over the mean on long-tailed lengths; this gets within
-    about 0.1-3%. Unlike `karmarkar_karp`, a group may take several of the largest values, so it is
-    for a total per group (ranks that synchronise once per step), not for ranks in lockstep.
-    Deterministic: ties break on index; groups come heaviest first. At most 2 * len(values) swaps."""
+    """For ranks that synchronise once per step, not lockstep: a group may take several of the largest values."""
     differenced = karmarkar_karp(values, k, equal_size = True)
     k = len(differenced)
     if k < 2 or len(values) <= k:
@@ -168,8 +141,7 @@ def equal_size_partition(values, k):
 
 
 def _more_even(regrouped, given, weights, size):
-    """The partitioners are heuristics: True unless `given` already has the smaller spread of
-    per-group sums over consecutive `size` chunks, so a regroup never ends up less even."""
+    """The partitioners are heuristics, so a regroup could end up less even than the given order."""
 
     def spread(order):
         sums = [sum(weights[i] for i in order[s : s + size]) for s in range(0, len(order), size)]
@@ -188,19 +160,7 @@ def balance_step_indices(
     lockstep = True,
     padded = False,
 ):
-    """Reorder one optimizer step's sampler output (`world_size * grad_accum * batch_size` indices).
-
-    The layout follows accelerate's BatchSamplerShard: consecutive `batch_size` chunks are global
-    batches, global batch b goes to rank b % world_size, and rank r's g-th batch of the step is
-    global batch g * world_size + r. With `cross_rank` rows move between ranks to equalize per-rank
-    tokens; without it each rank keeps its own rows and only its accumulation slots are balanced.
-
-    `lockstep`: ranks wait for each other on every micro-batch (FSDP, pipeline / tensor / context
-    parallel), so a micro-step costs its longest slot over ranks. Equal-size differencing gives every
-    rank one row of each size tier and slots come heaviest first, which lines similar slots up across
-    ranks. False (DDP, which synchronises once per step): only each rank's total matters, which
-    `equal_size_partition` evens out far better on long-tailed lengths.
-    """
+    """Layout follows accelerate's BatchSamplerShard: rank r's g-th batch is global batch g * world_size + r."""
     bs, ga, ws = int(batch_size), int(grad_accum), int(world_size)
     window = bs * ga * ws
     if len(indices) != window:
@@ -283,11 +243,7 @@ def _balance_padded_step(indices, lengths, bs, ga, ws, cross_rank, lockstep):
 
 
 def balance_label_steps(indices, label_counts, step_size):
-    """Regroup `len(indices) // step_size` consecutive optimizer steps so each step's summed
-    `label_counts` is near-equal; every step keeps `step_size` rows and the multiset is unchanged.
-
-    Steps are emitted in order of their earliest original row and rows keep their original relative
-    order inside a step, so the sampler's shuffle still decides the coarse order."""
+    """Steps keep the order of their earliest original row, so the sampler's shuffle decides the coarse order."""
     step_size = int(step_size)
     if step_size < 1 or len(indices) % step_size != 0:
         raise ValueError(f"expected a multiple of {step_size} indices, got {len(indices)}")
@@ -301,14 +257,7 @@ def balance_label_steps(indices, label_counts, step_size):
 
 
 class TokenBalancedSampler(torch.utils.data.Sampler):
-    """Applies `balance_step_indices` to each full step window; a partial tail passes through.
-
-    `keep_first_window` passes the first window through unchanged: accelerate's BatchSamplerShard
-    (even_batches) pads an uneven tail with the first `world_size * batch_size` indices it saw.
-
-    With `label_counts`, `label_window` consecutive step windows are first regrouped by
-    `balance_label_steps`; `balance_lengths` False then leaves each step's rows in that order.
-    """
+    """keep_first_window leaves the first window unchanged: accelerate's even_batches pads an uneven tail from it."""
 
     def __init__(
         self,
@@ -376,7 +325,6 @@ class TokenBalancedSampler(torch.utils.data.Sampler):
             elif len(buffer) == span:
                 yield from self._steps(buffer, window)
                 buffer = []
-        # A shorter tail still regroups its full steps; the partial step passes through.
         full = len(buffer) - len(buffer) % window
         if full and not first:
             yield from self._steps(buffer[:full], window)
@@ -397,7 +345,7 @@ class TokenBalancedSampler(torch.utils.data.Sampler):
 def _segments_of(batch, total):
     lengths = batch.get("packed_seq_lengths")
     if isinstance(lengths, torch.Tensor):
-        # The host tuple the packing collators attach (packing._carry_host_lengths): no device read.
+        # Host tuple attached by packing._carry_host_lengths avoids a device read.
         host = getattr(lengths, "_unsloth_lengths_tuple", None)
         if isinstance(host, tuple) and len(host) == lengths.numel():
             lengths = list(host)
@@ -419,8 +367,7 @@ def _segments_of(batch, total):
 
 
 def _padding_free_atoms(batch, total):
-    """Packed sequences grouped so each group may end a chunk: a cut is exact only where the dropped
-    next-token target is masked. None when fewer than two groups."""
+    """Groups packed sequences so that a cut falls only where the dropped next-token target is masked."""
     segments = _segments_of(batch, total)
     if segments is None or len(segments) < 2 or min(segments) < 0:
         return None
@@ -433,10 +380,9 @@ def _padding_free_atoms(batch, total):
         if total in value.shape[2:]:
             return None
     starts = list(itertools.accumulate(segments[:-1]))
-    # Empty sequences (packing keeps len(ids) == 0) are never cut points: no empty chunks.
+    # Empty sequences are never cut points: no empty chunks.
     cuttable = [length > 0 and 0 < start < total for start, length in zip(starts, segments[1:])]
     labels = batch.get("labels")
-    # The last token of a chunk loses its next-token target, exact only when that target is masked.
     # Checked even with shift_labels: Unsloth's fast causal LM path builds its loss from labels.
     if isinstance(labels, torch.Tensor):
         where = [i for i, ok in enumerate(cuttable) if ok]
@@ -455,8 +401,7 @@ def _padding_free_atoms(batch, total):
     return atoms if len(atoms) >= 2 else None
 
 
-# _budget_plan(defer = True) for a packed batch that fits: its cut points need a device read, so they
-# are only found if another rank splits (_same_count_on_every_rank's resolve).
+# A packed batch that fits: its cut points need a device read, so they are found only if another rank splits.
 _DEFERRED = "deferred"
 
 
@@ -466,10 +411,7 @@ def _budget_plan(
     whole = False,
     defer = False,
 ):
-    """Cut plan for a batch: (packed, atoms, sizes, groups), groups being consecutive atom counts per
-    chunk. packed atoms are lists of sequence lengths, row atoms are single rows. Returns None for a
-    batch that cannot be cut, or (unless whole) one that already fits the budget; with defer, a
-    packed batch that fits returns _DEFERRED."""
+    """Returns (packed, atoms, sizes, groups); groups are consecutive atom counts per chunk."""
     if not isinstance(batch, Mapping) or budget is None or budget <= 0:
         return None
     input_ids = batch.get("input_ids")
@@ -509,8 +451,7 @@ def _budget_plan(
 
 
 def _equalize_plan(plan, count):
-    """Bisects the heaviest chunk at the atom boundary that best halves it until there are count
-    chunks; every cut is an existing exact boundary, so the loss and gradient sums are unchanged."""
+    """Bisects the heaviest chunk at existing atom boundaries, so loss and gradient sums are unchanged."""
     packed, atoms, sizes, groups = plan
     groups = list(groups)
     while len(groups) < count:
@@ -543,7 +484,7 @@ def _plan_chunks(batch, plan):
         for key, value in batch.items():
             if packed and key == "packed_seq_lengths" and isinstance(value, torch.Tensor):
                 chunk[key] = torch.tensor(lengths, dtype = value.dtype, device = value.device)
-                # Each chunk's forward reads its lengths from this tuple instead of the device.
+                # Each chunk's forward reads its lengths from this tuple, not from the device.
                 chunk[key]._unsloth_lengths_tuple = tuple(lengths)
             elif not isinstance(value, torch.Tensor):
                 chunk[key] = value
@@ -557,7 +498,7 @@ def _plan_chunks(batch, plan):
     return chunks
 
 
-# Media tensors need not have one row per text row (flattened images, patches), so their batches are never split.
+# Media tensors need not have one row per text row, so their batches are never split.
 _MEDIA_KEY_PARTS = (
     "pixel",
     "image",
@@ -599,7 +540,6 @@ def _env_int(name):
 
 
 def _arrow_lengths(dataset):
-    """Row lengths of `input_ids` from the Arrow list offsets (no token is read), or None."""
     try:
         import pyarrow.compute as pc
 
@@ -616,6 +556,50 @@ def _arrow_lengths(dataset):
     if len(lengths) != len(dataset) or any(length is None for length in lengths):
         return None
     return lengths
+
+
+def _stored_lengths(dataset):
+    """`_arrow_lengths` of a plain `datasets.Dataset` whose rows show the stored `input_ids`, else None."""
+    from datasets import Dataset
+
+    # Rows of a table format are not dicts, which Transformers refuses.
+    if type(dataset) is not Dataset or dataset._format_type in ("arrow", "pandas", "polars"):
+        return None
+    shown = getattr(dataset, "_format_columns", None)
+    if shown is not None and "input_ids" not in shown:
+        return None
+    return _arrow_lengths(dataset)
+
+
+def patch_length_grouped_samplers():
+    """`group_by_length` read every full row of the dataset for its length, at train() and at each evaluate()."""
+    import functools
+    from transformers import trainer_pt_utils
+
+    def patched(init):
+        signature = inspect.signature(init)
+
+        @functools.wraps(init)
+        def __init__(self, *args, **kwargs):
+            try:
+                call = signature.bind(self, *args, **kwargs).arguments
+                known = call.get("lengths") is not None
+                if not known and call.get("model_input_name") in (None, "input_ids"):
+                    lengths = _stored_lengths(call.get("dataset"))
+                    if lengths:
+                        call["lengths"] = lengths
+                        args, kwargs = (), {k: v for k, v in call.items() if k != "self"}
+            except Exception:
+                pass  # Transformers reads the rows, or raises its own error.
+            init(self, *args, **kwargs)
+
+        __init__._unsloth_stored_lengths = True
+        return __init__
+
+    for name in ("LengthGroupedSampler", "DistributedLengthGroupedSampler"):
+        sampler = getattr(trainer_pt_utils, name, None)
+        if sampler is not None and not hasattr(sampler.__init__, "_unsloth_stored_lengths"):
+            sampler.__init__ = patched(sampler.__init__)
 
 
 def _dataset_lengths(dataset):
@@ -835,8 +819,7 @@ def _supervised_count(
     assistant_mask,
     seq_lengths = None,
 ):
-    # Shifted-loss positions surviving the collator masks; packed rows mask each later document's
-    # first token (packing._mask_padding_free_boundary_labels); set_format arrays need tolist().
+    # Packed rows mask each later document's first token (packing._mask_padding_free_boundary_labels).
     labels, completion_mask, assistant_mask, seq_lengths = (
         value.tolist() if hasattr(value, "tolist") else value
         for value in (labels, completion_mask, assistant_mask, seq_lengths)
@@ -866,9 +849,7 @@ def _supervised_count(
 
 
 def _dataset_label_counts(dataset, completion_only_loss = True):
-    """Supervised tokens per row as the loss sees them: shifted labels != -100, and also inside the
-    completion_mask (when the collator applies it) and assistant_masks columns, as TRL's collator
-    masks every one that is present. None when the dataset has none of these columns."""
+    """Supervised tokens per row after the label shift and the mask columns TRL's collator applies, or None."""
     column_names = getattr(dataset, "column_names", None)
     if column_names is None:
         return None
@@ -905,7 +886,6 @@ def _dataset_label_counts(dataset, completion_only_loss = True):
 
 
 def _attention_scale():
-    """UNSLOTH_TOKEN_BALANCE_ATTN: unset / auto / on = 1.0, 0 / off = 0.0 (tokens only), else a factor."""
     value = os.environ.get(_TOKEN_BALANCE_ATTN_ENV, "").strip().lower()
     if value in ("", "auto", "on", "true", "yes"):
         return 1.0
@@ -923,12 +903,7 @@ def _attention_scale():
 
 
 def attention_cost_weight(config):
-    """Attention multiply-adds per squared causal segment length, over linear multiply-adds per token.
-
-    A causal segment of `s` tokens costs about `heads * head_dim * s**2` multiply-adds per full
-    attention layer (QK^T and PV over s**2 / 2 pairs each); every token costs the projections, the MLP
-    (the routed experts for MoE) and the LM head. Sliding-window layers are left out (their cost is
-    about linear in tokens). None when the config lacks a field this needs."""
+    """Attention multiply-adds per squared segment length, over linear multiply-adds per token."""
     if config is None:
         return None
     if hasattr(config, "get_text_config"):
@@ -941,7 +916,7 @@ def attention_cost_weight(config):
         return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
     def read(name):
-        # One value, or a list with one per layer: Gemma 4 raises on a global read of a size that differs by layer.
+        # Gemma 4 raises on a global read of a size that differs by layer, so read it per layer.
         try:
             return getattr(config, name, None)
         except Exception:
@@ -996,8 +971,7 @@ def attention_cost_weight(config):
 
 
 def _packed_square_sums(dataset, lengths):
-    """Per row sum of squared `seq_lengths` (the packed documents), or None when a row lacks them or
-    they do not add up to the row length (stale after a truncation)."""
+    """Per-row sum of squared seq_lengths, or None if a row lacks them or they do not add up to its length (stale)."""
     if "seq_lengths" not in (getattr(dataset, "column_names", None) or ()):
         return None
     try:
@@ -1024,12 +998,10 @@ def _packed_square_sums(dataset, lengths):
 
 
 def attention_costs(lengths, square_sums, weight):
-    """Integer per-row cost: tokens plus `weight` times the summed squared document lengths."""
     return [int(n) + int(round(weight * q)) for n, q in zip(lengths, square_sums)]
 
 
 def _packed_attention_costs(trainer, dataset, lengths):
-    """Tokens + attention cost per packed row, or None (not packed, kill switch, unknown model)."""
     scale = _attention_scale()
     if scale <= 0 or lengths is None:
         return None
@@ -1075,10 +1047,9 @@ def _accepts_num_items(fn):
 
 
 def _loss_uses_step_count(trainer):
-    """True when each micro-batch loss is a sum divided by the step's shared num_items_in_batch."""
     if getattr(trainer, "compute_loss_func", None) is not None:
         return True
-    # Without loss kwargs the Trainer counts nothing and every micro-batch loss is its own mean.
+    # Without loss kwargs every micro-batch loss is its own mean.
     if not getattr(trainer, "model_accepts_loss_kwargs", False):
         return False
     smoother = getattr(trainer, "label_smoother", None)
@@ -1106,13 +1077,10 @@ def _router_aux_loss_active(trainer):
 
 
 def _exactness_blocker(trainer, step_loss = True):
-    """Why regrouping / splitting this trainer's rows would change the objective, or None. Shared with
-    pipeline parallel GA folding (models/pp_env.py), which passes step_loss = False: its loss always
-    divides by the window's num_items_in_batch."""
+    """models/pp_env.py passes step_loss = False: its loss always divides by the window's num_items_in_batch."""
     args = getattr(trainer, "args", None)
     optim = str(getattr(args, "optim", "")).lower()
-    # LOMO / AdaLomo, the *_layerwise optimizers and the in-backward step (optimizers/auto_fit.py) update
-    # weights inside every backward.
+    # These optimizers update weights inside every backward.
     if (
         "lomo" in optim
         or "layerwise" in optim
@@ -1135,7 +1103,6 @@ def _exactness_blocker(trainer, step_loss = True):
 
 
 def _length_dependent_rope(trainer):
-    """LongRoPE or dynamic RoPE: frequencies depend on forward length, which splitting changes."""
     config = getattr(getattr(trainer, "model", None), "config", None)
     config = getattr(config, "text_config", None) or config
 
@@ -1165,7 +1132,6 @@ def _note_once(trainer, message):
 
 
 def _padded_batches(trainer):
-    """True when the SFT collator pads rows: neither padding-free nor packing is on."""
     args = getattr(trainer, "args", None)
     return (
         hasattr(args, "padding_free")
@@ -1274,7 +1240,6 @@ def _balance_dataloader(
 
 
 def _ranks_agree(lengths, label_counts):
-    """True when every process computed the same lengths (and label counts); also True outside torch.distributed."""
     import hashlib
 
     import torch.distributed as dist
@@ -1297,9 +1262,7 @@ def _ranks_agree(lengths, label_counts):
 
 
 def _lockstep_ranks(trainer):
-    """False only for plain DDP, whose ranks synchronise once per optimizer step. FSDP (native or
-    accelerate), DeepSpeed and tensor / pipeline / context / expert parallel ranks also wait for
-    each other inside every micro-batch, so they keep the lockstep layout."""
+    """False only for plain DDP, which syncs once per optimizer step; other setups sync on every micro-batch."""
     if getattr(trainer, "is_deepspeed_enabled", False) or getattr(
         trainer, "is_fsdp_enabled", False
     ):
@@ -1326,11 +1289,7 @@ def _same_count_on_every_rank(
     capacity = None,
     resolve = None,
 ):
-    """True if all ranks match; flag rides the same collective, so guarded calls stay in step.
-    With capacity (most chunks this rank can be cut into), returns the chunk count every rank can
-    reach instead: the largest count when no rank's capacity is below it, else None. A rank whose
-    capacity is only an upper bound passes resolve; it is called only when some rank splits, and a
-    second collective then checks the exact capacities."""
+    """With capacity, returns the chunk count every rank can reach, or None; flag rides the same collective."""
     if (
         accelerator is None
         or getattr(accelerator, "num_processes", 1) <= 1
@@ -1364,7 +1323,6 @@ def _process_group_ready():
 
 
 def _label_count(chunk):
-    """Tokens TRL scores for token accuracy: shifted labels that are not -100."""
     labels = chunk.get("shift_labels")
     if labels is None:
         labels = chunk.get("labels")
@@ -1375,14 +1333,12 @@ def _label_count(chunk):
 
 
 def _metric_style(trainer):
-    """How the trainer's TRL compute_loss averages entropy: "labels" (TRL >= 1.3, valid labels) or
-    "attention" (older TRL, attention mask). None when no class in the MRO computes TRL's metrics
-    or the entropy code is not recognised."""
+    """How TRL's compute_loss averages entropy: "labels" (TRL >= 1.3), "attention" (older) or None (unknown)."""
     style = getattr(trainer, "_unsloth_token_budget_metric_style", False)
     if style is not False:
         return style
     style = None
-    # Subclasses that only delegate to super() do not hold the metric code: use the class that does.
+    # Subclasses that only delegate to super() do not hold the metric code.
     for cls in type(trainer).__mro__:
         function = cls.__dict__.get("compute_loss")
         if function is None:
@@ -1392,8 +1348,7 @@ def _metric_style(trainer):
         except Exception:
             break
         if "mean_token_accuracy" in source:
-            # TRL >= 1.3 sums entropy over valid labels (entropy_sum / label_mask); older TRL divides by
-            # attention_mask.sum(). Both or neither is unknown, so its entries are left unfolded.
+            # TRL >= 1.3 sums entropy over valid labels; older TRL divides by attention_mask.sum().
             labels = "label_mask" in source or "entropy_sum" in source
             attention = "attention_mask.sum()" in source
             if labels != attention:
@@ -1404,7 +1359,6 @@ def _metric_style(trainer):
 
 
 def _entropy_count(trainer, chunk):
-    """Entropy tokens: label mask (fused-head TRL), else attention mask (all if padding-free)."""
     if _metric_style(trainer) == "labels":
         return _label_count(chunk)
     if "attention_mask" in chunk:
@@ -1414,7 +1368,7 @@ def _entropy_count(trainer, chunk):
     return 0
 
 
-# Per-forward ratio metrics TRL appends once per compute_loss call and later averages per entry.
+# Ratio metrics TRL appends once per compute_loss call and later averages per entry.
 _RATIO_METRICS = {
     "mean_token_accuracy": lambda trainer, chunk: _label_count(chunk),
     "entropy": _entropy_count,
@@ -1436,9 +1390,7 @@ def _is_multi_process(accelerator):
 
 
 def _can_merge_metrics(trainer, model, chunks, accelerator):
-    """Fold chunk entries only when token weighting reproduces TRL's unsplit value: no Liger (older
-    paths average per-rank ratios), no prompt-learning PEFT (logit counts vary by version), one
-    label source, known TRL metric code; multi-process needs an initialized process group."""
+    """Fold chunk entries only when token weighting reproduces TRL's unsplit value."""
     if _is_multi_process(accelerator):
         import torch.distributed as dist
         if not (dist.is_available() and dist.is_initialized()):
@@ -1466,7 +1418,7 @@ def _metric_lengths(trainer):
 
 
 def _global_chunk_weights(trainer, chunks, accelerator):
-    """Ranks sum token counts; entropy stays unfolded since older TRL averages per-rank ratios."""
+    """Across ranks, entropy stays unfolded for older TRL, which averages per-rank ratios."""
     weights = {
         key: [count(trainer, chunk) for chunk in chunks] for key, count in _RATIO_METRICS.items()
     }
@@ -1474,7 +1426,7 @@ def _global_chunk_weights(trainer, chunks, accelerator):
         return weights
     import torch.distributed as dist
 
-    # Same shape on every rank (chunk counts already agree), so the collective always matches.
+    # Chunk counts already agree across ranks, so the collective shapes match.
     local = torch.tensor(list(weights.values()), dtype = torch.int64, device = accelerator.device)
     dist.all_reduce(local, op = dist.ReduceOp.SUM)
     weights = {key: [int(w) for w in row] for key, row in zip(weights, local.tolist())}
@@ -1490,7 +1442,7 @@ def _merge_chunk_metrics(
     chunks,
     weights = None,
 ):
-    """Fold per-chunk ratios weighted by tokens TRL divides by, so logs match unsplit steps."""
+    """Weights ratios by the tokens TRL divides by, so logs match unsplit steps."""
     if weights is None:
         weights = {
             key: [count(trainer, chunk) for chunk in chunks]
@@ -1508,7 +1460,6 @@ def _merge_chunk_metrics(
 
 
 def install_token_budget(trainer):
-    """Install whichever of UNSLOTH_TOKEN_BALANCE / UNSLOTH_TOKEN_BUDGET is set on `trainer`."""
     balance = _balance_mode()
     budget = _env_int(_TOKEN_BUDGET_ENV)
     if (not balance and budget <= 0) or getattr(trainer, "_unsloth_token_budget_installed", False):
@@ -1570,8 +1521,7 @@ def install_token_budget(trainer):
             **kwargs,
         ):
             if getattr(trainer, "__dict__", {}).get("_unsloth_pipeline_parallel") is not None:
-                # Pipeline parallel (models/pp_env.py) runs its own micro-batches and folds the gradient
-                # accumulation window: chunks of a batch would each flush or join that window as a short batch.
+                # Under pipeline parallel, each chunk would flush or join the accumulation window as a short batch.
                 _note_once(
                     trainer,
                     "Unsloth: UNSLOTH_TOKEN_BUDGET not splitting: pipeline parallel runs each batch as its own "
@@ -1580,7 +1530,7 @@ def install_token_budget(trainer):
                 return original_training_step(model, inputs, num_items_in_batch, *args, **kwargs)
             accelerator = getattr(trainer, "accelerator", None)
             distributed_type = str(getattr(accelerator, "distributed_type", "NO")).upper()
-            # Only None (loss would be a per-chunk mean), plain or DDP: DeepSpeed and FSDP count micro-steps themselves.
+            # With None the loss would be a per-chunk mean; DeepSpeed and FSDP count micro-steps themselves.
             if num_items_in_batch is None or not (
                 distributed_type.endswith("NO") or distributed_type.endswith("MULTI_GPU")
             ):
@@ -1589,11 +1539,9 @@ def install_token_budget(trainer):
             if reason is not None:
                 _note_once(trainer, f"Unsloth: UNSLOTH_TOKEN_BUDGET not splitting: {reason}.")
                 return original_training_step(model, inputs, num_items_in_batch, *args, **kwargs)
-            # Several ranks: also plan batches that fit, so a lighter rank can cut its batch into as
-            # many chunks as the heaviest rank needs instead of every rank running its step whole.
+            # Also plan batches that fit, so a lighter rank can match the heaviest rank's chunk count.
             multi = _is_multi_process(accelerator) and _process_group_ready()
-            # A packed batch that fits is deferred: its cut points (a device read) are only found if
-            # another rank splits, so steps where every rank fits stay one collective as before.
+            # Cut points need a device read, so a packed batch that fits is cut only if another rank splits.
             plan = _budget_plan(inputs, budget, whole = multi, defer = multi)
             deferred = plan is _DEFERRED
             count = 1 if plan is None or deferred else len(plan[3])

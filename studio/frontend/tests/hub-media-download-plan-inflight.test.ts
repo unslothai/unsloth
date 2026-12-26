@@ -149,7 +149,6 @@ test("a plan still pending past the share window is not joined", async () => {
     assert.equal(requests.length, 2);
     assert.notEqual(fresh, stalled);
     assert.equal(freshJoined, fresh);
-    // The stalled request settling late must not drop the newer entry.
     requests[0].settle(200, plan());
     await stalled;
     assert.equal(inFlightMediaDownloadPlan("images", body(), 0), fresh);
@@ -199,7 +198,6 @@ test("both Hub plan callers go through the shared request without new resets", (
   );
   assert.match(assets, /await inFlightMediaDownloadPlan\(/);
   assert.match(assets, /promise: fetchPlan\(inventoryVersion\)/);
-  // An inventory bump must not re-key fetchPlan: that would reset an open dialog.
   assert.match(assets, /\}, \[repoId, filename, token, runtime\]\);/);
   assert.doesNotMatch(assets, /getDiffusionDownloadPlan|getVideoDownloadPlan/);
 });

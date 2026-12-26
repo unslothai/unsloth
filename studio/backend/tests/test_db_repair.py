@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import importlib.util
 import os
 import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
+from types import SimpleNamespace
 
 import psutil
 import pytest
@@ -114,6 +117,43 @@ def test_a_damaged_index_is_repaired_without_losing_a_message(chats):
 
     assert kept.is_file()
     assert _counts() == [TURNS] * THREADS
+
+
+def test_python_3_10_tells_damage_by_the_error_class(chats, tmp_path, monkeypatch):
+    for name in ("SQLITE_CORRUPT", "SQLITE_NOTADB"):
+        monkeypatch.delattr(sqlite3, name, raising = False)
+    spec = importlib.util.spec_from_file_location("db_repair_on_3_10", db_repair.__file__)
+    on_3_10 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(on_3_10)  # Studio did not start: these names came with Python 3.11
+    monkeypatch.setattr(on_3_10, "sys", SimpleNamespace(version_info = (3, 10)))
+
+    def error(path, query):
+        with closing(sqlite3.connect(path)) as conn:
+            with pytest.raises(sqlite3.Error) as raised:
+                conn.execute(query).fetchall()
+        return raised.value
+
+    pages, size = _leaves(chats, INDEX)
+    _zero(chats, pages[:1], size)
+    with pytest.raises(sqlite3.DatabaseError) as damaged:
+        _counts()
+    assert on_3_10.is_corruption_error(damaged.value)
+
+    text, search = tmp_path / "text.db", tmp_path / "search.db"
+    text.write_bytes(b"no database " * 100)
+    assert on_3_10.is_corruption_error(error(text, "SELECT * FROM sqlite_master"))
+    with closing(sqlite3.connect(search)) as conn:
+        conn.execute("CREATE VIRTUAL TABLE docs USING fts5(body)")
+    page, size = _root(search, "docs_config")
+    _zero(search, [page], size)
+    assert on_3_10.is_corruption_error(error(search, "SELECT * FROM docs"))
+
+    for query in (
+        "SELECT json('{')",
+        "SELECT * FROM missing",
+        "INSERT INTO sqlite_master VALUES (1)",
+    ):
+        assert not on_3_10.is_corruption_error(error(":memory:", query))
 
 
 @pytest.mark.parametrize("where", ["first", "middle", "last", "several"])
@@ -279,6 +319,91 @@ def test_a_sound_database_is_checked_once_and_left_alone(chats, monkeypatch):
         "studio.db",
         "studio.db.verified",
     ]
+
+
+@pytest.fixture
+def reads(chats, monkeypatch):
+    """What the check does with the file, in order: ("read", bytes) and ("connect", None)."""
+    seen = []
+
+    class _File:
+        def __init__(self, file):
+            self.file = file
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            self.file.close()
+
+        def readinto(self, buffer):
+            count = self.file.readinto(buffer)
+            seen.append(("read", bytes(buffer[:count])))
+            return count
+
+    def opened(path, *args, **kwargs):
+        file = open(path, *args, **kwargs)
+        return _File(file) if path == chats else file
+
+    connect = db_repair.sqlite_gate.connect
+
+    def connected(*args, **kwargs):
+        seen.append(("connect", None))
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(db_repair, "open", opened, raising = False)
+    monkeypatch.setattr(db_repair.sqlite_gate, "connect", connected)
+    # A file size above half of the free memory of a busy CI machine would skip the read.
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: type("M", (), {"available": 1 << 40}))
+    studio_db.reset_schema_state_for_tests()
+    return seen
+
+
+def test_the_check_reads_the_file_from_front_to_back_first(chats, reads):
+    assert db_repair.repair_if_damaged(chats) is None
+    kinds = [kind for kind, _ in reads]
+    assert kinds.index("connect") == len(kinds) - 1
+    assert b"".join(data for _, data in reads if data) == chats.read_bytes()
+    reads.clear()
+    assert db_repair.repair_if_damaged(chats) is None
+    assert reads == []
+
+
+def test_a_file_too_large_for_the_memory_is_not_read_ahead(chats, reads, monkeypatch):
+    size = chats.stat().st_size
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: type("M", (), {"available": size}))
+    assert db_repair.repair_if_damaged(chats) is None
+    assert reads == [("connect", None)]
+    assert db_repair._sibling(chats, ".verified").exists()
+
+
+def test_a_failing_read_ahead_leaves_the_check_alone(chats, monkeypatch):
+    def failing(*_args, **_kwargs):
+        raise OSError("bad sector")
+
+    monkeypatch.setattr(db_repair, "open", failing, raising = False)
+    assert db_repair.repair_if_damaged(chats) is None
+    assert db_repair._sibling(chats, ".verified").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "Windows locks belong to the handle")
+def test_the_check_does_not_drop_the_locks_of_an_open_connection(chats):
+    held = sqlite3.connect(chats, isolation_level = None)
+    held.execute("PRAGMA journal_mode=DELETE")
+    held.execute("BEGIN")
+    held.execute("SELECT count(*) FROM chat_messages").fetchone()
+    held.execute("SELECT 1 FROM chat_messages").fetchone()
+    assert db_repair.repair_if_damaged(chats) is None
+    other = (
+        "import sqlite3, sys\n"
+        "conn = sqlite3.connect(sys.argv[1], timeout = 0, isolation_level = None)\n"
+        "conn.execute('BEGIN EXCLUSIVE')\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", other, str(chats)], capture_output = True, text = True
+    )
+    held.close()
+    assert "database is locked" in result.stderr
 
 
 def test_rows_that_break_a_rule_are_not_damage(chats):

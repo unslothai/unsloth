@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CP beside EP goes through the capability registry with the expert parallel size (its ep x cp cells decide),
-before trainer __init__; tensor / pipeline parallel beside CP keep their own refusal."""
 
 import pytest
 import torch

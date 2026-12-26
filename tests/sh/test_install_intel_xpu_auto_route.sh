@@ -1,8 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# get_torch_index_url routes a Linux x86_64 host whose only GPU is an XPU-capable Intel part to
-# the xpu index, as install.ps1 does on Windows; every other host keeps its index.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -18,8 +16,7 @@ _PCI="$_TMP/pci"
 _ABSENT="$_TMP/absent"
 _FUNC_FILE="$_TMP/funcs.sh"
 
-# get_torch_index_url and the helpers it reaches, as tests/sh/test_get_torch_index_url.sh lists
-# them, with the host paths the probes read redirected.
+# The helpers get_torch_index_url reaches, with the host paths the probes read redirected.
 _FUNCS="_run_bounded _cvd_hides_nvidia _has_amd_rocm_gpu _has_usable_nvidia_gpu
     _rocm_torch_explicitly_requested _ensure_rocm_probe_env _probe_amd_gfx_arch
     _amd_gpu_present_via_pci _infer_amd_gfx_arch_from_gpu_name _infer_linux_amd_gfx_arch
@@ -50,7 +47,6 @@ for _cmd in grep sed head sh bash cat awk printf tr; do
     [ -n "$_real" ] && ln -sf "$_real" "$_TOOLS/$_cmd"
 done
 
-# $1 = machine (x86_64 / aarch64).
 make_uname() {
     cat > "$_TOOLS/uname" <<EOF
 #!/bin/sh
@@ -59,7 +55,6 @@ EOF
     chmod +x "$_TOOLS/uname"
 }
 
-# add_pci <slot> <vendor> <device> <class>
 add_pci() {
     mkdir -p "$_PCI/$1"
     echo "$2" > "$_PCI/$1/vendor"
@@ -79,7 +74,6 @@ esac
 EOF
 chmod +x "$_NV/nvidia-smi"
 
-# run <extra PATH dir or ""> <env assignments...>
 run() {
     _extra="$1"; shift
     env -i HOME="$_TMP" PATH="${_extra:+$_extra:}$_TOOLS" "$@" \
@@ -105,7 +99,7 @@ done
 rm -rf "$_PCI"; add_pci 0000:00:02.0 0x8086 0x46a6 0x030000
 cell "non-Arc Intel iGPU 0x46a6 -> cpu" cpu ""
 
-# Cedar Trail (gma500) sits next to PVC; the old 0x0B69-0x0BE5 range took it.
+# Cedar Trail (gma500) sits next to PVC, so an ID range must not take it.
 for _id in 0x0be0 0x0be5; do
     rm -rf "$_PCI"; add_pci 0000:00:02.0 0x8086 "$_id" 0x030000
     cell "Cedar Trail $_id -> cpu" cpu ""
@@ -144,11 +138,10 @@ make_uname aarch64
 cell "Arc on aarch64 -> cpu" cpu ""
 make_uname x86_64
 
-# The opt-out on an Arc host records a deliberate CPU backend, not install.sh's resolved answer.
+# The opt-out on an Arc host records a deliberate CPU backend, not a resolved one.
 _SRC_FILE="$_TMP/source.sh"
 awk '/^# Derived from the index this script RESOLVED/ { on = 1 } on { print } on && /^    unset UNSLOTH_TORCH_BACKEND_SOURCE/ { last = 1; next } last && /^fi/ { exit }' \
     "$INSTALL_SH" > "$_SRC_FILE"
-# source_of <env assignments...>: UNSLOTH_TORCH_BACKEND_SOURCE after the block for a resolved cpu.
 source_of() {
     env -i HOME="$_TMP" PATH="$_TOOLS" "$@" bash -c ". '$_FUNC_FILE'; _ARCH=x86_64
         _torch_backend_was_stated=false; _torch_backend_stated_value=''; UNSLOTH_TORCH_BACKEND=cpu
@@ -161,8 +154,7 @@ assert_eq "Arc without the opt-out keeps resolved" "resolved" "$(source_of)"
 rm -rf "$_PCI"; add_pci 0000:00:02.0 0x8086 0x46a6 0x030000
 assert_eq "opt-out without an XPU-capable GPU keeps resolved" "resolved" "$(source_of UNSLOTH_DISABLE_XPU_AUTO=1)"
 
-# One allowlist in three places: hardware.py, install_python_stack.py (update-time revalidation) and
-# the shell. The Python tables must be equal; the shell is probed on every id and bound neighbour.
+# The XPU allowlist is in hardware.py, install_python_stack.py and the shell; keep them equal.
 if command -v python3 >/dev/null 2>&1 && grep -q "^_intel_xpu_gpu_id()" "$_FUNC_FILE"; then
     _pairs=$(python3 - "$HARDWARE_PY" "$STACK_PY" <<'PY'
 import ast, sys

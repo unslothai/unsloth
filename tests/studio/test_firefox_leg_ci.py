@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Firefox leg's CI wiring. No harness imports, so the unfiltered workflow-trigger-lint job can run it."""
+"""No harness imports, so the unfiltered workflow-trigger-lint job can run this."""
 
 from pathlib import Path
 
@@ -13,7 +13,6 @@ def test_frontend_ci_runs_the_firefox_leg_outside_the_build_job():
     jobs = ci[ci.index("\njobs:") :]
     build = jobs[jobs.index("\n  build:") : jobs.index("\n  webkit-firefox:")]
     firefox = jobs[jobs.index("\n  webkit-firefox:") : jobs.index("\n  long-chat-ab:")]
-    # In parallel with the build job: none of its install or run sits on that job's critical path.
     assert "needs:" not in firefox
     for needle in (
         "LONG_THREAD_FIREFOX",
@@ -25,8 +24,6 @@ def test_frontend_ci_runs_the_firefox_leg_outside_the_build_job():
     assert "vite.long-thread.config.ts" in firefox
     assert "LONG_THREAD_FIREFOX: '1'" in firefox
     assert "python3 tests/studio/_firefox_leg.py" in firefox
-    # The two legs share a job, one after the other: each needs the runner to itself, and a red
-    # WebKit leg must not skip this one.
     webkit_step, firefox_step = (
         firefox.index("python3 tests/studio/_webkit_leg.py"),
         firefox.index("python3 tests/studio/_firefox_leg.py"),

@@ -45,14 +45,12 @@ if str(BACKEND) not in sys.path:
 
 
 def run_holder(gib: float, max_seconds: int) -> int:
-    """Hold VRAM in this process and announce readiness on stdout."""
     import torch
 
     if not torch.cuda.is_available():
         print(json.dumps({"status": "ERROR", "error": "no cuda/hip device"}), flush = True)
         return 2
 
-    # TOUCHED, not just allocated: on WDDM an uncommitted allocation may not be in VRAM.
     chunks, held, step = [], 0, 256 * 1024 * 1024
     want = int(gib * GIB)
     while held < want:
@@ -80,11 +78,6 @@ def run_holder(gib: float, max_seconds: int) -> int:
 
 
 def _count_amd_smi_spawns(fn):
-    """Run fn() with every subprocess spawn recorded, and return the amd-smi ones.
-
-    Patches both entry points: amd.py uses subprocess.run, but a UAC prompt from
-    a Popen would be just as visible to a user.
-    """
     seen: list[list[str]] = []
     real_run, real_popen = subprocess.run, subprocess.Popen
 
@@ -115,7 +108,6 @@ def _count_amd_smi_spawns(fn):
 
 
 def _reading(hw, torch) -> dict:
-    """One observation. The observer must stay a bystander or this is self-measurement."""
     props = torch.cuda.get_device_properties(torch.cuda.current_device())
     allocated = torch.cuda.memory_allocated()
     mem = hw.get_gpu_memory_info()
@@ -124,7 +116,6 @@ def _reading(hw, torch) -> dict:
         "total_gb": mem.get("total_gb"),
         "allocated_gb": mem.get("allocated_gb"),
         "reserved_gb": mem.get("reserved_gb"),
-        # The pre-PR expression, evaluated here so no second checkout is needed.
         "old_formula_free_gb": (props.total_memory - allocated) / GIB,
         "observer_allocated_gb": allocated / GIB,
     }
@@ -137,7 +128,6 @@ def _reading(hw, torch) -> dict:
 
 
 def _wait_for_ready(proc, timeout: float) -> dict | None:
-    """Poll for the holder's READY line. Never sleep a fixed interval instead."""
     q: queue.Queue = queue.Queue()
 
     def pump():
@@ -185,7 +175,6 @@ def main() -> int:
 
     from utils.hardware import hardware as hw
 
-    # IS_ROCM is only set by detect_hardware(); without it every ROCm gate reads inactive.
     try:
         detected = str(hw.detect_hardware())
     except Exception as e:  # noqa: BLE001
@@ -243,15 +232,6 @@ def main() -> int:
     }
     report["gates"] = gates
 
-    # --- question 2: does reading the summary spawn amd-smi at all? ---
-    # Asked BEFORE anything below pins a context, since that is the state a real
-    # idle backend is in.
-    #
-    # Two calls, because "0 spawns" means different things on different boxes.
-    # With UNSLOTH_ENABLE_AMD_SMI=1 amd-smi is ALLOWED and a spawn is correct, so
-    # the as-configured run cannot by itself exercise the guard. The forced run
-    # drives _amd_smi_allowed() to False explicitly, which every new call site
-    # must honour whatever the host looks like.
     import shutil
 
     _summary, spawns = _count_amd_smi_spawns(hw.get_gpu_summary)
@@ -269,7 +249,6 @@ def main() -> int:
             os.environ["UNSLOTH_ENABLE_AMD_SMI"] = prior
     report["amd_smi_spawns_when_refused"] = spawns_refused
 
-    # Warm the primary context first: mem_get_info pins ~600 MiB that would be charged to the holder.
     try:
         torch.cuda.mem_get_info()
     except Exception as e:  # noqa: BLE001
@@ -294,7 +273,6 @@ def main() -> int:
     report["holder"] = ready
     if ready:
         report["with_holder"] = _reading(hw, torch)
-    # Stop by PID; pkill by pattern matches the shell running it.
     proc.terminate()
     try:
         proc.wait(timeout = 30)
@@ -316,7 +294,6 @@ def main() -> int:
 
     held = float(ready.get("allocated_gib") or 0.0)
     before, during = report["before"], report["with_holder"]
-    # The holder also costs its own context, so this is a band, not a point.
     floor, ceiling = 0.9 * held, held + 2.0
 
     new_drop = (before["free_gb"] or 0) - (during["free_gb"] or 0)
@@ -361,7 +338,6 @@ def main() -> int:
             f"free_gb moved {new_drop:.2f} GiB, more than {held:.2f} GiB held plus "
             f"2.00 GiB of process overhead: free is being under-reported"
         )
-    # A spawn is only a fault where the guard said no.
     if allowed is False and spawns:
         problems.append(
             f"amd-smi was spawned {len(spawns)}x despite _amd_smi_allowed() being "

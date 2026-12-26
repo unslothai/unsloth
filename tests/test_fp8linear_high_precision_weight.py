@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""An FP8Linear holding a bf16 weight (GLM-5.3-Flash forget gate) must run a plain linear."""
 
 import pytest
 import torch

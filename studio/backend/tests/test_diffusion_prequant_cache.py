@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Local pre-quant cache (diffusion_prequant_cache): key, round trip, trust, atomicity, budget, host RAM.
-
-Hermetic: a hand-built bf16 module quantized on the CPU (fp8 on torchao <= 0.17, int8 where the install can flatten
-it), a base "repo" that is a local directory with one safetensors shard, and a private cache root per test.
-"""
-
 from __future__ import annotations
 
 import json
@@ -59,8 +53,7 @@ class Tiny(torch.nn.Module):
 
 
 def _usable_scheme() -> tuple[str, bool]:
-    """``(scheme, really_quantized)``: a CPU-quantizable + flattenable scheme, else fp8 over plain bf16 (CPU-only CI);
-    the cache never looks inside tensors, so the plain case still covers everything but subclass bit-identity."""
+    """Falls back to fp8 over plain bf16 (CPU-only CI), as the cache never looks inside tensors."""
     for scheme in ("fp8", "int8"):
         try:
             m = torch.nn.Sequential(torch.nn.Linear(512, 512)).to(torch.bfloat16)
@@ -171,7 +164,6 @@ def _flat_equal(a: dict, b: dict) -> list:
     return bad
 
 
-# ------------------------------------------------------------------------------------------------ round trip
 def test_round_trip_is_bit_identical_and_validates(env, tmp_path, scheme):
     base, model = _write_base(tmp_path)
     _quantize(model, scheme)
@@ -191,7 +183,6 @@ def test_round_trip_is_bit_identical_and_validates(env, tmp_path, scheme):
     assert _validate_checkpoint(
         ckpt, scheme, str(base), None, min_features = 512, component = "transformer"
     )
-    # A second save of an existing entry is a no-op.
     assert C.save_runtime_quant(model, fam, base_repo = str(base)) is None
 
 
@@ -212,13 +203,12 @@ def test_streaming_writer_matches_safetensors_reader(tmp_path):
         assert fh.metadata() == {"k": "v"}
         for name, value in tensors.items():
             assert torch.equal(fh.get_tensor(name), value), name
-    # And through the mmap reader the hosted loader uses (it checks the byte ranges tile the file exactly).
+    # The mmap reader of the hosted loader checks that byte ranges tile the file exactly.
     _meta, mapped = PS._mapped_tensors(str(path))
     for name, value in tensors.items():
         assert torch.equal(mapped[name], value), name
 
 
-# ------------------------------------------------------------------------------------------------ key
 def test_key_changes_with_source_scheme_and_policy(env, tmp_path, scheme, monkeypatch):
     base, model = _write_base(tmp_path)
     _quantize(model, scheme)
@@ -235,7 +225,7 @@ def test_key_changes_with_source_scheme_and_policy(env, tmp_path, scheme, monkey
     monkeypatch.setattr(C, "POLICY_VERSION", C.POLICY_VERSION - 1)
     assert C.lookup(fam, scheme, base_repo = str(base))
 
-    # Same architecture (identical header), different weights: the content identity changes the key.
+    # Identical header, different weights: only the content identity can change the key.
     shard = base / "transformer" / "diffusion_pytorch_model.safetensors"
     header_before = C.read_header_bytes(shard)
     from safetensors.torch import save_file
@@ -268,7 +258,6 @@ def test_uncached_schemes_never_key(env, tmp_path):
     assert C.lookup(_fam(base), "mxfp8", base_repo = str(base)) is None
 
 
-# ------------------------------------------------------------------------------------------------ atomicity
 def test_interrupted_write_leaves_no_entry(env, tmp_path, scheme, monkeypatch):
     base, model = _write_base(tmp_path)
     _quantize(model, scheme)
@@ -292,7 +281,7 @@ def test_interrupted_write_leaves_no_entry(env, tmp_path, scheme, monkeypatch):
     assert C.save_runtime_quant(model, fam, base_repo = str(base)) is None
     assert wrote, "the stub must really write partial bytes, or this passes on a signature error"
     assert C.lookup(fam, scheme, base_repo = str(base)) is None
-    # The root's lock file and the per-key build lease are the cache's own, not a partial entry.
+    # The root lock file and per-key build lease are the cache's own, not a partial entry.
     leftovers = [
         p
         for p in env.rglob("*")
@@ -317,7 +306,6 @@ def test_artifact_without_manifest_or_wrong_size_is_a_miss(env, tmp_path, scheme
     assert C.lookup(fam, scheme, base_repo = str(base)) is None
 
 
-# ------------------------------------------------------------------------------------------------ switches, disk
 def test_kill_switch(env, tmp_path, scheme, monkeypatch):
     base, model = _write_base(tmp_path)
     _quantize(model, scheme)
@@ -370,7 +358,6 @@ def test_runtime_filter_mismatch_skips(env, tmp_path, scheme):
 
 
 def test_fp8_forced_non_default_accumulate_is_not_cached_under_the_auto_label(env, tmp_path):
-    """A precise-accumulate fp8 build must not be stored as the auto (fast) artifact a default load would restore."""
     from core.inference.diffusion_transformer_quant import _resolve_fast_accum
 
     base, model = _write_base(tmp_path)
@@ -378,7 +365,6 @@ def test_fp8_forced_non_default_accumulate_is_not_cached_under_the_auto_label(en
     model._unsloth_runtime_quant_info["fast_accum"] = not _resolve_fast_accum(None)
     assert C.save_runtime_quant(model, _fam(base), base_repo = str(base)) is None
     assert C.lookup(_fam(base), "fp8", base_repo = str(base)) is None
-    # The auto mode (and a forced value equal to it) is what the key and the metadata describe.
     model._unsloth_runtime_quant_info["fast_accum"] = _resolve_fast_accum(None)
     path = C.save_runtime_quant(model, _fam(base), base_repo = str(base))
     assert path is not None and C.lookup(_fam(base), "fp8", base_repo = str(base)) == path
@@ -404,7 +390,6 @@ def test_a_save_hands_the_flatten_copies_back_to_the_device(env, tmp_path, schem
     assert torch.cuda.memory_reserved() <= before
 
 
-# ------------------------------------------------------------------------------------------------ eviction
 def test_lru_eviction_spares_recent_and_kept_keys(env):
     env.mkdir(parents = True)
     now = time.time()
@@ -418,12 +403,10 @@ def test_lru_eviction_spares_recent_and_kept_keys(env):
         os.utime(d / C.LAST_USED_NAME, (now - age, now - age))
         dirs.append(d)
     removed = C.evict(root = env, max_bytes = 1500)
-    # Oldest goes first; the 30 s old key is inside the grace window and stays even over budget.
+    # The 30 s old key is inside the grace window and stays even over budget.
     assert removed == [dirs[0].name, dirs[1].name]
     assert dirs[2].exists()
-    assert (
-        C.evict(root = env, max_bytes = 0) == []
-    )  # max_bytes=0 -> nothing over budget except grace-held
+    assert C.evict(root = env, max_bytes = 0) == []
 
 
 def test_budget_env(monkeypatch):
@@ -435,7 +418,6 @@ def test_budget_env(monkeypatch):
     assert C.max_cache_bytes() == int(C.DEFAULT_MAX_GB * (1 << 30))
 
 
-# ------------------------------------------------------------------------------------------------ trust
 def test_cache_root_is_trusted_without_the_allowlist_and_symlinks_cannot_escape(
     env, tmp_path, scheme
 ):
@@ -459,7 +441,6 @@ def test_cache_root_is_trusted_without_the_allowlist_and_symlinks_cannot_escape(
     (link_dir / C.FILE_NAME).symlink_to(outside)
     assert not C.path_in_cache(link_dir / C.FILE_NAME)
     assert not _local_prequant_path_allowed(str(link_dir / C.FILE_NAME))
-    # Only the artifact name at key depth counts, not any file under the root.
     stray = env / "stray.safetensors"
     stray.write_bytes(b"x")
     assert not C.path_in_cache(stray)
@@ -477,7 +458,6 @@ def test_resolver_falls_back_to_the_cache_only_without_a_hosted_repo(env, tmp_pa
     assert src is not None and src.kind == "path" and src.location == path
     usable = usable_prequant_source(fam, scheme, base_repo = str(base))
     assert usable is not None and usable.location == path
-    # An explicit override still wins.
     override = resolve_prequant_source(
         fam, scheme, path_override = "/x/y.safetensors", base_repo = str(base)
     )
@@ -503,19 +483,16 @@ def test_offline_load_reads_the_cache_when_the_hosted_file_is_not_on_disk(
     def resolved():
         return P.resolve_prequant_source(fam, scheme, base_repo = str(base))
 
-    # No local build yet: the hosted repo, online or offline.
     assert resolved().kind == "repo"
     offline[0] = True
     assert resolved().kind == "repo"
     _quantize(model, scheme)
     path = C.save_runtime_quant(model, fam, base_repo = str(base))
     assert path is not None
-    # Offline with the hosted file absent: the earlier runtime build of these shards.
     src = resolved()
     assert src.kind == "path" and src.location == path
     usable = P.usable_prequant_source(fam, scheme, base_repo = str(base), local_files_only = True)
     assert usable is not None and usable.location == path
-    # A local_files_only load scope counts as offline too.
     offline[0] = False
     assert resolved().kind == "repo"
     token = P._LOCAL_FILES_ONLY.set(True)
@@ -523,19 +500,16 @@ def test_offline_load_reads_the_cache_when_the_hosted_file_is_not_on_disk(
         assert resolved().kind == "path"
     finally:
         P._LOCAL_FILES_ONLY.reset(token)
-    # Hosted file already downloaded: it stays the source.
     offline[0] = True
     real_cached = P.cached_checkpoint_path
     monkeypatch.setattr(P, "cached_checkpoint_path", lambda *a, **k: "/hub/blob.pt")
     assert resolved().kind == "repo"
     monkeypatch.setattr(P, "cached_checkpoint_path", real_cached)
     assert resolved().kind == "path"
-    # Kill switch: today's hosted source.
     monkeypatch.setenv(P.OFFLINE_LOCAL_BUILD_ENV, "0")
     assert resolved().kind == "repo"
 
 
-# ------------------------------------------------------------------------------------------------ quantize stamp
 def test_quantize_transformer_stamps_what_the_cache_needs(env, tmp_path, scheme, monkeypatch):
     import core.inference.diffusion_transformer_quant as Q
 
@@ -557,12 +531,10 @@ def test_quantize_transformer_stamps_what_the_cache_needs(env, tmp_path, scheme,
     assert path and C.lookup(_fam(base), scheme, base_repo = str(base)) == path
 
 
-# ------------------------------------------------------------------------------------------------ host RAM
 @pytest.mark.skipif(
     sys.platform == "win32", reason = "ru_maxrss comes from the POSIX-only resource module"
 )
 def test_streaming_save_does_not_hold_the_state_dict_on_the_host(tmp_path):
-    """ru_maxrss of a child writing 384 MB: the streaming writer adds far less than the payload, save_file about it."""
     script = textwrap.dedent(
         f"""
         import resource, sys
@@ -599,7 +571,7 @@ def test_streaming_save_does_not_hold_the_state_dict_on_the_host(tmp_path):
 
 
 def test_full_pipeline_image_quantize_is_saved_to_the_cache(monkeypatch):
-    """A model_kind=pipeline load quantizes in its own loop (not _load_dense_quant_pipeline); it must save too."""
+    """A model_kind=pipeline load quantizes in its own loop, so it must save too."""
     import inspect
 
     from core.inference import diffusion as D
@@ -617,7 +589,6 @@ def test_full_pipeline_image_quantize_is_saved_to_the_cache(monkeypatch):
     )
     assert calls and calls[0][0] is pipe.transformer and calls[0][2]["source_base"] == "/src"
     calls.clear()
-    # Two denoisers (no lookup slot for the second), an active LoRA, or no family: nothing saved.
     two = [("transformer", object()), ("transformer_2", object())]
     assert save(pipe, fam, two, loras = [], base = "b", source_base = None) is None
     assert (
@@ -636,14 +607,12 @@ def test_full_pipeline_image_quantize_is_saved_to_the_cache(monkeypatch):
         is None
     )
     assert calls == []
-    # And the pipeline-kind quantize loop calls it once every denoiser engaged.
     src = inspect.getsource(D.DiffusionBackend.load_pipeline)
     engaged = src.index("if engaged and len(engaged) == len(denoisers):")
     assert "_save_pipeline_quant_to_cache(" in src[engaged : engaged + 600]
 
 
 def test_source_shards_are_found_in_the_pre_change_hub_root(tmp_path, monkeypatch):
-    """After a cache-folder change the key must still come from shards in the import-time Hub root."""
     from huggingface_hub import constants
     from safetensors.torch import save_file
 
@@ -659,7 +628,6 @@ def test_source_shards_are_found_in_the_pre_change_hub_root(tmp_path, monkeypatc
     monkeypatch.setattr(C, "_hub_cache_dir", lambda: str(live_root))
     found = C.source_shards(repo)
     assert found and found[0].endswith("diffusion_pytorch_model.safetensors")
-    # An explicit cache_dir is still that root only.
     assert C.source_shards(repo, cache_dir = str(live_root)) is None
 
 
@@ -677,14 +645,12 @@ def _old_entry(root: Path, name: str, nbytes: int, age: float) -> Path:
 def test_a_full_volume_rotates_stale_entries_out_before_skipping_the_save(
     env, tmp_path, scheme, monkeypatch
 ):
-    """Old entries filling the volume must be evicted to make room, not make every new save fail for good."""
     base, model = _write_base(tmp_path)
     _quantize(model, scheme)
     stale = _old_entry(env, "a" * 32, 4096, age = 7200)
     disk = {"free": 1 << 20}
 
     def usage(_p):
-        # Free space comes back once the stale entry is gone.
         free = disk["free"] if stale.exists() else 1 << 40
         return types.SimpleNamespace(total = 1 << 41, used = 0, free = free)
 
@@ -694,13 +660,11 @@ def test_a_full_volume_rotates_stale_entries_out_before_skipping_the_save(
 
 
 def test_eviction_rechecks_an_entry_another_process_just_resolved(env, monkeypatch):
-    """The scan's last-used time is stale once another process resolves the entry: it must survive."""
     env.mkdir(parents = True)
     entry = _old_entry(env, "b" * 32, 1000, age = 7200)
     real_dir_bytes = C._dir_bytes
 
     def dir_bytes(path):
-        # Another process resolves (and so touches) the entry right after this process scanned it.
         if path == entry:
             C._touch(entry)
         return real_dir_bytes(path)
@@ -722,7 +686,6 @@ def test_lookup_takes_the_eviction_lock_for_its_check_and_touch(env, tmp_path, s
 
 
 def test_the_cache_lock_is_a_real_lock_on_windows(env, monkeypatch):
-    """No fcntl (Windows): the lookup / eviction sections must still hold a cross-process lock, via msvcrt."""
     calls = []
     fake = types.SimpleNamespace(
         LK_LOCK = 1,
@@ -753,13 +716,10 @@ def test_a_windows_lock_that_stays_contended_still_runs_the_section(env, monkeyp
 def test_an_artifact_over_the_budget_never_evicts_the_existing_cache(
     env, tmp_path, scheme, monkeypatch
 ):
-    """A save the budget will refuse anyway must not first evict valid entries to make disk room for it."""
     base, model = _write_base(tmp_path)
     _quantize(model, scheme)
     stale = _old_entry(env, "c" * 32, 4096, age = 7200)
-    monkeypatch.setenv(
-        C.ENV_MAX_GB, str(1 / (1 << 30))
-    )  # a 1-byte budget: every artifact is over it
+    monkeypatch.setenv(C.ENV_MAX_GB, str(1 / (1 << 30)))  # A 1-byte budget.
     usage = types.SimpleNamespace(total = 1 << 41, used = 0, free = 1 << 20)
     monkeypatch.setattr(C.shutil, "disk_usage", lambda _p: usage)
     assert C.save_runtime_quant(model, _fam(base), base_repo = str(base)) is None
@@ -769,8 +729,7 @@ def test_an_artifact_over_the_budget_never_evicts_the_existing_cache(
 def test_bases_sharing_their_weights_but_not_their_identity_never_share_an_entry(
     env, tmp_path, scheme
 ):
-    """Bases sharing one Hub blob fingerprint alike, but the loader checks base_model_id, so each
-    base needs its own cache entry."""
+    """Bases sharing a Hub blob fingerprint alike, but the loader checks base_model_id."""
     base_a, model = _write_base(tmp_path, name = "model-a")
     shard = "transformer/diffusion_pytorch_model.safetensors"
     blob = tmp_path / "blobs" / ("ab" * 32)
@@ -794,7 +753,7 @@ def test_bases_sharing_their_weights_but_not_their_identity_never_share_an_entry
 
 
 def _corrupt_in_place(path: str) -> None:
-    """Same-size corruption: manifest key and byte count still match, so ``_entry`` accepts it."""
+    """Same size, so _entry still accepts the corrupted file."""
     size = os.path.getsize(path)
     with open(path, "r+b") as fh:
         fh.write(b"\xff" * min(size, 64))
@@ -809,22 +768,19 @@ def test_an_entry_the_loader_rejects_is_replaced_by_the_dense_build(env, tmp_pat
     path = C.save_runtime_quant(model, fam, base_repo = str(base))
     good = Path(path).read_bytes()
     _corrupt_in_place(path)
-    assert C._entry(Path(path).parent.name) is not None  # size-valid: still looks cached
+    assert C._entry(Path(path).parent.name) is not None
 
     source = PrequantSource(kind = "path", location = path, filename = None)
     out = load_prequantized_transformer(
         Tiny, str(base), source, device = "cpu", dtype = torch.bfloat16, scheme = scheme
     )
     assert out is None
-    # The load's dense fallback then saves: the corrupt entry is replaced, not kept as "already cached".
     assert C.save_runtime_quant(model, fam, base_repo = str(base)) == path
     assert Path(path).read_bytes() == good
-    # Replaced once: a further save of the now good entry is skipped again.
     assert C.save_runtime_quant(model, fam, base_repo = str(base)) is None
 
 
 def test_a_forced_accumulate_mismatch_is_not_a_bad_entry(env, tmp_path, scheme, monkeypatch):
-    """A forced fp8 accumulate the entry does not bake is the request's choice: the entry stays for default loads."""
     from core.inference import diffusion_prequant as P
 
     monkeypatch.setattr(P, "hosted_fast_accum_conflict", lambda s, f: f is not None)
@@ -841,7 +797,6 @@ def test_a_forced_accumulate_mismatch_is_not_a_bad_entry(env, tmp_path, scheme, 
 
 
 def _flip_payload_byte(path: str, tensor_suffix: str) -> None:
-    """Same-size corruption inside one tensor's payload (the header, key and byte count all still match)."""
     raw = C.read_header_bytes(path)
     header = json.loads(raw[8:])
     name = next(k for k in header if k != "__metadata__" and k.endswith(tensor_suffix))
@@ -859,8 +814,6 @@ def _flip_payload_byte(path: str, tensor_suffix: str) -> None:
 def test_same_size_corruption_of_any_tensor_fails_the_payload_digest(
     env, tmp_path, scheme, monkeypatch, victim
 ):
-    """Quantized weights, plain tensors the filter left alone and root-level parameters alike: a flipped byte anywhere
-    in the artifact refuses it before its tensors are read."""
     from core.inference import diffusion_prequant as P
 
     base, model = _write_base(tmp_path)
@@ -885,7 +838,6 @@ def test_same_size_corruption_of_any_tensor_fails_the_payload_digest(
 
 
 def test_the_save_takes_no_uncancellable_pass_over_the_weights(env, tmp_path, scheme, monkeypatch):
-    """The payload digest is taken inside the cancellable writer: no whole-model fingerprint pass before it."""
     from core.inference import diffusion_prequant as P
 
     def boom(*_a, **_k):
@@ -905,7 +857,6 @@ def test_the_save_takes_no_uncancellable_pass_over_the_weights(env, tmp_path, sc
 def test_the_rejected_artifact_is_reclaimed_before_measuring_room_for_its_replacement(
     env, tmp_path, scheme, monkeypatch
 ):
-    """A corrupt entry filling a nearly full volume: deleting it is what makes room for its own replacement."""
     base, model = _write_base(tmp_path)
     _quantize(model, scheme)
     fam = _fam(base)
@@ -918,7 +869,6 @@ def test_the_rejected_artifact_is_reclaimed_before_measuring_room_for_its_replac
     marker.touch()
 
     def usage(_p):
-        # Room for the replacement only once the rejected entry's bytes are gone.
         return types.SimpleNamespace(
             total = 1 << 41, used = 0, free = (1 << 20) if marker.exists() else (1 << 40)
         )
@@ -943,7 +893,7 @@ def test_a_cancelled_load_stops_the_cache_write_between_tensors(env, tmp_path, s
         is None
     )
     assert len(calls) == 3
-    # the root lock and the per-key build lease are the cache's own files, not a partial entry
+    # The root lock and per-key build lease are the cache's own files, not a partial entry.
     leftovers = [
         p
         for p in env.rglob("*")
@@ -974,7 +924,6 @@ def test_every_load_path_hands_its_cancellation_check_to_the_cache_save():
 
 
 def test_a_local_shard_replaced_with_its_size_and_mtime_kept_is_a_new_source(env, tmp_path):
-    """A metadata-preserving replacement (same header, size and mtime, different weights) must change the key."""
     from safetensors.torch import save_file
 
     base, _model = _write_base(tmp_path)
@@ -998,7 +947,6 @@ def _hub_snapshot(
     base_dir: Path,
     commit: str = "c" * 40,
 ) -> tuple[str, str]:
-    """Lay ``base_dir``'s shard out like the Hub cache: snapshots/<commit>/<file> -> blobs/<sha256>."""
     import hashlib
 
     shard = base_dir / "transformer" / "diffusion_pytorch_model.safetensors"
@@ -1037,13 +985,12 @@ def test_an_online_hit_on_a_hub_snapshot_is_revalidated_against_the_moved_main(
     monkeypatch.setattr(huggingface_hub, "get_hf_file_metadata", metadata)
     fam = _fam(base)
     path = C.save_runtime_quant(model, fam, base_repo = "org/tiny")
-    assert path and C.lookup(fam, scheme, base_repo = "org/tiny") == path  # main unchanged: a hit
+    assert path and C.lookup(fam, scheme, base_repo = "org/tiny") == path
 
     C._REMOTE_MEMO.clear()
-    remote["etag"] = "f" * 64  # main moved to new weights
+    remote["etag"] = "f" * 64
     assert C.lookup(fam, scheme, base_repo = "org/tiny") is None
 
-    # Offline or local-files-only: the local snapshot stands, and the Hub is not asked.
     C._REMOTE_MEMO.clear()
     calls = remote["calls"]
     token = P._LOCAL_FILES_ONLY.set(True)
@@ -1055,7 +1002,6 @@ def test_an_online_hit_on_a_hub_snapshot_is_revalidated_against_the_moved_main(
     assert C.lookup(fam, scheme, base_repo = "org/tiny") == path
     assert remote["calls"] == calls
 
-    # Unanswerable (network down, gated without a token): the local snapshot stands.
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", False)
 
     def down(url, **_k):
@@ -1066,8 +1012,7 @@ def test_an_online_hit_on_a_hub_snapshot_is_revalidated_against_the_moved_main(
 
 
 def _share_blob(tmp_path: Path, link: str) -> str:
-    """Move ``link``'s repo blob into the huggingface_hub >= 1.32 shared store: ``<repo>/blobs/<etag>`` becomes a
-    relative link to ``<cache>/blobs/<xx>/<xet hash>``, so the chain ends on a 64-hex name that is not the etag."""
+    """huggingface_hub >= 1.32 shared store: the link chain ends on a 64-hex name that is not the etag."""
     import hashlib
 
     blob = Path(os.path.dirname(link), os.readlink(link))
@@ -1084,7 +1029,7 @@ def _share_blob(tmp_path: Path, link: str) -> str:
             cache_dir = str(hub),
             expected_size = blob.stat().st_size,
         )
-    else:  # older hub: the same layout by hand
+    else:
         store = hub / "blobs" / xet_hash[:2] / xet_hash
         store.parent.mkdir(parents = True)
         os.replace(blob, store)
@@ -1102,7 +1047,7 @@ def test_a_shared_blob_store_snapshot_is_judged_by_its_repo_blob_etag(
     base, model = _write_base(tmp_path)
     _quantize(model, scheme)
     link, blob = _hub_snapshot(tmp_path, base)
-    if relative:  # the hub's own snapshot links are relative
+    if relative:
         target = C._plain_link_target(
             os.readlink(link)
         )  # Windows readlink adds \\?\, which relpath rejects
@@ -1121,9 +1066,9 @@ def test_a_shared_blob_store_snapshot_is_judged_by_its_repo_blob_etag(
     )
     fam = _fam(base)
     path = C.save_runtime_quant(model, fam, base_repo = "org/tiny")
-    assert path and C.lookup(fam, scheme, base_repo = "org/tiny") == path  # main unchanged: a hit
+    assert path and C.lookup(fam, scheme, base_repo = "org/tiny") == path
     C._REMOTE_MEMO.clear()
-    remote["etag"] = "f" * 64  # main moved to new weights
+    remote["etag"] = "f" * 64
     assert C.lookup(fam, scheme, base_repo = "org/tiny") is None
 
 
@@ -1140,18 +1085,16 @@ def test_an_extended_length_link_target_is_followed_like_a_plain_one(
     def windows_readlink(path, *args, **kwargs):
         target = real_readlink(path, *args, **kwargs)
         if not os.path.isabs(target) or target.startswith("\\\\?\\"):
-            return target  # already the Windows form on Windows itself
+            return target
         return "\\\\?\\" + target
 
-    # Only the module's own readlink calls see the Windows form; os.path.realpath keeps the real one.
+    # Only the module's readlink sees the Windows form; os.path.realpath keeps the real one.
     windows_os = types.SimpleNamespace(
         **{k: getattr(os, k) for k in dir(os) if not k.startswith("__")}
     )
     windows_os.readlink = windows_readlink
     monkeypatch.setattr(C, "os", windows_os)
-    assert os.path.isabs(
-        real_readlink(link)
-    )  # the snapshot link is absolute, so the prefix is really applied
+    assert os.path.isabs(real_readlink(link))
     assert C._hub_coords(link)[2] == blob != xet_hash
 
 
@@ -1229,7 +1172,6 @@ def _sharded_hub_snapshot(tmp_path: Path, n: int) -> list[str]:
 
 @pytest.fixture
 def blackholed_hub(monkeypatch):
-    """Every Hub request times out via a mocked transport; yields the requested URLs."""
     import huggingface_hub
 
     seen: list = []
@@ -1239,7 +1181,7 @@ def blackholed_hub(monkeypatch):
     C._REMOTE_MEMO.clear()
     getattr(C, "_UNREACHABLE", {}).clear()
     set_factory = getattr(huggingface_hub, "set_client_factory", None)
-    if set_factory is None:  # older huggingface_hub (requests)
+    if set_factory is None:
         import requests
 
         def metadata(url, **_k):
@@ -1251,7 +1193,7 @@ def blackholed_hub(monkeypatch):
         return
     from huggingface_hub.utils import _http as hub_http
 
-    # The httpx flavour huggingface_hub's client is built on: httpx on 1.x, httpx2 on 2.x.
+    # huggingface_hub's client is built on httpx on 1.x and httpx2 on 2.x.
     httpx = getattr(hub_http, "httpx2", None) or getattr(hub_http, "httpx")
 
     def handler(request):
@@ -1269,7 +1211,6 @@ def blackholed_hub(monkeypatch):
 def test_a_blackholed_hub_costs_one_probe_per_process_not_one_per_shard_per_lookup(
     env, tmp_path, blackholed_hub
 ):
-    """Unreachable but not flagged offline: 4 shards x 3 lookups used to cost 12 timeouts."""
     shards = _sharded_hub_snapshot(tmp_path, 4)
     for _ in range(3):
         assert C._hub_source_stale(shards) is False
@@ -1277,8 +1218,97 @@ def test_a_blackholed_hub_costs_one_probe_per_process_not_one_per_shard_per_look
     assert "org/sharded" in blackholed_hub[0]
 
 
+@pytest.mark.parametrize("links", [True, False], ids = ["symlinks", "copies"])
+@pytest.mark.parametrize(
+    "main, third, requests, stale",
+    [
+        ("c" * 40, "same", 1, False),
+        ("d" * 40, "same", 4, False),
+        ("d" * 40, "changed", 3, True),
+        (None, "same", 4, False),
+    ],
+)
+def test_an_unmoved_main_is_one_request_for_all_shards(
+    env, tmp_path, monkeypatch, links, main, third, requests, stale
+):
+    import huggingface_hub
+
+    shards = _sharded_hub_snapshot(tmp_path, 4)
+    etags = {os.path.basename(s): os.path.basename(os.path.realpath(s)) for s in shards}
+    if not links:
+        for shard in shards:
+            data = Path(shard).read_bytes()
+            os.unlink(shard)
+            Path(shard).write_bytes(data)
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", False)
+    C._REMOTE_MEMO.clear()
+    asked = []
+
+    def metadata(url, **_k):
+        name = url.rsplit("/", 1)[-1]
+        on_main = "/resolve/main/" in url
+        asked.append(on_main)
+        moved = on_main and third == "changed" and name == os.path.basename(shards[2])
+        return types.SimpleNamespace(
+            etag = "f" * 64 if moved else etags[name],
+            commit_hash = main if on_main else "c" * 40,
+        )
+
+    monkeypatch.setattr(huggingface_hub, "get_hf_file_metadata", metadata)
+    assert C._hub_source_stale(shards) is stale
+    assert sum(asked) == requests
+    assert len(asked) == requests * (1 if links or requests == 1 else 2)
+    if requests == 1:
+        assert C._hub_source_stale(shards[1:]) is False and len(asked) == 1
+        now = C.time.monotonic()
+        monkeypatch.setattr(
+            C, "time", types.SimpleNamespace(monotonic = lambda: now + C._REMOTE_TTL_SECONDS + 1)
+        )
+        assert C._hub_source_stale(shards[1:]) is False and len(asked) == 2
+
+
+def test_a_mirror_that_names_a_branch_as_its_commit_is_asked_per_file(env, tmp_path, monkeypatch):
+    import huggingface_hub
+
+    shards = _sharded_hub_snapshot(tmp_path, 2)
+    snapshots = Path(shards[0]).parents[2]
+    (snapshots / ("c" * 40)).rename(snapshots / "main")
+    shards = [s.replace("c" * 40, "main") for s in shards]
+    etags = [os.path.basename(os.path.realpath(shards[0])), "f" * 64]
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", False)
+    C._REMOTE_MEMO.clear()
+    monkeypatch.setattr(
+        huggingface_hub,
+        "get_hf_file_metadata",
+        lambda url, **_k: types.SimpleNamespace(
+            etag = etags[url.endswith(os.path.basename(shards[1]))], commit_hash = "main"
+        ),
+    )
+    assert C._hub_source_stale(shards) is True
+
+
+def test_a_late_answer_does_not_undo_a_newer_one_about_main(env, tmp_path, monkeypatch):
+    import huggingface_hub
+
+    shards = _sharded_hub_snapshot(tmp_path, 2)
+    slow, changed = (C._hub_coords(s)[1] for s in shards)
+    repo = C._hub_coords(shards[0])[0]
+    blob = os.path.basename(os.path.realpath(shards[0]))
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", False)
+    C._REMOTE_MEMO.clear()
+
+    def metadata(url, **_k):
+        if url.endswith(changed):
+            return types.SimpleNamespace(etag = "f" * 64, commit_hash = "d" * 40)
+        C._remote_etag(repo, changed)
+        return types.SimpleNamespace(etag = blob, commit_hash = "c" * 40)
+
+    monkeypatch.setattr(huggingface_hub, "get_hf_file_metadata", metadata)
+    assert C._remote_etag(repo, slow) == blob
+    assert C._hub_source_stale(shards) is True
+
+
 def test_an_http_answer_is_not_taken_for_an_unreachable_hub(env, tmp_path, monkeypatch):
-    """A gated / 5xx answer is per repo: it must not silence other probes."""
     import huggingface_hub
     from huggingface_hub.errors import HfHubHTTPError
 
@@ -1331,14 +1361,13 @@ def test_an_entry_the_loader_rejected_is_a_miss_until_replaced(env, tmp_path, sc
         C.note_rejected(path)
         assert C.lookup(fam, scheme, base_repo = str(base)) is None
         _corrupt_in_place(path)
-        assert C.save_runtime_quant(model, fam, base_repo = str(base)) == path  # the replacement
+        assert C.save_runtime_quant(model, fam, base_repo = str(base)) == path
         assert C.lookup(fam, scheme, base_repo = str(base)) == path
     finally:
         C._REJECTED.clear()
 
 
 def test_entries_written_minutes_ago_do_not_hold_the_cache_over_budget(env):
-    """Several saves inside the grace window: the oldest goes once over budget; one resolved seconds ago stays."""
     env.mkdir(parents = True)
     older = _old_entry(env, "1" * 32, 1000, age = 300)
     newer = _old_entry(env, "2" * 32, 1000, age = 200)
@@ -1347,7 +1376,6 @@ def test_entries_written_minutes_ago_do_not_hold_the_cache_over_budget(env):
     assert active.exists()
 
 
-# ------------------------------------------------------------------------------------------------ review fixes
 def test_the_flatten_writes_torchaos_bytes_without_cloning_the_quantized_payload(
     env, tmp_path, scheme
 ):
@@ -1355,7 +1383,6 @@ def test_the_flatten_writes_torchaos_bytes_without_cloning_the_quantized_payload
     _quantize(model, scheme)
     state = model.state_dict()
     flatten, _ = PS._torchao_helpers()
-    # the previous whole-dict flatten: torchao over every non-root key at once, root keys appended under the prefix
     roots = PS._root_level_keys(state)
     whole, whole_meta = flatten({k: v for k, v in state.items() if k not in set(roots)})
     whole, whole_meta = dict(whole), dict(whole_meta)
@@ -1365,7 +1392,6 @@ def test_the_flatten_writes_torchaos_bytes_without_cloning_the_quantized_payload
         whole_meta[PS.UNSLOTH_ROOT_KEYS_KEY] = json.dumps([str(k) for k in roots])
     flat, header = C._flatten(state)
     if any(type(v) is not torch.Tensor for v in state.values()):
-        # quantized fields point at the live module's storage instead of a torchao clone
         assert any(isinstance(v, C._FlatRef) for v in flat.values())
     assert sorted(flat) == sorted(whole) and header == {**whole_meta}
     a, b = tmp_path / "ref.safetensors", tmp_path / "new.safetensors"
@@ -1379,7 +1405,7 @@ def _copy_snapshot(
     base_dir: Path,
     commit: str = "d" * 40,
 ) -> str:
-    """A Hub cache laid out without symlinks (Windows without Developer Mode): the file copied into the snapshot."""
+    """Hub cache without symlinks, as on Windows without Developer Mode."""
     shard = base_dir / "transformer" / "diffusion_pytorch_model.safetensors"
     snap = tmp_path / "hub_copy" / "models--org--tiny" / "snapshots" / commit / "transformer"
     snap.mkdir(parents = True)
@@ -1409,14 +1435,13 @@ def test_a_hub_cache_without_symlinks_is_judged_by_its_commit_not_its_filename(
     monkeypatch.setattr(huggingface_hub, "get_hf_file_metadata", metadata)
     fam = _fam(base)
     path = C.save_runtime_quant(model, fam, base_repo = "org/tiny")
-    assert path and C.lookup(fam, scheme, base_repo = "org/tiny") == path  # unchanged weights: a hit
+    assert path and C.lookup(fam, scheme, base_repo = "org/tiny") == path
     C._REMOTE_MEMO.clear()
-    etags["main"] = "b" * 64  # main moved past the snapshot's commit
+    etags["main"] = "b" * 64
     assert C.lookup(fam, scheme, base_repo = "org/tiny") is None
 
 
 def test_a_builder_rechecks_after_taking_the_key_lease(env, tmp_path, scheme, monkeypatch):
-    """Two processes building one key: the second waits on the lease, then skips the first's published entry."""
     base, model = _write_base(tmp_path)
     _quantize(model, scheme)
     fam = _fam(base)
@@ -1479,7 +1504,6 @@ def test_is_local_cache_entry(env, tmp_path):
 def test_a_commit_pinned_hub_snapshot_without_refs_main_is_found_by_repo_id(
     env, tmp_path, scheme, monkeypatch
 ):
-    """A commit-pinned base (no refs/main) must still be found by the next lookup by repo id."""
     import huggingface_hub
 
     from core.inference import diffusion_prequant as P
@@ -1508,7 +1532,6 @@ def test_a_commit_pinned_hub_snapshot_without_refs_main_is_found_by_repo_id(
 def test_an_entry_the_planner_header_probe_drops_is_replaced_by_the_dense_build(
     env, tmp_path, scheme
 ):
-    """Header corruption dropped by the planner probe (loader hook never fires) must still be replaced."""
     from core.inference.diffusion_prequant import usable_prequant_source
 
     base, model = _write_base(tmp_path)
@@ -1524,7 +1547,6 @@ def test_an_entry_the_planner_header_probe_drops_is_replaced_by_the_dense_build(
 
 
 def test_the_video_save_fingerprints_the_repo_that_supplied_the_dense_weights():
-    """Without a staged local dir the video key must come from fetch_base's shards (maybe the mirror)."""
     import inspect
 
     from core.inference import video as V
@@ -1560,7 +1582,6 @@ def _patch_scheme(monkeypatch, D, scheme):
 def test_a_returning_pipeline_load_reads_the_cache_bit_identically(
     env, tmp_path, scheme, monkeypatch
 ):
-    """The pipeline-kind quantize loop wrote the cache but never read it: a second load re-quantized from bf16."""
     from core.inference import diffusion as D
 
     if not _SCHEME[1]:
@@ -1584,7 +1605,6 @@ def test_a_returning_pipeline_load_reads_the_cache_bit_identically(
 
 
 def test_the_pipeline_read_finds_shards_under_the_source_base(env, tmp_path, scheme):
-    """Saved with the dense shards read from a mirror / local snapshot: the lookup must search the same place."""
     mirror, model = _write_base(tmp_path, name = "mirror")
     upstream = tmp_path / "upstream"  # no shards here: only the mirror holds them
     fam = types.SimpleNamespace(name = FAMILY, transformer_class = "Tiny", base_repo = str(upstream))
@@ -1595,7 +1615,6 @@ def test_the_pipeline_read_finds_shards_under_the_source_base(env, tmp_path, sch
 
 
 def test_a_pipeline_read_is_never_served_a_build_of_other_source_shards(env, tmp_path, scheme):
-    """A build of the upstream shards must not be served to a load that read a different snapshot / mirror."""
     upstream, model = _write_base(tmp_path, name = "upstream")
     other, _ = _write_base(tmp_path, name = "other", seed = 1)
     fam = types.SimpleNamespace(name = FAMILY, transformer_class = "Tiny", base_repo = str(upstream))
@@ -1644,7 +1663,6 @@ def test_the_pipeline_quant_loop_reads_the_cache_before_quantizing():
 
 
 def test_a_rotated_int8_pipeline_read_matches_the_fresh_rotated_build(env, tmp_path, monkeypatch):
-    """ConvRot: cached build has the offline rotation, the read installs the online half."""
     import core.inference.diffusion_transformer_quant as Q
     from core.inference import diffusion as D
     from core.inference.diffusion_convrot import is_rotated_linear

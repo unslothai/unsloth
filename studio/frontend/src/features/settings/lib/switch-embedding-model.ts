@@ -10,13 +10,10 @@ import {
 import { useEmbeddingModelStore } from "../stores/embedding-model-store";
 
 export type EmbeddingSwitchResult =
-  /** needsDownload: saved, but indexing needs files on disk; null means the resolve failed. */
   | { status: "saved"; needsDownload: boolean | null }
-  /** A newer pick from another surface won; say nothing. */
   | { status: "superseded" }
   | { status: "failed"; message: string };
 
-/** From the RAG menu; same order as the Settings picker: claim save order, resolve, then save. */
 export async function switchEmbeddingModel(
   model: string,
   hfToken: string | undefined,
@@ -51,22 +48,18 @@ export async function switchEmbeddingModel(
   }
 }
 
-/** Free the resident embedding model. It reloads on the next index or search. */
 export async function ejectEmbeddingModel(): Promise<void> {
   await useEmbeddingModelStore.getState().applyResidency(unloadEmbeddingModel);
 }
 
-/** "unsloth/bge-small-en-v1.5" -> "bge-small-en-v1.5"; local paths keep their last segment. */
 export function embeddingModelName(model: string): string {
   const id = model.trim().replace(/[\\/]+$/, "");
   return id.slice(Math.max(id.lastIndexOf("/"), id.lastIndexOf("\\")) + 1) || id;
 }
 
-/** Owner of a repo id, or "" for a local path. A slashless name is a `sentence-transformers/`
- *  alias, as the backend resolves it. */
 export function embeddingModelOwner(model: string): string {
   const id = model.trim();
-  // The path forms the backend's is_local_path reads as local without touching disk.
+  // Mirrors backend is_local_path forms needing no disk check.
   if (!id || /^[/.~]/.test(id) || id.includes("\\") || id.includes(":")) return "";
   const slash = id.indexOf("/");
   return slash === -1 ? "sentence-transformers" : id.slice(0, slash);

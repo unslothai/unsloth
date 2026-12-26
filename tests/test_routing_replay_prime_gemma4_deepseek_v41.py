@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""GRPO routing replay primes Gemma 4 and DeepSeek-V4.1 routers instead of dropping their hooks. Gemma 4's router
-projects through router.proj and scales each top-k weight by per_expert_scale; DeepSeek-V4.1's returns
-(logits, weights, indices) with sqrt-softplus scores. CPU only; the Gemma 4 router is a copy of transformers'."""
+"""DeepSeek-V4.1's router returns (logits, weights, indices) with sqrt-softplus scores."""
 
 import types
 import warnings
@@ -25,7 +23,7 @@ HIDDEN, EXPERTS, TOP_K, LAYERS = 16, 8, 2, 2
 
 
 class Gemma4TextRouter(torch.nn.Module):
-    """transformers Gemma4TextRouter (norm without scale, proj, fp32 softmax, top-k, renorm, per_expert_scale)."""
+    """Copy of transformers' Gemma4TextRouter."""
 
     def __init__(self):
         super().__init__()
@@ -61,7 +59,7 @@ def _dsv41_router():
 
 
 class _Model(torch.nn.Module):
-    """model.layers.N.<router_name>: the layout routing replay finds decoder layers and routers by."""
+    """Routing replay finds routers by model.layers.N.<router_name>."""
 
     def __init__(self, make_router, router_name):
         super().__init__()

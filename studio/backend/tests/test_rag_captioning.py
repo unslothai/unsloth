@@ -415,6 +415,13 @@ def test_a_loaded_mlx_vision_model_captions_in_process(monkeypatch, caplog):
 
     endpoint, _ = captioner.vision_endpoint(), caller.set("account")
     assert _describe(caplog, png.getvalue(), endpoint) == "TEXT: Revenue"
+    assert captioner.vision_slots() == 1
+    gguf = SimpleNamespace(
+        is_loaded = True, is_vision = True, base_url = "http://x", effective_parallel_slots = 4
+    )
+    with monkeypatch.context() as loaded:
+        loaded.setattr(inference, "get_llama_cpp_backend", lambda: gguf)
+        assert captioner.vision_slots() == 4
     [call] = calls
     assert call["messages"] == [{"role": "user", "content": captioner._DESCRIBE_PROMPT}]
     assert (call["image"].size, call["temperature"], call["caller"]) == ((4, 4), 0.0, "account")

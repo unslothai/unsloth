@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_LORA_FUSED_PASSES: the fused LoRA kernels write the rank-r term first and let the base GEMM
-accumulate onto it, share X @ A across projections reading the same X, and read X once for every
-projection's LoRA gradients. Outputs and gradients match the base-then-LoRA order and an fp64 PEFT
-oracle; the shared paths are taken only when they apply."""
-
 from __future__ import annotations
 
 import copy
@@ -96,8 +91,6 @@ def _run(fn, model, X0):
 
 
 def _skip_without_native_bf16(device, dtype = torch.bfloat16):
-    # Same rule as test_lora_gradient_layout: Triton's bf16 kernels need sm_80+, and is_bf16_supported() also
-    # reports emulated bf16 on older GPUs.
     if (
         device == "cuda"
         and dtype is torch.bfloat16
@@ -187,7 +180,6 @@ def test_shared_paths_engage_only_when_they_apply(monkeypatch):
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_kill_switch_is_the_base_then_lora_order(device, dtype, monkeypatch):
-    # UNSLOTH_LORA_FUSED_PASSES=0: base GEMM, then the rank-r term added in place, bit for bit.
     if device == "cpu" and dtype is torch.bfloat16:
         pytest.skip("bf16 GEMMs on CPU are slow and not what runs in training")
     _skip_without_native_bf16(device, dtype)
@@ -202,7 +194,6 @@ def test_kill_switch_is_the_base_then_lora_order(device, dtype, monkeypatch):
 
 
 def _drop_lora_bias(block, keep):
-    # PEFT puts lora_bias on every target; keep it only on `keep` (a down-only bias, for example).
     for name in TARGETS:
         if name not in keep:
             getattr(block, name).lora_B["default"].bias = None
@@ -213,8 +204,6 @@ def _drop_lora_bias(block, keep):
 @pytest.mark.parametrize("path", ["qkv", "o", "mlp"])
 @pytest.mark.parametrize("config", ["plain", "dropout", "lora_bias", "down_bias"])
 def test_exclusions_keep_the_base_then_lora_order(device, dtype, path, config, monkeypatch):
-    # Every configuration the fused order excludes (fp16 at all, dropout, lora_bias anywhere in the
-    # module) gives the kill switch's outputs and gradients bit for bit, forward and backward.
     if device == "cpu" and path == "mlp":
         pytest.skip("the SwiGLU kernels are Triton")
     if config == "down_bias" and path != "mlp":
@@ -241,8 +230,7 @@ def test_exclusions_keep_the_base_then_lora_order(device, dtype, path, config, m
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_fp16_rank_r_term_cannot_overflow_before_the_base_cancels_it(device, monkeypatch):
-    # The rank-r term alone is ~70000 (past fp16's 65504) but the output is ~10000. The base-then-LoRA
-    # order adds it in the GEMM's fp32 epilogue; writing it first would store inf.
+    # The rank-r term alone overflows fp16, so writing it first would store inf.
     X = torch.ones(1, H, dtype = torch.float16, device = device)
     W = torch.zeros(I, H, dtype = torch.float16, device = device)
     W[0] = -60000 / H
@@ -270,24 +258,28 @@ def test_fused_eligibility_is_one_rule(monkeypatch):
     assert ok(dense(torch.bfloat16), None, torch.bfloat16) and ok(
         dense(torch.float32), None, torch.float32
     )
-    assert not ok(dense(torch.float16), None, torch.float16)  # fp16 keeps the old order
-    assert not ok(dense(torch.float32), None, torch.bfloat16)  # fp32 weight under bf16 autocast
+    assert not ok(dense(torch.float16), None, torch.float16)
+    assert not ok(dense(torch.float32), None, torch.bfloat16)
     # fast_dequantize returns a 4-bit state's own dtype, not the one asked for.
     assert ok(u8, SimpleNamespace(dtype = torch.bfloat16), torch.bfloat16)
     assert not ok(u8, SimpleNamespace(dtype = torch.float16), torch.bfloat16)
     assert not ok(u8, [None, None, torch.float16], torch.bfloat16)
     assert not ok(dense(torch.float8_e4m3fn), torch.ones(1), torch.bfloat16)
+    fp8, per_row = dense(torch.float8_e4m3fn), torch.ones(4, 1)
+    assert ok(fp8, per_row, torch.bfloat16, fp8 = True)
+    assert not ok(fp8, per_row, torch.float32, fp8 = True)
+    assert not ok(fp8, torch.ones(1), torch.bfloat16, fp8 = True)
     int4 = object.__new__(Int4QuantState)
     w = torch.empty(8, 4, dtype = torch.int8)
-    assert not ok(w, int4, torch.bfloat16) and not ok(
-        w.t(), int4, torch.bfloat16
-    )  # either orientation
+    assert not ok(w, int4, torch.bfloat16) and not ok(w.t(), int4, torch.bfloat16)
+    int4.training, int4.dtype = True, torch.bfloat16
+    assert ok(w, int4, torch.bfloat16) and not ok(w, int4, torch.float32)
     packed = type("Packed", (), {"_unsloth_packed_weight_state": True, "dtype": torch.bfloat16})()
     assert not ok(u8, packed, torch.bfloat16)
 
 
 def test_a_caller_buffer_that_is_not_the_output_keeps_main_behavior(monkeypatch):
-    # matmul out= resizes foreign buffers, so the fused path runs only when out is the output.
+    # matmul out= resizes foreign buffers, so fuse only when out is the output.
     g = torch.Generator(device = "cpu").manual_seed(0)
     X, W = torch.randn(7, H, generator = g), torch.randn(I, H, generator = g)
     A, B = torch.randn(4, H, generator = g), torch.randn(I, 4, generator = g)
@@ -302,7 +294,6 @@ def test_a_caller_buffer_that_is_not_the_output_keeps_main_behavior(monkeypatch)
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_fp32_base_under_autocast_keeps_the_base_then_lora_order(device, monkeypatch):
-    # addmm_ is not autocast: an fp32 base weight with bf16 activations takes the old order.
     _skip_without_native_bf16(device)
     half = torch.bfloat16
     g = torch.Generator(device = "cpu").manual_seed(0)
@@ -325,7 +316,7 @@ def test_fp32_base_under_autocast_keeps_the_base_then_lora_order(device, monkeyp
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs bitsandbytes 4-bit on a real GPU")
 def test_fp16_nf4_state_under_bf16_autocast_keeps_the_base_then_lora_order(monkeypatch):
-    # fast_dequantize returns the state's fp16, so the in-place base accumulate would mix dtypes.
+    # fast_dequantize returns the state's fp16, so an in-place accumulate would mix dtypes.
     bnb = pytest.importorskip("bitsandbytes")
     _skip_without_native_bf16("cuda")
     lin = bnb.nn.Linear4bit(H, I, bias = False, compute_dtype = torch.float16, quant_type = "nf4")
@@ -347,8 +338,7 @@ def test_fp16_nf4_state_under_bf16_autocast_keeps_the_base_then_lora_order(monke
 
 
 def test_small_update_survives_the_single_rounding(monkeypatch):
-    # bf16 base output 1.0 plus a rank-r term of 1/128 rounds once to 1.0078125; the old order rounds the
-    # base output first and the separate add then loses everything below half a bf16 step.
+    # The fused order rounds once; base-then-LoRA rounds the base first and loses the update.
     x = torch.tensor([[1.0, 1.0]], dtype = torch.bfloat16)
     w = torch.tensor([[1.0, 1 / 256]], dtype = torch.bfloat16)
     a = torch.tensor([[1.0, 0.0]], dtype = torch.bfloat16)
@@ -364,15 +354,13 @@ def test_small_update_survives_the_single_rounding(monkeypatch):
 
 
 def test_a_caller_buffer_sharing_an_operand_keeps_main_behavior(monkeypatch):
-    # Writing the rank-r term first would overwrite a base operand the GEMM has not read yet.
     _set(monkeypatch, True)
     g = torch.Generator(device = "cpu").manual_seed(0)
     X, W = torch.randn(H, H, generator = g), torch.randn(H, H, generator = g)
     A, B = torch.randn(4, H, generator = g), torch.randn(H, 4, generator = g)
     assert kernel_utils._shares_storage(W, X, W)
     assert not kernel_utils._shares_storage(torch.empty(H, H), X, W, A, B, None)
-    # The branch taken is checked, not the values: matmul with out= overlapping an input is undefined on
-    # main too (on CPU a 64 x 64 result differs from call to call).
+    # Check the branch, not values: matmul with out= overlapping an input is undefined.
     betas = []
     real = kernel_utils.addmm_
     monkeypatch.setattr(
@@ -387,7 +375,6 @@ def test_a_caller_buffer_sharing_an_operand_keeps_main_behavior(monkeypatch):
 
 
 def test_shared_lora_a_grads_have_the_parameter_layout(monkeypatch):
-    # d_A is handed back with .t() contiguous like [r, K], so autograd does not copy it.
     _set(monkeypatch, True)
     X = torch.randn(10, H)
     As = (torch.randn(4, H).t(), torch.randn(4, H).t())
@@ -399,7 +386,6 @@ def test_shared_lora_a_grads_have_the_parameter_layout(monkeypatch):
 
 
 def test_shared_lora_backward_can_be_recorded_for_a_second_derivative(monkeypatch):
-    # create_graph runs the backward with grad on: no in-place write through sibling views of one buffer.
     _set(monkeypatch, True)
     X = torch.randn(10, H, dtype = torch.float64)
     As = (torch.randn(4, H, dtype = torch.float64).t(), torch.randn(3, H, dtype = torch.float64).t())
@@ -424,7 +410,6 @@ def test_shared_lora_backward_can_be_recorded_for_a_second_derivative(monkeypatc
 
 
 def test_shared_lora_a_grads_are_views_of_one_buffer(monkeypatch):
-    # Each d_A is a row block of one [sum r, K] buffer: no per-projection copy into the parameter layout.
     _set(monkeypatch, True)
     X = torch.randn(10, H)
     As = (torch.randn(4, H).t(), torch.randn(3, H).t())
@@ -443,8 +428,6 @@ def test_shared_lora_a_grads_are_views_of_one_buffer(monkeypatch):
 
 
 def _small_update(dtype = torch.bfloat16):
-    # Base output 1 + 1/256 plus a rank-r term 1/512: the fused order rounds once to 1.0078125, the
-    # base-then-LoRA order rounds the base to 1.0 first and then loses the update.
     x = torch.tensor([[1.0, 1.0]], dtype = dtype)
     w = torch.tensor([[1.0, 1 / 256]], dtype = dtype)
     a = torch.tensor([[1.0, 0.0]], dtype = dtype)
@@ -453,7 +436,7 @@ def _small_update(dtype = torch.bfloat16):
 
 
 def test_compiled_caller_buffer_keeps_main_behavior(monkeypatch):
-    # Traced, a caller's buffer cannot be checked for aliasing, so it keeps the base-then-LoRA order.
+    # A traced caller buffer cannot be checked for aliasing, so it keeps base-then-LoRA.
     _set(monkeypatch, True)
     torch._dynamo.reset()
     x, w, a, b = _small_update()
@@ -464,7 +447,6 @@ def test_compiled_caller_buffer_keeps_main_behavior(monkeypatch):
 
     got = torch.compile(f, backend = "aot_eager", fullgraph = True)(x, w, a, b)
     assert got.item() == 1.0
-    # A buffer that aliases W: the old order reads W before the output is written.
     g = torch.Generator(device = "cpu").manual_seed(1)
     X, W = torch.randn(4, 4, generator = g), torch.randn(4, 4, generator = g)
     A, B = torch.randn(4, 4, generator = g), torch.randn(4, 4, generator = g)
@@ -480,7 +462,7 @@ def test_compiled_caller_buffer_keeps_main_behavior(monkeypatch):
 
 
 def test_fake_tracing_with_a_caller_buffer(monkeypatch):
-    # make_fx fake tensors have no data pointer: the buffer is treated as shared, not inspected.
+    # make_fx fake tensors have no data pointer, so the buffer is treated as shared.
     from torch.fx.experimental.proxy_tensor import make_fx
 
     _set(monkeypatch, True)
@@ -498,7 +480,6 @@ def test_fake_tracing_with_a_caller_buffer(monkeypatch):
 
 @pytest.mark.parametrize("fused", [True, False])
 def test_a_precomputed_xa_sharing_the_caller_buffer_is_not_reused(fused, monkeypatch):
-    # The base GEMM writes the buffer before the rank-r term reads XA: XA is recomputed instead.
     _set(monkeypatch, True)
     g = torch.Generator(device = "cpu").manual_seed(3)
     X, W = torch.randn(3, 4, generator = g), torch.randn(2, 4, generator = g)
@@ -510,7 +491,6 @@ def test_a_precomputed_xa_sharing_the_caller_buffer_is_not_reused(fused, monkeyp
 
 
 def test_sparse_base_weight_keeps_the_base_then_lora_order(monkeypatch):
-    # addmm_ cannot accumulate a dense X @ sparse W.t() in place; main's matmul handles it.
     _set(monkeypatch, True)
     X, A, B = torch.ones(1, 2), torch.ones(1, 2), torch.ones(2, 1)
     W = torch.eye(2).to_sparse_coo()
@@ -522,8 +502,6 @@ def test_sparse_base_weight_keeps_the_base_then_lora_order(monkeypatch):
 
 @pytest.mark.parametrize("dropout", [0.0, 0.1])
 def test_multi_token_inference_follows_the_training_order(dropout, monkeypatch):
-    # fast_linear_forward with q_len > 1 takes the order the fused training kernels use: a configured
-    # lora_dropout (even in eval) keeps base-then-LoRA, a plain adapter takes the fused order.
     _skip_without_native_bf16("cpu")
     from peft import LoraConfig, get_peft_model
 
@@ -595,8 +573,7 @@ print("OK")
 
 @pytest.mark.parametrize("param", [False, True])
 def test_dynamic_compile_with_a_rank_equal_to_the_first_length(param):
-    # torch 2.14: dynamic-shape plain-tensor LoRA weights once recompiled to a width-0 dQ; they keep the
-    # base-then-LoRA order when traced. Fresh interpreter: depends on Dynamo state.
+    # Fresh interpreter because the result depends on Dynamo state.
     import os
     import subprocess
     import sys
@@ -643,7 +620,6 @@ class _FakeF8(torch.Tensor):
 
 @pytest.mark.parametrize("backend", ["packed", "int4", "float8"])
 def test_a_precomputed_xa_sharing_the_buffer_is_not_reused_by_any_dispatch(backend, monkeypatch):
-    # Packed, INT4 and Float8Tensor bases write the caller's buffer too before the rank-r term reads XA.
     _set(monkeypatch, True)
     g = torch.Generator(device = "cpu").manual_seed(3)
     X, W = torch.randn(3, 4, generator = g), torch.randn(2, 4, generator = g)
@@ -671,7 +647,7 @@ def test_a_precomputed_xa_sharing_the_buffer_is_not_reused_by_any_dispatch(backe
     else:
         monkeypatch.setattr(kernel_utils, "Float8Tensor", _FakeF8)
         W = W.as_subclass(_FakeF8)
-        W.block_size = (1, W.shape[1])  # not rowwise-after-transpose: the forward GEMM
+        W.block_size = (1, W.shape[1])  # Not rowwise after transpose.
     XA = X @ A.t()
     got = kernel_utils.matmul_lora(X, W, W_quant, A, B, 2.0, XA = XA, out = XA)
     torch.testing.assert_close(got.as_subclass(torch.Tensor), ref, rtol = 1e-5, atol = 1e-5)
@@ -711,7 +687,7 @@ def test_sparse_base_weight_keeps_the_base_then_lora_order_under_export(monkeypa
 
 @pytest.fixture
 def one_rank_mesh(tmp_path):
-    # One-rank gloo on a file store (no TCP, no env vars); destroy only the group made here.
+    # One-rank gloo on a file store; destroy only the group made here.
     if not isinstance(kernel_utils._LORA_DTENSOR, type):
         pytest.skip("torch.distributed.tensor is not available")
     import torch.distributed as dist
@@ -732,7 +708,6 @@ def one_rank_mesh(tmp_path):
 
 
 def test_dtensor_base_weight_keeps_the_base_then_lora_order(one_rank_mesh, monkeypatch):
-    # A DTensor carries placements the plain accumulator would drop: keep main's order.
     from torch.distributed.tensor import Replicate, distribute_tensor
 
     _set(monkeypatch, True)
@@ -742,7 +717,6 @@ def test_dtensor_base_weight_keeps_the_base_then_lora_order(one_rank_mesh, monke
 
 @pytest.mark.parametrize("placement", ["replicate", "shard0", "shard1"])
 def test_dtensor_activation_keeps_the_base_then_lora_order(placement, one_rank_mesh, monkeypatch):
-    # A DTensor X with plain W / A / B (implicit replication) keeps its value and placement.
     from torch.distributed.tensor import Replicate, Shard, distribute_tensor
     from torch.distributed.tensor.experimental import implicit_replication
 
@@ -772,7 +746,7 @@ def _dtensor_lora_inputs(mesh, which, placement):
     X, W = torch.randn(2, 4, 4, generator = g), torch.randn(4, 4, generator = g)
     A, B = torch.randn(2, 4, generator = g), torch.randn(4, 2, generator = g)
     pl = {"replicate": Replicate(), "shard0": Shard(0), "shard1": Shard(1)}[placement]
-    # Mixed plain/DTensor adapters fail on main too (in-place grad writes), so both must match.
+    # Mixed plain/DTensor adapters fail on main too, so both orders must match.
     X = distribute_tensor(X, mesh, [pl])
     if which == "XAB":
         A, B = (distribute_tensor(t, mesh, [Replicate()]) for t in (A, B))
@@ -815,8 +789,7 @@ def _apply_lora_function(name, X, W, A, B):
 
 
 def _run_dtensor_lora(name, which, placement, mesh, monkeypatch, on):
-    # Main's order is the reference: where this torch's DTensor cannot run it (older releases lack the
-    # sharding rules for views of a sharded dim / in-place addmm), there is nothing to compare against.
+    # Main's order is the reference; older torch DTensor may be unable to run it.
     from torch.distributed.tensor.experimental import implicit_replication
 
     _set(monkeypatch, on)
@@ -837,8 +810,7 @@ def _run_dtensor_lora(name, which, placement, mesh, monkeypatch, on):
 def test_dtensor_operands_keep_the_base_then_lora_order(
     name, placement, one_rank_mesh, monkeypatch
 ):
-    # matmul_lora falls back for a DTensor X / A / B, so the decision the backward reads must agree: the
-    # shared and fused backward paths would otherwise redistribute the input gradient.
+    # The backward's fused decision must match matmul_lora's DTensor fallback.
     _, ref = _run_dtensor_lora(name, "XAB", placement, one_rank_mesh, monkeypatch, False)
     out, got = _run_dtensor_lora(name, "XAB", placement, one_rank_mesh, monkeypatch, True)
     assert out[0].grad_fn.fused is False
@@ -848,7 +820,7 @@ def test_dtensor_operands_keep_the_base_then_lora_order(
 
 @pytest.mark.parametrize("name", ["W", "QKV", "MLP"])
 def test_a_dtensor_activation_records_the_base_then_lora_order(name, one_rank_mesh, monkeypatch):
-    # Plain adapters cannot backprop under DTensor on main either; only the forward is checked.
+    # Plain adapters cannot backprop under DTensor, so only the forward is checked.
     from torch.distributed.tensor.experimental import implicit_replication
 
     X, W, A, B = _dtensor_lora_inputs(one_rank_mesh, "X", "replicate")
@@ -865,8 +837,7 @@ def test_a_dtensor_activation_records_the_base_then_lora_order(name, one_rank_me
 
 
 def test_a_wrapper_subclass_base_keeps_the_base_then_lora_order(monkeypatch):
-    # TorchAO's NF4Tensor reports bf16 over packed storage and implements mm but not addmm_: with no quant
-    # state it must not qualify for the in-place accumulate.
+    # TorchAO's NF4Tensor reports bf16 over packed storage and lacks addmm_.
     nf4 = pytest.importorskip("torchao.quantization.quantize_.workflows.nf4.nf4_tensor")
     _set(monkeypatch, True)
     g = torch.Generator().manual_seed(0)
@@ -882,9 +853,8 @@ def test_a_wrapper_subclass_base_keeps_the_base_then_lora_order(monkeypatch):
 
 @pytest.mark.parametrize("layout", ["csr", "csc", "bsr"])
 def test_compressed_sparse_lora_a_takes_one_product_per_projection(layout):
-    # A compressed sparse A cannot be concatenated for the shared X @ [A_1; A_2].t(): one product each.
     if layout == "bsr" and not torch.backends.mkl.is_available():
-        # CPU dense @ block-sparse needs MKL (the ROCm wheels ship without it); main's product fails the same way.
+        # CPU dense @ block-sparse needs MKL, which ROCm wheels lack.
         pytest.skip("CPU dense @ block-sparse needs MKL")
     g = torch.Generator().manual_seed(0)
     X = torch.randn(4, 6, generator = g)
@@ -901,8 +871,6 @@ def test_compressed_sparse_lora_a_takes_one_product_per_projection(layout):
 
 
 def test_a_caller_out_sharing_the_quant_state_is_written_after_dequantizing(monkeypatch):
-    # The caller's buffer may share storage with the quant state (absmax): the weight is dequantized from
-    # it before the rank-r term is written into the buffer.
     _set(monkeypatch, True)
 
     class State:
@@ -934,7 +902,6 @@ def test_a_caller_out_sharing_the_quant_state_is_written_after_dequantizing(monk
 
 
 class _TaggedTensor(torch.Tensor):
-    # A plain storage-backed subclass, as a user library might wrap activations.
     pass
 
 
@@ -947,7 +914,6 @@ def _plain(t):
 
 
 def _same(got, want, tagged):
-    # The subclass survives every in-place accumulate, and the arithmetic is the plain tensors' bit for bit.
     assert (type(got) is _TaggedTensor) == tagged, type(got)
     assert got.dtype == want.dtype
     torch.testing.assert_close(_plain(got), _plain(want), rtol = 0, atol = 0)
@@ -992,7 +958,6 @@ def test_a_caller_buffer_keeps_its_storage_and_the_subclass(which, on, monkeypat
 
 
 class _NoReceiverTensor(torch.Tensor):
-    # A subclass that refuses to be the receiver of an in-place GEMM, though it may be an operand.
     def addmm_(self, *args, **kwargs):
         raise RuntimeError("not an addmm_ receiver")
 
@@ -1013,8 +978,7 @@ def test_the_base_gemm_accumulates_on_the_buffer_not_the_adapters_result(
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("which", ["X", "W", "B", "XA", "plain"])
 def test_autocast_with_a_precomputed_xa_keeps_fp32_operands_finite(which, dtype, monkeypatch):
-    # XA is computed outside autocast. The in-place fused order is not autocast, so fp32 operands stay fp32
-    # and finite; a functional addmm would autocast and give 10240 in bf16, inf in fp16.
+    # XA is computed outside autocast; a functional addmm would autocast and overflow.
     X, A = torch.ones(1, 1), torch.ones(1, 1)
     W, B = torch.full((1, 1), -60000.0), torch.full((1, 1), 35000.0)
     XA = X @ A.t()
@@ -1031,7 +995,6 @@ def test_autocast_with_a_precomputed_xa_keeps_fp32_operands_finite(which, dtype,
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("which", ["X", "W", "B", "XA"])
 def test_autocast_with_a_half_xa_over_an_fp32_base_autocasts_the_base(which, dtype, monkeypatch):
-    # Half activations and adapters over an fp32 base weight take the base-then-LoRA order under autocast.
     X, A, B = (torch.ones(*s, dtype = dtype) for s in ((2, 4), (1, 4), (3, 1)))
     W = torch.ones(3, 4)
     XA = X @ A.t()
@@ -1122,7 +1085,6 @@ def test_decode_packed_base_keeps_its_matmul(bsz, fp8):
 @pytest.mark.parametrize("bsz", [1, 3])
 @pytest.mark.parametrize("tagged", [False, True])
 def test_decode_returns_the_strided_out_with_its_strides(tagged, bsz, monkeypatch):
-    # The MLP writes down_proj into temp_up[..., :hd]: the caller's strided out comes back as is.
     g = torch.Generator().manual_seed(0)
     X, W = torch.randn(bsz, 1, 64, generator = g), torch.randn(32, 64, generator = g)
     A, B = torch.randn(4, 64, generator = g), torch.randn(32, 4, generator = g)
@@ -1149,7 +1111,7 @@ def test_decode_returns_the_strided_out_with_its_strides(tagged, bsz, monkeypatc
 
 @pytest.mark.parametrize("which", ["A", "B"])
 def test_the_traced_no_grad_accumulate_keeps_a_subclass_result(which, monkeypatch):
-    # The opaque op returns nothing, so a subclass operand takes the in-place method and keeps its type.
+    # The opaque op returns nothing, so a subclass operand takes the in-place method.
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     out, A, B = torch.zeros(3, 4), torch.randn(3, 2), torch.randn(2, 4)
     want = torch.zeros(3, 4).addmm_(A, B, alpha = 0.5)

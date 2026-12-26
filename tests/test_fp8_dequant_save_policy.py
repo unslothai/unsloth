@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A dequantized fp8 load saves 16bit weights in the plain layout: every submodel of a composite
-model, and every dequantizing route (Unsloth's 16bit flag, a caller's config, transformers' own)."""
-
 import ast
 import inspect
 import json
@@ -41,7 +38,6 @@ def _restore_fp8_integration(monkeypatch):
 
 
 def _helper():
-    # Exact source, without importing unsloth (which needs an accelerator).
     path = ROOT / "unsloth" / "models" / "loader_utils.py"
     tree = ast.parse(path.read_text(encoding = "utf-8"))
     fn = [
@@ -91,8 +87,7 @@ def _pair_classes():
 
 def _assert_dequantized_and_cleaned(model):
     dropped = _helper()(model)
-    # transformers <= 5.2x keeps the Fp8Dequantize conversions for the helper to drop; newer releases
-    # delete them together with the config of a dequantizing load, leaving nothing to drop.
+    # Newer transformers delete a dequantizing load's conversions, leaving nothing to drop.
     assert dropped > 0 or "_weight_conversions" not in vars(model)
     assert getattr(model, "_unsloth_fp8_dequantized", False)
 
@@ -143,8 +138,7 @@ def test_composite_model_keeps_every_scoped_counterpart(tmp_path):
     model.save_pretrained(tmp_path / "canonical")
     saved = load_file(tmp_path / "saved" / "model.safetensors")
     canonical = load_file(tmp_path / "canonical" / "model.safetensors")
-    # Same per-expert layout as a plain 16bit save of both submodels, so older transformers
-    # (ModuleList experts) reload it too.
+    # Per-expert layout lets older transformers (ModuleList experts) reload it.
     assert sorted(saved) == sorted(canonical)
     assert "right.model.layers.0.mlp.experts.0.gate_proj.weight" in saved
     assert all(torch.equal(saved[k], canonical[k]) for k in saved)
@@ -179,8 +173,6 @@ def _calls_and_guards(path, cls_name):
     ],
 )
 def test_cleanup_runs_for_every_dequantizing_route(rel, cls_name):
-    # A caller's FineGrainedFP8Config(dequantize = True) and transformers' automatic dequantize
-    # (pre-sm89, CPU) leave the same Fp8Dequantize conversions as Unsloth's 16bit flag.
     found = _calls_and_guards(ROOT / rel, cls_name)
     assert found, "cleanup call missing"
     for guards in found:
@@ -194,8 +186,7 @@ def test_explicit_and_automatic_dequantize_reload(tmp_path, explicit, monkeypatc
     from transformers import LlamaConfig, LlamaForCausalLM
 
     if not explicit and torch.cuda.is_available():
-        # transformers dequantizes by itself only without CUDA or below sm89; on an sm89+ card
-        # (L4, H100, B200) a device_map="cpu" load keeps fp8 weights. Report a pre-sm89 card.
+        # transformers auto-dequantizes only without CUDA or below sm89, so fake a pre-sm89 card.
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (8, 0))
 
     torch.manual_seed(0)
@@ -215,7 +206,6 @@ def test_explicit_and_automatic_dequantize_reload(tmp_path, explicit, monkeypatc
         kwargs["quantization_config"] = FineGrainedFP8Config(
             dequantize = True, weight_block_size = [BLOCK, BLOCK]
         )
-    # On CPU transformers dequantizes by itself, as on pre-sm89 GPUs.
     model = LlamaForCausalLM.from_pretrained(src, device_map = "cpu", dtype = torch.bfloat16, **kwargs)
     assert not any(p.dtype == torch.float8_e4m3fn for p in model.parameters())
     _assert_dequantized_and_cleaned(model)
@@ -314,7 +304,7 @@ def _quantization_config_restores(path, cls_name):
 
 @pytest.mark.parametrize("cls_name", ["FastLanguageModel", "FastModel"])
 def test_caller_fp8_config_is_not_restored_over_dequantized_weights(cls_name):
-    # Restoring an fp8 config over dequantized weights saves bf16 as fp8 with no scales (unloadable).
+    # Restoring an fp8 config over dequantized weights saves unloadable fp8 without scales.
     found = _quantization_config_restores(ROOT / "unsloth/models/loader.py", cls_name)
     assert found, "quantization_config restore missing"
     for guards in found:

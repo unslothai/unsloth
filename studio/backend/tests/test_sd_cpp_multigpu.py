@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The native (sd.cpp) engine on two CUDA cards, CPU only: begin_load carries the multi-card selection, the split
-decision, the two-card ``--backend`` assignment the server gets, status, and every way it stays one card (kill
-switch, one card, explicit offload, a load that fits one card)."""
-
 from __future__ import annotations
 
 import os
@@ -59,7 +55,7 @@ def _plan(**kw):
 
 
 def test_a_load_that_does_not_fit_one_card_moves_the_encoders_to_the_second():
-    # Qwen-Image Q4_K_M on 2x T4: 12.0 GiB DiT + 4.4 GiB Qwen2.5-VL + VAE does not fit one card resident.
+    # 12.0 GiB DiT + 4.4 GiB Qwen2.5-VL + VAE do not fit one T4 resident.
     split, why = _plan()
     assert split is not None and why == ""
     assert (split.primary, split.secondary, split.vae_on_secondary) == (0, 1, True)
@@ -123,7 +119,6 @@ def test_the_pin_names_a_card_per_module(monkeypatch):
         "--backend",
         "diffusion=CUDA0,te=CUDA1,vae=CUDA1",
     ]
-    # without a split (and for a split of another primary) the one-card pin is byte-identical to before
     for extra in (
         (),
         (None,),
@@ -294,7 +289,7 @@ def test_keep_multiple_models_loaded_keeps_one_card(monkeypatch, tmp_path):
 
 
 def test_automatic_with_an_unpinned_card_still_splits_and_pins_the_primary(monkeypatch, tmp_path):
-    # identical idle cards: Automatic's ranker leaves the load unpinned, the selection's primary is cuda:0
+    # Identical idle cards leave Automatic unpinned; the selection's primary is cuda:0.
     monkeypatch.setattr("core.inference.diffusion_device.auto_cuda_ranking_possible", lambda: True)
     monkeypatch.setattr(
         "core.inference.diffusion_device.resolve_diffusion_device_target",
@@ -324,11 +319,10 @@ def test_a_diffusion_model_no_card_holds_is_cut_across_both(monkeypatch):
     assert split.layer is True and split.vae_on_secondary is True
     assert split.budgets_mib == (T4_LIMIT, T4_LIMIT)
     assert split.describe()["placement"]["diffusion_model"] == "cuda:0+cuda:1"
-    # a model that fits the primary keeps the companion split; without a capable build there is no block split
     assert _plan(diffusion_mib = 9_000, layer_ok = True)[0].layer is False
     assert _plan(layer_ok = False)[0].layer is False
     assert _plan(diffusion_mib = 22_000, layer_ok = True)[0].layer is False
-    # the secondary's room is what is left beside the encoders and the VAE: no blocks fit there, no block split
+    # The secondary's room for blocks is what the encoders and the VAE leave.
     crowded, _ = _plan(
         primary_limit_mib = 20_000,
         secondary_limits_mib = {1: 14_000},
@@ -370,7 +364,7 @@ def test_the_block_split_pin_lists_both_cards_and_their_budgets(monkeypatch):
     ]
     from core.inference.sd_cpp_args import without_device_backend_flags
 
-    # the CPU restart and status drop the whole pin; a one-card pin keeps any other --max-vram
+    # The CPU restart drops the whole pin; a one-card pin keeps any other --max-vram.
     assert without_device_backend_flags(["--diffusion-fa", *flags]) == ["--diffusion-fa"]
     assert without_device_backend_flags(
         ["--max-vram", "-1", "--backend", "diffusion=CUDA0,te=CUDA0,vae=CUDA0"]
@@ -434,8 +428,7 @@ def test_a_two_card_load_cuts_the_model_across_both_cards_on_a_capable_build(mon
 
 
 def test_a_model_sd_cpp_would_stream_on_one_card_is_cut_across_both(monkeypatch, tmp_path):
-    # 2x T4 under Automatic: nvidia-smi shows 15,360 MiB free, the sd-server's CUDA context leaves 14,806 and auto-fit
-    # budgets 14,294, 1 MiB short of the 12,247 MiB model plus its 2 GiB reserve: priced as one card, it streams.
+    # The server's CUDA context leaves auto-fit 1 MiB short of model plus reserve, so one card streams.
     monkeypatch.setattr(bk, "_layer_split_supported", lambda binary: True)
     monkeypatch.setattr("utils.hardware.get_parent_visible_gpu_ids", lambda: [0, 1])
     b, servers = _server_load(

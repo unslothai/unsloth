@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ideogram 4's own -nf4 export: fused attention.qkv, attention.o, and a quantization_config in config.json. CPU only."""
-
 from __future__ import annotations
 
 import json
@@ -109,7 +107,7 @@ def test_the_published_nf4_towers_load_with_every_weight(tmp_path, subfolder):
 @pytest.mark.parametrize("layout", ["vendor nf4", "vendor fp8", "vendor fp8 stored", "diffusers"])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.float32, torch.bfloat16])
 def test_the_position_table_is_the_bf16_one_on_every_card(tmp_path, layout, dtype):
-    """The checkpoint expects the table its own loader rounds to bf16. A T4 computes in fp16 and drew garbled text."""
+    """The checkpoint expects the position table rounded to bf16, even on a T4 computing in fp16."""
     if layout == "vendor nf4":
         reference = _reference(3)
         _write(tmp_path / "transformer", reference)
@@ -195,7 +193,7 @@ def test_an_offloaded_load_that_host_ram_cannot_hold_is_refused(tmp_path, monkey
     assert "needs about 17.8 GB" in refusal(10240) and "10.0 GB is available" in refusal(10240)
     assert refusal(15200 + 3072) is None
     assert refusal(10000 + 3072, ready = True) is None
-    assert refusal(10240, policy = "none") is None  # stays on the card
+    assert refusal(10240, policy = "none") is None
     assert refusal(10000 + 3072, policy = "model") is not None
 
     # the encoder stays on the card, or both denoisers leave host RAM before it arrives
@@ -206,7 +204,7 @@ def test_an_offloaded_load_that_host_ram_cannot_hold_is_refused(tmp_path, monkey
     for plan in towers_only:
         assert refusal(10000 + 3072, **plan) is None
         assert "needs about 12.8 GB" in refusal(10240, **plan)
-    # balanced on a card too small for the encoder: the post-load fit check offloads it too
+    # In balanced mode, a card too small for the encoder has it offloaded too.
     tight = {**budget, "estimates": {**fits, "safe_device_budget_mib": 13000}}
     assert "needs about 17.8 GB" in refusal(10240, **tight)
 

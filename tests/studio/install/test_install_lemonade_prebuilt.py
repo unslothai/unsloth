@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Test archive integrity, atomic installation, reuse and FastFlowLM pins with a local server.
-
-Since #18554 the default install path downloads the pinned FastFlowLM directly, with no Lemonade;
-UNSLOTH_NPU_LEMONADE=1 keeps the lemond path. Both are covered here, each pinned explicitly, so a
-change of default can never leave one of them tested against the other's assets."""
-
 from __future__ import annotations
 
 import hashlib
@@ -106,14 +100,12 @@ def test_custom_lemonade_uses_local_archive_and_preserves_backend_versions(tmp_p
 
 @pytest.fixture
 def lemond_path(monkeypatch):
-    """Opt in to the lemond install path (the default runs FastFlowLM directly)."""
     monkeypatch.setenv("UNSLOTH_NPU_LEMONADE", "1")
     assert lp.direct_flm() is False
 
 
 @pytest.fixture
 def direct_path(monkeypatch):
-    """The default install path: the pinned FastFlowLM, no Lemonade."""
     monkeypatch.delenv("UNSLOTH_NPU_LEMONADE", raising = False)
     assert lp.direct_flm() is True
 

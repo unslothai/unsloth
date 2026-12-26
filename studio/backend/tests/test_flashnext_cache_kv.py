@@ -65,7 +65,7 @@ def _named(
     "arch, ident, env, expected",
     [
         ("qwen4exp", FLASH_NEXT, {}, True),
-        # Same arch, Qwen4 by name: it keeps f16 by design (_QWEN4_KV_F16_ENOUGH_CTX).
+        # Qwen4 shares the arch but keeps f16 by design (_QWEN4_KV_F16_ENOUGH_CTX).
         ("qwen4exp", QWEN4, {}, False),
         ("qwen35moe", "unsloth/Qwen3.6-35B-A3B-GGUF", {}, False),
         ("qwen4exp", FLASH_NEXT, {"UNSLOTH_FLASHNEXT_CACHE_KV": "off"}, False),
@@ -86,7 +86,6 @@ def test_rocm_keeps_f16(monkeypatch):
 
 
 def _spilled(tmp_path, monkeypatch, ident, **load_kwargs):
-    """The spilled qwen4exp fixture with head dims known, so the Auto KV step can run."""
     real = placement._moe_backend
 
     def with_head_dims(*a, **k):
@@ -129,7 +128,6 @@ def test_flash_next_on_the_cache_takes_q8_at_the_f16_auto_context(
     assert placement._has_moe_cache(on), on
     assert _kv(on) == ("q8_0", "q8_0"), on
     assert _kv(off) == (None, None), off
-    # Same context, micro-batch and slots: only the KV type (and the RAM it frees) moves.
     assert spilled._flag(on, "-c") == spilled._flag(off, "-c"), (on, off)
     assert _strip(on) == _strip(off), (on, off)
 

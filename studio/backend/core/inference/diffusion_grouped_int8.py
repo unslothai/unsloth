@@ -1,23 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Grouped-scale packed integer weights (W4A8 / W6A8): 4- or 6-bit codes, fp8 group steps, an fp32 channel scale.
-
-Storage of one Linear ``L`` (``N`` outputs, ``K`` inputs, ``b`` = 4 or 6 bits, group ``g``):
-
-- ``L.weight`` int8 ``[N, K * b / 8]``: a ``K / 2``-byte plane of nibbles (column ``2j`` in the low nibble of byte
-  ``j``, column ``2j + 1`` in the high nibble), followed at 6 bits by a ``K / 4``-byte plane holding each code's top two
-  bits (column ``c`` in byte ``c // 4`` at bit ``2 * (c % 4)``). The bit depth is implied by the row width.
-- ``L.weight_s_rel`` float8_e4m3fn (or its raw bytes) ``[N, K / g]``: each group's step relative to the channel scale.
-- ``L.weight_s_channel`` float32 ``[N]``.
-- ``L.weight_codebook`` float32 ``[16]``, 4-bit only and optional: the level of each code. Without it a 4-bit code
-  ``c`` means ``c - 8`` and a 6-bit code ``c - 32``.
-- ``L.comfy_quant``: JSON ``{"format": "asym_w4a8_int8" | "w6a8_int8", "group_size": g, "convrot": true,
-  "convrot_groupsize": 256}`` (defaults 16 / 256; the rotation is always on).
-
-Decode: ``q8 = clamp(rint(level(code) * s_rel), -127, 127)`` int8, rounded in float32 (half to even); a layer is then
-exactly an int8 ConvRot layer with a per-row scale, so every int8 runtime and the dense fallback serve it unchanged.
-"""
+"""Packed W4A8 / W6A8 weights: q8 = clamp(rint(level(code) * s_rel), -127, 127), times a per-row scale."""
 
 from __future__ import annotations
 
@@ -37,13 +21,12 @@ _DECODE_SCRATCH_BYTES = 24
 
 
 def decode_host_bytes(rows: int, k: int) -> int:
-    """Host bytes ``decode_int8_torch`` allocates for a ``rows x k`` layer: the int8 grid plus one chunk's scratch."""
+    """Host bytes ``decode_int8_torch`` allocates: the int8 grid plus one chunk's scratch."""
     step = max(1, _DECODE_CHUNK_ELEMS // max(int(k), 1))
     return int(rows) * int(k) + min(int(rows), step) * int(k) * _DECODE_SCRATCH_BYTES
 
 
 def grouped_conf(raw: Any) -> tuple:
-    """``(bits, group_size, rotation_group)`` of a declaration, the file format's defaults filled in."""
     params = raw.get("params") if isinstance(raw.get("params"), dict) else {}
     fmt = raw.get("format")
     group = raw.get("group_size", params.get("group_size", DEFAULT_GROUP))
@@ -61,7 +44,7 @@ def _numel(entry: Optional[dict]) -> int:
 def grouped_layer_problem(
     name: str, raw: Any, header: dict, other_suffixes: tuple
 ) -> Optional[str]:
-    """Why a W4A8 / W6A8 layer cannot be decoded, from its header entries alone, or None. Torch-free."""
+    """Why a W4A8 / W6A8 layer cannot be decoded (from header entries only, torch-free), or None."""
     fmt = raw.get("format")
     bits, group, rotation = grouped_conf(raw)
     weight = header.get(name + ".weight")
@@ -110,10 +93,6 @@ def grouped_layer_problem(
     return None
 
 
-def grouped_in_features(fmt: str, packed_cols: int) -> int:
-    return int(packed_cols) * 8 // GROUPED_BITS[fmt]
-
-
 def unpack_codes(qdata: Any, k: int, bits: int) -> Any:
     """Packed rows ``[N, K * bits / 8]`` (int8 or uint8) -> unsigned codes ``[N, K]`` as int32."""
     import torch
@@ -130,7 +109,6 @@ def unpack_codes(qdata: Any, k: int, bits: int) -> Any:
 
 
 def pack_codes(codes: Any, bits: int) -> Any:
-    """Unsigned codes ``[N, K]`` -> the packed int8 rows ``unpack_codes`` reads."""
     import torch
 
     c = codes.to(torch.int32)
@@ -158,7 +136,7 @@ def level_table(
 
 
 def s_rel_float32(s_rel: Any) -> Any:
-    """Exact float32 of fp8 e4m3 group steps (raw bytes or float8), by table where float8 does not cast (MPS)."""
+    """Exact float32 of fp8 e4m3 group steps, by table where float8 does not cast (MPS)."""
     import torch
 
     if s_rel.dtype == torch.float32:
@@ -175,7 +153,7 @@ def s_rel_float32(s_rel: Any) -> Any:
 
 
 def decode_int8_torch(qdata: Any, s_rel: Any, codebook: Any, group_size: int, bits: int) -> Any:
-    """The int8 grid ``[N, K]`` the GEMM consumes, row-chunked; bit-exact on every device (float32 maths only)."""
+    """The int8 grid ``[N, K]`` the GEMM consumes; float32 maths only, so bit-exact on every device."""
     import torch
 
     rows = int(qdata.shape[0])
@@ -196,7 +174,7 @@ def decode_int8_torch(qdata: Any, s_rel: Any, codebook: Any, group_size: int, bi
 
 
 def decode_int8(qdata: Any, s_rel: Any, codebook: Any, group_size: int, bits: int) -> Any:
-    """``decode_int8_torch``, by the Triton kernel on a CUDA / ROCm tensor when it builds (bit-identical)."""
+    """The Triton kernel on CUDA / ROCm when it builds, bit-identical to ``decode_int8_torch``."""
     if getattr(qdata, "is_cuda", False):
         from .diffusion_grouped_int8_triton import decode_int8_triton
         out = decode_int8_triton(qdata, s_rel, codebook, group_size, bits)
@@ -215,7 +193,7 @@ def dequant_grouped(
     rotation: int,
     dtype: Any,
 ) -> Any:
-    """The dense weight in the original basis: ``q8 * s_channel`` in float32, the rotation undone, cast to ``dtype``."""
+    """Dense weight in the original basis; float32 until the final cast to ``dtype``."""
     import torch
 
     from .diffusion_convrot import build_convrot_hadamard
@@ -228,8 +206,7 @@ def dequant_grouped(
 
 
 def _nearest_grid(target: Any, lo_level: int, hi_level: int, table: Any, s_rel32: Any) -> Any:
-    """Per weight, the code whose decoded int8 value is nearest ``target`` (``W_rot / s_channel``), for a uniform
-    level table (``table[c] = c - offset``): round, then check both neighbours on the decoded grid."""
+    """For a uniform level table: the code whose decoded int8 value is nearest ``target``."""
     import torch
 
     offset = -float(table[0].item())
@@ -265,7 +242,6 @@ def check_grouped_config(
     rotation: Any,
     codebook: Any = None,
 ) -> None:
-    """Raise unless the reader (``grouped_layer_problem``) accepts this group / rotation / codebook for ``fmt``."""
     from .diffusion_convrot import is_power_of_four
 
     bits = GROUPED_BITS.get(fmt)
@@ -299,8 +275,7 @@ def quantize_grouped(
     rotation: int = DEFAULT_ROTATION,
     codebook: Any = None,
 ) -> dict:
-    """Round-to-nearest W4A8 / W6A8 storage of a floating ``[N, K]`` weight, each code the nearest level on the
-    decoded int8 grid. ``codebook`` (4-bit only): 16 sorted levels in [-1, 1]. Returns tensors by suffix."""
+    """``codebook`` (4-bit only): 16 sorted levels in [-1, 1]. Returns tensors by suffix."""
     import torch
 
     from .diffusion_convrot import build_convrot_hadamard
@@ -372,7 +347,7 @@ def declaration_tensor(conf: dict) -> Any:
 import os  # noqa: E402
 import threading  # noqa: E402
 
-# Keep codes packed on device: unset = auto (``grouped_packed_choice``), ``1`` = any device, ``0`` = decode to int8 at load.
+# Keep codes packed: unset = auto (``grouped_packed_choice``), ``1`` = any device, ``0`` = int8 at load.
 GROUPED_PACKED_ENV = "UNSLOTH_DIFFUSION_GROUPED_PACKED"
 # unset = race int8 vs dense widen per shape, ``1`` = int8 GEMM, ``0`` = dense widen (kill switch).
 GROUPED_GEMM_ENV = "UNSLOTH_DIFFUSION_GROUPED_INT8_GEMM"
@@ -406,9 +381,7 @@ def grouped_packed_choice(
     image: bool = False,
     tight: bool = False,
 ) -> tuple:
-    """``(keep packed, reason)`` for the W4A8 / W6A8 layers of a load (``GROUPED_PACKED_ENV``). Never under a LoRA
-    (dense Linears). An image denoiser stays packed only when ``tight`` (streamed / offloaded) on a card with Studio's
-    tuned int8 GEMM; a video denoiser keeps packed codes (measured: bf16 speed at half the memory)."""
+    """Never packed under a LoRA; by default images pack only if ``tight`` on a tuned-GEMM card, video always."""
     raw = _env(GROUPED_PACKED_ENV)
     if lora:
         return False, "lora"
@@ -426,15 +399,14 @@ def grouped_packed_choice(
         return True, "video"
     if tight:
         if not _tuned_arch(device):
-            # L4 measured: streamed packed moves 18% fewer bytes but runs 9% slower than streamed int8
+            # On an L4, streamed packed codes move fewer bytes but run slower than streamed int8.
             return False, "memory_tight_untuned_arch"
         return True, "memory_tight"
     return False, "image_resident"
 
 
 def _tuned_arch(device: Any) -> bool:
-    """The card ``device`` names has a Studio tuned int8 GEMM tile (``diffusion_int8_gemm.arch_config``): only there
-    does a memory-tight image load gain from packed codes. Eager, host-side only (no probe launch)."""
+    """Only with a tuned int8 GEMM tile does a memory-tight image load gain from packed codes."""
     try:
         import torch
 
@@ -455,19 +427,15 @@ def grouped_packed_wanted(
     image: bool = False,
     tight: bool = False,
 ) -> bool:
-    """Whether a load keeps W4A8 / W6A8 layers packed (``grouped_packed_choice``)."""
     return grouped_packed_choice(target, int8_backend, lora = lora, image = image, tight = tight)[0]
 
 
 def grouped_form_status(model: Any) -> Optional[dict]:
-    """``{"form": "packed" | "decoded_at_load" | "dequantized", "formats", "layers", "reason"}`` of a denoiser loaded from a W4A8 /
-    W6A8 file (the status field), None for any other load."""
     form = getattr(model, GROUPED_FORM_ATTR, None)
     return dict(form) if isinstance(form, dict) else None
 
 
 def grouped_form_note(model: Any) -> str:
-    """One status-line clause for ``grouped_form_status`` (empty without one)."""
     form = grouped_form_status(model)
     if not form:
         return ""
@@ -498,12 +466,12 @@ def grouped_packed_layers(model: Any) -> int:
 
 
 def grouped_call_counts() -> dict:
-    """Engagement census of packed forwards by route (never read inside a traced region)."""
+    """Packed forwards by route; never read inside a traced region."""
     return dict(_CALLS)
 
 
 def _tuned_on(index: Any) -> bool:
-    """Eager, once per card: Studio's int8 GEMM op is registered and passed its bit-exact probe there."""
+    """Eager only, once per card: runs the int8 GEMM's bit-exact probe."""
     hit = _TUNED.get(index)
     if hit is None:
         try:
@@ -520,8 +488,7 @@ def _tuned_on(index: Any) -> bool:
 
 
 def _rotq_on(index: Any) -> bool:
-    """Eager, once per card: arm the fused rotation + act quant kernel (its bit-exact probe; the verdict persists per
-    card) so packed layers quantize their activations through it even when no int8 Linear swap ran on the load."""
+    """Eager only, once per card: arms the fused rotate + quant kernel, even when no int8 Linear swap ran."""
     hit = _ROTQ.get(index)
     if hit is None:
         try:
@@ -534,7 +501,7 @@ def _rotq_on(index: Any) -> bool:
 
 
 def _fused_on(index: Any) -> bool:
-    """Eager, once per card: the fused unpack-in-mainloop GEMM passed its probe there (``diffusion_grouped_int8_gemm``)."""
+    """Eager only, once per card: runs the fused unpack GEMM's probe."""
     if index not in _FUSED:
         try:
             from .diffusion_grouped_int8_gemm import fused_config
@@ -545,8 +512,7 @@ def _fused_on(index: Any) -> bool:
 
 
 def race_winner(times: dict) -> str:
-    """The race verdict: the faster incumbent (``int8`` / ``dense``) unless an added route (``fused``, ``int8r``) beats
-    it by more than ``_RACE_MARGIN``; with no incumbent timed, the fastest route."""
+    """An added route must beat the faster incumbent by ``_RACE_MARGIN``; with no incumbent the fastest wins."""
     base = {r: t for r, t in times.items() if r in ("int8", "dense")}
     if not base:
         return min(times, key = times.get)
@@ -588,8 +554,7 @@ def grouped_linear_class():
     from .diffusion_convrot import build_convrot_hadamard
 
     class GroupedInt8Linear(nn.Module):
-        """A Linear whose W4A8 / W6A8 codes stay packed; all state is integer buffers (a module-wide ``.to(dtype)``
-        never casts it) except the rotation, which follows the compute dtype like the activations."""
+        """Codes are integer buffers so ``.to(dtype)`` never casts them; the rotation follows the compute dtype."""
 
         def __init__(
             self,
@@ -656,7 +621,6 @@ def grouped_linear_class():
         def _apply(self, fn, *args, **kwargs):
             out = super()._apply(fn, *args, **kwargs)
             if self.weight_packed.is_cuda and None in (self._tuned, self._rotq, self._fused_ok):
-                # placed on a card, in eager: decide now, since a compiled forward never probes
                 decide_on_card(self, self.weight_packed.device.index)
             probe = fn(torch.empty(0, dtype = self.compute_dtype, device = self.weight_packed.device))
             if isinstance(probe, torch.Tensor) and probe.dtype in (
@@ -696,7 +660,6 @@ def grouped_linear_class():
             )
 
         def dequantized_weight(self, dtype: Any = None) -> Any:
-            """The dense weight in the original basis (exact float32 maths, then ``dtype``)."""
             dtype = dtype or self.compute_dtype
             w = (
                 self.decoded_int8().to(torch.float32)
@@ -727,8 +690,7 @@ def grouped_linear_class():
             )
 
         def _tuned_int8(self, x2: Any, q8: Any) -> Any:
-            """bf16: per-row int8 activations of ``rotate(x2)`` (Studio's fused rotate + quant kernel where it covers
-            the shape) into Studio's int8 GEMM with the fused dequant epilogue (its probed tile for this card)."""
+            """bf16: per-row int8 activations into Studio's int8 GEMM with the fused dequant epilogue."""
             from .diffusion_convrot_quant import convrot_act_quant
 
             q = convrot_act_quant(x2, self.rot_group, True, True)
@@ -748,14 +710,12 @@ def grouped_linear_class():
             return _tuned_on(x.device.index)
 
         def _placed(self, x: Any) -> None:
-            """Eager: the per-card decisions a layer built off the card (or before a move) has not made yet."""
             if self._tuned is None:
                 self._tuned = self._tuned_ready(x)
             decide_on_card(self, x.device.index)
 
         def _fused(self, x: Any) -> Any:
-            """bf16: the fused rotation + act quant codes into the unpack-in-mainloop GEMM (the packed codes are decoded
-            in registers, never written as an int8 grid); bit-identical to decode + ``_tuned_int8`` / ``_int8r``."""
+            """bf16: the GEMM decodes packed codes in registers; bit-identical to decode + ``_tuned_int8``."""
             from .diffusion_convrot_quant import convrot_act_quant
             from .diffusion_grouped_int8_gemm import grouped_mm_dequant
 
@@ -775,14 +735,12 @@ def grouped_linear_class():
                 self.bits,
                 self.group_size,
             )
-            if out is None:  # not covered here: decode + the int8 GEMM
+            if out is None:
                 return self._int8(x)
             return out.reshape(*x.shape[:-1], self.out_features)
 
         def _int8r(self, x: Any) -> Any:
-            """bf16 where the tuned GEMM is off (sm_8x on Triton >= 3.8): the fused rotation + act quant kernel, then
-            ``torch._int_mm`` and torchao's epilogue (``diffusion_int8_gemm.reference``), rows chunked like ``_int8``;
-            the same output as the tuned route."""
+            """bf16 where the tuned GEMM is off (sm_8x on Triton >= 3.8); the same output as the tuned route."""
             from .diffusion_convrot_quant import convrot_act_quant
             from .diffusion_grouped_int8_triton import int8_epilogue_triton
             from .diffusion_int8_gemm import reference
@@ -821,8 +779,7 @@ def grouped_linear_class():
             return out.reshape(*x.shape[:-1], self.out_features)
 
         def _fused_covers(self, x: Any) -> bool:
-            """The fused unpack GEMM has a measured tile for this row count / bit depth on this card (it decodes each
-            weight once per M tile, so it pays only at small batches; larger ones keep decode + the int8 GEMM)."""
+            """Whether the fused GEMM has a tile for this row count and bit depth; it pays only at small batches."""
             try:
                 from .diffusion_grouped_int8_gemm import tile_for
                 rows = x.numel() // max(1, self.in_features)
@@ -831,7 +788,6 @@ def grouped_linear_class():
                 return False
 
         def _routes(self, x: Any) -> tuple:
-            """``(name, forward)`` candidates the race times here: the incumbents first, then the added routes."""
             routes = [("int8", self._int8), ("dense", self._dense)]
             if x.dtype == torch.bfloat16:
                 if self._fused_ok and self._rotq and self._fused_covers(x):
@@ -1007,7 +963,6 @@ def is_grouped_linear(module: Any) -> bool:
 
 
 def _declared_layers(path: str) -> list:
-    """Names of the quantized layers a reference file declares (its keep-list), header only."""
     from .diffusion_comfy_quant import scan_comfy_quant
 
     scan = scan_comfy_quant(path)
@@ -1030,10 +985,7 @@ def export_grouped_file(
     record: Optional[dict] = None,
     logger: Any = None,
 ) -> dict:
-    """Write ``src`` (a floating safetensors single file, original key names) to ``out`` with the chosen Linears in
-    ``fmt``: ``like`` takes the layer set a reference quantized file declares, ``layers`` an explicit list of layer
-    names (no ``.weight``) or a predicate on them. Other tensors and unfit layers are copied unchanged.
-    Returns ``{"quantized": n, "kept": [...], "bytes": size}``."""
+    """``like``: a reference file whose layer set is taken; ``layers``: names without ``.weight``, or a predicate."""
     import torch
     from safetensors import safe_open
 

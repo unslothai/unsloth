@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests for MOSS-Image LoRA training on a random in-tree transformer and a tiny pipeline folder."""
-
 from __future__ import annotations
 
 import json
@@ -43,7 +41,7 @@ FAMILY = "moss-image"
 SFT = "OpenMOSS-Team/MOSS-Image-SFT"
 BASE = "OpenMOSS-Team/MOSS-Image-Base"
 _TINY = dict(dim = 64, ffn_dim = 128, num_heads = 2, num_layers = 2, text_dim = 64)
-# target_modules / module stems of axiomofmind/Moss-image-beauty-lora and Angais/MOSS-Image-PixelArt-16x16.
+# Targets of axiomofmind/Moss-image-beauty-lora and Angais/MOSS-Image-PixelArt-16x16.
 _PUBLISHED_TARGETS = re.compile(r".*layers\.\d+\.proj\.(q|k|v|o|ffn_up_gate|ffn_down)")
 _PUBLISHED_PROJS = ("q", "k", "v", "o", "ffn_up_gate", "ffn_down")
 
@@ -94,7 +92,6 @@ def _tiny_vae():
 
 
 def _build_tiny_pipe(root):
-    """A diffusers-layout MOSS-Image folder the in-tree loader reads offline."""
     pytest.importorskip("tokenizers")
     transformers = pytest.importorskip("transformers")
     if not hasattr(transformers, "Qwen3_5Model"):
@@ -211,7 +208,7 @@ def _pipe(transformer):
 
 
 def _published_layout_file(path, rank = 4):
-    """A LoRA in Angais/MOSS-Image-PixelArt-16x16's layout: bare ``layers.N.proj.*`` keys, bf16."""
+    """Angais/MOSS-Image-PixelArt-16x16's layout: bare layers.N.proj.* keys, bf16."""
     from safetensors.torch import save_file
 
     g = torch.Generator().manual_seed(7)
@@ -229,7 +226,6 @@ def _published_layout_file(path, rank = 4):
 
 
 def test_trained_and_published_adapters_land_on_the_same_modules(tmp_path):
-    """Interchangeable: Studio's MOSS LoRA loader puts a published adapter and a trained one on the same layers."""
     from peft.utils import get_peft_model_state_dict
 
     published = _pipe(_tiny_transformer())
@@ -259,7 +255,7 @@ def test_saved_adapter_reloads_at_the_trained_strength(tmp_path):
     from safetensors.torch import load_file
 
     trained = _adapted(rank = 4)
-    # alpha != rank: the file's metadata must carry the scale, or the loader assumes alpha == rank.
+    # alpha != rank: without the scale in metadata, the loader assumes alpha == rank.
     trained.peft_config["default"].lora_alpha = 8
     for m in trained.modules():
         if "default" in (getattr(m, "scaling", None) or {}):
@@ -328,7 +324,7 @@ def test_gradient_checkpointing_is_supported_and_exact(monkeypatch):
 
 
 def test_compute_dtype_reads_through_a_peft_wrapper():
-    """A LoRA wrapper must not hide nf4's compute_dtype, or the block casts activations to uint8."""
+    """A LoRA wrapper must not hide nf4's compute_dtype, or activations are cast to uint8."""
     from peft import LoraConfig, inject_adapter_in_model
 
     class Stored(torch.nn.Linear):
@@ -410,7 +406,7 @@ def test_conditioning_loads_without_the_dit_and_encodes_like_the_pipeline(tiny_p
 
 def test_loss_falls_on_a_fixed_batch():
     t = _adapted(rank = 8)
-    # The 0.02 init closes the AdaLN gates and the output norm, so no update reaches the prediction; open them.
+    # The 0.02 init closes the AdaLN gates and output norm, so open them.
     with torch.no_grad():
         t.shared_block_modulation.bias.fill_(1.0)
         t.final_norm_video.weight.fill_(1.0)
@@ -461,7 +457,6 @@ def _render(pipe, prompt):
 def test_end_to_end_run_trains_saves_and_the_adapter_changes_a_render(
     tiny_pipe_dir, tmp_path, monkeypatch
 ):
-    """Full run on the tiny pipe, then the saved adapter changes a same-seed render."""
     from PIL import Image
 
     data = tmp_path / "data"
@@ -474,7 +469,7 @@ def test_end_to_end_run_trains_saves_and_the_adapter_changes_a_render(
     catalog = tmp_path / "catalog"
     catalog.mkdir()
     monkeypatch.setattr("core.inference.diffusion_lora.loras_dir", lambda: catalog)
-    # CPU host: no nf4 / bf16 autocast, and unsloth_zoo refuses to import without an accelerator.
+    # On a CPU host unsloth_zoo refuses to import without an accelerator.
     monkeypatch.setattr(dit, "_resolve_base_precision", lambda cfg, spec, device: "bf16")
     monkeypatch.setitem(sys.modules, "unsloth_zoo", None)
     spec = _spec()

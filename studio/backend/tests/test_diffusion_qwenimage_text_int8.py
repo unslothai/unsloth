@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image streamed int8 text stream (``int8_text_stream_scope``). CPU-only."""
-
 from __future__ import annotations
 
 import pytest
@@ -75,8 +73,7 @@ def test_streamed_scope_does_not_leak_into_other_threads():
 
 
 def _scoped_calls(tree):
-    """Names of the calls made inside a `with` that enters int8_text_stream_scope(not keeps_resident),
-    alone or next to other context managers (#22360 added quantise_host_linears_on beside it)."""
+    """Also matches `with` blocks that enter other context managers too (#22360)."""
     import ast
 
     def is_scope(item):
@@ -165,7 +162,7 @@ def test_kill_switch_restores_the_dense_text_stream(monkeypatch, value):
     "family", ["qwen-image-edit", "qwen-image-layered", "qwen-image-2.1", "z-image", None]
 )
 def test_other_families_are_untouched(family):
-    # only qwen-image t2i was measured; the edit / layered siblings share the DiT but not the evidence
+    # Only qwen-image t2i has evidence; edit / layered siblings share the DiT.
     assert tq.runtime_quant_tokens_for_scheme(TQ_INT8, family) == ()
     assert exclude_tokens_for_scheme(TQ_INT8, family) == exclude_tokens_for_scheme(
         TQ_INT8, family, baked = True
@@ -178,8 +175,7 @@ def test_other_schemes_are_untouched():
 
 
 def test_runtime_tokens_are_a_subset_of_the_baked_tokens():
-    # _validate_checkpoint accepts an artifact whose exclusions cover the runtime list: a hosted artifact built under
-    # the baked list must keep validating, so a runtime token can only ever REMOVE a baked one
+    # Hosted artifacts built under the baked list must validate: runtime tokens may only remove.
     for family, runtime in tq._INT8_FAMILY_RUNTIME_QUANT_TOKENS.items():
         baked = tq._INT8_FAMILY_EXCLUDE_NAME_TOKENS.get(family, ())
         assert set(runtime) <= set(baked), family
@@ -317,7 +313,7 @@ def test_local_prequant_cache_key_follows_the_switch(monkeypatch):
     with tq.int8_text_stream_scope(False):
         resident, resident_tokens = key()
     monkeypatch.setenv(tq.INT8_TEXT_STREAM_ENV, "0")
-    # The streamed weight-only modulations key separately (test_diffusion_qwenimage_mod_int8.py).
+    # The streamed weight-only modulations key separately.
     monkeypatch.setenv(tq.INT8_MODULATION_ENV, "0")
     off, off_tokens = key()
     assert on != off

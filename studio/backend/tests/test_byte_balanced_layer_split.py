@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A --fit off pin over discrete cards: llama.cpp cuts layers by count, weighted by free memory.
-Uneven layers (Unsloth Dynamic quants keep some at higher precision) can push that cut past the
-smaller card, so Studio splits by bytes, or lets --fit place the model when no cut fits (#19137)."""
-
 from __future__ import annotations
 
 import inspect
@@ -42,9 +38,7 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 MIB = 1024 * 1024
 split = LlamaCppBackend._byte_balanced_split
 
-# Inkling-2-Mini UD-Q8_K_XL at 32K with 3 slots as Studio prices each row (weights + its cache):
-# 24 layers, the last four about 2 GB, then the output. Rooms leave 528 MiB per card, the
-# 186 MiB flat compute on card 0 and the 1024 MiB split overhead on card 1.
+# MiB per row, weights plus cache.
 INKLING_ROWS = (
     [613.0] * 5
     + [728.0]
@@ -67,7 +61,6 @@ def test_an_even_model_keeps_llama_cpp_own_split():
 
 
 def test_uneven_layers_that_overflow_the_smaller_card_are_cut_by_bytes():
-    # 19137's pair: a count split puts layers 15-23 and output (11.9 GB) on the 12 GB card.
     free = {0: 16384.0, 1: 12288.0}
     shares = split([0, 1], free, _usable(free), INKLING_ROWS, *RESERVES)
     assert shares == [19.5, 5.5]
@@ -84,7 +77,6 @@ def test_the_byte_cut_fills_each_card_within_its_room():
 
 
 def test_no_cut_that_fits_asks_for_the_fitter():
-    # The large layers and output need 9042 MiB, more than the small card's 8688; no cut fits.
     free = {0: 15360.0, 1: 11264.0}
     assert split([0, 1], free, _usable(free), INKLING_ROWS, *RESERVES) == []
 
@@ -96,7 +88,7 @@ def test_one_card_or_no_rows_is_not_a_split():
 
 
 def test_the_cut_is_positional_over_the_pin_order():
-    # Count leaves 11 GB on a 10.7 GB card; bytes put the two large layers on different cards.
+    # A count cut would overflow a card here.
     free = {0: 12000.0, 1: 12000.0, 2: 12000.0}
     usable = _usable(free)
     rows = [500.0] * 16 + [4500.0, 4500.0]
@@ -163,7 +155,7 @@ def _pin(
 
 def test_a_discrete_pin_gets_the_byte_cut_from_its_layout():
     rows = [500.0] * 16 + [3000.0, 3000.0, 100.0]
-    # By count, 9.5 of 19 rows go to card 1, which then holds both large layers (6.5 GB).
+    # A count cut would overfill card 1.
     assert _pin(_priced_backend(rows), {0: 12000.0, 1: 8000.0}) is not None
     assert _pin(_priced_backend([500.0] * 19), {0: 12000.0, 1: 8000.0}) is None
 
@@ -178,8 +170,6 @@ def test_the_launch_lets_the_fitter_place_a_pin_no_cut_fits():
 
 
 def _two_card_plan(tmp_path, monkeypatch, cut_split):
-    """test_slot_reduction_context_refit's two-card case (4 slots asked, 2 fit on two 8.5 GB
-    cards), with _mixed_pin_split answering ``cut_split`` for every multi-card pin."""
     tests_dir = str(Path(__file__).resolve().parent)
     if tests_dir not in sys.path:
         sys.path.insert(0, tests_dir)
@@ -197,8 +187,6 @@ def _two_card_plan(tmp_path, monkeypatch, cut_split):
 
 
 def test_a_slot_cut_no_layer_split_can_hold_keeps_the_slots_asked(tmp_path, monkeypatch):
-    # #19137 at 15360 + 11264 MiB: 3 slots fit the pool but not the small card, so the load
-    # goes to the fitter with the 4 slots asked, as main and #19148 launch it.
     got, seen = _two_card_plan(tmp_path, monkeypatch, [])
     assert (got["slots"], got["fit"]) == (4, "on")
     assert seen and all(len(g) == 2 for g in seen)
@@ -215,8 +203,6 @@ def test_a_slot_cut_llama_cpp_own_split_holds_is_unchanged(tmp_path, monkeypatch
 
 
 def _three_card_launch(tmp_path, monkeypatch, cut_split, **load_kwargs):
-    """A 13.8 GB model over 12 GB cards: two cards hold the pool, and _mixed_pin_split answers
-    ``cut_split`` for every multi-card pin."""
     tests_dir = str(Path(__file__).resolve().parent)
     if tests_dir not in sys.path:
         sys.path.insert(0, tests_dir)
@@ -264,6 +250,5 @@ def test_the_fitter_fallback_honours_the_partial_fit_refusal(tmp_path, monkeypat
 
     with pytest.raises(GpuMemoryShortError):
         _three_card_launch(tmp_path, monkeypatch, [], refuse_partial_gpu_fit = True)
-    # A cut that holds is a full GPU load, not a partial one.
     got = _three_card_launch(tmp_path, monkeypatch, [7.5, 7.5], refuse_partial_gpu_fit = True)
     assert got["fit"] == "off"

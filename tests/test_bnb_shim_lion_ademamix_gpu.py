@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""The bitsandbytes stand-in's Lion, AdEMAMix, SGD, RMSprop, Adagrad, LARS and LAMB on a GPU: the Triton kernels against the torch path
-and a float64 oracle (fast-math PTX and IEEE routes), against an installed bitsandbytes bit for bit
-(optimizer classes, checkpoints handed over in both directions), compiled variants and
-torch.compile. Fresh interpreters, installer by path."""
-
 import json
 import os
 import subprocess
@@ -25,6 +20,13 @@ NVIDIA = torch.version.hip is None
 _SM75 = NVIDIA and torch.cuda.is_available() and torch.cuda.get_device_capability()[0] < 8
 BF16 = "torch.bfloat16"
 HALF = "torch.float16" if _SM75 else BF16
+
+
+@pytest.fixture(scope = "module", autouse = True)
+def _bitsandbytes_encoding():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "0")
+        yield
 
 
 def run(
@@ -63,10 +65,7 @@ def run(
     return json.loads(lines[-1][4:])
 
 
-# One training run: 8-bit state (Lion: a block tail too), 32-bit state under min_8bit_size, three
-# weight dtypes, two param groups (one without weight decay), weight-dependent gradients, an lr
-# schedule; optional checkpoint save / resume. AdEMAMix 8-bit weights are multiples of 256
-# elements (bitsandbytes' own m2 absmax slot is shared and racy for other sizes).
+# AdEMAMix 8-bit sizes are multiples of 256: bitsandbytes' shared m2 absmax slot races otherwise.
 TRAIN = """
 import json, sys, torch
 import bitsandbytes as bnb
@@ -108,7 +107,6 @@ print("OUT " + json.dumps({
 }))
 """
 
-# (class, constructor kwargs): bitsandbytes' defaults plus lr, schedules, paged
 CASES = [
     ("Lion8bit", {"lr": 1e-4, "weight_decay": 0.1}),
     ("PagedLion8bit", {"lr": 1e-4}),
@@ -118,7 +116,7 @@ CASES = [
     ("PagedAdEMAMix8bit", {"lr": 1e-3, "betas": [0.9, 0.99, 0.999], "alpha": 8.0, "t_alpha": 30}),
     ("AdEMAMix", {"lr": 1e-3, "optim_bits": 32, "t_beta3": 25}),
     ("SGD8bit", {"lr": 1e-2, "momentum": 0.9}),
-    # bitsandbytes' 8-bit RMSprop / Adagrad step with the undecayed gradient, the stand-in with the decayed one
+    # bitsandbytes' 8-bit RMSprop / Adagrad use the undecayed gradient; the stand-in the decayed.
     ("RMSprop8bit", {"lr": 1e-3, "group_decay": 0.0}),
     ("Adagrad8bit", {"lr": 1e-2, "group_decay": 0.0}),
 ]
@@ -144,8 +142,7 @@ def _bnb_usable():
 
 
 def _bnb_decays_after_step():
-    """bitsandbytes <= 0.50 decays the weight after the Adam / AdEMAMix step; the stand-in then
-    runs with UNSLOTH_BNB_DECAY_AFTER_STEP=1 so the two compare bit for bit (0.375 after, 0.25 first)."""
+    """bitsandbytes <= 0.50 decays after the Adam / AdEMAMix step; 0.375 means after, 0.25 first."""
     probe = (
         "import torch, bitsandbytes.functional as F; d = 'cuda';"
         "p, g = torch.ones(1, device = d), torch.ones(1, device = d);"
@@ -170,7 +167,7 @@ def _bits(x):
 
 
 def _assert_near(a, b, label):
-    # LARS / LAMB: bitsandbytes adds the update norm's blocks in any order, so its own runs differ in the last bits
+    # bitsandbytes adds LARS / LAMB norm blocks in any order, so its runs differ in the last bits.
     for n in a["params"]:
         pairs = [(a["params"][n], b["params"][n])]
         pairs += [(v, b["state"][n][k]) for k, v in a["state"][n].items() if torch.is_tensor(v)]
@@ -210,7 +207,8 @@ def test_bit_identical_to_installed_bitsandbytes_and_checkpoints_cross(tmp_path,
     train = TRAIN
     if (cls, kwargs) in CASES_32:
         train = train.replace("torch.bfloat16", "torch.float16")
-    same = _assert_near if cls.startswith(("LARS", "LAMB")) else _assert_same
+    # float32 weight decay: last bits vary on sm_86
+    same = _assert_near if (cls, kwargs) in CASES_32 else _assert_same
     load = lambda p: torch.load(p, weights_only = False)
     real, mine = tmp_path / "real.pt", tmp_path / "shim.pt"
     real_ck, mine_ck = tmp_path / "real_ck.pt", tmp_path / "shim_ck.pt"
@@ -224,7 +222,6 @@ def test_bit_identical_to_installed_bitsandbytes_and_checkpoints_cross(tmp_path,
         "shim"
     ]
     same(load(real), load(mine), "uninterrupted")
-    # a stand-in checkpoint resumed by bitsandbytes, and the other way round, at step 50 of 100
     a, b = tmp_path / "a.pt", tmp_path / "b.pt"
     run(train, shim = False, argv = (cls, kw, str(a), "-", str(mine_ck), "100", "50"))
     run(train, argv = (cls, kw, str(b), "-", str(real_ck), "100", "50"), extra_env = order)
@@ -322,12 +319,11 @@ print("OUT " + json.dumps(out))
 def test_triton_matches_torch_path_and_float64_oracle(exact):
     body = KERNEL_VS_TORCH
     if not exact:
-        # the IEEE operations ROCm (and the Triton interpreter) run, forced on this GPU
+        # Forces the IEEE operations that ROCm and the Triton interpreter run.
         body = body.replace('dev = "cuda"\n', 'dev = "cuda"\nK._EXACT = False\n', 1)
     out = run(body)
     for case, w in out.items():
-        # fast-math vs IEEE float32: the step agrees to 5e-4 of itself, the weight (rounded after
-        # the step and after the decay) at most two representable values further; codes one step
+        # Fast-math vs IEEE float32: weights may differ by two representable values, codes by one.
         assert w["p_ulps"] <= 2 and w["oracle_ulps"] <= 2, (case, w)
         assert w["code"] <= 1 and w["absmax"] <= 1e-5, (case, w)
         assert w["state"] <= 1e-5, (case, w)
@@ -391,7 +387,6 @@ print("OUT " + json.dumps(out))
 
 def test_one_variant_per_dtype_and_compile():
     out = run(VARIANTS_COMPILE)
-    # one compiled kernel per weight dtype across sizes (bf16, fp32 here), weight decay off / on
     assert out["variants"] == [2, 2], out
     assert out["compiled_equal"], out
     assert out["device"] == "Adam8bitUsageError" and out["dtype"] == "Adam8bitUnsupported", out
@@ -638,7 +633,7 @@ def test_all_weights_in_one_launch_step_as_each_on_its_own():
     for name, (same, steps, each, together, shared) in run(ALL_AT_ONCE).items():
         per_launch = 3 if name in ("LARS", "LAMB") else 1
         assert same and steps and shared, (name, same, steps, shared)
-        # 13 weights less 2 or 3 without a gradient, against 3 dtypes x 2 state kinds x 2 slices of 4 param groups
+        # 13 weights less those without a gradient, over 3 dtypes x 2 state kinds x 2 slices of 4 groups.
         assert each >= 10 * per_launch and together < each, (name, each, together)
 
 

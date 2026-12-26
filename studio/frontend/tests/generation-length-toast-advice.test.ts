@@ -46,7 +46,7 @@ const { createReasoningOnlyLengthCheck, GenerationLengthError, offersKvCacheHint
   GenerationLengthError: new (cause: string) => Error & { stopCause: string };
   offersKvCacheHint: (isGguf: boolean | null, kv: string | null) => boolean;
 }>(new URL("../src/features/chat/api/chat-api.ts", import.meta.url), {
-  "./skill-load-event": { skillLoadCardEvent: () => ({}) },
+  "./chat-generation-api": { normalizeChatGenerationChunkPayload: (frame: unknown) => frame },
   "./thread-read-cache.ts": {},
   "@/features/auth": { authFetch: async () => new Response(null) },
   "@/lib/format-fastapi-error": { formatApiErrorBody: () => null },
@@ -115,6 +115,14 @@ test("only a saved local checkpoint can resume a reasoning-only length stop", ()
     if (local) assert.doesNotThrow(check.throwIfReasoningOnlyLength);
     else assert.throws(check.throwIfReasoningOnlyLength, GenerationLengthError);
   }
+});
+
+test("a thought Studio ended for repeating is not reported as out of tokens", () => {
+  const check = createReasoningOnlyLengthCheck({ cap: null, contextLength: 262144, local: true });
+  check.observe({ choices: [{ delta: { reasoning_content: "again and again" } }] });
+  check.observe({ choices: [], repeating: true });
+  check.observe({ choices: [{ finish_reason: "length" }] });
+  assert.doesNotThrow(check.throwIfReasoningOnlyLength);
 });
 
 test("thinking that runs out of Max Tokens throws the Max Tokens advice", () => {

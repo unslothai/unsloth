@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Covers fbgemm <=1.3.0 output corruption on some tile grids, which the 1x1 import probe misses."""
+"""fbgemm <=1.3.0 corrupts some tile grids, which the 1x1 import probe misses."""
 
 import math
 
@@ -15,9 +15,9 @@ pytestmark = pytest.mark.skipif(not (cuda_available or xpu_available), reason = 
 
 
 def skip_without_fbgemm():
-    # unsloth's probe, not sm_90: new arches enable. Local import keeps collection off unsloth.
+    # Use unsloth's probe, not sm_90; the local import keeps collection off unsloth.
     from unsloth.kernels import fp8
-    fp8.resolve_fp8_block_quant_linear()  # the probe is lazy
+    fp8.resolve_fp8_block_quant_linear()
     if fp8.fp8_block_quant_linear is not fp8.fp8_fbgemm_block_linear:
         pytest.skip("needs fbgemm f8f8bf16_blockwise")
 
@@ -50,12 +50,11 @@ def _reference(X, Wq, scale, block):
 
 
 def _bf16_atol(ref, floor = 5e-2):
-    """atol scales with max|ref| in bf16 ULPs: error is K-term cancellation, not element size."""
+    """bf16 error is K-term cancellation, so atol scales with max|ref|."""
     return max(floor, torch.finfo(torch.bfloat16).eps * ref.abs().max().item())
 
 
 def _check_grad(X, out, Wq, scale, block):
-    # grad_output is all-ones, so grad_X is the row-sum of the dequantized weight.
     out.sum().backward()
     assert X.grad is not None and torch.isfinite(X.grad).all()
     grad_ref = torch.ones(out.shape, device = out.device, dtype = torch.float32) @ _dequant(
@@ -71,7 +70,6 @@ def _rel_err(out, ref):
 
 def test_output_tile_grid_battery_matches_reference():
     skip_without_fbgemm()
-    # On fbgemm <= 1.3.0 the bad shapes hit ~0.7 rel error; healthy quant noise is ~0.04.
     from unsloth.kernels.fp8 import FP8_fbgemm_block_linear
 
     torch.manual_seed(0)
@@ -82,7 +80,7 @@ def test_output_tile_grid_battery_matches_reference():
         (640, 128, 256),
         (128, 128, 128),
         (256, 256, 512),
-        # ragged tails the kernel does support: any M, N % 8, K % 16
+        # The kernel supports any M, N % 8, K % 16.
         (100, 136, 272),
         (64, 8, 16),
     ]:
@@ -102,7 +100,7 @@ def test_odd_k_uses_dequant_fallback():
 
     torch.manual_seed(0)
     block = [128, 128]
-    N, K = 320, 130  # K % 16 != 0
+    N, K = 320, 130
     W = torch.randn(N, K, device = dev, dtype = torch.bfloat16)
     Wq, scale = _block_quantize_weight(W, block)
     scale.block_size = block
@@ -122,7 +120,7 @@ def test_odd_n_uses_dequant_fallback():
 
     torch.manual_seed(0)
     block = [128, 128]
-    N, K = 250, 256  # N % 8 != 0
+    N, K = 250, 256
     W = torch.randn(N, K, device = dev, dtype = torch.bfloat16)
     Wq, scale = _block_quantize_weight(W, block)
     scale.block_size = block
@@ -156,12 +154,10 @@ def test_non_square_block_uses_dequant_fallback():
 
 @pytest.mark.parametrize("kind", ["per_tensor", "per_tensor_2d", "bf16_scale", "strided_3d"])
 def test_inputs_the_kernel_rejects_use_dequant_fallback(kind):
-    # Per-tensor grids, non-float32 scales or strided views must not reach f8f8bf16_blockwise.
     from unsloth.kernels.fp8 import FP8_fbgemm_block_linear
 
     torch.manual_seed(0)
     block = [128, 128]
-    # strided_3d needs a shape the kernel rejects too, else it stays on the fast path
     N, K = (250, 130) if kind == "strided_3d" else (256, 256)
     W = torch.randn(N, K, device = dev, dtype = torch.bfloat16)
     Wq, scale = _block_quantize_weight(W, block)
@@ -187,10 +183,10 @@ def test_inputs_the_kernel_rejects_use_dequant_fallback(kind):
     assert X.grad is not None and torch.isfinite(X.grad).all()
 
 
-@pytest.mark.parametrize("block", [[128, 64], [64, 128]])  # square stays on the kernel
+@pytest.mark.parametrize("block", [[128, 64], [64, 128]])
 @pytest.mark.parametrize("N,K", [(256, 512), (256, 256)])
 def test_transposed_weight_swaps_block_axes(block, N, K):
-    # fast_lora's backward passes downW.t(), swapping block axes; at N == K both grids validate.
+    # W.t() swaps block axes; at N == K both grids validate.
     from unsloth.kernels.fp8 import FP8_fbgemm_block_linear
 
     torch.manual_seed(0)

@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""A LoRA checkpoint of a Studio QAT run exports in the scheme it trained with: the export looks the scheme up
-in the run's stored config, applies QAT again as get_peft_model does, and saves with save_pretrained_torchao."""
 
 from __future__ import annotations
 
@@ -82,7 +80,6 @@ def test_qat_export_route_passes_the_runs_trained_scheme(tmp_path, monkeypatch, 
     assert call["compressed_method"] == "qat"
     assert call["qat_scheme"] == "int8-int4"
     assert call["qat_distill"] == 0.5
-    # Exported only while the checkpoint whose run was looked up is still loaded.
     assert call["expected_checkpoint"] == str(loaded)
 
 
@@ -291,7 +288,7 @@ def test_qat_hub_upload_replaces_stale_remote_weights(monkeypatch):
 
     assert success is True, message
     (upload,) = uploads
-    # The QAT folder holds pytorch_model.bin; old safetensors weights in the repo would shadow it.
+    # Old safetensors weights in the repo would shadow the QAT folder's pytorch_model.bin.
     assert "model.safetensors" in upload["delete_patterns"]
 
 
@@ -309,6 +306,5 @@ def test_qat_export_is_refused_with_reap_before_any_work():
             merged = [{"save_directory": "out", "compressed_method": "qat"}],
             gguf = {"save_directory": "out-gguf", "reap": reap},
         )
-    # REAP alone, and QAT alone, stay valid.
     ExportMergedModelRequest(save_directory = "out", reap = reap)
     ExportMergedModelRequest(save_directory = "out", compressed_method = "qat")

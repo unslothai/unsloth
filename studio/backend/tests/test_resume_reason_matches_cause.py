@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reason must key on has_resume_state: no saved state means blame the checkpoint, not provenance."""
+"""Without saved trainer state, blame the checkpoint, not provenance."""
 
 import json
 
@@ -43,7 +43,6 @@ def unresumable(monkeypatch):
 
 
 def test_a_missing_checkpoint_is_not_reported_as_an_attestation_problem(tmp_path, unresumable):
-    """The regression: no trainer state on disk, so the checkpoint is the real cause."""
     (tmp_path / "run-1").mkdir()
 
     summary = training_history._summary_from_row(_row(tmp_path), False)
@@ -57,7 +56,6 @@ def test_a_missing_checkpoint_is_not_reported_as_an_attestation_problem(tmp_path
 
 
 def test_an_intact_checkpoint_still_gets_the_provenance_reason(tmp_path, unresumable, monkeypatch):
-    """The case 300fe6321 was actually for must keep working."""
     monkeypatch.setattr(training_history, "has_resume_state", lambda *a, **k: True, raising = False)
     from core.training import resume as resume_mod
 
@@ -104,7 +102,6 @@ def test_a_row_with_no_output_dir_is_not_diagnosed_as_provenance(tmp_path, unres
 
 
 def test_the_start_route_gates_the_substitution_on_the_checkpoint(tmp_path):
-    """The start route must not ask the blocker unconditionally; the guard is pinned over the AST."""
     import ast
     import inspect
 
@@ -113,7 +110,6 @@ def test_the_start_route_gates_the_substitution_on_the_checkpoint(tmp_path):
     tree = ast.parse(inspect.getsource(training_routes))
 
     def guarded_blocker_calls(node):
-        """`if ... has_resume_state ... :` blocks that contain the blocker lookup."""
         for sub in ast.walk(node):
             if not isinstance(sub, ast.If):
                 continue

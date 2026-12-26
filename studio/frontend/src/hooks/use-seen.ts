@@ -3,7 +3,6 @@
 
 import { type RefObject, useEffect, useState } from "react";
 
-/** True once the element has come within 400px of the viewport; it stays true. */
 export function useSeen(ref: RefObject<Element | null>): boolean {
   const [seen, setSeen] = useState(() => typeof IntersectionObserver === "undefined");
   useEffect(() => {

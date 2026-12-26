@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""AMD without usable ROCm routes to the Vulkan bundle, a CPU superset; physical NVIDIA never does."""
 
 from __future__ import annotations
 
@@ -16,7 +15,6 @@ from studio import install_llama_prebuilt as ilp  # noqa: E402
 
 
 def _host(**overrides):
-    """A Linux x86_64 host with no NVIDIA and no ROCm, tweaked per test."""
     base = dict(
         system = "Linux",
         machine = "x86_64",
@@ -41,7 +39,6 @@ def _host(**overrides):
 
 
 def _patch_drm(monkeypatch, tmp_path, vendor_ids):
-    """Fake /sys/class/drm/card*/device/vendor for the given vendor ids."""
     files = []
     for index, vendor in enumerate(vendor_ids):
         card = tmp_path / f"card{index}" / "device"
@@ -57,7 +54,6 @@ _HOST_GPU_TOOLS = frozenset(
 
 
 def _patch_no_nvidia_no_rocm(monkeypatch):
-    """Hides the host's NVIDIA and ROCm, since the DRM vendor pass is skipped whenever either is present."""
     _which = ilp.shutil.which
     monkeypatch.setattr(
         ilp.shutil,
@@ -101,7 +97,7 @@ def test_hostinfo_exposes_the_flag():
     ],
 )
 def test_drm_vendor_detection(monkeypatch, tmp_path, vendor_ids, expect_amd, expect_intel):
-    """One sysfs pass reads both vendors; no early break may lose an AMD dGPU beside Intel."""
+    """No early break may lose an AMD dGPU beside Intel."""
     _patch_drm(monkeypatch, tmp_path, vendor_ids)
     _patch_no_nvidia_no_rocm(monkeypatch)
     monkeypatch.setattr(ilp.platform, "system", lambda: "Linux")
@@ -118,7 +114,6 @@ def test_drm_vendor_detection(monkeypatch, tmp_path, vendor_ids, expect_amd, exp
         ({"ROCR_VISIBLE_DEVICES": ""}, False),
         ({"ROCR_VISIBLE_DEVICES": "-1"}, False),
         ({"ROCR_VISIBLE_DEVICES": "0"}, False),
-        # Only ROCR_VISIBLE_DEVICES empties the HSA agent list; HIP/CUDA masks do not affect rocminfo.
         ({"HIP_VISIBLE_DEVICES": "-1"}, True),
         ({"CUDA_VISIBLE_DEVICES": ""}, True),
         ({"CUDA_VISIBLE_DEVICES": "0"}, True),
@@ -137,7 +132,7 @@ def test_amd_visibility_mask_suppresses_auto_vulkan(monkeypatch, tmp_path, env, 
 
 
 def test_the_host_stub_also_hides_an_unexported_opt_rocm(monkeypatch, tmp_path):
-    """Also hide /opt/rocm/bin/rocminfo when it is off PATH, since detect_host probes it via os.access."""
+    """detect_host also probes /opt/rocm/bin/rocminfo."""
     _patch_drm(monkeypatch, tmp_path, ["0x1002"])
     monkeypatch.setattr(ilp.platform, "system", lambda: "Linux")
     for _var in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
@@ -150,13 +145,12 @@ def test_the_host_stub_also_hides_an_unexported_opt_rocm(monkeypatch, tmp_path):
     )
     assert ilp.os.access("/opt/rocm/bin/rocminfo", ilp.os.X_OK) is True
     _patch_no_nvidia_no_rocm(monkeypatch)
-    # Asserted directly, or the probe below passes just because this runner lacks the binary.
+    # Asserted directly, or a runner lacking the binary passes vacuously.
     assert ilp.os.access("/opt/rocm/bin/rocminfo", ilp.os.X_OK) is False
     assert ilp.detect_host().has_amd_gpu_without_rocm is True
 
 
 def test_intel_detection_survives_an_amd_mask(monkeypatch, tmp_path):
-    """The masks address HIP devices; an Intel iGPU keeps its own Vulkan route."""
     _patch_drm(monkeypatch, tmp_path, ["0x8086", "0x1002"])
     _patch_no_nvidia_no_rocm(monkeypatch)
     monkeypatch.setattr(ilp.platform, "system", lambda: "Linux")
@@ -167,7 +161,6 @@ def test_intel_detection_survives_an_amd_mask(monkeypatch, tmp_path):
 
 
 def test_force_cpu_clears_the_flag():
-    """--force-cpu must not leak out through the new Vulkan arm."""
     forced = ilp._apply_host_overrides(_host(has_amd_gpu_without_rocm = True), force_cpu = True)
     assert (
         forced.has_amd_gpu_without_rocm is False
@@ -186,7 +179,6 @@ def test_force_cpu_clears_the_flag():
     ],
 )
 def test_vulkan_eligibility_gate(host_kwargs, expect_vulkan_eligible):
-    """Mirrors the guard used by the Linux x86_64 dispatch branches."""
     host = _host(**host_kwargs)
     eligible = (
         host.has_intel_gpu or host.has_amd_gpu_without_rocm
@@ -195,14 +187,10 @@ def test_vulkan_eligibility_gate(host_kwargs, expect_vulkan_eligible):
 
 
 def test_rocm_host_keeps_the_rocm_branch():
-    """DRM vendor probing runs only without ROCm, so a working-ROCm host keeps the flag False."""
     assert _host(has_rocm = True, rocm_gfx_target = "gfx1100").has_amd_gpu_without_rocm is False
 
 
 def test_vendor_probe_is_gated_off_rocm_in_source():
-    """Belt and braces on the above, in the source rather than a monkeypatch that could pass
-    vacuously: the DRM vendor scan must sit inside the `not has_usable_nvidia and not has_rocm`
-    guard, or a working-ROCm host starts setting the flag and can leave the ROCm branches."""
     src = Path(ilp.__file__).read_text(encoding = "utf-8")
     guard = "if not has_usable_nvidia and not has_rocm:"
     assert guard in src

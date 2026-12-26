@@ -23,7 +23,7 @@ def test_registry_entry():
     assert r.gate("rocm").status == "refused" and r.gate("rocm").reason
     for gpu in ("sm80", "sm120"):
         assert r.gate(gpu).status == "explicit" and r.gate(gpu).evidence
-    # Opt-in only: no GPU runs it by default or under float8_training = True.
+    # Opt-in only: not on by default or under float8_training = True.
     assert all(g.status != "named" for g in r.gates.values())
 
 
@@ -125,7 +125,6 @@ def test_gemms_match_bf16_and_engage(compiled):
 
     assert rel(y, y_ref) < 2e-2
     assert rel(x1.grad, x2.grad) < 2e-2
-    # The weight gradient is the same 16-bit GEMM on the same activations.
     torch.testing.assert_close(layer.weight.grad, ref.weight.grad, rtol = 1e-2, atol = 1e-3)
     torch.testing.assert_close(layer.bias.grad, ref.bias.grad, rtol = 1e-2, atol = 1e-3)
 
@@ -167,7 +166,7 @@ def test_outlier_rows_keep_a_16bit_gemm(monkeypatch):
 
 
 def test_conversion_follows_accelerate_hooks(monkeypatch):
-    # A device_map dispatch hook keeps the bound forward as _old_forward; it must run the int8 class.
+    # Accelerate dispatch hooks keep forward as _old_forward, which must run int8.
     from accelerate.hooks import ModelHook, add_hook_to_module
     from unsloth.kernels.int8_training import Int8TrainingLinear
 
@@ -182,7 +181,7 @@ def test_conversion_follows_accelerate_hooks(monkeypatch):
 
 
 def test_float32_master_weights(monkeypatch):
-    # float16 full finetuning keeps float32 master weights: the GEMMs run in the activation dtype, the grad stays float32.
+    # float16 full finetuning keeps float32 masters and grads; GEMMs run in activation dtype.
     from unsloth.kernels import int8_training as IT
 
     seen = []
@@ -213,8 +212,7 @@ def _no_bfloat16(monkeypatch):
 
 
 def test_float32_load_without_bfloat16_is_refused_before_any_load(monkeypatch):
-    # dtype = torch.float32 on a GPU without bfloat16 trains in float32 without autocast: every
-    # Int8TrainingLinear would take F.linear while the load still reported int8 layers.
+    # Without bfloat16, float32 trains without autocast, so int8 layers would take F.linear.
     loader = _no_bfloat16(monkeypatch)
     with pytest.raises(ValueError, match = "float32 without autocast"):
         loader.FastModel.from_pretrained(
@@ -258,8 +256,7 @@ _FAMILY_ENV = (
 
 
 def test_forced_float32_refusal_leaves_no_family_env_behind(monkeypatch, tmp_path):
-    # A refused load returns no model, so the next load in the process must not inherit
-    # UNSLOTH_FORCE_FLOAT32 = "1" (FastLanguageModel never resets it) or the family's name.
+    # A refused load must not leak UNSLOTH_FORCE_FLOAT32 or the family name to the next load.
     import json
     import os
 
@@ -288,8 +285,7 @@ def test_forced_float32_refusal_leaves_no_family_env_behind(monkeypatch, tmp_pat
 
 
 def test_language_model_4bit_config_compute_dtype_is_not_a_float32_request(monkeypatch):
-    # BitsAndBytesConfig(load_in_4bit = True) defaults bnb_4bit_compute_dtype to float32. FastModel
-    # called directly reads that as no dtype request; the FastLanguageModel delegation must agree.
+    # BitsAndBytesConfig defaults compute dtype to float32; that is not a dtype request.
     from transformers import BitsAndBytesConfig
 
     loader = _no_bfloat16(monkeypatch)
@@ -316,11 +312,8 @@ def test_language_model_4bit_config_compute_dtype_is_not_a_float32_request(monke
 
 def test_float32_refusal_only_without_bfloat16():
     refuse = f8t.refuse_int8_training_in_float32
-    # A float32 load on a bfloat16 GPU trains under bfloat16 autocast, which runs the int8 GEMMs.
     refuse("int8_rotated_full", supports_bfloat16 = True, user_float32 = True, forced_float32 = True)
-    # Without bfloat16, a float16 load keeps float32 masters under float16 autocast: allowed.
     refuse("int8_rotated_full", supports_bfloat16 = False)
-    # Other recipes are untouched.
     refuse("tensorwise", supports_bfloat16 = False, user_float32 = True, forced_float32 = True)
     with pytest.raises(ValueError):
         refuse("int8_rotated_full", supports_bfloat16 = False, user_float32 = True)

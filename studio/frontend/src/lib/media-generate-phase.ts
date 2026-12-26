@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export interface MediaGeneratePhaseProgress {
-  // enhance, encode, denoise, decode, export (video); absent or null (sd.cpp) means denoise.
+  // No phase (sd.cpp) means denoise.
   phase?: string | null;
   step: number;
   total: number;
@@ -18,11 +18,10 @@ export function generatePhaseLabel(
   if (p.phase === "decode") return opts.hasAudio ? "Decoding video and audio…" : "Decoding…";
   if (p.phase === "export") return "Encoding video…";
   const base = "Denoising please wait…";
-  // Step 0 is still running (compile warmup included), so no 0/N is shown.
+  // Step 0 is still running.
   if (p.step <= 0 || p.total <= 0) return base;
   const fmt = opts.formatEta ?? ((seconds: number) => `${Math.max(0, Math.round(seconds))}s`);
   const eta = p.eta_seconds != null ? fmt(p.eta_seconds) : "";
-  // Bullet separator matches ModelLoadDescription's line split; one line truncated in the 18rem card.
   return `${base} \u2022 Step ${p.step}/${p.total}${eta ? ` · ~${eta}` : ""}`;
 }
 

@@ -135,7 +135,7 @@ def test_the_real_ltx25_denoiser_marks_the_480_linears_of_the_hosted_int8_file(w
     for module in dit.modules():
         if isinstance(module, gguf_utils.GGUFLinear):
             module.weight = gguf_utils.GGUFParameter(torch.empty(1), quant_type = T.Q4_K)
-    assert w8.mark(dit, "ltx-2.5") == 480
+    assert w8.mark(dit, "ltx-2.5") == 480 and w8.whole(dit)
     names = {n.split(".", 2)[2] for n, m in dit.named_modules() if getattr(m, w8._MARK, False)}
     qkvo = ("to_q", "to_k", "to_v", "to_out.0")
     assert names == {f"attn{i}.{p}" for i in (1, 2) for p in qkvo} | {"ff.net.0.proj", "ff.net.2"}
@@ -353,7 +353,7 @@ def test_the_kernel_equals_the_rotation_of_the_unpacked_weight_in_every_format()
     env = {
         **os.environ,
         "TRITON_INTERPRET": "1",
-        "PYTHONPATH": str(backend),
+        "PYTHONPATH": os.pathsep.join([str(backend), *sys.path]),
         "CUDA_VISIBLE_DEVICES": "",
     }
     run = subprocess.run(

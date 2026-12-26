@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""_CUDA_TORCH_PKG_SPEC caps torch at 2.11.x so companion wheels do not ABI-mismatch on 2.12."""
+"""torch is capped at 2.11.x so companion wheels do not ABI-mismatch on 2.12."""
 
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ _INSTALL_SCRIPT = Path(__file__).resolve().parents[2] / "install_python_stack.py
 
 
 def _load_module(monkeypatch):
-    """(Re-)import and return install_python_stack (mirrors test_torchao_select)."""
     sys.modules.pop("install_python_stack", None)
     monkeypatch.syspath_prepend(str(_INSTALL_SCRIPT.parent))
     import install_python_stack
@@ -24,7 +23,6 @@ def _load_module(monkeypatch):
 
 
 def _spec_of(pkg_spec: str):
-    """Parse 'torch>=2.4,<2.12.0' into a packaging SpecifierSet."""
     return Requirement(pkg_spec).specifier
 
 
@@ -46,7 +44,6 @@ def test_cuda_spec_bounds(monkeypatch, index, allowed, rejected):
 
 
 def test_cuda_spec_matches_rocm72_upper_bound(monkeypatch):
-    """CUDA and rocm7.2 share torch 2.11.x, so their upper bounds must bump together at 2.12.x."""
     mod = _load_module(monkeypatch)
     rocm72 = mod._ROCM_TORCH_PKG_SPECS["rocm7.2"]
 

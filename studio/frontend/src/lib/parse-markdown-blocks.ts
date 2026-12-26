@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-// streamdown 2.5 parseMarkdownIntoBlocks using blockTokens (vercel/streamdown#608): inline lexing
-// of one long backslash line takes seconds. Drop once streamdown includes #608.
+// streamdown 2.5 splitter; drop once it includes vercel/streamdown#608.
 
 import { Lexer, type Token } from "marked";
 
-const footnoteReferencePattern = /\[\^[\w-]{1,200}\](?!:)/;
+import { codeSpans } from "./markdown-code-spans.ts";
+
+const footnotePattern = /\[\^[\w-]{1,200}\]/;
 const footnoteDefinitionPattern = /\[\^[\w-]{1,200}\]:/;
 const openingTagPattern = /<(\w+)[\s>]/;
 
@@ -77,8 +78,7 @@ const countClosingTags = (block: string, tagName: string): number => {
   return matches ? matches.length : 0;
 };
 
-// Incremental `$$` count (a run of n holds n >> 1; the trailing run continues into appends):
-// rescanning the growing block per token is quadratic after a stray `$$`.
+// Rescanning the growing block for `$$` per token is quadratic.
 interface DollarPairs {
   closed: number;
   run: number;
@@ -170,8 +170,6 @@ const mergeTokensIntoBlocks = (tokens: Token[]): string[] => {
   return mergedBlocks;
 };
 
-// Prose that can still hold a link reference (code and definitions removed), and Marked's
-// own definitions.
 const collectReferenceProse = (
   tokens: Token[],
   out: { referenceProse: string[]; definitions: string[] },
@@ -199,39 +197,59 @@ const collectReferenceProse = (
   return out;
 };
 
-// One lex for both the split and the reference prose.
+const hasFootnoteOutsideCodeSpans = (prose: string): boolean => {
+  let from = 0;
+  for (const { start, end } of codeSpans(prose)) {
+    if (footnotePattern.test(prose.slice(from, start))) return true;
+    from = end;
+  }
+  return footnotePattern.test(prose.slice(from));
+};
+
+// Footnotes need the whole reply as one block; code doesn't count.
+const proseHasFootnote = (prose: string): boolean =>
+  footnotePattern.test(prose) &&
+  (footnoteDefinitionPattern.test(prose) || hasFootnoteOutsideCodeSpans(prose));
+
 export function parseMarkdownBlockDetails(markdown: string): {
   blocks: string[];
   referenceProse: string[];
   definitions: string[];
+  hasFootnote: boolean;
 } {
-  if (
-    footnoteReferencePattern.test(markdown) ||
-    footnoteDefinitionPattern.test(markdown)
-  ) {
-    return { blocks: [markdown], referenceProse: [markdown], definitions: [] };
+  const wholeReply = {
+    blocks: [markdown],
+    referenceProse: [markdown],
+    definitions: [],
+    hasFootnote: true,
+  };
+  const mayHaveFootnote = footnotePattern.test(markdown);
+  // A footnote before any code is in prose: skip lexing.
+  if (mayHaveFootnote && footnotePattern.test(markdown.split(/`|~~~/, 1)[0])) {
+    return wholeReply;
   }
   const input = markdown.includes("\r")
     ? markdown.replace(lineEndingPattern, "\n")
     : markdown;
   const tokens = lexBlocks(input);
+  const { referenceProse, definitions } = collectReferenceProse(tokens, {
+    referenceProse: [],
+    definitions: [],
+  });
+  if (
+    mayHaveFootnote &&
+    [...referenceProse, ...definitions].some(proseHasFootnote)
+  ) {
+    return wholeReply;
+  }
   return {
     blocks: mergeTokensIntoBlocks(tokens),
-    ...collectReferenceProse(tokens, { referenceProse: [], definitions: [] }),
+    referenceProse,
+    definitions,
+    hasFootnote: false,
   };
 }
 
 export function parseMarkdownIntoBlocks(markdown: string): string[] {
-  const hasFootnoteReference = footnoteReferencePattern.test(markdown);
-  const hasFootnoteDefinition = footnoteDefinitionPattern.test(markdown);
-
-  if (hasFootnoteReference || hasFootnoteDefinition) {
-    return [markdown];
-  }
-
-  const input = markdown.includes("\r")
-    ? markdown.replace(lineEndingPattern, "\n")
-    : markdown;
-
-  return mergeTokensIntoBlocks(lexBlocks(input));
+  return parseMarkdownBlockDetails(markdown).blocks;
 }

@@ -19,21 +19,6 @@ export async function loadMultiModelEnabled(
   return Boolean((await res.json()).enabled);
 }
 
-export async function updateMultiModelEnabled(
-  enabled: boolean,
-  fallbackMessage: string,
-): Promise<boolean> {
-  const res = await authFetch("/api/settings/multi-model", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ enabled }),
-  });
-  if (!res.ok) {
-    throw new Error(await readFastApiError(res, fallbackMessage));
-  }
-  return Boolean((await res.json()).enabled);
-}
-
 export const MULTI_MODEL_MODES = ["off", "fit", "always"] as const;
 export type MultiModelMode = (typeof MULTI_MODEL_MODES)[number];
 
@@ -41,13 +26,12 @@ export function isMultiModelMode(value: unknown): value is MultiModelMode {
   return (MULTI_MODEL_MODES as readonly unknown[]).includes(value);
 }
 
-/** R1 response {enabled, default_enabled, mode, default_mode}; pre-R1 {enabled, default_enabled}. */
 export function normaliseMultiModelMode(json: unknown): MultiModelMode {
   const body = (json ?? {}) as { mode?: unknown; enabled?: unknown };
   if (isMultiModelMode(body.mode)) {
     return body.mode;
   }
-  // An older backend, or a mode this build does not know: the bool still decides on or off.
+  // Older backends and unknown modes use `enabled`.
   return body.enabled === true ? "fit" : "off";
 }
 
@@ -79,11 +63,7 @@ export async function updateMultiModelMode(
   return normaliseMultiModelMode(await res.json());
 }
 
-/**
- * Allowing several models goes with letting requests pick them: turns on "Switch model by request"
- * and "Switch image and video model by request". Download missing models and the idle timers are
- * left as the user set them. Writes only what is off, so a model that is already on costs one read.
- */
+/** Keeps the user's download-missing and idle timer settings. */
 export async function enableSwitchingForMultiModel(): Promise<void> {
   const current = await loadOpenAIAutoSwitchSettings();
   if (current.enabled && current.mediaAutoSwitchModel) return;

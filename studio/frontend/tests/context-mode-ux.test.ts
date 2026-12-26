@@ -56,8 +56,7 @@ test("moving left or typing a number creates a custom context", () => {
 });
 
 test("the Auto number editor opens at the fitted context, never a guessed one", () => {
-  // A loaded GGUF's fitted context seeds the editor; before a load the backend has not
-  // planned Auto yet, so focusing must not turn "Auto" into a fixed fallback like 8192.
+  // Before a load Auto is unplanned, so focusing must not turn it into a fixed number.
   assert.match(
     panelCode,
     /autoValue=\{ activeLoadedContext != null \? Math\.min\(Math\.max\(activeLoadedContext, minContext\), maxContext\) : null \}/,

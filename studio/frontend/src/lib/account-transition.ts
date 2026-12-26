@@ -8,7 +8,6 @@ import { BROWSER_ACCOUNT_KEY } from "./browser-account-key.ts";
 import { clearNativeBrowsingData } from "./native-browser-clear.ts";
 
 export { BROWSER_ACCOUNT_KEY } from "./browser-account-key.ts";
-/** Written before a switch publishes new tokens, so peer tabs stop sending until the marker lands. */
 export const BROWSER_ACCOUNT_FENCE_KEY = "unsloth.browser-account.fence.v1";
 export const ACCOUNT_FENCE_TIMEOUT_MS = 10_000;
 
@@ -21,7 +20,7 @@ export const OWNER_BROWSER_ACCOUNT = "unsloth";
 export const APPEARANCE_KEY = "unsloth_appearance_customization";
 
 const CHAT_PREFERENCES_KEY = "unsloth_chat_preferences";
-// Only chat UI preferences survive here, never credentials, drafts or chat content.
+// Never keep credentials, drafts or chat content here.
 const ACCOUNT_CHAT_PREFERENCES_PREFIX = "unsloth.account-chat-preferences.v1:";
 
 function chatPreferencesKey(account: MarkedAccount): string {
@@ -33,7 +32,6 @@ function chatPreferencesKey(account: MarkedAccount): string {
   return ACCOUNT_CHAT_PREFERENCES_PREFIX + JSON.stringify(identity);
 }
 
-/** Keep the active key compatible with the preference store, migrations and Reset preferences. */
 function switchChatPreferences(
   storage: Storage,
   previous: MarkedAccount,
@@ -49,12 +47,11 @@ function switchChatPreferences(
     if (saved === null && current !== null) storage.removeItem(CHAT_PREFERENCES_KEY);
     else if (saved !== null) storage.setItem(CHAT_PREFERENCES_KEY, saved);
   } catch {
-    // Optional, so a full storage never fails a sign-in; defaults beat the previous account's.
     storage.removeItem(CHAT_PREFERENCES_KEY);
   }
 }
 
-/** Browser chrome only. Never add credentials, content, model choices or profile data. */
+/** Never add credentials, content, model choices or profile data. */
 export const ACCOUNT_CHROME_KEYS = new Set([
   "theme",
   "palette",
@@ -70,14 +67,14 @@ export const ACCOUNT_CHROME_KEYS = new Set([
   "unsloth-rag-preview-width",
   "unsloth_holiday",
   "unsloth_window_material",
-  // The OS's languages, not the account's: the spell check `--lang` survives a switch.
   SYSTEM_LANGUAGES_STORAGE_KEY,
 ]);
 export const ACCOUNT_CHROME_PREFIXES = [
   "unsloth_web_update_dismissed:",
 ] as const;
-/** Per-account bookkeeping records kept across sign-ins; never content, credentials or cross-account data. */
+export const TEMPORARY_CHAT_PREFIX = "unsloth_temporary_chat:";
 export const ACCOUNT_KEYED_PREFIXES = [
+  TEMPORARY_CHAT_PREFIX,
   "unsloth_scheduled_tasks_seen:",
   "unsloth_scheduled_tasks_unseen:",
   "unsloth_model_picker_intro_dismissed:",
@@ -85,14 +82,12 @@ export const ACCOUNT_KEYED_PREFIXES = [
   "unsloth_side_panel_intro_dismissed:",
   "unsloth_plus_menu_hint:",
 ] as const;
-/** Per-tab flags about the browser session, not the account. Never add content. */
 export const ACCOUNT_SESSION_CHROME_KEYS = new Set([USER_STOPPED_KEY]);
-/** Purged on an account change; durable stores are named per account (`accountDatabaseName`). */
 export const DRAFT_FILES_DATABASE = "unsloth-chat-draft-files";
 export const SIDE_CHATS_DATABASE = "unsloth-side-chats";
 
 export const ACCOUNT_DATABASES = [
-  // Legacy store: its one-shot import would push these threads into the next account.
+  // Legacy store: its one-shot import would leak threads into the next account.
   "unsloth-chat",
   DRAFT_FILES_DATABASE,
   SIDE_CHATS_DATABASE,
@@ -122,7 +117,6 @@ export function browserAccountMarker(account: BrowserAccount | string): string {
     : username;
 }
 
-/** The account as `owner` or a managed account's id, never a reusable username alone where the id is known. */
 export function browserAccountKey(
   storage: Pick<Storage, "getItem"> | null = typeof window === "undefined"
     ? null
@@ -134,7 +128,6 @@ export function browserAccountKey(
   return isOwnerAccount(account) ? "owner" : (account.accountId ?? account.username);
 }
 
-/** The owner keeps the historical name; a managed account gets its own store. */
 export function accountDatabaseName(
   name: string,
   storage: Pick<Storage, "getItem"> | null = typeof window === "undefined"
@@ -167,14 +160,12 @@ function parseAccountMarker(marker: string): MarkedAccount {
   };
 }
 
-/** The username fallback cannot tell a recreated account apart. */
 function isSameAccount(previous: MarkedAccount, next: MarkedAccount): boolean {
   if (previous.accountId && next.accountId)
     return previous.accountId === next.accountId;
   return previous.username === next.username;
 }
 
-/** Whether `storage` still names the account `since` was taken from, across marker upgrades. */
 export function sameBrowserAccount(
   since: string | null,
   storage: Pick<Storage, "getItem"> = window.localStorage,
@@ -199,7 +190,6 @@ const IMPORTED_FONT_SELECTIONS = [
   "codeFont",
 ] as const;
 
-/** An imported font is uploaded file bytes, not chrome. */
 function purgeImportedFonts(storage: Storage): void {
   const raw = storage.getItem(APPEARANCE_KEY);
   if (!raw?.includes("importedFonts")) return;
@@ -259,13 +249,13 @@ function deleteAccountDatabase(
   });
 }
 
-/** Run before publishing tokens: only a failed clear fails the switch; the marker is published last. */
+/** Run before publishing tokens; only a failed clear fails the switch; the marker goes last. */
 export async function transitionBrowserAccount(
   account: BrowserAccount | string,
   postAuthRoute: string,
   commitSession: () => void,
   browser: AccountTransitionBrowser = window,
-  // Closes the open pages first and keeps them closed, so none writes old data back.
+  // Must close open pages and keep them closed, so none writes old data back.
   clearSiteData: () => Promise<void> = clearNativeBrowsingData,
 ): Promise<boolean> {
   const marker = browserAccountMarker(account);
@@ -276,7 +266,7 @@ export async function transitionBrowserAccount(
   const next = parseAccountMarker(marker);
   const changed = !isSameAccount(previous, next);
   if (changed) {
-    // First, since it can fail: a failure then leaves this account's data intact.
+    // First, since it can fail and must leave this account's data intact.
     await clearSiteData();
     const keys = Array.from({ length: storage.length }, (_, index) =>
       storage.key(index),
@@ -288,7 +278,6 @@ export async function transitionBrowserAccount(
         key === CHAT_PREFERENCES_KEY ||
         key.startsWith(ACCOUNT_CHAT_PREFERENCES_PREFIX) ||
         ACCOUNT_CHROME_KEYS.has(key) ||
-        // About this machine's install, not the account.
         key === RUNTIME_REPAIR_KEY ||
         ACCOUNT_CHROME_PREFIXES.some((prefix) => key.startsWith(prefix)) ||
         ACCOUNT_KEYED_PREFIXES.some((prefix) => key.startsWith(prefix))
@@ -310,7 +299,6 @@ export async function transitionBrowserAccount(
   commitSession();
   if (storage.getItem(BROWSER_ACCOUNT_KEY) !== marker)
     storage.setItem(BROWSER_ACCOUNT_KEY, marker);
-  // After the marker: until then the active preferences stay the account it names, so a retry is safe.
   if (changed) switchChatPreferences(storage, previous, next);
   if (changed) storage.removeItem(BROWSER_ACCOUNT_FENCE_KEY);
   if (changed) browser.location.replace(postAuthRoute);
@@ -340,7 +328,6 @@ export function installAccountTransitionListener(
         browser.localStorage.getItem(BROWSER_ACCOUNT_KEY) ?? OWNER_BROWSER_ACCOUNT,
       );
       if (isSameAccount(current, parseAccountMarker(event.newValue))) return;
-      // Stop sending until the marker arrives; a switch that never finishes still reloads.
       transitionPending = true;
       if (fenceTimer === null) fenceTimer = setTimeout(reload, ACCOUNT_FENCE_TIMEOUT_MS);
       return;

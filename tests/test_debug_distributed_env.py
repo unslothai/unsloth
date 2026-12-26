@@ -87,7 +87,7 @@ def test_existing_process_group_leaves_the_environment_untouched(monkeypatch, ca
 
 @pytest.mark.parametrize("user_value", [None, "TRACE"])
 def test_nccl_debug_survives_zoo_logging_switches(user_value):
-    # unsloth_zoo sets NCCL_DEBUG=WARN on import under UNSLOTH_ENABLE_LOGGING / UNSLOTH_COMPILE_DEBUG.
+    # unsloth_zoo may set NCCL_DEBUG=WARN on import.
     mod = _module()
     env = {"UNSLOTH_DEBUG_DISTRIBUTED": "1", "UNSLOTH_ENABLE_LOGGING": "1"}
     if user_value is not None:
@@ -135,7 +135,7 @@ def test_real_zoo_import_keeps_nccl_info(switch):
         "try:\n"
         "    import unsloth_zoo\n"
         "except BaseException:\n"
-        "    pass\n"  # CPU hosts raise after the env block ran; only NCCL_DEBUG matters here.
+        "    pass\n"  # CPU hosts raise after the env block ran.
         "restore()\n"
         "print('NCCL_DEBUG=' + os.environ.get('NCCL_DEBUG', ''))\n"
     )
@@ -166,7 +166,7 @@ def test_backend_left_alone_where_nccl_is_the_legacy_default(monkeypatch, capsys
 
 
 def test_torch_2_15_selects_legacy_nccl_for_the_desync_report(monkeypatch):
-    # torch 2.15's default nccl2 ignores TORCH_NCCL_DESYNC_DEBUG; =0 builds the legacy ProcessGroupNCCL.
+    # torch 2.15's default nccl2 ignores TORCH_NCCL_DESYNC_DEBUG; =0 selects legacy NCCL.
     env = {"UNSLOTH_DEBUG_DISTRIBUTED": "1"}
     changed = _with_torch(monkeypatch, (2, 15)).apply_debug_distributed_env(env)
     assert env["TORCH_DIST_USE_NCCL2"] == "0" and "TORCH_DIST_USE_NCCL2" in changed

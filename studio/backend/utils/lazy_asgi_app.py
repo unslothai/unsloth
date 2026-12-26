@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Builds a mounted ASGI app on its first request, not at import; its lifespan runs inside the
-parent's, always in one host task (anyio groups exit where entered) and exits at parent shutdown;
-concurrent first requests share one build."""
+"""Builds a mounted ASGI app on first request; its lifespan enters and exits in one host task, as anyio needs."""
 
 from __future__ import annotations
 
@@ -16,7 +14,7 @@ import anyio.to_thread
 
 
 def combine_lifespans(*lifespans: Callable[[Any], Any]) -> Callable[[Any], Any]:
-    """Enter lifespans in order, exit in reverse, merge the dicts they yield (later wins)."""
+    """Enters lifespans in order, exits in reverse; later yielded dict keys win."""
 
     @asynccontextmanager
     async def combined(app: Any) -> AsyncIterator[dict]:
@@ -58,7 +56,6 @@ class LazyLifespanApp:
         return self._built is not None
 
     def build(self) -> Any:
-        """The inner app, built once whatever thread or event loop asks first."""
         built = self._built
         if built is not None:
             return built
@@ -90,7 +87,7 @@ class LazyLifespanApp:
                 cycle.ready.set()
                 await cycle.stopping.wait()
         except Exception as exc:
-            # A failure while shutting down propagates like the eager lifespan's did.
+            # Shutdown failures must propagate, as with an eager lifespan.
             if entered:
                 raise
             cycle.error = exc
@@ -106,8 +103,7 @@ class LazyLifespanApp:
     @asynccontextmanager
     async def lifespan(self, app: Any) -> AsyncIterator[None]:
         cycle = _Cycle()
-        # Built already (an earlier lifespan cycle) or on at startup: build and start it now, as an
-        # eagerly built app would, so startup still fails if it cannot.
+        # If already built or wanted at startup, build and start now, so startup still fails if it cannot.
         start_now = self._built is not None or await anyio.to_thread.run_sync(self._startup_wants)
         if start_now and self._built is None:
             await anyio.to_thread.run_sync(self.build)

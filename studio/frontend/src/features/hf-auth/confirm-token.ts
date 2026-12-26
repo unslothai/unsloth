@@ -19,17 +19,14 @@ interface PrepareHfTokenOptions {
   allowAnonymous?: boolean;
 }
 
-// Remember the anonymous choice so a later /load does not prompt again.
 const anonymousForSession = new Set<string>();
 
-// One load validates the same token three times; cache positive results only, briefly.
 const VALIDATION_REUSE_MS = 15_000;
-// Bumped on every clear, so an in-flight request cannot repopulate the cache.
 let cacheGeneration = 0;
 const recentlyValid = new Map<string, number>();
 const inFlight = new Map<string, Promise<HfTokenValidationResult>>();
 
-// Entries hold the raw bearer token, so they go as soon as they stop being useful.
+// Raw bearer tokens: expire them.
 function dropExpiredValidations(now: number): void {
   for (const [cached, validAt] of recentlyValid) {
     if (now - validAt >= VALIDATION_REUSE_MS) {
@@ -52,14 +49,12 @@ function validateOncePerBurst(token: string): Promise<HfTokenValidationResult> {
   const generation = cacheGeneration;
   const request = validateHfToken(token)
     .then((result) => {
-      // Only a definitive pass is reusable; "unavailable" would suppress the dialog wrongly.
       if (result.status === "valid" && generation === cacheGeneration) {
         recentlyValid.set(token, Date.now());
       }
       return result;
     })
     .finally(() => {
-      // Only if still ours: a replacement may now occupy this slot.
       if (inFlight.get(token) === request) {
         inFlight.delete(token);
       }
@@ -79,24 +74,21 @@ export function forgetHfTokenValidation(token?: string): void {
   inFlight.delete(token);
 }
 
-// A logout must not leave a bearer token in module memory.
 if (typeof window !== "undefined") {
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {
     forgetHfTokenValidation();
-    // anonymousForSession records a user choice, not a Hub verdict, so it is kept.
   });
 }
 
 let lastKnownStoredToken: string | null = null;
 let tokenChangeSubscribed = false;
 
-// Subscribed lazily: module-scope reads throw if the import cycle re-enters.
+// Subscribe lazily: module-scope reads throw if the import cycle re-enters.
 function ensureTokenChangeSubscription(): void {
   if (tokenChangeSubscribed || typeof useHfTokenStore.subscribe !== "function") {
     return;
   }
   tokenChangeSubscribed = true;
-  // Seeded: zustand does not fire subscribe on install.
   lastKnownStoredToken = useHfTokenStore.getState().token?.trim() ?? "";
   useHfTokenStore.subscribe((state) => {
     const next = state.token?.trim() ?? "";
@@ -128,7 +120,6 @@ export async function prepareHfTokenForUse(
     return { proceed: true, token: normalized };
   }
   if (validation.status !== "invalid") {
-    // A connectivity failure or rate limit cannot prove a token is bad.
     return { proceed: true, token: normalized };
   }
 

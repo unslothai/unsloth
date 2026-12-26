@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The combined update unloads audio.cpp models too, and the Audio page keeps its own status. With its
-// own update notice gone, the update card's resync is the only signal it gets: without it Generate
-// stays enabled against an unloaded slot and the next run 400s with "No model loaded".
+// The update card's resync is the Audio page's only signal that its models were unloaded.
 
 import assert from "node:assert/strict";
 import test from "node:test";

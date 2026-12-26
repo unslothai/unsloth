@@ -11,9 +11,8 @@ export type TrainingPhase =
   | "loading_dataset"
   | "configuring"
   | "training"
-  // Steps done, worker still saving. Non-terminal: 100% is not success.
+  // Non-terminal: the worker is still saving, so 100% is not success.
   | "finalizing"
-  // SFT saved; training the speculative-decoding drafter. Non-terminal.
   | "training_drafter"
   | "completed"
   | "error"
@@ -37,7 +36,6 @@ export interface TrainingStatusResponse {
   message: string;
   error: string | null;
   warnings?: string[];
-  /** Multi-GPU layout of the run; null for legacy and single-process runs. */
   parallel?: unknown;
   details?: {
     epoch?: number;
@@ -69,17 +67,14 @@ export interface RlMetrics {
   completion_length?: number;
   clipped_ratio?: number;
   rewards?: Record<string, number>;
-  /** Held-out evaluation (GRPO with eval_steps): the same numbers on the eval prompts. */
   eval_reward?: number;
   eval_reward_std?: number;
   eval_kl?: number;
   eval_completion_length?: number;
   eval_rewards?: Record<string, number>;
-  /** DPO / ORPO / KTO: implicit rewards of the chosen and rejected responses. */
   chosen_reward?: number;
   rejected_reward?: number;
   reward_margin?: number;
-  /** Share of pairs whose chosen reward beats the rejected one (DPO, ORPO). */
   reward_accuracy?: number;
   log_odds_ratio?: number;
   nll_loss?: number;
@@ -150,7 +145,7 @@ export interface TrainingRuntimeState {
   currentStep: number;
   totalSteps: number;
   currentEpoch: number;
-  // null while the latest reported loss is non-finite
+  // null while the latest loss is non-finite
   currentLoss: number | null;
   currentLearningRate: number;
   progressPercent: number;
@@ -160,6 +155,8 @@ export interface TrainingRuntimeState {
   currentGradNorm: number | null;
   currentNumTokens: number | null;
   outputDir: string | null;
+  /** Every step up to this one is in the histories below. */
+  historyPolledTo: number | null;
   lossHistory: TrainingSeriesPoint[];
   lrHistory: TrainingSeriesPoint[];
   gradNormHistory: TrainingSeriesPoint[];
@@ -216,9 +213,9 @@ export interface TrainingViewData {
   currentEpoch: number | null;
   currentNumTokens: number | null;
   outputDir: string | null;
-  // A newer run reused this output_dir (resume), so its on-disk contents differ.
+  // A resumed run reused this output_dir, so its disk contents differ.
   resumedLater?: boolean;
-  // False once a past run's output folder is gone. Unset for the live run.
+  // False once a past run's output folder is gone; unset if live.
   artifactsAvailable?: boolean;
   progressPercent: number;
   elapsedSeconds: number | null;

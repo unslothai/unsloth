@@ -1,7 +1,6 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Run: pwsh -NoProfile -File tests/studio/test_early_python_icon_refresh.ps1
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path
@@ -31,7 +30,7 @@ foreach ($name in @(
     if ($fn.Count -lt 1) { throw "expected $name in install.ps1, found none" }
     Invoke-Expression $fn[0].Extent.Text
 }
-# A standard user: an elevated run declines this probe, and hosted Windows runners are elevated.
+# A standard user: elevated runs decline this probe, and hosted Windows runners are elevated.
 function Get-ElevationState { return "false" }
 
 if ($env:OS -eq "Windows_NT") { function Test-StudioChildScriptDirectoryElevated { return $false } }
@@ -40,8 +39,7 @@ Remove-Item Env:UNSLOTH_EARLY_PYTHON_PROBE -ErrorAction SilentlyContinue
 $script:StudioEarlyPythonProbed = $false
 $script:StudioEarlyPython = $null
 if (-not (Get-StudioEarlyPython)) {
-    # "No interpreter" also looks like a broken extraction, so tell the two apart; the
-    # UNSLOTH_EARLY_PYTHON_PROBE=0 opt-out is checked first.
+    # "No interpreter" also looks like a broken extraction, so tell them apart.
     if ("$($env:UNSLOTH_EARLY_PYTHON_PROBE)".Trim() -eq "0") {
         Write-Host "  SKIP  UNSLOTH_EARLY_PYTHON_PROBE=0, so this rung is switched off by request" -ForegroundColor Yellow
         exit 0
@@ -216,7 +214,6 @@ $source = Get-Content -LiteralPath $installPs1 -Raw
 Check "no emitted shell-icon type is left to try first" ($source -notmatch "UnslothShellIconRefresh")
 Check "the refresh goes straight through the child interpreter" (
     $source -match "Invoke-StudioPythonShellIconRefresh")
-# Cosmetic and must stay that way: a failure here cannot be allowed to fail the install.
 Check "the call is still wrapped so a failure cannot fail the install" (
     $source -match '(?s)try \{[^{}]*Invoke-StudioPythonShellIconRefresh[^{}]*\} catch \{\}')
 

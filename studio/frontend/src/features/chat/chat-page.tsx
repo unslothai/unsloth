@@ -31,6 +31,7 @@ import {
   pinnedReasoningEffort,
   useModelReasoningEffortStore,
 } from "@/features/model-picker";
+import { runConfigInbox } from "@/features/model-picker/sharing/inbox";
 import {
   ProjectComposer,
   ReplyReloadUnavailableContext,
@@ -77,6 +78,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { useIsMobile, useIsCompact } from "@/hooks/use-mobile";
 import { holdSidebarPinned, releaseSidebarPinned } from "@/hooks/use-sidebar-pin";
+import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import {
   DOWNLOAD_KIND,
   dismissStartToast,
@@ -88,6 +90,7 @@ import {
 import {
   INVENTORY_FRESHNESS_WINDOW_MS,
   listGgufVariants,
+  rereadPendingExtras,
   useDeviceInventorySources,
 } from "@/features/hub/inventory";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
@@ -111,7 +114,7 @@ import { useMarkChatCompare } from "@/features/chat-background";
 import { isNpuModelId } from "@/features/npu";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { isTauri } from "@/lib/api-base";
-// The images and video barrels export only their pages; the status calls alone keep those pages out of the chat chunk.
+// These barrels export only pages, so status comes from api to keep pages out of the chat chunk.
 // eslint-disable-next-line no-restricted-imports
 import { getDiffusionStatus } from "@/features/images/api";
 // eslint-disable-next-line no-restricted-imports
@@ -127,6 +130,7 @@ import { chatModelLoaded } from "./lib/chat-model-loaded";
 import { hasKnownContextWindow } from "./lib/context-window-known";
 import { isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
+import { watchComposerClearance } from "@/lib/toast-offset";
 import { MODAL_SURFACE, useSurfaceRef } from "@/lib/surface-registry";
 import { cn } from "@/lib/utils";
 import { setInAppLinkHandler } from "@/lib/open-link";
@@ -188,6 +192,7 @@ import {
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactElement,
+  type RefObject,
   createContext,
   lazy,
   memo,
@@ -222,6 +227,7 @@ import {
 import { isKnownTextOnlySelection } from "./utils/model-vision-capability";
 import { AppsPageShortcut } from "./mcp-composer-button";
 import { connectionModelLabel, useClaudeAgentModelNames } from "./claude-agent";
+import { ChatProjectScopeContext } from "./chat-project-scope";
 import { ChatSettingsPanel } from "./chat-settings-sheet";
 import {
   ResearchActivitySheet,
@@ -277,6 +283,7 @@ import {
   renameChatItem,
   useChatSidebarItems,
 } from "./hooks/use-chat-sidebar-items";
+import { onSidebarRowsDrawn } from "./hooks/use-sidebar-row-pages";
 import { usePinnedChatsStore } from "./stores/pinned-chats-store";
 import {
   normalizeSectionName,
@@ -340,6 +347,7 @@ import {
   CHAT_TOOLS_ENABLED_KEY,
   CHAT_WEB_FETCH_TOOLS_ENABLED_KEY,
   PENDING_CHAT_ATTACHMENT_KEY,
+  THREAD_SETTINGS_REVISION_KEY,
   forgetNewChatModel,
   isOnNewChatModel,
   loadOptionalBool,
@@ -361,6 +369,14 @@ import {
   refreshContextBreakdown,
 } from "./api/context-breakdown-refresh";
 import { breakdownInScope, contextBreakdownScope } from "./utils/context-breakdown-key";
+import {
+  adoptCompareSettings,
+  closeCompareSettings,
+  openCompareSettings,
+  refreshCompareSettings,
+  settleCompareSettings,
+  useRunSettingsStore,
+} from "./stores/compare-settings-store";
 import { useContextReportStore } from "./stores/context-report-store";
 import {
   engramSwitchCandidate,
@@ -383,20 +399,24 @@ import {
 import { isChatThreadDeleted } from "./utils/chat-thread-tombstones";
 import {
   getStoredChatThread,
+  getStoredChatThreadReadResult,
   isExpectedBackgroundChatStorageError,
+  isPendingNewThread,
   listStoredChatMessages,
   listStoredChatThreads,
+  isThreadIncognito,
 } from "./utils/chat-history-storage";
 import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
+import { isQueryDraftId, returnDraftFromMemory, takeDraftIntoMemory } from "./utils/composer-draft";
+import { hasPreStreamRunReservation } from "./utils/pre-stream-run-reservation";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
-import { settleCarriedDraft } from "./utils/draft-project-pick";
+import { carryDraftToNewChat, settleCarriedDraft } from "./utils/draft-project-pick";
 import {
   heldPickAfterDelete,
   hubAutoLoadChatKey,
   hubAutoLoadStillWanted,
   stepShownDraft,
 } from "./utils/hub-auto-load-chat";
-import { attachmentsSample } from "./utils/pasted-text";
 import {
   type DocumentAnnotations,
   createAnnotationsFile,
@@ -409,6 +429,7 @@ import {
   refreshContextUsage,
 } from "./utils/refresh-context-usage";
 import { orderBySelectedBranch } from "./utils/message-order";
+import { isAttachedAs } from "./utils/project-files";
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import {
   consumeProjectSourcesPending,
@@ -430,7 +451,7 @@ import { useModelDisplayNamesVersion } from "./model-display-names";
 import { syncThreadScroll, trackThreadScroll } from "./thread-scroll-flag";
 import { lazyWithoutSuspense, preloadWhenIdle } from "@/lib/lazy-without-suspense";
 
-// Not lazy(): a Suspense reveal is held up to 300 ms, which was most of the pane's first open.
+// Not lazy(): a Suspense reveal can be held up to 300 ms, delaying the pane's first open.
 const BrowserPanel = lazyWithoutSuspense(() =>
   import("@/features/browser/browser-panel").then((module) => module.BrowserPanel),
 );
@@ -445,7 +466,7 @@ const FullViewChatButton = lazyWithoutSuspense(() =>
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-// Only what is on screen: background tabs stay mounted under hidden or aria-hidden wrappers.
+// Visible elements only: background tabs stay mounted under hidden or aria-hidden wrappers.
 function focusableIn(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
     (element) =>
@@ -456,7 +477,6 @@ function focusableIn(container: HTMLElement): HTMLElement[] {
   );
 }
 
-/** Puts a staged fix prompt in this view's composer once it is on screen. */
 function useStagedFixPrompt(pendingFixPrompt: string | null, active: boolean): void {
   const aui = useAui();
   useEffect(() => {
@@ -469,7 +489,7 @@ function useStagedFixPrompt(pendingFixPrompt: string | null, active: boolean): v
         ? `${current}\n\n${pendingFixPrompt}`
         : pendingFixPrompt,
     );
-    // Focus the composer after the overlay returns focus to its opener.
+    // Focus only after the overlay has returned focus to its opener.
     window.setTimeout(() => {
       document
         .querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)
@@ -478,8 +498,6 @@ function useStagedFixPrompt(pendingFixPrompt: string | null, active: boolean): v
   }, [pendingFixPrompt, aui, active]);
 }
 
-/** Hosts the browser for the conversation or the project overview (#15046).
- *  `overlay`: the browser covers the chat as a modal, so handing work to the composer closes it first. */
 function useBrowserChatHost(active: boolean, overlay = false): void {
   const isMobile = useIsMobile();
   const aui = useAui();
@@ -496,15 +514,12 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
     useBrowserStore.setState({
       requestEdits: (prompt, file) => {
         const composer = aui.composer();
-        const attached = composer.getState().attachments.some((held) => {
-          const own = (held as { file?: File }).file;
-          return own?.name === file?.name && own?.size === file?.size;
-        });
+        const attached = composer.getState().attachments.some((held) => isAttachedAs((held as { file?: File }).file, file));
         if (file && !attached) void composer.addAttachment(file).catch(() => undefined);
         useChatArtifactsStore.getState().stageFixPrompt(prompt);
         if (overlay) useBrowserStore.getState().closePanel();
       },
-      // Marks are sent with a reply the overlay would hide, so it stages a prompt like compare does.
+      // No mark sending in the overlay: it would hide the reply.
       sendAnnotations: overlay ? null : (annotations, files) => sendDocumentAnnotations(aui, annotations, files),
       attachToChat: (file) =>
         aui
@@ -533,31 +548,37 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
 // Compare keeps the base view mounted but hidden; the overlay owns the browser then, so it runs once.
 const BrowserOverlaidContext = createContext(false);
 
-/** The browser over the chat, where it cannot sit beside it. A modal: focus moves in, stays in, and returns on close. */
-function BrowserOverlay({ allowFullView }: { allowFullView: boolean }): ReactElement {
-  const t = useT();
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const modalRef = useSurfaceRef(MODAL_SURFACE, dialogRef);
-  useDocumentFlag("data-browser-overlay-open", true);
+const BROWSER_DIALOG_CLASS =
+  "size-full overflow-hidden border-border bg-background outline-none sm:h-[min(92dvh,900px)] sm:w-[min(96vw,1200px)] sm:rounded-3xl sm:border sm:shadow-xl";
+
+function useBrowserModal(dialogRef: RefObject<HTMLDivElement | null>, open: boolean) {
+  useDocumentFlag("data-browser-overlay-open", open);
   useEffect(() => {
+    if (!open) return;
     const uncover = () => useBrowserStore.getState().closePanel();
     jumpListeners.add(uncover);
     return () => {
       jumpListeners.delete(uncover);
     };
-  }, []);
+  }, [open]);
   useEffect(() => {
+    if (!open) return;
+    const dialog = dialogRef.current;
     const previous = document.activeElement;
+    let placed: Element | null = null;
     const id = window.setTimeout(() => {
-      const dialog = dialogRef.current;
-      if (dialog && !dialog.contains(document.activeElement)) (focusableIn(dialog)[0] ?? dialog).focus();
+      if (!dialog || dialog.contains(document.activeElement)) return;
+      (focusableIn(dialog)[0] ?? dialog).focus();
+      placed = document.activeElement;
     }, 0);
     return () => {
       window.clearTimeout(id);
+      const { activeElement } = document;
+      if (activeElement !== placed && dialog?.contains(activeElement)) return;
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
     };
-  }, []);
-  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+  }, [dialogRef, open]);
+  return (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
       // Menus, fields and annotating handle their own Escape first.
       const target = event.target as HTMLElement;
@@ -582,6 +603,13 @@ function BrowserOverlay({ allowFullView }: { allowFullView: boolean }): ReactEle
       first.focus();
     }
   };
+}
+
+function BrowserOverlay({ allowFullView }: { allowFullView: boolean }): ReactElement {
+  const t = useT();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const modalRef = useSurfaceRef(MODAL_SURFACE, dialogRef);
+  const onKeyDown = useBrowserModal(dialogRef, true);
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 sm:p-4"
@@ -599,7 +627,7 @@ function BrowserOverlay({ allowFullView }: { allowFullView: boolean }): ReactEle
         aria-label={t("browser.title")}
         tabIndex={-1}
         onKeyDown={onKeyDown}
-        className="size-full overflow-hidden border-border bg-background outline-none sm:h-[min(92dvh,900px)] sm:w-[min(96vw,1200px)] sm:rounded-3xl sm:border sm:shadow-xl"
+        className={BROWSER_DIALOG_CLASS}
       >
         <Suspense fallback={null}>
           <BrowserPanel active={true} allowFullView={allowFullView} />
@@ -655,7 +683,6 @@ function messageHasImage(message: MessageRecord): boolean {
   return false;
 }
 
-/** Send browser annotations as their own message via the composer (same checks); a refused send or a draft leaves them staged. */
 function sendDocumentAnnotations(
   aui: ReturnType<typeof useAui>,
   annotations: DocumentAnnotations,
@@ -666,11 +693,10 @@ function sendDocumentAnnotations(
     const state = composer.getState();
     return { text: state.text.trim().length > 0, attachments: state.attachments.length };
   };
-  // Text or files the user staged are their next message: the annotations join it unsent.
+  // A user's staged text or files are their next message, so annotations join it unsent.
   const before = drafted();
   const hasDraft = before.text || before.attachments > 0;
-  // Extra files first, after the draft check, so they don't count as a draft. They're optional:
-  // one the model can't take (a screenshot on a text-only model) is skipped.
+  // Add extras after the draft check so they don't count as one; unsupported ones are skipped.
   let extras = 0;
   return files
     .reduce(
@@ -730,7 +756,6 @@ function useStoredChatTitle(threadId: string | null): string | undefined {
         })
         .catch(() => undefined);
     };
-    // Streaming saves fire this per chunk and never rename the chat.
     const onHistoryUpdated = (event: Event) => {
       if (!isCoalescedHistoryEvent(event)) load();
     };
@@ -744,8 +769,7 @@ function useStoredChatTitle(threadId: string | null): string | undefined {
   return title && title.id === threadId ? title.title : undefined;
 }
 
-// WebKitGTK restyles the long thread when panel constraints re-register, then again
-// for the staged resize. Keep constraints stable and resize in one step on this renderer.
+// WebKitGTK restyles the whole thread on constraint re-register: keep constraints stable, resize once.
 const IMMEDIATE_CONTEXT_PANEL =
   typeof navigator !== "undefined" &&
   isWebKitGTK(navigator.platform, navigator.userAgent);
@@ -761,7 +785,6 @@ function browserPanelDefaultSize(split: HTMLElement | null | undefined): string 
 const ARTIFACT_PANEL_TRANSITION_MS = 260;
 const ARTIFACT_LAYOUT_INSTANT_ATTRIBUTE = "data-artifact-layout-instant";
 
-/** A sliding width re-wraps every row in reach each frame, so a taller chat resizes in one step. */
 function markInstantLayout(surface: HTMLElement | null): void {
   const split = surface?.closest<HTMLElement>(".chat-artifact-split");
   if (!split) return;
@@ -779,17 +802,17 @@ const SingleContent = memo(function SingleContent({
 }: {
   threadId?: string;
 }): ReactElement {
+  const t = useT();
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
   const isMobile = useIsMobile();
   const chatActive = useChatActive();
-  // Compare keeps this view mounted but hidden, so the backgrounded copy leaves the prompt to SharedComposer.
+  // The hidden Compare base view must leave the fix prompt to SharedComposer.
   const pendingFixPrompt = useChatArtifactsStore(
     (state) => state.pendingFixPrompt,
   );
   const browserOpen = useBrowserStore((state) => state.open);
   const browserOpenSequence = useBrowserStore((state) => state.openSequence);
   const closeBrowser = useBrowserStore((state) => state.closePanel);
-  // Load the pane's module at idle (about 25 ms once) so its first open mounts with the click.
   useEffect(() => preloadWhenIdle(BrowserPanel.preload), []);
   useBrowserChatHost(chatActive);
   useStagedFixPrompt(pendingFixPrompt, chatActive);
@@ -808,7 +831,7 @@ const SingleContent = memo(function SingleContent({
       : undefined,
   );
   const artifactPanelRef = useRef<PanelImperativeHandle | null>(null);
-  // Sampled on drag end, not onResize: that fires through the open/close animations too.
+  // Sample width on drag end: onResize also fires during open/close animations.
   const artifactPanelWidthRef = useRef<string | null>(null);
   const hasInitializedArtifactPanelRef = useRef(false);
   const [isArtifactLayoutAnimating, setIsArtifactLayoutAnimating] =
@@ -948,8 +971,7 @@ const SingleContent = memo(function SingleContent({
     useChatRuntimeStore.getState().setSettingsPanelOpen(false);
   }, [researchMatchesThread, openResearchRunId, isMobile, browserOverlaid, chatActive, closeResearchPanel]);
 
-  // Leaving Chat closes this chat's browser. Compare keeps this view mounted but hidden, and by
-  // then the panel on screen is the compare chat's: that one stays as it is.
+  // Leaving Chat closes only this chat's browser; hidden under Compare, the panel may be another chat's.
   const browserChat = useBrowserStore((state) => state.chat);
   const browserChatRef = useRef<string | null>(null);
   if (chatActive) browserChatRef.current = browserChat;
@@ -959,12 +981,16 @@ const SingleContent = memo(function SingleContent({
 
   // Width on header/notice only: on the root it would restyle the whole thread per resize.
   const contextSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const contextModalRef = useSurfaceRef(MODAL_SURFACE, contextSurfaceRef);
+  // Mounted in the same place as beside the chat, so narrowing the window never reloads the page.
+  const browserCovers = isMobile && chatActive && !browserOverlaid && browserOpen;
+  const onCoverKeyDown = useBrowserModal(contextSurfaceRef, browserCovers);
   useEffect(() => {
     const surface = contextSurfaceRef.current;
     const root = surface?.closest<HTMLElement>("[data-chat-content-root]");
     if (!surface || !root || !browserDocked) return;
     let width = "";
-    // Children, not `:scope >`, which matches against the whole thread on every resize frame.
+    // Not `:scope >`, which matches against the whole thread on every resize frame.
     const insets = () =>
       [...root.children].filter(
         (element): element is HTMLElement =>
@@ -1008,7 +1034,7 @@ const SingleContent = memo(function SingleContent({
     return floatSurface(surface);
   }, [browserFloating]);
 
-  // Moving the chat re-sorts panels to default sizes; restore the browser's width (full view fills).
+  // Moving the chat re-sorts panels to default sizes, so restore the browser's width.
   const browserLayout = `${browserFullView}:${chatOnRight}`;
   const seenBrowserLayoutRef = useRef(browserLayout);
   useEffect(() => {
@@ -1024,7 +1050,6 @@ const SingleContent = memo(function SingleContent({
     return () => window.cancelAnimationFrame(frameId);
   }, [browserLayout, browserDocked]);
 
-  // With no chat beside it, the chat header would sit over the browser's tabs.
   useEffect(() => {
     const root = contextSurfaceRef.current?.closest<HTMLElement>(
       "[data-chat-content-root]",
@@ -1052,7 +1077,6 @@ const SingleContent = memo(function SingleContent({
       )}
     >
       <CharacterStage threadId={threadId}>
-        {/* A floating chat has no welcome screen, so its composer shows in a new chat too. */}
         <Thread
           hideWelcome={Boolean(threadId) || browserFullView}
           targetThreadId={threadId}
@@ -1081,9 +1105,7 @@ const SingleContent = memo(function SingleContent({
         <ResizablePanel
           id="chat-thread"
           defaultSize="100%"
-          // Distinct per layout: re-registering re-sorts panels so resizing follows the chat.
-          // On WebKitGTK the open constraints stay registered while closed: the zero-width,
-          // collapsed sibling already lets the chat fill the group.
+          // Distinct per layout so panels re-sort; WebKitGTK keeps open constraints while closed.
           minSize={
             browserFullView
               ? "0%"
@@ -1174,27 +1196,42 @@ const SingleContent = memo(function SingleContent({
             !showContextPanel && "pointer-events-none",
           )}
         >
+          {browserCovers ? (
+            <div
+              className="pointer-events-auto fixed inset-0 z-50 bg-background/80"
+              onMouseDown={() => useBrowserStore.getState().closePanel()}
+            />
+          ) : null}
           <div
-            ref={contextSurfaceRef}
+            ref={contextModalRef}
             data-artifact-surface-visible={
-              (IMMEDIATE_CONTEXT_PANEL ? showContextPanel : isArtifactSurfaceVisible)
+              browserCovers || (IMMEDIATE_CONTEXT_PANEL ? showContextPanel : isArtifactSurfaceVisible)
                 ? "true"
                 : "false"
             }
             {...{ "data-browser-floating": browserFloating ? "" : undefined }}
+            {...(browserCovers && {
+              role: "dialog",
+              "aria-modal": true,
+              "data-find-host": "",
+              "aria-label": t("browser.title"),
+              tabIndex: -1,
+              onKeyDown: onCoverKeyDown,
+            })}
             className={cn(
               "chat-artifact-pop-surface flex h-full min-h-0 min-w-0 flex-col overflow-visible",
               browserDocked && (chatOnRight ? "border-r" : "border-l"),
               browserDocked && "border-border/70",
+              browserCovers && cn(BROWSER_DIALOG_CLASS, "fixed inset-0 z-50 m-auto sm:max-w-[calc(100vw-2rem)]"),
               browserFloating && "chat-browser-floating",
-              holdsTypedPages && !showBrowserPanel && "hidden",
+              holdsTypedPages && !showBrowserPanel && !browserCovers && "hidden",
             )}
             // Easing off the closed state's scale would bounce the docked bar's buttons.
-            style={showBrowserPanel ? { transform: "none", transitionProperty: browserDocked ? "opacity" : undefined } : undefined}
+            style={showBrowserPanel || browserCovers ? { transform: "none", transitionProperty: browserCovers ? "none" : browserDocked ? "opacity" : undefined } : undefined}
           >
-            {showBrowserPanel || holdsTypedPages ? (
+            {showBrowserPanel || browserCovers || holdsTypedPages ? (
               <Suspense fallback={null}>
-                <BrowserPanel active={chatActive} open={showBrowserPanel} floating={browserFloating} floatable={true} />
+                <BrowserPanel active={chatActive} open={showBrowserPanel || browserCovers} floating={browserFloating} floatable={!isMobile} />
                 {browserFloating ? <FloatingResizeHandles /> : null}
               </Suspense>
             ) : null}
@@ -1234,7 +1271,6 @@ function modelMatchesDeleted(
   );
 }
 
-/** LoRA checkpoints can use the fast simultaneous adapter-toggle compare path. */
 function useIsLoraCompare(): boolean | null {
   return useChatRuntimeStore((s) =>
     checkpointCompareClass({
@@ -1248,7 +1284,6 @@ function useIsLoraCompare(): boolean | null {
   );
 }
 
-/** `pending` while the pair is still being read, so neither component hydrates first. */
 function useCompareVariant(pairId: string): {
   state: ComparePairReadState;
   retry: () => void;
@@ -1280,9 +1315,15 @@ function useCompareVariant(pairId: string): {
       setRead({ pairId, state });
     };
     listStoredChatThreads({ pairId })
-      .then((threads) =>
-        settle(comparePairReadState({ threads }, checkpointIsLora, retryCount)),
-      )
+      .then(async (threads) => {
+        const saved = await Promise.all(threads.map(({ id }) => getStoredChatThreadReadResult(id, { bounded: true })));
+        if (saved.some(({ unread }) => unread)) throw new Error("A comparison's settings were not read");
+        adoptCompareSettings(
+          pairId,
+          threads.map(({ id, modelId }, index) => ({ id, modelId, settings: saved[index]?.thread?.settings })),
+        );
+        settle(comparePairReadState({ threads }, checkpointIsLora, retryCount));
+      })
       .catch((error) => {
         if (!isExpectedBackgroundChatStorageError(error)) {
           console.error("Could not read a comparison's stored threads", error);
@@ -1305,8 +1346,7 @@ function useCompareVariant(pairId: string): {
   return { state: settled ?? { status: "pending" }, retry };
 }
 
-/** The pair read failed. Its persisted shape is unknown, and picking a renderer from the loaded
- *  checkpoint would relabel existing histories, so offer the read again instead. */
+/** Offer a retry: guessing the renderer from the loaded checkpoint would relabel existing histories. */
 function CompareUnreadable({
   onRetry,
 }: {
@@ -1323,6 +1363,27 @@ function CompareUnreadable({
       </Button>
     </div>
   );
+}
+
+function useCompareSettings(pairId: string, ready: boolean): void {
+  const loaded = useChatRuntimeStore((s) => s.settingsHydrated) && ready;
+  const active = useChatActive();
+  useEffect(() => {
+    if (!active) return;
+    openCompareSettings(pairId);
+    return closeCompareSettings;
+  }, [active, pairId]);
+  useEffect(() => {
+    if (!loaded || !active) return;
+    settleCompareSettings(pairId);
+    const refresh = () => void refreshCompareSettings(pairId).catch(() => undefined);
+    const follow = (event: StorageEvent) => {
+      if (event.key === THREAD_SETTINGS_REVISION_KEY) refresh();
+    };
+    refresh();
+    window.addEventListener("storage", follow);
+    return () => window.removeEventListener("storage", follow);
+  }, [active, pairId, loaded]);
 }
 
 const CompareContent = memo(function CompareContent({
@@ -1354,6 +1415,7 @@ const CompareContent = memo(function CompareContent({
 }): ReactElement {
   const { state: compareRead, retry: retryCompareRead } =
     useCompareVariant(pairId);
+  useCompareSettings(pairId, compareRead.status === "ready");
 
   if (compareRead.status === "unreadable") {
     return <CompareUnreadable onRetry={retryCompareRead} />;
@@ -1385,7 +1447,6 @@ const CompareContent = memo(function CompareContent({
   );
 });
 
-/** Panes are `flex-1 basis-0 min-h-0 min-w-0` so they share space and the viewport scrolls. */
 function ComparePane({
   modelType,
   pairId,
@@ -1478,14 +1539,22 @@ function useCompareReloadReadiness(pairId: string): (pane: string) => void {
 /** Flex, not grid: grid 1fr rows caused autoscroll resize thrash on breakpoint crossings. */
 function CompareShell({
   handlesRef,
+  projectId,
   children,
   composer,
 }: {
   handlesRef: CompareHandles;
+  projectId?: string | null;
   children: ReactElement;
   composer: ReactElement;
 }): ReactElement {
   useMarkChatCompare();
+  const composerRef = useRef<HTMLDivElement | null>(null);
+  const uiSpaceScale = useUiSpaceScale();
+  useEffect(() => {
+    const column = composerRef.current;
+    return column ? watchComposerClearance(column, uiSpaceScale) : undefined;
+  }, [uiSpaceScale]);
   return (
     <CompareHandlesProvider handlesRef={handlesRef}>
       <div className="flex min-h-0 min-w-0 flex-1 basis-0 flex-col">
@@ -1500,14 +1569,19 @@ function CompareShell({
           className="shrink-0 bg-background pl-5 pr-5 md:px-[calc(30px*var(--ui-space-scale,1))] pb-2 pt-1"
         >
           {/* unsloth-composer-shell: the size container the single composer's narrow layout queries. */}
-          <div className="unsloth-composer-shell mx-auto w-full max-w-[var(--custom-chat-max-width,48rem)]">{composer}</div>
+          <div
+            ref={composerRef}
+            className="unsloth-composer-shell mx-auto w-full max-w-[var(--custom-chat-max-width,48rem)]"
+          >
+            {/* The panes have their own provider; the shared composer sits outside them. */}
+            <ChatProjectScopeContext.Provider value={projectId ?? null}>{composer}</ChatProjectScopeContext.Provider>
+          </div>
         </div>
       </div>
     </CompareHandlesProvider>
   );
 }
 
-/** Fast path: same model, adapter on/off, simultaneous generation. */
 const LoraCompareContent = memo(function LoraCompareContent({
   pairId,
   onExitCompare,
@@ -1530,13 +1604,11 @@ const LoraCompareContent = memo(function LoraCompareContent({
   const checkpoint = useChatRuntimeStore((s) => s.params.checkpoint);
   const checkpointIsLora = useIsLoraCompare();
 
-  // Global: a first compare run starts before either thread exists. Learning ids mid-run would
-  // point ThreadAutoSwitch (via initialThreadId) at a live thread.
+  // Global: a first compare run starts before threads exist; learning ids mid-run would auto-switch to a live one.
   const anyRunning = useChatRuntimeStore(
     (s) => Object.keys(s.localRunByThreadId).length > 0,
   );
-  // Only re-lists wait: the shared provider keeps a base chat's run alive into compare, so gating
-  // the first list on anyRunning left compare blank.
+  // Only re-lists wait: a base chat's run survives into compare, and gating the first list blanks it.
   const listedPairRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -1548,7 +1620,7 @@ const LoraCompareContent = memo(function LoraCompareContent({
     listStoredChatThreads({ pairId })
       .then((threads) => {
         if (!isActive) return;
-        // No model1/model2 fallback: a generalized pair never routes here, so adopting one mislabels it.
+        // No model1/model2 fallback: generalized pairs never route here, so adopting one mislabels it.
         const baseThread = threads.find((t) => t.modelType === "base");
         const loraThread = threads.find((t) => t.modelType === "lora");
         setBaseThreadId(baseThread?.id);
@@ -1618,6 +1690,7 @@ const LoraCompareContent = memo(function LoraCompareContent({
   return (
     <CompareShell
       handlesRef={handlesRef}
+      projectId={projectId}
       composer={
         active ? (
           <SharedComposer
@@ -1682,7 +1755,7 @@ const LoraCompareContent = memo(function LoraCompareContent({
   );
 });
 
-// The chip leaves with its composer (dictation, browser dock, Compare): opening then anchors to nothing.
+// The chip can leave with its composer, and opening the picker then anchors to nothing.
 function composerModelChipShown(): boolean {
   return Array.from(
     document.querySelectorAll<HTMLElement>(
@@ -1735,7 +1808,7 @@ function GeneralCompareHeader({
       lorasFromChatStore: true,
       externalModels,
       onPick: (id, meta) => {
-        // A plain pick runs with the model's saved settings; Run settings' own config wins.
+        // A plain pick uses the model's saved settings, but Run settings' own config wins.
         const remembered =
           meta.config || meta.source === "external"
             ? null
@@ -1890,7 +1963,7 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
   const anyRunning = useChatRuntimeStore(
     (s) => Object.keys(s.runningByThreadId).length > 0,
   );
-  // A compare send is idle between the two sequential runs; a re-list there swaps the pane threads mid-send.
+  // A compare send is idle between its two runs; re-listing then swaps pane threads mid-send.
   const [comparing, setComparing] = useState(false);
   const busy = anyRunning || comparing;
   const wasBusyRef = useRef(busy);
@@ -1936,13 +2009,12 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
           throw new Error(translate("chatCompare.chooseModel"));
         }
         const store = () => useChatRuntimeStore.getState();
-        // Connected models run at the provider, as in shared Send; exact match, as provider IDs are case-sensitive.
+        // Connected models run at the provider; match exactly, as provider IDs are case-sensitive.
         if (isExternalModelId(sel.id)) {
           if (store().params.checkpoint !== sel.id)
             store().setCheckpoint(sel.id, null, { pickedInChat: true });
           return;
         }
-        // A shared Send has already loaded this pane's model, so it is active here.
         await loadComparePaneModel(
           {
             name: compareModelDisplayName(sel.id),
@@ -2055,6 +2127,7 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
   return (
     <CompareShell
       handlesRef={handlesRef}
+      projectId={projectId}
       composer={
         active ? (
           <SharedComposer
@@ -2232,30 +2305,6 @@ async function saveProjectChatItemAsSource(
   await saveChatItemAsProjectSource(item, projectId);
 }
 
-function extractMessageText(content: MessageRecord["content"]): string {
-  if (typeof content === "string") {
-    return content;
-  }
-  if (!Array.isArray(content)) {
-    return "";
-  }
-  return content
-    .map((part) => {
-      if (part.type === "text") {
-        return part.text;
-      }
-      if (part.type === "image") {
-        return translate("chatPage.imageSnippet");
-      }
-      if (part.type === "audio") {
-        return translate("chatPage.audioSnippet");
-      }
-      return "";
-    })
-    .filter(Boolean)
-    .join(" ");
-}
-
 function ProjectLanding({
   projectId,
   projectName,
@@ -2301,9 +2350,6 @@ function ProjectLanding({
     useChatArtifactsStore((state) => state.pendingFixPrompt),
     overviewActive,
   );
-  const [previews, setPreviews] = useState<
-    Record<string, { snippet: string; date: string }>
-  >({});
   const reloadReadySent = useRef(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -2319,7 +2365,6 @@ function ProjectLanding({
   const fileProjectInSection = useFileProjectInSection();
   const [creatingSection, setCreatingSection] = useState(false);
 
-  /** Always asks: a project workspace is bigger to remove than a chat's sandbox. */
   function openProjectDelete(): void {
     setDeleteFilesOnDelete(false);
     setDeletingProject(true);
@@ -2493,7 +2538,7 @@ function ProjectLanding({
       const pending =
         state.projectAttachmentTargetByThread[PENDING_CHAT_ATTACHMENT_KEY];
       if (pending === undefined) return;
-      // By claim, not value: re-picking the same destination writes the same string under a new claim.
+      // Compare the claim: re-picking a destination writes the same value under a new claim.
       const claim = readPendingAttachmentTargetClaim();
       const captured = pendingTargetClaimRef.current;
       if (captured?.nonce === newThreadNonce && captured.claim === claim) {
@@ -2511,7 +2556,7 @@ function ProjectLanding({
     }
     if (!activeThreadId) {
       if (resumed && pendingNewThreadId) {
-        // Unless deleted meanwhile: nothing else clears this id, so restoring it shows a tombstoned chat.
+        // Never restore a deleted chat: nothing else clears this id, so it would show tombstoned.
         if (!isChatThreadDeleted(pendingNewThreadId)) {
           useChatRuntimeStore.getState().setActiveThreadId(pendingNewThreadId);
           return;
@@ -2530,8 +2575,7 @@ function ProjectLanding({
     ) {
       return;
     }
-    // Hand off the attach choice now: this swap unmounts the bar holding it. Only this composer's
-    // own claim, or a later send would consume another composer's pick.
+    // Adopt the attach choice before this swap unmounts its bar, and only under this composer's claim.
     const captured = pendingTargetClaimRef.current;
     useChatRuntimeStore
       .getState()
@@ -2550,61 +2594,19 @@ function ProjectLanding({
   ]);
 
   useEffect(() => {
-    let cancelled = false;
-
-    async function loadPreviews(): Promise<void> {
-      const entries = await Promise.all(
-        items.map(async (item) => {
-          if (item.type !== "single") {
-            return [
-              item.id,
-              {
-                snippet: translate("settings.chat.menu.compareChat"),
-                date: formatProjectChatDate(item.createdAt),
-              },
-            ] as const;
-          }
-          const messages = await listStoredChatMessages(item.id).catch(
-            () => [],
-          );
-          const firstUserMessage =
-            messages.find((message) => message.role === "user") ?? messages[0];
-          return [
-            item.id,
-            {
-              snippet: firstUserMessage
-                ? extractMessageText(firstUserMessage.content) ||
-                  attachmentsSample(firstUserMessage.attachments)
-                : "",
-              date: formatProjectChatDate(item.createdAt),
-            },
-          ] as const;
-        }),
-      );
-      if (!cancelled) {
-        setPreviews(Object.fromEntries(entries));
-      }
-    }
-
-    void loadPreviews();
-    return () => {
-      cancelled = true;
-    };
-  }, [items]);
-
-  useEffect(() => {
-    const previewsReady = items.every((item) => previews[item.id] !== undefined);
     if (
       !dataLoaded ||
       !runtimeReady ||
-      !previewsReady ||
       reloadReadySent.current
     ) {
       return;
     }
-    reloadReadySent.current = true;
-    signalReady();
-  }, [dataLoaded, items, previews, runtimeReady, signalReady]);
+    // Else the sidebar's chats pop in after the reload snapshot is gone.
+    return onSidebarRowsDrawn(() => {
+      reloadReadySent.current = true;
+      signalReady();
+    });
+  }, [dataLoaded, runtimeReady, signalReady]);
 
   return (
     <>
@@ -2754,7 +2756,6 @@ function ProjectLanding({
             ) : (
               <div className="mt-8 flex flex-col gap-1">
                 {items.map((item) => {
-                  const preview = previews[item.id];
                   const displayTitle =
                     pendingRename?.id === item.id
                       ? pendingRename.title
@@ -2773,7 +2774,6 @@ function ProjectLanding({
                               setRenameDraft(event.target.value)
                             }
                             onKeyDown={(event) => {
-                              // Ignore keydowns mid-IME-composition, Escape included.
                               if (
                                 event.nativeEvent.isComposing ||
                                 event.keyCode === 229
@@ -2829,8 +2829,7 @@ function ProjectLanding({
                           </div>
                         </div>
                         <span className="shrink-0 text-ui-14 text-muted-foreground opacity-[var(--row-date-opacity,1)] transition-opacity max-md:opacity-0 pointer-coarse:opacity-0 group-hover:opacity-0">
-                          {preview?.date ??
-                            formatProjectChatDate(item.createdAt)}
+                          {formatProjectChatDate(item.createdAt)}
                         </span>
                       </button>
                       <NonModalDropdownMenu
@@ -3057,29 +3056,36 @@ function ProjectLanding({
   );
 }
 
-/** The Engram table the load will ask for, so a staged download fetches it instead of the quant's own. */
 function stagedEngramPrecision(selection: SelectedModelInput): string | null {
   if (!selection.ggufVariant) return null;
   const config =
     selection.config ?? resolveInitialConfig(selection.id, selection.ggufVariant).config;
-  // A managed engine never reads the table, so staging it would download it for nothing.
+  // A managed engine never reads the Engram table, so don't download it.
   if (ggufOnManagedEngine(true, config.engine)) return null;
   return config.engramPrecision ?? null;
 }
 
-// Bounds the readiness probe: an unreachable Hub leaves the switch to the load, which bounds its own reads.
+// If the Hub is unreachable, the probe times out and the load, with its own timeouts, proceeds.
 const ENGRAM_READINESS_TIMEOUT_MS = 15_000;
 
-/** Whether the pick asks for a standalone Engram table that is not downloaded yet. */
 async function engramSwitchNeedsDownload(selection: SelectedModelInput): Promise<boolean> {
   const precision = stagedEngramPrecision(selection);
   if (!engramSwitchCandidate(selection, precision)) {
     return false;
   }
   try {
-    const listing = await listGgufVariants(selection.id, hfApiToken(getHfToken()), {
-      signal: AbortSignal.timeout(ENGRAM_READINESS_TIMEOUT_MS),
-    });
+    const signal = AbortSignal.timeout(ENGRAM_READINESS_TIMEOUT_MS);
+    const read = () => listGgufVariants(selection.id, hfApiToken(getHfToken()), { signal });
+    let listing = await read();
+    await rereadPendingExtras(
+      listing,
+      read,
+      (complete) => {
+        listing = complete;
+      },
+      signal,
+      [500, 1_000, 2_000, 4_000, 8_000],
+    );
     const variant = listing.variants.find(
       (v) => v.quant.toLowerCase() === (selection.ggufVariant ?? "").toLowerCase(),
     );
@@ -3103,8 +3109,6 @@ const ContextPanel = lazy(() =>
   })),
 );
 
-// `search` comes from RootLayout so ChatPage stays mounted off-route; `active` is false there.
-/** The switch of a connected model: the user's answer, else what the server's template does by itself. */
 function connectionPreserveThinking(
   provider: ExternalProviderConfig | null | undefined,
   modelId: string | null | undefined,
@@ -3134,13 +3138,11 @@ export function ChatPage({
   );
   const navigate = useNavigate();
 
-  // Mobile only; elsewhere it is a browser tab.
   const [editorPreviewOpen, setEditorPreviewOpen] = useState(false);
   const closeEditorPreview = useCallback(() => setEditorPreviewOpen(false), []);
   const settingsOpen = useChatRuntimeStore((s) => s.settingsPanelOpen);
   const setSettingsOpen = useChatRuntimeStore((s) => s.setSettingsPanelOpen);
   const isCompactLayout = useIsCompact();
-  // The header's cast button: opens the run settings on the Characters section, or closes them.
   const toggleCastPanel = () => {
     if (settingsOpen) {
       setSettingsOpen(false);
@@ -3155,22 +3157,50 @@ export function ChatPage({
   const toggleIncognito = useCallback(() => {
     const store = useChatRuntimeStore.getState();
     const wasIncognito = store.incognito;
-    store.setIncognito(!store.incognito);
-    // On an empty scratch chat flip in place: navigating would remount the thread. Otherwise start a
-    // clean chat so the temporary session cannot inherit or leave a persisted thread.
-    const onEmptyScratchChat =
+    const unsent =
       !search.thread &&
       !search.compare &&
-      !search.project &&
-      store.activeThreadId == null;
+      !hasPreStreamRunReservation([store.activeThreadId]) &&
+      (store.activeThreadId == null || isPendingNewThread(store.activeThreadId));
+    const nonce = (unsent && search.new) || crypto.randomUUID();
+    const sharing = useChatPreferencesStore.getState().shareComposerDraft && !isQueryDraftId(nonce);
     if (wasIncognito) {
       requestTemporaryPromptQueueStop();
     }
-    if (onEmptyScratchChat) return;
-    store.setActiveThreadId(null);
+    const sameChat = unsent && (!wasIncognito || returnDraftFromMemory(nonce, sharing));
+    store.setIncognito(!wasIncognito);
+    const inPlace = sameChat && Boolean(search.new) && !search.project;
+    if (!inPlace) store.setActiveThreadId(null);
+    // Last: leaving a chat ends a rewrite in progress, which puts the question back into its draft.
+    if (unsent && !wasIncognito && !sharing) takeDraftIntoMemory(nonce);
+    if (inPlace) return;
+    if (sameChat) carryDraftToNewChat(nonce);
     store.setActiveProjectId(null);
-    navigate({ to: "/chat", search: { new: crypto.randomUUID() } });
+    navigate({
+      to: "/chat",
+      search: { new: sameChat ? nonce : crypto.randomUUID() },
+      replace: sameChat,
+    });
   }, [navigate, search]);
+  const newChatsShown = useRef({ now: undefined as string | undefined, temporary: new Map<string, boolean>() });
+  useLayoutEffect(() => {
+    const { now: left, temporary } = newChatsShown.current;
+    newChatsShown.current.now = active ? search.new : undefined;
+    if (!active) return;
+    if (!search.new) {
+      const { activeThreadId: shown } = useChatRuntimeStore.getState();
+      const unsent = shown === null || isPendingNewThread(shown);
+      if (left && temporary.get(left) && unsent) setIncognito(newChatsStartTemporary());
+      return;
+    }
+    const before = search.new === left ? undefined : temporary.get(search.new);
+    if (before === undefined) {
+      temporary.set(search.new, incognito);
+      return;
+    }
+    const sent = newChatRef.current?.nonce === search.new ? newChatRef.current.threadId : null;
+    setIncognito(before && (sent === null || isThreadIncognito(sent)));
+  }, [active, incognito, search.new, setIncognito]);
   const hydratePersistedSettings = useChatRuntimeStore(
     (s) => s.hydratePersistedSettings,
   );
@@ -3233,8 +3263,7 @@ export function ChatPage({
       projectId: search.project,
     }),
   );
-  // Held until the picker closes: a composer mounting meanwhile (first visit, or a new chat's
-  // dock-to-centre remount) would otherwise steal focus or drop the settings.
+  // Held until the picker closes, or a mounting composer would steal focus or drop the settings.
   const [ownedConfigRequest, setOwnedConfigRequest] =
     useState<typeof modelConfigRequest>(null);
   const handoffOwnsPicker = ownedConfigRequest !== null;
@@ -3253,10 +3282,9 @@ export function ChatPage({
     },
     [setSettingsOpen],
   );
-  // During render, so the composer is focusable again in the commit that closes the picker.
+  // Set during render, so the composer is focusable in the commit that closes the picker.
   if (handoffOwnsPicker && !modelSelectorOpen) setOwnedConfigRequest(null);
   const viewBeforeCompareRef = useRef<ChatSearch | null>(null);
-  // Fallback for compare opened from a path that does not set viewBeforeCompareRef.
   const lastNonCompareViewRef = useRef<ChatSearch | null>(null);
   useEffect(() => {
     if (!search.compare) {
@@ -3338,7 +3366,7 @@ export function ChatPage({
   const latestResearchRunId = useResearchRunStore((state) =>
     activeThreadId ? state.latestRunByThreadId[activeThreadId] : undefined,
   );
-  // Status, not the run: a run selector here re-rendered the page on every research delta.
+  // Select status, not the run, which would re-render the page on every research delta.
   const latestResearchRunStatus = useResearchRunStore((state) =>
     latestResearchRunId
       ? state.sessions[latestResearchRunId]?.run.status
@@ -3415,8 +3443,10 @@ export function ChatPage({
   const newChatIdentityBlankedRef = useRef<string | null>(null);
   if (search.new && activeThreadId === null) {
     newChatIdentityBlankedRef.current = search.new;
+  } else if (newChatIdentityBlankedRef.current !== search.new) {
+    newChatIdentityBlankedRef.current = null;
   }
-  // re-latch after every blank: a nonce whose chat was deleted while hidden comes back on a fresh thread.
+  // Re-latch after every blank: a nonce whose chat was deleted while hidden returns on a fresh thread.
   const newChatRef = useRef<{ nonce: string; threadId: string } | null>(null);
   if (search.new && activeThreadId && newChatIdentityBlankedRef.current === search.new) {
     newChatRef.current = { nonce: search.new, threadId: activeThreadId };
@@ -3538,7 +3568,7 @@ export function ChatPage({
   const modelDefaultAutoCompactPercent = useChatRuntimeStore((s) =>
     modelAutoCompactPercent(s, s.params.checkpoint),
   );
-  const chatMaxTokens = useChatRuntimeStore((s) => s.params.maxTokens);
+  const chatMaxTokens = useRunSettingsStore((s) => s.params.maxTokens);
   const reportedExternalWindow = useChatRuntimeStore((s) =>
     inferenceCheckpoint ? s.externalContextWindows[inferenceCheckpoint] : undefined,
   );
@@ -3635,11 +3665,11 @@ export function ChatPage({
     reasoningEffort,
     supportsReasoningOff,
   ]);
-  // Opening a chat that adopts its connected model keeps its restored pills, not fresh-pick defaults.
+  // A chat adopting its connected model keeps its restored pills, not fresh-pick defaults.
   const adoptedExternalCheckpointRef = useRef<string | null>(null);
   useEffect(() => {
     const selection = parseExternalModelId(inferenceCheckpoint);
-    // Consumed only by its own checkpoint: an adoption can land before this effect runs for the previous one.
+    // Consume only for its own checkpoint: adoption can precede this effect's run for the previous one.
     const adopted = adoptedExternalCheckpointRef.current === inferenceCheckpoint;
     if (adopted) adoptedExternalCheckpointRef.current = null;
     if (!selection) return;
@@ -3659,7 +3689,7 @@ export function ChatPage({
     );
     const state = useChatRuntimeStore.getState();
     const effortLevels = reasoningCaps.reasoningEffortLevels;
-    // Resolve with the pin: without it a resync put the provider default over the pinned level.
+    // Include the pin, or a resync puts the provider default over the pinned level.
     const pinnedEffort = externalReasoningTakesEffort(reasoningCaps)
       ? pinnedReasoningEffort(inferenceCheckpoint, effortLevels)
       : null;
@@ -3675,7 +3705,6 @@ export function ChatPage({
       restore: pinnedEffort === null,
       chosen: reasoningEffortSaved(),
     });
-    // Remember the chat's own level so clearing the pin can restore it.
     if (pinnedEffort && nextReasoningEffort !== state.reasoningEffort) {
       noteEffortDisplacedByPin(state.reasoningEffort);
     }
@@ -3700,8 +3729,7 @@ export function ChatPage({
     const supportsBuiltinWebFetch = providerSupportsBuiltinWebFetch(
       provider?.providerType,
     );
-    // Kimi's k2.6/k2.5 default to thinking enabled server-side, so the Think pill comes up clicked. Search stays
-    // off; the composer's mutual-exclusion handlers flip the two. Per https://platform.kimi.ai/docs/models.
+    // Kimi k2.6/k2.5 think by default: Think on, Search off (exclusive). https://platform.kimi.ai/docs/models
     const isKimi =
       !adopted &&
       kimiSearchExcludesThinking(provider?.providerType, selection.modelId);
@@ -3709,13 +3737,11 @@ export function ChatPage({
     const adoptedThinking = adopted
       ? (threadScopedOverride("reasoningEnabled") ?? state.reasoningEnabled)
       : state.reasoningEnabled;
-    // Web search on by default only for Anthropic and OpenAI, both with structured citations.
-    // OpenRouter and Kimi work on opt-in but are less reliable.
     const searchOnByDefault =
       supportsBuiltinWebSearch &&
       (provider?.providerType === "anthropic" ||
         provider?.providerType === "openai");
-    // Open chat's pills, then New chat's remembered ones; else a model switch reverts to global.
+    // Prefer the open chat's pills, then New chat's remembered ones, or a model switch reverts to global.
     const storedToolsEnabled =
       threadScopedOverride("toolsEnabled") ??
       rememberedModelPill("toolsEnabled", inferenceCheckpoint) ??
@@ -3728,8 +3754,7 @@ export function ChatPage({
       threadScopedOverride("webFetchToolsEnabled") ??
       rememberedModelPill("webFetchToolsEnabled", inferenceCheckpoint) ??
       loadOptionalBool(CHAT_WEB_FETCH_TOOLS_ENABLED_KEY);
-    // Unsloth runs Search and Code itself for any capable provider, so a self-hosted connection has no
-    // hosted flag to key off; keying on those alone dropped the saved preference.
+    // Studio runs Search and Code for capable providers, so keying on hosted flags alone drops saved preferences.
     const supportsStudioToolsHere =
       providerModelSupportsStudioTools(
         provider?.providerType,
@@ -3775,16 +3800,14 @@ export function ChatPage({
       supportsBuiltinWebFetch,
       toolsEnabled: nextToolsEnabled,
       codeToolsEnabled: canRunCode ? (storedCodeToolsEnabled ?? false) : false,
-      // Default Fetch off (Anthropic bills per fetch); deliberate opt-in.
+      // Fetch defaults off because Anthropic bills per fetch.
       webFetchToolsEnabled: supportsBuiltinWebFetch
         ? (storedWebFetchToolsEnabled ?? false)
         : false,
     });
-    // Reruns once settings hydrate: this normalization reads the stored pills and clamps them to the
-    // model, and hydration refreshes what it reads, so it has to be applied last.
+    // settingsHydrated: this clamps stored pills to the model, so it must rerun after hydration.
   }, [externalProvidersForChat, inferenceCheckpoint, settingsHydrated]);
   useEffect(() => checkHardwareOnTyping(), []);
-  // Re-read media readiness on activation, load settle, eject, and after an image tool restores chat.
   useEffect(() => {
     let disposed = false;
     let controller: AbortController | null = null;
@@ -3825,10 +3848,7 @@ export function ChatPage({
       for (const unsubscribe of unsubscribers) unsubscribe();
     };
   }, [active]);
-  // Another tab can change the active model's pin (the pin store listens for the storage event),
-  // and the normalization above reads the pin through a getState helper without subscribing, so
-  // the composer kept the old level until a switch. Only the effort here: the pills and the rest
-  // of that block are not this one's to rerun.
+  // Another tab can change the pin, which the model-switch normalization doesn't subscribe to; rerun only effort.
   const activePinnedEffort = useModelReasoningEffortStore(
     (state) => state.effortByModel[inferenceCheckpoint],
   );
@@ -3859,8 +3879,7 @@ export function ChatPage({
       apiType: provider?.apiType,
     });
   }, [activePinnedEffort, externalProvidersForChat, inferenceCheckpoint]);
-  // A catalog that lands after selection refreshes only the stored reasoning fields (the effort shortcut reads them),
-  // never the selection defaults above, so a chosen effort and the pills survive the refresh.
+  // A late catalog refreshes only reasoning fields, so chosen effort and pills survive.
   const modelCatalogChange = useSyncExternalStore(
     subscribeModelCatalog,
     modelCatalogVersion,
@@ -4051,8 +4070,25 @@ export function ChatPage({
       setIncognito(false);
     }
   }, [view, incognito, setIncognito]);
+  useEffect(() => {
+    if (view.mode !== "single" || view.threadId || !activeThreadId) return;
+    // While a new chat opens, the last one's id can still be set.
+    if (view.newThreadNonce && view.newThreadNonce !== newChatRef.current?.nonce) return;
+    if (isThreadIncognito(activeThreadId)) setIncognito(true);
+  }, [activeThreadId, setIncognito, view]);
+  // Once per open: a temporary chat with no address gets a new-chat one, unless a link or preview uses the URL.
+  const openedRef = useRef(false);
+  useEffect(() => {
+    if (!active || openedRef.current) return;
+    openedRef.current = true;
+    const { new: draft, thread, compare, project, live } = search;
+    const taken = draft || thread || compare || project || live || runConfigInbox.getSnapshot();
+    if (incognito && !taken) {
+      void navigate({ to: "/chat", search: { new: createThreadNonce() }, replace: true });
+    }
+  }, [active, incognito, navigate, search]);
 
-  // A comparison first renders with the last chat's tabs, whose pages must not be drawn in both panels.
+  // A comparison first renders with the last chat's tabs, which must not be drawn in both panels.
   const browserOpen = useBrowserStore(
     (state) => state.open && (view.mode !== "compare" || state.chat === `compare:${view.pairId}`),
   );
@@ -4070,8 +4106,7 @@ export function ChatPage({
         ? `compare:${view.pairId}`
         : `project:${view.projectId}`;
 
-  // Bare /chat has no nonce. Give each draft a private drop target and
-  // carry it over as soon as history assigns an ID, even before navigation.
+  // Bare /chat has no nonce: give the draft a private drop target and carry it to its new ID.
   const implicitDropTarget = useRef<string | null>(null);
   if (view.mode === "single" && !search.thread && !view.newThreadNonce) {
     if (!view.threadId) {
@@ -4111,7 +4146,7 @@ export function ChatPage({
   const baseAttachmentTargetKey =
     keptBaseViewRef.current?.attachmentTargetKey ?? nativeAttachmentTargetKey;
   const baseBackgrounded = view.mode === "compare";
-  // Sidebar rows, links and Back reach compare without enterCompare; the hidden chat is not the open one.
+  // Sidebar, links and Back reach compare without enterCompare; the hidden chat must not stay active.
   const comparePairId = view.mode === "compare" ? view.pairId : null;
   useLayoutEffect(() => {
     if (!active || comparePairId === null) return;
@@ -4120,7 +4155,7 @@ export function ChatPage({
     store.setContextUsage(null);
   }, [active, comparePairId]);
 
-  // Keyed by project, not a boolean: the hoisted provider is not remounted on project change.
+  // Keyed by project, not boolean: the hoisted provider is not remounted on project change.
   const projectLandingId =
     baseView?.mode === "project" ? baseView.projectId : null;
   const [projectRuntimeReadyFor, setProjectRuntimeReadyFor] = useState<
@@ -4190,20 +4225,17 @@ export function ChatPage({
           : activeThreadId
         : null;
   useEffect(() => {
-    // Temporary export creates the row before attachments and messages are
-    // saved. Wait for saveTemporaryChat to clear incognito on success.
+    // Temporary export creates the row before its messages; wait for incognito to clear.
     if (!active || incognito || !unroutedThreadId) return;
     let routed = false;
     const routeToThread = () => {
       if (routed) return;
       routed = true;
-      // Storage confirmed this ID even if it still has the assistant's local
-      // prefix. Keep the paired editor mounted when the URL becomes explicit.
+      // Storage confirmed this ID, even if local-prefixed; keep the paired editor mounted.
       if (previewScopeRef.current?.threadId === null) {
         previewScopeRef.current = { ...previewScopeRef.current, threadId: unroutedThreadId };
       }
-      // Native drops can finish registering after the URL changes. Keep this
-      // draft's unique target so both callbacks and the composer use it.
+      // Native drops can register after the URL changes, so keep this draft's unique target.
       if (view.mode === "single" && !view.threadId) {
         nativeAttachmentScopesByThread.current.set(unroutedThreadId, nativeAttachmentTargetKey);
       }
@@ -4213,8 +4245,7 @@ export function ChatPage({
         replace: true,
       });
     };
-    // A code execution container can create a thread before the first send.
-    // Wait for a message write, including a save that finished before mount.
+    // A code execution container can create a thread before the first send, so wait for a message.
     const unsubscribe = subscribeChatHistoryUpdated(({ savedMessageThreadId }) => {
       if (savedMessageThreadId === unroutedThreadId) routeToThread();
     });
@@ -4268,8 +4299,7 @@ export function ChatPage({
           ? `single:${projectChatShownId}`
           : `project:${view.projectId}:${projectNewThreadNonce}`
         : artifactViewKey;
-  // Each chat keeps its own browser tabs, so a run in another chat keeps its page. A new chat's key
-  // changes on its first save, and its tabs go with it.
+  // Browser tabs are per chat, so another chat's run keeps its page; a new chat's tabs move with its first save.
   const unsavedChatKey =
     view.mode === "single"
       ? `single:${view.newThreadNonce ?? "new"}`
@@ -4312,13 +4342,12 @@ export function ChatPage({
       const { engramStaged, ...selection } = pick;
       const stagePick = ++stagePickRef.current;
       let wantManagerStaging = wantsDownloadManagerStaging(selection);
-      // A table the load would fetch itself downloads like a fresh pick; once staged, it loads.
-      // Adopt-only opens download nothing.
+      // An Engram table the load would fetch downloads like a fresh pick; adopt-only opens download nothing.
       if (!wantManagerStaging && !engramStaged && !selection.adoptOnly) {
         const intentBefore = readModelLoadEpochs().intent;
         const userPicksBefore = userPickCountRef.current;
         wantManagerStaging = await engramSwitchNeedsDownload(selection);
-        // Any later pick supersedes this one, a no-op reselect of the loaded model included.
+        // Any later pick supersedes this one, including reselecting the loaded model.
         if (
           stagePickRef.current !== stagePick ||
           userPickCountRef.current !== userPicksBefore ||
@@ -4353,7 +4382,6 @@ export function ChatPage({
             engramPrecision: stagedEngramPrecision(selection),
             expectedBytes: selection.expectedBytes ?? 0,
             presentation: selection.downloadPresentation,
-            // Handed over so one start makes one toast.
             callerToast: {
               title: translate("chatPage.toast.downloadingInBackground"),
               description:
@@ -4427,7 +4455,7 @@ export function ChatPage({
     },
     [stageOrLoad, readModelLoadEpochs],
   );
-  // Finished while Chat was hidden: decided on the next show, and loaded only in the chat that picked it.
+  // A download finished while Chat was hidden is decided on next show, loading only in the chat that picked it.
   const heldHubAutoLoadRef = useRef<PendingHubAutoLoad | null>(null);
   const replayingHubAutoLoadRef = useRef<PendingHubAutoLoad | null>(null);
   useEffect(
@@ -4442,7 +4470,7 @@ export function ChatPage({
   useEffect(() => {
     hubShownRef.current = { active, key: hubChatKey };
   }, [active, hubChatKey]);
-  // Nothing polls /status, so sync it first: an API client may have replaced the origin model meanwhile.
+  // Nothing polls /status, so sync first: an API client may have replaced the origin model.
   const replayHubAutoLoad = useCallback(
     async (pending: PendingHubAutoLoad) => {
       const picks = userPickCountRef.current;
@@ -4528,12 +4556,11 @@ export function ChatPage({
         engramPrecision: stagedEngramPrecision(pending.selection),
         expectedBytes: pending.selection.expectedBytes ?? 0,
         presentation: pending.selection.downloadPresentation,
-        // Notice-only: the toast was removed and must not return on an HTTP start or once notices are spent.
+        // Notice-only: the removed toast must not return on an HTTP start or once notices are spent.
         callerToast: {
           title: translate("chatPage.toast.downloadingModel"),
           description: translate("chatPage.toast.downloadingModelDescription"),
           noticeOnly: true,
-          // A raise still in flight would promise an auto-load that onComplete then refuses.
           stillValid: () => chatContextKeyRef.current === pending.contextKey,
         },
       });
@@ -4542,7 +4569,7 @@ export function ChatPage({
         return;
       }
       if (outcome === "conflict") {
-        // Keep pendingHubAutoLoad bound so cleanup does not wipe the conflict requestStart recorded.
+        // Keep pendingHubAutoLoad bound, or cleanup wipes the conflict requestStart recorded.
         toast.info(translate("chatPage.toast.resumeFromModels"), {
           description:
             translate("chatPage.toast.resumeFromModelsDescription"),
@@ -4562,7 +4589,6 @@ export function ChatPage({
       dismissStartToast(pendingKey);
     };
   }, [pendingHubAutoLoad]);
-  // Thread/project switches keep the pathname, so neither sweep above runs.
   useEffect(() => {
     return () => {
       const pendingKey = pendingAutoLoadKeyRef.current;
@@ -4631,7 +4657,7 @@ export function ChatPage({
     [nativeAttachmentTargetKey],
   );
   const nativeModelDropState = useNativeModelDrop({
-    // Stay enabled in compare and refuse drops out loud; disabling made them vanish silently.
+    // Stay enabled in compare to refuse drops aloud; disabling makes them vanish silently.
     enabled: active,
     dropsUnsupportedReason:
       view.mode === "compare"
@@ -4649,7 +4675,7 @@ export function ChatPage({
     onAttachVideo: handleNativeVideoDrop,
   });
 
-  // Every user pick, staged and no-op included: an automatic switch dispatched earlier must not land after it.
+  // Counts every user pick, staged and no-op too, so earlier automatic switches can't land after it.
   const localPicksInFlightRef = useRef(0);
   const noticeOpenKey =
     active && view.mode === "single"
@@ -4669,7 +4695,6 @@ export function ChatPage({
   const handleCheckpointChange = useCallback(
     (
       value: string,
-      // Partial: the switch-back carries only what the resolver cannot recover.
       meta?: Partial<ModelSelectorChangeMeta> & {
         adoptOnly?: boolean;
         stillWanted?: () => boolean;
@@ -4680,7 +4705,7 @@ export function ChatPage({
       const currentVariant = store.activeGgufVariant;
       if (!meta?.adoptOnly) userPickCountRef.current += 1;
       if (!value) return;
-      // NPU has no adopt path: loadNpuModel always reaches /load. An external switch would cancel a load.
+      // NPU has no adopt path and always loads; an external switch would cancel a load.
       if (
         meta?.adoptOnly &&
         (isNpuModelId(value) ||
@@ -4692,7 +4717,7 @@ export function ChatPage({
         return;
       }
       setPendingHubAutoLoad(null);
-      // Opening a chat adopts and is not a pick. Recorded before any await, so a save meanwhile moves it.
+      // Record the picking chat before any await, so a save meanwhile moves it; adoption is not a pick.
       if (!meta?.adoptOnly) {
         heldHubAutoLoadRef.current = null;
         hubPickChatRef.current = hubChatKey;
@@ -4705,7 +4730,7 @@ export function ChatPage({
         (meta?.ggufVariant ?? null) === (currentVariant ?? null);
       if (isSameLoadedModel && !meta?.forceReload) {
         if (!isExternalSelection) return;
-        // With only a preflight in flight, invalidate it here even though no loading flag is published.
+        // Invalidate a preflight-only run here; it publishes no loading flag.
         if (!isActiveModelLoad) {
           invalidatePendingModelSelection();
           return;
@@ -4721,23 +4746,20 @@ export function ChatPage({
       if (isExternalSelection) {
         const externalIntentId = invalidatePendingModelSelection();
         let externalCapabilityPatch: Partial<ReturnType<typeof useChatRuntimeStore.getState>> | null = null;
-        // Stop a local load in flight: it pins modelLoading and its completion would overwrite these
-        // capability fields. Invalidate first so a preflight-parked run yields.
+        // Stop an in-flight local load or it overwrites these fields; invalidate first so a parked preflight yields.
         if (isActiveModelLoad) {
           void cancelLoadingForReplacement(externalIntentId).then((stopped) => {
             if (!isModelSelectionIntentCurrent(externalIntentId)) return;
             if (!stopped) {
-              // Backend state is uncertain after a failed stop, so drop the rollback marker.
               discardExternalReplacement(externalIntentId);
               return;
             }
             restoreConfigForExternalReplacement(externalIntentId);
-            // The cancelled run may have cleared the checkpoint; put the external pick back.
             const live = useChatRuntimeStore.getState();
             if (live.params.checkpoint !== value) {
               live.setCheckpoint(value, null, { pickedInChat: store.chatOwnsModel });
             }
-            // Cancellation can finish after clearCheckpoint; reapply the full external capability state.
+            // Cancellation can finish after clearCheckpoint, so reapply the external capability state.
             if (externalCapabilityPatch) {
               useChatRuntimeStore.setState(externalCapabilityPatch);
             }
@@ -4779,7 +4801,6 @@ export function ChatPage({
         if (pinnedEffort && nextReasoningEffort !== store.reasoningEffort) {
           noteEffortDisplacedByPin(store.reasoningEffort);
         }
-        // Clear the cached router pick unless staying on openrouter/free, or the chip keeps a stale suffix.
         const stillOnOpenRouterFree =
           selectedProvider?.providerType === "openrouter" &&
           selectedExternal?.modelId === "openrouter/free";
@@ -4806,8 +4827,6 @@ export function ChatPage({
         const supportsBuiltinWebFetch = providerSupportsBuiltinWebFetch(
           selectedProvider?.providerType,
         );
-        // See sibling useEffect: Kimi's k2.x default to thinking enabled. Search stays off; the
-        // composer's mutual exclusion flips them.
         const isKimi =
           !meta?.adoptOnly &&
           kimiSearchExcludesThinking(
@@ -4815,10 +4834,11 @@ export function ChatPage({
             selectedExternal?.modelId,
           );
         adoptedExternalCheckpointRef.current = meta?.adoptOnly ? value : null;
+        // Read again: `store` predates the model change, which gives the chat its own Thinking back.
+        const { reasoningEnabled: liveThinking } = useChatRuntimeStore.getState();
         const adoptedThinking = meta?.adoptOnly
-          ? (threadScopedOverride("reasoningEnabled") ?? store.reasoningEnabled)
-          : store.reasoningEnabled;
-        // Mirror of sibling useEffect: Anthropic/OpenAI get Search on by default; others stay off.
+          ? (threadScopedOverride("reasoningEnabled") ?? liveThinking)
+          : liveThinking;
         const searchOnByDefault =
           supportsBuiltinWebSearch &&
           (selectedProvider?.providerType === "anthropic" ||
@@ -4857,7 +4877,6 @@ export function ChatPage({
           ...loadedContextFields(null),
           activeNativePathToken: null,
           activeNativePathExpiresAtMs: null,
-          // Clear previous-model counters, including per-thread copies, or stale stats show.
           contextUsage: null,
           contextUsageByThreadId: {},
           supportsReasoning: reasoningCaps.supportsReasoning,
@@ -4897,7 +4916,6 @@ export function ChatPage({
       if (userPick) localPicksInFlightRef.current += 1;
       const picksAtStart = userPickCountRef.current;
       const intentAtStart = readModelLoadEpochs().intent;
-      // Settings saved from another client live only on the server; started now to overlap the thread reads.
       const pickConfig =
         meta?.config || meta?.adoptOnly
           ? null
@@ -5043,7 +5061,7 @@ export function ChatPage({
       const activeLoadId = runtime.activeLoadId;
       const nativeToken = runtime.activeNativePathToken;
       const nativeExpiry = runtime.activeNativePathExpiresAtMs;
-      // Native path tokens expire on the desktop host; an expired one fails opaquely, so re-select.
+      // Expired native path tokens fail opaquely, so ask to re-select.
       if (nativeToken && nativeExpiry != null && Date.now() >= nativeExpiry) {
         toast.error(translate("chatPage.toast.modelAccessExpired"), {
           description: translate("chatPage.toast.modelAccessExpiredDescription"),
@@ -5094,7 +5112,6 @@ export function ChatPage({
     [ejectModel],
   );
 
-  // Pinned open for tour steps so a stray click cannot dismiss it.
   const openModelSelector = useCallback(() => {
     if (!composerModelChipShown()) return;
     setModelSelectorLocked(true);
@@ -5127,25 +5144,19 @@ export function ChatPage({
     [setSettingsOpen],
   );
 
-  // Compare drops the header pickers, so the chord would toggle state nothing renders.
   const headerPickersShown = active && view.mode !== "compare";
-  // This page stays mounted under a dialog, so `enabled` still says yes while the header is inert; without a
-  // press-time check the chord opens a popover on the covered surface. Backgrounded, not "not in the foreground":
-  // an unrendered layout is not a covered one. A claim, so a covered press still reaches the dialog.
+  // Press-time check: under a dialog `enabled` stays true; a claim lets covered presses reach the dialog.
   const chatUncovered = () => !isSurfaceBackgrounded(COMPOSER_INPUT_SELECTOR);
   useShortcut("openModelPicker", toggleModelSelector, {
     enabled: headerPickersShown,
     claims: chatUncovered,
   });
-  // The same condition the switcher renders by, so the chord cannot open a control that is not there.
   const projectSwitcherShown = headerPickersShown && Boolean(currentProjectId);
   useShortcut("openProjectPicker", () => setProjectPickerOpen(true), {
     enabled: projectSwitcherShown,
     claims: chatUncovered,
   });
-  // A picker left open would come back on the next visit as a ghost. Off-route is one way to leave it (this page
-  // stays mounted), and so is entering Compare or a standalone chat taking the project away. Adjusted during
-  // render, as React prescribes for derived state.
+  // Close a hidden picker, or it reappears later; adjusted during render on purpose.
   if (!projectSwitcherShown && projectPickerOpen) {
     setProjectPickerOpen(false);
   }
@@ -5154,7 +5165,7 @@ export function ChatPage({
     (delta: number, wrap: boolean) => {
       const state = useChatRuntimeStore.getState();
       const levels = state.reasoningEffortLevels;
-      // enable_thinking models keep levels populated but drop the effort; same test as the effort menu.
+      // enable_thinking models keep levels populated but drop the effort; matches the effort menu.
       const isEffort =
         state.reasoningStyle === "reasoning_effort" ||
         state.reasoningStyle === "enable_thinking_effort";
@@ -5167,7 +5178,6 @@ export function ChatPage({
           ? state.reasoningEffort
           : (state.reasoningEffortDefault ?? state.reasoningEffort),
       );
-      // The level in force may be gone after a load (indexOf -1); the first press picks the lowest.
       if (current === -1) {
         state.setReasoningEffort(levels[0]);
         return;
@@ -5205,7 +5215,6 @@ export function ChatPage({
     if (isMobile) setEditorPreviewOpen(true);
     else useBrowserStore.getState().openInternal("editor");
   }, [active, search.live, isMobile]);
-  // The tour hold is never persisted, so a tour cannot rewrite the user's pin.
   const showSidebarForTour = holdSidebarPinned;
   const restoreSidebarAfterTour = releaseSidebarPinned;
 
@@ -5223,10 +5232,8 @@ export function ChatPage({
   }, [currentProjectId, navigate, search]);
 
   const exitCompare = useCallback(() => {
-    // the composer and menu exit paths rely on the last non-compare view.
     const saved = viewBeforeCompareRef.current ?? lastNonCompareViewRef.current;
     if (!saved?.thread && !saved?.project) applyTemporaryChatDefault();
-    // direct compare URLs have no saved view, so return to a fresh chat.
     if (!saved) {
       navigate({ to: "/chat" });
       return;
@@ -5256,7 +5263,7 @@ export function ChatPage({
             ) ??
             estimateBranch(branch);
           if (!usage) return;
-          // key usage by the restored thread because this read can outlast a thread switch.
+          // Key usage by the restored thread: this read can outlast a thread switch.
           store.setThreadContextUsage(threadId, usage);
           if (store.activeThreadId === threadId) {
             store.setContextUsage(usage);
@@ -5297,7 +5304,6 @@ export function ChatPage({
         )
         .flatMap((provider) =>
           provider.models.map((model) => {
-            // OpenRouter free router: show `openrouter:<chosen>` minus `/free` and the org prefix.
             let displayName = connectionModelLabel(
               provider.providerType,
               model,
@@ -5331,7 +5337,6 @@ export function ChatPage({
       modelNamesVersion,
     ],
   );
-  // An unticked model looks like a withdrawn one; the connection's cached catalog tells them apart.
   const externalConnections = useMemo<ExternalConnectionRef[]>(
     () =>
       connectionsEnabled
@@ -5401,8 +5406,7 @@ export function ChatPage({
       eject: handleEject,
       ejectAll: () => void ejectAllModels(),
       externalConnections,
-      // Chat has no header picker: the shortcut, tour and Hub's Run open this one.
-      // Not under Compare, whose hidden base view keeps this composer mounted.
+      // Also opened by shortcut, tour and Hub Run; not in Compare, whose hidden view stays mounted.
       open:
         active &&
         view.mode !== "compare" &&
@@ -5456,8 +5460,7 @@ export function ChatPage({
     [models, loraModels, externalModels],
   );
 
-  // Pass the row metadata as the picker does: local/fine-tuned rows are in no list, so the bare id
-  // loads with different arguments.
+  // Pass row metadata like the picker does, or local and fine-tuned rows load with different arguments.
   const handleSwitchBackToChatModel = useCallback(
     (target: ChatModelSwitchTarget) => {
       handleCheckpointChange(
@@ -5467,7 +5470,7 @@ export function ChatPage({
     },
     [handleCheckpointChange, loraModels],
   );
-  // Opening a chat may only take a slot that already serves its model as is: a reload stays a click.
+  // Opening a chat only adopts an already-serving model; a reload needs a click.
   const handleAutoSwitchToChatModel = useCallback(
     (target: ChatModelSwitchTarget, stillWanted: () => boolean) => {
       const picks = picksAtOpenRef.current;
@@ -5555,7 +5558,7 @@ export function ChatPage({
   useEffect(() => {
     if (getTrainingCompareHandoff()) return;
     const controller = new AbortController();
-    // Models and status only: a hanging LoRA scan would empty the picker via Promise.all.
+    // Skip LoRAs: a hanging scan would empty the picker via Promise.all.
     void refresh({
       includeLoras: false,
       signal: controller.signal,
@@ -5578,7 +5581,6 @@ export function ChatPage({
   }, [active, modelSelectorOpen, refreshDeferredModelInventories]);
 
   useEffect(() => {
-    // ChatPage no longer remounts on navigation, so re-check the handoff on return.
     if (!active) return;
     const handoff = getTrainingCompareHandoff();
     if (!handoff) return;
@@ -5611,7 +5613,7 @@ export function ChatPage({
             ...selection,
             ...(hasAppliedConfig ? { keepSpeculative: true } : {}),
             previousConfig,
-            // The runtime mirror carries no launch flags, so /load has nothing to inherit them from.
+            // The runtime mirror carries no launch flags for /load to inherit.
             ...(remembered ? { config: remembered } : {}),
           });
         };
@@ -5801,7 +5803,6 @@ export function ChatPage({
 
   return (
     <ChatActiveContext.Provider value={active}>
-    {/* Before adoption sets handoffOwnsPicker, the pending request is what holds the picker open. */}
     <ChatComposerFocusableContext.Provider
       value={modelConfigRequest === null && !handoffOwnsPicker}
     >
@@ -5809,7 +5810,7 @@ export function ChatPage({
     <div data-chat-page-root="" className="relative flex min-h-0 min-w-0 flex-1 basis-0 overflow-hidden bg-background">
       {/* Portaled surfaces escape the hidden wrapper, so gate them on `active`. */}
       {active && <GuidedTour {...tour.tourProps} />}
-      {/* One app-level mount driven by global state, or Compare's composers each render a copy. */}
+      {/* Mount once here, or each Compare composer renders a copy. */}
       {active && <BypassPermissionsConfirmDialog />}
       {active && <RootSandboxSetupDialog />}
       <AppsPageShortcut />
@@ -5824,13 +5825,13 @@ export function ChatPage({
           <div
             aria-hidden
             data-side-panel-inset=""
-            className="chat-header-fade pointer-events-none absolute left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] top-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-height,48px))] z-20 h-6 bg-gradient-to-b from-background to-transparent"
+            className="chat-header-fade pointer-events-none absolute left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] top-[var(--studio-content-top-inset,0px)] z-20 h-[calc(var(--studio-chat-header-height,48px)+var(--chat-header-fade-tail))]"
           />
         )}
         <div
           data-side-panel-inset=""
           className={cn(
-            "pointer-events-none absolute top-[var(--studio-content-top-inset,0px)] left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] z-40 flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start bg-background pt-[var(--studio-chat-header-padding-top,11px)] pr-[calc(max(0px,var(--studio-top-bar-end)-var(--thread-scrollbar-gutter,10px))+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
+            "pointer-events-none absolute top-[var(--studio-content-top-inset,0px)] left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] z-40 flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start pt-[var(--studio-chat-header-padding-top,11px)] pr-[calc(max(0px,var(--studio-top-bar-end)-var(--thread-scrollbar-gutter,10px))+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
             isMobile
               ? "pl-12"
               : pinned
@@ -5838,9 +5839,8 @@ export function ChatPage({
                 : isTauri
                   ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
                   : "pl-[calc(0.5rem*var(--ui-space-scale,1)+max(0px,var(--studio-mac-traffic-light-inset,0px)-var(--sidebar-width-icon,3rem)))]",
-            activityDocked && "bg-transparent",
             view.mode === "compare" &&
-              "right-[var(--thread-scrollbar-gutter,10px)] left-auto w-auto bg-transparent pl-0",
+              "right-[var(--thread-scrollbar-gutter,10px)] left-auto w-auto pl-0",
           )}
         >
           <div data-wallpaper-chrome-controls="" data-chat-model-controls="" className={cn("group/chat-model-controls pointer-events-auto flex min-w-0 items-center gap-1", activityDocked && "max-w-[45%]")}>
@@ -5865,7 +5865,6 @@ export function ChatPage({
             {view.mode === "single" && !currentProjectId && !incognito && (
               <ChatTitleMenu threadId={activeThreadId} />
             )}
-            {/* Beside the title, so the portraits read as part of it. */}
             {view.mode === "single" && !currentProjectId ? (
               <CastChip
                 threadId={activeThreadId}
@@ -6011,11 +6010,7 @@ export function ChatPage({
           </div>
         </div>
 
-        {/* One provider shared by the project and single views, never keyed on thread / nonce / project,
-            so switching between them reattaches the live run instead of remounting the runtime and
-            aborting generation (#8908). Any key here brings the bug back. Compare renders as a
-            sibling so it hides this rather than unmounting it, since ComparePane builds its own
-            providers and nesting throws. */}
+        {/* One provider shared by both views: never key it (remounting aborts generation, #8908); keep Compare a sibling, as nesting throws. */}
         <LibraryAttachmentTargetContext.Provider value={active ? shownChatKey : null}>
         {baseView ? (
           <div
@@ -6067,7 +6062,7 @@ export function ChatPage({
                     >
                       {contextMeterHost && active && !baseBackgrounded && createPortal(
                         <LiveContextUsageBar
-                          // Keyed like the adapter's run (resolvedThreadId || "__default"), local ids included.
+                          // Keyed like the adapter's run (resolvedThreadId || "__default").
                           liveThreadKey={activeThreadId ?? "__default"}
                           key={JSON.stringify([activeThreadId, inferenceCheckpoint])}
                           renderPanel={(renderUsage) => (
@@ -6105,7 +6100,7 @@ export function ChatPage({
                           cached={usageRows.cached}
                           cacheWrites={usageRows.cacheWrites}
                           promptTokens={usageRows.promptTokens}
-                          // A tool turn's completionTokens sums every pass; the context holds only the last one.
+                          // A tool turn's completionTokens sums every pass; the context holds only the last.
                           completionTokens={usageRows.completionTokens}
                           compactionCount={compactionCount}
                           isMlx={isServedByMlx(
@@ -6130,8 +6125,7 @@ export function ChatPage({
                               ? contextBreakdown
                               : null
                           }
-                          // The 30px of the header's icon buttons: the 33px control height centred them
-                          // on a half pixel, which WebKit snaps a pixel low.
+                          // 30px like header buttons; 33px centres on a half pixel, which WebKit snaps low.
                           className="h-[calc(30px*var(--ui-space-scale,1))]"
                         />,
                         contextMeterHost,
@@ -6182,9 +6176,11 @@ export function ChatPage({
             cancelPaneModelLoad={cancelLoading}
           />
         ) : null}
-        <SideChatHost active={active} />
+        <SideChatHost active={active} projectId={view.projectId} />
         </LibraryAttachmentTargetContext.Provider>
-        {showBrowserOverlay ? <BrowserOverlay allowFullView={!projectOverview} /> : null}
+        {showBrowserOverlay && !(isMobile && hasConversationLayout) ? (
+          <BrowserOverlay allowFullView={!projectOverview} />
+        ) : null}
         {active && isMobile && view.mode === "single" && editorPreviewOpen ? (
           <Sheet open onOpenChange={(open) => { if (!open) closeEditorPreview(); }}>
             <SheetContent
@@ -6201,6 +6197,7 @@ export function ChatPage({
         ) : null}
       </div>
 
+      <ChatProjectScopeContext.Provider value={view.projectId ?? null}>
       <ChatSettingsPanel
         open={runSettingsOpen}
         chatKey={nativeAttachmentTargetKey}
@@ -6257,6 +6254,7 @@ export function ChatPage({
         }}
         externalProviderType={activeExternalProviderType}
       />
+      </ChatProjectScopeContext.Provider>
       {panelToggle ? (
         <div
           data-wallpaper-chrome-controls=""

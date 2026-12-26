@@ -16,7 +16,6 @@ import { type FC, useCallback, useEffect, useRef } from "react";
 
 export const AutoReadAloud: FC = () => {
   const aui = useAui();
-  // False for the single chat kept mounted behind Compare or off-route.
   const active = useChatActive();
   const pendingRef = useRef(false);
   const lastSpokenRef = useRef<string | null>(null);
@@ -28,7 +27,6 @@ export const AutoReadAloud: FC = () => {
   const lastStatus = useAuiState(
     ({ thread }) => thread.messages.at(-1)?.status?.type,
   );
-  // A character chat can read its replies aloud with the global setting off.
   const autoReads = useCallback(
     () =>
       useVoiceSettingsStore.getState().autoReadAloud ||
@@ -36,7 +34,7 @@ export const AutoReadAloud: FC = () => {
     [aui],
   );
 
-  // runEnd can fire before the final status lands; the effect below retries then.
+  // runEnd may precede final status; effect retries.
   const resolvePending = useCallback(() => {
     if (!pendingRef.current) return;
     const thread = aui.thread();
@@ -80,7 +78,7 @@ export const AutoReadAloud: FC = () => {
     if (!active || loading || !remoteId || scheduledPending !== remoteId) return;
     const thread = aui.thread();
     const state = thread.getState();
-    // A new runtime starts empty before its history adapter enters the loading state.
+    // A new runtime is empty before its history starts loading.
     if (state.messages.length === 0) return;
     const decision = decideAutoRead(state.messages);
     if (decision.kind === "wait") return;
@@ -105,11 +103,11 @@ export const AutoReadAloud: FC = () => {
     try {
       speakAutomatically(() => thread.message({ id: decision.messageId }).speak());
     } catch {
-      // Keep the manual Read aloud action available when speech cannot start.
+      // Manual Read aloud still works.
     }
   }, [active, aui, lastId, lastStatus, loading, remoteId, scheduledPending]);
 
-  // The old thread's runtime stays alive, so its playback would overlap the next chat's.
+  // The old thread's runtime stays alive, so its speech would overlap the next chat's.
   useEffect(() => {
     let bound: ReturnType<AssistantRuntime["threads"]["getById"]> | null = null;
     try {

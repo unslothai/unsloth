@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Compiled GGUF dequant accelerator: install, reversibility and kill-switch, run on CPU."""
-
 from __future__ import annotations
 
 import logging
@@ -17,7 +15,6 @@ from core.inference import diffusion_gguf_compile as gc  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def _clean():
-    # Always start and end from a clean, unpatched state so tests do not leak the process-wide patch into each other.
     from core.inference import diffusion_gguf_exact as ex
 
     gc.uninstall_all()
@@ -71,7 +68,7 @@ def test_uninstall_all(monkeypatch):
 def _inductor_error():
     from torch._inductor.exc import InductorError
 
-    # What #9897 raised: Triton's driver build (clang-cl on hip_utils.c) failed inside inductor's codegen.
+    # #9897: Triton's driver build (clang-cl on hip_utils.c) failed inside inductor codegen.
     import subprocess
     return InductorError(subprocess.CalledProcessError(1, ["clang-cl.exe", "hip_utils.c"]), None)
 
@@ -112,7 +109,7 @@ def test_the_lazy_compile_sees_the_recorded_compile_config():
         guarded = gc._guard(compiled, lambda t: t, None)
 
         def render():
-            # A render context still carrying the training config (torch 2.12+ keeps config writes per context).
+            # torch 2.12+ keeps inductor config writes per context.
             torch._inductor.config.memory_planning = True
             guarded(torch.ones(1))
 
@@ -149,7 +146,6 @@ def test_installed_dequant_survives_a_failing_compile(monkeypatch):
     orig = gguf_utils.dequantize_gguf_tensor
     assert gc.install_compiled_dequant() is True
     plain = torch.arange(4, dtype = torch.float32)
-    # A non-GGUF tensor goes through the stock function unchanged, so this compares to the original exactly.
     assert torch.equal(gguf_utils.dequantize_gguf_tensor(plain), orig(plain))
     assert gc.compile_error().startswith("InductorError")
     gc.uninstall_all()
@@ -157,7 +153,7 @@ def test_installed_dequant_survives_a_failing_compile(monkeypatch):
 
 
 class TestGgufTrimmedDimsAreRestored:
-    """GGUF drops size-1 axes, so trimmed dims must be restored or diffusers refuses the shape check."""
+    """GGUF drops size-1 axes, and diffusers' shape check refuses the trimmed tensors."""
 
     @staticmethod
     def _model():
@@ -182,7 +178,6 @@ class TestGgufTrimmedDimsAreRestored:
         assert torch.equal(out["cap_pad_token"].flatten(), torch.arange(8, dtype = torch.float32))
 
     def test_a_tensor_of_the_wrong_size_is_left_alone(self):
-        """The guard must not rescue a genuinely wrong tensor: element count has to match."""
         import torch
 
         from core.inference.diffusion import _restore_gguf_trimmed_dims
@@ -193,21 +188,17 @@ class TestGgufTrimmedDimsAreRestored:
         assert tuple(out["cap_pad_token"].shape) == (7,)
 
     def test_a_transposed_tensor_is_left_alone(self):
-        """Same element count, but the expected shape is not the stored shape with 1s in front, so
-        this is a real mismatch and must still reach diffusers' error rather than be reshaped."""
         import torch
 
         from core.inference.diffusion import _restore_gguf_trimmed_dims
 
         model = self._model()
-        sd = {"proj.weight": torch.zeros(8, 4)}  # model wants (4, 8)
+        sd = {"proj.weight": torch.zeros(8, 4)}
         out = _restore_gguf_trimmed_dims(model, sd)
         assert tuple(out["proj.weight"].shape) == (8, 4)
 
     def test_the_shim_reaches_the_name_single_file_model_actually_calls(self):
-        """``single_file_model`` imports the loader at module level, so it holds its own reference.
-        Patching only the defining module leaves the real call site bound to the original, which is
-        exactly the way the first version of this fix silently did nothing on a live load."""
+        """single_file_model holds its own loader reference, so patching the defining module misses it."""
         import torch
 
         from diffusers.loaders import single_file_model as sfm
@@ -229,7 +220,6 @@ class TestGgufTrimmedDimsAreRestored:
             first = sfm.load_model_dict_into_meta
             _install_gguf_dim_restore(logging.getLogger("t"))
             assert sfm.load_model_dict_into_meta is first, "shim wrapped itself twice"
-            # Call through the module the loader really uses, not the one that defines it.
             sfm.load_model_dict_into_meta(self._model(), {"cap_pad_token": torch.zeros(8)})
             assert seen["shape"] == (1, 8)
         finally:

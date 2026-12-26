@@ -35,8 +35,7 @@ def _fresh(monkeypatch):
     dc._BUDGET[None] = GiB
     yield
     dc.clear_dequant_cache()
-    # Module-level sets outlive monkeypatch: a device left in _SEEN arms the global optimizer step hook
-    # for every later test in the worker.
+    # A device left in _SEEN arms the step hook.
     for name in (
         "_TRANSIENT",
         "_SEEN",

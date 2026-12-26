@@ -13,7 +13,6 @@ export type Locale = keyof typeof LOCALES;
 export type TranslationKey = MessageKey<typeof en>;
 
 const loadedMessages: Partial<Record<Locale, MessageTree>> = {};
-// English is always loaded; strings of lazily loaded surfaces join it when their module loads.
 Object.defineProperty(loadedMessages, "en", {
   enumerable: true,
   get: currentEnglishMessages,
@@ -66,10 +65,7 @@ const CHUNK_URL_PATTERN = /\bhttps?:\/\/[^\s"'`)]+/;
 
 let catalogRetryCount = 0;
 
-/**
- * Chrome, Edge and Firefox < 155 cache a failed module by URL, so retry with a one-off query.
- * The URL comes from the browser's error message; Safari gives none but re-requests itself.
- */
+/** Chrome, Edge and Firefox < 155 cache a failed module by URL, so retry with a new query. */
 export function catalogRetryUrl(
   error: unknown,
   previousUrl: string | null = null,
@@ -83,7 +79,7 @@ export function catalogRetryUrl(
   } catch {
     return null;
   }
-  // A preload failure names the stylesheet, not the module that wanted it.
+  // A preload failure names the stylesheet, not the module.
   if (url.pathname.endsWith(".css")) return null;
   catalogRetryCount += 1;
   url.searchParams.set(CATALOG_RETRY_PARAM, String(catalogRetryCount));
@@ -130,14 +126,13 @@ export function loadLocaleMessages(
       },
     )
     .finally(() => {
-      // Only if still ours: a timed-out load may already have been replaced by its retry.
+      // A timed-out load may already have been replaced by its retry.
       if (localeLoads.get(locale) === load) localeLoads.delete(locale);
     });
   localeLoads.set(locale, load);
   return load;
 }
 
-/** Drops a stalled load so the next pick retries; a newer attempt for this locale is never evicted. */
 export function forgetLocaleLoad(locale: Locale, load?: Promise<void>): void {
   if (load !== undefined && localeLoads.get(locale) !== load) return;
   localeLoads.delete(locale);
@@ -174,7 +169,7 @@ function interpolate(
 }
 
 function warnMissingEnglishMessage(key: string): void {
-  // Optional chain so translate() also works outside Vite (Node tooling).
+  // Optional chain: translate() also runs outside Vite.
   if (import.meta.env?.DEV) {
     console.warn(`[i18n] Missing English translation for key "${key}".`);
   }

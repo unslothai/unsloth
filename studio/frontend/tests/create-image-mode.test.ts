@@ -473,7 +473,7 @@ test("without an image model, Create image swaps the panel for the model picker"
   assert.doesNotMatch(picker, /<div className="create-image-picker">/);
   assert.match(
     picker,
-    /curatedRowLabelFor\(id, IMAGE_CATALOG, host, denseQuantSchemes\)/,
+    /curatedRowLabelFor\(id, IMAGE_CATALOG, host, denseQuantSchemes, slowRows\)/,
   );
   assert.match(picker, /bg-format-gguf/);
   assert.match(picker, /formatCompact\(choice\.totalParams\)/);

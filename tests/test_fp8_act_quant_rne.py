@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""act_quant's fp32 -> e4m3 store rounds once to nearest even (Triton 3.8 on sm89 rounded through fp16)."""
-
 import pytest
 import torch
 
@@ -22,7 +20,6 @@ def _e4m3_table():
 
 
 def tie_band_values():
-    """fp32 values at, just below and just above every e4m3 midpoint, both signs (|v| <= 448)."""
     _, vals = _e4m3_table()
     mids = ((vals[:-1] + vals[1:]) / 2).float()
     ulp = torch.nextafter(mids, torch.full_like(mids, float("inf"))) - mids
@@ -35,7 +32,6 @@ def tie_band_values():
 
 
 def oracle_e4m3_bytes(v32):
-    """Round-to-nearest-even of each fp32 value to e4m3fn, decided in fp64; returns the e4m3 bytes."""
     codes, vals = _e4m3_table()
     a = v32.double().abs()
     hi = torch.searchsorted(vals, a).clamp(max = len(vals) - 1)
@@ -60,7 +56,7 @@ def test_act_quant_rounds_once_to_nearest_even():
     rows = -(-v.numel() // per_row)
     body = torch.zeros(rows * per_row)
     body[: v.numel()] = v
-    # Column 0 holds 448 so every 128 block's scale is exactly 1 and the kernel stores x itself.
+    # 448 in column 0 makes every 128 block's scale 1, so the kernel stores x itself.
     x = torch.cat([torch.full((rows, 1), 448.0), body.view(rows, per_row)], dim = 1)
     y, s = act_quant(x.cuda(), 128)
     assert torch.all(s == 1)
@@ -73,7 +69,6 @@ def test_act_quant_rounds_once_to_nearest_even():
 
 
 def _tie_band_rows(K):
-    """tie_band_values() as fp32 rows of K with 448 first, so every per-row scale is exactly 1."""
     v = tie_band_values()
     per_row = K - 1
     rows = -(-v.numel() // per_row)
@@ -83,7 +78,6 @@ def _tie_band_rows(K):
 
 
 def _sm89_two_step_cast(v32):
-    """Triton < 3.9 on sm_89: fp32 -> fp16 toward zero, then fp16 -> e4m3 to nearest even."""
     h = v32.to(torch.float16)
     over = h.float().abs() > v32.abs()
     h = torch.where(over, h.view(torch.int16) - 1, h.view(torch.int16)).view(torch.float16)
@@ -102,10 +96,8 @@ def test_fp16_sticky_bit_makes_the_two_step_cast_round_once():
         wide.clamp(-448, 448),
         torch.tensor([0.0, 448.0, -448.0, 100.045, 2.0**-10, 2.0**-14]),
     ):
-        want = v.to(torch.float8_e4m3fn).view(torch.uint8)  # one round to nearest even
-        assert (
-            _sm89_two_step_cast(v) != want
-        ).any() or v.numel() < 10  # the defect exists without the fix
+        want = v.to(torch.float8_e4m3fn).view(torch.uint8)
+        assert (_sm89_two_step_cast(v) != want).any() or v.numel() < 10
         assert torch.equal(_sm89_two_step_cast(_fp16_sticky_bit(v)), want)
         assert torch.equal(_fp16_sticky_bit(v).to(torch.float8_e4m3fn).view(torch.uint8), want)
     assert torch.isnan(_fp16_sticky_bit(torch.tensor([float("nan")]))).all()
@@ -142,7 +134,6 @@ def test_rowwise_direct_quantizer_rounds_once_to_nearest_even(K):
     want = oracle_e4m3_bytes(v)
     got = y.view(torch.uint8).cpu()[:, 1:].reshape(-1)[: v.numel()]
     assert (got != want).sum().item() == 0
-    # The compiled per-row quantizer (the branch the direct path stands in for) rounds the same way.
     torch._dynamo.reset()
     yc, sc = torch.compile(F8._quantize_fp8_per_row, fullgraph = True)(x)
     assert torch.equal(sc, s)

@@ -3,19 +3,20 @@
 
 import { stringifyToolResult, stripAnsi } from "../../lib/strip-ansi";
 
-// Footer added by backend tools._truncate; marks where the result stops copying the stream.
 const TRUNCATION_FOOTER_MARKER = "\n\n... (truncated";
+
+// Marks what backend _truncate cut from the middle.
+const OMITTED_GAP = "\n... [output omitted] ...\n";
 
 const TIMEOUT_STATUS_TAIL = /\nExecution timed out after \d+ seconds\.$/;
 
-// Backend `_defuse_sentinels` indents these in the result but not the stream; normalize both.
+// Backend indents these only in result.
 const SENTINEL_LINE = /^(__FOLDER__:|__FILES__:|__IMAGES__:|__RAG_SOURCES__:)/gm;
 
 function defuseSentinels(text: string): string {
   return text.replace(SENTINEL_LINE, " $1");
 }
 
-/** Cancelled tools return only a status line, so an absent stream counts; no length fallback. */
 export function shouldPreserveFullOutput(rawFull: string, rawResult: string): boolean {
   const full = defuseSentinels(rawFull);
   const result = defuseSentinels(rawResult);
@@ -44,9 +45,11 @@ export function preferFullToolOutput(rawFull: string, rawResult: string): string
     const status = result.match(TIMEOUT_STATUS_TAIL)?.[0];
     return status ? `${full.replace(/\s+$/, "")}\n\n${status.trimStart()}` : full;
   }
-  // Failed runs prefix only the result with "Exit code N:", so reattach that prefix to the stream.
-  const exitMatch = core.match(/^(Exit code -?\d+:\n)([\s\S]*)$/);
-  if (exitMatch && full.startsWith(exitMatch[2])) {
+  const exitMatch = core.match(
+    /^(Exit code -?\d+:\n(?:(?:\[The program was killed|Stopped: this call )[^\n]*\n)*)([\s\S]*)$/,
+  );
+  const [start, ...rest] = exitMatch?.[2].split(OMITTED_GAP) ?? [];
+  if (exitMatch && full.startsWith(start) && rest.every((part) => full.includes(part))) {
     const hint = result.match(/\nHint:[\s\S]*$/)?.[0] ?? "";
     return `${exitMatch[1]}${full}${hint}`;
   }
@@ -61,7 +64,7 @@ export function preferSanitizedFullToolOutput(
   full: string,
   result: string,
 ): string {
-  // Strip output, footer and status separately, or an open escape swallows the rest.
+  // Strip parts separately, or an open escape swallows the rest.
   const status = result.match(TIMEOUT_STATUS_TAIL)?.[0] ?? "";
   const body = status ? result.slice(0, result.length - status.length) : result;
   const footer = body.lastIndexOf(TRUNCATION_FOOTER_MARKER);

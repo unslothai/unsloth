@@ -10,7 +10,6 @@ interface OpenChatSearchOptions {
 
 interface ChatSearchStore {
   isOpen: boolean;
-  // Radix cannot refocus a trigger that unmounted first (the command palette).
   opener: HTMLElement | null;
   open: (options?: OpenChatSearchOptions) => void;
   close: () => void;
@@ -33,7 +32,7 @@ export const useChatSearchStore = create<ChatSearchStore>((set) => ({
           },
     ),
   close: () => set({ isOpen: false }),
-  // Opener survives close: onCloseAutoFocus reads it after this update.
+  // Keep opener on close: onCloseAutoFocus reads it
   setOpen: (isOpen) =>
     set((state) =>
       isOpen

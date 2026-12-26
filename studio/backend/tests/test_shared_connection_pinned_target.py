@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A connection the owner shared sends the owner's saved key, so a managed account may not pick where it
-goes or which headers go with it, even when the "is a key saved" read fails."""
-
 from models.providers import ProviderModelsRequest
 from routes import providers as providers_route
 from storage import providers_db

@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""TRL Online DPO ``_forward`` scored from hidden states by unsloth_zoo's fused linear op: TRL's own ``_forward``
-(and Unsloth's right-align rewrite of it) against the full RL_FUNCTIONS["online_dpo_trainer"] chain on a float64
-tiny Qwen3 (per-position log-probs, padding positions included, and their gradients), the kill switches, and the
-paths that must keep TRL's math (unknown model inputs, a forward that ignores the flag)."""
 
 from __future__ import annotations
 
@@ -28,7 +24,6 @@ TINY = "trl-internal-testing/tiny-Qwen3ForCausalLM"
 
 
 def _odpo_module():
-    """TRL's module defining ``OnlineDPOTrainer._forward`` (<= 0.25: trl.trainer, 0.26+: trl.experimental)."""
     pytest.importorskip("trl")
     import trl.import_utils as iu
 
@@ -153,7 +148,7 @@ def _score(
     used = fused_linear.CALLS["logprobs"] - calls
     grads = {}
     if grad:
-        # A functional of every position, padding included (TRL's objective/kl and objective/entropy read them).
+        # Use every position, padding too, since TRL's objective/kl and objective/entropy read them.
         w = torch.linspace(-1.0, 1.0, logps.numel(), dtype = torch.float64).view_as(logps)
         (logps.double() * w).sum().backward()
         grads = {
@@ -200,7 +195,7 @@ def test_online_dpo_matches_unsloth_base_fp64(left_pad, monkeypatch):
 
 
 def test_online_dpo_matches_pure_trl_without_left_padding(monkeypatch):
-    """No left padding: Unsloth's right-align is the identity, so the full chain must equal TRL's own text."""
+    """Without left padding, Unsloth's right-align is the identity."""
     module, text = _odpo_module()
     monkeypatch.delenv("UNSLOTH_FUSED_LINEAR", raising = False)
     source = _source(text)
@@ -267,8 +262,7 @@ def test_online_dpo_head_takes_trl_vision_inputs_only(monkeypatch):
 
 
 def _vision_model(dtype = torch.float64):
-    """The tiny Qwen3 with an image input: each row's pixel_values shift its embeddings, so a pass that dropped
-    them scores differently. The hidden-states wrapper sits outside, as Unsloth's forward does."""
+    """The hidden-states wrapper sits outside, as Unsloth's forward does."""
     inner = _model(dtype, honour = False)
     original = inner.forward
     seen = []
@@ -336,7 +330,6 @@ def test_online_dpo_rewrite_is_anchored_and_idempotent():
         assert new != start
         compile(textwrap.dedent(new), "x", "exec")
         assert rl.online_dpo_trainer_chunked_logprobs("_forward", new) == new
-    # Another reader of the logits (a temperature divide TRL might add) leaves the source untouched.
     broken = source.replace(
         "logprobs = torch.take_along_dim(logits.log_softmax(dim=-1)",
         "logits = logits / 0.7\n        logprobs = torch.take_along_dim(logits.log_softmax(dim=-1)",
@@ -345,7 +338,7 @@ def test_online_dpo_rewrite_is_anchored_and_idempotent():
     assert rl.online_dpo_trainer_chunked_logprobs("_forward", broken) == broken
 
 
-# TRL 0.22's ``_forward`` tail (no vision kwargs, ``start_idx:-1``), as the chain sees it.
+# TRL 0.22's `_forward` tail: no vision kwargs, `start_idx:-1`.
 _TRL_022_FORWARD = """
     def _forward(self, model, prompt_ids, prompt_mask, completion_ids, completion_mask):
         num_tokens_to_truncate = max(prompt_ids.size(1) + completion_ids.size(1) - self.max_length, 0)

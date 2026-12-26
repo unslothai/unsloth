@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_HIGH_PRECISION_LAYERNORM must upcast every norm in a block, not only names ending in norm."""
-
 import torch
 import torch.nn as nn
 
@@ -10,7 +8,7 @@ from unsloth.models.vision import _NORM_MODULE_TYPES
 
 
 def _selected(model):
-    """Mirror of the loader's selector in unsloth/models/vision.py."""
+    """Mirrors the loader's selector in unsloth/models/vision.py."""
     out = []
     for name, module in model.named_modules():
         if (
@@ -42,8 +40,6 @@ def test_non_norm_modules_are_not_selected():
 
 
 def test_custom_rmsnorm_still_matched_by_name():
-    """Model-specific RMSNorm classes are not torch.nn types, so the name rule must still match them."""
-
     class RMSNorm(nn.Module):
         def __init__(self):
             super().__init__()
@@ -65,8 +61,6 @@ def test_norm_types_is_non_empty_and_typed():
 
 
 def test_weightless_norm_is_skipped():
-    """named_modules exposes weightless norms (.to(float32) no-op); keep the hasattr guard."""
-
     class Weightless(nn.LayerNorm):
         def __init__(self):
             super().__init__(8, elementwise_affine = False)

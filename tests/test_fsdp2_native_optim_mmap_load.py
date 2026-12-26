@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 resume reads the full optimizer.pt memory-mapped: every rank loads the whole file and keeps only
-its own shards, so an eager torch.load gives each rank an anonymous copy of the full optimizer state. A legacy
-(non-zip) file and a file object still load eagerly. fsdp2_native.py is loaded on its own (no GPU)."""
-
 import io
 import os
 import pickle
@@ -62,7 +58,7 @@ def test_mapped_load_matches_eager(tmp_path):
     path = tmp_path / "optimizer.pt"
     torch.save(_state(), path)
     assert _same(m._load_full_optimizer_state(str(path)), torch.load(path, weights_only = True))
-    assert _same(m._load_full_optimizer_state(path), _state())  # os.PathLike
+    assert _same(m._load_full_optimizer_state(path), _state())
 
 
 def test_legacy_serialization_falls_back_to_eager(tmp_path, monkeypatch):

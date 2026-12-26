@@ -1,4 +1,4 @@
-"""Regression coverage for the FlashAttention generation fallback."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast
 import copy
@@ -14,8 +14,7 @@ from packaging.version import Version
 
 VISION_PATH = Path(__file__).parents[1] / "unsloth" / "models" / "vision.py"
 
-# packaging/importlib.metadata instead of unsloth_zoo: importing zoo pulls in bitsandbytes and
-# CUDA, which is why this file rebuilds the function from source.
+# Importing unsloth_zoo pulls in bitsandbytes and CUDA, so the function is rebuilt from source.
 TRANSFORMERS_VERSION = installed_version("transformers")
 
 
@@ -226,6 +225,7 @@ def test_wrapper_dispatch_preserves_normalization_and_selects_expected_path():
         "transformers_version": TRANSFORMERS_VERSION,
         "_uses_flash_attention_for_generation": uses_flash_attention,
         "_clear_generation_caches": clear_generation_caches,
+        "_prompt_compile": SimpleNamespace(PromptPass = lambda *args: nullcontext()),
         "_set_generate_param": set_generate_param,
         "_is_text_seq2seq_config": lambda config: False,
     }
@@ -315,6 +315,7 @@ def test_flash_attention_fallback_pins_a_dynamic_cache():
         "transformers_version": TRANSFORMERS_VERSION,
         "_uses_flash_attention_for_generation": uses_flash_attention,
         "_clear_generation_caches": clear_generation_caches,
+        "_prompt_compile": SimpleNamespace(PromptPass = lambda *args: nullcontext()),
         "_set_generate_param": set_generate_param,
         "_is_text_seq2seq_config": lambda config: False,
     }

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// `__LOCALID_` is every chat's permanent id, not a fresh-thread marker, so it must not tag
-// a saved chat incognito. Structural: runtime-provider.tsx cannot be loaded under stubs.
+// `__LOCALID_` is every chat's permanent id, so it must not tag a saved chat incognito.
 
 import assert from "node:assert/strict";
 import test from "node:test";

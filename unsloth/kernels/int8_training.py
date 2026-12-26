@@ -28,18 +28,13 @@ def reset_int8_training_stats():
         INT8_TRAINING_STATS[k] = 0
 
 
-# The 1/N rows with the largest int8 scale keep a 16-bit GEMM (0 = off). Packing starts every sequence on an
-# attention-sink token with massive activations; per-row int8 rounds that row's small entries away and the error
-# reaches every token of its sequence. Qwen3-0.6B, 4096-token batches: 16 packed sequences, step-1 loss +2.2% and
-# grad norm 1.66x without, +0.2% with 1/64; 97 sequences, +6.4% without, +0.24% with 1/16 (1/64: +2.5%).
+# The 1/N rows with the largest scale stay 16-bit (0 = off): int8 rounds away small entries in sink-token rows.
 _HP_ROWS_DIV = int(os.environ.get("UNSLOTH_INT8_TRAINING_HP_ROWS", "16"))
 
 
 def _fwd_impl(x: torch.Tensor, weight: torch.Tensor):
     INT8_TRAINING_STATS["fwd"] += 1
-    weight = weight.to(
-        x.dtype
-    )  # float32 master weights (float16 / float32_mixed_precision training)
+    weight = weight.to(x.dtype)  # float32 master weights
     wq, ws = _i8.quantize_rotated_rows(weight)
     xq, xs = _i8.quantize_rotated_rows(x)
     y = _i8._mm(xq, xs, wq, ws, None, x.dtype)
@@ -113,7 +108,7 @@ def eligible_linear(module) -> Optional[str]:
 
 
 class Int8TrainingLinear(torch.nn.Linear):
-    """nn.Linear whose forward and input gradient use rotated int8 GEMMs (F.linear otherwise); same parameters and state dict."""
+    """nn.Linear with rotated int8 GEMMs for forward and input gradient (F.linear otherwise); same state dict."""
 
     def forward(self, x):
         if x.is_floating_point() and torch.is_autocast_enabled(x.device.type):

@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A user ngram depth above 64 must be priced, not the 64 the drafterless reserve assumed.
-
-llama-server reserves the target's output rows at min(n_batch, slots * (n_max + 1))
-(common_speculative_get_output_limits), and --spec-ngram-mod-n-max accepts up to 1024. With
-Gemma-4-26B, 4 unified slots, -ub 1120 at 154,112 cells, the CPU reserve probe (the native
-scheduler with the server's parked argmax chains) measured a compute buffer of 652.3 MiB at
-n_max 64 and 1424.3 MiB at n_max 128 (559.8 MiB without verify rows); at -ub 512 and 256,000
-cells 541.5 vs 1305.5 MiB (357.5 MiB without). Studio priced both as 64, so a user n_max 128
-under-priced the plan by about 580-660 MiB.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -32,7 +21,7 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
 MIB = 1024**2
 GEMMA_VOCAB = 262144
-# (model, ubatch, ctx, slots, n_max, parked compute MiB over n_max 8): CPU reserve probe, o1 r105 probe119.tsv.
+# (model, ubatch, ctx, slots, n_max, parked compute MiB over n_max 8) from a CPU reserve probe.
 PROBE_GROWTH = [
     ("gem", 512, 65536, 4, 96, 700.001),
     ("gem", 512, 65536, 4, 128, 948.002),
@@ -95,7 +84,7 @@ def _clean_env(monkeypatch, _discrete_linux_host):
         (["--spec-ngram-mod-n-max", "128"], {"ngram-mod"}, False, 128),
         (["--spec-ngram-mod-n-max=256"], {"ngram-mod"}, False, 256),
         (["--spec-ngram-mod-n-max", "8"], {"ngram-mod"}, False, 8),
-        # --spec-default resets the mod depth to 64 when it comes later, as llama.cpp parses in order.
+        # llama.cpp parses in order, so a later --spec-default resets mod depth to 64.
         (["--spec-ngram-mod-n-max", "128", "--spec-default"], set(), True, 64),
         (["--spec-default", "--spec-ngram-mod-n-max", "128"], set(), True, 128),
         (["--spec-ngram-simple-size-m", "96"], {"ngram-simple"}, False, 96),
@@ -135,13 +124,12 @@ def test_rows_past_64_cost_two_vocab_rows_each_up_to_the_ubatch():
     row = GEMMA_VOCAB * 4
     p128 = backend._spec_verify_output_bytes(n_ubatch = 1120, n_parallel = 4, spec_draft_n_max = 128)
     assert p128 == (516 - 4) * 2 * row
-    # The graph reserves min(ubatch, rows): past -ub 512 more depth costs nothing more.
+    # The graph reserves min(ubatch, rows).
     p512_128 = backend._spec_verify_output_bytes(n_ubatch = 512, n_parallel = 4, spec_draft_n_max = 128)
     p512_1024 = backend._spec_verify_output_bytes(n_ubatch = 512, n_parallel = 4, spec_draft_n_max = 1024)
     assert p512_128 == p512_1024 == (512 - 4) * 2 * row
     one = backend._spec_verify_output_bytes(n_ubatch = 512, n_parallel = 1, spec_draft_n_max = 128)
     assert one == (129 - 1) * 2 * row
-    # Never below the 64 price (the wide price only adds).
     p64 = backend._spec_verify_output_bytes(n_ubatch = 512, n_parallel = 16, spec_draft_n_max = 64)
     p65 = backend._spec_verify_output_bytes(n_ubatch = 512, n_parallel = 16, spec_draft_n_max = 65)
     assert p65 >= p64
@@ -157,7 +145,6 @@ def test_price_covers_the_reserve_probe(model, ub, ctx, np_, n_max, growth):
         backend._spec_verify_output_bytes(n_ubatch = ub, n_parallel = np_, spec_draft_n_max = n_max) / MIB
     )
     assert priced >= growth, (priced, growth)
-    # Conservative, but not by more than the reuse the probe shows at -ub 1120 with one slot (~0.45 GiB).
     assert priced - growth <= 480, (priced, growth)
 
 
@@ -213,17 +200,15 @@ def test_wide_user_depth_shrinks_the_plan_and_the_switch_restores_it(tmp_path, m
         tmp_path / "n128off", free, (*MOD, "--spec-ngram-mod-n-max", "128"), monkeypatch, "0"
     )
     assert "128" in cmd128 and "--fit" in cmd128 and cmd128[cmd128.index("--fit") + 1] == "off"
-    # Depths up to 64 plan as before; the kill switch plans 128 as 64 did (today's launch).
     assert (c32, k32) == (c64, k64)
     assert (c128_off, k128_off) == (c64, k64)
-    # 128 reserves 2 vocab rows per verify row (about 485 MiB more on this vocab): less context or a lighter KV type.
     assert (c128, k128) != (c64, k64)
     if k128 == k64:
         assert c128 < c64
 
 
 def test_depth_alone_in_extras_prices_studios_own_ngram_launch(tmp_path):
-    # No --spec-type: Studio emits --spec-default itself and the extras' depth follows it, so llama.cpp drafts 128.
+    # With no --spec-type Studio emits --spec-default, and the extras' depth follows it.
     free = small.FREE_3070[0]
     cmd0, c0, k0 = _plan(tmp_path / "none", free, ())
     _, c64, k64 = _plan(tmp_path / "n64", free, ("--spec-ngram-mod-n-max", "64"))

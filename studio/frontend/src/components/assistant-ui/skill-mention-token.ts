@@ -3,7 +3,7 @@
 
 export type MentionToken = { start: number; end: number; query: string };
 
-// The @name token around the caret; accepting replaces all of it, not just up to the caret.
+// Spans the whole @name, also past the caret.
 export function mentionTokenAt(text: string, caret: number): MentionToken | null {
   const prefix = text.slice(0, caret);
   const match = /(?:^|\s)@([a-z0-9-]*)$/i.exec(prefix);
@@ -48,7 +48,7 @@ export function mentionableSkills<T extends MentionSkill>(skills: readonly T[]):
   );
 }
 
-// preserve catalog order within the name-prefix, name-substring, and description-match tiers.
+// Preserves catalog order within each tier.
 export function rankMentionSkills<T extends MentionSkill>(
   skills: readonly T[],
   query: string,

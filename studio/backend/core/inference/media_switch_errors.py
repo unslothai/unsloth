@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ordinary refusals that ask callers to retry; the switch never downloads, never cuts a running
-generation short, never outlives the ~100 s tunnel window; /v1 gets OpenAI error bodies, native
-routes plain strings."""
+"""The switch never downloads and never cuts a running generation short."""
 
 from __future__ import annotations
 
@@ -14,7 +12,7 @@ from typing import Any, Optional
 RETRY_AFTER_S = 15
 MAX_LISTED_MODELS = 8
 
-# stands for "entries are missing but their size is unknown", so the refusal reports no figure
+# Entries are missing but their size is unknown.
 UNSIZED_MISSING = -1
 
 BUSY_MSG = (
@@ -55,7 +53,6 @@ def refuse(
     code: str,
     retry_after: int = 0,
 ):
-    """The HTTPException to raise, in the error shape the calling route publishes."""
     from fastapi import HTTPException
     from utils.api_errors import openai_error_body
 
@@ -70,7 +67,6 @@ def refuse(
 
 
 def slow_switch(kind: str, openai_errors: bool):
-    """The refusal for a switch that ran out of budget before it could answer."""
     return refuse(
         SLOW_MSG.format(kind = kind),
         status_code = 503,
@@ -86,7 +82,6 @@ def busy(
     *,
     retry_after: int = RETRY_AFTER_S,
 ):
-    """The refusal for a backend that stayed busy for the whole drain."""
     return refuse(
         BUSY_MSG.format(kind = kind),
         status_code = 409,
@@ -97,7 +92,6 @@ def busy(
 
 
 def incomplete_message(model_id: str, missing: int, kind: str) -> str:
-    """The refusal text, which only quotes a size when the plan could size what it is missing."""
     if missing == UNSIZED_MISSING:
         return UNSIZED_MSG.format(model = model_id, kind = kind)
     return INCOMPLETE_MSG.format(model = model_id, gb = missing / 1e9, kind = kind)

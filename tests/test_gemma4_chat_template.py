@@ -1,5 +1,7 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+import ast
+import functools
 import os
-import re
 
 import pytest
 from jinja2 import Environment, StrictUndefined
@@ -13,12 +15,18 @@ CHAT_TEMPLATES_PATH = os.path.join(
 )
 
 
+@functools.lru_cache(maxsize = None)
 def _extract_template(name):
-    src = open(CHAT_TEMPLATES_PATH, encoding = "utf-8").read()
-    pattern = rf'{re.escape(name)}\s*=\s*\\\n"""(.*?)"""'
-    m = re.search(pattern, src, flags = re.DOTALL)
-    assert m, f"Could not extract {name} from chat_templates.py"
-    return m.group(1)
+    with open(CHAT_TEMPLATES_PATH, encoding = "utf-8") as f:
+        tree = ast.parse(f.read())
+    namespace = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) in (
+            "gemma4_template",
+            name,
+        ):
+            exec(compile(ast.Module([node], []), CHAT_TEMPLATES_PATH, "exec"), namespace)
+    return namespace[name]
 
 
 def _env():

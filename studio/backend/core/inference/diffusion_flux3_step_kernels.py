@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused FLUX.3 int8 ConvRot kernels (CUDA). ``UNSLOTH_DIFFUSION_FLUX3_STEP_KERNELS=0`` turns all off, ``..._PRE`` /
-``..._QKV`` / ``..._GATE`` one."""
-
 from __future__ import annotations
 
 import os
@@ -312,6 +309,7 @@ def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optiona
 
     from . import diffusion_int8_attention as i8
     from . import diffusion_int8_gemm as gemm
+    from . import diffusion_int8_lora_columns as columns
     from .diffusion_convrot_quant import convrot_act_quant
     from .diffusion_flux3_qk_rope import qk_norm_rope
 
@@ -328,7 +326,13 @@ def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optiona
         return None
     if torch.is_grad_enabled() and x.requires_grad:
         return None
-    attn, recs = block.attn, [_plain_rec(m, off = True) for m in _layers(block)]
+    attn, layers = block.attn, _layers(block)
+    shared = columns.group_of(layers[:4]) if columns.REC in layers[0].__dict__ else None
+    tail = columns.active_group(layers[4:5]) if columns.REC in layers[4].__dict__ else None
+    # columns that cannot serve this call: Q / K / V / MLP are views of wider weights, which these kernels cannot read
+    if shared is None and columns.REC in layers[0].__dict__:
+        return None
+    recs = [_plain_rec(m, off = g is None) for m, g in zip(layers, (shared,) * 4 + (tail, layers[5]))]
     if any(r is None for r in recs) or gemm._hooked(attn) or gemm._hooked(block.ff):
         return None
     proc = attn.processor
@@ -340,7 +344,7 @@ def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optiona
     if route is None or not route[1]:
         return None
     parts = [gemm._payload(r[0], r[3]) for r in recs]
-    merged = block.__dict__[REC_QKV] if "qkv" in active else ()
+    merged = block.__dict__.get(REC_QKV, ()) if "qkv" in active else ()
     if any(w.device != x.device for w in (*merged, *(p[0] for p in parts))):
         return None
     (wq, sq), (wk, sk), (wv, sv), (wi, si), (wo, so), _ = parts
@@ -358,11 +362,21 @@ def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optiona
         if quant is None:
             return None
         codes, xs = quant
+    if shared is not None:
+        codes = columns.widen(codes, shared)
+        wq, wk, wv, wi = shared.wide
+        if merged:
+            merged = (shared.merged, merged[1])
+    if tail is not None:
+        wo = tail.wide[0]
     cos, sin = rope
     if "qkv" in active:
+        if not merged:
+            merged = torch.cat((wq, wk, wv)), torch.cat((sq, sk, sv))
         y = _QKV_OP(
             codes, xs, merged[0], merged[1], attn.norm_q.weight, attn.norm_k.weight, cos, sin
         )
+        merged = ()  # free the 27 MB join before attention
         q, k, v = (t.unflatten(-1, (attn.heads, -1))[None] for t in y.chunk(3, dim = -1))
     else:
         dq = [
@@ -377,7 +391,8 @@ def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optiona
     h = i8.int8_attention_call(q, k, v, mode) if mode else i8.int8_attention_call(q, k, v)
     h = h.flatten(2, 3)
     if "gate" in active:
-        quant = convrot_act_quant(_GATE_OP(codes, xs, wi, si), GROUP, True)
+        extra = {} if tail is None else {"columns": tail}
+        quant = convrot_act_quant(_GATE_OP(codes, xs, wi, si), GROUP, True, **extra)
         if quant is None:
             return None
         ff = gemm._OP_HANDLE(quant[0], wo, quant[1], so, None)[None]
@@ -393,8 +408,12 @@ def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optiona
     return (None if ctx is None else ctx + cmod.chunk(3, dim = -1)[2] * y[:, :n]), image
 
 
-def install(transformer: Any, logger: Any = None) -> int:
-    """Mark qualifying blocks; call after the int8 swap and Q/K/V merge, before compile."""
+def install(
+    transformer: Any,
+    logger: Any = None,
+    onload: tuple = (),
+) -> int:
+    """Mark qualifying blocks; call after the int8 swap and Q/K/V merge, before compile. ``onload``: a streamed denoiser's compute cards; its hooks move the weights, so Q/K/V join per call."""
     import torch
     from . import diffusion_int8_gemm as gemm
     from .diffusion_int8_fused import resident_cuda_cards
@@ -402,7 +421,8 @@ def install(transformer: Any, logger: Any = None) -> int:
     uninstall(transformer)
     if type(transformer).__name__ != "Flux3Transformer2DModel" or not _on(ENV):
         return 0
-    cards = resident_cuda_cards(transformer)
+    resident = resident_cuda_cards(transformer)
+    cards = resident or tuple(onload)
     active = tuple(v for v in LEVERS if cards and all(v in levers(i) for i in cards))
     active = tuple(v for v in active if all(_check(i, v, logger) for i in cards))
     if not active:
@@ -424,7 +444,7 @@ def install(transformer: Any, logger: Any = None) -> int:
         if any(s.dtype != torch.float32 for s in scales) or not _klein_shaped(block, weights):
             continue
         mine = active
-        if "qkv" in mine:
+        if "qkv" in mine and resident:
             held = attn.__dict__.get(_QKV_ATTR)
             bases = tuple(gemm.lora_base(m) for m in (attn.to_q, attn.to_k, attn.to_v))
             merged = held[3] if held else gemm.merge_payloads(bases, logger)
@@ -440,9 +460,13 @@ def install(transformer: Any, logger: Any = None) -> int:
     return count
 
 
-def try_install(transformer: Any, logger: Any = None) -> int:
+def try_install(
+    transformer: Any,
+    logger: Any = None,
+    onload: tuple = (),
+) -> int:
     try:
-        return install(transformer, logger)
+        return install(transformer, logger, onload)
     except Exception as exc:  # noqa: BLE001
         uninstall(transformer)
         if logger is not None:
@@ -454,10 +478,14 @@ def installed(transformer: Any) -> bool:
     return any(REC in m.__dict__ for m in transformer.modules())
 
 
+def drop(block: Any) -> None:
+    block.__dict__.pop(REC, None)
+    block.__dict__.pop(REC_QKV, None)
+
+
 def uninstall(transformer: Any) -> None:
     for block in transformer.modules():
-        block.__dict__.pop(REC, None)
-        block.__dict__.pop(REC_QKV, None)
+        drop(block)
 
 
 _CHECKED: dict = {}

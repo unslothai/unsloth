@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Delete previews and orphan listings read only the repos the calling account may see."""
-
 from dataclasses import dataclass
 
 from hub.services.models import account_access as access

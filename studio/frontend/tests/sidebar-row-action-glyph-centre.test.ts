@@ -6,8 +6,6 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 
-// Painted on the glyph box, the circle kept subpixel precision while the icon snapped.
-
 const CSS = readSrc("index.css");
 const SIDEBAR = readSrc("components/app-sidebar.tsx");
 
@@ -18,7 +16,6 @@ test("the hover circle is painted on the icon, padded out to the glyph box", () 
   );
   assert.match(CSS, /\.sidebar-row-action-glyph > svg\.size-4 \{\n\t\t--glyph-icon: calc\(var\(--spacing\) \* 4\);/);
   assert.match(CSS, /\.sidebar-row-action-glyph > svg\.size-3\\\.5 \{\n\t\t--glyph-icon: calc\(var\(--spacing\) \* 3\.5\);/);
-  // The tint is on the icon, not the glyph box, or the two would snap apart again.
   const hover = /\.sidebar-row-action:hover \.sidebar-row-action-glyph,\n\t\.sidebar-row-action\[data-state="open"\] \.sidebar-row-action-glyph \{([^}]*)\}/.exec(CSS);
   assert.ok(hover);
   assert.doesNotMatch(hover[1], /background-color/);

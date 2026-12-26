@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The harness authenticates once per arm, so any run longer than the token's lifetime gets 401s."""
-
 from __future__ import annotations
 
 import base64
@@ -143,7 +141,6 @@ def studio():
 
 
 def test_the_token_a_run_was_handed_stops_working(studio):
-    """Control: the server rejects an expired token, so a single held token fails once it lapses."""
     base_url, _state = studio
     auth = authenticate(base_url, "bench", PASSWORD, new_password = PASSWORD)
     frozen = auth.access_token
@@ -156,7 +153,6 @@ def test_the_token_a_run_was_handed_stops_working(studio):
 
 
 def test_the_seeder_keeps_working_after_its_token_expires(studio, monkeypatch):
-    """Seeder.create_thread must keep working after the token expires, by rotating it proactively."""
     monkeypatch.setattr(lifecycle, "TOKEN_REFRESH_MARGIN_S", TEST_MARGIN_S)
     base_url, state = studio
     auth = authenticate(base_url, "bench", PASSWORD, new_password = PASSWORD)
@@ -175,7 +171,7 @@ def test_the_seeder_keeps_working_after_its_token_expires(studio, monkeypatch):
 
 
 def test_the_token_is_replaced_before_it_expires_not_after_it_fails(studio, monkeypatch):
-    """Tokens rotate before they expire: a 900 s seeding PUT cannot be cheaply retried after a 401."""
+    """A 900 s seeding PUT cannot be cheaply retried after a 401."""
     monkeypatch.setattr(lifecycle, "TOKEN_REFRESH_MARGIN_S", TEST_MARGIN_S)
     base_url, state = studio
     auth = authenticate(base_url, "bench", PASSWORD, new_password = PASSWORD)
@@ -187,7 +183,6 @@ def test_the_token_is_replaced_before_it_expires_not_after_it_fails(studio, monk
 
 
 def test_a_401_that_arrives_anyway_is_recovered(studio):
-    """Token believed fresh may be refused (clock offset, restart); one retry, then it raises."""
     base_url, state = studio
     auth = authenticate(base_url, "bench", PASSWORD, new_password = PASSWORD)
     auth.expires_at = time.time() + 10_000
@@ -199,7 +194,6 @@ def test_a_401_that_arrives_anyway_is_recovered(studio):
 
 
 def test_a_refusal_that_survives_a_fresh_login_is_raised(studio):
-    """Not looped on. Two refusals in a row is a real 401 and the caller has to see it."""
     base_url, state = studio
     auth = authenticate(base_url, "bench", PASSWORD, new_password = PASSWORD)
     auth.expires_at = time.time() + 10_000
@@ -211,7 +205,7 @@ def test_a_refusal_that_survives_a_fresh_login_is_raised(studio):
 
 
 def test_a_login_that_is_refused_is_not_retried_as_if_it_were_the_request(studio):
-    """A refused login is not retried, or failed logins count double toward the five-a-minute lockout."""
+    """Retrying a refused login counts double toward the five-a-minute lockout."""
     base_url, state = studio
     auth = authenticate(base_url, "bench", PASSWORD, new_password = PASSWORD)
     auth.password = "not-the-password"
@@ -225,7 +219,6 @@ def test_a_login_that_is_refused_is_not_retried_as_if_it_were_the_request(studio
 
 
 def test_a_clock_that_makes_every_token_look_stale_stops_the_proactive_half(studio):
-    """A clock that makes every token look stale must stop proactive refresh, not re-login per request."""
     base_url, state = studio
     auth = authenticate(base_url, "bench", PASSWORD, new_password = PASSWORD)
     assert auth.proactive is True
@@ -241,7 +234,6 @@ def test_a_clock_that_makes_every_token_look_stale_stops_the_proactive_half(stud
 
 
 def test_a_failing_rotation_hook_does_not_fail_the_request(studio):
-    """A throwing on_rotate hook does not fail the request: the token is already replaced."""
     monkeypatch_error = RuntimeError("Target page, context or browser has been closed")
     base_url, _state = studio
     auth = authenticate(base_url, "bench", PASSWORD, new_password = PASSWORD)
@@ -258,15 +250,12 @@ def test_a_failing_rotation_hook_does_not_fail_the_request(studio):
 
 
 def test_the_margin_outlasts_the_longest_authenticated_request():
-    """TOKEN_REFRESH_MARGIN_S must be at least the 900 s seeding PUT timeout, or a token lapses mid-PUT."""
     from studiobench.runtime.lifecycle import TOKEN_REFRESH_MARGIN_S
-
     seed_put_timeout_s = 900
     assert TOKEN_REFRESH_MARGIN_S >= seed_put_timeout_s
 
 
 def test_rotating_notifies_whoever_seeded_the_browser(studio):
-    """localStorage is seeded from a snapshot, so the seeder is told when the token rotates."""
     base_url, _state = studio
     auth = authenticate(base_url, "bench", PASSWORD, new_password = PASSWORD)
     seen: list[str] = []
@@ -277,9 +266,7 @@ def test_rotating_notifies_whoever_seeded_the_browser(studio):
 
 
 def test_an_opaque_token_falls_back_to_the_documented_lifetime():
-    """A token whose `exp` cannot be read is assumed to live `ACCESS_TOKEN_TTL_S`, not forever."""
     from studiobench.runtime.lifecycle import ACCESS_TOKEN_TTL_S
-
     auth = StudioAuth(
         access_token = "not-a-jwt",
         refresh_token = "",
@@ -291,7 +278,6 @@ def test_an_opaque_token_falls_back_to_the_documented_lifetime():
 
 
 def test_the_page_is_seeded_with_the_refresh_key_the_app_actually_reads():
-    """Seed the refresh token under the key the SPA reads (AUTH_REFRESH_TOKEN_KEY in session.ts)."""
     session_ts = (
         Path(__file__).resolve().parents[5] / "studio/frontend/src/features/auth/session.ts"
     )
@@ -316,7 +302,6 @@ def test_the_page_is_seeded_with_the_refresh_key_the_app_actually_reads():
 
 
 def _seed_script_for(exp: float, label: str) -> str:
-    """A seed script carrying a JWT that expires at `exp`."""
     token = f"{_b64({'alg': 'HS256'})}.{_b64({'sub': 'bench', 'exp': exp})}.{label}"
     auth = StudioAuth(
         access_token = token,
@@ -329,7 +314,6 @@ def _seed_script_for(exp: float, label: str) -> str:
 
 
 def _run_in_node(scripts: list) -> dict:
-    """Run init scripts against a localStorage shim and report what is in storage afterwards."""
     import json as _json
     import shutil
     import subprocess
@@ -352,7 +336,7 @@ def _run_in_node(scripts: list) -> dict:
 
 
 def test_the_freshest_seed_script_wins_whatever_order_they_run_in():
-    """Init scripts run in no defined order on every navigation, so the fresher seed must win regardless."""
+    """Init scripts run in no defined order on every navigation."""
     now = time.time()
     stale = _seed_script_for(now - 60, "stale")
     fresh = _seed_script_for(now + 3600, "fresh")
@@ -364,7 +348,6 @@ def test_the_freshest_seed_script_wins_whatever_order_they_run_in():
 
 
 def test_a_seed_script_still_seeds_an_empty_page():
-    """The control on the guard: with nothing in storage, the seed is written as it always was."""
     storage = _run_in_node([_seed_script_for(time.time() + 3600, "first")])
     assert storage["unsloth_auth_token"].endswith(".first")
     assert storage["unsloth_auth_refresh_token"] == "refresh-first"

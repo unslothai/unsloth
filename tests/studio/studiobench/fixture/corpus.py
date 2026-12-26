@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Units are frozen and all distinct, since Shiki caches output keyed on the source string."""
-
 from __future__ import annotations
 
 import hashlib
@@ -17,31 +15,27 @@ UNITS_JSONL = FROZEN_DIR / "units.jsonl"
 MANIFEST_JSON = FROZEN_DIR / "manifest.json"
 
 CORPUS_SEED = 20260819
-# Bump whenever generated text changes: floor_table refuses to pool numbers across versions.
+# Bump when generated text changes: floor_table refuses to pool numbers across versions.
 CORPUS_VERSION = 2
 
-# Calibrated against the field capture; these are means of a jittered distribution.
 PROSE_CHARS = 1250
 FENCE_CHARS = 1800
 PREAMBLE_FRACTION = 0.25
 
-# Jitter decorrelates per-block from per-char cost; uses the per-unit rng so units stay stable.
 BLOCK_JITTER = 0.55
 
 UNIT_JITTER = 0.35
 
 TOOL_CALLS_PER_UNIT = (0, 3)
 
-#: The stored part shape that actually renders a tool block. VERIFIED, not assumed: a flat
-#: `{"type": "tool-call"}` and an assistant-ui `{"type": "tool-invocation"}` both rendered
-#: their sibling text and NO tool UI, while this shape produced a "Used tool" group.
+# A flat tool-call or tool-invocation part renders no tool UI.
 TOOL_NAMES = ("web_search", "code_execution", "python", "terminal", "search_knowledge_base")
 
 CYCLE_BASE = ((("reasoning", 10_000), ("code", 8_000)),)
 # Cap doubling, else the 1M rung is a single 2.5M-char turn.
 MAX_UNIT_CHARS = 320_000
 
-# Units past this many chars are regenerated locally and checked against the manifest hash.
+# Units past this many chars are regenerated and checked against the manifest hash.
 SHIPPED_CHARS_BUDGET = 460_000
 
 
@@ -112,7 +106,6 @@ _CONNECTIVES = (
     "which is why",
 )
 _LANGS = ("python", "typescript", "rust", "go", "c")
-# Span density is per token, so long names dilute it.
 _SHORT = (
     "a",
     "b",
@@ -147,7 +140,7 @@ _SHORT = (
     "tmp",
 )
 
-# Both delimiter families: remark-math consumes $...$, preprocessLaTeX rewrites \(...\).
+# remark-math consumes $...$; preprocessLaTeX rewrites \(...\).
 _MATH_OPS = ("+", "-", "\\cdot", "\\times", "\\oplus")
 _MATH_RELS = ("=", "\\le", "\\ge", "\\approx", "\\equiv")
 _MATH_FUNCS = ("\\log", "\\exp", "\\sin", "\\cos", "\\tanh")
@@ -164,26 +157,20 @@ _MATH_GREEK = (
     "\\omega",
 )
 
-# Math replaces a prose block with the same size distribution, so fence calibration is unchanged.
 MATH_BLOCK_PROB = 0.16
 
-# Inline math is spent from the prose block's own budget.
 INLINE_MATH_PROB = 0.22
-
-# The preamble stays pure prose so the onset of span cost is visible against it.
 
 
 @dataclass(frozen = True)
 class Unit:
-    """One assistant turn's worth of content."""
-
     index: int
     kind: str
     reasoning: str
     content: str
     chars: int
     sha256: str
-    # Not counted in `chars`, which must stay comparable with earlier measurements.
+    # Not counted in `chars`, to stay comparable with earlier runs.
     tool_calls: tuple = ()
 
     @property
@@ -227,10 +214,9 @@ class Unit:
             reasoning = reasoning,
             content = content,
             chars = len(text),
-            # Different digest: a clipped unit must not be checked against the frozen unit's hash.
+            # A clipped unit must not be checked against the frozen unit's hash.
             sha256 = "clip:"
             + hashlib.sha256(f"{self.sha256}\x00{chars}".encode("utf-8")).hexdigest(),
-            # Keep tool calls when clipping; they carry no chars and the smallest rung is the ratio base.
             tool_calls = self.tool_calls,
         )
 
@@ -248,7 +234,7 @@ class Unit:
 
 
 def _expression(rng: random.Random, salt: str, terms: int) -> str:
-    """Salt sits in a subscript, not a comment, so no normaliser can strip it and restore the cache hit."""
+    """Salt is a subscript, so no normaliser can strip it and restore the cache hit."""
     parts = [f"{rng.choice(_MATH_GREEK)}_{{{salt}}}", rng.choice(_MATH_RELS)]
     for i in range(terms):
         if i:
@@ -277,7 +263,6 @@ def _expression(rng: random.Random, salt: str, terms: int) -> str:
 
 
 def _inline_math(rng: random.Random, salt: str) -> str:
-    """The backslash-paren form only reaches the renderer through preprocessLaTeX, not markdown syntax."""
     body = _expression(rng, salt, rng.randint(1, 2))
     return f"$ {body} $" if rng.random() < 0.65 else f"\\( {body} \\)"
 
@@ -303,7 +288,6 @@ def _prose(
     *,
     math: bool = False,
 ) -> str:
-    """Fence-free prose; math is spent from target so block sizes keep their calibrated distribution."""
     out: list[str] = []
     size = 0
     while size < target:
@@ -320,7 +304,6 @@ def _prose(
 
 
 def _math_block(rng: random.Random, target: int, salt: str) -> str:
-    """Many display blocks, not one big equation, so the cost matches what accumulates in long threads."""
     out: list[str] = []
     size = 0
     i = 0
@@ -344,16 +327,13 @@ def _fence(
     salt: str,
     lang: Optional[str] = None,
 ) -> str:
-    """Salt goes in identifiers, not comments, since a highlighter could normalise comments away."""
     lang = lang or rng.choice(_LANGS)
     lines = [f"```{lang}"]
     size = len(lines[0]) + 1
     i = 0
-    # Short names: the density target is spans, not characters (field capture: 5.6 chars/span).
     r = rng.randint
 
     def v() -> str:
-        # Mix short and long names to approximate the field's 5.6 chars/span.
         return rng.choice(_SHORT) if rng.random() < 0.55 else rng.choice(_NOUNS)
 
     while size < target:
@@ -397,12 +377,10 @@ def _jitter(
     spread: float = BLOCK_JITTER,
     floor: int = 80,
 ) -> int:
-    """Uniform spread rather than lognormal, so the mean stays where the span-density calibration put it."""
     return max(floor, int(mean * (1.0 + rng.uniform(-spread, spread))))
 
 
 def _body(rng: random.Random, target: int, salt: str, *, preamble: bool) -> str:
-    """Preamble, then a jittered prose/fence alternation, to `target` characters."""
     parts: list[str] = []
     size = 0
     if preamble:
@@ -427,7 +405,6 @@ def _body(rng: random.Random, target: int, salt: str, *, preamble: bool) -> str:
 
 
 def _tool_calls(rng: random.Random, salt: str) -> list[dict]:
-    """Zero to three tool calls for one turn, in the part shape the app actually renders."""
     low, high = TOOL_CALLS_PER_UNIT
     out: list[dict] = []
     for i in range(rng.randint(low, high)):
@@ -452,19 +429,17 @@ def _tool_calls(rng: random.Random, salt: str) -> list[dict]:
 
 
 def _unit_targets(index: int) -> tuple[str, int]:
-    """(kind, target chars) for unit `index` of the escalating cycle."""
     cycle = index // 2
     slot = index % 2
     base = 10_000 if slot == 0 else 8_000
     kind = "reasoning" if slot == 0 else "code"
     nominal = min(MAX_UNIT_CHARS, base * (2**cycle))
-    # Separate RNG seeded by index alone, so changing block jitter does not reshuffle unit sizes.
+    # Seeded by index alone, so changing block jitter keeps unit sizes.
     rng = random.Random((index * 6_364_136_223_846_793_005) ^ 0x5DEECE66D)
     return kind, max(1_500, min(MAX_UNIT_CHARS, _jitter(rng, nominal, UNIT_JITTER, floor = 1_500)))
 
 
 def generate_unit(index: int, seed: int = CORPUS_SEED) -> Unit:
-    """Seeded per unit, not per corpus, so every rung shares the same prefix of units."""
     rng = random.Random((seed * 1_000_003) ^ (index * 2_654_435_761))
     kind, target = _unit_targets(index)
     salt = f"{index:04d}"
@@ -493,7 +468,6 @@ def generate_unit(index: int, seed: int = CORPUS_SEED) -> Unit:
 
 
 def units_for_chars(total_chars: int, seed: int = CORPUS_SEED) -> list[Unit]:
-    """The shortest prefix of the cycle whose characters reach `total_chars`."""
     out: list[Unit] = []
     size = 0
     index = 0
@@ -512,10 +486,9 @@ def freeze(
     seed: int = CORPUS_SEED,
     out_dir: Path = FROZEN_DIR,
 ) -> dict:
-    """Write `units.jsonl` and `manifest.json`. Run deliberately; never on a benchmark run."""
     out_dir.mkdir(parents = True, exist_ok = True)
     shipped = units_for_chars(max_chars, seed)
-    # Sized from the ladder, not a char budget: streamed turns and follow-ups live past the prefix.
+    # Sized from the ladder: streamed turns and follow-ups live past the prefix.
     all_units = [generate_unit(i, seed) for i in range(manifest_unit_count(seed))]
     with (out_dir / "units.jsonl").open("w", encoding = "utf-8") as fh:
         for u in shipped:
@@ -544,7 +517,6 @@ def freeze(
 
 
 def corpus_hash(manifest: dict) -> str:
-    """Includes parameters as well as unit digests, so different declared densities never hash equal."""
     h = hashlib.sha256()
     for key in (
         "corpus_version",
@@ -563,8 +535,6 @@ def corpus_hash(manifest: dict) -> str:
 
 
 class Corpus:
-    """The frozen corpus, with every unit checked against the manifest before it is used."""
-
     def __init__(self, manifest: dict, shipped: dict[int, Unit], seed: int) -> None:
         self.manifest = manifest
         self.seed = seed
@@ -575,7 +545,6 @@ class Corpus:
 
     @classmethod
     def load(cls, frozen_dir: Optional[Path] = None) -> "Corpus":
-        # Use the resource loader: inside studiobench.pyz the corpus is a zip member.
         from ..runtime import resources
 
         if frozen_dir is not None:
@@ -616,7 +585,6 @@ class Corpus:
         return cls(manifest, shipped, manifest["seed"])
 
     def unit(self, index: int) -> Unit:
-        """Shipped or regenerated, a unit must match its manifest digest or the generator has drifted."""
         u = self._shipped.get(index)
         if u is None:
             u = generate_unit(index, self.seed)
@@ -656,13 +624,11 @@ RUNGS: dict[str, int] = {
     "1M": 1_000_000,
 }
 
-# Only sizes the corpus; reported chars_per_token is always the measured one.
 PROVISIONAL_CHARS_PER_TOKEN = 4.0
 
-# Stream must finish within ~20 s, before the first after-generation slot at 22.5 s.
+# The stream must finish within ~20 s, before the 22.5 s after-generation slot.
 STREAM_TAIL_CHARS = 6_000
 
-# Opening turn plus send_turn follow-ups; consecutive units alternate reasoning- and code-heavy.
 STREAM_TURNS = 3
 
 FOLLOW_UP_CHARS = 1_500
@@ -677,15 +643,12 @@ MANIFEST_CHARS_PER_TOKEN = 5.0
 def manifest_unit_count(
     seed: int = CORPUS_SEED, chars_per_token: float = MANIFEST_CHARS_PER_TOKEN
 ) -> int:
-    """Sized from the ladder: a short manifest once clamped the top rung's streamed turns onto one unit."""
     prefix = len(units_for_chars(int(max(RUNGS.values()) * chars_per_token), seed))
     return prefix + STREAM_TURNS
 
 
 @dataclass
 class RungPlan:
-    """What a rung is made of, and how much of it streams rather than being seeded."""
-
     rung: str
     target_tokens: int
     target_chars: int
@@ -707,12 +670,10 @@ class RungPlan:
 
     @property
     def total_chars(self) -> int:
-        # Follow-ups are on screen, so they count toward the rung's mass.
         return self.seeded_chars + self.streamed_chars + self.follow_up_chars
 
 
 def dollarise(text: str, salt: str) -> str:
-    """Adds non-math dollars to the streamed unit only, not the frozen corpus; exercises the heuristics."""
     lines = text.split("\n")
     out: list[str] = []
     fenced = False
@@ -722,7 +683,6 @@ def dollarise(text: str, salt: str) -> str:
             fenced = not fenced
             out.append(line)
             continue
-        # Shell lines inside fences and prices in prose exercise the code-region and currency paths.
         if fenced and index % 11 == 0:
             out.append(f"{line}  # $HOME/{salt}{index} costs $1{index % 10}.99")
         elif not fenced and line and index % 17 == 0:
@@ -733,7 +693,6 @@ def dollarise(text: str, salt: str) -> str:
 
 
 def _too_small(rung: str, chars_per_token: float, last_index: int, what: str) -> ValueError:
-    """Every rung outgrowing the frozen corpus raises this error, not a clamp that measures less quietly."""
     return ValueError(
         f"the frozen corpus is too small for the {rung} rung at {chars_per_token} chars per "
         f"token: {what} runs past the manifest, which ends at index {last_index}. Re-freeze with "
@@ -751,7 +710,6 @@ def _tail_not_deliverable(
     thread_chars: int,
     target_chars: int,
 ) -> ValueError:
-    """Raises when the corpus cannot deliver the requested tail: a shortfall silently fails to vary it."""
     return ValueError(
         f"the frozen corpus cannot deliver a {requested:,} character streamed tail at the {rung} "
         f"rung: the streamed turn is unit {source_index}, which is {deliverable:,} characters, so "
@@ -768,12 +726,10 @@ def _tail_not_deliverable(
 
 
 def unit_text(unit: Unit) -> str:
-    """Everything a unit puts on screen, in the order it arrives."""
     return unit.reasoning + unit.content
 
 
 def check_streamed_units_are_new(plan: RungPlan) -> None:
-    """Streamed turns must be material the thread has not seen, compared as prefixes of clipped units."""
     streamed: list[tuple[str, str]] = []
     if plan.streamed_unit is not None:
         streamed.append(("streamed", unit_text(plan.streamed_unit)))
@@ -804,19 +760,16 @@ def plan_rung(
     stream_tail_chars: Optional[int] = None,
     dollars: bool = False,
 ) -> RungPlan:
-    """Only the last reply streams, since streaming a million tokens at field cadence would take hours."""
     tokens = RUNGS[rung]
     target_chars = int(tokens * chars_per_token)
 
-    # The streamed tail is constant across rungs so film slots stay correctly labelled; only the
-    # seeded prefix grows. So costs scaling with reply length read as a floor on this ladder.
+    # The streamed tail is constant across rungs to keep film slots correctly labelled.
     turns = STREAM_TURNS if target_chars >= MULTI_TURN_MIN_CHARS else 1
     tail_budget = STREAM_TAIL_CHARS if stream_tail_chars is None else max(1, stream_tail_chars)
     tail_target = min(tail_budget, target_chars) if stream_tail_chars is None else tail_budget
     follow_budget = FOLLOW_UP_CHARS * (turns - 1)
     seed_target = max(0, target_chars - tail_target - follow_budget)
 
-    # Trim the prefix's last unit to land on target; whole units would overshoot by a full turn.
     last_index = max(e["index"] for e in corpus.manifest["units"])
     try:
         seeded = corpus.units_for_chars(seed_target) if seed_target > 0 else []
@@ -827,7 +780,7 @@ def plan_rung(
         if overshoot > 0:
             seeded[-1] = seeded[-1].clipped_to(max(1, seeded[-1].chars - overshoot))
 
-    # No clamp: clamping to last_index duplicates the final unit and hits Shiki's cache.
+    # No clamp: clamping duplicates the final unit and hits Shiki's cache.
     needed = len(seeded) + turns - 1
     if needed > last_index:
         raise _too_small(
@@ -838,9 +791,8 @@ def plan_rung(
             f"index {needed}, which",
         )
 
-    # The opening turn keeps the full tail budget; follow-ups are extra.
     source = corpus.unit(len(seeded))
-    # An explicit tail must fit in the unit; the default is a ceiling small rungs are allowed under.
+    # An explicit tail must fit in the unit; the default is only a ceiling.
     if stream_tail_chars is not None and tail_target >= source.chars:
         raise _tail_not_deliverable(
             rung,

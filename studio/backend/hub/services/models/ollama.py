@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ollama inventory is read-only; materialize_ollama_model_ref makes a .gguf link to blobs, no copy."""
+"""Ollama's store is only read here; a load links a .gguf name to each blob, never copying."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from hub.utils.paths import (
 logger = get_logger(__name__)
 
 _OLLAMA_MANIFEST_REF_PREFIX = "ollama-manifest:"
-# Tags in Ollama's MLX format, kept apart so the GGUF-only handling of manifest refs never sees them.
+# MLX-format refs have their own prefix so GGUF-only manifest-ref handling never sees them.
 _OLLAMA_MLX_REF_PREFIX = "ollama-mlx:"
 _OLLAMA_LINK_DIR_NAMES = frozenset((".studio_links", "ollama_links"))
 _OLLAMA_BLOB_NAME_CHARS = frozenset(
@@ -45,7 +45,6 @@ _OLLAMA_LOADABLE_LAYER_MEDIA_TYPES = frozenset(
     {
         "application/vnd.ollama.image.model",
         "application/vnd.ollama.image.projector",
-        # License text does not affect model behavior and does not need to be carried into llama.cpp.
         "application/vnd.ollama.image.license",
     }
 )
@@ -61,8 +60,7 @@ _OLLAMA_METADATA_LAYER_MEDIA_TYPES = frozenset(
     }
 )
 
-# Ollama's legacy-tree downgrade anchor lists its manifests-v2 blobs as layers only so an older
-# daemon's GC keeps them (manifest.WriteLegacyAnchor); a list pull adds both types.
+# Legacy-tree anchors list manifests-v2 blobs as layers for older daemons' GC (WriteLegacyAnchor).
 _OLLAMA_MANIFEST_REFERENCE_MEDIA_TYPES = frozenset(
     {
         "application/vnd.docker.distribution.manifest.v2+json",
@@ -70,7 +68,6 @@ _OLLAMA_MANIFEST_REFERENCE_MEDIA_TYPES = frozenset(
     }
 )
 
-# `image.draft` only feeds speculative decoding; `image.embed` is deprecated and ignored by ollama.
 _OLLAMA_IGNORABLE_LAYER_MEDIA_TYPES = (
     frozenset(
         {
@@ -108,17 +105,14 @@ def _ollama_manifest_ref(tag_file: Path, prefix: str = _OLLAMA_MANIFEST_REF_PREF
 
 
 def is_ollama_manifest_ref(ref: str) -> bool:
-    """True when *ref* is an opaque ``ollama-manifest:`` inventory reference."""
     return ref.startswith(_OLLAMA_MANIFEST_REF_PREFIX)
 
 
 def is_ollama_mlx_ref(ref: str) -> bool:
-    """True when *ref* names an Ollama tag in its MLX format, loaded as a checkpoint directory."""
     return isinstance(ref, str) and ref.startswith(_OLLAMA_MLX_REF_PREFIX)
 
 
 def _unsupported_ollama_layer_media_types(layers: list[object]) -> tuple[str, ...]:
-    """Layer types that would make the row describe something the load cannot deliver."""
     unsupported: set[str] = set()
     for layer in layers:
         if not isinstance(layer, dict):
@@ -157,7 +151,7 @@ def _ollama_blob_path(blobs_dir: Path, digest: object) -> Optional[Path]:
 
 
 def _contained_link_path(link_dir: Path, link_name: str) -> Optional[Path]:
-    """Resolve *link_name* to a direct child of *link_dir*, or ``None``. ``link_name`` derives from manifest fields, so requiring a direct child keeps a crafted value with separators, ``..``, or a drive prefix from escaping the links dir."""
+    """link_name comes from manifest fields; requiring a direct child stops path escapes."""
     if not link_name or link_name in (".", ".."):
         return None
     link_path = link_dir / link_name
@@ -183,7 +177,7 @@ def _ollama_links_roots(ollama_dir: Path) -> tuple[Path, ...]:
 
 
 def _ollama_mlx_links_root(ollama_dir: Path) -> Path:
-    """The links root an MLX build goes in, chosen without writing, so a scan can name the checkpoint."""
+    """Writes nothing, so a scan can name the MLX checkpoint."""
     roots = _ollama_links_roots(ollama_dir)
     for root in roots:
         existing = root
@@ -225,7 +219,7 @@ def _ollama_links_dir(ollama_dir: Path) -> Optional[Path]:
 
 
 def _make_ollama_blob_link(link_dir: Path, link_name: str, target: Path) -> Optional[str]:
-    """Create a .gguf-named link to an Ollama blob: tries symlink then hardlink, skips the model if neither works (a full multi-GB copy would block the API). Idempotent."""
+    """Never copies: a multi-GB copy would block the API, so the model is skipped if linking fails."""
     try:
         link_dir.mkdir(parents = True, exist_ok = True)
     except OSError as e:
@@ -285,7 +279,7 @@ def _manifest_rel_path(tag_file: Path, manifests_root: Path) -> Optional[Path]:
     try:
         return tag_file.relative_to(manifests_root)
     except ValueError:
-        # ``manifests`` can be a symlink: a reference carries the canonical path, a scan its own.
+        # `manifests` can be a symlink: a reference carries the canonical path, a scan its own.
         try:
             return Path(os.path.realpath(tag_file)).relative_to(os.path.realpath(manifests_root))
         except (OSError, ValueError):
@@ -550,7 +544,7 @@ def scan_ollama_dir(
     limit: Optional[int] = None,
     materialize_links: bool = False,
 ) -> List[LocalModelInfo]:
-    """Read-only scan; the load route materializes the .gguf so GET /local does no filesystem writes."""
+    """The load route materializes links, so GET /local does no filesystem writes."""
     manifests_root = ollama_dir / "manifests"
     if not manifests_root.is_dir():
         return []
@@ -570,7 +564,7 @@ def scan_ollama_dir(
                 continue
 
             lock = _materialization_lock(tag_file, ollama_dir) if materialize_links else None
-            # A load holds this tag; its lease keeps the link it made, so report that, never block.
+            # A load holding this tag keeps its link, so report that and never block.
             leased = lock is not None and not lock.acquire(blocking = False)
             try:
                 info = _ollama_model_info_from_manifest(
@@ -608,7 +602,6 @@ def _known_ollama_dirs() -> List[Path]:
 
 
 def _tag_file_for_link_dir(link_dir: Path) -> Optional[Path]:
-    """The manifest whose links *link_dir* (``<links root>/<manifest hash>``) holds."""
     for ollama_dir in _known_ollama_dirs():
         if not any(
             path_is_same_or_child(link_dir, root) for root in _ollama_links_roots(ollama_dir)
@@ -628,11 +621,10 @@ def _tag_file_for_link_dir(link_dir: Path) -> Optional[Path]:
 
 
 def ollama_manifest_ref_for_path(model_path: str) -> Optional[str]:
-    """The manifest reference *model_path* names, or None when it names no Ollama tag."""
     if is_ollama_manifest_ref(model_path):
         return model_path
     link = Path(model_path)
-    # Only a .gguf link stands for its tag; an MLX tag's checkpoint is ``ollama_mlx_ref_for_path``'s.
+    # Only .gguf links here; MLX checkpoints are handled by ollama_mlx_ref_for_path.
     if link.suffix.lower() != ".gguf" or not any(
         part in _OLLAMA_LINK_DIR_NAMES for part in link.parts
     ):
@@ -642,7 +634,6 @@ def ollama_manifest_ref_for_path(model_path: str) -> Optional[str]:
 
 
 def ollama_mlx_ref_for_path(model_path: str) -> Optional[str]:
-    """The internal reference of the MLX tag whose checkpoint path *model_path* is, built or not."""
     path = Path(model_path)
     if not any(part in _OLLAMA_LINK_DIR_NAMES for part in path.parts):
         return None
@@ -655,7 +646,6 @@ def ollama_mlx_ref_for_path(model_path: str) -> Optional[str]:
     except ValueError:
         return None
     checkpoint = Path(info.id)
-    # The scan's spelling of the path, or another spelling of the same place.
     if (path.parent.name, path.name) != (checkpoint.parent.name, checkpoint.name) or (
         os.path.realpath(path.parent.parent) != os.path.realpath(checkpoint.parent.parent)
     ):
@@ -692,14 +682,13 @@ def _validated_ollama_manifest_location(ref: str) -> tuple[Path, Path]:
 
 
 def _ollama_model_ref_info(ref: str) -> tuple[Path, dict, LocalModelInfo]:
-    """Ollama root, parsed manifest and model row for *ref*, from a single read: a pull between two
-    reads would pair one version's weights with another's projector. Raises on nothing loadable."""
+    """Single manifest read: a pull between two could pair mismatched weights and projector."""
     tag_file, ollama_dir = _validated_ollama_manifest_location(ref)
     try:
         manifest = json.loads(tag_file.read_text(encoding = "utf-8-sig"))
     except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
         raise ValueError(f"Could not read Ollama manifest: {e}") from e
-    # A manifest of JSON ``null`` is indistinguishable from passing none below, which re-reads.
+    # A JSON `null` manifest would look like passing none below, which re-reads.
     if not isinstance(manifest, dict):
         raise ValueError("Invalid Ollama manifest: top level must be a JSON object")
     info = _ollama_model_info_from_manifest(
@@ -715,13 +704,12 @@ def _ollama_model_ref_info(ref: str) -> tuple[Path, dict, LocalModelInfo]:
 
 
 def ollama_model_ref_public_id(ref: str) -> str:
-    """The ``ollama/<repo>:<tag>`` id clients see for *ref*, whose own form is internal."""
     _, _, info = _ollama_model_ref_info(ref)
     return info.model_id
 
 
 def ollama_model_ref_files(ref: str) -> tuple[str, Optional[str]]:
-    """``(weights blob, projector blob or None)`` for *ref*: the blobs, not the links a load makes."""
+    """Returns the blob paths, not the links a load makes."""
     ollama_dir, manifest, info = _ollama_model_ref_info(ref)
     projector = None
     for layer in manifest.get("layers") or []:
@@ -742,8 +730,7 @@ def ollama_model_ref_system_prompt(ref: str) -> str:
 
 
 def _materialization_lock(tag_file: Path, ollama_dir: Path) -> threading.Lock:
-    """Per-tag lock, keyed by the store's inode and the manifest's path inside it. Not by pathname:
-    one store reached through a symlink or spelled in another case would hand out two locks."""
+    """Keyed by store inode and relative manifest path, so symlinks or case variants cannot get two locks."""
     try:
         stat = os.stat(ollama_dir)
         root: object = (stat.st_dev, stat.st_ino)
@@ -773,14 +760,13 @@ def _materialize_ollama_model_ref_unlocked(tag_file: Path, ollama_dir: Path) -> 
 
 
 def materialize_ollama_model_ref(ref: str) -> str:
-    """Resolve an Ollama ref while serializing updates to its model/projector pair."""
     tag_file, ollama_dir = _validated_ollama_manifest_location(ref)
     with _materialization_lock(tag_file, ollama_dir):
         return _materialize_ollama_model_ref_unlocked(tag_file, ollama_dir)
 
 
 def acquire_ollama_model_ref(ref: str) -> OllamaModelLease:
-    """Materialize and keep the pair stable until the caller releases the lease."""
+    """The caller must release the lease."""
     tag_file, ollama_dir = _validated_ollama_manifest_location(ref)
     lock = _materialization_lock(tag_file, ollama_dir)
     lock.acquire()
@@ -792,8 +778,7 @@ def acquire_ollama_model_ref(ref: str) -> OllamaModelLease:
 
 
 def ollama_mlx_json_reader(ref: str):
-    """A reader of the MLX tag's JSON layers by name, None for one it lacks or cannot parse;
-    raises when a tensor blob is gone, since the build would then fail."""
+    """Raises when a tensor blob is gone, since the build would then fail."""
     ollama_dir, manifest, _ = _ollama_model_ref_info(ref)
     for layer in manifest.get("layers") or []:
         if isinstance(layer, dict) and layer.get("mediaType") == ollama_mlx.TENSOR_MEDIA_TYPE:
@@ -815,8 +800,7 @@ def ollama_mlx_json_reader(ref: str):
 
 
 def acquire_ollama_mlx_ref(ref: str) -> OllamaModelLease:
-    """Builds the MLX checkpoint for an ``ollama-mlx:`` *ref* if its manifest has none yet, holding
-    the tag until the caller releases the lease, so a delete cannot remove it mid-load."""
+    """Holds the tag so a delete cannot remove it mid-load, until the caller releases the lease."""
     if not is_ollama_mlx_ref(ref):
         raise ValueError("Not an Ollama MLX reference")
     ollama_dir, _, info = _ollama_model_ref_info(ref)
@@ -824,7 +808,7 @@ def acquire_ollama_mlx_ref(ref: str) -> OllamaModelLease:
     lock = _materialization_lock(tag_file, ollama_dir)
     lock.acquire()
     try:
-        # The manifest and config are read again under the lock: a pull may have replaced them.
+        # Read again under the lock: a pull may have replaced the manifest or config.
         manifest_bytes = tag_file.read_bytes()
         manifest = json.loads(manifest_bytes)
         if not isinstance(manifest, dict) or not isinstance(manifest.get("layers"), list):
@@ -851,7 +835,6 @@ def acquire_ollama_mlx_ref(ref: str) -> OllamaModelLease:
 
 
 def materialize_ollama_mlx_ref(ref: str) -> str:
-    """The tag's checkpoint path, built for its current manifest."""
     lease = acquire_ollama_mlx_ref(ref)
     lease.release()
     return lease.path
@@ -869,7 +852,7 @@ def _manifest_digests(manifest: object) -> set[str]:
 
 
 def _is_file_or_missing(path: Path) -> bool:
-    """``Path.is_file`` that raises unless the path is missing (3.14's returns False on EIO)."""
+    """Raises on any stat error except a missing path, unlike 3.14's is_file, which returns False on EIO."""
     try:
         return S_ISREG(path.stat().st_mode)
     except (FileNotFoundError, NotADirectoryError):
@@ -877,8 +860,7 @@ def _is_file_or_missing(path: Path) -> bool:
 
 
 def _manifest_tree_files(root: Path) -> list[Path]:
-    """Files under *root*, following dir symlinks once; raises on any error but a missing *root*
-    (``rglob`` / ``os.walk`` silently skip unreadable and symlinked dirs)."""
+    """Not rglob/os.walk: they silently skip unreadable and symlinked dirs."""
     files: list[Path] = []
     pending, seen = [root], set()
     while pending:
@@ -900,7 +882,7 @@ def _manifest_tree_files(root: Path) -> list[Path]:
 
 
 def _manifest_closure_digests(blobs_dir: Path, manifest: object, strict: bool) -> set[str]:
-    """Digests *manifest* keeps alive via list children and anchor layers; ``strict`` raises on an unreadable child."""
+    """`strict` raises on an unreadable child."""
     digests: set[str] = set()
     pending, seen = [manifest], set()
     while pending:
@@ -911,7 +893,7 @@ def _manifest_closure_digests(blobs_dir: Path, manifest: object, strict: bool) -
         layers = current.get("layers")
         children = current.get("manifests")
         children = children if isinstance(children, list) else []
-        # A list child is a digest reference or, as manifest.resolveLocalManifestReference allows, inline.
+        # A list child is a digest reference or inline (manifest.resolveLocalManifestReference).
         pending.extend(children)
         for entry in [*(layers if isinstance(layers, list) else []), *children]:
             if not isinstance(entry, dict) or not isinstance(entry.get("digest"), str):
@@ -943,7 +925,6 @@ def _manifest_closure_digests(blobs_dir: Path, manifest: object, strict: bool) -
 
 
 def _ollama_v2_manifest_path(ollama_dir: Path, rel: Path) -> Optional[Path]:
-    """The manifests-v2 entry newer Ollama keeps beside a legacy tag (manifest.V2PathForName)."""
     if len(rel.parts) != 4:
         return None
     host, *rest = rel.parts
@@ -953,7 +934,6 @@ def _ollama_v2_manifest_path(ollama_dir: Path, rel: Path) -> Optional[Path]:
 
 
 def ollama_model_ref_link_dirs(ref: str) -> list[Path]:
-    """Every directory a load of *ref* may have put its ``.gguf`` links in."""
     tag_file, ollama_dir = _validated_ollama_manifest_location(ref)
     rel = _manifest_rel_path(tag_file, ollama_dir / "manifests")
     if rel is None:
@@ -966,8 +946,7 @@ class OllamaModelBusy(RuntimeError):
 
 
 def delete_ollama_model_ref(ref: str) -> None:
-    """``ollama rm`` for *ref*: the tag's manifest, the blobs no other tag references, and the links
-    a load made. Layers shared with another tag (one base under several tags) stay."""
+    """Like `ollama rm`: blobs shared with other tags stay."""
     import shutil
 
     tag_file, ollama_dir = _validated_ollama_manifest_location(ref)
@@ -988,7 +967,7 @@ def delete_ollama_model_ref(ref: str) -> None:
         v2_file = _ollama_v2_manifest_path(ollama_dir, rel) if rel is not None else None
         if v2_file is not None and not path_is_same_or_child(v2_file.parent, v2_root):
             v2_file = None
-        # ``ollama rm`` drops both trees: leaving the v2 entry would point Ollama at deleted blobs.
+        # `ollama rm` drops both trees; a leftover v2 entry would point at deleted blobs.
         v2_tag = v2_file if v2_file is not None and _safe_is_file(v2_file) else None
         if v2_tag is not None:
             try:
@@ -999,7 +978,7 @@ def delete_ollama_model_ref(ref: str) -> None:
                 )
             except (json.JSONDecodeError, OSError, UnicodeDecodeError):
                 pass
-        # v2 entries are compared by path: an ``ollama cp`` alias links the same manifest blob.
+        # v2 entries are compared by path: an `ollama cp` alias links the same manifest blob.
         try:
             others = [
                 *(

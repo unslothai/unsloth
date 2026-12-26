@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DPO prefix share: the shared-prefix stream (one prompt, both completions behind the
-PrefixGrouper mask, hidden states gathered back to [2B, L]) equals the unshared padded forward.
-
-CPU, fp64: a small causal transformer run on the padded rows and on the shared stream, with the
-mask taken from the kernel's own mask_mod. Per-sequence logps and parameter grads must agree to
-1e-10; each injected fault (leaky mask, shifted positions, wrong gather) must break that."""
-
 import contextlib
 import importlib.util
 import math
@@ -221,7 +214,6 @@ def test_shared_forward_matches_unshared(name, prompts, chosens, rejecteds, extr
     layout = dps.build_pair_layout(ids, am, min_tok_r = 1.0, min_saved = 0)
     assert layout is not None, name
     B = len(prompts)
-    # Structure: every real token of every row is read from a flat slot holding that token, at its column.
     flat = layout.flat_ids[0]
     pos = layout.position_ids[0]
     g = layout.gather.view(2 * B, -1)
@@ -243,7 +235,6 @@ def test_shared_forward_matches_unshared(name, prompts, chosens, rejecteds, extr
 
 
 def _leaky_mask(group_of_kv, is_prefix, suffix_of_kv):
-    # Completions see their sibling's tokens.
     def mask_mod(b, h, q_idx, kv_idx):
         return (group_of_kv[q_idx] == group_of_kv[kv_idx]) & (kv_idx <= q_idx)
 
@@ -254,7 +245,6 @@ def _noncausal_prefix_mask(group_of_kv, is_prefix, suffix_of_kv):
     good = pgk._make_mask_mod(group_of_kv, is_prefix, suffix_of_kv)
 
     def mask_mod(b, h, q_idx, kv_idx):
-        # Prompt tokens see the whole prompt (future included).
         both_prefix = (
             is_prefix[q_idx] & is_prefix[kv_idx] & (group_of_kv[q_idx] == group_of_kv[kv_idx])
         )
@@ -304,23 +294,19 @@ def test_declines():
     ids, am, _ = _batch([p], [c], [r])
     assert dps.build_pair_layout(ids, am, min_tok_r = 1.0, min_saved = 0) is not None
     assert dps.build_pair_layout(ids[:1], am[:1], min_tok_r = 1.0, min_saved = 0) is None
-    # Left padding: real tokens do not start at column 0.
     left_ids = torch.cat([torch.zeros(2, 3, dtype = torch.long), ids], dim = 1)
     left_am = torch.cat([torch.zeros(2, 3, dtype = torch.long), am], dim = 1)
     assert dps.build_pair_layout(left_ids, left_am, min_tok_r = 1.0, min_saved = 0) is None
     holed = am.clone()
     holed[0, 2] = 0
     assert dps.build_pair_layout(ids, holed, min_tok_r = 1.0, min_saved = 0) is None
-    # keep_end truncation cut the rows differently: no common first token.
     diff = ids.clone()
     diff[1, 0] = (diff[0, 0] % (V - 1)) + 1
     assert dps.build_pair_layout(diff, am, min_tok_r = 1.0, min_saved = 0) is None
-    # Not worth it: shared prompt of 1 token, long completions; or too few tokens saved.
     ids2, am2, _ = _batch([[3]], [_rand_tokens(rng, 40)], [_rand_tokens(rng, 40)])
     assert dps.build_pair_layout(ids2, am2, min_tok_r = 1.1, min_saved = 0) is None
     assert dps.build_pair_layout(ids, am, min_tok_r = 1.0, min_saved = 11) is None
     assert dps.build_pair_layout(ids, am, min_tok_r = 1.0, min_saved = 10) is not None
-    # Sliding window shorter than a row.
     assert dps.build_pair_layout(ids, am, min_tok_r = 1.0, min_saved = 0, max_segment_cap = 12) is None
     assert (
         dps.build_pair_layout(ids, am, min_tok_r = 1.0, min_saved = 0, max_segment_cap = 15) is not None
@@ -357,7 +343,7 @@ def test_token_ratio():
 
 
 def test_default_gate(monkeypatch):
-    # B = 4, C = 300: P = 200 saves 800 tokens (measured slower on A100), P = 512 saves 2048.
+    # P = 200 saves 800 tokens, too few to engage; P = 512 saves 2048.
     rng = random.Random(4)
     for P, engaged in ((200, False), (512, True)):
         ids, am, _ = _batch(
@@ -414,7 +400,6 @@ def test_wrap_preference_trainer_scopes_model_methods():
 
 
 def test_flex_compile_failure_reruns_the_forward_unshared():
-    # PrefixGrouperCompileError from the first shared call: the wrapper must rerun unshared, not crash.
     calls = []
 
     class Trainer:
@@ -441,7 +426,6 @@ def test_flex_compile_failure_reruns_the_forward_unshared():
 
 
 def test_neftune_declines_in_train_mode_only():
-    # NEFTune keeps a training forward unshared; eval forwards still share.
     rng = random.Random(6)
     ids, am, _ = _batch([_rand_tokens(rng, 30)], [_rand_tokens(rng, 5)], [_rand_tokens(rng, 6)])
 
@@ -483,7 +467,6 @@ def test_neftune_declines_in_train_mode_only():
 
 
 def test_training_dropout_is_detected():
-    """Any dropout module in train mode with p > 0 keeps the forward unshared; eval mode or p == 0 shares."""
     model = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Dropout(0.1))
     assert dps._dropout_active(model) is True
     model.eval()
@@ -562,11 +545,10 @@ def test_cost_gate_min_saved(monkeypatch):
         monkeypatch.delenv(f"UNSLOTH_DPO_PREFIX_SHARE_{name}", raising = False)
     device = torch.device("cuda", 0)
     assert dps._effective_min_saved(lm, device) == 4769
-    # A slower GPU (or a bigger layer) moves the break-even down to the 2048 token floor.
+    # A slower GPU moves the break-even down to the 2048 token floor.
     lm._unsloth_dpo_prefix_share_cost_min = None
     monkeypatch.setattr(dps, "_matmul_flops", lambda device: 100e12)
     assert dps._effective_min_saved(lm, device) == 2048
-    # UNSLOTH_DPO_PREFIX_SHARE_LAYER_US=0 turns the cost gate off; MIN_SAVED set is taken as is.
     lm._unsloth_dpo_prefix_share_cost_min = None
     monkeypatch.setattr(dps, "_matmul_flops", lambda device: 300e12)
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_LAYER_US", "0")
@@ -574,15 +556,13 @@ def test_cost_gate_min_saved(monkeypatch):
     monkeypatch.delenv("UNSLOTH_DPO_PREFIX_SHARE_LAYER_US")
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED", "0")
     assert dps._effective_min_saved(lm, device) == 0
-    # A model it cannot size keeps the token gates only, and never probes the GPU.
     monkeypatch.delenv("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED")
     monkeypatch.setattr(dps, "_matmul_flops", lambda device: pytest.fail("probed"))
     assert dps._effective_min_saved(torch.nn.Linear(2, 2), device) == 2048
 
 
 def test_cost_gate_keeps_small_batches_unshared(monkeypatch):
-    # 4 pairs, 600-token prompts: 2400 saved tokens pass the 2048 floor; on a fast GPU the cost gate
-    # (4769 tokens for this layer size) keeps the forward unshared, on a slower one it shares.
+    # 2400 saved tokens pass the 2048 floor but not the fast GPU's cost gate of 4769.
     for name in ("MIN_SAVED", "LAYER_US", "TOKR"):
         monkeypatch.delenv(f"UNSLOTH_DPO_PREFIX_SHARE_{name}", raising = False)
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "0")
@@ -640,15 +620,14 @@ def test_matmul_flops_probe():
     rng = torch.cuda.get_rng_state(device)
     flops = dps._matmul_flops(device)
     assert flops is not None and 1e12 < flops < 1e17
-    # The probe must not move the training RNG (dropout masks, sampling after a resume).
+    # The probe must not move the training RNG.
     assert torch.equal(torch.cuda.get_rng_state(device), rng)
-    assert dps._matmul_flops(device) == flops  # measured once
+    assert dps._matmul_flops(device) == flops
 
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA device")
 def test_verify_with_hidden_states_on_another_device(monkeypatch):
-    # A model split over GPUs (device_map) returns hidden states on its last block's device while the
-    # attention mask stays on the input device; the first-call verify must still compare them.
+    # With device_map, hidden states and the attention mask can sit on different devices.
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_TOKR", "1.0")
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED", "0")
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "1")
@@ -702,10 +681,75 @@ def test_verify_with_hidden_states_on_another_device(monkeypatch):
     torch.testing.assert_close(got[keep], want[keep], rtol = 0, atol = 0)
 
 
+def _checked_shared_forward(
+    monkeypatch,
+    rounding = 0.0,
+    faint_leak = 0.0,
+):
+    """A decoder whose last logits are off."""
+    for name, value in (("TOKR", "1.0"), ("MIN_SAVED", "0"), ("VERIFY", "1")):
+        monkeypatch.setenv(f"UNSLOTH_DPO_PREFIX_SHARE_{name}", value)
+    rng = random.Random(7)
+    prompts, answers = [_rand_tokens(rng, 30), _rand_tokens(rng, 22)], []
+    for n in (5, 9, 6, 11):
+        answers.append(_rand_tokens(rng, n))
+    ids, am, _ = _batch(prompts, answers[:2], answers[2:])
+    params = _params()
+
+    class Backbone(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed_tokens = torch.nn.Embedding(V, D)
+            self.calls = []
+
+        def forward(
+            self,
+            input_ids = None,
+            attention_mask = None,
+            position_ids = None,
+            prefix_seg_info = None,
+        ):
+            self.calls.append("unshared" if prefix_seg_info is None else "shared")
+            if prefix_seg_info is None:
+                return (_unshared_hidden(params, input_ids, attention_mask),)
+            hidden = _stack(params, input_ids[0], position_ids[0], _dense_mask(prefix_seg_info))
+            hidden[-1] = hidden[-1] * (1 + rounding) + faint_leak * hidden[30:35].mean(dim = 0)
+            return (hidden.unsqueeze(0),)
+
+    lm = torch.nn.Module()
+    lm.model = Backbone()
+    lm.get_input_embeddings = lambda: lm.model.embed_tokens
+    setattr(lm.model, dps._STATE, dps._HookState(lm))
+    lm.model.register_forward_pre_hook(dps._pre_hook, with_kwargs = True)
+    lm.model.register_forward_hook(dps._post_hook, with_kwargs = True)
+    with torch.no_grad():
+        lm.model(input_ids = ids, attention_mask = am)
+    return lm.model, dps.LAST_VERIFY
+
+
+def test_one_rounded_token_does_not_turn_sharing_off(monkeypatch):
+    backbone, seen = _checked_shared_forward(monkeypatch, rounding = 0.6)
+    assert seen["max_rel"] > dps._VERIFY_MAX_TOL and seen["mean_rel"] < dps._VERIFY_MEAN_TOL
+    assert not getattr(backbone, dps._UNSAFE, False)
+    assert seen["other_texts_move"] is False
+    # The check, then the same row again with another first answer.
+    assert backbone.calls == ["shared", "unshared", "shared", "shared"]
+
+
+def test_one_token_that_reads_another_answer_turns_sharing_off(monkeypatch):
+    size = 1.0
+    while True:  # as far off as above: too much for one token, too little for the average
+        backbone, seen = _checked_shared_forward(monkeypatch, faint_leak = size)
+        if seen["max_rel"] > dps._VERIFY_MAX_TOL:
+            break
+        size *= 1.5
+    assert seen["mean_rel"] < dps._VERIFY_MEAN_TOL
+    assert getattr(backbone, dps._UNSAFE, False) and seen["other_texts_move"] is True
+
+
 @pytest.mark.parametrize("zero3", [False, True])
 def test_collective_forwards_decline(monkeypatch, zero3):
-    # Under ZeRO-3 a rank-local flex compile failure reruns that rank's forward alone, so its
-    # all-gathers stop lining up with the other ranks'. Decline the shared forward there.
+    # Under ZeRO-3 a rank-local flex compile rerun desyncs all-gathers across ranks.
     import torch.distributed as dist
     import unsloth_zoo.temporary_patches.utils as zoo_utils
 
@@ -776,8 +820,6 @@ def test_the_reference_pass_shares_without_reading_lengths_again(monkeypatch):
 
 
 def test_cost_probe_runs_only_for_a_batch_that_would_share(monkeypatch):
-    # The GEMM probe costs memory (and time) on the first batch: a batch the token gates already
-    # decline must never run it; a batch that passes them runs it once.
     for name in ("MIN_SAVED", "LAYER_US", "TOKR"):
         monkeypatch.delenv(f"UNSLOTH_DPO_PREFIX_SHARE_{name}", raising = False)
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "0")
@@ -826,8 +868,7 @@ class _FakeEvent:
 
 
 def _fake_cuda_probe(monkeypatch, fail_first):
-    """Runs _matmul_flops on CPU: requested torch.full shapes are recorded, a 64 x 64 tensor is
-    built instead; the first ``fail_first`` allocations raise out of memory."""
+    """Fakes the CUDA probe on CPU; the first fail_first allocations raise out of memory."""
     requested, made = [], []
     real_full = torch.full
 
@@ -852,11 +893,11 @@ def test_matmul_flops_out_of_memory_is_not_cached(monkeypatch):
     monkeypatch.setattr(dps, "_MATMUL_FLOPS", {})
     requested, _ = _fake_cuda_probe(monkeypatch, fail_first = 1)
     assert dps._matmul_flops(device) is None
-    assert dps._MATMUL_FLOPS == {}  # no answer kept
-    flops = dps._matmul_flops(device)  # probes again, succeeds
+    assert dps._MATMUL_FLOPS == {}
+    flops = dps._matmul_flops(device)
     assert flops is not None and dps._MATMUL_FLOPS == {str(device): flops}
     calls = len(requested)
-    assert dps._matmul_flops(device) == flops and len(requested) == calls  # measured once
+    assert dps._matmul_flops(device) == flops and len(requested) == calls
 
 
 def test_cost_gate_out_of_memory_is_not_cached_on_the_model(monkeypatch):
@@ -871,7 +912,7 @@ def test_cost_gate_out_of_memory_is_not_cached_on_the_model(monkeypatch):
     assert getattr(lm, "_unsloth_dpo_prefix_share_cost_min", None) is None
     calls = len(requested)
     dps._effective_min_saved(lm, device)
-    assert len(requested) > calls  # probed again
+    assert len(requested) > calls
     assert lm._unsloth_dpo_prefix_share_cost_min[0] == str(device)
 
 
@@ -881,12 +922,12 @@ def test_matmul_flops_probe_buffers_are_bounded_and_freed(monkeypatch):
     monkeypatch.setattr(dps, "_MATMUL_FLOPS", {})
     requested, made = _fake_cuda_probe(monkeypatch, fail_first = 0)
     assert dps._matmul_flops(torch.device("cuda", 7)) is not None
-    # Every operand torch.full asked for, at 2 bytes, plus one product per operand: at most 64 MiB.
+    # 2 bytes per element, plus one product per operand: at most 64 MiB.
     operand_bytes = sum(math.prod(shape) * 2 for shape, _ in requested)
     assert 2 * operand_bytes <= 64 * 2**20, requested
     refs = [weakref.ref(t) for t in made]
     made.clear()
-    assert all(r() is None for r in refs)  # nothing kept alive after returning
+    assert all(r() is None for r in refs)
 
 
 def _rm_loss(
@@ -937,7 +978,6 @@ def test_reward_loss_matches_unshared_fp64(name, prompts, chosens, rejecteds, ex
 
 
 def test_count_padding_gate():
-    # Padding dominates this pair, so the gate declines without count_padding.
     rng = random.Random(6)
     prompts = [_rand_tokens(rng, 30) for _ in range(2)]
     ids, am, _ = _batch(
@@ -958,8 +998,6 @@ def test_count_padding_gate():
 
 
 def _seq_cls_with_positional_backbone():
-    """Backbone gets input_ids positionally, as transformers' GenericForSequenceClassification does."""
-
     class Backbone(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -974,7 +1012,6 @@ def _seq_cls_with_positional_backbone():
             use_cache = None,
         ):
             h = self.embed_tokens(input_ids)
-            # Token plus position, so a wrong position or gather shows up.
             pos = (
                 position_ids if position_ids is not None else torch.arange(input_ids.shape[1])[None]
             )
@@ -1005,7 +1042,7 @@ def _seq_cls_with_positional_backbone():
 
 
 def test_positional_input_ids_share(monkeypatch):
-    # Regression guard: the pre-hook used to decline positional input_ids.
+    # Positional input_ids must share, not decline.
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "1")
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED", "0")
     lm = _seq_cls_with_positional_backbone()
@@ -1147,7 +1184,7 @@ def test_reward_share_engages_on_installed_trl(monkeypatch):
 
     monkeypatch.setattr(dps, "preference_prefix_share", fake_share)
     monkeypatch.setenv("UNSLOTH_REWARD_PREFIX_SHARE", "1")
-    # Unwrap whichever compute_loss is found: an imported unsloth has already wrapped its copy.
+    # An imported unsloth has already wrapped its copy of compute_loss.
     owner = next(k for k in RewardTrainer.__mro__ if "compute_loss" in k.__dict__)
     function = owner.__dict__["compute_loss"]
     while getattr(function, "_unsloth_dpo_prefix_share", False):

@@ -640,8 +640,7 @@ def test_kron_factor_pair_larger_than_any_layer_is_refused_before_multiplying():
 
 
 def test_dora_metadata_scale_folded_into_b_matches_peft_scaling():
-    """A rewritten DoRA file loads at scaling 1 (no metadata reaches PEFT): B pre-scaled by lora_alpha / r must give
-    PEFT's own DoRA layer at that lora_alpha, magnitude unchanged."""
+    """Scaling 1 with B times alpha / r must match PEFT's DoRA."""
     peft = pytest.importorskip("peft")
     torch.manual_seed(0)
     base = torch.nn.Linear(16, 12, bias = False)

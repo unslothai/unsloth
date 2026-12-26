@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import contextlib
 import json
 import os
+import shutil
+import sqlite3
 import sys
 
 import pytest
@@ -129,7 +132,6 @@ def test_search_view_keeps_what_the_index_reads_and_drops_the_rest(history):
 
 
 def test_search_view_never_decodes_metadata(history, monkeypatch):
-    """Provider metadata (reasoning ledgers) is large and the search view drops it: skip the decode."""
     full = _batch()
     expected = {
         tid: [
@@ -198,7 +200,7 @@ def test_search_view_drops_parts_the_index_skips():
 
 
 def test_search_view_leaves_absent_content_to_the_model_default():
-    """Without content the full view serialises [], and the index collapses pasted text only then."""
+    """The index collapses pasted text only when content serialises as []."""
     message = {
         "id": "m",
         "threadId": "t",
@@ -269,7 +271,6 @@ def test_search_view_keeps_only_the_text_of_a_widget_result():
 def test_search_view_strips_data_urls_the_index_drops():
     run = "QUJD" * 40
     text = f"plot data:image/png;base64,{run}== saved {run}= ok"
-    # The bare run is the browser's to strip.
     assert _tool_call(toolName = "python", result = {"stdout": text})["result"] == {
         "stdout": f"plot   saved {run}= ok"
     }
@@ -300,3 +301,149 @@ def test_search_view_strips_data_urls_the_index_drops():
 )
 def test_search_view_leaves_strings_the_browser_would_read_differently(text):
     assert _tool_call(toolName = "mcp__x", result = text)["result"] == text
+
+
+def _changes(
+    known,
+    thread_ids = ("t1", "missing"),
+    view = "search",
+):
+    response = chat_history.batch_thread_messages(
+        chat_history.ChatMessagesBatchRequest(
+            threadIds = list(thread_ids), view = view, knownRevisions = known
+        ),
+        current_subject = "test-user",
+    )
+    return json.loads(response.body)
+
+
+def _texts(body, thread_id = "t1"):
+    return [
+        part["text"]
+        for message in body["messagesByThreadId"][thread_id]
+        for part in message["content"]
+        if part["type"] == "text"
+    ]
+
+
+def _write(thread_id, text):
+    studio_db.lift_chat_thread_tombstones([thread_id])
+    studio_db.upsert_chat_thread(
+        {
+            "id": thread_id,
+            "title": "Chat",
+            "modelType": "base",
+            "modelId": "m",
+            "pairId": None,
+            "archived": False,
+            "createdAt": 1_700_000_000_000,
+        }
+    )
+    studio_db.sync_chat_messages(
+        thread_id,
+        [
+            {
+                "id": f"{thread_id}-u",
+                "threadId": thread_id,
+                "parentId": None,
+                "role": "user",
+                "content": [{"type": "text", "text": text}],
+                "createdAt": 1_700_000_000_001,
+            }
+        ],
+    )
+
+
+def test_known_revisions_leave_out_unchanged_threads(history):
+    plain = json.loads(
+        chat_history.batch_thread_messages(
+            chat_history.ChatMessagesBatchRequest(threadIds = ["t1", "missing"], view = "search"),
+            current_subject = "test-user",
+        ).body
+    )
+    assert set(plain) == {"messagesByThreadId"}
+
+    _write("t2", "second")
+    first = _changes({}, ("t1", "t2", "missing"))
+    assert first["messagesByThreadId"]["t1"] == plain["messagesByThreadId"]["t1"]
+    # Unknown threads carry no revision, so nothing keeps their empty answer.
+    assert set(first["revisions"]) == {"t1", "t2"}
+    assert first["messagesByThreadId"]["missing"] == []
+
+    again = _changes(first["revisions"], ("t1", "t2", "missing"))
+    assert again == {"messagesByThreadId": {"missing": []}, "revisions": first["revisions"]}
+
+    _write("t2", "edited")
+    after = _changes(first["revisions"], ("t1", "t2"))
+    assert set(after["messagesByThreadId"]) == {"t2"}
+    assert _texts(after, "t2") == ["edited"]
+    assert after["revisions"]["t1"] == first["revisions"]["t1"]
+    assert after["revisions"]["t2"] != first["revisions"]["t2"]
+
+
+def test_a_thread_from_before_the_counters_is_known_too(history):
+    conn = studio_db.get_connection()
+    conn.execute("DELETE FROM chat_history_revisions")
+    conn.commit()
+    conn.close()
+    known = _changes({})["revisions"]
+    assert _changes(known)["messagesByThreadId"] == {"missing": []}
+    studio_db.delete_chat_threads(["t1"])
+    gone = _changes(known)
+    assert gone == {"messagesByThreadId": {"t1": [], "missing": []}, "revisions": {}}
+
+
+def test_a_thread_that_returns_never_matches_an_older_revision(history):
+    seen = {}
+    for round_number in range(4):
+        text = f"round {round_number}"
+        _write("back", text)
+        body = _changes({}, ("back",))
+        assert _texts(body, "back") == [text]
+        assert body["revisions"]["back"] not in seen, "the same writes must not count to the same"
+        revision = body["revisions"]["back"]
+        seen[revision] = text
+        for old in list(seen)[:-1]:
+            assert _texts(_changes({"back": old}, ("back",)), "back") == [text]
+        studio_db.delete_chat_threads(["back"])
+    studio_db.clear_chat_history()
+    _write("back", "after clearing")
+    body = _changes({}, ("back",))
+    assert body["revisions"]["back"] not in seen
+
+
+def test_an_older_copy_of_the_database_matches_no_newer_revision(history, tmp_path, monkeypatch):
+    db_path = studio_db.studio_db_path()
+    _write("t2", "before the copy")
+    copy = tmp_path / "copy.db"
+    source = sqlite3.connect(db_path)
+    with contextlib.closing(sqlite3.connect(copy)) as target:
+        source.backup(target)
+    source.close()
+    _write("t2", "after the copy")
+    known = _changes({}, ("t2",))["revisions"]
+
+    other = tmp_path / "other"
+    other.mkdir()
+    shutil.copy(copy, other / db_path.name)
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(other))
+    assert studio_db.studio_db_path() != db_path
+    _write("t2", "written on the copy")
+    body = _changes(known, ("t2",))
+    assert _texts(body, "t2") == ["written on the copy"]
+    assert body["revisions"]["t2"].split(".")[1] == known["t2"].split(".")[1]
+
+
+def test_revision_and_messages_come_from_one_read(history, monkeypatch):
+    read = studio_db._read_messages_for_threads
+
+    def write_in_between(conn, thread_ids, include_metadata):
+        monkeypatch.setattr(studio_db, "_read_messages_for_threads", read)
+        _write("t1", "landed in between")
+        return read(conn, thread_ids, include_metadata)
+
+    monkeypatch.setattr(studio_db, "_read_messages_for_threads", write_in_between)
+    first = _changes({}, ("t1",))
+    second = _changes(first["revisions"], ("t1",))
+    assert "landed in between" not in _texts(first)
+    assert "landed in between" in _texts(second)

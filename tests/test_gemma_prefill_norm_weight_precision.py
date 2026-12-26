@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gemma / Gemma2 prefill final norm (no float32 scratch) must scale by 1 + weight in float32."""
+"""Gemma prefill final norm must scale by 1 + weight in float32."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ def test_prefill_final_norm_matches_transformers(arch, cls, dtype):
     norm.weight.data = (torch.randn(2048, generator = torch.Generator().manual_seed(0)) * 0.5).to(
         dtype
     )
-    norm.variance_epsilon = norm.eps  # what the Gemma post_patch sets
+    norm.variance_epsilon = norm.eps
     X = (torch.randn(1, 128, 2048, generator = torch.Generator().manual_seed(1)) * 3).to(dtype)
 
     expected = norm(X.clone())

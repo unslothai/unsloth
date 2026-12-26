@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Decode scratch buffers in Gemma, Gemma-2, Cohere and Falcon-H1 must be allocated on the device of
-the tensor they are combined with, not on accelerator index 0.
-
-A model placed on `cuda:1` (a DDP rank, or `device_map = {"": 1}`) otherwise builds its layernorm
-weight copy and its paged KV cache on `cuda:0` and the first in-place op mixing the two raises a
-cross-device error. The operands here live on the meta device, so the check runs on any host: every
-`torch.empty` issued from the model module during the decode prologue is recorded and must be on
-the operand's device.
-"""
+"""Decode scratch must be on its operand's device, not cuda:0."""
 
 from __future__ import annotations
 
@@ -41,7 +33,7 @@ def _record_empty(monkeypatch, module_name):
 
 
 def _run(fn, *args, **kwargs):
-    # The fakes only carry what the allocation prologue reads; whatever runs after it may fail.
+    # The fakes only serve the allocation prologue; later code may fail.
     try:
         fn(*args, **kwargs)
     except _Stop:
@@ -172,8 +164,7 @@ def test_falcon_h1_decode_buffers_follow_embeddings(monkeypatch):
 
 
 def test_gemma2_static_masks_are_built_on_the_embeddings_device():
-    """Static sliding-window and global masks were built on the bare device type, the current device
-    (cuda:0) for a model on cuda:1; read from source since building them needs a forward."""
+    """Read from source, since building these masks needs a forward."""
     import ast
     import pathlib
 

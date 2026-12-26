@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// {{$date}}/{{$time}}/{{$now}} resolve to one instant per chat, refreshed hourly or on a new local
-// date: a per-second value changes the prompt's first tokens and defeats llama-server's prompt cache.
+// Per-second time defeats llama-server's prompt cache.
 
 export const SYSTEM_PROMPT_CLOCK_REFRESH_MINUTES = 60;
 

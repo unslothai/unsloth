@@ -13,7 +13,7 @@ export type ToolHistoryMessage = {
 };
 
 export type StudioToolHistoryOptions = {
-  /** Only these tool-call parts count, to ignore builtins OpenAI serialization drops. */
+  /** Ignores builtin tool calls that OpenAI serialization drops. */
   toolCallSurvives?: (part: ToolHistoryPart) => boolean;
 };
 

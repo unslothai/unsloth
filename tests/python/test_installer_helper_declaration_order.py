@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""A helper must be declared before any statement that reaches it, or its try/catch hides the failure."""
 
 from __future__ import annotations
 
@@ -27,7 +26,6 @@ SOURCE = INSTALL_PS1.read_text(encoding = "utf-8")
 
 
 def _blank_here_strings(text: str) -> str:
-    """Blank here-strings, keeping offsets, so embedded Python is not counted as PowerShell."""
     out, inside = [], False
     for line in text.split("\n"):
         if inside:
@@ -45,7 +43,6 @@ def _blank_here_strings(text: str) -> str:
 
 
 def _strip_comments(text: str) -> str:
-    """Blank comment text in place, so helper names quoted in comments cannot look like calls."""
     out = []
     for line in text.split("\n"):
         hash_at = line.find("#")
@@ -60,7 +57,7 @@ CODE = _strip_comments(_blank_here_strings(SOURCE))
 
 
 def _nested_functions(code: str) -> dict[str, tuple[int, int]]:
-    """Match braces to find each nested function's end; scanning to the next `function` overshoots."""
+    """Scanning to the next `function` would overshoot a nested function's end."""
     found: dict[str, tuple[int, int]] = {}
     for match in re.finditer(r"(?m)^    function ([A-Za-z0-9\-]+) \{", code):
         start = match.start()
@@ -81,7 +78,6 @@ FUNCTIONS = _nested_functions(CODE)
 
 
 def _calls_within(start: int, end: int) -> set[str]:
-    """Which of the file's own helpers this span names, ignoring the declarations inside it."""
     span = CODE[start:end]
     inner = {m.group(1) for m in re.finditer(r"(?m)^\s*function ([A-Za-z0-9\-]+) \{", span)}
     return {
@@ -96,7 +92,6 @@ CALLS = {name: _calls_within(start, end) for name, (start, end) in FUNCTIONS.ite
 
 
 def _guarded_within(start: int, end: int) -> set[str]:
-    """Helpers this span calls only behind `Get-Command NAME -CommandType Function`."""
     return set(
         re.findall(r"Get-Command ([A-Za-z0-9\-]+) -CommandType Function", CODE[start:end])
     ) & set(FUNCTIONS)
@@ -106,7 +101,6 @@ GUARDED = {name: _guarded_within(start, end) for name, (start, end) in FUNCTIONS
 
 
 def _top_level_spans() -> list[tuple[int, int]]:
-    """Source outside nested declarations, which runs in order and sets each helper's deadline."""
     holes = sorted(FUNCTIONS.values())
     spans, cursor = [], 0
     for start, end in holes:
@@ -122,7 +116,7 @@ def _reaches(
     at: int = len(CODE),
     seen: frozenset[str] = frozenset(),
 ) -> set[str]:
-    """Helpers reachable by calling `name` at `at`; a call before a helper is declared adds no edge."""
+    """A guarded call to a not-yet-declared helper adds no edge."""
     if name in seen:
         return set()
     out = {name}
@@ -155,7 +149,6 @@ def test_the_helper_is_declared_before_anything_that_reaches_it(name: str):
 
 
 def test_the_rule_is_not_vacuous():
-    """Fails if the scan finds nothing, since every ordering check would then pass vacuously."""
     assert len(FUNCTIONS) > 50, f"only {len(FUNCTIONS)} nested functions found"
     reached = set()
     for start, end in _top_level_spans():

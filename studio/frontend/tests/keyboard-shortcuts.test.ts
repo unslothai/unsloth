@@ -55,7 +55,6 @@ function keyEvent(
     ctrlKey: boolean;
     shiftKey: boolean;
     altKey: boolean;
-    /** What a Windows or Linux layout reports for AltGr, alongside Ctrl+Alt. */
     altGraph: boolean;
     key: string;
   }> = {},
@@ -107,7 +106,7 @@ test("every shipped default parses, on either platform", () => {
   }
 });
 
-// Defaults must be in formatBindingValue order (Mod, Ctrl, Alt, Shift, key) to equal recorded chords.
+// Defaults must be in formatBindingValue order to equal recorded chords.
 test("every shipped default is already in canonical order", () => {
   for (const def of SHORTCUT_DEFS) {
     for (const mac of [true, false]) {
@@ -259,7 +258,6 @@ test("AltGr typing does not fire an Alt chord off macOS", () => {
       false,
     ),
   );
-  // AltGr+C, which types ć on a Polish layout, must not.
   assert.equal(
     matchesBinding(
       binding,
@@ -295,7 +293,6 @@ test("the tab-search chord counts as browser-owned on both platforms", () => {
   assert.ok(isBrowserReservedBinding("Mod+Shift+KeyA", false));
 });
 
-// The walk ends on a key coming up, so a window losing focus can strand it.
 test("the recent walk ends on losing the window, not just on keyup", async () => {
   const at = APP_SIDEBAR.indexOf("const end = () =>");
   assert.ok(at !== -1, "the traversal listener moved");
@@ -327,7 +324,6 @@ test("the workspace chords land where the guard lets them", async () => {
     SRC__ROOT,
     /const chatOnlyMeasured = usePlatformStore\(\n\s*\(s\) => s\.isChatOnly\(\) && !s\.capabilitiesUnknown\(\),/,
   );
-  // Train follows its own verdict: a CPU training host is chat-only yet trains.
   assert.match(
     SRC__ROOT,
     /const trainBlocked = usePlatformStore\(\n\s*\(s\) => s\.isTrainUnavailable\(\) && !s\.capabilitiesUnknown\(\),/,
@@ -340,7 +336,6 @@ test("the workspace chords land where the guard lets them", async () => {
     SRC__ROOT,
     /useShortcut\("switchToTrain", goTo\("\/studio"\), \{\n\s*enabled: routeShortcutEnabled && !trainBlocked,/,
   );
-  // /video checks only auth, so the chord would land on the unsupported-hardware gate.
   assert.match(
     SRC__ROOT,
     /const videoDisabled =\n\s*videoNavHint\(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining\) !== undefined;/,
@@ -370,8 +365,7 @@ test("the workspace chords land where the guard lets them", async () => {
   }
 });
 
-// Safari has ⌥⌘E and ⌥⌘R only once its Develop menu is switched on (Firefox's Reader View flags ⌥⌘R
-// anyway), so reserving them would falsely warn every macOS user.
+// Safari has ⌥⌘E only with its Develop menu on, so reserving it would falsely warn macOS users.
 test("an opt-in developer chord is not treated as taken", () => {
   for (const value of ["Mod+Alt+KeyE"]) {
     for (const mac of [true, false]) {
@@ -394,7 +388,6 @@ test("an opt-in developer chord is not treated as taken", () => {
 });
 
 test("the browsers' own run on macOS is reserved there and only there", () => {
-  // Chrome owns the ⌥⌘ run on macOS; off macOS these read as Ctrl+Alt, which none claim.
   const macOwned = [
     "Mod+Alt+KeyU",
     "Mod+Alt+KeyP",
@@ -452,7 +445,7 @@ test("view source, the element picker and Page Setup carry no Unsloth action", (
   }
 });
 
-// GTK and IBus bind Ctrl+Shift+U to hex entry, so off macOS it belongs to text composition.
+// GTK and IBus bind Ctrl+Shift+U to hex entry.
 test("no default sits on Linux's own text-composition prefix", () => {
   for (const def of SHORTCUT_DEFS) {
     for (const slot of SHORTCUT_SLOTS) {
@@ -477,10 +470,8 @@ test("no default takes a chord the browser owns without a reason", () => {
     "Mod+Shift+Tab",
     "Ctrl+Tab",
     "Ctrl+Shift+Tab",
-    // Safari and Chrome own the bracket pair on macOS only.
     "Mod+Shift+BracketLeft",
     "Mod+Shift+BracketRight",
-    // Find in page replaces the browser's own find, so it takes that chord on the web too.
     "Mod+KeyF",
     "Mod+KeyP",
     "Mod+Alt+KeyR",
@@ -499,7 +490,6 @@ test("no default takes a chord the browser owns without a reason", () => {
       }
     }
   }
-  // Being on the list must MEAN the chord is flagged, or a dropped reserved value goes unnoticed.
   for (const value of deliberate) {
     assert.ok(
       isBrowserReservedBinding(value, true) ||
@@ -545,7 +535,6 @@ test("a bare letter is refused but function keys stand alone", () => {
       alt: false,
     }),
   );
-  // Bare Enter only for the two actions registered solely while an approval prompt is shown.
   const enter = {
     code: "Enter",
     mod: false,
@@ -569,7 +558,6 @@ test("bare Escape is the recorder's own exit, so only a prompt-gated row takes i
   assert.ok(isAcceptableBinding(bare, true));
   assert.ok(isAcceptableBinding({ ...bare, shift: true }));
 
-  // The recorder swallows every keydown, so bare Escape has to stay its way out.
   assert.match(
     KEYBOARD_SHORTCUTS_TAB,
     /event\.code === "Escape" &&\n(?:\s*![a-zA-Z.]+ &&\n)+\s*!def\?\.allowBareKey\n\s*\) \{\n\s*setRecording\(null\);/,
@@ -750,7 +738,6 @@ test("an override wins, and null means unassigned", () => {
     ),
     "Mod+Alt+KeyB",
   );
-  // Present-but-null is a deliberate clear, not a fallback to the default.
   assert.equal(
     resolveBinding({ toggleSidebar: { primary: null } }, "toggleSidebar"),
     null,
@@ -775,7 +762,6 @@ test("both slots resolve together", () => {
 });
 
 test("the chat walk ships no arrow alternate on either platform", () => {
-  // ⌥⌘→ is Chrome's next tab and Ctrl+Alt+→ switches desktops on GNOME/KDE.
   for (const id of ["nextChat", "previousChat"] as const) {
     const def = SHORTCUT_DEFS.find((d) => d.id === id);
     assert.ok(def);
@@ -798,7 +784,6 @@ test("a slot reports whether it carries an edit", () => {
   assert.ok(isSlotOverridden(overrides, "nextChat", "alternate"));
 });
 
-// Older builds stored `id -> string | null`; read as-is it would revert every customization.
 test("the pre-alternate override shape migrates to the primary slot", () => {
   const legacy = JSON.stringify({
     toggleSidebar: "Mod+Alt+KeyB",
@@ -817,7 +802,6 @@ test("the pre-alternate override shape migrates to the primary slot", () => {
   assert.equal(resolveBinding(migrated, "newChat", "alternate"), "Mod+KeyN");
 });
 
-// A stored null once meant the action was off; clearing only the primary would re-enable it.
 test("an action cleared before alternates existed stays cleared", () => {
   const migrated = migrateStoredOverrides(JSON.parse('{"newChat":null}'));
   assert.deepEqual(migrated, { newChat: { primary: null, alternate: null } });
@@ -839,7 +823,7 @@ test("the current override shape round-trips unchanged", () => {
 });
 
 test("defaults ship without conflicts on either platform", () => {
-  // findConflicts uses this process's platform, so check the other: ⌘1-9 and ⌃1-9 collapse off macOS.
+  // findConflicts uses this process's platform, so both platforms are also checked by hand.
   assert.equal(findConflicts({}).size, 0);
   for (const mac of [true, false]) {
     const seen = new Map<string, string>();
@@ -899,7 +883,6 @@ test("ids from an older build are rejected", () => {
   assert.equal(isShortcutId("someRemovedAction"), false);
 });
 
-/** Position in SHORTCUT_DEFS, which is what ownership is decided by. */
 const registryIndex = (id: string) =>
   SHORTCUT_DEFS.findIndex((def) => def.id === id);
 
@@ -962,7 +945,6 @@ test("an unbound or unclaimed chord has no owner", () => {
   );
 });
 
-// A chord bound to something the browser eats can make the Shortcuts tab hard to reach.
 test("Reset all local preferences clears the rebound chords", async () => {
   const source = await readSrcAsync("features/settings/tabs/general-tab.tsx");
   const keys = source.slice(
@@ -1032,7 +1014,6 @@ test("a Send message chord saved before the dropdown-only row stays visible and 
 });
 
 test("a cleared chord leaves + and the row's restore control", async () => {
-  // Clearing a slot stores null, so the restore control keys off the override entry, not the chord.
   assert.match(
     KEYBOARD_SHORTCUTS_TAB,
     /const freeSlot = SHORTCUT_SLOTS\.find\(\(slot\) => !shownSlots\.includes\(slot\)\);/,
@@ -1044,7 +1025,6 @@ test("a cleared chord leaves + and the row's restore control", async () => {
 });
 
 test("the chords that need one target do not fire where there are two", async () => {
-  // No React renderer here, so this asserts on source, like its siblings.
   const read = async (path: string) =>
     readFile(new URL(path, import.meta.url), "utf8");
   const chatPage = await read("../src/features/chat/chat-page.tsx");
@@ -1053,7 +1033,6 @@ test("the chords that need one target do not fire where there are two", async ()
     "../src/components/assistant-ui/tool-confirmation-controls.tsx",
   );
 
-  // Compare drops the header pickers, so the header chord would toggle state nothing renders.
   assert.match(
     chatPage,
     /const headerPickersShown = active && view\.mode !== "compare";/,
@@ -1062,7 +1041,6 @@ test("the chords that need one target do not fire where there are two", async ()
     chatPage,
     /enabled: headerPickersShown,\n\s*claims: chatUncovered,\n\s*\}/,
   );
-  // Both panes mount a thread, and the chord would go to whichever registered its listener first.
   assert.match(
     thread,
     /enabled: lastId !== undefined && chatActive && !inComparePane && !forkDisabled/,
@@ -1073,7 +1051,6 @@ test("the chords that need one target do not fire where there are two", async ()
   );
 });
 
-// These surfaces' open flags outlive what they open, so leaving without closing reopens them.
 test("a chord's surface does not come back open on the next visit", async () => {
   const read = async (path: string) =>
     readFile(new URL(path, import.meta.url), "utf8");
@@ -1098,7 +1075,6 @@ test("a chord's surface does not come back open on the next visit", async () => 
   );
 });
 
-// The sidebar clears selection on Escape outside the registry, so modified Escape must not reach it.
 test("only bare Escape drops the selection", async () => {
   const at = APP_SIDEBAR.indexOf('if (event.key !== "Escape"');
   assert.notEqual(at, -1, "the selection listener moved");
@@ -1115,7 +1091,6 @@ test("only bare Escape drops the selection", async () => {
   assert.equal(defaultBindingFor(clearAll, "primary", true), "Shift+Escape");
 });
 
-// The mobile drawer is owned by SidebarProvider outside the Outlet, so it survives navigation.
 test("the workspace chords do not leave the mobile drawer over the workspace", async () => {
   const read = async (path: string) =>
     readFile(new URL(path, import.meta.url), "utf8");
@@ -1125,7 +1100,6 @@ test("the workspace chords do not leave the mobile drawer over the workspace", a
   assert.match(root, /<SidebarProvider/);
   assert.match(root, /useShortcut\("switchToProjects", goTo\("\/projects"\)/);
 
-  // href, not pathname: a new chat from /chat only moves the search.
   assert.match(
     sidebar,
     /useEffect\(\(\) => \{\n\s*if \(isMobile\) setOpenMobile\(false\);\n\s*\}, \[href, isMobile, setOpenMobile\]\);/,
@@ -1138,7 +1112,6 @@ test("the workspace chords do not leave the mobile drawer over the workspace", a
   );
 });
 
-// ActionBarRoot returns null when hidden, so a chord registered in an action bar is often gone.
 test("the fork chord is registered where it mounts, not from an action bar", async () => {
 
   const start = THREAD.indexOf("const ForkChatShortcut: FC = () => {");
@@ -1154,7 +1127,6 @@ test("the fork chord is registered where it mounts, not from an action bar", asy
     "an autohidden bar cannot hold the registration",
   );
 
-  // Chord, button and sidebar menu share one in-flight flag module, or two forks could post.
   const FORK_STORE = await readSrcAsync("features/chat/utils/fork-in-flight.ts");
   assert.match(
     FORK_STORE,
@@ -1171,7 +1143,6 @@ test("the fork chord is registered where it mounts, not from an action bar", asy
     "the per-instance flag is what let two forks run",
   );
 
-  // Once per thread, beside the windowed rows: a row holding it unmounts when scrolled away.
   assert.ok(!THREAD.includes("<MessagePrimitive.If last={true}>\n        <ForkChatShortcut />"));
   assert.equal(THREAD.match(/<ForkChatShortcut \/>/g)?.length, 1);
   assert.match(THREAD, /viewportRef=\{viewportElRef\}\n\s*\/>\n\s*<ForkChatShortcut \/>/);
@@ -1181,7 +1152,6 @@ test("the fork chord is registered where it mounts, not from an action bar", asy
   );
 });
 
-// The tour's opener pins the picker and an effect unpins it when no tour runs.
 test("the model picker chord opens without the tour's pin", async () => {
 
   assert.match(
@@ -1206,7 +1176,6 @@ test("the model picker chord opens without the tour's pin", async () => {
   assert.equal((CHAT_PAGE.match(/openModelSelector/g) ?? []).length, 3);
 });
 
-// The chord, the row menus and a double-click all open the Rename chat dialog; there is no in-row editor.
 test("every sidebar chat rename opens the dialog", () => {
   assert.match(
     APP_SIDEBAR,
@@ -1221,14 +1190,12 @@ test("every sidebar chat rename opens the dialog", () => {
   assert.match(APP_SIDEBAR, /open=\{renamingTarget !== null\}/);
   assert.doesNotMatch(APP_SIDEBAR, /isRenamingThis|handleInlineRename|renamingTarget\.inline/);
   assert.ok(APP_SIDEBAR.includes('t("shell.dialog.renameChat.title")'));
-  // The title opens selected, and focus still resets the IME state.
   assert.match(
     APP_SIDEBAR,
     /onFocus=\{\(event\) => \{\s*resetInputIme\(renameImeRef\.current\);\s*event\.currentTarget\.select\(\);/,
   );
 });
 
-// The sidebar answers bare Escape without consuming it, so one press could also deny a tool call.
 test("one Escape does not both drop a selection and deny a tool call", async () => {
   const read = async (path: string) =>
     readFile(new URL(path, import.meta.url), "utf8");
@@ -1240,7 +1207,6 @@ test("one Escape does not both drop a selection and deny a tool call", async () 
     "../src/features/chat/stores/chat-navigation-store.ts",
   );
 
-  // The tool card stands down: a dropped selection is recoverable, a denied call is not.
   assert.match(toolCard, /const selectionActive = useChatNavigationStore\(/);
   assert.match(toolCard, /!selectionActive &&/);
   for (const id of ["approveToolRequest", "declineToolRequest"]) {
@@ -1252,7 +1218,6 @@ test("one Escape does not both drop a selection and deny a tool call", async () 
     );
   }
 
-  // Cleared on unmount so an unmounted sidebar cannot leave the card mute.
   assert.match(
     sidebar,
     /const selectionActive = selectionCount > 0 \|\| projectSelectionCount > 0;/,
@@ -1264,7 +1229,6 @@ test("one Escape does not both drop a selection and deny a tool call", async () 
   assert.match(store, /selectionActive: boolean;/);
   assert.match(store, /selectionActive: false,/);
 
-  // Dictation reads defaultPrevented before cancelling, so the sidebar must not consume Escape.
   const at = sidebar.indexOf("Escape is the way out of a selection");
   const body = sidebar.slice(at, sidebar.indexOf("}, [selectionActive", at));
   assert.ok(!body.includes("preventDefault"), "the listener consumes Escape");
@@ -1272,7 +1236,6 @@ test("one Escape does not both drop a selection and deny a tool call", async () 
 });
 
 test("the composer chords outlive the recording bar", async () => {
-  // Dictation swaps ComposerRightControls out, so a chord registered there could never stop it.
   const controls = THREAD.indexOf("const ComposerRightControls:");
   assert.ok(controls !== -1, "the controls component moved");
   for (const id of ["startDictation", "sendMessage"]) {
@@ -1282,7 +1245,6 @@ test("the composer chords outlive the recording bar", async () => {
     assert.ok(found !== -1, `${id} lost its call site`);
     assert.ok(found < controls, `${id} registers inside the recording swap`);
   }
-  // Send goes through the form, which runs parking, queueing and refusing the runtime skips.
   assert.match(THREAD, /formRef\.current\?\.requestSubmit\(\);/);
   assert.match(
     THREAD,
@@ -1311,7 +1273,6 @@ test("a collapsed sidebar section is not published for the chords", async () => 
     APP_SIDEBAR,
     /folderChatItems\(projectsSectionRendered && projectsOpen, visibleProjectRecords\)/,
   );
-  // In one list every project chat is a Recents row, so a folder must not list it again.
   assert.match(APP_SIDEBAR, /if \(!chatListsOnScreen \|\| organizeBy !== "project" \|\| !open\)/);
   assert.match(APP_SIDEBAR, /pinnedItems: upToPinnedChatItems,/);
   assert.match(APP_SIDEBAR, /recentItems: visibleRecentItems,/);
@@ -1319,7 +1280,6 @@ test("a collapsed sidebar section is not published for the chords", async () => 
 
 test("the MCP chord does not live behind the MCP pill", async () => {
   const button = await readSrcAsync("features/chat/mcp-composer-button.tsx");
-  // MCP ships off and the pill only renders once on, so the chord mounts with the chat instead.
   const pill = button.indexOf("export function McpComposerButton");
   const mount = button.indexOf("export function AppsPageShortcut");
   assert.ok(pill !== -1 && mount > pill, "the mount moved");
@@ -1332,7 +1292,6 @@ test("the MCP chord does not live behind the MCP pill", async () => {
 
 test("the copy chords keep their gesture across the read", async () => {
   const clipboard = await readSrcAsync("lib/copy-to-clipboard.ts");
-  // A strict engine drops the gesture across the storage await, so pass a promised payload.
   assert.match(clipboard, /"text\/plain": payload\.then\(/);
   for (const fn of ["copyChatItemAsMarkdown", "copyChatSessionId"]) {
     const at = APP_SIDEBAR.indexOf(`async function ${fn}(`);
@@ -1354,9 +1313,7 @@ test("the project picker chord is described by what it does", async () => {
 });
 
 test("the new-chat chords stay out of the auth flow", async () => {
-  // /login has no shell and requireAuth bounces /chat straight back.
   for (const id of ["newChat", "newTemporaryChat", "newStandaloneChat"]) {
-    // The id, not the whole call: two of the three wrap onto their own line.
     const at = SRC__ROOT.indexOf(`"${id}"`);
     assert.ok(at !== -1, `${id} is registered`);
     const call = SRC__ROOT.slice(at, SRC__ROOT.indexOf("\n  );", at) + 5);
@@ -1371,12 +1328,10 @@ test("switching back to Chat lands on the view the user left", async () => {
   assert.match(call, /navigate\(\{ to: "\/chat", search: chatSearch \}\)/);
   assert.match(call, /enabled: routeShortcutEnabled/);
   assert.match(SRC__ROOT, /useShortcut\("switchToImages", goTo\("\/images"\)/);
-  // location.search is the raw URL's, not the matched route's.
   assert.match(SRC__ROOT, /useState<ChatSearch>\(\{\}\)/);
 });
 
 test("opening a chat by chord drops the selection, as clicking a row does", async () => {
-  // Archive, pin and mark-unread prefer the selection, so a stale one hits off-screen rows.
   const at = APP_SIDEBAR.indexOf("function openChatItem(");
   const body = APP_SIDEBAR.slice(at, APP_SIDEBAR.indexOf("\n  }", at));
   assert.ok(body.includes("clearSelection()"), "the shared opener clears it");
@@ -1389,7 +1344,6 @@ test("opening a chat by chord drops the selection, as clicking a row does", asyn
 test("effort chords only run for a model whose effort is read", async () => {
   const at = CHAT_PAGE.indexOf("const shiftReasoningEffort");
   const body = CHAT_PAGE.slice(at, CHAT_PAGE.indexOf("useShortcut(\"cycleReasoningEffort\"", at));
-  // enable_thinking models still list levels, but the request drops the effort.
   assert.match(body, /state\.reasoningStyle === "reasoning_effort"/);
   assert.match(body, /state\.reasoningStyle === "enable_thinking_effort"/);
   assert.match(body, /!state\.supportsReasoning \|\| !isEffort/);
@@ -1401,7 +1355,6 @@ test("New chat inherits the project on screen, inferred or not", async () => {
   assert.match(CHAT_PAGE, /const projectId = threads\[0\]\?\.projectId \?\? null;/);
   assert.match(CHAT_PAGE, /setCurrentProjectId\(projectId\);\n\s*useChatRuntimeStore\.getState\(\)\.setActiveProjectId\(projectId\);/);
   assert.match(CHAT_PAGE, /runtime\.setActiveProjectId\(currentProjectId\);/);
-  // Off Chat the page is hidden rather than unmounted, so its project stays excluded.
   assert.match(SRC__ROOT, /isChatRoute \? chatRuntime\.activeProjectId : null/);
   assert.match(
     SRC__ROOT,
@@ -1411,13 +1364,12 @@ test("New chat inherits the project on screen, inferred or not", async () => {
 });
 
 test("every settings tab survives a reload", () => {
-  // The persisted-tab check reads this same list.
   assert.ok(SETTINGS_TABS.includes("keyboard-shortcuts"));
   assert.equal(new Set(SETTINGS_TABS).size, SETTINGS_TABS.length);
 });
 
 test("a Super chord off macOS records nothing rather than a different chord", () => {
-  // matchesBinding rejects a non-mac event with Meta, so Super+Alt+K must not record as Alt+K.
+  // matchesBinding rejects Meta off macOS, so Super+Alt+K must not record as Alt+K.
   assert.equal(
     bindingFromEvent(keyEvent("KeyK", { metaKey: true, altKey: true }), false),
     null,
@@ -1438,7 +1390,6 @@ test("a Super chord off macOS records nothing rather than a different chord", ()
   assert.equal(formatBindingValue(mac), "Mod+Alt+KeyK");
 });
 
-// Hints outside the shortcuts tab must follow rebinds and clears.
 test("the sidebar hints render the bound chord, not the shipped default", async () => {
   for (const literal of ['"⌘K"', '"Ctrl+K"', "<DropdownMenuShortcut>⌘,"]) {
     assert.ok(
@@ -1522,9 +1473,8 @@ test("every action has a useShortcut call site", async () => {
   );
   const joined = sources.join("\n");
   for (const def of SHORTCUT_DEFS) {
-    // Biome wraps longer calls, so the id can land on its own line.
     const called = new RegExp(`useShortcut\\(\\s*"${def.id}"`).test(joined);
-    // Numbered slots register through <Shortcut> elements: a loop of hooks breaks the rules of hooks.
+    // Numbered slots register through <Shortcut> elements, since hooks cannot run in a loop.
     const slot = /^(goToChat|goToRecentChat)(\d)$/.exec(def.id);
     const rendered =
       slot !== null &&
@@ -1533,7 +1483,6 @@ test("every action has a useShortcut call site", async () => {
   }
 });
 
-// The call-site test accepts numbered slots on the template alone, so tie the loop to the registry.
 test("the Recents loop registers every numbered slot the registry declares", () => {
   const slots = /const RECENT_SLOT_NUMBERS = \[([\d, ]+)\] as const;/.exec(APP_SIDEBAR);
   assert.ok(slots, "RECENT_SLOT_NUMBERS is no longer a literal list");
@@ -1545,7 +1494,6 @@ test("the Recents loop registers every numbered slot the registry declares", () 
   );
 });
 
-// Held chords auto-repeat past the OS delay; toggles and archives must not.
 test("auto-repeat only reaches the actions that walk a list", async () => {
   const read = async (path: string) =>
     readFile(new URL(path, import.meta.url), "utf8");
@@ -1583,7 +1531,6 @@ test("auto-repeat only reaches the actions that walk a list", async () => {
 });
 
 test("the published chat lists stop where the sidebar stops", async () => {
-  // Plus the icon rail, which hides the groups in CSS rather than dropping them.
   assert.match(
     APP_SIDEBAR,
     /const chatListsOnScreen =\n\s*!isStudioRoute &&\n\s*!showTrainingRecents &&\n\s*\(isMobile \|\| sidebarState !== "collapsed"\);/,
@@ -1622,13 +1569,11 @@ test("the published chat lists stop where the sidebar stops", async () => {
   }
 });
 
-// Bulk chords prefer the selection, so one carried off screen would be invisible and live.
 test("a selection does not outlive the rows it was made on", async () => {
   assert.match(
     APP_SIDEBAR,
     /if \(!chatRowsOnScreen\) \{\n\s*clearSelection\(\);\n\s*return;\n\s*\}/,
   );
-  // Stricter: a closed mobile sheet unmounts rows while the lists still exist.
   assert.match(
     APP_SIDEBAR,
     /const chatRowsOnScreen = chatListsOnScreen && \(!isMobile \|\| openMobile\);/,
@@ -1653,7 +1598,6 @@ test("a selection does not outlive the rows it was made on", async () => {
     APP_SIDEBAR,
     /\}, \[chatRowsOnScreen, clearSelection, renderedChatIds, renderedProjectIds\]\);/,
   );
-  // selectionActive counts folder rows too, so stale ones would keep the tool card's Escape aside.
   assert.match(
     APP_SIDEBAR,
     /for \(const id of prev\) \{\n\s*if \(renderedProjectIds\.has\(id\)\) kept\.add\(id\);/,
@@ -1702,13 +1646,11 @@ test("a selection does not outlive the rows it was made on", async () => {
   );
 });
 
-// Acting clears the selection, so a repeated chord would otherwise hit the open chat.
 test("a selection chord does not fall through to the open chat", async () => {
   assert.match(APP_SIDEBAR, /const SELECTION_ACTION_GRACE_MS = \d+;/);
   for (const id of ["archiveChat", "markChatUnread", "togglePinChat"]) {
     const body = sidebarShortcut(id);
-    // Each action stamps the latch under its own name, since a shared latch would hold back Archive
-    // after Pin took the selection, a different command, not a repeat.
+    // Each action stamps the latch under its own name, so Pin does not hold back Archive.
     assert.match(
       body,
       new RegExp(`actOnSelection\\("${id}",`),
@@ -1722,7 +1664,6 @@ test("a selection chord does not fall through to the open chat", async () => {
       `${id} reaches the open chat without checking its own latch`,
     );
   }
-  // deleteSelectedChats needs none of this: it has no open-chat branch.
   const del = sidebarShortcut("deleteSelectedChats");
   assert.ok(del);
   assert.doesNotMatch(del, /withActiveChat\(/);
@@ -1730,8 +1671,7 @@ test("a selection chord does not fall through to the open chat", async () => {
 
 test("clearing every unread says what it cleared", async () => {
   const body = sidebarShortcut("clearAllUnreads");
-  // Counted before the wipe, or the toast reports zero every time. Rows, not
-  // threads: a Compare row is backed by two and would be cleared as two chats.
+  // Compare rows are backed by two threads, so the toast counts rows.
   assert.match(body, /const cleared = countUnreadRows\(state\);[\s\S]*state\.clearAllUnreads\(\)/);
   assert.match(body, /if \(state\.unreadThreadIds\.size === 0\) \{\n\s*toast\.info\(/);
   assert.match(body, /toast\.success\(/);
@@ -1802,21 +1742,12 @@ test("the rows the selection guard reads keep their identity", async () => {
   assert.match(APP_SIDEBAR.slice(builder, builder + 64), /= useCallback\(/);
 });
 
-// groupThreads returns a fresh array, so calling it during render breaks list identity.
 test("the sidebar item lists are built once per change, not per render", async () => {
   const hook = await readSrcAsync("features/chat/hooks/use-chat-sidebar-items.ts");
-  for (const name of ["items", "archivedItems"]) {
-    const at = hook.indexOf(`const ${name} = `);
-    assert.notEqual(at, -1, `${name} is gone`);
-    assert.match(
-      hook.slice(at, at + name.length + 30),
-      /= useMemo\(/,
-      `${name} is rebuilt every render and feeds a selection effect`,
-    );
-  }
+  assert.match(hook, /const \[chats, setChats\] = useState</);
+  assert.match(hook, /return \{ \.\.\.chats, canCompare, loaded \};/);
 });
 
-// Ctrl/Cmd-clicking a project selects no chat; that must not read as "no selection".
 test("the chat-only chords stand aside for a project selection", async () => {
   for (const id of ["archiveChat", "markChatUnread", "togglePinChat"]) {
     const body = sidebarShortcut(id);
@@ -1834,7 +1765,6 @@ test("the chat-only chords stand aside for a project selection", async () => {
   );
 });
 
-// Safari and Chrome use Shift-Command-[ / ] for tab switching on macOS.
 test("the chat walk's bracket pair is reserved on macOS only", () => {
   for (const value of ["Mod+Shift+BracketLeft", "Mod+Shift+BracketRight"]) {
     assert.ok(
@@ -1851,7 +1781,6 @@ test("the chat walk's bracket pair is reserved on macOS only", () => {
   assert.equal(defaultBindingFor(walk!, "primary", true), "Mod+Shift+BracketRight");
 });
 
-// The desktop signs out from the sidebar menu too, so its chord is offered there.
 test("the logout row is offered on the desktop build", async () => {
   const logout = SHORTCUT_DEFS.find((def) => def.id === "logOut");
   assert.equal(logout?.webOnly, undefined);
@@ -1859,7 +1788,7 @@ test("the logout row is offered on the desktop build", async () => {
   assert.match(KEYBOARD_SHORTCUTS_TAB, /!\(isTauri && def\.webOnly\)/);
 });
 
-// The composer's keydown runs first and preventDefaults, so it must look follow-up chords up itself.
+// The composer's keydown preventDefaults first, so it must look follow-up chords up itself.
 const FOLLOW_UP_IDS = ["queueMessage", "steerMessage"] as const;
 
 const modEnterOn = (mac: boolean) => ({
@@ -1892,7 +1821,6 @@ test("an Enter chord bound to queue or steer is recognised in the composer", () 
       ),
       null,
     );
-    // Shadowed by a higher-ranked action, the same rule useShortcut applies.
     assert.equal(
       shortcutMatchingEvent(
         {
@@ -1940,7 +1868,6 @@ test("the composer submits an Enter-bound chord with the named behavior", async 
   assert.match(body, /submitIntentRef\.current = named\n?\s*\?/);
 });
 
-// Compare hides the thread composer for SharedComposer, so chords must register in both.
 test("the follow-up chords are registered in both composers", async () => {
   const shared = await readSrcAsync("features/chat/shared-composer.tsx");
   for (const id of FOLLOW_UP_IDS) {
@@ -2039,7 +1966,6 @@ test("the shortcuts tab arms the keystroke search ahead of Radix and the registr
     src,
     /window\.addEventListener\("keydown", onKeyDown, \{ capture: true \}\)/,
   );
-  // bindingFromEvent carries the fallback for engines reporting no event.code.
   const listener = src.slice(
     src.indexOf("if (!byKeystroke || recording) return;"),
   );
@@ -2049,7 +1975,6 @@ test("the shortcuts tab arms the keystroke search ahead of Radix and the registr
   assert.match(src, /if \(!byKeystroke \|\| recording\) return;/);
 });
 
-/** Bare Escape backs out of the chord box, so it is not taken as a query; the name search finds it. */
 test("the chord box keeps bare Escape, and the name search still finds that row", () => {
   const decline = SHORTCUT_DEFS.find((def) => def.id === "declineToolRequest");
   assert.ok(decline);

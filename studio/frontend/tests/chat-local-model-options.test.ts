@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Chat reads the shared device inventory; this pins its mapping against each endpoint.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -217,7 +215,6 @@ test("an oMLX folder with a plain name is an MLX row in the On Device picker", a
   assert.equal(matchesFormat({ kind: "local", format } as never, "mlx"), true);
   assert.equal(matchesFormat({ kind: "local", format } as never, "safetensors"), false);
 
-  // The same folder outside oMLX stays a plain checkpoint.
   const [custom] = chatLocalModelOptions([
     row({ id: "/models/Qwen3-8B-4bit", path: "/models/Qwen3-8B-4bit", source: "custom" }),
   ]);

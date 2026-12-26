@@ -361,8 +361,7 @@ def test_probe_repeats_kv_heads_without_enable_gqa(monkeypatch, native_gqa):
 
 
 def test_probe_pins_varlen_to_flash(monkeypatch):
-    """torch 2.15's varlen_attn takes cuDNN first where eligible, which no impl replaces: the probe
-    (reference and impl arm alike) must run with only flash enabled."""
+    """torch 2.15's varlen_attn takes cuDNN first where eligible, so enable only flash."""
     varlen = pytest.importorskip("torch.nn.attention.varlen")
     seen = []
 
@@ -1020,8 +1019,6 @@ def test_fa4_runs_inside_the_compiled_packed_block(real_fa4, window):
 
 @pytest.mark.parametrize("impl", [None, "FA3", "FA4"])
 def test_packed_block_probe_is_keyed_on_the_active_impl(monkeypatch, impl):
-    """The compiled block's varlen probe answers per impl: a verdict cached under bundled flash is
-    not reused once FA3 (sm90, capability mocked) or FA4 is behind torch's flash op."""
     from unsloth.utils import attention_dispatch as ad
 
     registry = types.SimpleNamespace(_FLASH_ATTENTION_ACTIVE = impl and (impl, object()))

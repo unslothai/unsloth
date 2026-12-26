@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Free of app imports so the node test runner and the sidebar can load it directly.
+// No app imports: node tests and the sidebar load this.
 
 import {
   ArrowReloadHorizontalIcon,

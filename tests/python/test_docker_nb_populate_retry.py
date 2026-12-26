@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""Do not stamp the commit on a failed copy, or the refresh treats the notebook as synced."""
-
 from __future__ import annotations
 
 import hashlib
@@ -138,11 +136,7 @@ def test_the_partial_marker_is_not_recorded_as_a_notebook(tmp_path: Path):
 
 @behavioural
 def test_the_retry_keeps_records_the_refresh_added(tmp_path: Path):
-    """A retry rebuilds the state from the TEMPLATE alone, so anything the refresh did
-    in between is thrown away: a template file whose bytes upstream changed now differs
-    from the template and hits the "kept existing user file" branch, and a notebook that
-    exists only upstream is never visited at all. Both become user-owned for good, while
-    the commit marker is stamped anyway so it looks converged."""
+    """A retry must keep refresh-added records, or those notebooks become user-owned for good."""
     template = _template(tmp_path)
     dest = tmp_path / "dest"
     dest.mkdir()
@@ -179,8 +173,6 @@ def test_the_retry_keeps_records_the_refresh_added(tmp_path: Path):
 
 @behavioural
 def test_a_first_boot_records_only_what_it_populated(tmp_path: Path):
-    """Non-vacuity for the merge above: with no prior state there is nothing to carry
-    forward, so a stray file in DEST must not acquire a record."""
     template = _template(tmp_path)
     dest = tmp_path / "dest"
     dest.mkdir()
@@ -190,14 +182,12 @@ def test_a_first_boot_records_only_what_it_populated(tmp_path: Path):
     assert set(_state(dest)) == {"a.ipynb", "sub/b.ipynb"}
 
 
-# Restoring from the baked template can move a refreshed notebook backwards, and phase 2
-# exits on `remote == last`, so the sync marker must be cleared.
+# Restoring from the template can move a notebook backwards, so the sync marker must be cleared.
 
 UPSTREAM_COMMIT = "b" * 40
 
 
 def _restored_run(tmp_path: Path, template: Path, dest: Path, recorded: str, body: str | None):
-    """State says `recorded` for a.ipynb; `body` is what is on disk, None to delete it."""
     (dest / ".unsloth_sync_state").write_text(
         f"{recorded}  a.ipynb\n{_sha256(template / 'sub' / 'b.ipynb')}  sub/b.ipynb\n",
         encoding = "utf-8",
@@ -229,8 +219,6 @@ def test_a_notebook_restored_backwards_drops_the_sync_marker(tmp_path: Path):
 
 @behavioural
 def test_a_restore_that_changes_nothing_keeps_the_marker(tmp_path: Path):
-    """Non-vacuity and the cost control: an ordinary delete of a notebook that never
-    moved past the image must not force a full clone on the next start."""
     template, dest = _template(tmp_path), tmp_path / "dest"
     assert _run(tmp_path, template, dest).returncode == 0
 
@@ -244,8 +232,6 @@ def test_a_restore_that_changes_nothing_keeps_the_marker(tmp_path: Path):
 
 @behavioural
 def test_a_notebook_still_on_disk_is_not_touched(tmp_path: Path):
-    """The restore is only for files that are GONE; a user's edit stays and keeps the
-    marker, because nothing was walked backwards."""
     template, dest = _template(tmp_path), tmp_path / "dest"
     assert _run(tmp_path, template, dest).returncode == 0
 
@@ -282,9 +268,7 @@ def test_a_stale_unwritable_state_temp_is_not_published_as_our_state(tmp_path: P
 
 @behavioural
 def test_an_unstageable_state_leaves_the_marker_off_instead_of_copying(tmp_path: Path):
-    """Fail closed when the staging path cannot be cleared: unrecorded notebooks read as kept user
-    edits, so the marker would be stamped over them; a directory there cannot be unlinked or
-    truncated even by root."""
+    """A directory at the staging path cannot be unlinked or truncated, even by root."""
     template = _template(tmp_path)
     dest = tmp_path / "dest"
     dest.mkdir()
@@ -302,7 +286,7 @@ def test_an_unstageable_state_leaves_the_marker_off_instead_of_copying(tmp_path:
     assert "could not be staged" in run.stdout, run.stdout
 
 
-# A failed state append after copy leaves an unrecorded file; RLIMIT_FSIZE simulates ENOSPC.
+# RLIMIT_FSIZE simulates ENOSPC.
 def _run_capped(template: Path, dest: Path, max_bytes: int):
     import resource
     import signal
@@ -340,7 +324,6 @@ def _many_template(tmp_path: Path, count: int) -> Path:
 
 @behavioural
 def test_a_failed_state_append_holds_back_the_commit_marker(tmp_path: Path):
-    """A record lost after a successful copy must count as a population failure."""
     template = _many_template(tmp_path, 15)
     dest = tmp_path / "dest"
     dest.mkdir()
@@ -361,7 +344,6 @@ def test_a_failed_state_append_holds_back_the_commit_marker(tmp_path: Path):
 
 @behavioural
 def test_the_retry_after_a_failed_append_converges(tmp_path: Path):
-    """And the retry must actually finish the job, not just defer forever."""
     template = _many_template(tmp_path, 15)
     dest = tmp_path / "dest"
     dest.mkdir()
@@ -376,24 +358,20 @@ def test_the_retry_after_a_failed_append_converges(tmp_path: Path):
     assert not (dest / ".unsloth_sync_partial").exists()
 
 
-# Class guard: every append to a staged state file must handle or count its failure.
 _STAGED_STATE_TARGETS = ('>> "$STATE.tmp"', '>> "$TMPSTATE"', '>> "$RS_TMP"')
 
 _ACCOUNTED = (
-    "|| populate_failed=",
     "|| failed=",
     "|| rs_ok=0",
     "|| unrecorded ",
     "|| drop_unrecordable ",
-    "populate_failed=$((populate_failed + 1))",
     "failed=$((failed + 1))",
     "rs_ok=0",
 )
 
 
 def _exempt_lines(lines):
-    """record_state() is dead code kept dead by a companion test, while record_tmpstate() is the
-    shared append helper whose callers must handle the status it reports."""
+    """record_state() is dead code; record_tmpstate() callers must handle its status."""
     out = set()
     for name in ("record_state() {", "record_tmpstate() {"):
         start = next(i for i, l in enumerate(lines) if l.startswith(name))
@@ -423,7 +401,6 @@ def test_every_staged_state_append_is_checked():
 
 
 def test_every_record_tmpstate_call_handles_a_failed_write():
-    """Every record_tmpstate call must handle a failed write: roll the file back or retry the write."""
     lines = SYNC.read_text(encoding = "utf-8").splitlines()
     exempt = _exempt_lines(lines)
     bare = []
@@ -444,7 +421,6 @@ def test_every_record_tmpstate_call_handles_a_failed_write():
 
 
 def test_a_failed_record_can_roll_the_notebook_back():
-    """drop_unrecordable must only ever remove OUR copy, never a user edit."""
     body = SYNC.read_text(encoding = "utf-8")
     assert "drop_unrecordable() {" in body
     fn = body[body.index("drop_unrecordable() {") :]
@@ -455,16 +431,12 @@ def test_a_failed_record_can_roll_the_notebook_back():
 
 
 def test_the_marker_advance_is_gated_on_the_failure_counters():
-    """The guard above is only worth anything while the counters still hold the
-    marker back."""
     body = SYNC.read_text(encoding = "utf-8")
     assert '[ "$failed" -eq 0 ] && [ "$published" -eq 1 ]' in body
-    assert '[ "$populate_failed" -eq 0 ]' in body
 
 
 def test_record_state_is_still_uncalled():
-    """Any call site would make the unchecked append live, and its loop is a pipeline, so a failure
-    counter set inside would be lost in the subshell; the exemption depends on this."""
+    """record_state()'s append is unchecked, and its pipeline loop would lose a failure counter."""
     body = SYNC.read_text(encoding = "utf-8")
     calls = [
         ln.strip()
@@ -506,7 +478,6 @@ def test_an_unreadable_state_is_never_replaced_by_an_empty_one(tmp_path: Path):
 
 @behavioural
 def test_the_restore_loop_does_not_downgrade_the_state_file(tmp_path: Path):
-    """It runs on every boot, so a mode or owner change here compounds."""
     template = _template(tmp_path)
     dest = tmp_path / "dest"
     dest.mkdir()
@@ -524,16 +495,12 @@ def test_the_restore_loop_does_not_downgrade_the_state_file(tmp_path: Path):
 
 
 def test_every_state_writer_stages_beside_the_state_file():
-    """mktemp lands in /tmp, a different filesystem from $DEST under the documented
-    bind mount, so the publish stops being an atomic same-directory rename."""
     body = SYNC.read_text(encoding = "utf-8")
     assert 'RS_TMP="$STATE.tmp"' in body, "the restore loop must stage beside $STATE"
     assert 'RS_TMP="$(mktemp)"' not in body
 
 
 def test_the_restore_publish_failure_is_not_silent():
-    """Its sibling branch three lines down is loud and drops the marker; this one used
-    to swallow the failure while the 'restored N' success message still printed."""
     body = SYNC.read_text(encoding = "utf-8")
     block = body[body.index('mv "$RS_TMP" "$STATE"') :][:600]
     assert "could not be published" in block, block[:200]

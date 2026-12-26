@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A call that ran with no room for its output still reports how it ended (#19352)."""
+"""#19352"""
 
 from __future__ import annotations
 

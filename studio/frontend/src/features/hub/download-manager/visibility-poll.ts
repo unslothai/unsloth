@@ -10,9 +10,7 @@ export interface VisibilityPollTargets {
 }
 
 export interface VisibilityPoll {
-  /** Run now unless a run is in flight (that run re-arms when it settles) or the chain ended. */
   refresh: () => void;
-  /** Run now; an in-flight run no longer re-arms, so the chain stays single. */
   restart: () => void;
   stop: () => void;
 }
@@ -25,10 +23,7 @@ function browserTargets(): VisibilityPollTargets {
   };
 }
 
-/**
- * run resolves false to end the chain until restart and must not reject; delay(hidden) spaces runs,
- * null parks a hidden tab; wakeOnVisible false suits only a delay that never parks.
- */
+/** `run` must not reject; false stops until restart. wakeOnVisible false needs a never-null `delay`. */
 export function startVisibilityPoll(
   run: () => Promise<boolean>,
   delay: (hidden: boolean) => number | null,

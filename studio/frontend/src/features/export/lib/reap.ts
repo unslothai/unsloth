@@ -23,7 +23,6 @@ export const DEFAULT_REAP_SETTINGS: ReapSettings = {
   dataset: "",
 };
 
-/** Python's round(): halves go to the even neighbour. */
 function roundHalfEven(x: number): number {
   const floor = Math.floor(x);
   const diff = x - floor;
@@ -31,7 +30,7 @@ function roundHalfEven(x: number): number {
   return floor % 2 === 0 ? floor : floor + 1;
 }
 
-/** Core's plan for one sparsity (unsloth/models/reap.py): experts dropped, and whether it runs. */
+/** Mirrors unsloth/models/reap.py. */
 function reapPlan(
   moe: MoeInfo,
   sparsity: number,
@@ -43,7 +42,6 @@ function reapPlan(
   const groups = moe.n_group ?? 0;
   const topkGroup = moe.topk_group ?? 0;
   if (groups > 0 && topkGroup > 0) {
-    // Group-limited routing drops the same number from every group.
     if (experts % groups !== 0) return { dropped, allowed: false };
     const perGroup = roundHalfEven(dropped / groups);
     const groupSize = experts / groups;
@@ -56,12 +54,10 @@ function reapPlan(
   return { dropped, allowed: moe.top_k <= reachable };
 }
 
-/** Experts kept per MoE layer, as Core computes it. */
 export function reapKeptExperts(moe: MoeInfo, sparsity: number): number {
   return moe.num_experts - reapPlan(moe, sparsity).dropped;
 }
 
-/** Core refuses a sparsity that drops no expert or leaves fewer experts than the router reaches. */
 export function reapSparsityAllowed(moe: MoeInfo, sparsity: number): boolean {
   return reapPlan(moe, sparsity).allowed;
 }
@@ -70,7 +66,6 @@ export function reapAllowedSparsities(moe: MoeInfo): number[] {
   return REAP_SPARSITIES.filter((s) => reapSparsityAllowed(moe, s));
 }
 
-/** The chosen sparsity, or the first allowed one when the model changed under it. */
 export function reapEffectiveSparsity(
   settings: ReapSettings,
   moe: MoeInfo,
@@ -81,7 +76,6 @@ export function reapEffectiveSparsity(
     : (allowed[0] ?? null);
 }
 
-/** The request block for an enabled setting, else null (REAP stays off). */
 export function reapRequest(
   settings: ReapSettings,
   moe: MoeInfo,
@@ -103,14 +97,11 @@ export function reapSummaryLabel(
   const sparsity = reapEffectiveSparsity(settings, moe);
   if (!settings.enabled || sparsity === null) return null;
   const kept = reapKeptExperts(moe, sparsity);
-  // From the experts Core actually drops: grouped routers round per group (12 in 4 groups at 25%
-  // drops 4, i.e. 33%).
+  // Grouped routers round per group; count real drops.
   const removed = Math.round(((moe.num_experts - kept) / moe.num_experts) * 100);
   return `${removed}% of experts removed (${kept} of ${moe.num_experts} kept)`;
 }
 
-/** REAP on, probe still unanswered: an export started now would go out unpruned, so it waits. */
-/** REAP on, MoE probe failed (network or server error): export waits for a retry or REAP off. */
 export function reapProbeFailed(
   settings: ReapSettings,
   probeKey: string,
@@ -119,9 +110,7 @@ export function reapProbeFailed(
   return settings.enabled && !!probeKey && failedKey === probeKey;
 }
 
-/** REAP is on, but the probe for this source answered that it cannot be pruned (dense, packed
- * weights, a transformers 4 load, ...): the export waits for the user to turn REAP off rather than
- * quietly dropping the opt-in. */
+/** Block the export while REAP can't apply; never drop it silently. */
 export function reapUnavailable(
   settings: ReapSettings,
   probeKey: string,

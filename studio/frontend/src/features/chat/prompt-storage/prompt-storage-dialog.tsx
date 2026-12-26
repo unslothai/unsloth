@@ -25,8 +25,10 @@ import { authFetch } from "@/features/auth";
 import {
   SANDBOX_FILE_TOOLS,
   folderSession,
+  isLaterVersion,
   isSandboxToolResult,
   sandboxFilePath,
+  sideSession,
 } from "@/components/assistant-ui/sandbox-files";
 
 import {
@@ -36,6 +38,7 @@ import {
   searchTerms,
 } from "@/lib/search-match";
 import { cn } from "@/lib/utils";
+import { translate } from "@/i18n";
 import { BookmarkIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import {
   Download01Icon,
@@ -94,10 +97,8 @@ import { resolveChatInstructions, toolResultModelText } from "../api/chat-adapte
 import { toolCallReplayArguments } from "../tool-call-arguments";
 import { codexLocalToolRoundId, startsNewCodexToolRound } from "../codex-reasoning";
 import { replyModel } from "../model-switch";
-import {
-  settleThreadScopedSettingsForCopy,
-  threadScopedDefault,
-} from "../stores/chat-runtime-store";
+import { threadScopedDefault } from "../stores/chat-runtime-store";
+import { settleThreadScopedSettingsForCopy } from "../stores/compare-settings-store";
 import { usePlusMenuPrefsStore } from "../stores/plus-menu-prefs-store";
 import type { ThreadRecord, MessageRecord } from "../types";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
@@ -334,8 +335,7 @@ function branchHeadId(
   liveBranch: string[] | null,
   raw: Array<{ id: string }>,
 ): string | null | undefined {
-  // an empty live branch means history has not refilled after a chat switch
-  // off-screen chats export the branch that reopening them would show
+  // An empty live branch means history has not refilled after a chat switch.
   if (!liveBranch?.length) return savedBranchHead(threadId, raw);
   const storedIds = new Set(raw.map((m) => m.id));
   return [...liveBranch].reverse().find((id) => storedIds.has(id)) ?? null;
@@ -636,14 +636,12 @@ async function loadConversationForHtml(
 ): Promise<NamedConversationHtml | null> {
   const messages = await loadDisplayedBranchMessages(threadId, { liveBranch });
   if (!messages) return null;
-  const thread =
-    title === undefined || format === "pdf"
-      ? await getStoredChatThread(threadId).catch(() => undefined)
-      : undefined;
+  const thread = await getStoredChatThread(threadId).catch(() => undefined);
+  const side = thread?.pairId ? threadId : undefined;
   const converted = await Promise.all(messages.map(async (msg) => {
       const images: string[] = [];
       const rest = {
-        content: takeDataImages(await withSandboxImages(msg.content), images),
+        content: takeDataImages(await withSandboxImages(msg.content, side), images),
         attachments: msg.attachments?.map((attachment) => ({
           content: takeDataImages(attachment?.content, images),
         })),
@@ -679,7 +677,7 @@ async function loadConversationForHtml(
   };
 }
 
-async function withSandboxImages(content: unknown): Promise<unknown> {
+async function withSandboxImages(content: unknown, side?: string): Promise<unknown> {
   if (!Array.isArray(content)) return content;
   const parts = await Promise.all(
     content.map(async (part) => {
@@ -693,10 +691,11 @@ async function withSandboxImages(content: unknown): Promise<unknown> {
         return [part];
       }
       const { images } = result as typeof result & { images: unknown[] };
+      const session = side ? sideSession(folderSession(result), side) : folderSession(result);
       const pictures = await Promise.all(
         images
           .filter((name): name is string => typeof name === "string" && name.length > 0)
-          .map((name) => sandboxImageMarkdown(folderSession(result), name)),
+          .map((name) => sandboxImageMarkdown(session, name)),
       );
       return [part, ...pictures.map((text) => ({ type: "text", text }))];
     }),
@@ -709,13 +708,15 @@ const MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
 
 async function sandboxImageMarkdown(sessionId: string, name: string): Promise<string> {
   const alt = name.replace(/[\\[\]]/g, "\\$&");
-  const blob = await authFetch(sandboxFilePath(sessionId, name))
-    .then((response) => (response.ok ? response.blob() : null))
-    .catch(() => null);
+  const textBlock = (label: string) => renderConversationBlocks([{ kind: "attachment", label }], "html");
+  const response = await authFetch(sandboxFilePath(sessionId, name)).catch(() => null);
+  const blob = response?.ok ? await response.blob().catch(() => null) : null;
   const src = blob && blob.size <= MAX_INLINE_IMAGE_BYTES ? await blobDataUrl(blob) : "";
-  return isDataImage(src)
-    ? `![${alt}](${src})`
-    : renderConversationBlocks([{ kind: "attachment", label: `[image: ${name}]` }], "html");
+  if (!isDataImage(src)) return textBlock(`[image: ${name}]`);
+  const picture = `![${alt}](${src})`;
+  return response && isLaterVersion(response)
+    ? `${picture}\n\n${textBlock(translate("linkMenu.versionNotKept", { name }))}`
+    : picture;
 }
 
 function blobDataUrl(blob: Blob): Promise<string> {
@@ -1181,19 +1182,6 @@ export async function bulkExportConversationsByScope(
       toast.error("Export failed.");
     }
   }
-}
-
-export async function exportProjectConversations(
-  threadIds: string[],
-  format: ConvExportFormat,
-  projectName: string,
-): Promise<void> {
-  const safe = projectName.replace(/[^a-z0-9_-]/gi, "_").slice(0, 40);
-  await exportBulkConversationsMerged(
-    threadIds,
-    format,
-    `project-${safe}-${exportTs()}`,
-  );
 }
 
 // One JSONL line per conversation, string-only content in system/user/assistant turns: the training tab detects this as ChatML natively and it works with train-on-completions masking. Reasoning, tool calls and images are dropped for clean SFT targets.
@@ -2962,8 +2950,7 @@ export function PromptStorageDialog({
             </DialogDescription>
           </DialogHeader>
 
-          {/* relative z-10: on WebKit glass each dialog child is its own layer, so the inline
-              suggestions must ride a toolbar stacked above the editor grid that follows. */}
+          {/* WebKit glass: z-10 keeps inline suggestions above the editor grid. */}
           <div className="relative z-10 px-6 pt-4 pb-3 shrink-0 flex flex-col gap-3">
             <div className="flex items-center gap-1 self-start rounded-full bg-muted/60 p-1">
               {(["prompts", "lists"] as Tab[]).map((tab) => (

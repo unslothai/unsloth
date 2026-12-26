@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# setup.sh installs the isolated Node under <UNSLOTH_STUDIO_HOME>, matching
-# node_runtime.managed_node_dir(). Logic is extracted from setup.sh by content anchors.
+# SPDX-License-Identifier: AGPL-3.0-only
 set -u
 HERE="$(CDPATH= cd -P -- "$(dirname "$0")" && pwd -P)"
 SETUP="$HERE/../../studio/setup.sh"
 fails=0
-check() { # name expected actual
+check() {
     if [ "$2" = "$3" ]; then printf '  PASS  %s\n' "$1"
     else printf '  FAIL  %s : expected [%s] got [%s]\n' "$1" "$2" "$3"; fails=$((fails+1)); fi
 }
@@ -16,7 +15,6 @@ blockA="$(awk '
     /_STUDIO_HOME_IS_CUSTOM=true/ {seen=1}
     seen && /^fi$/ {exit}
 ' "$SETUP")"
-# Block B: the _NODE_PARENT if-block anchored on NODE_DIR; branches can be added or reordered.
 blockB="$(awk '
     /^if / {start = NR}
     {buf[NR] = $0}
@@ -30,18 +28,18 @@ SNIP="$blockA"$'\n'"$blockB"$'\n''echo "$NODE_DIR"'
 
 case "$blockA" in *"_STUDIO_HOME_IS_CUSTOM=true"*) : ;; *) echo "FAIL: blockA extraction broke"; exit 1 ;; esac
 case "$blockB" in *'NODE_DIR="$_NODE_PARENT/node"'*) : ;; *) echo "FAIL: blockB extraction broke"; exit 1 ;; esac
-# Walking back could land on an unrelated `if`, so require both branches by name.
+# Walking back could hit an unrelated `if`, so require both branches.
 case "$blockB" in *'_STUDIO_HOME_IS_CUSTOM'*) : ;; *) echo "FAIL: blockB missed the custom-home branch"; exit 1 ;; esac
 case "$blockB" in *'STAGE_ROOT'*) : ;; *) echo "FAIL: blockB missed the staging branch"; exit 1 ;; esac
 
-node_dir_for() { # HOME UNSLOTH_STUDIO_HOME STUDIO_HOME [UNSLOTH_STUDIO_STAGE_ROOT]
+node_dir_for() {
     env -i HOME="$1" UNSLOTH_STUDIO_HOME="$2" STUDIO_HOME="$3" \
         UNSLOTH_STUDIO_STAGE_ROOT="${4:-}" PATH="$PATH" \
         bash -c "$SNIP" 2>/dev/null | tail -1
 }
 
-# Set UNSLOTH_STUDIO_STAGE_ROOT: blockA derives STAGE_ROOT/RUNTIME_ROOT and overwrites them.
-staged_node_dir_for() { # HOME UNSLOTH_STUDIO_STAGE_ROOT UNSLOTH_STUDIO_HOME
+# blockA overwrites STAGE_ROOT unless UNSLOTH_STUDIO_STAGE_ROOT is set.
+staged_node_dir_for() {
     env -i HOME="$1" UNSLOTH_STUDIO_STAGE_ROOT="$2" UNSLOTH_STUDIO_HOME="$3" \
         STUDIO_HOME="" PATH="$PATH" \
         bash -c "$SNIP" 2>/dev/null | tail -1
@@ -59,7 +57,6 @@ check "STUDIO_HOME alias -> <custom>/node" "$CUSTOM/node" "$(node_dir_for "$FAKE
 check "UNSLOTH_STUDIO_HOME wins over STUDIO_HOME" "$CUSTOM/node" "$(node_dir_for "$FAKEHOME" "$CUSTOM" "$T/fakehome")"
 check "legacy-valued override -> ~/.unsloth/node sibling" "$FAKEHOME/.unsloth/node" "$(node_dir_for "$FAKEHOME" "$LEGACY" "")"
 check "no override -> ~/.unsloth/node" "$FAKEHOME/.unsloth/node" "$(node_dir_for "$FAKEHOME" "" "")"
-# Staged update: STAGE_ROOT outranks a custom home, so Node never lands in the live home.
 mkdir -p "$T/stage"
 STAGE="$(CDPATH= cd -P -- "$T/stage" && pwd -P)"
 check "stage root -> <stage>/node" "$STAGE/node" "$(staged_node_dir_for "$FAKEHOME" "$STAGE" "")"

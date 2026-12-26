@@ -1,20 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Frozen-prefix skip under pipeline parallel: gloo pp 2 vs one process, fp32, gradient checkpointing on.
-
-A later stage's layer list starts with pass-through stand-ins (no parameters), so its first trainable layer is
-its first own layer. The skip must not cut there: the stand-ins return the previous stage's activations, and
-detaching them leaves every earlier stage's decoder adapters without a gradient (Gemma-4 PP=2 on 2x T4 trained only its last
-stage: step-1 grad norm 2.78 against 5.12 on one GPU)."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 
@@ -33,7 +26,6 @@ LAYERS = 6
 
 
 def _checkpointed(model, fp):
-    """What Unsloth's get_peft_model leaves: checkpointed layers and the frozen-prefix hooks installed."""
     model.get_base_model().gradient_checkpointing_enable(
         gradient_checkpointing_kwargs = {"use_reentrant": False}
     )
@@ -86,7 +78,7 @@ def spawn(
     world = 2,
     **kwargs,
 ):
-    # Spawned ranks unpickle this module's _worker, so they import it and see the case registered above.
+    # Ranks import this module to unpickle _worker, which registers the case above.
     worker = vlm._worker
     vlm._worker = _worker
     try:
@@ -99,18 +91,15 @@ def spawn(
 def test_pp2_with_frozen_prefix_skip_trains_every_stage(schedule, monkeypatch):
     if _torch_pipelining_error():
         pytest.skip(_torch_pipelining_error())
-    # The ranks inherit the environment: an exported kill switch would let the merge base pass.
+    # An exported kill switch would let the merge base pass.
     monkeypatch.setenv("UNSLOTH_FROZEN_PREFIX_SKIP", "1")
     results = spawn("frozen_prefix_parity", schedule = schedule)
     bounds = results[0]["bounds"]
     assert bounds[1][0] > 0, bounds
-    # The setup the bug needs: rank 1's list starts with stand-ins, its own layers are checkpointed.
     assert results[1]["stand_ins"] == bounds[1][0], results[1]["stand_ins"]
     assert results[1]["checkpointed"] > 0
-    # One process trains layer 0, so the skip never engages there; under pp it must stay off on every stage.
     assert results[0]["ref_cuts"] == 0
     assert [res["pp_cuts"] for res in results] == [0, 0]
-    # Every stage's gradients (stage 0's included) and the losses match one process at every step.
     print("worst gradient error", vlm.check_parity(results))
 
 
@@ -121,7 +110,6 @@ def test_stand_in_marks_the_stack_for_the_skip():
     stacks = fp._decoder_stacks(model)
     stack = max(stacks, key = len)
     heads = fp._head_parameters(model)
-    # Freeze everything below layer 3 (the per-layer projection too) as a later stage sees it: the cut sits at 3.
     upper = {id(p) for layer in stack[3:] for p in layer.parameters()}
     for p in model.parameters():
         if id(p) not in upper:
@@ -133,7 +121,6 @@ def test_stand_in_marks_the_stack_for_the_skip():
     for i in range(3):
         stack[i] = ppn._PPPassThrough(i, ctx, originals[i])
     assert fp._plan(model, stacks, heads) is None
-    # Stage 0's view (stand-ins only above the cut) and a sibling stack that could still cut: no cut either.
     for i in range(3):
         stack[i] = originals[i]
     tail = ppn._StageContext(0, 4, True, False, False)

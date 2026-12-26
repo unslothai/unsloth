@@ -102,8 +102,7 @@ def _layers(
 
 
 def test_duplicate_offsets_break_a_compiled_flash_function():
-    # Dynamo rejects one tensor passed twice to autograd.Function.apply from torch 2.13; 2.10 to 2.12
-    # trace it (the floor-pin CP job runs torch < 2.11). Distinct Q and K offsets work on both.
+    # Dynamo rejects a tensor passed twice to Function.apply from torch 2.13; 2.10 to 2.12 trace it.
     cu = torch.tensor([0, 3, 8], dtype = torch.int32)
     ver = Version(torch.__version__)
     if (ver.major, ver.minor) == (2, 13) and ver.is_prerelease:
@@ -158,7 +157,6 @@ def test_inference_pair_is_not_cached_for_training():
 
 
 def test_fullgraph_checkpointed_ulysses_flash_backward(group):
-    # Regression: a duplicate offset pair broke this fullgraph trace.
     packing_utils.clear_packed_caches()
     packed = torch.tensor([5, 7, 3], dtype = torch.int32)
     packing_utils.get_packed_info_from_kwargs({"packed_seq_lengths": packed}, "cpu")

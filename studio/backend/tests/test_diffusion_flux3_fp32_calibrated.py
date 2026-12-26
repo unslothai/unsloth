@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 on fp16-only GPUs (float32 compute): the 16-bit activation table, scaled 2x, prices the plan instead of
-the flat 8 GiB, so a GGUF denoiser that fits stays resident instead of streaming every step."""
-
 from __future__ import annotations
 
 import types
@@ -18,7 +15,7 @@ from core.inference.diffusion_memory import (
     plan_diffusion_memory,
 )
 
-# Planner inputs (MiB) logged by a real FLUX.3 klein Q4_K_M load on a Kaggle T4 (float32 compute, dense encoder).
+# Planner inputs (MiB) from a real FLUX.3 klein Q4_K_M load on a T4 (float32 compute).
 F3_GGUF_T4 = dict(model_dense_mib = 20_920, companion_dense_mib = 17_249, text_encoder_dense_mib = 16_928)
 GIB = 1024
 
@@ -111,7 +108,7 @@ def test_calibrated_activation_routes_float32_flux3_only(monkeypatch):
     for dtype in (torch.float16, torch.float32):
         act = d._calibrated_activation(flux3, on(dtype), fp32_scaled = True)
         assert act == calibrated_image_activation("flux.3-klein", compute_bytes = 4)
-        # the post-load phase seeds (the default) read the table unscaled, so they keep a float32 load unmeasured
+        # Post-load phase seeds read the table unscaled, so they keep a float32 load unmeasured.
         assert d._calibrated_activation(flux3, on(dtype)) is None
         assert d._calibrated_activation(zimage, on(dtype), fp32_scaled = True) is None
     assert d._calibrated_activation(flux3, on(torch.bfloat16)) == calibrated_image_activation(
@@ -123,8 +120,6 @@ def test_calibrated_activation_routes_float32_flux3_only(monkeypatch):
 
 
 def test_only_the_load_plan_reads_the_scaled_table():
-    """The scaled (float32) row is read by the load plan, and by the generation guard only to re-read the row a
-    calibrated placement was sized from (#17949); every other reader keeps the unscaled default."""
     import ast
     import inspect
 
@@ -148,7 +143,6 @@ def test_only_the_load_plan_reads_the_scaled_table():
     guard = [node for node in readers if node not in plan]
     assert len(plan) == 1 and len(guard) == 1, [ast.unparse(node) for node in readers]
 
-    # The guard's read sits under `if ... calibrated_placement ...`: an uncalibrated load never reads the scaled row.
     node = guard[0]
     while node is not None and not (
         isinstance(node, ast.If) and "calibrated_placement" in ast.unparse(node.test)

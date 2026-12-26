@@ -4,9 +4,9 @@
 import { useSyncExternalStore } from "react";
 import { listEngines, vllmHostSupported } from "../api/engines";
 
-// One read shared by every hub row; "Checking..." (GPU probe, up to a minute) and failed reads are retried.
+// "Checking..." and failed reads are retried.
 let available = false;
-// The engine's GPU platform ("cuda" / "rocm"), read with `available`: ROCm vLLM refuses some formats.
+// ROCm vLLM refuses some formats, hence the platform.
 let platform: string | null = null;
 let checkpointEngine = false;
 let started = false;
@@ -70,7 +70,6 @@ function subscribe(listener: () => void) {
       void refresh();
     });
   }
-  // Re-read whenever the hub opens again.
   if (first) {
     retries = 0;
     void refresh();
@@ -88,7 +87,6 @@ export function useVllmAvailable(): boolean {
   );
 }
 
-/** The vLLM engine's GPU platform once the host can run it, else null. */
 export function useVllmPlatform(): string | null {
   return useSyncExternalStore(
     subscribe,
@@ -99,7 +97,6 @@ export function useVllmPlatform(): string | null {
 
 const noSubscription = () => () => {};
 
-/** Reads the engines only while `enabled`: a closed picker costs no request. */
 export function useCheckpointEngineInstalled(enabled = true): boolean {
   return useSyncExternalStore(
     enabled ? subscribe : noSubscription,

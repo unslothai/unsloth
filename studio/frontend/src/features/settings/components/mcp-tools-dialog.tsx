@@ -62,7 +62,6 @@ import {
 
 type ToolIcon = IconSvgElement | ComponentType<{ className?: string; strokeWidth?: number }>;
 
-// The icon each feature already has elsewhere in the app (sidebar, composer, settings).
 const TOOL_ICONS: Readonly<Record<string, ToolIcon>> = {
   studio_status: ActivityIcon,
   list_models: AiMagicIcon,
@@ -103,7 +102,6 @@ function namesToFlip(tools: readonly McpToolSetting[], on: boolean): string[] {
   return tools.filter((tool) => tool.enabled !== on).map((tool) => tool.name);
 }
 
-/** The master switch, styled as a settings row: on only while every tool is on. */
 function AllToolsRow({
   tools,
   onSet,
@@ -155,7 +153,6 @@ function GroupHeader({
         variant="ghost"
         size="sm"
         className="-me-2.5 h-7 shrink-0 rounded-full px-2.5 text-ui-13 text-muted-foreground hover:text-foreground"
-        // Some or none on turns every tool on; only an all-on group turns off.
         onClick={() => onSet(namesToFlip(tools, !allOn), !allOn)}
       >
         {t(
@@ -215,7 +212,6 @@ function ToolChip({
       ) : null}
     </button>
   );
-  // A tool this build doesn't know already shows its raw name and has nothing to add.
   if (!descriptionKey) {
     return chip;
   }
@@ -230,7 +226,6 @@ function ToolChip({
   );
 }
 
-/** Grouped tool chips for the tools served at /mcp/. Saves each change at once. */
 export function McpToolsDialog({
   open,
   onOpenChange,
@@ -243,7 +238,7 @@ export function McpToolsDialog({
   onOpenChange: (open: boolean) => void;
   tools: readonly McpToolSetting[];
   error: string | null;
-  /** Receives the tools to change, by name; the server merges them into its list. */
+  /** The server merges these changes by name into its list. */
   onSave: (states: Record<string, boolean>) => void;
   footnote?: string | null;
 }): ReactElement {
@@ -251,7 +246,7 @@ export function McpToolsDialog({
   const groups = groupMcpTools(tools);
   const { attach, onScroll, className: fades } = useScrollFades();
 
-  // Send only the tools that change, so a toggle elsewhere at the same time still lands.
+  // Send only changed tools, so a concurrent toggle elsewhere still lands.
   const setEnabled = (names: readonly string[], on: boolean) => {
     if (names.length > 0) {
       onSave(Object.fromEntries(names.map((name) => [name, on])));
@@ -260,11 +255,9 @@ export function McpToolsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      {/* Header and footer stay put; only the tool list scrolls, its edges fading as it goes. */}
       <DialogContent
         className="flex flex-col gap-0 overflow-hidden px-0 pb-6 outline-none sm:max-w-2xl"
-        // Focus the dialog itself: Enter on "All tools" would flip every tool, and a focused
-        // chip would pop its tooltip. Tab still lands on the first control.
+        // Focus the dialog: Enter on "All tools" would flip all, and a focused chip pops its tooltip.
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           (event.currentTarget as HTMLElement).focus();

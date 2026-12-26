@@ -30,7 +30,6 @@ export function ragError(status: number, body: unknown): Error & { status: numbe
   return Object.assign(new Error(message), { status });
 }
 
-/** True for a definitive server answer, so retrying cannot help. */
 export function isRagClientError(error: unknown): boolean {
   const status = (error as { status?: unknown } | null)?.status;
   return typeof status === "number" && status >= 400 && status < 500 && status !== 429;
@@ -51,7 +50,6 @@ async function ragRequest<T>(
     return undefined as T;
   }
   const json = await response.json().catch(() => null);
-  // Every RAG endpoint but the list gates on the extension, so its status reports availability.
   noteRagResponse(response.status, json);
   if (!response.ok) throw ragError(response.status, json);
   return json as T;
@@ -74,7 +72,7 @@ async function ragUpload(
   else form.append("nativePathLease", source.nativePathLease);
   if (ocr !== undefined) form.append("ocr", String(ocr));
   if (caption !== undefined) form.append("caption", String(caption));
-  // No Content-Type: let the browser set the multipart boundary.
+  // No Content-Type: the browser sets the multipart boundary.
   const response = await authFetch(`${RAG_BASE}${path}`, {
     method: "POST",
     body: form,
@@ -85,14 +83,14 @@ async function ragUpload(
   return json as DocumentUploadResult;
 }
 
-/** Not gated on sqlite-vec. Scanned pages past `maxChars` are not OCR'd. `boxes` asks for the
- *  text blocks of an image Tesseract read, `pageNumbers` for a heading over each PDF page. */
+/** Not gated on sqlite-vec. Scanned pages past maxChars are not OCR'd. */
 export async function extractDocumentText(
   file: File,
   beforeRetry?: () => void,
   maxChars?: number,
   boxes?: boolean,
   pageNumbers?: boolean,
+  comments?: boolean,
 ): Promise<{
   text: string;
   truncated: boolean;
@@ -105,6 +103,7 @@ export async function extractDocumentText(
   if (maxChars !== undefined) form.append("max_chars", String(maxChars));
   if (boxes) form.append("boxes", "true");
   if (pageNumbers) form.append("page_numbers", "true");
+  if (comments) form.append("comments", "true");
   const response = await authFetch(
     `${RAG_BASE}/extract-text`,
     { method: "POST", body: form },
@@ -127,14 +126,14 @@ export async function listKnowledgeBases(): Promise<KnowledgeBase[]> {
     ragAvailable?: boolean;
     ragUnavailableReason?: string | null;
   }>("/knowledge-bases");
-  // The only endpoint that returns 200 instead of 503 when RAG cannot run; the marker tells them apart.
+  // The list returns 200, not 503, when RAG cannot run.
   noteRagAvailability(data);
   return data.knowledgeBases ?? [];
 }
 
 export const KNOWLEDGE_BASES_CHANGED_EVENT = "unsloth-knowledge-bases-changed";
 
-// Also on failure: a delete can fail because the row is already gone.
+// Also on failure: the row may already be gone.
 function announceKnowledgeBasesChanged(): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new Event(KNOWLEDGE_BASES_CHANGED_EVENT));
@@ -290,12 +289,10 @@ export async function projectHasSources(projectId: string): Promise<boolean> {
   }
 }
 
-/** The composer bar and the Sources panel are separate hooks over one scope. */
 export const PROJECT_SOURCES_CHANGED_EVENT = "unsloth-project-sources-changed";
-/** Legacy alias kept for existing listeners. */
 export const PROJECT_SOURCES_UPDATED_EVENT = PROJECT_SOURCES_CHANGED_EVENT;
 
-/** Only drops the cache: callers also invalidate before mutating, where a refetch would resurrect a row. */
+/** Only drops the cache: a refetch before a mutation would resurrect a row. */
 export function invalidateProjectSources(projectId: string): void {
   projectSourcesCache.delete(projectId);
 }
@@ -329,7 +326,6 @@ function publishProjectSourcesChanged(projectId: string): void {
   );
 }
 
-/** CustomEvent reaches only its own tab, so other tabs hear changes here. Opened lazily. */
 let projectChannel: BroadcastChannel | null | undefined;
 
 function getProjectChannel(): BroadcastChannel | null {
@@ -344,7 +340,7 @@ function getProjectChannel(): BroadcastChannel | null {
     return null;
   }
   projectChannel = new BroadcastChannel(PROJECT_SOURCES_CHANGED_EVENT);
-  // Node's BroadcastChannel holds the event loop open and hangs a test run.
+  // Node's BroadcastChannel would hang a test run.
   (projectChannel as { unref?: () => void }).unref?.();
   projectChannel.onmessage = (event: MessageEvent) => {
     const message = event.data as {
@@ -389,7 +385,7 @@ function getProjectChannel(): BroadcastChannel | null {
   return projectChannel;
 }
 
-/** BroadcastChannel does not replay, so a tab opening mid-upload asks for work in flight. */
+/** BroadcastChannel does not replay, so a new tab must ask. */
 function askForWorkInFlight(): void {
   projectChannel?.postMessage({ kind: "work-query" });
 }
@@ -402,17 +398,13 @@ function answerWorkQuery(): void {
   }
 }
 
-/** Per-tab id: a merged count would let the first upload to finish release the second. */
+/** Per tab, or one upload finishing releases another's gate. */
 const TAB_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
 export function subscribeProjectSourcesBroadcast(): void {
   getProjectChannel();
 }
 
-/**
- * Work in flight per project, so the composer gates sends on uploads and folder syncs
- * started elsewhere that have no row yet.
- */
 const projectWorkInFlight = new Map<string, number>();
 
 export const PROJECT_WORK_CHANGED_EVENT = "unsloth-project-work-changed";
@@ -434,7 +426,7 @@ export function noteProjectWork(projectId: string, delta: number): void {
   publishProjectWorkChanged(projectId);
 }
 
-/** Heartbeat sends the absolute count, since a zero delta cannot revive a lapsed entry. */
+/** Heartbeat sends the absolute count: a zero delta cannot revive a lapsed entry. */
 const WORK_HEARTBEAT_MS = 45_000;
 let workHeartbeat: ReturnType<typeof setInterval> | null = null;
 
@@ -462,9 +454,8 @@ function publishProjectWorkChanged(projectId: string): void {
   );
 }
 
-/** Another tab's work expires: only its starter reports the end, and it may close first. */
+/** Another tab may close before reporting the end, so its work expires. */
 const REMOTE_WORK_TTL_MS = 120_000;
-/** Per project, per tab: aggregated, the first upload to finish would clear the second's count. */
 const remoteProjectWork = new Map<
   string,
   Map<string, { count: number; until: number }>
@@ -479,7 +470,6 @@ function armRemoteWorkExpiry(projectId: string): void {
   remoteWorkTimers.delete(projectId);
   const bySender = remoteProjectWork.get(projectId);
   if (!bySender || bySender.size === 0) return;
-  // Arm for the earliest sender deadline, or a closed tab stays counted until some later event.
   let earliest = Number.POSITIVE_INFINITY;
   for (const entry of bySender.values()) {
     earliest = Math.min(earliest, entry.until);
@@ -500,7 +490,6 @@ function armRemoteWorkExpiry(projectId: string): void {
     },
     Math.max(0, earliest - Date.now()),
   );
-  // A pending timer would hold a Node test run open.
   (expiry as { unref?: () => void }).unref?.();
   remoteWorkTimers.set(projectId, expiry);
 }
@@ -541,12 +530,11 @@ function noteRemoteProjectWork(
   delta: number,
 ): void {
   const current = remoteSenderCount(projectId, from);
-  // A zero delta is the heartbeat: it only renews this sender's deadline.
+  // A zero delta is a heartbeat: it only renews this sender's deadline.
   if (delta === 0 && current === 0) return;
   setRemoteProjectWork(projectId, from, Math.max(0, current + delta));
 }
 
-/** Absolute count from a tab; never lowers a delta-raised count and revives a lapsed entry. */
 function seedRemoteProjectWork(
   projectId: string,
   from: string,
@@ -569,7 +557,6 @@ const MAX_FOLDER_JOB_READ_FAILURES = 20;
 
 const watchedFolderJobs = new Set<string>();
 
-/** Tied to the backend job, not its starter, since leaving the Sources tab does not stop the sync. */
 export function watchProjectFolderJob(projectId: string, jobId: string): void {
   if (watchedFolderJobs.has(jobId)) {
     return;
@@ -577,7 +564,7 @@ export function watchProjectFolderJob(projectId: string, jobId: string): void {
   watchedFolderJobs.add(jobId);
   noteProjectWork(projectId, 1);
   void (async () => {
-    // A failed read is not a finished job: a backend restart can miss a tick.
+    // A failed read is not a finished job: the backend may be restarting.
     let consecutiveFailures = 0;
     try {
       for (let attempt = 0; attempt < 600; attempt += 1) {
@@ -588,7 +575,7 @@ export function watchProjectFolderJob(projectId: string, jobId: string): void {
             break;
           }
         } catch (error) {
-          // An answered 4xx means the job rows are gone (unlink or history prune).
+          // An answered 4xx means the job rows are gone.
           if (isRagClientError(error)) break;
           consecutiveFailures += 1;
           if (consecutiveFailures >= MAX_FOLDER_JOB_READ_FAILURES) {
@@ -599,23 +586,18 @@ export function watchProjectFolderJob(projectId: string, jobId: string): void {
       }
     } finally {
       watchedFolderJobs.delete(jobId);
-      // Announce before releasing the gate, or a released send reads the cached "no sources".
+      // Announce first, or a released send reads cached "no sources".
       announceProjectSourcesUpdated(projectId);
       noteProjectWork(projectId, -1);
     }
   })();
 }
 
-/** Throttles lookups: two bars mount at once, and later backend jobs must still be seen. */
 const folderReconcileNotBefore = new Map<string, number>();
 
-/** Shorter than the backend scan interval, so a periodic caller is never skipped. */
+/** Shorter than the backend scan interval, so periodic callers aren't skipped. */
 const FOLDER_RECONCILE_MIN_GAP_MS = 5000;
 
-/**
- * Pick up folder syncs already running (e.g. after a reload): the backend scans before
- * writing rows, so the composer's list cannot see them.
- */
 export async function reconcileProjectFolderJobs(
   projectId: string,
 ): Promise<void> {
@@ -631,7 +613,6 @@ export async function reconcileProjectFolderJobs(
       }
     }
   } catch {
-    // Do not record a project as reconciled on an answer that never came.
     folderReconcileNotBefore.delete(projectId);
   } finally {
     noteProjectWork(projectId, -1);
@@ -780,7 +761,7 @@ async function openEventStream(
   return response.body;
 }
 
-// HTTP/1.1 allows six connections per origin; one shared budget keeps upload POSTs from stalling.
+// HTTP/1.1 caps connections per origin; uncapped streams stall uploads.
 const MAX_RAG_STREAMS = 4;
 let activeRagStreams = 0;
 
@@ -801,7 +782,6 @@ async function* boundedEventStream<T>(
   }
 }
 
-// Returns on [DONE]; transport errors propagate so callers can poll getJob.
 export function streamJobEvents(
   jobId: string,
   signal?: AbortSignal,
@@ -824,8 +804,7 @@ export function streamFolderSyncJobEvents(
   );
 }
 
-// Signed URL (no bearer) so pdf.js can issue Range requests. Absolute because consumers bypass
-// authFetch, and a relative path under Tauri resolves against the webview origin.
+// Absolute, bearer-free: pdf.js skips authFetch; Tauri misresolves relative URLs.
 export async function getDocumentFileUrl(documentId: string): Promise<string> {
   const data = await ragRequest<{ url: string }>(
     `/documents/${encodeURIComponent(documentId)}/file-url`,

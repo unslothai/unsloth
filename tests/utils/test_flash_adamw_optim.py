@@ -7,7 +7,7 @@ import types
 
 import pytest
 
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 import unsloth  # noqa: F401  (must precede transformers/trl)
 import torch
 
@@ -15,7 +15,7 @@ OUT = os.path.join(os.environ.get("TMPDIR", "."), "unsloth-flash-adamw-test")
 
 
 def _cuda_is_available(monkeypatch):
-    """TrainingArguments then also selects the card, which a CPU build of torch has no call for."""
+    """TrainingArguments then selects the card too, which CPU-only torch cannot."""
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     if not has_real_cuda():
         monkeypatch.setattr(torch.cuda, "set_device", lambda device: None)
@@ -48,15 +48,13 @@ def stub_flashoptim(monkeypatch):
                 calls[-1]["quantize"] = quantize
             if compress_state_dict is not True:
                 calls[-1]["compress_state_dict"] = compress_state_dict
-            # flashoptim 0.1.4's own defaults carry initial_lr = the constructor lr and quantize,
-            # and a group without the key falls back to self._quantize.
+            # Mirrors flashoptim 0.1.4: a group without quantize falls back to self._quantize.
             self._quantize = quantize
             super().__init__(
                 params, dict(lr = lr, initial_lr = lr, weight_decay = weight_decay, quantize = quantize)
             )
 
-        # flashoptim: step() calls step_param() for every parameter with a gradient, and
-        # gradient release calls step_param() directly.
+        # flashoptim's gradient release calls step_param() without step().
         def step(self, closure = None):
             for group in self.param_groups:
                 for p in group["params"]:
@@ -150,7 +148,6 @@ def test_adamw_flash_survives_dataclasses_replace(stub_flashoptim, make_args, mo
     optimizer_cls, optimizer_kwargs = Trainer.get_optimizer_cls_and_kwargs(copied)
     assert issubclass(optimizer_cls, FlashAdamW)
     assert optimizer_kwargs["lr"] == 1e-5
-    # Default: full 32 bit master semantics and unquantized moments.
     assert optimizer_kwargs["master_weight_bits"] == 32
     assert optimizer_kwargs["quantize"] is False
 
@@ -439,8 +436,7 @@ def test_adamw_flash_requires_compatible_flashoptim(stub_flashoptim, monkeypatch
 
 
 def test_adamw_flash_rejects_fp16_params_with_unquantized_moments(stub_flashoptim, monkeypatch):
-    # flashoptim stores unquantized moments in the param dtype: an fp16 variance underflows to 0
-    # for |grad| < ~2e-4, and the next step divides the momentum by eps alone.
+    # Unquantized moments use the param dtype: fp16 variance underflows to 0 for small grads.
     import unsloth.optimizers.flash_adamw as flash_adamw
 
     _cuda_is_available(monkeypatch)
@@ -451,12 +447,11 @@ def test_adamw_flash_rejects_fp16_params_with_unquantized_moments(stub_flashopti
         optimizer_cls, optimizer_kwargs = flash_adamw.get_flash_adamw_cls_and_kwargs(
             _flash_kwargs_args(optim_args = optim_args)
         )
-        # bf16 is the suggested dtype because its variance is widened to fp32.
+        # bf16 variance is widened to fp32.
         with pytest.raises(ValueError, match = r"bfloat16 \(its variance is kept in float32\)"):
             optimizer_cls([{"params": [fp32, fp16]}], **optimizer_kwargs)
-        # bf16 / fp32 keep working with unquantized moments.
         optimizer_cls([{"params": [fp32, bf16]}], **optimizer_kwargs)
-    # quantize=True stores the variance as sqrt with its own scales, so fp16 is accepted.
+    # quantize=True stores sqrt variance with its own scales, so fp16 is accepted.
     optimizer_cls, optimizer_kwargs = flash_adamw.get_flash_adamw_cls_and_kwargs(
         _flash_kwargs_args(optim_args = "quantize=True")
     )
@@ -472,14 +467,12 @@ def test_adamw_flash_fp16_check_covers_positional_late_and_unfrozen_groups(
     optimizer_cls, _ = flash_adamw.get_flash_adamw_cls_and_kwargs(_flash_kwargs_args())
     fp32 = torch.nn.Parameter(torch.zeros(4))
     fp16 = torch.nn.Parameter(torch.zeros(4, dtype = torch.float16))
-    # quantize passed positionally (lr, betas, eps, weight_decay, decouple_lr, quantize).
+    # Positional order: lr, betas, eps, weight_decay, decouple_lr, quantize.
     with pytest.raises(ValueError, match = "float16"):
         optimizer_cls([fp32, fp16], 1e-3, (0.9, 0.999), 1e-8, 0.0, False, False)
-    # A group added after construction (progressive unfreezing) is checked too.
     optimizer = optimizer_cls([fp32], quantize = False)
     with pytest.raises(ValueError, match = "float16"):
         optimizer.add_param_group({"params": [fp16]})
-    # A frozen fp16 base (fp32 LoRA on top) is fine until it is unfrozen and gets a gradient.
     frozen = torch.nn.Parameter(torch.zeros(4, dtype = torch.float16), requires_grad = False)
     optimizer = optimizer_cls([fp32, frozen], quantize = False)
     fp32.grad = torch.ones(4)
@@ -488,14 +481,12 @@ def test_adamw_flash_fp16_check_covers_positional_late_and_unfrozen_groups(
     frozen.grad = torch.ones(4, dtype = torch.float16)
     with pytest.raises(ValueError, match = "float16"):
         optimizer.step()
-    # Gradient release updates through step_param directly, without step().
     with pytest.raises(ValueError, match = "float16"):
         optimizer.step_param(frozen)
-    # Frozen again after backward: .grad stays attached, but flashoptim skips the param.
+    # flashoptim skips a re-frozen param even though .grad stays attached.
     frozen.requires_grad_(False)
     optimizer.step()
     optimizer.step_param(frozen)
-    # Resuming a checkpoint whose group had quantize=False switches an accepted fp16 group.
     trainable = torch.nn.Parameter(torch.zeros(4, dtype = torch.float16))
     optimizer = optimizer_cls([trainable], quantize = True)
     saved = optimizer.state_dict()
@@ -504,7 +495,7 @@ def test_adamw_flash_fp16_check_covers_positional_late_and_unfrozen_groups(
     trainable.grad = torch.ones(4, dtype = torch.float16)
     with pytest.raises(ValueError, match = "float16"):
         optimizer.step()
-    # A vanilla AdamW state dict has no quantize key: the optimizer-wide quantize=False applies.
+    # A vanilla AdamW state dict lacks quantize, so optimizer-wide quantize applies.
     trainable = torch.nn.Parameter(torch.zeros(4, dtype = torch.float16))
     optimizer = optimizer_cls([trainable], quantize = True)
     saved = optimizer.state_dict()
@@ -515,7 +506,6 @@ def test_adamw_flash_fp16_check_covers_positional_late_and_unfrozen_groups(
     trainable.grad = torch.ones(4, dtype = torch.float16)
     with pytest.raises(ValueError, match = "float16"):
         optimizer.step()
-    # A refused group is not kept, so the caller can add the params again with quantize=True.
     optimizer = optimizer_cls([fp32], quantize = False)
     with pytest.raises(ValueError, match = "float16"):
         optimizer.add_param_group({"params": [fp16]})
@@ -535,13 +525,11 @@ def _real_flash_adamw(monkeypatch):
 
 
 def _scaled_noise(step, drop_at):
-    # The gradient scale falls 10x at drop_at, as when a finetune moves past its early large
-    # gradients. An fp32 EMA follows it down; a variance that cannot decay stays at its peak.
+    # A variance that cannot decay stays at its peak after this drop.
     return torch.randn(1024) * (1.0 if step < drop_at else 0.1)
 
 
 def _steady(step, drop_at):
-    # A steady gradient: the fp32 EMA rises to grad**2, a bf16 one stalls near a third of it.
     return torch.full((1024,), 0.01)
 
 
@@ -567,9 +555,7 @@ def _train(
 
 @pytest.mark.parametrize("gradient", [_scaled_noise, _steady])
 def test_adamw_flash_bf16_variance_follows_fp32(monkeypatch, gradient):
-    # With bf16 storage and round-to-nearest the variance froze near 0.39 after the drop
-    # (fp32: 0.096) and stalled at 0.31x of grad**2 under the steady gradient: at beta2 =
-    # 0.999 a step moves it by at most 0.1% of the gap, under half a bf16 ulp.
+    # bf16 variance with round-to-nearest freezes: at beta2=0.999 a step is under half an ulp.
     cls = _real_flash_adamw(monkeypatch)
     opt, p, ema = _train(cls, "cpu", gradient, master_weight_bits = None, fused = False)
     var = opt.state[p]["exp_avg_sq"].materialize()
@@ -594,18 +580,16 @@ def test_adamw_flash_bf16_variance_survives_a_state_dict_round_trip(monkeypatch)
 @pytest.mark.skipif(not has_real_cuda(), reason = "flashoptim's fused Triton step needs CUDA")
 @pytest.mark.parametrize("gradient", [_scaled_noise, _steady])
 def test_adamw_flash_fused_bf16_variance_follows_fp32(monkeypatch, gradient):
-    # The fused kernel stores its variance update rounded to the param dtype; the fp32 copy
-    # computed beside it is what is kept.
+    # The fused kernel's own variance is rounded to param dtype; the fp32 copy is kept.
     cls = _real_flash_adamw(monkeypatch)
     opt, p, ema = _train(cls, "cuda", gradient, master_weight_bits = 32)
     var = opt.state[p]["exp_avg_sq"].materialize()
     assert var.dtype == torch.float32
-    # fp32 rounding differs between the kernel and the torch EMA (about 2e-5 after 2000 steps).
+    # fp32 rounding differs between the kernel and the torch EMA.
     torch.testing.assert_close(var, ema, rtol = 1e-4, atol = 1e-12)
 
 
 def test_adamw_flash_updates_each_param_on_its_own_device(stub_flashoptim, monkeypatch):
-    """A device_map split model: each CUDA update must run with its parameter's device current."""
     import contextlib
     import unsloth.optimizers.flash_adamw as flash_adamw
 
@@ -637,7 +621,7 @@ def test_adamw_flash_updates_each_param_on_its_own_device(stub_flashoptim, monke
     optimizer = optimizer_cls([cpu_param])
     labels = {id(cpu_param): "cpu"}
 
-    # Stand-ins for parameters placed on two GPUs: only device, dtype and is_cuda are read.
+    # Stand-in two-GPU params: only device, dtype and is_cuda are read.
     on_gpu0 = types.SimpleNamespace(
         device = torch.device("cuda", 0), is_cuda = True, dtype = torch.float32
     )

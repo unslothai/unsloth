@@ -91,8 +91,6 @@ _owned_sd_cpp_roots() {
     done
 }
 
-# Lexical roots differ from canonical ones only when the Unsloth home is a symlink;
-# old builds used plain dirname.
 _sd_cpp_sibling_bases() {
     {
         _custom_studio_roots 2>/dev/null
@@ -100,7 +98,6 @@ _sd_cpp_sibling_bases() {
     } | awk '!seen[$0]++'
 }
 
-# A live sd-server keeps running after its binary is unlinked, so stop it first.
 _stop_owned_sd_cpp_processes() {
     _signal="$1"
     command -v pkill >/dev/null 2>&1 || return 0
@@ -121,7 +118,6 @@ _home_uid() {
     printf '%s\n' "$_hu"
 }
 
-# Run as the $HOME owner when root, so per-user daemons see the right domain.
 _run_as_home_owner() {
     _ro=$(_home_uid)
     if [ "$(id -u 2>/dev/null || echo 0)" = "0" ] && [ -n "$_ro" ] && [ "$_ro" != "0" ] &&
@@ -132,7 +128,6 @@ _run_as_home_owner() {
     fi
 }
 
-# Only reached without pkill. Scoped to the $HOME owner, matching pkill -u below.
 _studio_app_running() {
     [ -d /proc ] || return 1
     _sar_uid=$(_home_uid)
@@ -158,7 +153,7 @@ _pkill_studio() {
     done
 
     if ! command -v pkill >/dev/null 2>&1; then
-        # No procps: a live app re-creates the profile after the delete, so do not claim a clean removal.
+        # No procps: a live app re-creates the profile after the delete.
         if _studio_app_running; then
             echo "  pkill not found and Unsloth Studio is running; close it and re-run" >&2
             _set_marker "$_REMOVE_FAILED_FLAG"
@@ -166,7 +161,6 @@ _pkill_studio() {
         return 0
     fi
 
-    # Scope patterns to the roots being removed so a different install is not touched.
     _kill_roots="$HOME/.unsloth/studio"
     _roots_from_conf=$(_custom_studio_roots 2>/dev/null || true)
     [ -n "$_roots_from_conf" ] && _kill_roots="$_kill_roots
@@ -202,8 +196,7 @@ $_roots_from_conf"
     sleep 0.5
     _stop_owned_sd_cpp_processes KILL
 
-    # WebView helpers re-create caches, so kill the app. -x spares the CLI shim; -u is the $HOME owner
-    # (macOS sudo keeps HOME). Numeric uid and signal first for BSD pkill.
+    # -x spares the CLI shim; numeric uid and signal first for BSD pkill.
     _studio_uid=$(_home_uid)
     if [ -n "$_studio_uid" ]; then
         pkill -TERM -x -u "$_studio_uid" unsloth-studio 2>/dev/null || true
@@ -213,8 +206,6 @@ $_roots_from_conf"
 }
 
 # Markers in files, not variables: custom roots are removed in a pipeline subshell.
-# db-kept is separate from remove-failed: the refused default root failed nothing.
-# mktemp -d: private (0700) and unpredictable, so nothing else can pre-create the markers.
 _MARKER_DIR=$(mktemp -d 2>/dev/null || true)
 _REMOVE_FAILED_FLAG=""
 _DB_REMOVED_FLAG=""
@@ -238,7 +229,7 @@ _set_marker() {
     return 0
 }
 _marker_set() { [ -n "$1" ] && [ -f "$1" ]; }
-# Re-checked each time: the dir can vanish mid-run and _set_marker would silently drop failures.
+# The dir can vanish mid-run and _set_marker would silently drop failures.
 _markers_unavailable() {
     [ -n "$_MARKER_DIR" ] || return 0
     [ -d "$_MARKER_DIR" ] || return 0
@@ -246,7 +237,6 @@ _markers_unavailable() {
     return 1
 }
 
-# Read before any root is deleted; a uv cache outside removed roots is shared and stays.
 _uv_cache_under_any_root() {
     while IFS= read -r _uv_r; do
         [ -L "$_uv_r" ] && continue
@@ -298,7 +288,7 @@ _cleanup_markers() {
 }
 trap _cleanup_markers EXIT
 
-# A partial removal can drop the sentinels; restore the marker so a retry's gate accepts the root.
+# Restore the marker so a retry's gate accepts a partially removed root.
 _restore_owner_marker() {
     [ -d "$1" ] || return 0
     if [ -e "$1/.unsloth-studio-owned" ] || [ -L "$1/.unsloth-studio-owned" ]; then return 0; fi
@@ -306,8 +296,7 @@ _restore_owner_marker() {
     return 0
 }
 
-# The db check uses the resolved path: rm -rf only unlinks a symlinked root.
-# Never follow the link to delete its target; that is what the deny lists prevent.
+# rm -rf only unlinks a symlinked root; never follow the link to delete its target.
 _remove_root_recording_db() {
     _rrd_root="$1"
     # shellcheck disable=SC1007
@@ -317,7 +306,7 @@ _remove_root_recording_db() {
     _rrd_db="$_rrd_real/studio.db"
     if [ -f "$_rrd_db" ]; then
         _rrd_had_db=1
-        # A symlinked db survives rm of the link. No readlink -f (BSD lacks it before macOS 12.3).
+        # A symlinked db survives rm of the link. BSD lacks readlink -f before macOS 12.3.
         if [ -L "$_rrd_db" ]; then
             _rrd_link=$(readlink "$_rrd_db" 2>/dev/null || true)
             if [ -n "$_rrd_link" ]; then
@@ -356,8 +345,7 @@ _remove_path() {
     fi
 }
 
-# Locks are always regular files (O_CREAT|O_EXCL); a dir or link here is the user's.
-# Must agree with uninstall.ps1's _RemoveLockFile.
+# Locks are always regular files; must agree with uninstall.ps1's _RemoveLockFile.
 _remove_lock_file() {
     _rlf="$1"
     if [ -L "$_rlf" ]; then
@@ -369,13 +357,12 @@ _remove_lock_file() {
     fi
 }
 
-# A relative XDG override is invalid and ignored by Tauri, so honouring it would rm under cwd.
+# Tauri ignores a relative XDG override; honouring it would rm under cwd.
 _xdg_dir() {
     case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s\n' "$2" ;; esac
 }
 
-# Root accepted only with an install-time owner marker (matches install.sh's env-mode guard).
-# Plain -f, following links: a relocated venv keeps a real marker behind a link.
+# Plain -f follows links: a relocated venv keeps a real marker behind a link.
 _is_owner_marker() { [ -f "$1" ]; }
 
 # No -L: a relocated venv is still a venv.
@@ -389,7 +376,6 @@ _is_venv_dir() {
 # Exact installer name <prefix>.<stamp>.<pid>[.<n>]; must not be looser than install.sh.
 _is_installer_leftover_name() {
     _l=${1##*/}
-    # Only the rollback name carries a collision counter; .venv.invalid takes no suffix.
     _l_suffix_ok=false
     case "$_l" in
         unsloth_studio.rollback.*) _l=${_l#unsloth_studio.rollback.}; _l_suffix_ok=true ;;
@@ -418,7 +404,6 @@ _is_studio_root() {
     _r="$1"
     _managed="${2:-}"
     [ -n "$_r" ] || return 1
-    # install.sh writes the marker before the venv, so partial installs identify themselves.
     _is_owner_marker "$_r/.unsloth-studio-owned" && return 0
     _is_owner_marker "$_r/share/studio.conf" && return 0
     _is_owner_marker "$_r/unsloth_studio/.unsloth-studio-owned" && return 0
@@ -427,13 +412,13 @@ _is_studio_root() {
         _t=$(readlink "$_r/bin/unsloth" 2>/dev/null || true)
         case "$_t" in *unsloth_studio/bin/unsloth) return 0 ;; esac
     fi
-    # bin/unsloth alone is weak proof (any venv with the wheel has it), so only trust it at the managed root.
+    # bin/unsloth alone is weak proof: any venv with the wheel has it.
     [ "$_managed" = managed ] || return 1
     for _v in unsloth_studio .venv; do
         _is_venv_dir "$_r/$_v" || continue
         [ -f "$_r/$_v/bin/unsloth" ] && return 0
     done
-    # An install that died between moving the venv aside and writing the marker leaves only these.
+    # An install that died after moving the venv aside, before writing the marker, leaves only these.
     for _p in "$_r"/unsloth_studio.rollback.* "$_r"/.venv.invalid.*; do
         [ -L "$_p" ] && continue
         _is_installer_leftover_name "$_p" || continue
@@ -442,7 +427,6 @@ _is_studio_root() {
     return 1
 }
 
-# Hard deny list: never delete /, $HOME, $HOME's parent, or system paths.
 _is_unsafe_root() {
     _r="$1"
     [ -z "$_r" ] && return 0
@@ -459,15 +443,11 @@ _custom_studio_data_dirs() {
     done
 }
 
-# The master root UNSLOTH_HOME names, or empty. Trimmed and tilde-expanded like
-# storage_roots.unsloth_home().
 _master_root() {
     _mr_from_note=
     _mr=$(printf '%s' "${UNSLOTH_HOME:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-    # Fall back to the note setup.sh leaves in the Studio tree, only for the root this run targets,
-    # in studio_root() precedence, or two installs could cross-delete runtimes.
+    # Use the note only for the root this run targets, or two installs could cross-delete runtimes.
     if [ -z "$_mr" ]; then
-        # Trimmed as setup.sh trims it, or a padded value never finds the note.
         _mr_ush=$(printf '%s' "${UNSLOTH_STUDIO_HOME:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
         _mr_sh=$(printf '%s' "${STUDIO_HOME:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
         if [ -n "$_mr_ush" ]; then
@@ -475,8 +455,7 @@ _master_root() {
         elif [ -n "$_mr_sh" ]; then
             _mr_roots="$_mr_sh"
         else
-            # Not via _custom_studio_roots, which calls back into this function. Root is three dirnames
-            # up from UNSLOTH_EXE; apostrophes arrive escaped as '\''.
+            # Not via _custom_studio_roots, which calls back into this function.
             _mr_roots=""
             _mr_dconf="$HOME/.local/share/unsloth/studio.conf"
             if [ -f "$_mr_dconf" ]; then
@@ -495,8 +474,7 @@ $HOME/.unsloth/studio"
             [ -n "$_mr_studio" ] || continue
             _mr_conf="${_mr_studio}/share/.unsloth-master-root"
             [ -f "$_mr_conf" ] || continue
-            # A multi-line note is refused: storage_roots.py and the CLI reject it too, so it
-            # must not license a delete.
+            # A multi-line note is refused, as in storage_roots.py, so it cannot license a delete.
             if [ -n "$(sed -n '2,$p' "$_mr_conf" 2>/dev/null | tr -d '[:space:]')" ]; then
                 continue
             fi
@@ -520,11 +498,8 @@ $HOME/.unsloth/studio"
     _mr_canon=$(CDPATH= cd -P -- "$_mr" 2>/dev/null && pwd -P) || _mr_canon=""
     [ -n "$_mr_canon" ] && _mr="$_mr_canon"
     # A note must describe the tree it was found in, or a copied tree would delete the original's runtimes.
-    # An explicit UNSLOTH_HOME skips this check.
     if [ "${_mr_from_note:-}" = 1 ]; then
         _mr_here=$(CDPATH= cd -P -- "$_mr_studio" 2>/dev/null && pwd -P) || _mr_here=""
-        # A note inside ~/.unsloth/studio is declined outright, matching
-        # storage_roots._is_legacy_studio_tree.
         _mr_legacy_studio=$(CDPATH= cd -P -- "$HOME/.unsloth/studio" 2>/dev/null && pwd -P) \
             || _mr_legacy_studio="$HOME/.unsloth/studio"
         [ "$_mr_here" != "$_mr_legacy_studio" ] || return 0
@@ -539,20 +514,17 @@ $HOME/.unsloth/studio"
 }
 
 _custom_studio_roots() {
-    # $1 = "lexical" skips canonicalization; reset on every call.
     _studio_roots_lexical="${1:-}"
     _seen=""
     _emit() {
         _r="$1"
         [ -z "$_r" ] && return 0
-        # Tilde expansion, matching install.sh's _resolve_studio_destinations.
         # shellcheck disable=SC2088
         case "$_r" in
             "~") _r="$HOME" ;;
             "~/"*) _r="$HOME/${_r#'~/'}" ;;
         esac
-        # Canonicalize so variants hit the _is_unsafe_root deny list; the lexical pass
-        # rebuilds old dirname paths.
+        # Canonicalize so variants hit the _is_unsafe_root deny list.
         if [ "${_studio_roots_lexical:-}" != "lexical" ]; then
             # shellcheck disable=SC1007
             _canon=$(CDPATH= cd -P -- "$_r" 2>/dev/null && pwd -P)
@@ -570,7 +542,7 @@ _custom_studio_roots() {
         [ -n "$_exe" ] || return 0
         _emit "$(dirname "$(dirname "$(dirname "$_exe")")")"
     }
-    # Mirror install.sh: UNSLOTH_STUDIO_HOME wins over STUDIO_HOME. Trimmed like storage_roots.studio_root().
+    # Mirror install.sh: UNSLOTH_STUDIO_HOME wins over STUDIO_HOME.
     _ush=$(printf '%s' "${UNSLOTH_STUDIO_HOME:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
     _sh=$(printf '%s' "${STUDIO_HOME:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
     if [ -n "$_ush" ]; then
@@ -580,15 +552,13 @@ _custom_studio_roots() {
         _emit "$_sh"
         _from_conf "$_sh/share/studio.conf"
     elif [ -n "$(_master_root)" ]; then
-        # Last, as in storage_roots.studio_root().
         _emit "$(_master_root)/studio"
         _from_conf "$(_master_root)/studio/share/studio.conf"
     fi
-    # Default-mode conf.
     _from_conf "$HOME/.local/share/unsloth/studio.conf"
 }
 
-# Remove the CLI shim only if it is install.sh's symlink; a pip-installed unsloth is a regular file.
+# A pip-installed unsloth is a regular file.
 _remove_cli_shim() {
     _shim="$HOME/.local/bin/unsloth"
     [ -L "$_shim" ] || return 0
@@ -616,11 +586,8 @@ _owns_bundle_id() {
     [ "$(_plist_string "$1/Contents/Info.plist" CFBundleExecutable)" != "launch-studio" ]
 }
 
-# Match on bundle id: renamed and nested bundles are supported.
 _bundle_id_owner() {
-    # Overridable so tests can point the scan at a fixture dir.
     _bio_apps="${UNSLOTH_APPLICATIONS_DIR:-/Applications}"
-    # Skipped for fixture scans so a real install does not change test results.
     if [ -z "${UNSLOTH_APPLICATIONS_DIR:-}" ] && command -v mdfind >/dev/null 2>&1; then
         _bio_hit=$(mdfind "kMDItemCFBundleIdentifier == '$1'" 2>/dev/null |
                    while IFS= read -r _bio_app; do
@@ -631,7 +598,6 @@ _bundle_id_owner() {
             return 0
         fi
     fi
-    # Spotlight can be off or indexing. -prune stops at each bundle, so no depth cap is needed.
     find "$_bio_apps" "$HOME/Applications" -name '*.app' -type d -prune -print 2>/dev/null |
     while IFS= read -r _bio_app; do
         if _owns_bundle_id "$_bio_app" "$1"; then
@@ -684,11 +650,11 @@ _unsloth_uninstall_main() {
     }
     _remove_systemd_user_service
 
-    # Before the kill sweep too: a SIGKILLed server exits non-zero, and KeepAlive would restart it.
+    # Before the kill sweep: KeepAlive would restart a SIGKILLed server.
     _remove_launchd_user_agent() {
         [ "$_os" = "Darwin" ] || return 0
         _ld_label="ai.unsloth.studio.server"
-        # The $HOME owner, not id -u: under sudo (HOME kept) the agent lives in gui/<owner>.
+        # Not id -u: under sudo (HOME kept) the agent lives in gui/<owner>.
         _ld_uid=$(_home_uid)
         _ld_uid=${_ld_uid:-$_uid}
         _ld_plist="$HOME/Library/LaunchAgents/$_ld_label.plist"
@@ -706,7 +672,7 @@ _unsloth_uninstall_main() {
                 _ld_stopped=1
             elif launchctl bootout "gui/$_ld_uid/$_ld_label" 2>/dev/null; then
                 _ld_stopped=1
-            # A job still loaded here would be respawned by KeepAlive after the kill sweep below; `remove` drops it by label.
+            # KeepAlive would respawn a job still loaded here after the kill sweep.
             elif _run_as_home_owner launchctl remove "$_ld_label" 2>/dev/null; then
                 _ld_stopped=1
             fi
@@ -722,13 +688,12 @@ _unsloth_uninstall_main() {
 
     echo "Removing data and install directories..."
     _uv_collect_from_install_roots
-    # Resolved once before deletion: the note it may read lives in a tree the loop removes.
+    # Resolved before deletion: the note it may read lives in a tree the loop removes.
     _MASTER_ROOT_SAVED="$(_master_root)"
     _custom_studio_roots | while IFS= read -r _custom_root; do
         [ -n "$_custom_root" ] || continue
         if _is_unsafe_root "$_custom_root"; then
             echo "  refusing to remove unsafe path: $_custom_root" >&2
-            # A real install can sit under a deny-listed path; it still holds studio.db, so flag it.
             [ -d "$_custom_root" ] && _set_marker "$_REMOVE_FAILED_FLAG"
             continue
         fi
@@ -736,7 +701,7 @@ _unsloth_uninstall_main() {
             echo "  refusing to remove non-Unsloth path: $_custom_root" >&2
             continue
         fi
-        # Flat layout (both variables name one dir): do not take the user-chosen master root with it.
+        # Flat layout: do not take the user-chosen master root with it.
         _crf_canon=$(CDPATH= cd -P -- "$_custom_root" 2>/dev/null && pwd -P) || _crf_canon=""
         [ -n "$_crf_canon" ] || _crf_canon="$_custom_root"
         _crf_master="$_MASTER_ROOT_SAVED"
@@ -750,8 +715,7 @@ _unsloth_uninstall_main() {
         fi
         unset _crf_canon _crf_master
         _remove_root_recording_db "$_custom_root"
-        # Older builds put sd.cpp beside the root; require our owner marker, since a git
-        # clone has the same name.
+        # Require our owner marker, since a git clone has the same name.
         _custom_sd_cpp="$(dirname "$_custom_root")/stable-diffusion.cpp"
         if _is_unsafe_root "$_custom_sd_cpp"; then
             echo "  refusing to remove unsafe path: $_custom_sd_cpp" >&2
@@ -764,7 +728,7 @@ _unsloth_uninstall_main() {
     # The lexical parent too: a symlinked home has its old sd.cpp tree beside the link.
     _custom_studio_roots lexical 2>/dev/null | while IFS= read -r _lex_root; do
         [ -n "$_lex_root" ] || continue
-        # Same ownership check, or a mistyped UNSLOTH_STUDIO_HOME could take someone's marked sd.cpp.
+        # Without this check a mistyped UNSLOTH_STUDIO_HOME could take someone's marked sd.cpp.
         _is_studio_root "$_lex_root" || continue
         _lex_sd_cpp="$(dirname "$_lex_root")/stable-diffusion.cpp"
         [ -f "$_lex_sd_cpp/.unsloth-studio-owned" ] || continue
@@ -778,7 +742,7 @@ _unsloth_uninstall_main() {
             _remove_path "$_lex_sd_cpp"
         fi
     done
-    # The master root's own children are marker-gated and deny-listed: <master> is user-chosen.
+    # The master root's own children are marker-gated: the user chose that directory.
     _mr_root="$_MASTER_ROOT_SAVED"
     if [ -n "$_mr_root" ]; then
         if _is_unsafe_root "$_mr_root"; then
@@ -795,14 +759,12 @@ _unsloth_uninstall_main() {
                 else
                     _remove_path "$_mr_path"
                 fi
-                # What an interrupted update keeps for its next run.
                 _remove_path "$_mr_root/.staging/$_mr_child.downloads"
             done
             for _mr_lock in .llama.cpp.install.lock .node.install.lock \
                     .whisper.cpp.install.lock .audio.cpp.install.lock .sd.cpp.install.lock; do
                 _remove_lock_file "$_mr_root/$_mr_lock"
             done
-            # Shared .staging is pruned only when empty; rmdir, not a recursive delete.
             rmdir "$_mr_root/.staging" 2>/dev/null || true
             for _mr_parked in "$_mr_root/.backend-cache"/llama.cpp.*; do
                 if [ -f "$_mr_parked/.unsloth-studio-owned" ]; then
@@ -810,8 +772,7 @@ _unsloth_uninstall_main() {
                 fi
             done
             rmdir "$_mr_root/.backend-cache" 2>/dev/null || true
-            # The exact shape prebuilt_core.py leaves: a component lock name, ".stale.", and the
-            # pid. A bare .*.install.lock.stale.* also matched .backup.install.lock.stale.copy.
+            # The exact shape prebuilt_core.py leaves; a bare .*.install.lock.stale.* also matched a user's .backup.install.lock.stale.copy.
             for _mr_lock in .llama.cpp.install.lock .node.install.lock \
                     .whisper.cpp.install.lock .audio.cpp.install.lock .sd.cpp.install.lock; do
                 for _mr_stale in "$_mr_root/$_mr_lock".stale.*; do
@@ -829,18 +790,16 @@ _unsloth_uninstall_main() {
     if { [ -e "$HOME/.unsloth/studio" ] || [ -L "$HOME/.unsloth/studio" ]; } \
        && ! _is_studio_root "$HOME/.unsloth/studio" managed; then
         echo "  refusing to remove non-Unsloth path: $HOME/.unsloth/studio" >&2
-        # Unlike a refused custom root, a studio.db in our default path is chat history.
+        # A studio.db in our default path is chat history.
         if [ -f "$HOME/.unsloth/studio/studio.db" ]; then
             _set_marker "$_DB_KEPT_FLAG"
         fi
     else
         _remove_root_recording_db "$HOME/.unsloth/studio"
     fi
-    # Shared llama.cpp build + cache, siblings of studio in default mode (deleting studio misses
-    # them). No-op in env/custom mode and when absent. A user-set UNSLOTH_LLAMA_CPP_PATH is kept.
+    # Shared llama.cpp build + cache; a user-set UNSLOTH_LLAMA_CPP_PATH is kept.
     _remove_path "$HOME/.unsloth/llama.cpp"
     _remove_path "$HOME/.unsloth/.backend-cache"
-    # A user's own stable-diffusion.cpp checkout may sit here, so require our owner marker.
     _default_sd_cpp="$HOME/.unsloth/stable-diffusion.cpp"
     if [ -e "$_default_sd_cpp" ] && [ ! -f "$_default_sd_cpp/.unsloth-studio-owned" ]; then
         echo "  keeping sd.cpp without Unsloth owner marker: $_default_sd_cpp" >&2
@@ -852,7 +811,7 @@ _unsloth_uninstall_main() {
     # An interrupted llama.cpp install leaves .staging, which blocks the rmdir below.
     _remove_path "$HOME/.unsloth/.staging"
     _remove_path "$HOME/.unsloth/whisper.cpp"
-    # The audio.cpp installer always marks its tree, so an unmarked one is the user's build.
+    # The audio.cpp installer always marks its tree.
     _default_audio_cpp="$HOME/.unsloth/audio.cpp"
     if { [ -e "$_default_audio_cpp" ] || [ -L "$_default_audio_cpp" ]; } \
         && [ ! -f "$_default_audio_cpp/.unsloth-studio-owned" ]; then
@@ -860,26 +819,20 @@ _unsloth_uninstall_main() {
     else
         _remove_path "$_default_audio_cpp"
     fi
-    # A stray install lock keeps ~/.unsloth from being pruned below.
+    # A stray install lock blocks pruning ~/.unsloth.
     _remove_lock_file "$HOME/.unsloth/.llama.cpp.install.lock"
     _remove_lock_file "$HOME/.unsloth/.node.install.lock"
     _remove_lock_file "$HOME/.unsloth/.whisper.cpp.install.lock"
     _remove_lock_file "$HOME/.unsloth/.audio.cpp.install.lock"
-    # audio.cpp model links live beside the HF hub cache; the cache itself stays.
     _hf_hub="${HF_HUB_CACHE:-${HUGGINGFACE_HUB_CACHE:-${HF_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/huggingface}/hub}}"
     _remove_path "$(dirname "$_hf_hub")/unsloth-audiocpp-links"
-    # Per-uid audio.cpp scratch home; only a real directory this user owns.
+    # Per-uid audio.cpp scratch home.
     _audiocpp_home="${TMPDIR:-/tmp}"
     _audiocpp_home="${_audiocpp_home%/}/unsloth-audiocpp-home-$(id -u 2>/dev/null)"
     if [ -d "$_audiocpp_home" ] && [ ! -L "$_audiocpp_home" ] && [ -O "$_audiocpp_home" ]; then
         _remove_path "$_audiocpp_home"
     fi
-    # Taking over an abandoned lock renames it to .stale.<pid> before unlinking
-    # (install_node_prebuilt.py); a crash between the two strands the rename, and a stranded one
-    # blocks the rmdir below. Unmatched globs stay literal, hence the existence test.
-    # Same shape restriction as the master-root sweep above: the help text promises that
-    # anything else kept under ~/.unsloth is left in place, and .backup.install.lock.stale.copy
-    # is dotted too.
+    # A crash can strand .stale.<pid> locks, which block pruning ~/.unsloth.
     for _lock in .llama.cpp.install.lock .node.install.lock \
             .whisper.cpp.install.lock .audio.cpp.install.lock .sd.cpp.install.lock; do
         for _stale in "$HOME/.unsloth/$_lock".stale.*; do
@@ -941,8 +894,7 @@ _unsloth_uninstall_main() {
         Linux)
             if [ "$_is_wsl" = "1" ]; then
                 echo "Removing WSL Windows-side shortcuts..."
-                # Remove only THIS distro's WSL shortcuts. Test powershell.exe can execute:
-                # `command -v` succeeds even with interop off.
+                # `command -v` succeeds even with interop off, so test that powershell.exe runs.
                 _wsl_distro="${WSL_DISTRO_NAME:-}"
                 _ps_ran=0
                 if command -v powershell.exe >/dev/null 2>&1 && \
@@ -990,7 +942,6 @@ _unsloth_uninstall_main() {
                             if ((Test-Path -LiteralPath $iconDir) -and -not (Get-ChildItem -LiteralPath $iconDir -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $iconDir -Recurse -Force -ErrorAction SilentlyContinue }
                         }' >/dev/null 2>&1 || true
                 fi
-                # Keep the shared icon while any shortcut uses it.
                 # Reciprocal of uninstall.ps1's _RemoveDataDirKeepingWslIcon.
                 _drop_shared_icon_if_unused() {
                     _du="$1"
@@ -1036,8 +987,6 @@ _unsloth_uninstall_main() {
                         done
                     done
                 fi
-                # ── ROCm-on-WSL config (install_rocm_wsl_strixhalo.sh) ──
-                # System ROCm is kept unless UNSLOTH_UNINSTALL_ROCM=1.
                 echo "Removing ROCm-on-WSL config..."
                 _sudo=""
                 if [ "$_uid" != "0" ] && command -v sudo >/dev/null 2>&1; then _sudo="sudo"; fi
@@ -1068,11 +1017,9 @@ _unsloth_uninstall_main() {
             _remove_path "$(_xdg_dir "${XDG_CACHE_HOME:-}" "$HOME/.cache")/$_bid"
             _remove_path "$(_xdg_dir "${XDG_CONFIG_HOME:-}" "$HOME/.config")/$_bid"
             _remove_path "$(_xdg_dir "${XDG_STATE_HOME:-}" "$HOME/.local/state")/$_bid"
-            # The desktop app's driver rule (nvidia_video_memory.rs); it covers every WebKitGTK app.
             _remove_path "$HOME/.nv/nvidia-application-profiles-rc.d/unsloth-studio"
             echo "Removing Linux .desktop entry..."
             _remove_path "$HOME/.local/share/applications/unsloth-studio.desktop"
-            # tauri-plugin-deep-link rewrites this on every launch and honours XDG_DATA_HOME.
             _un_appdir="$(_xdg_dir "${XDG_DATA_HOME:-}" "$HOME/.local/share")/applications"
             _remove_path "$_un_appdir/unsloth-studio-handler.desktop"
             if [ "$_un_appdir" != "$HOME/.local/share/applications" ]; then
@@ -1126,7 +1073,7 @@ _unsloth_uninstall_main() {
     fi
 }
 
-# Parse the whole script first so a truncated download is inert.
+# Parsed whole first, so a truncated download is inert.
 {
     _unsloth_uninstall_main "$@"
 }

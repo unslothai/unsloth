@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-# Load and export are two calls, so another load can land between them; the orchestrator checks
-# expected_checkpoint under the lock the export holds.
+# Another load can land between load and export, so the check runs under the export's lock.
 
 from __future__ import annotations
 
@@ -28,7 +27,7 @@ def orchestrator(monkeypatch, tmp_path):
     loaded.mkdir(parents = True)
     orch.current_checkpoint = str(loaded)
     yield orch, sent, loaded, orchestrator_module
-    # The orchestrator's atexit cleanup would otherwise try to shut down a fake worker.
+    # Stops the atexit cleanup shutting down a fake worker.
     orch._proc = None
 
 
@@ -79,7 +78,6 @@ def test_cancel_with_an_op_id_stops_only_that_op(orchestrator):
     orch, _sent, _loaded, _module = orchestrator
     worker = orch._proc = _Worker()
     assert orch._begin_op("theirs")
-    # Another caller's op is running: the worker is left alone.
     assert orch.cancel_export(expected_op_id = "mine") is False
     assert worker.terminated is False
     assert orch.cancel_export(expected_op_id = "theirs") is True
@@ -96,7 +94,6 @@ def test_an_op_cancelled_before_it_started_is_refused_when_it_starts(orchestrato
         None,
     )
     assert sent == []
-    # Refused once: the id is spent, and an op without an id runs as before.
     assert orch.export_gguf(save_directory = "out", op_id = "queued")[0] is True
     assert orch.export_gguf(save_directory = "out")[0] is True
     assert orch._active_op_id is None
@@ -121,7 +118,7 @@ def test_every_load_and_export_request_takes_an_op_id(name):
 def test_a_cancel_landing_while_the_old_worker_is_torn_down_stops_the_new_one(
     orchestrator, monkeypatch
 ):
-    # The matched cancel finds no live worker to kill, so the load must not carry on in a fresh one.
+    # A matched cancel finds no live worker, so the load must not continue in a fresh one.
     orch, _sent, _loaded, module = orchestrator
     import utils.transformers_version as tv
 

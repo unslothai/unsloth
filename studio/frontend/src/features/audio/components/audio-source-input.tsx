@@ -68,6 +68,7 @@ export interface AudioSourcePreviewView {
   durationS: number | null;
   src: string | null;
   label: string;
+  onError: () => void;
 }
 
 export interface AudioSourceInputHandle {
@@ -351,6 +352,7 @@ export function AudioSourceInput({
               durationS,
               src: preview.url,
               label: name || label,
+              onError: source.renewLink,
             })
           ) : (
             <Waveform
@@ -358,6 +360,7 @@ export function AudioSourceInput({
               durationS={durationS}
               src={preview.url}
               label={name || label}
+              onError={source.renewLink}
             />
           )}
           </div>

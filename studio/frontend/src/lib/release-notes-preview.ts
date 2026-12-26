@@ -22,7 +22,7 @@ const TAB_WIDTH = 4;
 const INDENTED_CODE_INDENT = 4;
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-// Matches _HEADING_PATTERN; a whitespace class would match NBSP, and a bare `##` still ends a bullet.
+// Matches _HEADING_PATTERN; `\s` would also match NBSP.
 const HEADING = /^#{1,6}(?:[ \t]|$)/;
 const BULLET = /^(?:[-*+]|(\d{1,9})[.)])[ \t]+(.*)$/;
 const BLOCKQUOTE = /^ {0,3}>[ \t]?/;
@@ -39,31 +39,29 @@ const LINK_REFERENCE = new RegExp(`\\[${LABEL}\\](?:\\[([^\\]]*)\\])?`, "g");
 const WEB_DESTINATION = /^\((https?:\/\/[^\s()<>\uE000-\uE003]+)\)$/i;
 const DEFINITION = /^ {0,3}\[((?:[^\[\]\\]|\\.)+)\]:/;
 const ESCAPE = /\\([!-/:-@[-`{-~])/g;
-// Private-use sentinels park code spans and mark links, so document text cannot contain them.
+// Sentinels are stripped from input, so document text cannot forge them.
 const SENTINELS = /[\uE000-\uE003]/g;
-// Browsers read `\` as `/` where the expanded view sends `%5C`, so those links stay plain.
+// Browsers read `\` as `/` but the expanded view sends `%5C`, so those links stay plain.
 const UNSAFE_HREF = /[\s<>\\]/;
 const LINK_OPEN = "\uE002";
 const LINK_CLOSE = "\uE003";
-// Each mark carries its href index, so a pair removed by tag stripping cannot shift the rest.
+// Marks carry the href index in case a pair is stripped.
 const MARKS = /(\uE002\d+\uE002|\uE003\d+\uE003)/;
 const EDGE_SPACE = /^(\s*)([\s\S]*?)(\s*)$/;
 const LINE_ENDINGS = /\r\n?/g;
 const TABS = /\t/g;
-// A name character must follow "<", so "Python <3.15 and >3.9" keeps its operators.
+// A name must follow "<", so "Python <3.15 and >3.9" keeps its operators.
 const HTML_TAG = /<\/?[a-zA-Z][^>]*>/g;
 const AUTOLINK = /<([a-zA-Z][a-zA-Z0-9+.-]*:[^\s<>]*|[^\s<>@]+@[^\s<>@]+)>/g;
-// Type 1 HTML blocks end at any of the closing tags, not only the opener's.
 const RAW_HTML_OPEN = /^ {0,3}<(pre|script|style|textarea)(?=[\s>]|$)/i;
 const RAW_HTML_CLOSE = /<\/(pre|script|style|textarea)\s*>/i;
 const RAW_BLOCKS: [RegExp, RegExp][] = [
   [RAW_HTML_OPEN, RAW_HTML_CLOSE],
   [/^ {0,3}<\?/, /\?>/],
   [/^ {0,3}<!\[CDATA\[/, /\]\]>/],
-  // A declaration needs an uppercase letter, so `<!note` stays ordinary text.
   [/^ {0,3}<![A-Z]/, />/],
 ];
-// Type 6 and 7 blocks run to the next blank line; type 7 cannot interrupt a paragraph.
+// Type 7 HTML blocks cannot interrupt a paragraph.
 const HTML_BLOCK_OPEN = /^ {0,3}<\/?([a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>]|$)/;
 const HTML_ATTRIBUTE =
   "(?:\\s+[a-zA-Z_:][a-zA-Z0-9_.:-]*(?:\\s*=\\s*(?:[^\\s\"'=<>`]+|'[^']*'|\"[^\"]*\"))?)";
@@ -82,13 +80,11 @@ const HEADING_LINE = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 const COMMENT_BLOCK_OPEN = /^ {0,3}<!--/;
 const COMMENT_OPEN = "<!--";
 const COMMENT_CLOSE = "-->";
-// Underscores inside identifiers are literal, so UNSLOTH_DISABLE_UPDATE_CHECK keeps its name.
 const BOLD_STAR = /\*\*(?=\S)([\s\S]*?\S)\*\*/g;
 const BOLD_UNDERSCORE = /(^|[^\w])__(?=\S)([\s\S]*?\S)__(?=[^\w]|$)/g;
 const ITALIC_STAR = /\*(?=\S)([^*\n]*?\S)\*/g;
 const ITALIC_UNDERSCORE = /(^|[^\w])_(?=\S)([^_\n]*?\S)_(?=[^\w]|$)/g;
 const BACKTICK = /`/g;
-// Streamdown decodes entities like `AT&amp;T`, so the preview does too.
 const NAMED_ENTITIES: Record<string, string> = {
   amp: "&",
   lt: "<",
@@ -126,7 +122,6 @@ const ABBREVIATIONS = new Set([
 const INITIAL = /^[A-Za-z]\.$/;
 const MIN_LEAD_CHARS = 12;
 
-/** Strip until stable, so a removal cannot re-form a tag. */
 function stripHtmlTags(text: string): string {
   let out = text;
   let previous: string;
@@ -137,7 +132,6 @@ function stripHtmlTags(text: string): string {
   return out;
 }
 
-/** `start`/`end` index into the item's `lead` or `rest`. */
 export interface ReleaseNotesLink {
   part: "lead" | "rest";
   start: number;
@@ -224,7 +218,7 @@ function toPlainText(
           return label;
         }
         const id = hrefs?.push(decoded) ?? 0;
-        // Edge spaces stay outside the marks, so emphasis around the link strips as before.
+        // Edge spaces stay outside the marks so emphasis still strips.
         const [, before, inner, after] = EDGE_SPACE.exec(label) ?? [];
         return `${before}${LINK_OPEN}${id}${LINK_OPEN}${inner}${LINK_CLOSE}${id}${LINK_CLOSE}${after}`;
       })
@@ -246,7 +240,7 @@ function toPlainText(
     .trim();
 }
 
-/** Spans index the returned text; any doubt drops them rather than link the wrong words. */
+/** Link spans index the returned text; any doubt drops them rather than link the wrong words. */
 function plainWithLinks(
   markdown: string,
   labels: Set<string>,
@@ -297,14 +291,11 @@ interface ContentLine {
   text: string;
   indent: number;
   quoted: boolean;
-  // CommonMark measures indentation from here, so `indent - column` is the real depth.
+  // Indentation is measured from here, so `indent - column` is the real depth.
   column: number;
 }
 
-/**
- * Only a line-start comment hides whole lines; a mid-line one is inline HTML whose `-->` may
- * arrive later in the paragraph (`closesBelow`).
- */
+/** A mid-line comment's `-->` may arrive later in the paragraph. */
 function stripCommentSpans(
   line: string,
   startInComment: boolean,
@@ -325,7 +316,7 @@ function stripCommentSpans(
     }
     index = closed + COMMENT_CLOSE.length;
   } else if (blockOpen) {
-    // `<!-->` and `<!--->` are complete comments; searching past the opener would hide later releases.
+    // `<!-->` is complete; searching past it would hide later releases.
     return ["", !line.includes(COMMENT_CLOSE), false];
   }
 
@@ -384,7 +375,6 @@ function opensHtmlBlock(line: string, afterParagraph: boolean): boolean {
   return !afterParagraph && HTML_TAG_ONLY_LINE.test(line);
 }
 
-/** A hidden block still keeps its column (and marker), since its indent can close a list item. */
 function structuralLine(
   line: string,
   visible: string,
@@ -408,7 +398,7 @@ interface ScanState {
 }
 
 interface ScannedLine {
-  // "" for structure and hidden blocks; null for fenced content so it cannot split a bullet.
+  // null marks fenced content, so it cannot split a bullet.
   text: string | null;
   structural: string;
 }
@@ -418,7 +408,7 @@ function visibleText(
   state: ScanState,
   closesBelow: boolean,
 ): ScannedLine {
-  // Raw HTML first: its contents are literal, so a fence inside it is not one.
+  // Raw HTML first: a fence inside it is literal.
   if (state.inRawHtml !== null) {
     const [after, stillInRaw] = stripRawHtml(line, state.inRawHtml);
     state.inRawHtml = stillInRaw;
@@ -474,7 +464,7 @@ function visibleContent(
   state.runOn = stillRunOn;
   const [visible, stillInRaw] = stripRawHtml(uncommented, state.inRawHtml);
   state.inRawHtml = stillInRaw;
-  // Taken before the opener is hidden: its indent still closes a list item, and its marker opens one.
+  // Read before hiding the opener: indent and marker still affect lists.
   const marker = opensComment
     ? line.slice(0, line.length - content.length)
     : "";
@@ -493,7 +483,6 @@ function visibleContent(
   return { text: visible, structural };
 }
 
-/** Only within three columns of the item's content column; deeper is indented code. */
 function opensDeepFence(line: ContentLine): string | null {
   if (
     line.indent < INDENTED_CODE_INDENT ||
@@ -527,7 +516,6 @@ function closesDeepFence(marker: string, line: ContentLine): boolean {
   );
 }
 
-/** Leading and trailing pipes are delimiters, and an escaped pipe is literal. */
 function tableCells(text: string): string[] | null {
   if (!text.includes("|")) {
     return null;
@@ -568,7 +556,6 @@ function delimiterWidth(text: string): number | null {
     : null;
 }
 
-/** Tables render as a grid, so the preview drops them like code blocks. */
 function opensTable(
   header: ContentLine | undefined,
   delimiter: ContentLine | undefined,
@@ -646,7 +633,6 @@ function inBlock(state: ScanState): boolean {
   );
 }
 
-/** Lazy continuation reaches into no fence, comment or HTML block, so dedenting ends them. */
 function closeDedentedBlock(line: string, state: ScanState): void {
   if (state.blockColumn === 0 || !inBlock(state)) {
     return;
@@ -712,7 +698,6 @@ function contentLines(markdown: string): ContentLine[] {
       continue;
     }
     if (!visible.trim() || THEMATIC_BREAK.test(visible)) {
-      // A rule separates notes, so it breaks a bullet like a blank line.
       state.afterParagraph = false;
       lines.push({ text: "", indent: 0, quoted: false, column: 0 });
       continue;
@@ -730,7 +715,6 @@ function contentLines(markdown: string): ContentLine[] {
   return lines;
 }
 
-/** Conservative: the next sentence must start like one, so "unsloth.ai in the docs" is not split. */
 function splitLeadSentence(text: string): {
   lead: string;
   rest: string;
@@ -756,7 +740,6 @@ function splitLeadSentence(text: string): {
   return { lead: text, rest: "", restStart: text.length };
 }
 
-/** A link the lead split cuts through becomes one anchor on each side. */
 function previewItem({ text, links }: Bullet): ReleaseNotesPreviewItem {
   const { lead, rest, restStart } = splitLeadSentence(text);
   const parts: ReleaseNotesLink[] = [];
@@ -782,13 +765,11 @@ interface Collector {
   prose: Bullet[];
   current: Bullet | null;
   paragraph: Bullet;
-  // A quote owns its paragraph: a marker outside the quote opens a list rather than continuing it.
   quotedParagraph: boolean;
 }
 
 const EMPTY: Bullet = { text: "", indent: 0, links: [] };
 
-/** Truncates, dropping links the cut reaches. */
 function clip({ text, indent, links }: Bullet): Bullet {
   const shown = truncate(text);
   const kept = shown === text ? shown.length : shown.length - "...".length;
@@ -831,7 +812,6 @@ function takeBullet(
 ): void {
   flush(collector);
   const { text: item, links } = plainWithLinks(text, labels);
-  // A quoted list is example output, never a headline bullet.
   if (!line.quoted) {
     collector.current = { text: item, indent: line.indent, links };
   } else if (item) {
@@ -873,7 +853,6 @@ function collectBullets(markdown: string): {
 
   const lines = contentLines(markdown);
   const labels = new Set<string>();
-  // A definition-shaped line inside code is literal, and a real one never indents past three spaces.
   let labelFence: string | null = null;
   let labelColumn = 0;
   for (const line of lines) {
@@ -919,7 +898,7 @@ function collectBullets(markdown: string): {
     if (collector.current === null && DEFINITION.test(line.text)) {
       continue;
     }
-    // A fence indented past three spaces belongs to a list item, so the line scanner missed it.
+    // The line scanner misses fences indented past three spaces (list items).
     if (deepFence !== null && !endsDeepFence(deepFence, deepColumn, line)) {
       continue;
     }
@@ -942,7 +921,6 @@ function collectBullets(markdown: string): {
       continue;
     }
     const bullet = BULLET.exec(line.text);
-    // Only an ordered list starting at 1 may interrupt a paragraph.
     const interrupts =
       collector.current === null &&
       collector.paragraph.text !== "" &&
@@ -969,10 +947,9 @@ export function releaseNotesPreview(
     return { items: [], remaining: 0 };
   }
 
-  // Updater bodies arrive with CRLF; sentinels would collide with parking.
   const text = markdown.replace(LINE_ENDINGS, "\n").replace(SENTINELS, "");
   const { bullets, prose } = collectBullets(text);
-  // Shallowest bullet defines top level, so a uniformly indented list still previews.
+  // Shallowest bullet is top level, so a uniformly indented list still previews.
   const baseIndent = bullets.reduce(
     (min, bullet) => Math.min(min, bullet.indent),
     Number.POSITIVE_INFINITY,

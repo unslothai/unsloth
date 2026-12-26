@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GRPO in Studio: the built-in reward library, the prompt-only dataset mapping and the RL metrics.
-
-Phase 1 runs only these rewards; a request never carries Python. Importing this module needs no torch,
-so the route validates with the same code the worker runs.
-"""
+"""Importing this module needs no torch, so the route validates with the same code the worker runs."""
 
 from __future__ import annotations
 
@@ -14,7 +10,7 @@ import math
 from fractions import Fraction
 from typing import Any, Callable, Iterable, Optional
 
-try:  # transformers depends on `regex`, whose matcher takes a timeout; plain `re` is the fallback.
+try:  # `regex` matchers take a timeout; plain `re` is the fallback.
     import regex as _re
     _HAS_TIMEOUT = True
 except ImportError:  # pragma: no cover - transformers always brings it
@@ -22,17 +18,17 @@ except ImportError:  # pragma: no cover - transformers always brings it
     _HAS_TIMEOUT = False
 
 REWARD_TYPES = ("exact_match", "numeric_match", "regex_match", "length_penalty", "xml_format")
-# Rewards that compare a completion with the dataset's answer column.
 ANSWER_REWARDS = frozenset({"exact_match", "numeric_match"})
-DEFAULT_TOLERANCE = 1e-6  # numeric_match, absolute; must match the request model's default
+DEFAULT_TOLERANCE = (
+    1e-6  # Absolute tolerance for numeric_match; must match the request model's default.
+)
 EXTRACT_MODES = ("auto", "full", "xml_answer", "boxed", "hash", "last_line", "last_number")
 LOSS_TYPES = ("grpo", "bnpo", "dr_grpo", "dapo")
 MAX_REWARDS = 8
-# A user pattern runs on every completion: a pathological one gives up and scores 0 instead of hanging the run.
+# A pathological user pattern gives up and scores 0 instead of hanging the run.
 REGEX_TIMEOUT_SECONDS = 0.25
 PROMPT_COLUMN_CANDIDATES = ("prompt", "question", "problem", "query", "input", "instruction")
 ANSWER_COLUMN_CANDIDATES = ("answer", "solution", "final_answer", "target", "output", "label")
-# Multi-process layouts Studio cannot plan for GRPO generation yet.
 SINGLE_PROCESS_MODES = (None, "auto", "single")
 
 
@@ -42,9 +38,6 @@ class GRPOConfigError(ValueError):
 
 class EmptyPromptError(GRPOConfigError):
     """One row without a prompt: it is left out, not a reason to refuse the dataset."""
-
-
-# ---------------------------------------------------------------- answer extraction
 
 
 def _completion_text(completion: Any) -> str:
@@ -61,7 +54,7 @@ def _completion_text(completion: Any) -> str:
 
 
 class _AutoReference(str):
-    """An automatic `ground_truth` column: only a cell with one answer counts, as in reward_model."""
+    """An automatic `ground_truth` column: only a cell with one answer counts."""
 
 
 class _AutoCompletion(str):
@@ -69,7 +62,6 @@ class _AutoCompletion(str):
 
 
 def _single_answer(value: Any) -> Any:
-    """A scalar answer, also as the only item of a list or of {"target": ...}; None for several or none."""
     if isinstance(value, dict):
         # Arrow fills the fields a row does not have with null.
         fields = {key: field for key, field in value.items() if field is not None}
@@ -82,7 +74,6 @@ def _single_answer(value: Any) -> Any:
 
 
 def _nested_answer(value: Any) -> Any:
-    """The answer inside a dict cell such as {"style": "rule", "ground_truth": "4"}, or None."""
     for key in ("ground_truth", "answer", "target") if isinstance(value, dict) else ():
         answer = value.get(key)
         if answer is not None and str(answer).strip():
@@ -107,8 +98,10 @@ def _answer_text(value: Any, column: Any = None) -> str:
         return (_final_assistant(value) or "") if len(value) == 1 else ""
     if isinstance(column, _AutoReference):
         value = _single_answer(value)
-    if isinstance(value, dict) and "content" not in value:
-        answer = value.get("value", value.get("text"))
+    if isinstance(value, dict) and value.get("content") is None:
+        answer = value.get("value")
+        if answer is None:
+            answer = value.get("text")
         value = _nested_answer(value) if answer is None else answer
     if isinstance(value, (list, tuple)) and value and not isinstance(value[0], dict):
         value = next((v for v in value if v is not None and str(v).strip()), None)
@@ -120,13 +113,12 @@ def _answer_text(value: Any, column: Any = None) -> str:
 def _content_text(content: Any) -> str:
     if isinstance(content, str):
         return content
-    if isinstance(content, list):  # multimodal content parts
+    if isinstance(content, list):
         return "".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
     return "" if content is None else str(content)
 
 
 def _boxed(text: str) -> Optional[str]:
-    """The last \\boxed{...}, braces balanced."""
     start = text.rfind("\\boxed{")
     if start < 0:
         return None
@@ -166,10 +158,10 @@ def _last_line(text: str) -> Optional[str]:
     return lines[-1] if lines else None
 
 
-_NUMBER = _re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?|-?\.\d+")
-# A minus written right before the currency sign ("-$5"), unless it joins two numbers ("$3-$5", "$3 -$5").
-# A spaced "- $5" is a list bullet or a subtraction ("$8 - $5"), so it stays positive.
+_NUMBER = _re.compile(r"-?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?")
+# "-$5" is negative unless it joins two numbers ("$3-$5"); a spaced "- $5" is a bullet or subtraction.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
+_LATEX_GROUP_COMMA = _re.compile(r"(?<=\d)(?:,\\!|\{,\})(?=\d{3}(?!\d))")
 
 
 def _last_number_text(text: str) -> Optional[str]:
@@ -178,7 +170,6 @@ def _last_number_text(text: str) -> Optional[str]:
 
 
 def extract_answer(text: Any, mode: str = "auto") -> str:
-    """The part of a completion (or a dataset answer) that a reward compares."""
     text = _completion_text(text)
     if mode == "full":
         return text.strip()
@@ -192,7 +183,7 @@ def extract_answer(text: Any, mode: str = "auto") -> str:
         found = _last_line(text)
     elif mode == "last_number":
         found = _last_number_text(text)
-    else:  # auto: the most explicit marker in the final response wins
+    else:
         # The prompt may open <think>; drafts in the reasoning never override the final response.
         text = text.rpartition("</think>")[2]
         if "<think>" in text:
@@ -265,7 +256,7 @@ def _power_of_ten_value(match) -> Optional[float]:
 
 def _trailing_power_of_ten(text: str):
     """The match whose exponent is the last number, else None."""
-    text = text.replace("\N{MINUS SIGN}", "-")
+    text = _LATEX_GROUP_COMMA.sub(",", text.replace("\N{MINUS SIGN}", "-"))
     text = _TEX_RELATION.sub(lambda relation: "=" * len(relation.group()), text)
     number_end = None
     for last in _NUMBER.finditer(text):
@@ -277,8 +268,7 @@ def _trailing_power_of_ten(text: str):
     return None
 
 
-def _trailing_fraction(text: str, number_end: int):
-    """The value of a fraction whose denominator is the last number, else False."""
+def _trailing_fraction(text: str, number_end: int) -> Optional[tuple[int, Optional[float]]]:
     for match in _FRACTION.finditer(text):
         top, bottom, sign, latex_top, latex_bottom = match.groups()
         if match.end(2 if top is not None else 5) != number_end:
@@ -287,10 +277,10 @@ def _trailing_fraction(text: str, number_end: int):
             top, bottom = latex_top, latex_bottom
         try:
             value = int(top.replace(",", "")) / int(bottom.replace(",", ""))
-            return -value if sign == "-" else value
+            return match.start(), -value if sign == "-" else value
         except (ValueError, OverflowError, ZeroDivisionError):
-            return None
-    return False
+            return match.start(), None
+    return None
 
 
 # Matched against a whole factor, so a subexpression never replaces a sum.
@@ -302,7 +292,7 @@ _ROOT_OR_PI = _re.compile(
 
 
 def _root_or_pi_number(text: str):
-    """Use False for unsupported symbolic expressions and None for invalid real values."""
+    """False for unsupported symbolic expressions, None for invalid real values."""
     markers = ("sqrt", "√", "pi", "π")
     if not any(mark in text for mark in markers):
         return parse_number(text)
@@ -372,13 +362,12 @@ def _numeric_values(reference: str, text: str):
 
 
 def parse_number(value: Any) -> Optional[float]:
-    """The last number in value: commas, a currency sign and a trailing % are tolerated."""
     text = _completion_text(value) if not isinstance(value, (int, float)) else value
     if isinstance(text, bool):
         return None
     if isinstance(text, (int, float)):
         return float(text) if math.isfinite(float(text)) else None
-    text = text.replace("\N{MINUS SIGN}", "-")
+    text = _LATEX_GROUP_COMMA.sub(",", text.replace("\N{MINUS SIGN}", "-"))
     last = None
     for last in _NUMBER.finditer(text):
         pass
@@ -396,8 +385,10 @@ def parse_number(value: Any) -> Optional[float]:
         # _NUMBER also consumes punctuation after a denominator, as in "1/2, or half".
         number_end = last.start() + len(last.group().rstrip(","))
         fraction = _trailing_fraction(text, number_end)
-        if fraction is not False:
-            return fraction
+        if fraction is not None:
+            start, number = fraction
+            if number is None:
+                return None
     if number is None:
         try:
             number = float(last.group().replace(",", ""))
@@ -408,9 +399,6 @@ def parse_number(value: Any) -> Optional[float]:
         if sign and not text[: sign.start()].rstrip()[-1:].isdigit():
             number = -number
     return number if math.isfinite(number) else None
-
-
-# ---------------------------------------------------------------- rewards
 
 
 def _answers(kwargs: dict, n: int) -> list:
@@ -475,10 +463,9 @@ def _numeric_match(spec: dict) -> Callable:
 
 
 def compile_pattern(pattern: str):
-    """Raises GRPOConfigError with the compiler's message for an invalid pattern."""
     try:
         return _re.compile(pattern, _re.DOTALL | _re.MULTILINE)
-    except Exception as exc:  # re.error / regex.error
+    except Exception as exc:
         raise GRPOConfigError(f"Invalid regex_match pattern {pattern!r}: {exc}") from None
 
 
@@ -540,8 +527,7 @@ def _xml_format(spec: dict) -> Callable:
         + r"\s*$",
         _re.DOTALL,
     )
-    # Wildcards can swallow extra delimiters. Require the configured sequence,
-    # allowing only the first opening tag to come from the prompt.
+    # Wildcards can swallow delimiters, so require the marker sequence; only the first opening tag may be absent.
     expected = [marker for tag in tags for marker in (f"<{tag}>", f"</{tag}>")]
     marker_pattern = _re.compile("|".join(_re.escape(marker) for marker in expected))
     per_tag = 0.5 / (2 * len(tags))
@@ -578,7 +564,6 @@ _BUILDERS = {
 
 
 def validate_rewards(rewards: Iterable[dict]) -> list[dict]:
-    """Checks a reward list (already typed by the request model); raises GRPOConfigError."""
     rewards = [dict(r) for r in rewards or []]
     if not rewards:
         raise GRPOConfigError(
@@ -612,7 +597,6 @@ def validate_rewards(rewards: Iterable[dict]) -> list[dict]:
 
 
 def reward_names(rewards: Iterable[dict]) -> list[str]:
-    """Stable, unique names; TRL logs each reward as rewards/<name>/mean."""
     names, seen = [], {}
     for spec in rewards:
         kind = spec["type"]
@@ -635,9 +619,6 @@ def build_reward_functions(rewards: Iterable[dict]) -> tuple[list[Callable], lis
 
 def needs_answer_column(rewards: Iterable[dict]) -> bool:
     return any(spec.get("type") in ANSWER_REWARDS for spec in rewards or [])
-
-
-# ---------------------------------------------------------------- dataset
 
 
 def resolve_columns(
@@ -690,13 +671,22 @@ def resolve_columns(
                 names.append(_AutoReference("ground_truth"))
             if _nested_answer((first_row or {}).get("reward_model")) is not None:
                 names.append("reward_model")
-            # TRL prompt-completion data. A rollout next to a grading spec isn't a reference.
+            # A rollout next to a grading spec isn't a reference.
             if (
                 prompt == "prompt"
                 and "completion" in columns
                 and not ("ground_truth" in columns or "reward_model" in columns)
             ):
                 names.append(_AutoCompletion("completion"))
+            # AQuA-RAT keeps the letter of the right option in "correct".
+            if (
+                not prompt_column
+                and prompt == "question"
+                and "correct" in columns
+                and any(name in columns for name in _CHOICE_COLUMNS)
+                and any(r.get("type") == "exact_match" and r.get("weight", 1) for r in rewards)
+            ):
+                names.append("correct")
         answer = next((c for c in names if c != prompt), None)
     if answer is None and needs_answer_column(rewards):
         raise GRPOConfigError(
@@ -717,7 +707,6 @@ _TOOL_FIELDS = ("name", "tool_call_id", "tool_calls")
 
 
 def _reasoning(message: dict, content: str) -> Optional[str]:
-    """The turn's reasoning, or None when its content already has it, with a `</think>` tag."""
     for key in _REASONING_KEYS:
         text = message.get(key)
         if isinstance(text, str) and text.strip():
@@ -780,12 +769,10 @@ def _messages(value: Any) -> Optional[list[dict]]:
 
 
 def _is_empty(message: dict) -> bool:
-    """No text (missing or only whitespace) and no tool call."""
     return not message["content"].strip() and not message.get("tool_calls")
 
 
 def _turn_keys(dataset, columns, wanted) -> set:
-    """The `wanted` keys that chat turns in these columns may hold."""
     features = getattr(dataset, "features", None) or {}
     found: set = set()
     for name in columns:
@@ -802,7 +789,7 @@ def _turn_keys(dataset, columns, wanted) -> set:
 
 
 class _Row:
-    """One example of a batch. A column is decoded only when read, so an unused image column costs nothing."""
+    """A column is decoded only when read, so an unused image column costs nothing."""
 
     __slots__ = ("batch", "index")
 
@@ -821,8 +808,7 @@ class _Row:
 
 
 def map_rows(dataset, rows_of, features: dict, empty: type, desc: str):
-    """dataset.map over single examples, each giving a list of rows. Examples that raise `empty` are left out; the
-    schema is fixed because a batch can come out with no rows at all."""
+    """Examples that raise `empty` are left out; the schema is fixed because a batch can come out with no rows."""
     from datasets import Features
 
     columns = list(dataset.column_names)
@@ -853,7 +839,6 @@ def map_rows(dataset, rows_of, features: dict, empty: type, desc: str):
 
 
 def turn_features(dataset, columns, tool_keys) -> list:
-    """The schema of the mapped chat turns: role and content, and the reasoning and tool fields the dataset has."""
     from datasets import Value
 
     text = Value("string")
@@ -867,8 +852,7 @@ def turn_features(dataset, columns, tool_keys) -> list:
 
 
 def _tool_keys_in_use(dataset, column: str) -> set:
-    """All tool fields when a turn of this chat column is a tool result or holds a call, else none. Read from the
-    Arrow data, so no row is decoded."""
+    """Read from the Arrow data, so no row is decoded."""
     import pyarrow as pa
     import pyarrow.compute as pc
 
@@ -909,7 +893,6 @@ def row_tools_kwargs(row: dict) -> dict:
 
 
 def _row_system_prompt(example: dict, configured: Optional[str], used_columns) -> Optional[str]:
-    """Use Studio's text dataset system columns unless the run supplies a fixed prompt."""
     if configured:
         return configured
     for name in ("system", "system_prompt", "system_instruction"):
@@ -921,10 +904,10 @@ def _row_system_prompt(example: dict, configured: Optional[str], used_columns) -
 
 
 def prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
-    """One row's prompt as chat messages, ending on a user or tool turn, so TRL renders it with the chat template."""
+    """Ends on a user or tool turn, so TRL renders it with the chat template."""
     messages = _messages(value)
     if messages is not None:
-        # A conversation dataset's final assistant turn is the reference answer, not part of the prompt.
+        # A conversation's final assistant turn is the reference answer, not part of the prompt.
         while messages and messages[-1]["role"] == "assistant":
             messages.pop()
         if not messages:
@@ -942,8 +925,7 @@ def prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
 
 
 def _final_assistant(value: Any) -> Optional[str]:
-    """The reference answer only when the conversation ends on an assistant turn; an earlier
-    assistant reply stays prompt history, not the answer."""
+    """An earlier assistant reply stays prompt history, not the answer."""
     if isinstance(value, (list, tuple)) and value:
         m = value[-1]
         if isinstance(m, dict):
@@ -993,7 +975,7 @@ def _option_names(kind: str, labels: Optional[list], texts: list[str]) -> Option
 
 
 def _choice_labels(dataset, column: str, answer_col: str) -> Optional[str]:
-    """How every answer names its row's option: "text", "own" label, "letter", or "0"/"1"-based number; else None."""
+    """How answers name an option: "text", "own" label, "letter", or "0"/"1"-based number; else None."""
 
     def key(value):
         return _normalize_text(extract_answer(_answer_text(value)), False)
@@ -1032,7 +1014,7 @@ def _with_choices(prompt: str, value: Any, kind: str) -> str:
     if kind == "text" or names is None:
         lines = [f"- {text}" for text in texts]
     elif all(
-        _re.match(rf"\(?{_re.escape(name)}(?:\)|[.:](?!\d))", text)
+        _re.match(rf"\(?{_re.escape(name)}(?: *\)|[.:](?!\d))", text)
         for name, text in zip(names, texts)
     ):
         lines = texts  # already "A) x"; "0.5" is not option 0
@@ -1048,7 +1030,6 @@ def build_prompt_dataset(
     system_prompt: Optional[str] = None,
     rewards: Iterable[dict] = (),
 ):
-    """Map a Hugging Face Dataset to TRL's conversational prompt-only layout: prompt (+ answer)."""
     rewards = list(rewards)
     columns = list(getattr(dataset, "column_names", None) or [])
     first_row = dataset[0] if len(dataset) else None
@@ -1071,7 +1052,6 @@ def build_prompt_dataset(
         elif prompt_col == "question" and answer_col not in (None, "context"):
             pair = _CONTEXT_QA
             if "context" not in columns:
-                # BoolQ and RACE keep the reading material separate from the question.
                 sources = [p for p in _READING_PAIRS if p[0] in columns and p[0] != answer_col]
                 pair = sources[0] if len(sources) == 1 else None
     if pair and not all(
@@ -1090,8 +1070,16 @@ def build_prompt_dataset(
                     choice = _ChoicePrompt((*(pair or (prompt_col,)), name))
                     choice.labels = kind
                     break
+    if answer_col == "correct" and not answer_column:
+        # Often a grade (true, 1) of another column, so only strings count.
+        column = (getattr(dataset, "features", None) or {}).get(answer_col)
+        named = choice and choice.labels in ("letter", "own")
+        if not named or getattr(column, "dtype", None) not in ("string", "large_string"):
+            raise GRPOConfigError(
+                "exact_match compares completions with an answer column, and none was found: 'correct' does not "
+                "name one of the options by its letter in every row. Set grpo.answer_column."
+            )
     system_prompt = (system_prompt or "").strip() or None
-    # A conversation column carries its own reference answer in the last assistant turn.
     answer_from_messages = (
         answer_col is None
         and first_row is not None
@@ -1100,23 +1088,24 @@ def build_prompt_dataset(
 
     def _row(example):
         prompt = example[prompt_col]
-        reading = pair in _READING_PAIRS
-        if pair and not reading:
+        if pair == _ALPACA_PROMPT:
             prefix = _content_text(example[pair[0]]).strip()
-            body = _content_text(prompt).strip()
-            if body or pair == _ALPACA_PROMPT:
-                prompt = f"{prefix}\n\n{body}".strip()
+            prompt = f"{prefix}\n\n{_content_text(prompt).strip()}".strip()
+        elif pair == _CONTEXT_QA:
+            prompt = _content_text(prompt).strip()
         if choice and isinstance(prompt, str) and prompt.strip():
-            prompt = _with_choices(prompt, example[choice[-1]], choice.labels)
-        # An article can mention every option without listing their labels. Check the question alone.
-        if reading and isinstance(prompt, str) and prompt.strip():
+            # The keyword changes the datasets.map cache key, so cached "A. A ) 14" rows are rebuilt.
+            prompt = _with_choices(prompt, example[choice[-1]], kind = choice.labels)
+        # The context can mention every option without listing its label.
+        if pair and pair != _ALPACA_PROMPT and isinstance(prompt, str) and prompt.strip():
             prefix = _content_text(example[pair[0]]).strip()
-            if prefix and prefix not in example[prompt_col]:
+            if prefix and (pair == _CONTEXT_QA or prefix not in example[prompt_col]):
                 prompt = f"{prefix}\n\n{prompt.strip()}"
         system = _row_system_prompt(example, system_prompt, (prompt_col, answer_col))
         out = {"prompt": prompt_messages(prompt, system)}
         if answer_col is not None:
-            out["answer"] = _answer_text(example[answer_col], answer_col)
+            # The keyword invalidates cached maps that dropped answers from null-padded structs.
+            out["answer"] = _answer_text(example[answer_col], column = answer_col)
         elif answer_from_messages:
             out["answer"] = _final_assistant(example[prompt_col]) or ""
         if keeps_tools:
@@ -1148,8 +1137,7 @@ def check_answers(
     rewards: Iterable[dict],
     most: float = 0.5,
 ) -> Optional[str]:
-    """A warning when some rows of build_prompt_dataset's result have no answer to score against; raises when more
-    than the share `most` has none, as the answer rewards would then be 0 whatever the model writes."""
+    """Warns when some rows have no answer; raises above the share `most`, as answer rewards would then be 0."""
     import pyarrow.compute as pc
 
     kinds = {r["type"] for r in rewards if float(r.get("weight", 1.0))} & ANSWER_REWARDS
@@ -1179,11 +1167,7 @@ def check_answers(
     return message
 
 
-# ---------------------------------------------------------------- trainer arguments and metrics
-
-
 def grpo_config_kwargs(settings: dict, max_seq_length: int) -> dict:
-    """The GRPOConfig fields Studio sets; an unset optional keeps Unsloth's default."""
     kwargs: dict[str, Any] = {
         "num_generations": int(settings.get("num_generations") or 4),
         "max_completion_length": int(settings.get("max_completion_length") or 256),
@@ -1195,7 +1179,6 @@ def grpo_config_kwargs(settings: dict, max_seq_length: int) -> dict:
     }
     max_prompt = settings.get("max_prompt_length")
     if max_prompt is None:
-        # Whatever the context leaves after the completion.
         max_prompt = max(8, int(max_seq_length) - kwargs["max_completion_length"])
     kwargs["max_prompt_length"] = int(max_prompt)
     for key in ("beta", "loss_type"):
@@ -1216,7 +1199,6 @@ def text_token_count(tokenizer, text: str) -> int:
 
 
 def prompt_token_count(tokenizer, messages: list, **template_kwargs) -> int:
-    """Tokens of one prompt as GRPO generates from it (chat template plus generation prompt)."""
     try:
         text = tokenizer.apply_chat_template(
             messages, tokenize = False, add_generation_prompt = True, **template_kwargs
@@ -1232,8 +1214,7 @@ def prompt_token_count(tokenizer, messages: list, **template_kwargs) -> int:
 
 
 def drop_overlong_prompts(dataset, tokenizer, max_prompt_length: int):
-    """TRL 0.28+ no longer truncates to max_prompt_length, so prompts over it are dropped up front
-    (TRL's own advice); on older TRL nothing reaches its truncation. Returns (dataset, dropped)."""
+    """TRL 0.28+ no longer truncates to max_prompt_length, so prompts over it are dropped up front."""
     kept = dataset.filter(
         lambda example: (
             prompt_token_count(tokenizer, example["prompt"], **row_tools_kwargs(example))
@@ -1282,7 +1263,6 @@ _RL_KEYS = {
 
 
 def rl_metrics_from_logs(logs: Optional[dict]) -> Optional[dict]:
-    """The GRPO numbers in one trainer log record, or None for a record without any (eval, summary)."""
     if not logs or ("reward" not in logs and not any(str(k).startswith("rewards/") for k in logs)):
         return None
     out: dict[str, Any] = {}
@@ -1303,8 +1283,6 @@ def rl_metrics_from_logs(logs: Optional[dict]) -> Optional[dict]:
 
 
 def eval_rl_metrics_from_logs(logs: Optional[dict]) -> Optional[dict]:
-    """The held-out GRPO numbers in an evaluation log record (TRL prefixes them `eval_`), keyed `eval_<name>`
-    (`eval_reward`, `eval_kl`, `eval_completion_length`, ..., `eval_rewards`), or None."""
     if not logs:
         return None
     stripped = {str(k)[len("eval_") :]: v for k, v in logs.items() if str(k).startswith("eval_")}
@@ -1315,13 +1293,11 @@ def eval_rl_metrics_from_logs(logs: Optional[dict]) -> Optional[dict]:
 
 
 def merged_rl_metrics(logs: Optional[dict]) -> Optional[dict]:
-    """Training and evaluation GRPO numbers of one log record in one dict, or None when it has neither."""
     out = {**(rl_metrics_from_logs(logs) or {}), **(eval_rl_metrics_from_logs(logs) or {})}
     return out or None
 
 
-# A GRPO evaluation generates num_generations completions for every eval prompt at each evaluation, so the
-# eval prompts are capped well below the automatic held-out split's 128 rows.
+# Each evaluation generates num_generations completions for every eval prompt, so the prompts are capped.
 GRPO_EVAL_MAX_PROMPTS = 64
 
 
