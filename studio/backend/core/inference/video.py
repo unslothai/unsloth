@@ -2832,9 +2832,11 @@ def assert_first_frame_pipeline_available(fam: VideoFamily) -> None:
 
 # Converted to INT8 during the load; the memory that takes on Windows was never measured.
 _CONVERTED_FAMILIES = frozenset({"ltx-2", "wan2.1-t2v-14b", "wan2.2-t2v-a14b"})
+# UD-Q4_K_XL, 1280x704, 121 frames on a 64 GB PC: the first clip left 0.8 GB of RAM free.
+_TOO_LARGE_FOR_64_GB = "ltx-2.5"
 
 
-def _converts_while_loading(
+def _keeps_the_windows_refusal(
     repo_id: str,
     *_args: Any,
     gguf_filename: Optional[str] = None,
@@ -2843,15 +2845,18 @@ def _converts_while_loading(
     model_kind: Optional[str] = None,
     **_kwargs: Any,
 ) -> bool:
-    if resolve_video_model_kind(gguf_filename, model_kind) == "gguf":
-        return False
     try:
         fam = _detect_load_family(
             repo_id, gguf_filename, family_override, display_repo_id, model_kind
         )
     except Exception:  # noqa: BLE001 -- the load itself names what is wrong
         return False
-    return fam is not None and fam.name in _CONVERTED_FAMILIES
+    if fam is None:
+        return False
+    if fam.name == _TOO_LARGE_FOR_64_GB:
+        return True
+    is_gguf = resolve_video_model_kind(gguf_filename, model_kind) == "gguf"
+    return not is_gguf and fam.name in _CONVERTED_FAMILIES
 
 
 def _detect_load_family(
@@ -9649,7 +9654,7 @@ class VideoBackend:
     # Outermost scope, so the resolved record reports the NVFP4 ask it replaced.
     @with_route_scope
     @scoped_allow_oversized_load
-    @replans_video_on_apu_pool(_converts_while_loading)
+    @replans_video_on_apu_pool(_keeps_the_windows_refusal)
     @with_load_selection
     @scoped_local_files_only
     @vram_budget_scope("video", load = True)
@@ -12695,7 +12700,7 @@ class VideoBackend:
             logger.debug("video.plan_prequant_failed: %s", exc)
         return planned
 
-    @replans_video_on_apu_pool(_converts_while_loading)
+    @replans_video_on_apu_pool(_keeps_the_windows_refusal)
     @vram_budget_scope("video", load = True)
     def download_plan(
         self,
@@ -13934,7 +13939,7 @@ class VideoBackend:
 
     @_invalidates_gpu_memory("video load")
     @scoped_allow_oversized_load
-    @replans_video_on_apu_pool(_converts_while_loading)
+    @replans_video_on_apu_pool(_keeps_the_windows_refusal)
     @rocm_probe_load_scoped
     @scoped_local_files_only
     @vram_budget_scope("video", load = True)

@@ -146,7 +146,7 @@ def test_a_video_load_that_windows_lets_through_is_unchanged(fake_runtime, monke
     assert plans[0].device_memory.memory_kind == "unified_memory"
 
 
-def test_a_64_gb_windows_pc_hears_before_the_download_that_ltx25_loads(monkeypatch, sizes):
+def test_a_64_gb_windows_pc_hears_before_the_download_what_loads(monkeypatch, sizes):
     def ask(ram_free_gib):
         _windows_pc(
             monkeypatch,
@@ -176,16 +176,17 @@ def test_a_64_gb_windows_pc_hears_before_the_download_that_ltx25_loads(monkeypat
         ("Wan-AI/Wan2.1-T2V-14B-Diffusers", None, True),
         ("Wan-AI/Wan2.2-T2V-A14B-Diffusers", None, True),
         ("unsloth/LTX-2.3-GGUF", "distilled-1.1/ltx-2.3-22b-distilled-1.1-Q4_K_M.gguf", False),
+        ("unsloth/LTX-2.5-GGUF", "distilled/ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf", True),
         (WAN_5B, None, False),
     ],
 )
 @pytest.mark.parametrize("platform", ["win32", "linux"])
-def test_a_model_converted_while_it_loads_keeps_its_refusal_on_windows(
+def test_an_unmeasured_or_too_large_model_keeps_its_refusal_on_windows(
     monkeypatch, platform, repo, gguf, refused
 ):
     monkeypatch.setattr(dm.sys, "platform", platform)
     seen = []
-    load = V.replans_video_on_apu_pool(V._converts_while_loading)(
+    load = V.replans_video_on_apu_pool(V._keeps_the_windows_refusal)(
         lambda _self, repo_id, **_k: seen.append(dm._APU_POOL_CARD.get())
     )
     load(None, repo, gguf_filename = gguf)
