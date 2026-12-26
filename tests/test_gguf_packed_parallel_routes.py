@@ -1,19 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Which multi-GPU route takes a `gguf_file` load (dense or `gguf_packed = True`), and what a refused one says.
-
-* pipeline parallel splits layers by their logical weight elements, so packed GGUF blocks (uint8, about half a
-  byte per element for Q4_K) cost what the dense layer costs and the split matches the dequantized model;
-* tensor parallel refuses packed GGUF Linears by name (not as MXFP4 or a weightless GPTQ layer), and
-  UNSLOTH_TP_SIZE refuses a `gguf_packed = True` load before loading anything;
-* every sharded loader (native FSDP2, pipeline, tensor parallel) names the gguf_file it cannot read and says
-  what to do, and the size-triggered (auto) sharded load always loads a GGUF whole;
-* UNSLOTH_PARALLEL=auto never picks a route that refuses the load: a gguf_file is not sized from safetensors
-  (FSDP2), and packed weights on a torch whose FSDP2 cannot keep them replicated take DDP.
-
-CPU only; the gloo parity of the routes that run is tests/test_gguf_packed_parallel_gloo.py."""
-
 import os
 import sys
 import types
@@ -79,9 +66,6 @@ def _pack_layers(model, layers):
     return model
 
 
-# ------------------------------------------------------------------------------------------ pipeline split
-
-
 def test_pp_layer_cost_counts_packed_gguf_weights_by_logical_elements():
     from unsloth.models import pp_native
 
@@ -93,7 +77,6 @@ def test_pp_layer_cost_counts_packed_gguf_weights_by_logical_elements():
         assert got == want, (i, got, want)
     for stages in (2, 3, 4):
         assert pp_native.derive_pp_split(packed, stages) == pp_native.derive_pp_split(dense, stages)
-    # Half the layers packed (a partly converted model): the split must not move work onto the packed half.
     mixed = _pack_layers(_qwen3(), (0, 1))
     assert pp_native.derive_pp_split(mixed, 2) == pp_native.derive_pp_split(dense, 2)
 
@@ -116,22 +99,51 @@ def test_pp_layer_cost_counts_packed_gguf_expert_stacks_by_logical_elements():
     assert pp_native._layer_cost(holder) == E * N * K
 
 
-# ------------------------------------------------------------------------------------------ tensor parallel
-
-
-def test_tp_refuses_packed_gguf_linears_by_name():
+@pytest.mark.parametrize(
+    "in_features, tp, style, problem",
+    [
+        (256, 2, "colwise", None),
+        (512, 2, "rowwise", None),
+        (256, 2, "rowwise", "row sharding would split blocks"),
+        (256, 2, "kv_replicated", None),
+    ],
+)
+def test_tp_takes_packed_gguf_linears_whose_blocks_divide(in_features, tp, style, problem):
     from unsloth.models import tp_native
 
-    module = _packed_linear(nn.Linear(256, 64, bias = False))
+    module = _packed_linear(nn.Linear(in_features, 64, bias = False))
     weight, base = tp_native._weight(module)
+    style = getattr(tp_native, style.upper())
+    args = ("model.layers.0.self_attn.q_proj", module, weight, base, style, tp)
+    if problem is None:
+        tp_native._refuse_base(*args)
+        return
     with pytest.raises(ValueError) as info:
-        tp_native._refuse_base(
-            "model.layers.0.self_attn.q_proj", module, weight, base, "colwise", 2
-        )
+        tp_native._refuse_base(*args)
     message = str(info.value)
-    assert "packed GGUF weights (gguf_packed = True" in message, message
-    assert "without gguf_packed" in message and "UNSLOTH_FSDP2=1" in message, message
+    assert problem in message and "without gguf_packed" in message, message
     assert "MXFP4" not in message and "GPTQ" not in message, message
+
+
+def test_tp_refuses_preloaded_gguf_slices_of_another_plan_or_mesh():
+    from types import SimpleNamespace
+
+    from unsloth.models import tp_native
+
+    weight, base = tp_native._weight(_packed_linear(nn.Linear(256, 64, bias = False)))
+    setattr(base.weight_packed, tp_native._PRELOADED, (tp_native.COLWISE, (64,), 2))
+    base.weight_packed._unsloth_tp_preload_ranks = [0, 1]
+
+    def check(parts, ranks):
+        proj = SimpleNamespace(style = tp_native.COLWISE, parts = parts)
+        mesh = SimpleNamespace(size = lambda: 2, mesh = torch.tensor(ranks))
+        tp_native._check_preloaded("q_proj", proj, weight, base, mesh)
+
+    check((64,), [0, 1])
+    with pytest.raises(ValueError, match = "pass the same plan and tp mesh"):
+        check((32, 32), [0, 1])
+    with pytest.raises(ValueError, match = "over ranks"):
+        check((64,), [2, 3])
 
 
 @pytest.fixture
@@ -149,41 +161,36 @@ def tp_layout(monkeypatch):
 
 
 @pytest.mark.parametrize("via_env", [False, True])
-def test_tp_env_refuses_a_gguf_packed_load_before_loading(tp_layout, via_env):
+def test_tp_env_takes_a_gguf_packed_load(tp_layout, via_env):
     monkeypatch, tp_env = tp_layout
-    calls = []
+    kwargs = {"gguf_file": "model-Q4_K_M.gguf"}
+    if via_env:
+        monkeypatch.setenv("UNSLOTH_GGUF_PACKED", "1")
+    else:
+        kwargs["gguf_packed"] = True
 
     def from_pretrained(
         model_name = None,
         gguf_file = None,
         **kwargs,
     ):
-        calls.append(model_name)
+        raise AssertionError("no process group in this test")
 
-    kwargs = {"gguf_file": "model-Q4_K_M.gguf"}
-    if via_env:
-        monkeypatch.setenv("UNSLOTH_GGUF_PACKED", "1")
-    else:
-        kwargs["gguf_packed"] = True
-    if via_env:
-        # The loader keeps a GGUF packed only for the keyword; the variable alone loads it dense, which works
-        # (past the refusal; this test has no process group for the tensor parallel setup that follows).
-        try:
-            tp_env.tensor_parallel_env_load(from_pretrained)("org/model-GGUF", **kwargs)
-        except Exception as error:
-            assert "gguf_packed" not in str(error), error
-        return
-    with pytest.raises(NotImplementedError) as info:
+    # There is no process group here, so only the load flags' refusal counts as a failure.
+    try:
         tp_env.tensor_parallel_env_load(from_pretrained)("org/model-GGUF", **kwargs)
-    message = str(info.value)
-    assert message.startswith(
-        "Unsloth: UNSLOTH_TP_SIZE=2 (tensor parallel) does not support"
-    ), message
-    assert "gguf_packed = True" in message and "without gguf_packed" in message, message
-    assert "UNSLOTH_FSDP2=1" in message and not calls, message
+    except Exception as error:
+        assert "does not support" not in str(error), error
 
 
-# ------------------------------------------------------------------------------------------ sharded loading
+def test_ep_with_tp_loads_a_packed_gguf(monkeypatch):
+    from unsloth.models import ep_native, tp_env
+
+    loaded = torch.nn.Linear(2, 2)
+    monkeypatch.setattr(ep_native, "ep_env_load", lambda fn, args, kwargs, sharded: loaded)
+    values = {"gguf_file": "model-Q4_K_M.gguf", "gguf_packed": True}
+    layout = types.SimpleNamespace(env_vars = "UNSLOTH_TP_SIZE=2 UNSLOTH_EP_SIZE=2")
+    assert tp_env._ep_tp_load(None, (), {}, values, layout) is loaded
 
 
 def _fake_mesh():
@@ -226,7 +233,6 @@ def test_sharded_loading_names_the_gguf_file_and_what_to_do(tmp_path, packed, ro
             "UNSLOTH_FSDP2_SHARDED_LOAD",
         )
     elif route == "pp":
-        # The hint pipeline_sharded_loading passes, read off its own state.
         import inspect
         assert "gguf_hint" in inspect.getsource(
             pp_load._pipeline_loading
@@ -249,7 +255,6 @@ def test_sharded_loading_names_the_gguf_file_and_what_to_do(tmp_path, packed, ro
 
 
 def test_fsdp2_sharded_loading_context_refuses_a_gguf_file(tmp_path):
-    """Through the real context (the swapped from_pretrained), not only the shared function."""
     from transformers import LlamaForCausalLM
     from unsloth.models import fsdp2_load
 
@@ -263,8 +268,6 @@ def test_fsdp2_sharded_loading_context_refuses_a_gguf_file(tmp_path):
 
 @pytest.mark.parametrize("packed", [False, True])
 def test_size_triggered_sharded_load_keeps_a_gguf_whole(tmp_path, monkeypatch, packed):
-    """Native FSDP2 / UNSLOTH_PP_SIZE shard a load only when it does not fit the GPU, sized from the repo's
-    safetensors; a GGUF repo that also holds a large safetensors checkpoint must still load the GGUF whole."""
     if packed and _gp().gguf_packed_supported() is not None:
         pytest.skip("gguf_packed needs a newer transformers")
     from transformers import LlamaForCausalLM
@@ -291,9 +294,6 @@ def test_size_triggered_sharded_load_keeps_a_gguf_whole(tmp_path, monkeypatch, p
     assert got == "whole" and calls == ["tiny-Q4_K_M.gguf"]
 
 
-# ------------------------------------------------------------------------------------- UNSLOTH_PARALLEL=auto
-
-
 def _loader(
     model_name = "x",
     load_in_4bit = True,
@@ -305,7 +305,6 @@ def _loader(
 
 
 def test_auto_does_not_size_a_gguf_file_from_safetensors(clean):
-    """A small safetensors checkpoint beside the GGUF would size as fitting DDP; the GGUF load is not sized."""
     mp, _, auto = clean
     _auto_env(mp, auto, budget_mib = 4096)
     mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: [("model.a.weight", "BF16", (64, 64))])
@@ -321,11 +320,10 @@ def test_auto_does_not_size_a_gguf_file_from_safetensors(clean):
         reason = auto._STATE["reason"]
         assert "gguf_file load is not sized" in reason, reason
         assert ("keeps the gguf_packed = True blocks replicated" in reason) == packed, reason
-        assert "rank 1:" not in reason, reason  # the same reason on every rank is given once
+        assert "rank 1:" not in reason, reason
 
 
 def test_auto_takes_ddp_for_gguf_packed_when_fsdp2_would_refuse_it(clean):
-    """torch without fully_shard(ignored_params): native FSDP2 refuses packed GGUF blocks, DDP runs them."""
     mp, _, auto = clean
     _auto_env(mp, auto, budget_mib = 1)  # sized, nothing would fit: FSDP2, the refused route
     mp.setattr(
@@ -353,15 +351,13 @@ def test_auto_takes_ddp_for_gguf_packed_when_fsdp2_would_refuse_it(clean):
         ({"gguf_file": "m.gguf", "gguf_packed": True, "offload_layers": "auto"}, True),
         # The loader refuses these itself; FSDP2 would only fail later, at shard_model.
         ({"gguf_file": "m.gguf", "offload_layers": 4}, True),
-        # No block swap asked for: the gguf_file route as before.
         ({"gguf_file": "m.gguf", "gguf_packed": True, "offload_layers": 0}, False),
         ({"gguf_file": "m.gguf", "offload_layers": "auto"}, False),
         ({"gguf_file": "m.gguf", "gguf_packed": True}, False),
     ],
 )
 def test_auto_takes_ddp_for_a_gguf_load_with_offload_layers(clean, kwargs, ddp):
-    """FSDP2's shard_model refuses block swap (_refuse_block_swap), so a gguf_file load that streams layers from
-    host RAM must take DDP, not the gguf_file route's FSDP2."""
+    """FSDP2's shard_model refuses block swap."""
     mp, _, auto = clean
     _auto_env(mp, auto, budget_mib = 4096)
     mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: [("model.a.weight", "BF16", (64, 64))])
@@ -384,7 +380,6 @@ def test_auto_trainer_takes_ddp_for_packed_weights_fsdp2_cannot_keep(clean):
     mp.setattr(auto, "_fsdp2_keeps_packed", lambda: False, raising = False)
     assert auto.resolve_for_trainer(model) == "ddp", auto._STATE["reason"]
     assert "packed (integer-coded) weights" in auto._STATE["reason"], auto._STATE["reason"]
-    # A torch that keeps them replicated sizes the model as before (here: too big, so FSDP2).
     auto._STATE.update(choice = None, reason = None)
     mp.delenv("UNSLOTH_FSDP2")
     mp.delenv("UNSLOTH_PARALLEL_AUTO_RESOLVED")

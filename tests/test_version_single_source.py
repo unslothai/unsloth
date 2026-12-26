@@ -1,16 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 """_version.py must keep a literal __version__ line; three readers rely on its exact shape."""
 
@@ -34,7 +23,6 @@ _HEAVY = ("torch", "transformers", "trl", "peft", "triton", "unsloth_zoo")
 
 
 def _load_version_module_standalone():
-    """Load _version.py off disk, bypassing the unsloth package __init__."""
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("_unsloth_version_probe", _VERSION_FILE)
@@ -98,7 +86,7 @@ def test_setuptools_resolves_the_version_without_importing_torch():
 
 
 def _get_unsloth_version_with_metadata_missing(main_py_path):
-    """Body of get_unsloth_version is exec'd, not imported, because importing main.py starts FastAPI."""
+    """Exec'd, not imported, because importing main.py starts FastAPI."""
     src = _Path_read(main_py_path)
     start = src.index("def get_unsloth_version()")
     body = src[start : src.index("\n\n\n", start)]

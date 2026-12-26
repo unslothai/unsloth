@@ -15,6 +15,7 @@ import { createCodePlugin } from "../src/components/assistant-ui/code-plugin.ts"
 import * as mermaidPlugin from "../src/components/assistant-ui/mermaid-plugin.ts";
 import * as inertComponents from "../src/components/markdown/inert-components.ts";
 import type * as MarkdownPreviewModule from "../src/components/markdown/markdown-preview.tsx";
+import * as cjkEmphasis from "../src/lib/cjk-emphasis.ts";
 import * as escapedInlineMath from "../src/lib/escaped-inline-math.ts";
 import * as latex from "../src/lib/latex.ts";
 import * as markdownDataImages from "../src/lib/markdown-data-images.ts";
@@ -42,6 +43,7 @@ const shared = {
   react: React,
   "react/jsx-runtime": jsxRuntime,
   streamdown,
+  "@/lib/cjk-emphasis": cjkEmphasis,
   "@/lib/markdown-data-images": markdownDataImages,
 };
 const { MarkdownPreview } = loadWithStubs<typeof MarkdownPreviewModule>(
@@ -52,6 +54,7 @@ const { MarkdownPreview } = loadWithStubs<typeof MarkdownPreviewModule>(
       codePlugin: createCodePlugin(),
     },
     "@streamdown/math": streamdownMath,
+    "@/lib/escaped-inline-math": escapedInlineMath,
     "./dollar-math": {
       dollarMath: streamdownMath.createMathPlugin({ singleDollarTextMath: true }),
       withDollarMath: latex.preprocessLaTeX,
@@ -117,6 +120,15 @@ test("markdown previews keep placeholders and generic types as text", () => {
   }
 });
 
+test("markdown previews show bold next to Japanese and Korean", () => {
+  for (const [name, render] of Object.entries(SURFACES)) {
+    const html = render("睡眠には**「休息」**が大切です。이는 **대체율(MRTS)**과 같다.");
+    assert.match(html, /data-streamdown="strong"[^>]*>「休息」</, name);
+    assert.match(html, /data-streamdown="strong"[^>]*>대체율\(MRTS\)</, name);
+    assert.doesNotMatch(html, /\*\*/, name);
+  }
+});
+
 test("markdown previews still render rich markdown", () => {
   const html = SURFACES.preview(
     "Press <kbd>Ctrl</kbd>, see [the docs](https://unsloth.ai).\n\n| a |\n| - |\n| x<br>y |\n\n```rust\nlet v: Vec<T> = vec![];\n```\n\n$$x^2$$",
@@ -156,6 +168,90 @@ test("composer draft preview renders LaTeX like assistant replies", () => {
   const mixed = draft("For $x_{<i}$ use Vec<T> with <placeholder>.");
   assert.match(mixed, /class="katex"/);
   assert.match(mixed, /Vec&lt;T&gt; with &lt;placeholder&gt;/);
+});
+
+test("research reports draw every formula that chat replies draw", () => {
+  const report = (markdown: string) =>
+    renderToStaticMarkup(
+      React.createElement(MarkdownPreview, { markdown, inlineMath: "tex" }),
+    );
+  const formulas = (html: string) => html.match(/class="katex"/g)?.length ?? 0;
+  for (const suffix of ["($V$)", "**$V$**", "$V$"]) {
+    assert.equal(formulas(report(`Mass $2 \\pi $kg ${suffix}.`)), 2, suffix);
+  }
+  for (const text of [
+    "**$2 + 3 $**", "_$2 x_i $_", "$2 \\pi $[Source](https://example.com)",
+    "$2 + 3 $kg.", "$2 + 3 $个", "$2 + 3 $-fold",
+    "Mass $2 \\pi $kg, fee \\$5.", "Mass $2 \\pi $kg, see `$WEIGHT`.",
+    "Mass $2 \\pi $kg, see [units](https://example.com/$unit).",
+  ]) {
+    assert.equal(formulas(report(text)), 1, text);
+  }
+  assert.equal(
+    formulas(report("Pay \\( P \\) monthly:\n\n\\[ M = P \\cdot r \\]")),
+    2,
+  );
+  assert.equal(
+    formulas(report("The rate is $r/12$ and:\n\n$$\nM = P r\n$$")),
+    2,
+  );
+  const prices = "Homes cost $5,000 to $10,000 more, see [1].";
+  assert.equal(formulas(report(prices)), 0);
+  assert.match(report(prices), /\$5,000 to \$10,000 more/);
+  for (const source of ["[Pricing](https://example.com/price_list)", "<https://example.com/price_list>", "`price_list`", '`{"plan":"basic"}`']) {
+    const cited = report(`The fee is $5 (${source}) and the rate is $r$.`);
+    assert.equal(formulas(cited), 1, source);
+    assert.match(cited, /The fee is \$5 \(<(?:a|code)[\s\S]*and the rate is/);
+  }
+  for (const source of ["[Document: price_list.pdf, p. 2]", "[MCP: price_list]"]) {
+    const cited = report(`The fee is $5 ${source} and the rate is $r$.`);
+    assert.equal(formulas(cited), 1, source);
+    assert.ok(cited.includes(`The fee is $5 ${source} and the rate is`), source);
+  }
+  for (const [words, value] of [
+    ["_per request_", "$p$"], ["for user_id 7", "$0.5$"], ["each (max_tokens), then", "$-r$"],
+    ["for user_id", "**$r$**"],
+  ]) {
+    const priced = report(`The fee is $5 ${words}, with probability ${value}.`);
+    assert.equal(formulas(priced), 1, words);
+    assert.match(priced, /The fee is \$5 /, words);
+  }
+  for (const formula of [
+    "2 x_1 + 3", "30 \\text{ days}^2", "3 AB^2", "3 AB_1",
+    "10 kg \\cdot m/s^2", "9 mol/dm^3", "2 log_2 x", "2 mol_{A}", "3 kg m_1",
+  ]) {
+    assert.equal(formulas(report(`So $${formula}$ it is.`)), 1, formula);
+  }
+  const script = report("The fee is $5, use `price_usd=$AMOUNT` in the script.");
+  assert.match(script, /The fee is \$5, use <code[^>]*>price_usd=\$AMOUNT<\/code> in the script\./);
+  for (const words of ["calls to https://example.com", "tries to run `GET`"]) {
+    assert.equal(formulas(report(`$2 \\text{ ${words}}$`)), 1, words);
+  }
+  for (const inlineMath of [undefined, true] as const) {
+    const html = renderToStaticMarkup(
+      React.createElement(MarkdownPreview, {
+        markdown: "See \\[1\\] and \\(a\\).",
+        inlineMath,
+      }),
+    );
+    assert.match(html, /See \[1\] and \(a\)\./);
+  }
+});
+
+test("only research previews normalize escaped dollar math like chat", () => {
+  for (const inlineMath of [undefined, true, "tex"] as const) {
+    const html = renderToStaticMarkup(
+      React.createElement(MarkdownPreview, { markdown: "Value \\$a_i\\$ here.", inlineMath }),
+    );
+    assert.equal(html.includes('class="katex"'), inlineMath === "tex");
+  }
+});
+
+test("a research report asks for formulas in both of its previews", () => {
+  const source = readSrc("features/chat/components/research-message.tsx");
+  const previews = source.match(/<MarkdownPreview[\s\S]*?\/>/g) ?? [];
+  assert.equal(previews.length, 2);
+  for (const preview of previews) assert.match(preview, /inlineMath="tex"/);
 });
 
 test("markdown previews keep blocking data: images", () => {

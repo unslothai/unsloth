@@ -13,7 +13,7 @@ export type McpPreset = {
   disablesWebSearch?: boolean;
 };
 
-// Unsloth's tools, then keyless remote presets (rate-limited); Hugging Face runs anonymously.
+// Remote presets are keyless and rate-limited.
 export const MCP_PRESETS: readonly McpPreset[] = [
   {
     id: "unsloth-studio",

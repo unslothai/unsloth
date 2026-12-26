@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { approvalOutcomeOf } from "../../../components/assistant-ui/tool-arg-text.ts";
 
 export type DiffLine = { kind: " " | "+" | "-"; text: string };
 
@@ -25,6 +26,7 @@ export type EditedFile = {
   added: number;
   removed: number;
   edits: FileEdit[];
+  madeIn?: number;
 };
 
 type PartLike = {
@@ -149,7 +151,12 @@ function resultText(result: unknown): string {
 }
 
 function applied(part: PartLike): boolean {
-  if (part.result === undefined || part.isError === true) return false;
+  if (
+    part.result === undefined ||
+    part.isError === true ||
+    approvalOutcomeOf(part)
+  )
+    return false;
   const text = resultText(part.result).trimStart();
   return !/^(Error|Blocked:|Failed)/.test(text);
 }
@@ -181,10 +188,13 @@ function writtenPath(result: unknown, args: Args): string | null {
   const [, verb, receipt] =
     RECEIPT.exec(resultText(result).split("\n")[0] ?? "") ?? [];
   if (receipt?.startsWith("./")) return folderPath(receipt);
-  if (verb === "Edited") return null;
-  const created = createdPath(result);
-  if (created) return created;
-  return folderPath(str(args, "path"));
+  const asked = folderPath(str(args, "path"));
+  if (verb === "Edited") {
+    const parts = asked?.split("/") ?? [];
+    // The receipt leaves the folder out for deep files, and for files outside it.
+    return parts.length > 4 && parts.at(-1) === receipt ? asked : null;
+  }
+  return createdPath(result) ?? asked;
 }
 
 const RECEIPT_HUNK = /^@@ -(\d+)(,0)?(?:,\d+)? \+(\d+)(,0)?(?:,\d+)? @@/;
@@ -228,7 +238,7 @@ function resultSession(result: unknown): string | undefined {
   return typeof session === "string" ? session : undefined;
 }
 
-export type FoundEdit = { path: string; session?: string; edit: FileEdit };
+export type FoundEdit = { path: string; session?: string; folder?: number; edit: FileEdit };
 
 function callEdit(
   id: string,
@@ -274,6 +284,7 @@ function callEdit(
   return {
     path,
     session: resultSession(result),
+    folder: (result as { folder?: number } | null)?.folder,
     edit: {
       id,
       messageId,
@@ -358,11 +369,15 @@ export function foundEdits(
 export function editsByFile(
   found: readonly FoundEdit[],
   session: string,
+  folderNow = 0,
+  unmarkedFolder = 0,
 ): EditedFile[] {
   const byPath = new Map<string, EditedFile>();
-  for (const { path, session: ran, edit } of found) {
+  for (const { path, session: ran, folder = unmarkedFolder, edit } of found) {
     if (ran !== undefined && ran !== session) continue;
-    let file = byPath.get(path);
+    const madeIn = ran && folder !== folderNow ? folder : undefined;
+    const key = `${madeIn ?? ""}\u0000${path}`;
+    let file = byPath.get(key);
     if (!file) {
       const slash = path.lastIndexOf("/");
       file = {
@@ -373,10 +388,11 @@ export function editsByFile(
         added: 0,
         removed: 0,
         edits: [],
+        ...(madeIn === undefined ? {} : { madeIn }),
       };
     }
-    byPath.delete(path);
-    byPath.set(path, file);
+    byPath.delete(key);
+    byPath.set(key, file);
     file.edits.push(edit);
     file.added += edit.added;
     file.removed += edit.removed;

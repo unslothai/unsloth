@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Single-GPU arbiter ownership and eviction order, with evictors replaced by recorders."""
-
 from __future__ import annotations
 
 import types
@@ -58,9 +56,6 @@ def test_reacquiring_same_owner_does_not_evict(calls):
     assert arb.current_owner() == arb.CHAT
 
 
-# Keep multiple models loaded set to When they fit / Always (gpu_residency.coreside_locked) next to Off.
-
-
 @pytest.fixture
 def cores(calls, monkeypatch):
     import sys
@@ -102,7 +97,7 @@ def cores(calls, monkeypatch):
     )
 
     def fits(*blockers):
-        # Short while any of ``blockers`` is still resident, so a re-check after an eviction passes.
+        # Report short while any blocker is resident, so a re-check after eviction passes.
         def probe(owner, need_mib):
             env.probes.append(owner)
             short = any(name in arb._view() for name in blockers)
@@ -134,11 +129,11 @@ CHAT_SLOT, IMAGE_SLOT = (
 @pytest.mark.parametrize(
     "policy, need, short, evicts",
     [
-        ("off", {0: 4096}, False, True),  # today's swap
-        ("fit", {0: 4096}, False, False),  # fits: both stay
-        ("fit", {0: 4096}, True, True),  # short: chat freed, cheapest first
+        ("off", {0: 4096}, False, True),
+        ("fit", {0: 4096}, False, False),
+        ("fit", {0: 4096}, True, True),
         ("fit", None, False, True),  # unpriced: evict first, as Off does
-        ("always", {0: 4096}, False, False),  # fits: joins
+        ("always", {0: 4096}, False, False),
     ],
 )
 def test_image_load_beside_a_resident_chat_model_policy_matrix(cores, policy, need, short, evicts):
@@ -149,20 +144,18 @@ def test_image_load_beside_a_resident_chat_model_policy_matrix(cores, policy, ne
     assert cores.calls == (["evict-chat"] if evicts else [])
     assert set(arb.residents()) == ({arb.DIFFUSION} if evicts else {arb.CHAT, arb.DIFFUSION})
     assert evicted == ([CHAT_SLOT] if evicts else [])
-    # The fit path records each eviction in the API monitor; Off keeps today's silent swap.
     assert [event["reason"] for event in cores.lifecycle] == (
         ["evicted"] if evicts and policy != "off" else []
     )
     assert arb._media_needs.get(arb.DIFFUSION) == (need if policy != "off" else None)
 
 
-# spare_chat loads beside the chat model or is refused with nothing unloaded.
 @pytest.mark.parametrize(
     "policy, need, short, refused",
     [
-        ("off", {0: 4096}, False, True),  # Off always swaps, so it refuses
-        ("fit", {0: 4096}, False, False),  # fits: both stay
-        ("fit", {0: 4096}, True, True),  # short: never frees the chat model
+        ("off", {0: 4096}, False, True),
+        ("fit", {0: 4096}, False, False),
+        ("fit", {0: 4096}, True, True),
         ("fit", None, False, True),  # unpriced: would evict first, so it refuses
     ],
 )
@@ -337,7 +330,6 @@ def test_image_load_on_another_gpu_never_evicts_chat_unless_off(cores, policy):
 
 @pytest.mark.parametrize("policy", ["fit", "always"])
 def test_chat_load_on_another_gpu_keeps_an_unpriced_image_model(cores, policy):
-    # Unpriced media on GPU 1 can't be counted, but a chat load pinned to GPU 0 never touches it.
     arb.acquire_for(arb.DIFFUSION, lambda: None, gpu_ids = [1])
     arb.acquire_for(arb.CHAT, lambda: None, gpu_ids = [0], policy = policy, evict_first = True)
     assert cores.calls == []
@@ -346,7 +338,7 @@ def test_chat_load_on_another_gpu_keeps_an_unpriced_image_model(cores, policy):
 
 @pytest.mark.parametrize("policy", ["fit", "always"])
 def test_unpriced_image_load_on_another_gpu_keeps_chat(cores, policy):
-    # sd.cpp or H3 can't be priced, but a load pinned to GPU 1 still leaves chat on GPU 0 alone.
+    # sd.cpp and H3 loads cannot be priced.
     arb.acquire_for(arb.CHAT, lambda: None, gpu_ids = [0], policy = policy)
     arb.acquire_for(arb.DIFFUSION, lambda: None, policy = policy, gpu_ids = [1])
     assert cores.calls == []
@@ -385,14 +377,13 @@ def test_chat_gpus_add_up_across_loads_and_survive_a_reassert(cores):
 def test_primary_chat_replacement_drops_the_gpus_it_left(cores, monkeypatch):
     from core.inference import model_slots
 
-    # Replacing the primary with nothing kept alongside leaves no chat model on the old GPU.
     arb.acquire_for(arb.CHAT, lambda: None, gpu_ids = [0], policy = "fit")
     arb.acquire_for(arb.CHAT, lambda: None, gpu_ids = [1], policy = "fit")
     assert arb.residents() == {arb.CHAT: frozenset({1})}
     arb.acquire_for(arb.CHAT, lambda: None, policy = "fit")
     arb.acquire_for(arb.CHAT, lambda: None, gpu_ids = [1], policy = "fit")
     assert arb.residents() == {arb.CHAT: frozenset({1})}
-    # A model kept alongside still holds GPU 1, so a primary moved to GPU 0 adds up.
+    # The model kept alongside still holds GPU 1, so the primary's GPUs add up.
     monkeypatch.setattr(model_slots, "holds_vram", lambda: True)
     arb.acquire_for(arb.CHAT, lambda: None, gpu_ids = [0], policy = "fit")
     assert arb.residents() == {arb.CHAT: frozenset({0, 1})}
@@ -401,7 +392,7 @@ def test_primary_chat_replacement_drops_the_gpus_it_left(cores, monkeypatch):
 @pytest.mark.parametrize(
     "policy, priced, kwargs, short, outcome",
     [
-        ("fit", True, {}, False, "join"),  # the launch prices the idle image model
+        ("fit", True, {}, False, "join"),
         ("always", True, {}, False, "join"),
         ("fit", False, {}, False, "evict"),  # unpriced media can't be counted
         ("always", False, {}, False, "refuse"),
@@ -447,9 +438,9 @@ def test_chat_load_beside_an_idle_image_model(cores, policy, priced, kwargs, sho
 @pytest.mark.parametrize(
     "policy, need, refused",
     [
-        ("fit", {1: 4096}, False),  # Bob's chat is on GPU 0: nothing of his is evicted
-        ("fit", {0: 4096}, True),  # short on Bob's GPU: his stream blocks the eviction
-        ("off", {1: 4096}, True),  # Off keeps the global guard
+        ("fit", {1: 4096}, False),
+        ("fit", {0: 4096}, True),
+        ("off", {1: 4096}, True),
     ],
 )
 def test_another_accounts_stream_only_blocks_evicting_its_own_resident(
@@ -519,7 +510,7 @@ def test_image_load_behind_an_in_flight_chat_load(cores, monkeypatch, policy):
         arb.acquire_for_request(arb.DIFFUSION, lambda: None, policy = policy, need_mib = {0: 4096})
 
     if policy == "always":
-        # Its size isn't known yet, so Always answers the retryable K3 409 instead of the Always refusal.
+        # The size is unknown yet, so Always answers a retryable 409, not the Always refusal.
         with pytest.raises(HTTPException) as refused:
             load()
         assert refused.value.status_code == 409
@@ -529,14 +520,14 @@ def test_image_load_behind_an_in_flight_chat_load(cores, monkeypatch, policy):
         assert refused.value.headers == {"Retry-After": "15"}
         assert cores.calls == [] and set(arb.residents()) == {arb.CHAT}
     else:
-        load()  # today's handoff
+        load()
         assert cores.calls == ["evict-chat"] and set(arb.residents()) == {arb.DIFFUSION}
 
 
 @pytest.mark.parametrize("owner", [arb.DIFFUSION, arb.VIDEO])
 def test_a_lone_media_load_under_fit_never_probes(cores, owner):
     cores.no_probe()
-    for _ in range(2):  # a reload of the same owner has no other resident either
+    for _ in range(2):
         arb.acquire_for(owner, lambda: None, policy = "fit", need_mib = {0: 4096})
     assert cores.calls == []
     assert arb.residents() == {owner: frozenset({0})}
@@ -613,7 +604,6 @@ def test_release_if_by_non_owner_is_noop(calls):
 
 
 def test_release_if_predicate_sees_a_reregistered_same_owner_load(calls):
-    # A slow unload's predicate sees a new load in flight, so DIFFUSION keeps ownership.
     arb.acquire_for(arb.DIFFUSION)
     loading = {"in_flight": True}
     assert arb.release_if(arb.DIFFUSION, lambda: not loading["in_flight"]) is False
@@ -634,7 +624,6 @@ def test_register_runs_under_ownership_and_returns_result(calls):
 
 
 def test_register_failure_leaves_ownership_in_place(calls):
-    # A failing register propagates but must not undo the prior handoff.
     arb.acquire_for(arb.CHAT)
 
     def register():
@@ -647,7 +636,6 @@ def test_register_failure_leaves_ownership_in_place(calls):
 
 
 def test_competing_acquire_blocks_until_register_completes(monkeypatch):
-    # Holding the lock across register stops a competing acquire from evicting mid-register.
     import threading
     import time
 
@@ -726,7 +714,7 @@ def test_evict_chat_cancels_a_chat_load_that_has_not_spawned_yet(monkeypatch):
 
 
 def test_evict_chat_cancels_an_in_flight_safetensors_load(monkeypatch):
-    # active_model_name is published only on success, so an in-flight safetensors load shows only in loading_models.
+    # An in-flight safetensors load shows only in loading_models, not active_model_name.
     import core.inference as core_inference
     import routes.inference as routes_inference
 
@@ -815,8 +803,7 @@ def test_the_safetensors_load_yields_a_gpu_it_lost_while_loading():
     load_impl = route_src[route_src.index("async def _load_model_impl") :]
     unsloth_load = load_impl.index("success = await asyncio.to_thread(")
     tail = load_impl[unsloth_load:]
-    # Gated on chat_load_needs_gpu like the GGUF branch: a CPU-placed load never took the arbiter,
-    # so a None-owner check would 409 every CPU-placed audio load
+    # A CPU-placed load never took the arbiter, so an ungated owner check would 409 it.
     guard = tail.index("if chat_load_needs_gpu and not holds(CHAT):")
     assert "await asyncio.to_thread(backend.unload_model, config.identifier)" in tail[guard:]
     assert tail.index("status_code = 409", guard) > guard
@@ -852,8 +839,6 @@ def test_restore_owner_account_is_a_noop_once_someone_else_holds_residency(calls
     assert run_as(bob, arb.restore_owner_account, arb.VIDEO) is False
     assert arb.owner_account() == carol.account_id
 
-
-# Multi-resident arbiter: Keep multiple models loaded policies, residents, eviction reports.
 
 from utils.account_context import AccountContext, run_as
 
@@ -929,7 +914,6 @@ def test_always_refusal_for_a_managed_account_hides_another_accounts_model(arb_l
     message = str(excinfo.value)
     assert "bob/private-GGUF" not in message and "the chat model," in message
     assert "is set to keep loaded" in message and "is set to Always" not in message
-    # Alice's own model stays named.
     _report(
         monkeypatch,
         arb_log,
@@ -1015,7 +999,6 @@ def test_evicted_collects_chat_primary_and_kept_slots_image_and_video(arb_log, m
         {"kind": "chat", "model": "org/B-GGUF"},
     ]
     assert arb_log.index("report-chat") < arb_log.index("evict-chat")
-    # Through the sink: the idle H3 release and non-resident video report nothing.
     sink: list = []
     token = arb.eviction_sink.set(sink)
     try:
@@ -1032,12 +1015,12 @@ def test_evicted_collects_chat_primary_and_kept_slots_image_and_video(arb_log, m
 def test_owner_account_and_restore_are_tracked_per_owner(arb_log):
     run_as(ALICE, arb.acquire_for, arb.VIDEO, lambda: None)
     run_as(BOB, arb.acquire_for, arb.VIDEO, lambda: None)
-    # Two residents at once (as a "fit" acquire leaves them): CHAT claimed by alice beside bob's VIDEO.
+    # Fake two residents, as a "fit" acquire leaves them.
     arb._residents[arb.CHAT] = None
     arb._accounts[arb.CHAT] = (ALICE.account_id, None)
     assert arb.owner_account(arb.VIDEO) == BOB.account_id
     assert arb.owner_account(arb.CHAT) == ALICE.account_id
-    assert run_as(ALICE, arb.restore_owner_account, arb.CHAT) is False  # no prior account
+    assert run_as(ALICE, arb.restore_owner_account, arb.CHAT) is False
     assert run_as(BOB, arb.restore_owner_account, arb.VIDEO) is True
     assert arb.owner_account(arb.VIDEO) == ALICE.account_id
     assert arb.owner_account(arb.CHAT) == ALICE.account_id
@@ -1058,7 +1041,6 @@ def test_always_evicts_a_media_claim_that_holds_nothing_unless_it_is_loading(arb
     monkeypatch.setattr(arb, "_media_status", lambda owner: None)
     monkeypatch.setattr(arb, "_media_loading", loading)
     arb.acquire_for(arb.DIFFUSION)
-    # Loading, or unreadable: Always keeps it.
     for key in ("loading", "broken"):
         probe[key] = True
         with pytest.raises(arb.MultiModelAlwaysRefusal):
@@ -1088,7 +1070,6 @@ def test_always_refuses_replacing_a_loaded_media_model_with_another_repo(
             arb.refuse_replacing_media(arb.DIFFUSION, policy, requested)
         assert (excinfo.value.kind, excinfo.value.model) == ("image", "org/Flux")
     else:
-        # Off and fit replace it, and the load reports it.
         replaced = arb.refuse_replacing_media(arb.DIFFUSION, policy, requested)
         assert replaced == ([{"kind": "image", "model": "org/Flux"}] if policy == "fit" else [])
     monkeypatch.setattr(arb, "_media_status", lambda owner: None)
@@ -1102,7 +1083,7 @@ def test_always_identifies_media_by_model_path_not_the_callers_display_label(arb
     import routes.inference as image_routes
     import routes.video as video_routes
 
-    # A resident loaded from a local copy keeps its label, yet only its path says what it holds.
+    # A local copy keeps its display label, but only its path says what it holds.
     monkeypatch.setattr(
         arb,
         "_media_status",
@@ -1120,7 +1101,7 @@ def test_always_identifies_media_by_model_path_not_the_callers_display_label(arb
 
 
 def test_a_media_load_registered_meanwhile_is_not_replaced_under_always(arb_log, monkeypatch):
-    # Two loads checked before either registered: the second re-checks under the arbiter lock.
+    # The second of two racing loads must re-check under the arbiter lock.
     monkeypatch.setattr(arb, "_media_status", lambda owner: None)
     monkeypatch.setattr(arb, "_media_loading", lambda owner: True)
     monkeypatch.setattr(
@@ -1225,7 +1206,7 @@ def test_a_respawning_chat_server_counts_as_occupied(monkeypatch):
     monkeypatch.setattr(inf, "get_llama_cpp_backend", lambda: server)
     assert arb._chat_occupied() is False
 
-    # Process up, health not yet back (auto-respawn after a crash): Always must keep it.
+    # Process up but not yet healthy (auto-respawn after a crash): Always must keep it.
     server.is_active = True
     assert arb._chat_occupied() is True
 
@@ -1236,7 +1217,6 @@ def test_a_respawning_chat_server_counts_as_occupied(monkeypatch):
 
 
 def test_a_failed_replacement_gives_the_kept_model_back_its_price(cores, monkeypatch):
-    # New price written at load start; on failure the kept model gets its old price back.
     monkeypatch.setattr(arb, "_media_need_rollback", {}, raising = False)
     old, new = {0: 8000}, {0: 1000}
     arb.acquire_for(arb.DIFFUSION, lambda: None, policy = "fit", need_mib = old)
@@ -1245,14 +1225,12 @@ def test_a_failed_replacement_gives_the_kept_model_back_its_price(cores, monkeyp
 
     arb.restore_media_need(arb.DIFFUSION)
     assert arb._media_needs[arb.DIFFUSION] == old
-    # Applied once: a repeated restore changes nothing.
     arb.restore_media_need(arb.DIFFUSION)
     assert arb._media_needs[arb.DIFFUSION] == old
 
 
 def test_a_failed_first_load_and_an_unpriced_one_restore_nothing_stale(cores, monkeypatch):
     monkeypatch.setattr(arb, "_media_need_rollback", {}, raising = False)
-    # A first load had no price before it; its rollback is to none.
     arb.acquire_for(arb.VIDEO, lambda: None, policy = "fit", need_mib = {0: 4096})
     arb.restore_media_need(arb.VIDEO)
     assert arb.VIDEO not in arb._media_needs

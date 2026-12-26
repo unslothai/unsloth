@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Names the test that leaves a file-less stand-in for unsloth.trainer in sys.modules, then puts the real module back.
-
-Importing unsloth._cpu_init in a pytest process installs the CPU backend's own unsloth.trainer for the whole process
-(tests/test_gguf_fast_inference_cpu_packed.py once did). Every later ``import unsloth.trainer`` in that xdist worker
-then got it, so unrelated tests failed with ``cannot import name ... from 'unsloth.trainer' (unknown location)`` or
-``<module 'unsloth.trainer'> has no attribute ...``, depending only on which tests the worker ran first.
-
-Only unsloth.trainer: many test modules deliberately keep a stand-in ``unsloth`` package for their whole module."""
+"""Not unsloth itself: many tests keep a stand-in for it."""
 
 from __future__ import annotations
 
@@ -31,7 +24,6 @@ def _remember() -> None:
 
 
 def _restore() -> list[str]:
-    """Put back each guarded module a file-less stand-in replaced; the stand-ins' reprs, for the report."""
     replaced = []
     for name in GUARDED:
         real = _REAL.get(name)
@@ -39,7 +31,7 @@ def _restore() -> list[str]:
         if real is None or now is real or (now is not None and _is_real(now)):
             continue
         if now is None:
-            continue  # dropped, not replaced: the next import loads the real file again
+            continue  # The next import reloads it.
         replaced.append(f"{name} -> {now!r}")
         sys.modules[name] = real
         parent, _, child = name.rpartition(".")
@@ -49,7 +41,6 @@ def _restore() -> list[str]:
 
 
 def before_test() -> None:
-    """A stand-in present when a test starts came from collection or an earlier test that slipped past; fix it."""
     replaced = _restore()
     if replaced:
         warnings.warn(
@@ -61,7 +52,6 @@ def before_test() -> None:
 
 
 def after_test() -> None:
-    """Raise if the test just run left a stand-in behind; the real modules are restored first."""
     replaced = _restore()
     _remember()
     if replaced:

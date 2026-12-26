@@ -23,14 +23,13 @@ async function load(url: string): Promise<string | null> {
     if (page.kind !== "raw" || !page.contentType.startsWith("image/") || page.blob.size > MAX_ICON_BYTES) {
       return null;
     }
-    // data:, not blob:, so eviction can't blank a tab and an SVG can't run on Studio's origin.
+    // An SVG in a data: URL can't run on Studio's origin.
     return dataUrl(new Blob([page.blob], { type: page.contentType }));
   } catch {
     return null;
   }
 }
 
-/** A page's favicon as a data: URL via the guarded proxy; loaded directly, a page could aim Studio at a LAN address. */
 export function proxiedFavicon(url: string): Promise<string | null> {
   if (/^data:image\//i.test(url)) return Promise.resolve(url);
   let icon = icons.get(url);

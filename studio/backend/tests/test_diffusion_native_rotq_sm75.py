@@ -64,7 +64,9 @@ def test_the_kernel_matches_float64_in_the_interpreter():
         "CUDA_VISIBLE_DEVICES": "",
         "OMP_NUM_THREADS": "2",
     }
-    env["PYTHONPATH"] = str(Path(rotq75.__file__).resolve().parents[2])
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(Path(rotq75.__file__).resolve().parents[2]), *sys.path]
+    )
     run = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(_INTERPRETED)],
         env = env,
@@ -212,3 +214,32 @@ def test_other_cards_are_not_touched(monkeypatch):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 9))
     monkeypatch.setattr(rotq75, "_verdict", lambda index: pytest.fail("probed"))
     assert rotq75.ready(0) is False and rotq75.ready(None) is False
+
+
+def test_the_weight_range_check_reads_a_large_weight_in_parts():
+    largest = [0]
+
+    class Seen(torch.Tensor):
+        @classmethod
+        def __torch_function__(
+            cls,
+            func,
+            kinds,
+            args = (),
+            kwargs = None,
+        ):
+            out = super().__torch_function__(func, kinds, args, kwargs or {})
+            if getattr(func, "__name__", "") == "sum":
+                largest[0] = max(largest[0], args[0].shape[0])
+            return out
+
+    weight = torch.ones(3000, 64, dtype = torch.int8)
+    weight[2999] = -127
+    peak = 127 * 64
+    for limit, fits in ((0.98, True), (1.02, False)):
+        scale = torch.full((3000, 1), limit * 65504.0 / (1.01 * peak))
+        scale[0] = 65504.0 / 1000  # the cheap bound alone cannot decide
+        owner = types.SimpleNamespace()
+        assert rotq75._fits_fp16(owner, weight.as_subclass(Seen), scale) is fits
+        assert owner._rotq_fits_fp16 is fits
+    assert 0 < largest[0] <= 1024

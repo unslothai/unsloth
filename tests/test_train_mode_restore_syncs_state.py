@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Mode restores that only wrote `.training` skipped train() overrides that sync state: Int4PackedLinear
-keeps quant_state.training (which int4_matmul reads to allow its fused inference kernels), and a
-PreTrainedModel with use_kernels re-kernelizes. CPU, real Int4PackedLinear shells (no forward)."""
-
 import types
 
 import pytest
@@ -52,7 +48,7 @@ def test_vllm_out_of_place_merge_keeps_int4_quant_state_in_sync(training):
     ptr = base.weight_packed.data_ptr()
     _unsloth_vllm_peft_merge_out_of_place(base, [layer])
     assert base.training is training and layer.training is training
-    assert base.weight_packed.data_ptr() == ptr  # the live bytes are restored
+    assert base.weight_packed.data_ptr() == ptr
     assert _in_sync(
         base
     ), f"quant_state.training {base.quant_state.training}, module {base.training}"

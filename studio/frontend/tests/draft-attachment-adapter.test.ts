@@ -146,6 +146,15 @@ test("cancellation survives a cleanup error and does not poison a later add", as
   assert.equal(wasAttachmentAddCancelled(file), false);
 });
 
+test("what reads a file for the queue never becomes part of a sent message", async () => {
+  const file = new File(["content"], "notes.txt");
+  const h = setup(async () => attachment(file));
+  Object.assign(h.delegate, { read: h.delegate.send });
+  const [added] = await collect(h.guarded.add({ file }));
+  assert.ok("read" in added);
+  assert.ok(!("read" in (await h.guarded.send(added))));
+});
+
 test("send and explicit removal preserve the delegate contract", async () => {
   const file = new File(["content"], "notes.txt");
   const value = attachment(file);
@@ -213,7 +222,7 @@ function runtimeScope() {
     "readThreadCreationClaim", "useChatRuntimeStore", "trackStoredChatThreadRecord", factoryCode,
   )(
     () => undefined,
-    { getState: () => ({ params: {}, adoptDefaultThreadRun: () => {
+    { getState: () => ({ params: {}, draftMemoryOff: [], adoptDefaultThreadRun: () => {
       if (failInitialization) throw new Error("Initialization failed");
     } }) },
     () => {}, // Persistence is separate; exercise the actual synchronous ownership boundary.

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm: an untiled video decode first streams enough of the resident denoiser to start with its margin free."""
-
 import types
 
 import pytest
@@ -36,7 +34,7 @@ class FakeVAE:
 
 @pytest.fixture
 def card(monkeypatch):
-    """A 30 GiB card budget whose streamed denoiser left 12.5 GiB free, as LTX-2.5 bf16 on a 32 GB R9700."""
+    """As LTX-2.5 bf16 on a 32 GB R9700: a 30 GiB budget with 12.5 GiB free."""
     state = types.SimpleNamespace(free = int(12.5 * GIB), resident = 17 * GIB, asked = [], repinned = 0)
 
     def release(

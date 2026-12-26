@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Faster MiniMax-H3 video VAE encode/decode: Triton GroupNorm/SiLU/pad, RMSNorm/rope/SwiGLU fusions
-and tile batching around Diffusers' own matmuls/convs; UNSLOTH_H3_VAE_FAST=0 disables all;
-int8_decoder runs on the default / max tiers (UNSLOTH_H3_VAE_INT8=0 keeps it float, =1 adds it to eager);
-CUDA or ROCm + Triton; ROCm and MPS also take the exact single-frame encoder lowering, else stock. HIP has no
-round-to-nearest multiply / add intrinsics, so there the two rounding kernels use plain multiply / add launched with
-enable_fp_fusion=False (no fma contraction: the same rounding), and the INT8 decoder stays off (no libdevice.rint)."""
+"""Faster MiniMax-H3 video VAE (CUDA/ROCm + Triton; MPS: single-frame encode only); UNSLOTH_H3_VAE_FAST=0: off"""
 
 from __future__ import annotations
 
@@ -28,8 +23,7 @@ H3_VAE_INT8_SWIGLU_ENV = "UNSLOTH_H3_VAE_INT8_SWIGLU"
 # "0": a host-resident (offloaded / streamed) decoder is quantized on the host at load, not on the CUDA card.
 H3_VAE_INT8_QUANT_CARD_ENV = "UNSLOTH_H3_VAE_INT8_QUANT_ON_CARD"
 _QUANT_CARD_SLACK_BYTES = 1 << 30
-# "0": batched tile decode keeps every tile for diffusers' _stitch_tiles (only with the canvas off: by default the
-# tiles are composited into one canvas, diffusion_vae_canvas).
+# "0" keeps every tile for diffusers' _stitch_tiles; read only with the canvas off.
 H3_VAE_STREAM_STITCH_ENV = "UNSLOTH_H3_VAE_STREAM_STITCH"
 # sha256[:16] of the mirrored AutoencoderKLMiniMaxH3._stitch_tiles source (0.42.1).
 _STITCH_TILES_SHA = frozenset({"ae481626afa30528"})
@@ -50,6 +44,11 @@ _HIP_SKIPPED_LEVERS = frozenset(
 # ROCm: T = 1 causal Conv3d runs as Conv2d of its last tap (other taps see only zero pad; exact, not bitwise).
 LEVER_ROCM_SINGLE_FRAME_ENCODER = "rocm_single_frame_encoder"
 H3_ROCM_SINGLE_FRAME_ENV = "UNSLOTH_H3_ROCM_SINGLE_FRAME_ENCODER"
+# ROCm: a Conv3d over several frames of a reference video runs as Conv2d (_stacked_conv3d).
+LEVER_ROCM_STACKED_ENCODER = "rocm_stacked_encoder"
+H3_ROCM_STACKED_ENV = "UNSLOTH_H3_ROCM_STACKED_ENCODER"
+# Stacked input of one Conv2d call.
+_ROCM_STACK_BYTES = 512 * 2**20
 # Apple Silicon: the same lowering on MPS, where a T = 1 Conv3d pays for its two zero-pad taps.
 LEVER_MPS_SINGLE_FRAME_ENCODER = "mps_single_frame_encoder"
 H3_MPS_SINGLE_FRAME_ENV = "UNSLOTH_H3_MPS_SINGLE_FRAME_ENCODER"
@@ -1239,7 +1238,9 @@ def _tile_batch_size(z: Any) -> int:
         return int(env)
     try:
         from .diffusion_memory import user_budget_reserve_bytes
-        free, total = torch.cuda.mem_get_info(z.device)
+        from .rocm_card_room import mem_get_info
+
+        free, total = mem_get_info(z.device)
         free = max(0, int(free) - user_budget_reserve_bytes(z.device, total))
     except Exception:  # noqa: BLE001
         return 1
@@ -1367,8 +1368,7 @@ _STITCH_KNOWN: dict = {}
 
 
 class _TileStitcher:
-    """With the canvas off (``UNSLOTH_DIFFUSION_VAE_CANVAS=0``), ``_stitch_tiles`` one tile at a time: keeps only the ORIGINAL neighbour strips the stock blend reads (copies,
-    so each decoder batch is freed), fills one row buffer at a time and joins the rows at the end; bit-identical."""
+    """With the VAE canvas off, stitches tile by tile, copying only the original strips the blend reads; bit-identical."""
 
     __slots__ = (
         "vae",
@@ -1649,15 +1649,13 @@ def _quantize_int8_weight(w: Any, hadamard: Any) -> tuple:
 
 
 def _host_quant_card(weights: list) -> Optional[Any]:
-    """The CUDA card that quantizes a decoder kept in system RAM (an offloaded or streamed load), or None for the CPU:
-    about 0.5 GB of card memory for a few seconds. Never raises."""
+    """The CUDA card that quantizes a decoder kept in system RAM, or None for the CPU."""
     try:
         if _env(H3_VAE_INT8_QUANT_CARD_ENV) in _FALSE or not weights:
             return None
         import torch
 
-        # fp16 / bf16 times the +-2^-k Hadamard stays exact under TF32 (process-wide, another load may set it); fp32
-        # weights would not
+        # fp16 / bf16 times the +-2^-k Hadamard stays exact under TF32; fp32 weights would not.
         if any(
             w.device.type != "cpu" or w.dtype not in (torch.float16, torch.bfloat16)
             for w in weights
@@ -1689,8 +1687,7 @@ def _release_card_scratch() -> None:
 
 
 def _stage_int8(linears: list, group: int, card: Any) -> list:
-    """``(linear, codes, scales, rotated)`` per Linear, on the weight's own device; ``card`` only computes, one weight
-    at a time."""
+    """Results stay on the weight's own device; card only computes."""
     import torch
 
     from .diffusion_convrot import build_convrot_hadamard
@@ -1718,8 +1715,7 @@ def _stage_int8(linears: list, group: int, card: Any) -> list:
 
 
 def _install_int8_decoder(vae: Any, *, keep_blocks: Optional[tuple] = None) -> int:
-    """Quantize decoder block Linears to ConvRot W8A8, leaving ``keep_blocks`` float. Every weight is quantized
-    before any module is touched, so a failure leaves the decoder fully float. Returns the bytes freed."""
+    """Quantizes every weight before touching a module, so a failure leaves the decoder float."""
     import torch
 
     decoder = getattr(vae, "decoder", None)
@@ -1957,9 +1953,90 @@ def _install_rocm_single_frame_encoder(vae: Any) -> int:
     return _install_single_frame_encoder(vae)[1]
 
 
+def _stacked_conv3d(conv: Any, x: Any, stack_bytes: int) -> Any:
+    """Causal conv as Conv2d, kt frames as channels: MIOpen's float32 Conv3d unfolds the whole input first."""
+    import torch
+    import torch.nn.functional as F
+
+    B, C, T, H, W = x.shape
+    kt, kh, kw = conv.kernel_size
+    st = conv.stride[0]
+    front, pad = int(conv.temporal_padding), int(conv.spatial_padding)
+    frames = (T + front - kt) // st + 1
+    weight = conv.weight.transpose(1, 2).reshape(-1, kt * C, kh, kw)
+    chunk = B * kt * C * (H + 2 * pad) * (W + 2 * pad) * x.element_size()
+    chunk = max(1, stack_bytes // chunk)
+    out = None
+    for t0 in range(0, frames, chunk):
+        n = min(chunk, frames - t0)
+        stack = x.new_zeros((B, n, kt, C, H, W))
+        for k in range(kt):
+            # output frame j reads input frame j * st + k - front; those before the clip stay zero
+            j = max(t0, -((k - front) // st))
+            if j < t0 + n:
+                first = j * st + k - front
+                last = (t0 + n - 1) * st + k - front
+                stack[:, j - t0 :, k] = x[:, :, first : last + 1 : st].transpose(1, 2)
+        stack = stack.view(B * n, kt * C, H, W)
+        if pad:
+            stack = F.pad(stack, (pad,) * 4, mode = conv.spatial_padding_mode)
+        y = F.conv2d(stack, weight, conv.bias, stride = conv.stride[1:])
+        del stack
+        if out is None:
+            out = y.new_empty((B, y.shape[1], frames, *y.shape[2:]))
+        out[:, :, t0 : t0 + n] = y.view(B, n, *y.shape[1:]).transpose(1, 2)
+        del y
+    return out
+
+
+def _stacked_conv_forward(conv: Any, calls: dict) -> Any:
+    """``conv.forward`` with T > 1 calls run by :func:`_stacked_conv3d`; one frame keeps the path it had."""
+    import torch
+
+    before = conv.forward
+
+    def forward(hidden_states: Any) -> Any:
+        if (
+            hidden_states.dim() != 5
+            or hidden_states.shape[2] <= 1
+            or hidden_states.dtype != conv.weight.dtype
+            or tuple(conv.padding) != (0, 0, 0)
+            or tuple(conv.dilation) != (1, 1, 1)
+            or conv.groups != 1
+            or hidden_states.shape[2] + conv.temporal_padding < conv.kernel_size[0]
+            or _thread_compiling()
+            or (
+                torch.is_grad_enabled()
+                and (hidden_states.requires_grad or conv.weight.requires_grad)
+            )
+        ):
+            return before(hidden_states)
+        out = _stacked_conv3d(conv, hidden_states, _ROCM_STACK_BYTES)
+        calls[LEVER_ROCM_STACKED_ENCODER] = calls.get(LEVER_ROCM_STACKED_ENCODER, 0) + 1
+        return out
+
+    return forward
+
+
+def _install_rocm_stacked_encoder(vae: Any) -> int:
+    encoder = getattr(vae, "encoder", None)
+    if type(vae).__name__ != "AutoencoderKLMiniMaxH3" or _env(H3_ROCM_STACKED_ENV) in _FALSE:
+        return 0
+    if not hasattr(encoder, "down_blocks"):
+        return 0
+    calls = getattr(vae, H3_VAE_LEVER_CALLS_ATTR, None)
+    if not isinstance(calls, dict):
+        calls = {}
+    calls.setdefault(LEVER_ROCM_STACKED_ENCODER, 0)
+    setattr(vae, H3_VAE_LEVER_CALLS_ATTR, calls)
+    convs = [m for m in encoder.modules() if type(m).__name__ == "MiniMaxH3VideoCausalConv3d"]
+    for conv in convs:
+        conv.forward = _stacked_conv_forward(conv, calls)
+    return len(convs)
+
+
 def _rocm_pitch_decoder(vae: Any) -> Any:
-    """ViT decoder only: the Image VAE's ROCm tile graphs could capture contiguous weights.
-    Windows is opt-in: HIP stages ~4 GiB of host pages."""
+    """ViT decoder only: the Image VAE's ROCm tile graphs could capture contiguous weights."""
     pitch_env = _env(H3_VAE_ROCM_PITCH_ENV)
     if pitch_env in _FALSE or not _on_rocm():
         return None
@@ -2101,6 +2178,7 @@ def apply_h3_vae_speedups(
     engaged: list[str] = []
     on_rocm = _on_rocm()
     if planned and on_rocm:
+        encodes_references = LEVER_FUSED_ENCODER in planned
         planned = tuple(l for l in planned if l not in _HIP_SKIPPED_LEVERS)
         try:
             lever, wrapped = _install_single_frame_encoder(vae)
@@ -2111,6 +2189,14 @@ def apply_h3_vae_speedups(
                 logger.warning(
                     "video.h3_vae_fast: single_frame_encoder failed, keeping the stock path: %s",
                     exc,
+                )
+        try:
+            if encodes_references and _install_rocm_stacked_encoder(vae):
+                engaged.append(LEVER_ROCM_STACKED_ENCODER)
+        except Exception as exc:  # noqa: BLE001 - optimisation only
+            if logger is not None:
+                logger.warning(
+                    "video.h3_vae_fast: stacked encoder failed, keeping the stock path: %s", exc
                 )
         try:
             if _install_rocm_decoder_pitch(vae, logger):
@@ -2226,8 +2312,7 @@ def h3_vae_u8_sink_enabled() -> bool:
 
 
 def h3_sink_decode_ok(vae: Any) -> bool:
-    """True when ``vae._decode`` is the stock 0.42.1 loop with nothing layered over it on the instance (a Sol decoder,
-    an OOM ladder or a test double keeps the full-clip decode)."""
+    """True when vae._decode is the stock 0.42.1 loop with no instance override."""
     if vae is None or "_decode" in getattr(vae, "__dict__", {}):
         return False
     cls = type(vae)
@@ -2245,8 +2330,7 @@ def h3_sink_decode_ok(vae: Any) -> bool:
 
 
 def _sink_layout(vae: Any, latent_frames: int) -> tuple:
-    """(pad_tokens, num_chunks, frames): the 0.42.1 loop's padding and chunk count, and the frame count it returns
-    when every clip of ``n`` latent frames decodes to ``n * temporal_compression_ratio`` frames."""
+    """(pad_tokens, num_chunks, frames) of the diffusers 0.42.1 loop, if n latent frames decode to n * ratio frames."""
     tcs = int(vae.tokens_chunk_size)
     drop = int(vae.config.token_drop)
     ratio = int(vae.temporal_compression_ratio)
@@ -2290,10 +2374,7 @@ def h3_sink_frames(vae: Any, latent_frames: int) -> int:
 
 
 def h3_sink_decode(vae: Any, z: Any, sink: Any) -> Any:
-    """``AutoencoderKLMiniMaxH3._decode`` (diffusers 0.42.1) that hands each finished chunk to ``sink.put(chunk,
-    offset)`` instead of keeping it: only the cross-fade overlap (a copy, so its clip is freed) stays on the device.
-    ``sink.begin(frames, clip)`` sees the first clip; it returns False to decline, and then this is the stock loop.
-    Returns a (1, C, frames, H, 0) placeholder once ``sink.finish()`` ran, else the full clip."""
+    """Mirrors diffusers 0.42.1 _decode; returns a zero-width placeholder once sink.finish() ran."""
     import torch
 
     tokens_chunk_size = vae.tokens_chunk_size

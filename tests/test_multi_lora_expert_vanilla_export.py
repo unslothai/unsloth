@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A multi-LoRA expert export loads in vanilla PEFT with its trained delta, for experts Zoo re-lays out."""
-
 from __future__ import annotations
 
 import os
@@ -26,7 +24,6 @@ pytestmark = pytest.mark.skipif(
 EXPERTS = ["experts.gate_up_proj", "experts.down_proj"]
 R, ALPHA = 4, 8.0
 
-# Shared by this process and the vanilla child, so both build the same architecture.
 BUILD = textwrap.dedent(
     """
     import torch
@@ -72,12 +69,7 @@ VANILLA = BUILD + textwrap.dedent(
 
 
 def _apply_zoo_patches():
-    """Only the patches this export depends on: Zoo's Qwen3-VL-MoE expert re-layout and the LoRA factor swap.
-
-    Zoo patches mutate classes for the whole process and are never undone, so running every entry of
-    TEMPORARY_PATCHES here also replaced unrelated models' code (DSV4.1's experts forward) for whatever
-    test the same xdist worker ran next.
-    """
+    """Zoo patches are process-wide and never undone, so apply only what this export needs."""
     from unsloth_zoo.temporary_patches.moe_lora_factor_swap import patch_expert_lora_factor_swap
     from unsloth_zoo.temporary_patches.qwen3_vl_moe import patch_qwen3_vl_moe
 
@@ -93,7 +85,7 @@ def _key(name, parameter_name):
 
 
 def _hold_vllm_stacks(lm):
-    """What fast_inference leaves: the stacks re-pointed at vLLM's w13 [E, 2I, H] / w2 [E, H, I]."""
+    """vLLM layout: w13 [E, 2I, H] / w2 [E, H, I]."""
     for layer in lm.layers:
         experts = layer.mlp.experts
         for name in ("gate_up_proj", "down_proj"):
@@ -103,7 +95,6 @@ def _hold_vllm_stacks(lm):
 
 
 def _export(tmp_path, vllm_stacks = False):
-    """A tiny Qwen3-VL-MoE with adapter 0 trained (non-zero B) and exported as Studio's batched trainer does."""
     swap = pytest.importorskip("unsloth_zoo.temporary_patches.moe_lora_factor_swap")
     _apply_zoo_patches()
     scope = {}
@@ -118,7 +109,7 @@ def _export(tmp_path, vllm_stacks = False):
     ml.inject_multi_lora(lm, ["q_proj"], 2, R, ALPHA)
     assert ml.inject_multi_lora_experts(lm, EXPERTS, 2, R, ALPHA)
     with torch.no_grad():
-        # Non-zero B: PEFT's zero init would load any layout as a zero delta.
+        # Non-zero B, since a zero delta would load correctly in any layout.
         torch.manual_seed(1)
         for _, layer in ml._layers(model):
             for B in layer.lora_B:
@@ -172,20 +163,18 @@ def test_multi_lora_expert_export_loads_in_vanilla_peft(tmp_path, monkeypatch, v
     assert proc.returncode == 0, proc.stderr[-3000:]
     vanilla = torch.load(out)
     assert set(vanilla) == set(mine), (sorted(vanilla), sorted(mine))
-    # Qwen3-VL-MoE: Zoo stores [E, H, 2I] / [E, I, H] where vanilla (and vLLM) store [E, 2I, H] / [E, H, I].
+    # Zoo stores [E, H, 2I] / [E, I, H]; vanilla and vLLM store [E, 2I, H] / [E, H, I].
     as_vanilla = {k: d if vllm_stacks else d.transpose(1, 2) for k, d in mine.items()}
     for key, delta in as_vanilla.items():
         assert vanilla[key].shape == delta.shape, key
         assert vanilla[key].abs().max() > 1e-3, key
         torch.testing.assert_close(vanilla[key], delta, atol = 1e-6, rtol = 1e-5)
 
-    # The same folder still reloads under Unsloth (Zoo maps the vanilla pair back) with the trained delta.
     reloaded = peft.PeftModel.from_pretrained(build(), str(adapter_dir), torch_device = "cpu")
     seen = 0
     for name, module in reloaded.named_modules():
         if type(module).__name__ == "ParamWrapper":
             key = _key(name, module.parameter_name)
-            # build() holds Zoo's stacks: the vanilla delta transposed back
             torch.testing.assert_close(
                 module.get_delta_weight("default"),
                 as_vanilla[key].transpose(1, 2),
@@ -197,7 +186,6 @@ def test_multi_lora_expert_export_loads_in_vanilla_peft(tmp_path, monkeypatch, v
 
 
 def test_legacy_grouped_multi_lora_export_is_refused_by_vanilla_peft(tmp_path, monkeypatch):
-    """A legacy grouped lora_B saved 2D would load with experts mixed, so it is saved [out, E, R] and refused."""
     swap = pytest.importorskip("unsloth_zoo.temporary_patches.moe_lora_factor_swap")
     if not hasattr(swap, "_flatten_grouped_lora_B"):
         pytest.skip("this Zoo saves a legacy grouped_by_expert lora_B 2D")
@@ -215,7 +203,7 @@ def test_legacy_grouped_multi_lora_export_is_refused_by_vanilla_peft(tmp_path, m
     saved = load_file(str(adapter_dir / "adapter_model.safetensors"))
     expert_B = [v for k, v in saved.items() if "experts" in k and ".lora_B." in k]
     assert len(expert_B) == len(EXPERTS)
-    # A 3D lora_B is refused by shape on every PEFT, including 0.18 where a 2D one would load mixed.
+    # PEFT refuses a 3D lora_B by shape; 0.18 would load a 2D one mixed.
     assert all(B.dim() == 3 and B.shape[1] == 4 for B in expert_B), [
         tuple(B.shape) for B in expert_B
     ]

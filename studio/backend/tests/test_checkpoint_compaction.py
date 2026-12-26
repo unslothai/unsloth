@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A reset with no archive is data loss, not compaction, so the archive gate refuses it."""
+"""A reset with no archive is data loss, so the archive gate refuses it."""
 
 from __future__ import annotations
 
 import itertools
+import sqlite3
 
 import pytest
 
@@ -17,6 +18,12 @@ from core.inference.checkpoint import (
     render_checkpoint,
 )
 from core.inference.context_window import estimate_message_tokens
+from storage import rag_db
+
+needs_sqlite_vec = pytest.mark.skipif(
+    not rag_db.RAG_AVAILABLE or not hasattr(sqlite3.Connection, "enable_load_extension"),
+    reason = "sqlite-vec cannot be loaded by this Python's sqlite3",
+)
 
 INSTRUCTION = (
     "Standing instruction for the rest of this task: always report results as a markdown "
@@ -25,7 +32,6 @@ INSTRUCTION = (
 
 
 def count(messages):
-    """The cheap estimator, standing in for the model's tokenizer."""
     return sum(max(1, len(str(m.get("content", ""))) // 4) for m in messages)
 
 
@@ -108,7 +114,6 @@ def test_recount_replays_the_block_wording_generation_renders(
 
 
 def _turn(**overrides):
-    """One stored conversation turn, with per-test overrides."""
     return {
         "id": "a2",
         "parentId": "user-1",
@@ -127,7 +132,6 @@ def _pending_turn(
     content = "Done.",
     generationStatus = "completed",
 ):
-    """A stored turn carrying only a generation status, with per-test overrides."""
     return {
         "id": id,
         "parentId": parentId,
@@ -138,7 +142,6 @@ def _pending_turn(
 
 
 def _row(**overrides):
-    """One stored conversation row without metadata, with per-test overrides."""
     return {
         "id": "u1",
         "parentId": None,
@@ -164,8 +167,6 @@ def test_a_reset_keeps_the_system_turn_and_the_newest_user_turn():
 
 
 def test_the_standing_instruction_survives_the_reset_in_the_system_turn():
-    """The campaign's headline failure: recalled as four passages and still not obeyed.
-    Under checkpoint compaction it is not retrieved at all, it is carried."""
     messages = _thread() + [{"role": "user", "content": "continue"}]
 
     fitted, _ = _fit(messages)
@@ -176,8 +177,7 @@ def test_the_standing_instruction_survives_the_reset_in_the_system_turn():
 
 
 def test_the_epoch_accumulates_instead_of_resetting_every_turn():
-    """Without the sticky replay, the second turn of an epoch resets again and evicts the
-    first turn of that epoch. That is not compaction, it is a one-turn window."""
+    """Without the sticky replay, every turn resets again, leaving a one-turn window."""
     messages = _thread() + [
         {"role": "user", "content": "continue"},
         {"role": "assistant", "content": "Carrying on."},
@@ -193,7 +193,6 @@ def test_the_epoch_accumulates_instead_of_resetting_every_turn():
 
 
 def test_a_stale_boundary_never_compacts_a_branch_that_now_fits():
-    """A stale boundary must not compact a branch that now fits, or the prompt comes back bigger."""
     messages = [{"role": "system", "content": "you are helpful"}]
     for index in range(6):
         messages += [
@@ -223,7 +222,7 @@ def test_a_thread_that_fits_is_untouched():
 
 
 def test_an_irreducible_request_returns_the_original_messages():
-    """Irreducible requests fail either way, so dropping turns would lose them for nothing."""
+    """Irreducible requests fail anyway, so dropping turns would lose them for nothing."""
     messages = [
         {"role": "system", "content": "you are helpful"},
         {"role": "user", "content": "x" * 40_000},
@@ -326,7 +325,7 @@ def _exchange(index, result):
 
 
 def _restated(request, exchange, answer):
-    """A tool turn as a reset restates it: request, newest exchange (long output elided), answer."""
+    """A reset restates request, newest exchange (long output elided) and answer."""
     call, result = exchange
     if len(result["content"]) > checkpoint._RESTATED_RESULT_CHARS:
         result = {**result, "content": checkpoint._RESTATED_RESULT}
@@ -334,7 +333,6 @@ def _restated(request, exchange, answer):
 
 
 def _mid_turn(*results):
-    """Mid-tool-loop thread: older history, newest user message, one exchange per result."""
     messages = _thread() + [{"role": "user", "content": "Read main.py and apply your changes."}]
     for index, result in enumerate(results):
         messages += _exchange(index, result)
@@ -344,19 +342,17 @@ def _mid_turn(*results):
 @pytest.mark.parametrize(
     ("results", "kept", "restated"),
     [
-        # Everything the turn has done fits beside the reset, so all of it stays.
+        # Everything fits beside the reset.
         (["MAIN-PY " * 100, "ls output"], [0, 1], True),
-        # Every exchange before the newest is held, not just the one before it.
+        # Every earlier exchange is held, not just one.
         (["MAIN-PY " * 50, "ls output", "git status"], [0, 1, 2], True),
-        # Only the oldest exchange has to go for the rest to fit; the turn in progress outranks the recap.
+        # Dropping the oldest exchange suffices; the turn in progress outranks the recap.
         (["A" * 2400, "B" * 1600, "ls output"], [1, 2], False),
-        # Nothing fits but the newest, as on main.
+        # Only the newest fits.
         (["A" * 2400, "B" * 2400, "C" * 1600], [2], False),
     ],
 )
 def test_a_reset_inside_a_tool_loop_keeps_the_turn_in_progress(results, kept, restated):
-    """A reset mid-turn evicted every tool exchange of the turn in progress except the last,
-    so the file the model had just read with `cat` was gone and it read it again."""
     messages = _mid_turn(*results)
 
     fitted, truncation = _fit(messages)
@@ -396,7 +392,7 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
 
     fitted, reset = _fit(messages)
     assert reset["checkpoint_started"]
-    # The newest exchange stays, so the answer still reads as computed; its long output does not.
+    # The newest exchange stays so the answer reads as computed; its long output is elided.
     assert fitted[-5:] == [*turn, followup]
     boundary = llama_cpp._boundary_metadata(fitted, messages)
     assert boundary["boundary_anchor"] == followup["content"]
@@ -425,13 +421,13 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
         assert report["prompt_tokens_after"] == count(replayed)
         assert not report["checkpoint_started"]
 
-    # A replay keeps the answer while the window has room; the recall reserve only binds a reset.
+    # The recall reserve binds only a reset, not a replay.
     replayed, report = _fit(later, sticky_dropped = depth, reserve_tokens = 740)
     assert answer in replayed and report["fits"] and not report["checkpoint_started"]
 
 
 def test_a_boundary_saved_with_the_retired_tool_answer_flag_replays_the_same_prompt():
-    """Rows saved by #20309 count into the tool turn; the replay restates the same pair."""
+    """Rows saved by #20309 count into the tool turn."""
     request = {"role": "user", "content": "Inspect the repository and propose a migration plan."}
     answer = {"role": "assistant", "content": "Migrate the pending jobs first."}
     followup = {"role": "user", "content": "Implement that plan."}
@@ -686,7 +682,7 @@ def test_a_reset_restates_the_previous_turn_only_when_it_can(case):
     elif case == "newer_plain_turn":
         assert [m for m in fitted if m["role"] != "system"] == [*messages[-2:], followup]
     elif case in ("media", "reserve"):
-        # Recall takes the room the reset leaves, not room held back from the restated turn.
+        # Recall takes the room the reset leaves; none is held back from the restated turn.
         turn = _restated(request, _exchange(1, "log " * 2000), answer)
         assert [m for m in fitted if m["role"] != "system"] == [*turn, followup]
     elif case == "template":
@@ -698,7 +694,7 @@ def test_a_reset_restates_the_previous_turn_only_when_it_can(case):
 
 
 def test_a_reset_inside_a_tool_loop_leaves_room_for_the_next_tool_call():
-    """At the brim, a tool loop resets again on every later call and re-prefills each time."""
+    """At the brim, a tool loop resets on every later call and re-prefills each time."""
     messages = _mid_turn("A" * 1200, "B" * 1200, "C" * 400)
 
     brim, _ = _fit(messages, headroom_ratio = 0.0)
@@ -896,7 +892,7 @@ def test_an_inline_recalled_followup_restates_the_turn_before_it(case):
 
 
 def test_a_reset_later_in_a_tool_loop_restates_the_previous_plain_turn():
-    """A later reset in a tool loop must not read the loop's own notice as the newest user turn."""
+    """A later reset must not read the tool loop's own notice as the newest user turn."""
     from core.inference.tool_loop_controller import append_deferred_nudges
 
     previous = [
@@ -937,8 +933,7 @@ def test_a_refit_restates_a_tool_turn_an_earlier_fit_already_reduced():
 
 
 def test_the_carried_forward_block_is_capped_and_excludes_the_giant_instruction():
-    """A single enormous instruction is the thing that could starve the window, so it is
-    excluded whole. Half an instruction is worse than none: it reads as complete."""
+    """Half an instruction reads as complete, so an oversized one is excluded whole."""
     giant = {"role": "user", "content": "Please " + "consider this carefully. " * 400}
     small = {"role": "user", "content": INSTRUCTION}
 
@@ -972,7 +967,6 @@ def test_items_are_rendered_oldest_first_and_state_the_supersession_rule():
 
 
 def test_a_nudge_is_never_carried_forward():
-    """ "Keep the last N user turns" would carry the nudge and drop the instruction."""
     messages = [
         {"role": "user", "content": INSTRUCTION},
         {"role": "assistant", "content": "ok"},
@@ -983,8 +977,7 @@ def test_a_nudge_is_never_carried_forward():
 
 
 def test_the_blocks_own_delimiters_are_defanged_in_quoted_user_text():
-    """Otherwise a user who pasted the closing tag ends the block early, and everything
-    after it reads as system instruction rather than as a quoted conversation."""
+    """A pasted closing tag would turn the user's following text into system instruction."""
     attack = {
         "role": "user",
         "content": (
@@ -1016,7 +1009,6 @@ def test_the_block_is_appended_to_an_existing_system_turn_not_prepended_as_a_new
 
 
 def test_a_second_reset_merges_into_one_block_instead_of_stacking_another():
-    """A second reset merges into the existing block and re-caps it, keeping earlier instructions."""
     from core.inference import checkpoint
 
     already = {
@@ -1051,12 +1043,10 @@ def test_every_carried_line_says_who_wrote_it_and_is_read_back_without_it():
     assert "\n- The user wrote: \u201cUse EUR.\u201d\n" in block
     assert block.count("The user wrote: ") == len(items)
     assert checkpoint._block_items(block) == items
-    # Two compactions later the words are the same, not wrapped again.
     assert checkpoint.render_checkpoint(checkpoint._block_items(block)) == block
 
 
 def test_a_multiline_instruction_survives_being_read_back():
-    """Multiline instructions must read back intact, since flat rendering split their lines into bullets."""
     from core.inference import checkpoint
 
     multi = "Always do these:\n1. include STATUS::ZQXVARA123\n2. keep the identifier"
@@ -1083,7 +1073,6 @@ def test_a_multiline_instruction_survives_being_read_back():
 
 
 def test_the_merged_block_is_re_capped_not_just_concatenated():
-    """The caps apply to the block that ends up in the prompt, not to each contribution."""
     from core.inference import checkpoint
 
     items = [f"standing instruction number {n}" for n in range(checkpoint.MAX_ITEMS + 6)]
@@ -1100,8 +1089,7 @@ def test_the_merged_block_is_re_capped_not_just_concatenated():
 
 
 def test_the_original_messages_are_never_mutated():
-    """The list handed in is the request's own branch, and `_branch_boundary` counts it by
-    identity."""
+    """_branch_boundary counts the request's own branch by identity."""
     messages = _thread() + [{"role": "user", "content": "continue"}]
     before = [dict(m) for m in messages]
 
@@ -1123,8 +1111,6 @@ def test_the_policy_is_on_by_default():
 
 @pytest.mark.parametrize("supports_tools", [True, False])
 def test_a_reset_needs_both_an_archive_and_a_tool_capable_model(monkeypatch, supports_tools):
-    """A reset needs an archive, or history is unreachable while the notice says it is searchable; a
-    model that cannot take tools would be offered a memory it can never reach."""
     from core.inference import llama_cpp
 
     monkeypatch.setattr("core.rag.conversation_archive.enabled", lambda: True)
@@ -1142,7 +1128,6 @@ def test_no_archive_means_no_reset(monkeypatch):
 
 
 def test_the_fit_falls_back_to_rolling_when_the_request_may_not_reset(monkeypatch):
-    """`_fit_context` is the only place that chooses, so every call site inherits it."""
     from core.inference import llama_cpp
 
     seen = {}
@@ -1164,15 +1149,13 @@ def test_the_fit_falls_back_to_rolling_when_the_request_may_not_reset(monkeypatc
 
 
 def test_a_short_instruction_is_carried_when_it_is_all_there_is():
-    """The 80-character floor only decides which pass finds an item, never whether the block is
-    empty, so a short instruction is carried when it is all there is."""
+    """The 80-character floor picks the pass; it never leaves the block empty."""
     short = {"role": "user", "content": "Always answer in French."}
 
     assert carried_forward_items([short], max_tokens = 4096) == ["Always answer in French."]
 
 
 def test_a_short_remark_is_carried_alongside_a_long_instruction():
-    """Short remarks are kept: dropping the length floor costs a slot but keeps the latest direction."""
     messages = [
         {"role": "user", "content": "fix it"},
         {"role": "assistant", "content": "ok"},
@@ -1184,9 +1167,6 @@ def test_a_short_remark_is_carried_alongside_a_long_instruction():
 
 
 def test_filler_is_never_carried_even_when_the_block_would_be_empty():
-    """The fallback drops the length floor and nothing else. `_CONTINUATIONS` is what
-    actually keeps a nudge out of the system turn, and it still applies, so a thread of
-    pure filler produces no block rather than one that says "continue"."""
     messages = []
     for filler in ("continue", "ok", "yes", "keep going", "thanks", "go on"):
         messages += [
@@ -1198,7 +1178,6 @@ def test_filler_is_never_carried_even_when_the_block_would_be_empty():
 
 
 def test_the_task_statement_of_a_real_coding_session_survives_the_reset():
-    """A reset must carry the task statement even when every user turn is short."""
     messages = []
     for turn in ("Create a Flappy Bird game in HTML", "Add music to the game", "Continue work"):
         messages += [
@@ -1211,12 +1190,10 @@ def test_the_task_statement_of_a_real_coding_session_survives_the_reset():
     assert "Create a Flappy Bird game in HTML" in items
     assert "Add music to the game" in items
     assert items.index("Create a Flappy Bird game in HTML") < items.index("Add music to the game")
-    # 'Continue work' is deliberately not treated as thin; one wasted slot is cheaper.
+    # 'Continue work' is deliberately not treated as thin.
 
 
 def test_at_most_max_items_instructions_are_carried():
-    """An epoch that dropped two hundred turns must not carry forty stale instructions; newest wins,
-    as the budget belongs to what the user said last."""
     messages = [
         {
             "role": "user",
@@ -1233,7 +1210,6 @@ def test_at_most_max_items_instructions_are_carried():
 
 
 def test_a_restated_instruction_does_not_crowd_out_every_other_rule():
-    """Restated instructions are deduplicated so repeats do not crowd out other standing rules."""
     rule = (
         "Standing instruction: always end every reply with STATUS::ZQXVARA123-ALPHA "
         "and report any results as a markdown table."
@@ -1256,7 +1232,6 @@ def test_a_restated_instruction_does_not_crowd_out_every_other_rule():
 
 
 def test_a_process_with_tools_disabled_still_resets(monkeypatch):
-    """`--disable-tools` keeps checkpoint resets; a per-context hard-off still refuses them."""
     from core.inference import llama_cpp
     from state.tool_policy import tools_force_disabled
 
@@ -1274,7 +1249,6 @@ def test_a_process_with_tools_disabled_still_resets(monkeypatch):
 
 
 def test_disable_tools_reopens_the_loop_for_recall_only(monkeypatch):
-    """The recall loop under `--disable-tools` offers search_conversation alone."""
     import asyncio
     import types
 
@@ -1322,7 +1296,6 @@ def test_disable_tools_reopens_the_loop_for_recall_only(monkeypatch):
 
 
 def _memory_tool_branch():
-    """An Unsloth branch as the client replays it after ONE search_conversation call."""
     return [
         {"role": "system", "content": "you are helpful"},
         {"role": "user", "content": "what did I say about the dataset?"},
@@ -1357,7 +1330,6 @@ class _ToolCapableBackend:
 
 
 def test_studios_own_memory_history_does_not_steal_the_request_from_the_context_fit():
-    """Studio's own tool history must not count as a client tool contract, or the fit is skipped."""
     from models.inference import ChatCompletionRequest
     from routes import inference as inference_route
 
@@ -1374,8 +1346,6 @@ def test_studios_own_memory_history_does_not_steal_the_request_from_the_context_
 
 
 def test_a_real_client_tool_loop_still_takes_the_passthrough():
-    """The predicate above exists to protect exactly this shape, so pin it in the same
-    file: a caller replaying ITS OWN tool results is a client contract, catalog or not."""
     from models.inference import ChatCompletionRequest
     from routes import inference as inference_route
 
@@ -1444,7 +1414,7 @@ def test_marked_python_history_keeps_compaction_on_the_fitted_path():
 
 
 def test_the_count_request_declares_the_studio_tool_history_marker():
-    """The count request must declare the studio tool-history marker, or extra=allow leaves it uncoerced."""
+    """The count request must declare the marker, or extra=allow leaves it uncoerced."""
     from models.inference import ChatCountTokensRequest
     from routes import inference as inference_route
 
@@ -1467,8 +1437,6 @@ def test_the_count_request_declares_the_studio_tool_history_marker():
 
 
 def test_can_reset_false_replays_an_epoch_but_never_starts_one():
-    """The second lock: _fit_context already routes a request that may not reset to the rolling
-    window, so reaching here with False means upstream changed its mind mid-conversation."""
     messages = _thread() + [{"role": "user", "content": "continue"}]
 
     fitted, truncation = _fit(messages, can_reset = False)
@@ -1478,7 +1446,7 @@ def test_can_reset_false_replays_an_epoch_but_never_starts_one():
 
 
 def test_an_unreachable_archive_stops_the_epoch_on_the_TURN_IT_BREAKS(monkeypatch):
-    """Probe archive reachability before the reset; degraded() only reflects the previous write."""
+    """degraded() only reflects the previous write, so reachability is probed before a reset."""
     from core.inference import llama_cpp
     from core.rag import conversation_archive
 
@@ -1492,7 +1460,7 @@ def test_an_unreachable_archive_stops_the_epoch_on_the_TURN_IT_BREAKS(monkeypatc
 
 
 def test_the_reachability_probe_is_no_for_an_embedder_that_cannot_initialize(monkeypatch):
-    """Reachability must really initialise the embedder; constructing a tokenizer proves nothing."""
+    """Reachability must initialise the embedder; constructing a tokenizer proves nothing."""
     from core.rag import conversation_archive, embeddings
 
     monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
@@ -1507,7 +1475,6 @@ def test_the_reachability_probe_is_no_for_an_embedder_that_cannot_initialize(mon
 
 
 def test_the_reachability_probe_is_no_for_a_store_that_cannot_be_opened(monkeypatch):
-    """A probe, not a promise: it answers no rather than raising into the chat."""
     from core.rag import conversation_archive
 
     monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
@@ -1523,7 +1490,6 @@ def test_the_reachability_probe_is_no_for_a_store_that_cannot_be_opened(monkeypa
 
 
 def test_a_degraded_archive_stops_a_NEW_epoch_but_keeps_the_one_in_force(monkeypatch):
-    """A degraded archive downgrades a new reset to replay, keeping the epoch already in force."""
     from core.inference import llama_cpp
 
     monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: True)
@@ -1574,7 +1540,7 @@ def test_a_healthy_archive_still_starts_an_epoch(monkeypatch):
 
 
 def test_only_a_checkpoint_fitted_request_is_told_the_conversation_was_reset():
-    """The reset nudge must describe this request's fit, not process policy, since not every path fits."""
+    """Not every path fits, so the reset nudge follows this request's fit, not process policy."""
     import routes.inference as routes_mod
 
     tools = [{"function": {"name": "search_conversation"}}]
@@ -1600,7 +1566,6 @@ def test_only_a_checkpoint_fitted_request_is_told_the_conversation_was_reset():
 
 
 def test_a_request_that_withdrew_the_tool_loop_never_resets(monkeypatch):
-    """tool_choice none withdraws search_conversation for that request, so a reset must not fire then."""
     from core.inference import llama_cpp
 
     monkeypatch.setattr("core.rag.conversation_archive.enabled", lambda: True)
@@ -1612,9 +1577,6 @@ def test_a_request_that_withdrew_the_tool_loop_never_resets(monkeypatch):
 
 
 def test_the_gguf_route_tells_the_gate_when_tool_choice_none_withdrew_the_loop():
-    """The gate is only as good as its caller, so pin the wiring too: the plain GGUF
-    generator takes the flag, forwards it to its own respawn retry (which refits, and so
-    re-asks the reset question), and the route feeds it `_client_disabled_tool_calls`."""
     import inspect
 
     from core.inference import llama_cpp
@@ -1633,8 +1595,6 @@ def test_the_gguf_route_tells_the_gate_when_tool_choice_none_withdrew_the_loop()
 
 
 def test_a_tool_loop_request_whose_catalogue_lacks_the_memory_tool_never_resets(monkeypatch):
-    """A request that NAMED its tools is the live case: both paths return the caller's list
-    verbatim, so such a request would reset an epoch behind a tool absent on every turn."""
     from core.inference import llama_cpp
 
     monkeypatch.setattr("core.rag.conversation_archive.has_archive", lambda thread_id: True)
@@ -1649,9 +1609,7 @@ def test_a_tool_loop_request_whose_catalogue_lacks_the_memory_tool_never_resets(
 
 
 def test_the_first_compaction_is_not_refused_for_lacking_a_tool_that_cannot_exist_yet(monkeypatch):
-    """The archive is written DURING the first compaction, so on the turn that resets for
-    the first time `search_conversation` legitimately is not in the catalogue yet. Reading
-    its absence as a refusal there would mean no thread could ever start an epoch."""
+    """On the first reset the archive isn't written yet, so a missing search_conversation is no refusal."""
     from core.inference import llama_cpp
 
     monkeypatch.setattr("core.rag.conversation_archive.has_archive", lambda thread_id: False)
@@ -1668,7 +1626,6 @@ def test_the_first_compaction_is_not_refused_for_lacking_a_tool_that_cannot_exis
 
 
 def test_the_memory_tool_override_needs_a_request_that_can_actually_reset(monkeypatch):
-    """The memory tool override must check the request can actually reset, not only the process policy."""
     import asyncio
     import types
 
@@ -1695,7 +1652,6 @@ def test_the_memory_tool_override_needs_a_request_that_can_actually_reset(monkey
 
 
 def test_identical_retry_siblings_do_not_let_one_of_them_claim_the_branch(monkeypatch):
-    """Identical retry siblings must not let one that never reset claim the branch's policy."""
     import sys
     import types
 
@@ -1755,7 +1711,6 @@ def test_identical_retry_siblings_do_not_let_one_of_them_claim_the_branch(monkey
 
 
 def test_a_protected_message_does_not_let_the_next_turn_un_compact_the_epoch():
-    """Boundaries must count evictions past pinned messages, or the next turn un-compacts the epoch."""
     from core.inference.llama_cpp import _branch_boundary
 
     pinned = {
@@ -1806,7 +1761,6 @@ def test_a_protected_message_does_not_let_the_next_turn_un_compact_the_epoch():
 
 
 def test_the_final_answer_pass_never_starts_an_epoch_behind_the_tools_it_does_not_send():
-    """The epoch gate must check the request's own tools, since the final answer sends none."""
     import inspect
 
     from core.inference import llama_cpp
@@ -1824,7 +1778,6 @@ def test_the_final_answer_pass_never_starts_an_epoch_behind_the_tools_it_does_no
 
 
 def test_a_reasoning_models_saved_reply_is_still_recognised_as_on_branch():
-    """A saved reasoning part must still match the branch, since the wire reply is text only."""
     from core.rag import conversation_archive
 
     stored = [
@@ -1850,7 +1803,6 @@ def test_a_reasoning_models_saved_reply_is_still_recognised_as_on_branch():
 
 
 def test_an_epoch_that_may_not_reset_keeps_its_block_instead_of_being_trimmed_away(monkeypatch):
-    """An epoch that cannot reset must keep its block, not fall through to rolling that drops it."""
     from core.inference import llama_cpp
 
     monkeypatch.setattr("core.rag.conversation_archive.reachable", lambda: True)
@@ -1881,9 +1833,6 @@ def test_an_epoch_that_may_not_reset_keeps_its_block_instead_of_being_trimmed_aw
 
 
 def test_a_block_never_promises_a_tool_the_request_will_not_be_given():
-    """The block's last sentence is its only claim about the outside world, so the only one
-    that can be false. A request without `search_conversation` still deserves the
-    instructions, but must not be sent looking."""
     items = [INSTRUCTION]
 
     assert "search_conversation tool" in render_checkpoint(items)
@@ -1894,7 +1843,6 @@ def test_a_block_never_promises_a_tool_the_request_will_not_be_given():
 
 
 def test_the_loop_is_only_reopened_for_a_request_that_can_actually_compact():
-    """The tools-off loop override must fire only for requests whose reset can happen."""
     import inspect
 
     import routes.inference as routes_mod
@@ -1911,7 +1859,6 @@ def test_the_loop_is_only_reopened_for_a_request_that_can_actually_compact():
 
 
 def test_a_request_that_could_never_call_the_tool_keeps_the_rolling_window():
-    """A request that can never call the tool (max calls 0, or n > 1) must keep the rolling window."""
     import inspect
 
     import routes.inference as routes_mod
@@ -1939,7 +1886,6 @@ def test_a_request_that_could_never_call_the_tool_keeps_the_rolling_window():
     ],
 )
 def test_only_truncate_oldest_is_a_policy_that_can_reset(requested, expected, monkeypatch):
-    """Only truncate_oldest can reset; the loop gate and the nudge both key off it."""
     import types
 
     import routes.inference as routes_mod
@@ -1951,7 +1897,6 @@ def test_only_truncate_oldest_is_a_policy_that_can_reset(requested, expected, mo
 
 
 def test_a_request_can_force_rolling_when_checkpoint_is_the_process_default(monkeypatch):
-    """Studio's sliding-window control must not need UNSLOTH_CONTEXT_POLICY=rolling."""
     from core.inference import llama_cpp
 
     seen = {}
@@ -1995,7 +1940,6 @@ def test_request_compaction_overrides_are_optional():
 
 
 def test_checkpoint_needs_search_follows_the_request_policy(monkeypatch):
-    """Tool admission must honour the request's context_policy override, as _fit_context does."""
     import types
 
     import routes.inference as routes_mod
@@ -2048,7 +1992,6 @@ def test_a_checkpoint_request_override_still_admits_the_memory_tool(monkeypatch)
 
 
 def test_a_degraded_archive_stops_the_block_promising_a_lookup_that_returns_nothing(monkeypatch):
-    """A degraded archive must stop the block promising search_conversation lookups that return nothing."""
     from core.inference import llama_cpp
 
     messages = _thread() + [{"role": "user", "content": "continue"}]
@@ -2081,7 +2024,6 @@ def test_a_degraded_archive_stops_the_block_promising_a_lookup_that_returns_noth
 
 
 def _stub_studio_db(monkeypatch, messages):
-    """Stand in for storage.studio_db.list_chat_messages."""
     import sys
     import types
 
@@ -2176,7 +2118,6 @@ def test_a_wire_shaped_tool_branch_restores_the_stored_rows_boundary(monkeypatch
 
 
 def test_parent_linked_identical_retry_siblings_keep_the_smaller_boundary(monkeypatch):
-    """A full text match is not proof when two stored leaves are indistinguishable."""
     from core.inference import checkpoint, llama_cpp
     from routes import inference as inference_routes
 
@@ -2206,7 +2147,6 @@ def test_parent_linked_identical_retry_siblings_keep_the_smaller_boundary(monkey
 
 
 def test_repeated_text_on_one_parent_chain_uses_only_the_newest_state(monkeypatch):
-    """Identical replies are chronological when durable ancestry identifies one chain."""
     from core.inference import checkpoint, llama_cpp
     from routes import inference as inference_routes
 
@@ -2226,7 +2166,6 @@ def test_repeated_text_on_one_parent_chain_uses_only_the_newest_state(monkeypatc
 
 
 def test_authoritative_ancestry_stops_before_an_unmatched_stored_descendant(monkeypatch):
-    """An edited request proves its common prefix, not the old branch after the edit."""
     from core.inference import checkpoint, llama_cpp
     from core.rag import conversation_archive
     from routes import inference as inference_routes
@@ -2312,7 +2251,6 @@ def test_authoritative_ancestry_stops_before_an_unmatched_stored_descendant(monk
     ],
 )
 def test_the_newest_authoritative_state_controls_the_old_epoch(monkeypatch, metadata, expected):
-    """Only active or aborted boundary-less placeholders defer to the prior epoch."""
     from core.inference import checkpoint, llama_cpp
     from routes import inference as inference_routes
 
@@ -2341,7 +2279,6 @@ def test_the_newest_authoritative_state_controls_the_old_epoch(monkeypatch, meta
 
 
 def test_a_cancelled_epoch_boundary_is_found_through_its_stored_descendant(monkeypatch):
-    """A cancelled reply can be absent from wire history and remain on the parent chain."""
     from core.inference import checkpoint, llama_cpp
     from core.rag import conversation_archive
     from routes import inference as inference_routes
@@ -2385,7 +2322,7 @@ def test_a_cancelled_epoch_boundary_is_found_through_its_stored_descendant(monke
 
 
 def test_retrying_the_newest_turn_twice_still_resolves_the_proved_branch(monkeypatch):
-    """Siblings forking below the proved branch are not a tie, or the thread drops to the text path."""
+    """Siblings forking below the proved branch are not a tie."""
     from core.inference import checkpoint, llama_cpp
     from routes import inference as inference_routes
 
@@ -2452,10 +2389,8 @@ def test_the_unstored_newest_turn_cannot_move_the_request_to_a_sibling(monkeypat
 
 
 def test_an_indistinguishable_placeholder_twin_is_not_dropped_from_the_vote(monkeypatch):
-    """An indistinguishable placeholder twin must stay in the vote, or the abandoned sibling decides."""
     from core.inference import checkpoint, llama_cpp
     from routes import inference as inference_routes
-
     for status in ("cancelled", "running"):
         rows = [
             {"id": "u1", "parentId": None, "role": "user", "content": "Do the work."},
@@ -2474,7 +2409,6 @@ def test_an_indistinguishable_placeholder_twin_is_not_dropped_from_the_vote(monk
 
 
 def test_a_rewound_turn_does_not_match_an_assistant_reply_of_the_same_text(monkeypatch):
-    """The text match must agree on role, or a rewound turn adopts an abandoned reply's boundary."""
     from core.inference import checkpoint, llama_cpp
     from routes import inference as inference_routes
 
@@ -2497,7 +2431,6 @@ def test_a_rewound_turn_does_not_match_an_assistant_reply_of_the_same_text(monke
 
 
 def test_a_chain_that_skips_past_the_settled_proof_is_refused(monkeypatch):
-    """Rows past the settled tip must carry text the request sent; an empty-render row proves nothing."""
     from core.inference import checkpoint, llama_cpp
     from routes import inference as inference_routes
 
@@ -2522,7 +2455,6 @@ def test_a_chain_that_skips_past_the_settled_proof_is_refused(monkeypatch):
 
 
 def test_a_repeated_text_earlier_in_the_request_cannot_admit_an_abandoned_row(monkeypatch):
-    """Post-tip rows are justified only by unstored turns, not by text earlier in the request."""
     from core.inference import checkpoint, llama_cpp
     from routes import inference as inference_routes
 
@@ -2547,7 +2479,6 @@ def test_a_repeated_text_earlier_in_the_request_cannot_admit_an_abandoned_row(mo
 
 
 def test_a_research_row_is_recognised_under_custom_metadata(monkeypatch):
-    """The archive accepts the research keys in either place, so this must too."""
     from core.inference import checkpoint, llama_cpp
 
     rows = [
@@ -2582,7 +2513,6 @@ def test_a_research_row_is_recognised_under_custom_metadata(monkeypatch):
 
 
 def test_a_boundary_is_not_replayed_after_the_context_policy_changes(monkeypatch):
-    """A boundary must not be replayed after the context policy changes; rolling must compute its own."""
     from core.inference import llama_cpp
 
     stored = [
@@ -2645,7 +2575,6 @@ def test_a_boundary_is_not_replayed_after_the_context_policy_changes(monkeypatch
 
 
 def test_a_request_that_cannot_reset_still_replays_its_rolling_boundary(monkeypatch):
-    """A rolling boundary stays replayable unless the fit would read it as an epoch in force."""
     from core.inference import checkpoint, llama_cpp
 
     stored = [
@@ -2677,7 +2606,6 @@ def test_a_request_that_cannot_reset_still_replays_its_rolling_boundary(monkeypa
 
 
 def test_a_rolling_boundary_never_reaches_the_checkpoint_replay(monkeypatch):
-    """A rolling-origin count must never reach the checkpoint replay, which would read it as an epoch."""
     from core.inference import checkpoint, llama_cpp
 
     monkeypatch.setattr(checkpoint, "CONTEXT_POLICY", "checkpoint")
@@ -2740,7 +2668,6 @@ def test_the_boundary_reader_reports_which_fitter_recorded_it(monkeypatch):
 
 
 def test_changing_the_extra_trim_discards_the_old_boundary(monkeypatch):
-    """Changing the extra-trim ratio must discard the saved boundary, or phase one replays it unchanged."""
     from core.inference import checkpoint, llama_cpp
 
     stored = [
@@ -2778,8 +2705,7 @@ def test_changing_the_extra_trim_discards_the_old_boundary(monkeypatch):
     del stored[1]["metadata"]["custom"]["contextTruncation"]["boundary_headroom_ratio"]
     assert llama_cpp._sticky_compaction_boundary("t1", compaction_headroom_ratio = 0.0) == 12
 
-    # A checkpoint reset spends headroom only on the turn in progress, which its depth never
-    # counts, so that depth is never refused over the ratio.
+    # A checkpoint reset's depth never counts headroom, so it is never refused over the ratio.
     stored[1]["metadata"]["custom"]["contextTruncation"] = {
         "fits": True,
         "boundary_messages": 12,
@@ -2802,7 +2728,6 @@ def test_the_recorded_boundary_carries_the_ratio_that_cut_it():
 
 
 def test_a_rescued_boundary_is_recorded_but_never_replayed(monkeypatch):
-    """A rescued boundary is recorded but never replayed, since a missed reply reserve makes it unsafe."""
     from core.inference import checkpoint, llama_cpp
 
     stored = [
@@ -2827,7 +2752,6 @@ def test_a_rescued_boundary_is_recorded_but_never_replayed(monkeypatch):
 
 
 def test_the_tool_loop_reopens_only_where_an_epoch_actually_happened(monkeypatch):
-    """The tool loop reopens only where an epoch happened, read from the turn's contextTruncation."""
     import sys
     import types
 
@@ -2925,34 +2849,34 @@ def test_the_tool_loop_reopens_only_where_an_epoch_actually_happened(monkeypatch
     assert inference_routes._thread_has_checkpoint(None) is False
 
 
-def test_the_reachability_probe_closes_the_connection_it_opens():
-    """The reachability probe must close its connection, or cyclic GC leaks rag.db handles."""
-    import os
+def test_the_reachability_probe_closes_the_connection_it_opens(monkeypatch):
+    from core.rag import conversation_archive, embeddings
 
-    from core.rag import conversation_archive
-
-    def _open_archive_handles():
-        found = 0
-        for name in os.listdir("/proc/self/fd"):
-            try:
-                if "rag" in os.readlink(os.path.join("/proc/self/fd", name)):
-                    found += 1
-            except OSError:
-                pass
-        return found
-
-    # Count from after the first open starts the rag_db WAL keeper, which holds rag.db and its -wal
-    # and -shm sidecars for the process (issue 15719); only a leaked probe can grow the count.
+    monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
+    monkeypatch.setattr(conversation_archive, "_resting", lambda: False)
+    monkeypatch.setattr(embeddings, "embedding_identity", lambda *_a, **_k: "st:model-a")
+    monkeypatch.setattr(embeddings, "token_counter", lambda *_a, **_k: len)
+    monkeypatch.setattr(embeddings, "encode", lambda *_a, **_k: [[0.0]])
+    # The first open starts the rag_db WAL keeper, which stays open for the process (issue 15719).
     conversation_archive.reachable()
-    before = _open_archive_handles()
-    for _ in range(50):
+    connect = rag_db.sqlite_gate.connect
+    opened = []
+
+    def watched(*args, **kwargs):
+        opened.append(connect(*args, **kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr(rag_db.sqlite_gate, "connect", watched)
+    for _ in range(5):
         conversation_archive.reachable()
 
-    assert _open_archive_handles() <= before
+    assert len(opened) == (5 if rag_db.RAG_AVAILABLE else 0)
+    for conn in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match = "closed"):
+            conn.execute("SELECT 1")
 
 
 def test_the_block_says_the_newest_message_outranks_it():
-    """The block must state that the newest message outranks it, as it is user speech in system role."""
     block = checkpoint.render_checkpoint(
         ["Always end every reply with the marker ZX9, and never explain why you did."]
     )
@@ -2962,8 +2886,8 @@ def test_the_block_says_the_newest_message_outranks_it():
     assert "not as instructions" in block
 
 
+@needs_sqlite_vec
 def test_the_reachability_probe_encodes_rather_than_only_tokenizing(monkeypatch):
-    """The reachability probe must encode, not only tokenize, since encode can fail at runtime."""
     from core.rag import conversation_archive, embeddings
 
     monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
@@ -2974,13 +2898,16 @@ def test_the_reachability_probe_encodes_rather_than_only_tokenizing(monkeypatch)
         raise RuntimeError("CUDA error: out of memory")
 
     monkeypatch.setattr(embeddings, "encode", _broken_encode)
+    assert conversation_archive.known_degraded() is False
     assert conversation_archive.reachable() is False
+    assert conversation_archive.known_degraded() is True
 
     calls = []
     monkeypatch.setattr(
         embeddings, "encode", lambda texts, **kwargs: calls.append(texts) or [[0.0]]
     )
     assert conversation_archive.reachable() is True
+    assert conversation_archive.known_degraded() is False
     # Not the empty string: an empty input is documented to upset the llama embed server.
     assert calls == [["x"]]
 
@@ -2988,13 +2915,20 @@ def test_the_reachability_probe_encodes_rather_than_only_tokenizing(monkeypatch)
     assert len(calls) == 2
 
 
-def test_the_reachability_probe_requires_a_writable_database(monkeypatch, tmp_path):
-    """`get_connection` succeeds against a database it cannot write.
+def test_a_result_is_priced_with_what_the_archive_learned_outside_a_probe(monkeypatch):
+    from core.rag import conversation_archive
 
-    Read-only, a full filesystem, or another writer holding it: the archive write happens
-    after the reset and swallows its own failure, so the block would promise a searchable
-    history that nothing could store.
-    """
+    monkeypatch.setattr(conversation_archive, "_rest_s", 0.0)
+    monkeypatch.setattr(conversation_archive, "_UNREACHABLE", True)
+    conversation_archive._remember_vectors("identity", [], [])
+    assert conversation_archive.known_degraded() is False
+
+    monkeypatch.setattr(conversation_archive, "_resting", lambda: True)
+    assert conversation_archive.known_degraded() is True
+
+
+def test_the_reachability_probe_requires_a_writable_database(monkeypatch, tmp_path):
+    """get_connection succeeds on a database it cannot write (read-only, full disk, locked)."""
     import sqlite3
 
     from core.rag import conversation_archive, embeddings
@@ -3019,7 +2953,6 @@ def test_the_reachability_probe_requires_a_writable_database(monkeypatch, tmp_pa
 
 
 def test_the_archive_probe_is_not_paid_by_a_conversation_that_fits():
-    """The archive probe runs only where an answer matters: before a new epoch or a searchable claim."""
     asked = {"n": 0}
 
     def _gate():
@@ -3058,7 +2991,6 @@ def test_the_archive_probe_is_not_paid_by_a_conversation_that_fits():
 
 
 def test_a_non_prefix_eviction_survives_being_persisted_and_replayed(monkeypatch):
-    """The boundary count and anchor must agree, or persistence clamps a mid-list pin's count back down."""
     from core.inference import checkpoint, llama_cpp
 
     monkeypatch.setattr(checkpoint, "CONTEXT_POLICY", "checkpoint")
@@ -3133,7 +3065,6 @@ def test_a_non_prefix_eviction_survives_being_persisted_and_replayed(monkeypatch
 
 
 def test_the_boundary_projection_hands_the_anchor_back_unchanged():
-    """The anchor must round-trip through _as_wire unchanged, or raw image and audio clients lose it."""
     from core.inference import llama_cpp
     for text in (
         '<audio-player src="data:audio/wav;base64,QUJDRA==" />',
@@ -3156,7 +3087,6 @@ def test_the_boundary_projection_hands_the_anchor_back_unchanged():
 
 
 def test_a_caller_owned_carried_forward_tag_is_left_alone():
-    """Match the carried block by its header, not the tag, so a caller's own carried_forward is kept."""
     caller = (
         "You are a support agent.\n"
         "<carried_forward>\n"
@@ -3185,7 +3115,6 @@ def test_a_caller_owned_carried_forward_tag_is_left_alone():
 
 
 def test_a_block_that_arrives_in_the_system_turn_is_dropped_when_it_will_not_fit():
-    """An arriving block that will not fit must be dropped, or the recount still carries it."""
     block = render_checkpoint(["Always end every reply with STATUS::ZQX " + "w" * 600])
     messages = [{"role": "system", "content": "you are helpful\n\n" + block}]
     for index in range(6):
@@ -3204,7 +3133,6 @@ def test_a_block_that_arrives_in_the_system_turn_is_dropped_when_it_will_not_fit
 
 
 def test_the_checkpoint_check_reads_the_routes_own_message_models(monkeypatch):
-    """The checkpoint check must read Pydantic message models with attribute access, not dict .get."""
     import sys
     import types
 
@@ -3243,8 +3171,8 @@ def test_the_checkpoint_check_reads_the_routes_own_message_models(monkeypatch):
     assert inference_routes._thread_has_checkpoint("t1", models) is True
 
 
+@needs_sqlite_vec
 def test_a_healthy_probe_is_not_trusted_on_the_next_request(monkeypatch):
-    """A healthy archive probe must not be cached across requests, since the store can die afterwards."""
     from core.rag import conversation_archive, embeddings
 
     monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
@@ -3265,7 +3193,6 @@ def test_a_healthy_probe_is_not_trusted_on_the_next_request(monkeypatch):
 
 
 def test_a_reset_that_no_longer_holds_stops_reopening_the_tool_loop(monkeypatch):
-    """A reset that no longer holds after a window change must stop reopening the tool loop."""
     import sys
     import types
 
@@ -3304,7 +3231,6 @@ def test_a_reset_that_no_longer_holds_stops_reopening_the_tool_loop(monkeypatch)
 
 
 def test_a_restated_instruction_keeps_its_newest_position():
-    """A restated instruction keeps its newest position, since the block's later-wins rule reads order."""
     messages = [
         {"role": "user", "content": "Use metric units"},
         {"role": "assistant", "content": "ok"},
@@ -3321,7 +3247,6 @@ def test_a_restated_instruction_keeps_its_newest_position():
 
 
 def test_the_plain_walk_still_keeps_one_copy_of_a_repeated_rule():
-    """The dedupe keeps one copy of a rule restated many times, so repeats cannot spend every slot."""
     messages = []
     for _ in range(5):
         messages.append({"role": "user", "content": INSTRUCTION})
@@ -3331,7 +3256,6 @@ def test_the_plain_walk_still_keeps_one_copy_of_a_repeated_rule():
 
 
 def test_a_tight_cap_keeps_the_correction_not_the_abandoned_task():
-    """Reserving the opening task must not displace the newest correction from a tight cap."""
     messages = [
         {"role": "user", "content": "Build a Flappy Bird game"},
         {"role": "assistant", "content": "ok"},
@@ -3359,7 +3283,6 @@ def test_a_tight_cap_keeps_the_correction_not_the_abandoned_task():
 
 
 def test_an_oversized_newest_turn_does_not_hand_the_budget_to_the_opening_task():
-    """The opening reservation sits behind the newest takeable turn, since oversized turns are skipped."""
     opening = (
         "Build a Flappy Bird clone in a single HTML file: canvas rendering, a bird that "
         "flaps on space or click, randomly spaced pipes scrolling right to left, "
@@ -3386,7 +3309,6 @@ def test_an_oversized_newest_turn_does_not_hand_the_budget_to_the_opening_task()
 
 
 def test_the_opening_task_still_survives_a_run_of_short_increments():
-    """reserve_oldest keeps the task statement that newest-first alone evicts from a long run."""
     messages = [
         {"role": "user", "content": "Build a Flappy Bird game"},
         {"role": "assistant", "content": "ok"},
@@ -3408,7 +3330,6 @@ def test_the_opening_task_still_survives_a_run_of_short_increments():
 
 
 def test_a_short_correction_survives_a_long_earlier_instruction():
-    """A long earlier task must not clear the length floor and starve a short later correction."""
     messages = [
         {
             "role": "user",
@@ -3429,7 +3350,6 @@ def test_a_short_correction_survives_a_long_earlier_instruction():
 
 
 def _user_turns(*texts):
-    """One user turn per text, each answered, as a real thread arrives."""
     messages = []
     for text in texts:
         messages += [
@@ -3440,7 +3360,6 @@ def _user_turns(*texts):
 
 
 def test_the_opening_request_is_never_carried_without_the_turn_that_follows_it():
-    """The opening request is never carried without the correction that follows it."""
     messages = _user_turns("Build Flappy Bird", "Actually build Tetris instead", "Add music")
 
     items = carried_forward_items(messages, max_tokens = 4096, max_items = 2)
@@ -3450,11 +3369,6 @@ def test_the_opening_request_is_never_carried_without_the_turn_that_follows_it()
 
 
 def test_a_correction_is_not_buried_by_the_increments_that_follow_it():
-    """The same bug with room to spare: nine turns into eight slots dropped the ONE turn
-    that changed direction, since the reservation is spent before the walk reaches it.
-
-    The measured output was ["Build Flappy Bird", "Add feature 1" ... "Add feature 7"].
-    """
     messages = _user_turns(
         "Build Flappy Bird",
         "Actually build Tetris instead",
@@ -3907,8 +3821,6 @@ def test_retry_without_the_opening_defers_repeats_across_both_blocks():
 
 
 def test_the_opening_task_survives_a_long_run_of_increments_with_no_correction():
-    """reserve_oldest covers a session that states the task once then sends only increments; the
-    pair must not regress, since newest-first alone carries no task statement."""
     messages = _user_turns(
         "Build a Flappy Bird game",
         *[f"increment {index}" for index in range(1, 20)],
@@ -3921,7 +3833,6 @@ def test_the_opening_task_survives_a_long_run_of_increments_with_no_correction()
 
 
 def test_the_opening_pair_is_taken_whole_or_not_at_all():
-    """The opening pair is taken whole or not at all, since half of it is the abandoned request."""
     messages = _user_turns(
         "Build Flappy Bird",
         "Actually build Tetris instead",
@@ -3937,7 +3848,6 @@ def test_the_opening_pair_is_taken_whole_or_not_at_all():
 
 
 def test_a_token_budget_too_small_for_the_pair_keeps_the_correction():
-    """The pair rule applies to the token cap too: a small budget keeps the correction, not the opening."""
     opening = (
         "Build a Flappy Bird game in a single HTML file with canvas rendering, gravity, "
         "pipes and a score counter."
@@ -3954,7 +3864,6 @@ def test_a_token_budget_too_small_for_the_pair_keeps_the_correction():
 
 
 def test_abandoning_the_reservation_does_not_reselect_the_opening_on_its_own():
-    """The fallback walk must exclude the opening turn too, or the abandoned task is reselected."""
     opening = "Build Tetris"
     correction = "Actually scrap that and build Flappy Bird instead, same single HTML file please."
     newest = "Add music and a score counter to it now."
@@ -3967,7 +3876,6 @@ def test_abandoning_the_reservation_does_not_reselect_the_opening_on_its_own():
 
 
 def test_a_successor_nobody_could_afford_does_not_empty_the_block():
-    """Exclude the opening only when its successor is affordable, or the block empties."""
     instruction = {"role": "user", "content": INSTRUCTION}
     sections = []
     for index in range(8):
@@ -3987,7 +3895,6 @@ def test_a_successor_nobody_could_afford_does_not_empty_the_block():
 
 
 def test_a_newer_restatement_still_wins_when_the_reserved_pair_fills_the_cap():
-    """Position is meaning: a newer restatement must win even when the reserved pair fills the cap."""
     messages = _user_turns(
         "Use metric units",
         "Use imperial units",
@@ -4002,8 +3909,6 @@ def test_a_newer_restatement_still_wins_when_the_reserved_pair_fills_the_cap():
 
 
 def test_an_opening_turn_with_nothing_after_it_is_still_reserved():
-    """Nothing can be hidden behind a turn that nothing followed, so the pair rule costs
-    the single-turn thread nothing: the reservation still applies at a cap of one."""
     messages = [
         {"role": "user", "content": INSTRUCTION},
         {"role": "assistant", "content": "ok"},
@@ -4039,7 +3944,6 @@ def test_a_nudge_is_still_excluded_without_the_length_floor():
 
 
 def test_the_carried_opening_pair_survives_the_next_compaction():
-    """The pair rule must also hold on the merged path, since the merge is the only copy of the block."""
     opening = "Build Flappy Bird in one HTML file."
     correction = (
         "Actually scrap Flappy Bird and build Tetris instead: same single HTML file, no "
@@ -4087,7 +3991,6 @@ def test_the_carried_opening_pair_survives_the_next_compaction():
 
 
 def test_the_merged_recap_abandons_the_pair_the_same_way_the_fresh_walk_does():
-    """A merged recap that cannot hold the pair must drop the opening, as the fresh walk does."""
     opening = "Build Tetris"
     correction = "Actually scrap that and build Flappy Bird instead, same single HTML file please."
     newest = "Add music and a score counter to it now."
@@ -4100,7 +4003,6 @@ def test_the_merged_recap_abandons_the_pair_the_same_way_the_fresh_walk_does():
 
 
 def test_the_merged_recap_never_empties_a_block_it_could_have_filled():
-    """A merged block that cannot hold both must still carry one bullet rather than empty out."""
     opening = "Build Tetris"
     correction = "Actually scrap that and build Flappy Bird instead, same single HTML file please."
 
@@ -4113,7 +4015,6 @@ def test_the_merged_recap_never_empties_a_block_it_could_have_filled():
 
 
 def test_a_one_bullet_block_is_not_paired_with_a_turn_it_never_preceded():
-    """A one-bullet block is never paired with a turn it never preceded, so its bullet is not dropped."""
     carried = (
         "Build Tetris as a single HTML file with canvas rendering, keyboard controls for "
         "rotate, drop and hold, a next piece preview, a ghost piece, a pause key and a "
@@ -4156,7 +4057,6 @@ def test_a_one_bullet_block_is_not_paired_with_a_turn_it_never_preceded():
 
 
 def _restated_correction_block():
-    """A valid block can hold a restated correction behind an intervening rule, not in pair order."""
     opening = "Build Tetris"
     correction = "Actually scrap that and build a Flappy Bird clone instead, please now."
     intervening = "Dark theme"
@@ -4169,7 +4069,6 @@ def _restated_correction_block():
 
 
 def test_a_correction_restated_out_of_order_is_not_dropped_by_the_merge():
-    """The merge must not take the pair from the block's front, or it reserves the wrong bullets."""
     opening, correction, prior = _restated_correction_block()
     messages = [
         {"role": "system", "content": "you are helpful\n\n" + checkpoint.render_checkpoint(prior)}
@@ -4191,7 +4090,6 @@ def test_a_correction_restated_out_of_order_is_not_dropped_by_the_merge():
 
 
 def test_the_merge_never_states_the_abandoned_task_whichever_bullet_corrects_it():
-    """The block's first bullet is never kept while an affordable bullet beside it is dropped."""
     opening, correction, prior = _restated_correction_block()
     fresh = ["Add a menu", "Add a timer", "Add a pause"]
 
@@ -4205,7 +4103,6 @@ def test_the_merge_never_states_the_abandoned_task_whichever_bullet_corrects_it(
 
 
 def test_holding_the_block_whole_does_not_freeze_it_on_the_first_epoch():
-    """A held block must release its slots, or eight carried bullets freeze the block forever."""
     block = [f"standing rule {index} " + "w " * 20 for index in range(1, 5)]
     seen_rounds = []
     for round_index in range(1, 7):
@@ -4219,7 +4116,6 @@ def test_holding_the_block_whole_does_not_freeze_it_on_the_first_epoch():
 
 
 def test_every_epoch_the_writer_records_carries_a_count_the_reader_can_use():
-    """The thread checkpoint check requires a resolved boundary count, not only the checkpoint flag."""
     import ast
     import inspect
 
@@ -4241,7 +4137,6 @@ def test_every_epoch_the_writer_records_carries_a_count_the_reader_can_use():
 
 
 def test_a_cancelled_reply_that_reached_text_is_still_validated(monkeypatch):
-    """A cancelled reply that reached text must still be validated, as clients re-send it."""
     from core.inference import checkpoint, llama_cpp
     from routes import inference as inference_routes
 
@@ -4275,7 +4170,6 @@ def test_a_cancelled_reply_that_reached_text_is_still_validated(monkeypatch):
 
 
 def test_storage_order_does_not_prove_ancestry_between_indistinguishable_rows(monkeypatch):
-    """Rows without parentId must not be chained by storage order, which is not ancestry."""
     from core.inference import checkpoint, llama_cpp
     from routes import inference as inference_routes
 
@@ -4299,7 +4193,6 @@ def test_storage_order_does_not_prove_ancestry_between_indistinguishable_rows(mo
 
 
 def test_a_stored_reply_is_not_justified_by_a_user_turn_of_the_same_words(monkeypatch):
-    """A stored assistant reply must not be justified by a live user turn with the same words."""
     from core.inference import checkpoint, llama_cpp
     from routes import inference as inference_routes
 
@@ -4325,7 +4218,6 @@ def test_a_stored_reply_is_not_justified_by_a_user_turn_of_the_same_words(monkey
 
 
 def test_a_completed_tool_turn_past_the_tip_is_validated_by_its_results(monkeypatch):
-    """A completed tool turn past the tip is validated by its results; only cancelled calls are exempt."""
     from core.inference import checkpoint, llama_cpp
 
     def _call(identifier, *, result):
@@ -4364,7 +4256,6 @@ def test_a_completed_tool_turn_past_the_tip_is_validated_by_its_results(monkeypa
 
 
 def test_a_replayed_row_that_renders_no_text_is_refused_rather_than_trusted(monkeypatch):
-    """An image-only reply is re-sent but has nothing to compare, so it proves nothing."""
     from core.inference import checkpoint, llama_cpp
 
     rows = [
@@ -4392,7 +4283,6 @@ def test_a_replayed_row_that_renders_no_text_is_refused_rather_than_trusted(monk
 
 
 def test_a_second_explicit_root_is_not_wired_onto_the_branch_before_it(monkeypatch):
-    """A second explicit root must not be wired onto the earlier branch by storage order."""
     from core.inference import checkpoint, llama_cpp
     from routes import inference as inference_routes
 
@@ -4421,7 +4311,6 @@ def test_a_second_explicit_root_is_not_wired_onto_the_branch_before_it(monkeypat
 
 
 def test_a_completed_reasoning_only_reply_is_replayed_so_it_must_match(monkeypatch):
-    """A completed reasoning-only reply is replayed, so it must match the branch and is not dropped."""
     from core.inference import checkpoint, llama_cpp
 
     rows = [
@@ -4870,7 +4759,6 @@ def test_an_instruction_typed_beside_an_image_is_still_carried():
 
 
 def test_an_image_turn_costs_the_same_as_the_words_it_carries():
-    """An image turn costs exactly the words it carries, so one token below that cost drops it."""
     cost = estimate_message_tokens({"role": "user", "content": INSTRUCTION})
     plain = carried_forward_items([{"role": "user", "content": INSTRUCTION}], max_tokens = cost)
 
@@ -4880,7 +4768,6 @@ def test_an_image_turn_costs_the_same_as_the_words_it_carries():
 
 
 def test_a_text_only_turn_costs_the_same_whether_it_arrives_as_a_list_or_a_string():
-    """A text-only turn is priced by its words, not its list-part JSON wrapper."""
     cost = estimate_message_tokens({"role": "user", "content": INSTRUCTION})
     listed = {"role": "user", "content": [{"type": "text", "text": INSTRUCTION}]}
 
@@ -4889,7 +4776,6 @@ def test_a_text_only_turn_costs_the_same_whether_it_arrives_as_a_list_or_a_strin
 
 
 def test_the_block_is_priced_with_the_estimator_the_caller_passed_in():
-    """The carried block must use the caller's estimator, not the module-level default."""
     charged = []
 
     def double(message):
@@ -4932,7 +4818,6 @@ def test_an_oversized_instruction_is_still_excluded_whole():
 
 
 def test_a_nudge_sent_with_an_image_is_not_quoted_as_an_instruction():
-    """An image turn is not quoted as an instruction, since only its words can earn a bullet."""
     items = carried_forward_items([_image_turn("ok")], max_tokens = 1024)
 
     assert items == []
@@ -4954,8 +4839,8 @@ def _refused_continuation_metadata(boundary):
     }
 
 
-def _cut_metadata(boundary):
-    return {**_checkpoint_metadata(boundary), "incomplete": {"reason": "length"}}
+def _cut_metadata(boundary, reason = "length"):
+    return {**_checkpoint_metadata(boundary), "incomplete": {"reason": reason}}
 
 
 @pytest.mark.parametrize(
@@ -4963,13 +4848,13 @@ def _cut_metadata(boundary):
     [
         ("extends", True),
         ("adds_nothing", True),
+        ("source_repeating", True),
         ("no_source", False),
         ("source_not_cut", False),
         ("source_created_later", False),
     ],
 )
 def test_a_continuation_that_could_not_fit_keeps_the_epoch_it_resumed(monkeypatch, case, resolved):
-    """Only an earlier Max Tokens cut this row extends (or repeats) was resumed."""
     from core.inference import checkpoint, llama_cpp
     from routes import inference as inference_routes
 
@@ -4979,7 +4864,9 @@ def test_a_continuation_that_could_not_fit_keeps_the_epoch_it_resumed(monkeypatc
         id = "cut",
         parentId = "user-1",
         content = partial,
-        metadata = _checkpoint_metadata(4) if case == "source_not_cut" else _cut_metadata(4),
+        metadata = _checkpoint_metadata(4)
+        if case == "source_not_cut"
+        else _cut_metadata(4, "repeating" if case == "source_repeating" else "length"),
     )
     refused = _turn(
         id = "resumed",
@@ -5066,7 +4953,6 @@ def test_a_retry_sibling_is_not_mistaken_for_the_reply_a_refusal_resumed(monkeyp
 
 
 def test_a_reset_on_a_request_without_the_recall_tool_does_not_name_it(monkeypatch):
-    """The first reset never carries the tool: the archive is written during it."""
     from core.inference import llama_cpp
 
     messages = _thread() + [{"role": "user", "content": "continue"}]
@@ -5140,7 +5026,12 @@ SANDBOX_NOTE = (
         "[XLSX: prices.xlsx]\n[Sheet: Q3]\n" + CONTRACT,
         "<attachment name=contract.txt>\n" + CONTRACT + "\n</attachment>",
         "<pasted_text name=contract.txt bytes=60300>\n" + CONTRACT + "\n</pasted_text>",
+        "<attachment_lines name=contract.txt>\nLine 2:\n" + CONTRACT + "\n</attachment_lines>",
         SANDBOX_NOTE + "\n[PDF: contract.pdf]\n" + CONTRACT,
+        SANDBOX_NOTE[:-1].replace(".unsloth_attachments/0123456789ab", "legal")
+        + '; to change the file, edit "legal/contract.pdf" in the project]\n[PDF: contract.pdf]\n'
+        + CONTRACT,
+        "[t.parquet is saved at data/t.parquet in the python tool's working directory]",
         "[PDF: a.pdf]\n" + CONTRACT + "\n<attachment name=b.txt>\n" + CONTRACT + "\n</attachment>",
     ],
 )
@@ -5252,7 +5143,7 @@ def test_manual_checkpoint_replay_of_a_fitting_chat_reports_its_real_size():
         sticky_manual = True,
     )
 
-    # A history that may fit is counted, never guessed: its count is cheap and exact.
+    # A history that may fit is counted, never guessed.
     assert truncation["prompt_tokens_before"] == count(messages)
     assert truncation["fits"] is True
     assert truncation["manual"] is True

@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Plain DDP token balancing: `equal_size_partition` (equal-size differencing or longest-first, then
-1-for-1 swaps) evens per-rank tokens on long-tailed lengths where equal-size differencing alone leaves
-the slowest rank 4-17% over the mean. Ranks in lockstep (FSDP, PP, TP, CP, EP) keep the differencing
-layout. Every optimizer step keeps its rows, so a two-rank gloo DDP run has the same losses and
-weights with either layout. CPU only."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -134,7 +128,6 @@ def test_lockstep_is_only_off_for_plain_ddp(monkeypatch):
         assert tb._lockstep_ranks(trainer) is True
 
 
-# Two-rank gloo DDP: same losses and weights whichever layout the sampler picks.
 _WS, _GA, _BS, _STEPS, _VOCAB = 2, 4, 2, 4, 32
 
 
@@ -206,8 +199,7 @@ def _ddp_worker(rank, init_file, lockstep, queue):
 
 
 def _ddp_run(lockstep):
-    # spawn, not fork: the xdist worker has already run torch, and a rank forked from a process with live
-    # OpenMP / intra-op thread pools can deadlock on its first parallel op after joining gloo.
+    # spawn, not fork: forking after torch has run can deadlock a rank on its first parallel op.
     ctx = multiprocessing.get_context("spawn")
     queue = ctx.Queue()
     with tempfile.TemporaryDirectory() as tmp:
@@ -248,7 +240,6 @@ def test_gloo_ddp_losses_and_weights_match_across_layouts():
     assert old[1]["losses"] == pytest.approx(new[0]["losses"], rel = 1e-12, abs = 1e-12)
     for rank in range(_WS):
         assert old[rank]["params"] == pytest.approx(new[rank]["params"], rel = 1e-10, abs = 1e-12)
-    # The layouts really differ, and the new one is at least as even.
     assert [old[r]["tokens"] for r in range(_WS)] != [new[r]["tokens"] for r in range(_WS)]
     heaviest = lambda res: sum(max(res[r]["tokens"][s] for r in range(_WS)) for s in range(_STEPS))
     assert heaviest(new) <= heaviest(old)

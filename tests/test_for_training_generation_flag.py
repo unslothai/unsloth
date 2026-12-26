@@ -11,19 +11,17 @@ from pathlib import Path
 
 import pytest
 
-# Both for_training sites must survive a delegating PEFT wrapper.
 SITES = [("llama.py", "FastLlamaModel"), ("vision.py", "FastBaseModel")]
 
 
 class _Namespace(dict):
-    """Globals for a method lifted out of its module; unused helpers resolve to None."""
+    """Unused helpers resolve to None."""
 
     def __missing__(self, name):
         return getattr(builtins, name, None)
 
 
 def _helpers_used_by(method, tree):
-    """Real module-level helpers the lifted method calls; missing ones resolve to None and raise."""
     defined = {
         node.name: node
         for node in tree.body
@@ -33,7 +31,6 @@ def _helpers_used_by(method, tree):
 
 
 def _closure(roots, defined):
-    """Every function in `defined` the roots reach by name, transitively."""
     wanted, pending = {}, list(roots)
     while pending:
         for node in ast.walk(pending.pop()):
@@ -44,7 +41,7 @@ def _closure(roots, defined):
 
 
 def _torch_or_stub():
-    """The fakes below are not nn.Modules, so without torch the lifted code takes its non-Module path."""
+    """Without torch, the stub makes the non-nn.Module fakes take the non-Module path."""
     try:
         import torch
     except ImportError:
@@ -83,8 +80,7 @@ def _for_training(module, class_name):
             "_has_gradient_checkpointing",
         )
     ]
-    # Plus whatever else for_training reaches in _utils (it imports its helpers from there), so a new helper
-    # such as _tensor_parallel_for_training is lifted instead of resolving to None.
+    # for_training also reaches _utils helpers; lift them so new ones don't resolve to None.
     utils_defined = {node.name: node for node in utils.body if isinstance(node, ast.FunctionDef)}
     reached = _closure([method, *shared], utils_defined)
     shared += [node for node in reached if node not in shared]
@@ -92,10 +88,8 @@ def _for_training(module, class_name):
         node.decorator_list = []
     compiled = ast.Module(body = shared + _helpers_used_by(method, tree) + [method], type_ignores = [])
     namespace = _Namespace(os = os, inspect = inspect, torch = _torch_or_stub(), functools = functools)
-    # No tensor parallel world in these tests (for_training calls the TP guard first since #15368).
     namespace["_tensor_parallel_for_training"] = lambda model: None
-    namespace["enable_fp8_lora"] = lambda model: []
-    # No decode graphs held in these tests (for_training frees them first since decode graphs became the default).
+    namespace["enable_fp8_lora_for_training"] = lambda model: []
     namespace["_decode_graphs"] = types.SimpleNamespace(release_for_training = lambda model: None)
     namespace["demote_for_training"] = lambda model: (0, 0)
     exec(compile(ast.fix_missing_locations(compiled), str(path), "exec"), namespace)

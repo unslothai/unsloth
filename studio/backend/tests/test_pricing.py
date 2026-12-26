@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unit tests for the per-session cost calculator: math against
-``core/inference/pricing.py`` plus graceful degradation."""
-
 import math
 
 from core.inference.pricing import (
@@ -53,8 +50,7 @@ def test_anthropic_opus_4_7_input_and_output_math():
 
 
 def test_anthropic_fast_mode_charges_6x_standard_opus():
-    """6x on input + output when ``usage.speed == "fast"``.
-    https://platform.claude.com/docs/en/build-with-claude/fast-mode"""
+    """https://platform.claude.com/docs/en/build-with-claude/fast-mode"""
     out = calculate_cost(
         "anthropic",
         "claude-opus-4-7",
@@ -71,7 +67,6 @@ def test_anthropic_fast_mode_charges_6x_standard_opus():
 
 
 def test_anthropic_fast_mode_does_not_affect_standard_speed():
-    """``speed: "standard"`` (or missing) keeps the base rates."""
     out_standard = calculate_cost(
         "anthropic",
         "claude-opus-4-7",
@@ -91,7 +86,6 @@ def test_anthropic_fast_mode_does_not_affect_standard_speed():
 
 
 def test_anthropic_fast_mode_stacks_with_cache_read_multiplier():
-    """Cache multipliers apply on top of fast-mode (per docs)."""
     base = ANTHROPIC_PRICING["claude-opus-4-7"]["input_per_mtok"]
     out = calculate_cost(
         "anthropic",
@@ -414,8 +408,6 @@ def test_snapshot_contains_provider_buckets_and_multipliers():
 
 
 def test_longest_prefix_match_wins_for_dated_mini_snapshot():
-    """`gpt-5.4-mini-2026-...` inherits the mini rate, not the shorter
-    `gpt-5.4` rate (longest prefix wins)."""
     out = calculate_cost(
         "openai",
         "gpt-5.4-mini-2026-04-23",
@@ -436,8 +428,6 @@ def test_longest_prefix_match_wins_for_dated_pro_snapshot():
 
 
 def test_openai_chat_style_usage_keys_priced_correctly():
-    """Chat-style envelope (`prompt_tokens`/`completion_tokens`) must
-    produce a non-zero cost (previously silently zeroed)."""
     out = calculate_cost(
         "openai",
         "gpt-5.4-mini",
@@ -448,7 +438,6 @@ def test_openai_chat_style_usage_keys_priced_correctly():
 
 
 def test_input_tokens_preferred_when_both_keys_present():
-    """Raw key wins when both envelope shapes are present."""
     out = calculate_cost(
         "openai",
         "gpt-5.4-mini",
@@ -462,8 +451,7 @@ def test_input_tokens_preferred_when_both_keys_present():
 
 
 def test_anthropic_chat_style_prompt_tokens_dedupes_cache_buckets():
-    """Anthropic chat-style prompt_tokens already folds cache buckets;
-    don't double-count billable input."""
+    """Anthropic chat-style prompt_tokens already includes the cache buckets."""
     raw = calculate_cost(
         "anthropic",
         "claude-opus-4-7",
@@ -515,8 +503,7 @@ def test_openai_chat_style_prompt_tokens_keeps_cache_read_semantics():
 
 
 def test_openai_chat_style_envelope_reads_cache_from_prompt_tokens_details():
-    """Chat-style envelope ships cached under prompt_tokens_details;
-    calculator must honour both that and input_tokens_details."""
+    """Chat-style usage ships cached tokens under prompt_tokens_details."""
     base = OPENAI_PRICING["gpt-5.5"]["input_per_mtok"]
     raw = calculate_cost(
         "openai",
@@ -545,8 +532,7 @@ def test_openai_chat_style_envelope_reads_cache_from_prompt_tokens_details():
 
 
 def test_explicit_zero_output_tokens_wins_over_stale_completion_tokens():
-    """Explicit ``output_tokens: 0`` beats a stale ``completion_tokens``;
-    the previous `or` fallback treated 0 as missing."""
+    """An explicit output_tokens of 0 must not fall back to completion_tokens."""
     out = calculate_cost(
         "openai",
         "gpt-4o-mini",
@@ -561,7 +547,6 @@ def test_explicit_zero_output_tokens_wins_over_stale_completion_tokens():
 
 
 def test_openai_gpt56_family_uses_verified_prices():
-    """Sol / Terra / Luna, both context tiers, from the published table."""
     expected = {
         "gpt-5.6-sol": (5.0, 30.0, 10.0, 45.0),
         "gpt-5.6-terra": (2.0, 12.0, 4.0, 18.0),
@@ -583,8 +568,7 @@ def test_openai_gpt56_family_uses_verified_prices():
 
 
 def test_sonnet_5_bills_the_launch_rate_until_the_cutover():
-    """Sonnet 5 ships at $2/$10 through 2026-08-31 and $3/$15 from 2026-09-01.
-    Ref: https://platform.claude.com/docs/en/about-claude/pricing"""
+    """Ref: https://platform.claude.com/docs/en/about-claude/pricing"""
     import datetime
 
     from core.inference.pricing import _launch_prices
@@ -608,7 +592,6 @@ def test_sonnet_5_bills_the_launch_rate_until_the_cutover():
 
 
 def test_fast_mode_multiplier_is_2x_for_the_supported_opus_models():
-    """Fast mode is Opus 5 and Opus 4.8 only, at $10/$50 against the $5/$25 base."""
     assert ANTHROPIC_FAST_MODE_MULT == 2.0
     for model in ("claude-opus-5", "claude-opus-4-8"):
         usage = {"input_tokens": 1_000_000, "output_tokens": 1_000_000, "speed": "fast"}

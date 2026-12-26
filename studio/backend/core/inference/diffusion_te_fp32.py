@@ -1,22 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""More exact prompt encoding from stored 16-bit encoder weights. FLUX.2 klein and Z-Image read Qwen3 hidden states
-whose residual stream carries ~16k outlier channels, so a bf16 encode moves the render off the fp32 one; most of it comes
-through the pad tokens. In both modes the embedding output is upcast, so residual, norms, RoPE and attention run in fp32,
-and each model's outputs go back to the stored dtype (Qwen-Image-2.1 takes its latent dtype from ``prompt_embeds``).
-
-``fp16``, the default for the encoder sizes in a family's ``te_fp16_weights``: the weights are held as fp16 (same size; bf16's 8 bits
-fit) and each GEMM is one fp16 ``W @ fp16(x)`` between the fused fp32 kernels of diffusion_te_fused. fp16 keeps 3 more bits of
-``x``, but overflows above 65504: a non-finite encode is redone in the stored dtype and the load stays there. An encoder that is
-offloaded in any way encodes in the stored dtype. UNSLOTH_DIFFUSION_TE_FP32=fp16 asks for it on
-every family flagged ``te_fp32_compute``.
-
-``fp32`` (UNSLOTH_DIFFUSION_TE_FP32=1, families flagged ``te_fp32_compute``): the reference implementation's precision.
-On CUDA ``W @ bf16(x) + W @ bf16(x - bf16(x))`` with fp32 output, else the weight is upcast per call; ~2.2x the encode.
-
-UNSLOTH_DIFFUSION_TE_FP32=0 encodes in the stored dtype. Only plain ``nn.Linear`` and ``nn.Conv1d`` are touched; install
-before offload hooks wrap them."""
+"""Runs text encoders in fp32 or fp16 from stored 16-bit weights; install before offload hooks."""
 
 from __future__ import annotations
 
@@ -26,7 +11,7 @@ from typing import Any, Optional
 
 TE_FP32_ENV = "UNSLOTH_DIFFUSION_TE_FP32"
 _MARK = "_unsloth_te_fp32"
-# The stored dtype outputs are handed back in; diffusion_te_select reads it for the layer states it records inside.
+# Stored dtype of the outputs; diffusion_te_select reads it for the layer states it records.
 OUTPUT_DTYPE_ATTR = "_unsloth_te_fp32_output_dtype"
 _TEXT_ENCODER_ATTRS = ("text_encoder", "text_encoder_2", "text_encoder_3", "text_encoder_4")
 _TRUE = ("1", "true", "yes", "on")
@@ -36,7 +21,6 @@ MODE_FP16 = "fp16"
 
 
 def te_compute_mode(family: Any) -> Optional[str]:
-    """``fp16``, ``fp32`` or None (the stored dtype) for this family; the switch wins over the family default."""
     raw = (os.environ.get(TE_FP32_ENV) or "").strip().lower()
     if raw in _FALSE or family is None:
         return None
@@ -52,8 +36,6 @@ def _fp16_by_request() -> bool:
 
 
 def _measured(encoder: Any, family: Any) -> bool:
-    """Whether ``fp16`` is this encoder's default: a family may ship several sizes, and only some are measured. Cards
-    without bf16 (T4, RTX 20) load fp16 weights and stay as they were."""
     import torch
 
     if getattr(encoder, "dtype", None) != torch.bfloat16:
@@ -67,7 +49,6 @@ _SPLIT_OK: dict = {}
 
 
 def _split_supported(device: Any, dtype: Any = None) -> bool:
-    """Whether this device has a ``dtype`` (bf16) GEMM with fp32 output."""
     import torch
 
     dtype = dtype or torch.bfloat16
@@ -97,7 +78,7 @@ def split_bf16_linear(
     bias: Any = None,
     mm: Any = None,
 ) -> Any:
-    """fp32 ``x @ weight.T + bias`` from a bf16 ``weight``; ``mm`` is injectable for CPU tests."""
+    """fp32 ``x @ weight.T + bias``: x is split into two bf16 parts, hi + lo."""
     mm = mm or _mm_fp32
     x = x.float()
     shape = x.shape
@@ -123,8 +104,6 @@ def _fp32_linear_forward(self: Any, x: Any) -> Any:
 
 
 class _Fp16State:
-    """Shared by one encoder's patched modules."""
-
     def __init__(
         self,
         stored: Any,
@@ -136,10 +115,12 @@ class _Fp16State:
         self.logger = logger
         self.off = False  # overflowed: the stored dtype for the rest of the load
         self.unsupported = False  # as of the running encode: a card without the GEMM, or the host
-        self.last: Any = None  # newest decoder layer output
-        self.mask: Any = None  # diffusion_te_fused: the running encode's mask and its additive form
-        self.fused = 0  # layers run by diffusion_te_fused
-        self.checked = False  # its kernels passed on this card
+        self.offloaded = False
+        self.last: Any = None
+        self.mask: Any = None
+        self.fused = 0
+        self.checked = False
+        self.told = False
 
     def as_stored(self) -> bool:
         return self.off or self.unsupported
@@ -152,16 +133,23 @@ def _look_up_placement(encoder: Any, state: _Fp16State) -> None:
 
     if not state.off and not ready(state):
         state.off = True
-    # Only an encoder that stays on the card. A group offload brings the weights during the encode, a whole-module one
-    # (``_hf_hook``: every 8 and 12 GB card) before it: both would be converted for every prompt, beside the stored copy.
-    state.unsupported = getattr(encoder, "_hf_hook", None) is not None or not all(
-        _split_supported(d, torch.float16) for d in {m.weight.device for m in state.linears}
+    devices = {m.weight.device for m in state.linears}
+    whole = getattr(encoder, "_hf_hook", None)
+    card = getattr(whole, "execution_device", None)
+    if whole is None and any(d.type == "cpu" for d in devices):
+        from .diffusion_memory import _offload_groups
+        card = next((g.onload_device for g in _offload_groups(encoder)), None)
+    state.offloaded = whole is not None or card is not None
+    if card is not None:
+        # Hooks bring host weights to the card before their matmul.
+        devices = {torch.device(card) if d.type == "cpu" else d for d in devices}
+    state.unsupported = (whole is not None and card is None) or not all(
+        _split_supported(d, torch.float16) for d in devices
     )
 
 
 def te_compute_tag(pipe: Any) -> Optional[str]:
-    """What the next encode computes in when that is not the stored dtype: part of the persistent cache's key."""
-    # Asked of the encoders, not of the pipeline: a second pipeline over the same encoder computes the same.
+    """Part of the persistent cache's key."""
     for attr in _TEXT_ENCODER_ATTRS:
         enc = getattr(pipe, attr, None)
         if not getattr(enc, _MARK, None):
@@ -175,20 +163,30 @@ def te_compute_tag(pipe: Any) -> Optional[str]:
     return None
 
 
+def _stays_on_card(module: Any, state: _Fp16State) -> bool:
+    if not state.offloaded:
+        return True
+    try:
+        from diffusers.hooks import group_offloading as go
+        hook = module._diffusers_hook.get_hook(go._GROUP_OFFLOADING)
+        return bool(hook.group._unsloth_resident) and "_unsloth_repin_range" not in vars(hook.group)
+    except Exception:  # noqa: BLE001 - no group of its own, or one that streams
+        return False
+
+
 def _hold_as_fp16(module: Any) -> Any:
-    """The weight as fp16 from here on. Never in its own memory: a cast-cache write or an idle host copy may still be
-    reading the stored values; the freed block serves the next weight."""
+    """Never converts in place: a cast-cache write or idle host copy may still read the stored values."""
     import torch
 
     with torch.inference_mode(False), torch.no_grad():
         half = module.weight.data.to(torch.float16)
-        if module._unsloth_te_fp16_hold:
+        if module._unsloth_te_fp16_hold and _stays_on_card(module, module._unsloth_te_fp16_state):
             module.weight.data = half
     return half
 
 
 def _stored_weight(module: Any, stored: Any) -> Any:
-    """The weight in the stored dtype. fp16 holds bf16's 8 bits; below 2**-14 a held weight is off by at most 2**-25."""
+    """Below 2**-14 a held fp16 weight is off by at most 2**-25."""
     return module.weight.to(stored)
 
 
@@ -203,7 +201,7 @@ def _fp16_linear_forward(self: Any, x: Any) -> Any:
         weight = _hold_as_fp16(self)
     bias = self.bias.to(torch.float16) if self.bias is not None else None
     out = F.linear(x.to(torch.float16), weight, bias)
-    # A stock layer (a KV cache, per-row positions) runs in fp32 around it, and attention wants one dtype.
+    # A stock layer runs in fp32 around it, and attention wants one dtype.
     return out.float() if x.dtype == torch.float32 else out
 
 
@@ -232,13 +230,19 @@ def _fp16_guarded_forward(self: Any, *args: Any, **kwargs: Any) -> Any:
     forward = self._unsloth_te_fp16_inner_forward
     _look_up_placement(self, state)
     if state.as_stored():
+        if state.unsupported and not state.told and state.logger is not None:
+            state.logger.info(
+                "diffusion.text_encoder: its weights reach no card with fp16 GEMMs; this prompt encodes in %s",
+                str(state.stored).replace("torch.", ""),
+            )
+        state.told = state.told or state.unsupported
         return forward(*args, **kwargs)
     from .diffusion_speed import fp32_out_gemm_scope
 
     try:
-        # The speed profile turns fp16 accumulation on after the first image: later prompts would lose the precision.
+        # The speed profile turns on fp16 accumulation after the first image; later prompts would lose precision.
         with fp32_out_gemm_scope(torch.float16):
-            kwargs.setdefault("use_cache", False)  # nobody reads the cache of one prompt encode
+            kwargs.setdefault("use_cache", False)
             out = forward(*args, **kwargs)
         if state.last is None or bool(torch.isfinite(state.last).all()):
             return out
@@ -268,8 +272,6 @@ def _cast_floats(
     dtype: Any,
     done: Optional[dict] = None,
 ) -> Any:
-    """``value`` with every fp32 tensor in it cast to ``dtype`` (tensors, tuples / lists, ModelOutput dicts). A tensor
-    that occurs twice is cast once, and a dict lets go of each hidden state as soon as it is cast."""
     import torch
 
     done = {} if done is None else done
@@ -310,8 +312,7 @@ def _fp32_conv_forward(self: Any, x: Any) -> Any:
 
 
 def _fp32_conv_parent_forward(self: Any, *args: Any, **kwargs: Any) -> Any:
-    """Parent forward reads ``conv.weight`` directly, bypassing the child's forward patch. Swaps ``.data`` so the
-    Parameter objects stay the ones group offloading keys its pinned copies on."""
+    """The parent reads ``conv.weight`` directly; swap ``.data``, as group offloading keys on the Parameters."""
     import torch
 
     swapped = []
@@ -338,9 +339,7 @@ def _eligible_linear(module: Any, cls: Any = None) -> bool:
     ):  # isinstance would also patch LoRA / quantised / GGUF subclasses
         return False
     w = getattr(module, "weight", None)
-    if (
-        not isinstance(w, torch.Tensor) or type(w.data) is not torch.Tensor
-    ):  # torchao / fp8 tensor subclasses
+    if not isinstance(w, torch.Tensor) or type(w.data) is not torch.Tensor:
         return False
     return w.dtype in (torch.bfloat16, torch.float16)
 
@@ -351,7 +350,6 @@ def install_te_fp32(
     logger: Any = None,
     device: Any = None,
 ) -> int:
-    """Returns the number of GEMMs switched (0 = left alone). Idempotent."""
     if text_encoder is None or getattr(text_encoder, _MARK, None):
         return int(getattr(text_encoder, _MARK, 0) or 0)
     try:
@@ -369,7 +367,7 @@ def install_te_fp32(
         for m in text_encoder.modules()
         if m is text_encoder or (PreTrainedModel and isinstance(m, PreTrainedModel))
     ]
-    # A tower without the token embedding (Qwen3-VL's vision model) keeps its bf16 path: its norms would see fp32.
+    # A tower without the token embedding keeps its bf16 path: its norms would see fp32.
     towers = [m for m in models if not any(sub is embed for sub in m.modules())]
     skip = {id(sub) for tower in towers for sub in tower.modules()}
     linears = [m for m in text_encoder.modules() if id(m) not in skip and _eligible_linear(m)]
@@ -418,7 +416,6 @@ def install_te_fp32(
         parent._unsloth_te_fp32_parent_forward = parent.forward
         parent.forward = types.MethodType(_fp32_conv_parent_forward, parent)
     embed.register_forward_hook(_upcast_output if state is None else _fp16_upcast_hook(state))
-    # Each model entry point hands its outputs back in the stored dtype; inside, the residual stream stays fp32.
     restore = _restore_dtype_hook(stored)
     for m in models:
         if id(m) not in skip:
@@ -440,7 +437,6 @@ def apply_te_fp32(
     device: Any = None,
     logger: Any = None,
 ) -> dict:
-    """Never raises. ``device``: where the encoder will run."""
     if pipe is None:
         return {"skipped": "no pipeline"}
     mode = te_compute_mode(family)

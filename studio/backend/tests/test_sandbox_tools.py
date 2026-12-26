@@ -1693,10 +1693,6 @@ class TestNetworkTargetResolution:
 
 
 class TestNetworkImportAliases:
-    """The screen resolves the callee through import aliases, as the shell-exec half of the same
-    analyzer already does. `import urllib.request as u; u.urlopen("http://attacker/")` matched no
-    network prefix, so a hardcoded attacker host was neither refused nor raised for approval."""
-
     @pytest.mark.parametrize(
         "code",
         [
@@ -1756,8 +1752,7 @@ class TestNetworkImportAliases:
 
 
 class TestUnreadableNetworkHost:
-    """A host this screen cannot resolve is treated as untrusted. It reaches the same places a
-    literal does, and the python tool is not screened again anywhere downstream."""
+    """The python tool is not screened again downstream, so unresolved hosts are untrusted."""
 
     @pytest.mark.parametrize(
         "code",
@@ -2310,9 +2305,7 @@ class TestAliasResolutionOnlyEverAddsCandidates:
 
 
 class TestRequestWrapperMustProveItsCallee:
-    """`urlopen(Request(url))` is read one call further in, which is only sound once the callee is
-    known to be `urllib.request.Request`. Any callee merely SPELLED `Request` can return a
-    different URL than the one the screen reads."""
+    """Any callee merely spelled `Request` can return a different URL than the screen reads."""
 
     @pytest.mark.parametrize(
         "code",
@@ -2429,10 +2422,6 @@ class TestRequestWrapperMustProveItsCallee:
 
 
 class TestStarImportedNetworkFunctions:
-    """A star import binds the same bare callee an explicit `from X import f` does, under no name
-    the screen can enumerate, so the callee is resolved against the star-imported modules. Without
-    that, writing `*` where the function name would go was enough to skip the screen entirely."""
-
     @pytest.mark.parametrize(
         "code",
         [
@@ -2528,9 +2517,7 @@ class TestStarImportedNetworkFunctions:
 
 
 class TestNameHoldingSeveralValues:
-    """A name is checked against every literal it can hold. Reading only the newest binding would
-    let `if f: url = evil` / `else: url = allowed` / `get(url)` through on the allowed spelling,
-    while collapsing any reassignment to unreadable refused two allowlisted endpoints in a row."""
+    """A name is checked against every literal it can hold, not only the newest binding."""
 
     def test_two_allowlisted_literals_in_sequence_allowed(self):
         _ok(
@@ -2755,6 +2742,15 @@ class TestSandboxEnvIsolation:
         for key in self._SECRET_KEYS:
             assert key not in env, f"parent env var {key!r} leaked into sandbox env"
 
+    _TORCH_SAFETY_ENV = (
+        "ONEDNN_MAX_CPU_ISA",
+        "DNNL_MAX_CPU_ISA",
+        "GPU_PINNED_MIN_XFER_SIZE",
+        "UNSLOTH_ROCM_PIN_COPIES",
+        "PAL_DISABLE_SDMA",
+        "AMD_SERIALIZE_COPY",
+    )
+
     def test_sandbox_env_is_minimal_whitelist(self, monkeypatch, tmp_path):
         from core.inference.tools import _build_safe_env
 
@@ -2782,12 +2778,30 @@ class TestSandboxEnvIsolation:
             "TMP",
             "HOMEDRIVE",  # Windows only; Path.home() at the workdir, never inherited
             "HOMEPATH",
+            *self._TORCH_SAFETY_ENV,  # only when Studio or the user set them
         }
         extras = set(env.keys()) - allowed
         assert not extras, f"sandbox env added unexpected keys: {extras}"
         assert env["MPLBACKEND"] == "Agg"
         assert env["PYTHONPATH"].endswith("sandbox_site")
         assert "leak-me" not in env["PYTHONPATH"]
+
+    @pytest.mark.parametrize("platform", ["win32", "linux"])
+    @pytest.mark.parametrize("name", _TORCH_SAFETY_ENV)
+    def test_a_tool_call_keeps_the_settings_that_keep_torch_right(
+        self, monkeypatch, tmp_path, name, platform
+    ):
+        """Studio sets them where torch would crash or read wrong bytes; a value the user set arrives as it is."""
+        import core.inference.tools as tools_mod
+
+        for other in self._TORCH_SAFETY_ENV:
+            monkeypatch.delenv(other, raising = False)
+        monkeypatch.setattr(sys, "platform", platform)
+        monkeypatch.setattr(tools_mod.shutil, "which", lambda *a, **k: None)
+        unset = tools_mod._build_safe_env(str(tmp_path))
+        assert not set(self._TORCH_SAFETY_ENV) & set(unset)
+        monkeypatch.setenv(name, "the user's")
+        assert tools_mod._build_safe_env(str(tmp_path)) == {**unset, name: "the user's"}
 
     def _trusted_git_bash(
         self,
@@ -2965,18 +2979,19 @@ class TestSandboxEnvIsolation:
     def test_the_scratch_dir_does_not_spend_a_path_segment(self, tmp_path):
         """Scratch dir adds no path segment, so a deeper result still gets an artifact card."""
         from core.inference.tools import (
+            _MAX_SANDBOX_PATH_SEGMENTS,
             _SANDBOX_TEMP_DIRNAME,
             _sandbox_temp_dir,
             _snapshot_workdir_files,
         )
 
+        folders = "/".join("abcdefghijklmnopqrstuvwxyz"[: _MAX_SANDBOX_PATH_SEGMENTS - 1])
         scratch = Path(_sandbox_temp_dir(str(tmp_path)))
-        (scratch / "a/b/c").mkdir(parents = True)
-        (scratch / "a/b/c/result.csv").write_bytes(b"x")
-        (scratch / "a/b/c/d").mkdir()
-        (scratch / "a/b/c/d/toodeep.csv").write_bytes(b"x")
+        (scratch / folders / "more").mkdir(parents = True)
+        (scratch / folders / "result.csv").write_bytes(b"x")
+        (scratch / folders / "more/toodeep.csv").write_bytes(b"x")
         assert sorted(_snapshot_workdir_files(str(tmp_path))) == [
-            f"{_SANDBOX_TEMP_DIRNAME}/a/b/c/result.csv"
+            f"{_SANDBOX_TEMP_DIRNAME}/{folders}/result.csv"
         ]
 
     def test_scratch_files_are_still_offered_as_artifacts(self, tmp_path):
@@ -2994,8 +3009,6 @@ class TestSandboxEnvIsolation:
         ]
 
     def test_dependency_trees_do_not_spend_the_walk(self, tmp_path):
-        """node_modules, __pycache__ and a virtualenv are not walked: a big one used up the file budget and a file the
-        call wrote beside it got no download row."""
         from core.inference.tools import _MAX_SNAPSHOT_FILES, _snapshot_workdir_files
 
         deps = tmp_path / "node_modules" / "pkg"
@@ -3081,8 +3094,7 @@ class TestSandboxEnvIsolation:
         assert str(evil / "Git" / "cmd") not in env["PATH"].split(os.pathsep)
 
     def test_canonical_git_dir_appended(self, monkeypatch, tmp_path):
-        """The PATH entry is the realpath of the trusted dir, not a junction
-        alias, so it cannot be retargeted after the trust check."""
+        """The PATH entry is the realpath, so a junction cannot be retargeted after the trust check."""
         _build_safe_env, tools_mod = _shared_setup_1(monkeypatch)
         real_prog = tmp_path / "Program Files"
         real_git = real_prog / "Git" / "cmd"
@@ -3151,8 +3163,7 @@ class TestSandboxEnvIsolation:
         assert str(shim) not in parts
 
     def test_program_roots_fails_closed_without_known_folder_api(self, monkeypatch):
-        """Without the known-folder API no roots are trusted: env vars like %SystemDrive% can be
-        overridden."""
+        """Env vars like %SystemDrive% can be overridden, so they are not trusted."""
         import ctypes
 
         import core.inference.tools as tools_mod
@@ -3237,9 +3248,6 @@ class TestMaxBodyDefault:
 
 
 class TestBashBlocklistPosition:
-    """The blocklist must fire at command position only, so args like
-    `grep -r curl .` and `echo source` are not falsely rejected."""
-
     @staticmethod
     def _find():
         from core.inference.tools import _find_blocked_commands
@@ -3781,8 +3789,7 @@ class TestBashBlocklistPosition:
         assert "rm" in self._find()("POSIXLY_CORRECT=1 sed '1e rm -f victim' input --sandbox")
         assert self._find()("sed -n '1,3p' input --sandbox") == set()
         assert self._find()("sed 's/a/b/g' input --posix") == set()
-        # `--` ends option parsing, so a --sandbox behind it is an input
-        # FILENAME: the mode never turns on and the payload runs for real.
+        # `--` ends option parsing, so a later --sandbox is a filename and the payload runs.
         assert "rm" in self._find()("sed -- '1e rm -f victim' input --sandbox")
         assert "rm" in self._find()("sed '1e rm -f victim' -- input --sandbox")
         assert "rm" in self._find()("sed -e '1e rm -f victim' -- input --sandbox")
@@ -4274,8 +4281,7 @@ class TestEscapedNewlineIsNotACommandBoundary:
             pytest.param(
                 "(echo hi)#c \\\nrm -rf victim", "rm", id = "hash_after_a_subshell_close_is_a_comment"
             ),
-            # A case PATTERN closes with an unbalanced `)`, so it must not end the substitution.
-            # Checked against bash 5.2.21: this deletes the file.
+            # A case pattern's unbalanced `)` must not end the substitution.
             pytest.param(
                 'echo "$(case x in x) echo hi;; esac; echo ok # comment \\\nrm -f victim\n)"',
                 "rm",
@@ -4305,9 +4311,7 @@ class TestEscapedNewlineIsNotACommandBoundary:
 
 
 class TestBashBlocklistNewlineCommandPosition:
-    """bash starts a new command at a line break, so the first word of every line is command
-    position. shlex reads a newline as whitespace, which left the second line in argument position
-    and `echo hi\\nA=1 rsync -a ./ u@h:/tmp` came back with nothing blocked at all."""
+    """shlex reads a newline as whitespace, but bash starts a new command there."""
 
     @staticmethod
     def _find():
@@ -4853,9 +4857,6 @@ class TestHfUploadEnvAndSecretLeakBlock:
 
 
 class TestARebindingByAnImportOrAWalrusIsBelieved:
-    """Two shapes that rebind a name but were never recorded as shadows, so a stale network
-    candidate outlived them and refused calls that reach nothing of the sort."""
-
     @pytest.mark.parametrize(
         "code",
         [
@@ -4917,9 +4918,6 @@ class TestARebindingByAnImportOrAWalrusIsBelieved:
 
 
 class TestAnAssignmentCarriesTheFunctionToo:
-    """An assignment carried the network MODULE it named but not the network FUNCTION, so it shed
-    the alias and recorded the target as shadowed, leaving the later call with no candidate."""
-
     @pytest.mark.parametrize(
         "code",
         [
@@ -4971,9 +4969,7 @@ class TestAnAssignmentCarriesTheFunctionToo:
 
 
 class TestWhitespaceCannotHideTheHost:
-    """The client strips leading whitespace before it parses the URL, so a space in front of the
-    scheme is not a different destination. Checked against requests 2.34.2: `" https://x/y"` is
-    prepared as `https://x/y` and really is fetched."""
+    """requests strips leading whitespace, so it still fetches the URL."""
 
     @pytest.mark.parametrize(
         "raw",
@@ -5021,9 +5017,7 @@ class TestWhitespaceCannotHideTheHost:
 
 
 class TestUrllib3RequestCarriesItsDestinationSecond:
-    """`urllib3.request(method, url, ...)` matches the broad `urllib3.` prefix but had no
-    destination signature, so the fallback read argument 0, the method, and never looked at the
-    URL. Signature checked against the installed urllib3 2.8.0."""
+    """`urllib3.request(method, url)` carries its destination in argument 1."""
 
     @pytest.mark.parametrize(
         "code",

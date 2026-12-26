@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep Tauri repair helpers from mixing package versions, and keep each desktop bundle carrying
-only the installer it can actually run."""
-
 import json
 from pathlib import Path
 
@@ -18,7 +15,6 @@ def _resources(config_name: str) -> dict:
 
 
 def _bundled_resources(platform: str) -> dict:
-    # Tauri merges tauri.<platform>.conf.json over tauri.conf.json for the target being built.
     merged = dict(_resources("tauri.conf.json"))
     merged.update(_resources(f"tauri.{platform}.conf.json"))
     return merged
@@ -40,7 +36,7 @@ def test_tauri_never_overlays_install_python_stack() -> None:
 
 
 def test_each_bundle_ships_only_the_installer_it_runs() -> None:
-    # Each bundle ships only its platform's installer; the unused script tripped antivirus heuristics.
+    # The unused installer script tripped antivirus heuristics.
     assert _bundled_resources("windows") == {"../../install.ps1": "install.ps1"}
     assert _bundled_resources("linux") == {"../../install.sh": "install.sh"}
     assert _bundled_resources("macos") == {"../../install.sh": "install.sh"}
@@ -74,4 +70,12 @@ def test_uninstall_deletes_models_only_when_ticked_and_never_on_update() -> None
     assert (
         "BM_SETCHECK"
         not in template.split("Function un.ConfirmShow", 1)[1].split("FunctionEnd", 1)[0]
+    )
+
+
+def test_winget_can_uninstall_without_a_window() -> None:
+    installer = (TAURI / "windows/installer.nsi").read_text(encoding = "utf-8")
+    assert (
+        'WriteRegStr SHCTX "${UNINSTKEY}" "QuietUninstallString" '
+        '"$\\"$INSTDIR\\uninstall.exe$\\" /S"' in installer
     )

@@ -191,7 +191,7 @@ test("archived video rows reuse still posters", () => {
 
 test("a poster the renderer cannot decode falls back to the slate", () => {
   const page = source("../src/features/video/video-page.tsx");
-  // A cached undecodable blob short-circuits later attempts, so onError must drop it AND mark the clip.
+  // A cached undecodable blob short-circuits retries, so onError must drop and mark it.
   const strip = between(
     page,
     "{/* In-progress generation: a placeholder tile",
@@ -212,17 +212,15 @@ test("an empty thumbnail response is a failed attempt, not a blank poster", () =
     "export async function fetchGalleryVideoThumbnail",
     "/** Server-side transcode",
   );
-  // A zero-byte blob caches a tile that never renders and never pressures the LRU.
   assert.ok(helper.includes("blob.size === 0"));
   assert.ok(helper.indexOf("blob.size === 0") < helper.indexOf("URL.createObjectURL(blob)"));
 });
 
 test("the poster budget still binds after cards leave the strip", () => {
   const page = source("../src/features/video/video-page.tsx");
-  // prune() must also run when every visible card is cached.
   const observer = between(page, "const stripRef = useRef", "// The preview player is what");
   assert.ok(observer.includes("if (left) pruneThumbnails();"));
-  // A card dropped by list replacement gets no observer entry, so its id would pin its blob forever.
+  // A card dropped by list replacement gets no observer entry and would pin its blob.
   assert.ok(observer.includes("const listed = new Set(videos.map((v) => v.id));"));
   assert.ok(observer.includes("visibleThumbnailIds.current.delete(id)"));
   assert.ok(observer.includes("if (stranded) pruneThumbnails();"));
@@ -231,7 +229,6 @@ test("the poster budget still binds after cards leave the strip", () => {
 test("eviction spares the selected clip and the poster it just fetched", () => {
   const page = source("../src/features/video/video-page.tsx");
   const keep = between(page, "const protectedThumbnailIds", "}, []);");
-  // The playing clip's card can be far off the strip, making it the coldest entry.
   assert.ok(keep.includes("if (galleryCache.selectedId) keep.add(galleryCache.selectedId);"));
   assert.ok(keep.includes("if (extra) keep.add(extra);"));
   // An over-budget poster would otherwise evict every neighbour before itself.
@@ -242,7 +239,7 @@ test("eviction spares the selected clip and the poster it just fetched", () => {
 test("clearing the gallery drops poster requests still in flight", () => {
   const page = source("../src/features/video/video-page.tsx");
   const clear = between(page, "const handleClearAll", "setClearingGallery(false)");
-  // A regenerated id joining a promise from the old epoch would strand the card on a spinner.
+  // A regenerated id joining an old-epoch promise would strand the card on a spinner.
   assert.ok(clear.includes("galleryCache.thumbnailInflight.clear();"));
 });
 

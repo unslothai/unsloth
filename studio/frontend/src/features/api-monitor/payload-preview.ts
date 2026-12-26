@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Split out of api-monitor-page.tsx so it runs under `node --test`.
-
 export const PAYLOAD_PREVIEW_CHARS = 12_000;
-// Above this a full render stalls the page; Copy still has the whole body.
 export const PAYLOAD_SHOW_ALL_MAX_CHARS = 1_000_000;
 
 const ENDS_IN_HIGH_SURROGATE = /[\uD800-\uDBFF]$/;
 const STARTS_WITH_LOW_SURROGATE = /^[\uDC00-\uDFFF]/;
 
-// Keeps head and tail like SGLang's request log: a head-only cut hid the turn being answered.
+// A head-only cut hides the latest turn.
 export function payloadPreview(
   body: string,
   limit: number = PAYLOAD_PREVIEW_CHARS,
