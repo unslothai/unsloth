@@ -108,11 +108,12 @@ def test_catalog_preview_confirm_and_second_review_are_session_bound(runtime_cli
     # Fixture supplies a prepared non-executable review; no worker/probe is run.
     stored, _, records = jobs._snapshot()
     record = records["jobs"][job_id]
+    synthetic_root = str((tmp_path / "synthetic" / "instance").resolve())
     record.update(phase = "awaiting_approval", sequence = 5,
-                  review = dict(canonical_root = "C:/synthetic/instance", relative_executable = "bin/llama-server.exe", bundle_digest = "a" * 64))
+                  review = dict(canonical_root = synthetic_root, relative_executable = "bin/llama-server.exe", bundle_digest = "a" * 64))
     jobs._write(stored, records)
     status = runtime_client.get(base + "/" + job_id, headers = headers).json()
-    assert status["review"]["canonical_root"] == "C:/synthetic/instance"
+    assert status["review"]["canonical_root"] == synthetic_root
     reference = status["approval_reference"]
     assert runtime_client.get(base + "/" + job_id, headers = headers).json()["approval_reference"] == reference
     sanitized = runtime_client.get(base + "/" + job_id, headers = other).json()

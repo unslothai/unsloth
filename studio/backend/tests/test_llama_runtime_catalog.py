@@ -168,7 +168,7 @@ def test_catalog_rejects_duplicate_json_keys_and_unknown_fields():
 
 def test_bundled_catalog_is_explicitly_packaged_in_studio():
     from pathlib import Path
-    import tomllib
+    tomllib = pytest.importorskip("tomllib")
 
     root = Path(__file__).resolve().parents[3]
     config = tomllib.loads((root / "pyproject.toml").read_text(encoding = "utf-8"))
