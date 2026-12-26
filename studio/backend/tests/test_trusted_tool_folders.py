@@ -141,9 +141,8 @@ def test_a_folder_past_the_approved_call_cap_is_granted(folder):
     for index in range(os_sandbox._APPROVED_FOLDER_SCAN_LIMIT + 1):
         (folder / f"f{index}.txt").touch()
     assert os_sandbox.trusted_tool_folder_roots() == (os.path.realpath(folder),)
-    # A folder one approved call names keeps the smaller cap.
+    # Past the approved cap, this counts as holding a credential.
     assert os_sandbox._holds_a_nested_credential(str(folder)) is True
-    # Still checked to the last entry.
     (folder / "deep" / "er").mkdir(parents = True)
     (folder / "deep" / "er" / ".env").write_text("KEY=x")
     assert os_sandbox.trusted_tool_folder_roots() == ()

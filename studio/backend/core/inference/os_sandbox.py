@@ -735,10 +735,8 @@ def trusted_tool_folder_roots() -> tuple[str, ...]:
     return grantable_trusted_roots(folders)
 
 
-# A folder the owner saved: a whole project or tool checkout, rescanned at every launch.
 _TRUSTED_FOLDER_SCAN_LIMIT = 100_000
 _TRUSTED_FOLDER_SCAN_SECONDS = 10.0
-# A folder one approved call names.
 _APPROVED_FOLDER_SCAN_LIMIT = 5000
 
 
@@ -768,7 +766,7 @@ def overlaps_studio_state(path: str, state = None) -> bool:
 
 
 class _TreeRefused(Exception):
-    """The tree could not be checked whole; the message completes "it ..."."""
+    """Message completes "it ..."."""
 
 
 def _shown(path: str, folder: str) -> str:
@@ -782,7 +780,6 @@ def _tree_rows(
     limit: int,
     seconds: "float | None" = None,
 ) -> tuple:
-    """(path, name, link target, nlink) of every entry; scandir, not walk."""
     rows = []
     pending = [folder]
     deadline = None if seconds is None else time.monotonic() + seconds
@@ -827,14 +824,12 @@ def _tree_rows(
 
 
 def _tree_fingerprint(folder: str) -> "tuple | None":
-    """None past the cap for an approved call's folder, or if a part is unreadable."""
     try:
         return _tree_rows(folder, _APPROVED_FOLDER_SCAN_LIMIT)
     except _TreeRefused:
         return None
 
 
-# folder -> (what the text checks read, rows they passed): those checks dominate every rescan.
 _clean_tree_rows: "dict[str, tuple[tuple, frozenset]]" = {}
 
 
@@ -843,7 +838,6 @@ def _credential_rows(
     rows: tuple,
     limit: int = 1,
 ) -> "list[tuple[str, str]]":
-    """Up to *limit* (path, what it is) that keep the tree from being granted whole."""
     from . import tools
     from .tool_path_approval import _CREDENTIAL_BASENAMES as approval_names
     from .tool_path_approval import (
@@ -864,7 +858,6 @@ def _credential_rows(
             passed.append(row)
             continue
         path, name, target, nlink = row
-        # A named folder stands for what is inside it.
         if any(path.startswith(parent + os.sep) for parent, _ in found):
             continue
         if (
@@ -896,7 +889,6 @@ def _holds_a_nested_credential(folder: str) -> bool:
 
 
 def trusted_folder_problem(folder: str, shown: int = 1) -> "str | None":
-    """Why a saved folder may not be granted whole, completing "it ...", naming up to *shown* entries."""
     try:
         rows = _tree_rows(folder, _TRUSTED_FOLDER_SCAN_LIMIT, _TRUSTED_FOLDER_SCAN_SECONDS)
     except _TreeRefused as exc:

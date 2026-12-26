@@ -37,7 +37,6 @@ def trusted_tool_folders_for_caller() -> tuple[str, ...]:
     return tuple(_stored())
 
 
-# Entries a refusal names, so a folder with several is not fixed one save at a time.
 _NAMED_ENTRIES = 5
 
 
