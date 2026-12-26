@@ -383,6 +383,7 @@ function SettingsButton() {
           type="button"
           aria-label={label}
           aria-pressed={open}
+          data-settings-button=""
           onClick={() => setOpen(!open)}
           className={HEADER_CIRCLE}
         >
@@ -743,6 +744,8 @@ export const TOOL_STRIP_PANE =
 export const CREATE_PANEL_BODY = `${EVEN_LABELS} min-w-0 overflow-x-hidden pl-(--create-panel-pad) pr-[calc(var(--create-panel-pad)-var(--classic-scrollbar-width,0px))] -mt-px pb-6`;
 
 const MAIN_MIN = 440;
+// Below this the panel lies over the page (@max-[56rem]).
+const OVER_REM = 56;
 
 export function CreatePanel({
   kind,
@@ -766,13 +769,19 @@ export function CreatePanel({
   const rail = useMediaRailWidth(kind);
   const ref = useRef<HTMLElement>(null);
   const [cap, setCap] = useState(rail.max);
+  const [over, setOver] = useState(false);
   useLayoutEffect(() => {
     const row = ref.current?.parentElement;
     if (!row) return;
-    const update = () =>
+    const update = () => {
       setCap(
         Math.max(MEDIA_RAIL_WIDTH_MIN, row.clientWidth / rail.scale - MAIN_MIN),
       );
+      const rem = Number.parseFloat(
+        getComputedStyle(document.documentElement).fontSize,
+      );
+      setOver(row.clientWidth < OVER_REM * rem);
+    };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(row);
@@ -786,6 +795,30 @@ export function CreatePanel({
     page.style.setProperty("--create-panel-cap", `${max * rail.scale}px`);
     return () => void page.style.removeProperty("--create-panel-cap");
   }, [open, max, rail.scale]);
+  const covering = open && over;
+  useEffect(() => {
+    const panel = ref.current;
+    if (!panel || !covering) return;
+    const from = document.activeElement;
+    const behind = [...(panel.parentElement?.children ?? [])].filter(
+      (element) => element !== panel && !element.matches("[data-scrim]"),
+    );
+    for (const element of behind) element.setAttribute("inert", "");
+    panel.focus();
+    return () => {
+      for (const element of behind) element.removeAttribute("inert");
+      const now = document.activeElement;
+      // A hidden element can still hold the focus here.
+      if (now !== document.body && !panel.contains(now)) return;
+      const back =
+        from instanceof HTMLElement && from.isConnected && from !== document.body
+          ? from
+          : panel
+              .closest(`[${MEDIA_RAIL_ROOT_ATTR}]`)
+              ?.querySelector<HTMLElement>("[data-settings-button]");
+      back?.focus();
+    };
+  }, [covering]);
   const fades = useScrollFades();
   return (
     <>
@@ -793,6 +826,7 @@ export function CreatePanel({
         <button
           type="button"
           tabIndex={-1}
+          data-scrim=""
           aria-label="Close settings"
           onClick={() => setOpen(false)}
           className="absolute inset-0 z-50 hidden cursor-default bg-black/40 @max-[56rem]:block"
@@ -801,6 +835,14 @@ export function CreatePanel({
       <aside
         ref={ref}
         aria-label={title}
+        tabIndex={covering ? -1 : undefined}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || event.defaultPrevented || !covering)
+            return;
+          if (!event.currentTarget.contains(event.target as Node)) return;
+          event.preventDefault();
+          setOpen(false);
+        }}
         data-tour={tour}
         data-testid="create-panel"
         hidden={!open}
@@ -809,7 +851,7 @@ export function CreatePanel({
           marginTop: "calc(-1*var(--create-top))",
         }}
         className={cn(
-          "run-settings-neutral hint-on-hover relative z-50 w-[var(--media-rail-width,376px)] shrink-0 border-l border-panel-edge bg-panel-surface font-heading text-panel-surface-fg",
+          "run-settings-neutral hint-on-hover relative z-50 outline-none w-[var(--media-rail-width,376px)] shrink-0 border-l border-panel-edge bg-panel-surface font-heading text-panel-surface-fg",
           "@max-[56rem]:absolute @max-[56rem]:inset-y-0 @max-[56rem]:right-0 @max-[56rem]:shadow-2xl",
           "@max-[44rem]:w-[min(calc(24rem*var(--ui-space-scale,1)),90%)] @max-[44rem]:!max-w-none",
           open ? "flex flex-col" : "hidden",
