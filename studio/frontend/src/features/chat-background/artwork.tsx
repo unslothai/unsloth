@@ -35,7 +35,11 @@ function bakeInWorker(job: BlurJob, signal: AbortSignal): Promise<Blob | null> {
 		worker.onerror = cancel;
 		worker.onmessage = ({ data }: MessageEvent<Blob | null>) => finish(data);
 		// Copied, not transferred: WebKitGTK 2.50 hands a transferred picture over empty when it paints on the GPU.
-		worker.postMessage(job);
+		try {
+			worker.postMessage(job);
+		} catch {
+			cancel();
+		}
 		job.image.close();
 	});
 }
