@@ -4035,12 +4035,14 @@ export function ChatPage({
   }, [activeThreadId, setIncognito, view]);
   // Studio can open on a temporary chat, and only an address of its own leads back to it.
   const openedRef = useRef(false);
+  const addressPendingRef = useRef(false);
   useEffect(() => {
     if (!active || openedRef.current) return;
     openedRef.current = true;
-    const { new: draft, thread, compare, project } = search;
+    const { new: draft, thread, compare, project, live } = search;
     if (incognito && !draft && !thread && !compare && !project) {
-      void navigate({ to: "/chat", search: { new: crypto.randomUUID() }, replace: true });
+      addressPendingRef.current = true;
+      void navigate({ to: "/chat", search: { new: crypto.randomUUID(), live }, replace: true });
     }
   }, [active, incognito, navigate, search]);
 
@@ -5193,10 +5195,10 @@ export function ChatPage({
     : researchTabShown;
   // After the chat key effect, so the tab lands in the chat on screen.
   useEffect(() => {
-    if (!active || !search.live) return;
+    if (!active || !search.live || (addressPendingRef.current && !search.new)) return;
     if (isMobile) setEditorPreviewOpen(true);
     else useBrowserStore.getState().openInternal("editor");
-  }, [active, search.live, isMobile]);
+  }, [active, search.live, search.new, isMobile]);
   // The tour hold is never persisted, so a tour cannot rewrite the user's pin.
   const showSidebarForTour = holdSidebarPinned;
   const restoreSidebarAfterTour = releaseSidebarPinned;

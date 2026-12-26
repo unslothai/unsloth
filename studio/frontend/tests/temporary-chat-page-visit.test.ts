@@ -7,7 +7,7 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 
-type Search = { thread?: string; compare?: string; new?: string; project?: string };
+type Search = { thread?: string; compare?: string; new?: string; project?: string; live?: true };
 
 const page = readSrc("features/chat/chat-page.tsx");
 const between = (from: string, to: string, source = page) => {
@@ -20,6 +20,7 @@ const shown = stripTypeScriptTypes(
   [
     between("const newChatIdentityBlankedRef", "const modelOperationInProgress"),
     `useEffect(() => {\n    ${between("const onFreshSingleChat", "const browserOpen = useBrowserStore")}`,
+    `useEffect(() => {\n    ${between("if (!active || !search.live", "// The tour hold is never persisted")}`,
   ].join("\n"),
 );
 const root = readSrc("app/routes/__root.tsx");
@@ -32,6 +33,7 @@ function openChat(first: Search, temporary: string[], startsTemporary = false, o
   const state = { incognito: startsTemporary, activeThreadId: null as string | null, runningByThreadId: {} };
   let search = first;
   let view: { of: string; mode: string; threadId?: string; newThreadNonce?: string } | null = null;
+  const previews: (string | undefined)[] = [];
   const slots: { current: unknown }[] = [];
   const deps: unknown[][] = [];
   const setIncognito = (on: boolean) => {
@@ -44,6 +46,7 @@ function openChat(first: Search, temporary: string[], startsTemporary = false, o
       let effect = 0;
       const due: (() => void)[] = [];
       const of = JSON.stringify(search);
+      const address = search.new;
       if (view?.of !== of) {
         view = { of, mode: search.compare ? "compare" : "single", threadId: search.thread, newThreadNonce: search.new };
       }
@@ -61,6 +64,8 @@ function openChat(first: Search, temporary: string[], startsTemporary = false, o
         active,
         search,
         view,
+        isMobile: false,
+        useBrowserStore: { getState: () => ({ openInternal: () => previews.push(address) }) },
         incognito: state.incognito,
         activeThreadId: state.activeThreadId,
         setIncognito,
@@ -121,6 +126,7 @@ function openChat(first: Search, temporary: string[], startsTemporary = false, o
     render,
     read: () => state.incognito,
     address: () => search,
+    previews,
   };
 }
 
@@ -282,4 +288,11 @@ test("a page that loads after Chat was left does not go back to it", () => {
   assert.deepEqual(chat.address(), {});
   chat.goTo(true);
   assert.ok(chat.address().new);
+});
+
+test("an address that opens the editor preview opens it once, in the chat that stays", () => {
+  const temporary = openChat({ live: true }, [], true);
+  assert.ok(temporary.address().new);
+  assert.deepEqual(temporary.previews, [temporary.address().new]);
+  assert.deepEqual(openChat({ live: true }, []).previews, [undefined]);
 });
