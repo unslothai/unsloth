@@ -230,6 +230,20 @@ CONNECTORS: tuple[Connector, ...] = (
         "https://www.canva.dev/docs/connect/canva-mcp-server-setup/",
     ),
     _popular(
+        "kling-ai",
+        "Kling AI",
+        "Generate videos, images, audio and reusable Elements.",
+        "https://kling.ai/mcp/plugin",
+        "https://kling.ai/app/mcp/guide",
+    ),
+    _popular(
+        "kling-ai-cn",
+        "Kling AI (China)",
+        "Generate videos, images and audio on Kling AI China.",
+        "https://klingai.com/mcp/plugin",
+        "https://klingai.com/app/mcp/guide",
+    ),
+    _popular(
         "dropbox",
         "Dropbox",
         "Find, browse and read files in Dropbox.",
