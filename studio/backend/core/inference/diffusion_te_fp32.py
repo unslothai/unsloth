@@ -115,12 +115,12 @@ class _Fp16State:
         self.logger = logger
         self.off = False  # overflowed: the stored dtype for the rest of the load
         self.unsupported = False  # as of the running encode: a card without the GEMM, or the host
-        self.offloaded = False  # as of the running encode
+        self.offloaded = False
         self.last: Any = None
         self.mask: Any = None
         self.fused = 0
         self.checked = False
-        self.told = False  # logged that prompts encode in the stored dtype
+        self.told = False
 
     def as_stored(self) -> bool:
         return self.off or self.unsupported
@@ -134,7 +134,7 @@ def _look_up_placement(encoder: Any, state: _Fp16State) -> None:
     if not state.off and not ready(state):
         state.off = True
     devices = {m.weight.device for m in state.linears}
-    whole = getattr(encoder, "_hf_hook", None)  # whole-module offload
+    whole = getattr(encoder, "_hf_hook", None)
     card = getattr(whole, "execution_device", None)
     if whole is None and any(d.type == "cpu" for d in devices):
         from .diffusion_memory import _offload_groups
@@ -164,7 +164,6 @@ def te_compute_tag(pipe: Any) -> Optional[str]:
 
 
 def _stays_on_card(module: Any, state: _Fp16State) -> bool:
-    """Whether no offload hook still moves or compares this weight."""
     if not state.offloaded:
         return True
     try:

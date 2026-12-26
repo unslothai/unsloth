@@ -20366,7 +20366,6 @@ class DiffusionBackend:
             pipe = self._from_pipe_no_recast(
                 state.pipe, getattr(diffusers, pipe_cls_name), controlnet = cn_model
             )
-            # from_pipe copies components, not the base pipe's wrapped methods.
             lean_text_encode(pipe, logger = logger)
             prompt_cache.install(
                 pipe,

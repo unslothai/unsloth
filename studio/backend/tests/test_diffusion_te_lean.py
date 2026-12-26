@@ -257,7 +257,6 @@ def test_install_is_idempotent_transparent_and_each_kill_switch_keeps_its_half(m
 
 
 def test_klein_keeps_the_three_states_it_reads_and_is_bitwise(monkeypatch):
-    """All 28 fp32 states of a 512 token prompt take 140 MiB beside the image model, three take 15."""
     pipe = _Klein()
     seen, stack = [], torch.stack
     monkeypatch.setattr(
@@ -272,7 +271,6 @@ def test_klein_keeps_the_three_states_it_reads_and_is_bitwise(monkeypatch):
     assert sel.call_count() == before + 1 and seen == [3, 3]
     _bitwise(out, stock)
 
-    # Layers given by position, or none at all, still encode as the stock pipeline.
     args = (pipe.text_encoder, pipe.tokenizer, "a red fox", None, "cpu", 32, (1, 4, 5))
     _bitwise(wrapped(*args), Flux2KleinPipeline._get_qwen3_prompt_embeds(*args))
     assert lean._klein_layers(Flux2KleinPipeline.__new__(Flux2KleinPipeline), {}) == (9, 18, 27)
@@ -280,7 +278,6 @@ def test_klein_keeps_the_three_states_it_reads_and_is_bitwise(monkeypatch):
 
 @pytest.mark.parametrize("route", ["workflow", "controlnet"])
 def test_a_pipeline_made_from_the_loaded_one_is_wrapped_too(monkeypatch, route):
-    """from_pipe drops the wrapper: an inpaint would keep all 28 fp32 states on a small card."""
     import threading
     import types
 

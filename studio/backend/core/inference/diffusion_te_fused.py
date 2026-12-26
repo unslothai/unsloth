@@ -299,7 +299,7 @@ def check(config: Any, device: Any) -> bool:
 
 
 def _load_bf16_matmul(block: Any) -> None:
-    """Loads the bf16 matmul kernels (about 0.1 s) that the image model needs; ``block`` lends its memory."""
+    """Loads the bf16 matmul kernels the image model needs; ``block`` lends its memory."""
     import torch
 
     w = block.view(torch.bfloat16).flatten()[: 3072 * 256].view(-1, 256)

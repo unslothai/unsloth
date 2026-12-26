@@ -616,7 +616,6 @@ def test_the_kernel_check_runs_on_the_card_of_the_load(monkeypatch):
 
 
 def test_the_bf16_matmul_of_the_image_model_is_loaded_beside_the_model_load(monkeypatch):
-    """An fp16 encode does not load the bf16 kernels, and the first picture waited 0.1 s for them."""
     for name, plain in _plain_kernels().items():
         monkeypatch.setattr(te_fused, name, plain)
     cfg = types.SimpleNamespace(
@@ -639,7 +638,6 @@ def test_the_bf16_matmul_of_the_image_model_is_loaded_beside_the_model_load(monk
             real(block)
         ((x, w),) = calls
         assert x.dtype == w.dtype == torch.bfloat16 and w.shape == (3072, 256)
-        # Any memory of its own would stay in the allocator beside the image model.
         assert x.data_ptr() == w.data_ptr() == block.data_ptr()
         raise RuntimeError("out of memory")
 
@@ -647,7 +645,7 @@ def test_the_bf16_matmul_of_the_image_model_is_loaded_beside_the_model_load(monk
     assert te_fused.check(cfg, torch.device("cpu")) and not calls
     # The check itself on the CPU, told that it runs on a card.
     monkeypatch.setattr(torch, "device", lambda device: types.SimpleNamespace(type = "cuda"))
-    assert te_fused.check(cfg, "cpu")  # a failed load costs time, not the exact encode
+    assert te_fused.check(cfg, "cpu")
     assert len(calls) == 1
 
 
@@ -685,7 +683,6 @@ def test_padded_prompts_and_a_kv_cache(fp16_gemm):
 
 
 def _offload(enc, how):
-    """The two ways an encoder leaves the card between prompts, as Studio installs them."""
     if how == "whole module":
         pytest.importorskip("accelerate").cpu_offload_with_hook(enc, "cpu")
         return
@@ -697,7 +694,6 @@ def _offload(enc, how):
 
 @pytest.mark.parametrize("how", [None, "whole module", "layer by layer"])
 def test_zimage_pipeline_encodes_batches_and_the_negative_prompt_fused(fp16_gemm, how):
-    """The real pipeline call, under the wrapper that drops the K/V cache."""
     pipeline = pytest.importorskip("diffusers").ZImagePipeline
     from core.inference.diffusion_te_lean import lean_text_encode
 
@@ -835,7 +831,6 @@ def test_each_compute_mode_has_its_own_persistent_cache_key(fp16_gemm, monkeypat
 def test_an_encoder_not_wholly_on_the_card_encodes_in_the_stored_dtype(
     fp16_gemm, monkeypatch, held_before
 ):
-    # a card without the GEMM, or an encoder that runs on the host
     ids = torch.randint(0, 256, (1, 12))
     ref = _tiny_qwen3().to(torch.bfloat16)
     enc = copy.deepcopy(ref)
@@ -865,7 +860,6 @@ def test_an_offloaded_encoder_encodes_as_a_resident_one(fp16_gemm, how):
         assert te32.te_compute_tag(pipe) == "fp16"
         assert torch.equal(_hidden(enc, ids), want) and not torch.equal(want, plain)
         assert enc._unsloth_te_fp16_state.fused == encodes * len(enc.model.layers)
-        # the hooks point each weight back at its host copy when it is still the one they brought
         assert {p.dtype for p in enc.parameters()} == {torch.bfloat16}
         assert {n: (p.data_ptr(), p._version) for n, p in enc.named_parameters()} == stored
 
@@ -922,11 +916,10 @@ def test_an_offloaded_encoder_that_overflows_encodes_as_before(fp16_gemm, how):
 
 
 def test_the_card_of_the_hooks_decides_and_not_where_the_weights_are(fp16_gemm, monkeypatch):
-    """One streamed layer more or less must not change the picture of a prompt."""
     enc = _tiny_qwen3().to(torch.bfloat16)
     pipe, _ = _installed(enc)
     monkeypatch.setattr(te32, "_split_supported", lambda device, dtype = None: device.type == "cuda")
-    assert te32.te_compute_tag(pipe) is None  # on the host for good
+    assert te32.te_compute_tag(pipe) is None
     for card, want in (("cuda", "fp16"), ("cuda:1", "fp16"), ("cpu", None), (None, None)):
         enc._hf_hook = types.SimpleNamespace(execution_device = card)
         assert te32.te_compute_tag(pipe) == want
@@ -936,7 +929,7 @@ def test_the_card_of_the_hooks_decides_and_not_where_the_weights_are(fp16_gemm, 
     group = types.SimpleNamespace(onload_device = torch.device("cuda"))
     monkeypatch.setattr(diffusion_memory, "_offload_groups", lambda module: [group])
     assert te32.te_compute_tag(pipe) == "fp16"
-    enc.to("meta")  # a sequential offload keeps no weights to look at: as before
+    enc.to("meta")
     assert te32.te_compute_tag(pipe) is None
 
 

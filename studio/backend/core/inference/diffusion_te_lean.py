@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Z-Image, Krea 2 and FLUX.2 klein prompt encodes without a K/V cache, keeping only the hidden states they read."""
 
 from __future__ import annotations
 
