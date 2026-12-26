@@ -203,9 +203,10 @@ def test_strix_halo_on_windows(tmp_path, monkeypatch):
     binary = _build(tmp_path, hip = STRIX_HIP, hip_name = "ggml-hip.dll", llama_name = "llama.dll")
     assert _strix(binary) == STRIX_ALL
     monkeypatch.setattr(lc.sys, "platform", "win32")
-    assert _strix(binary) == {}
-    monkeypatch.setattr(lc, "_HIP_PROMPT_GFX11_WINDOWS", frozenset({"qwen4exp"}))
     assert _strix(binary) == STRIX_ALL
+    assert _strix(binary, backend = "rocm", n_gpus = None) == STRIX_ALL
+    assert _strix(binary, [*STRIX, "--fit", "on"]) == {}
+    assert _strix(binary, backend = "vulkan") == {}
     assert _strix(binary, [*STRIX, "--cache-type-v", "q8_0"]) == {}
     assert _strix(binary, [*STRIX, "-ngl", "20"]) == {}
     for gfx in ("gfx1100", "gfx1200", "gfx1201"):
@@ -321,14 +322,14 @@ def test_strix_halo_moe_switches(tmp_path, monkeypatch, arch):
     assert _moe(tmp_path, arch) == {}
 
 
-def test_strix_halo_moe_on_windows_as_shipped(tmp_path, monkeypatch):
+@pytest.mark.parametrize("arch", MOE)
+def test_strix_halo_moe_on_windows_as_shipped(tmp_path, monkeypatch, arch):
     monkeypatch.setattr(lc.sys, "platform", "win32")
-    assert _moe(tmp_path, "lfm2moe") == MOE["lfm2moe"][1]
-    assert _moe(tmp_path, "lfm2moe", ["--fit", "on"]) == {}
-    assert _moe(tmp_path, "lfm2moe", backend = "vulkan") == {}
-    assert _moe(tmp_path, "qwen35moe") == {}
+    assert _moe(tmp_path, arch) == MOE[arch][1]
+    assert _moe(tmp_path, arch, ["--fit", "on"]) == {}
+    assert _moe(tmp_path, arch, backend = "vulkan") == {}
     monkeypatch.setenv(GROUP, "off")
-    assert _moe(tmp_path, "lfm2moe") == {}
+    assert _moe(tmp_path, arch) == {}
 
 
 def test_the_gfx11_switch_leaves_the_rdna4_cards_as_they_are(tmp_path):

@@ -489,15 +489,20 @@ class NemoChonkExperts(nn.Module):
         packed = getattr(config, "unsloth_experts_format", None) == "mxfp4"
         # Stacks merged with a trained LoRA are plain tensors next to packed ones (convert.dense_expert_stacks).
         dense = getattr(config, "unsloth_dense_expert_stacks", None) or ()
+        # Not zeros(): an offload plan builds the model on meta and only catches empty().
         for name, rows, cols in (("gate_up", I, H), ("down", H, I)):
             if not packed or f"model.layers.{layer_idx}.mlp.experts.{name}_proj" in dense:
-                self.register_parameter(f"{name}_proj", nn.Parameter(torch.zeros(E, rows, cols)))
+                self.register_parameter(
+                    f"{name}_proj", nn.Parameter(torch.empty(E, rows, cols).zero_())
+                )
                 continue
             for kind, shape in (
                 ("blocks", (E, rows, cols // 32, 16)),
                 ("scales", (E, rows, cols // 32)),
             ):
-                raw = nn.Parameter(torch.zeros(shape, dtype = torch.uint8), requires_grad = False)
+                raw = nn.Parameter(
+                    torch.empty(shape, dtype = torch.uint8).zero_(), requires_grad = False
+                )
                 self.register_parameter(f"{name}_{kind}", raw)
         if packed:
             self._register_state_dict_hook(_packed_state_dict_hook)
