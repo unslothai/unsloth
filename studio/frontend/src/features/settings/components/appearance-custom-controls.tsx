@@ -47,6 +47,7 @@ import {
   Upload01Icon,
 } from "@hugeicons/core-free-icons";
 import { Folder01Icon } from "@/lib/folder-icons";
+import { onceOnDoubleClick } from "@/lib/repeated-click";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { motion, useReducedMotionConfig } from "motion/react";
 import {
@@ -420,7 +421,9 @@ function FontSelect({
                       onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
-                        removeImportedFont(font.name);
+                        onceOnDoubleClick(() => removeImportedFont(font.name))(
+                          e,
+                        );
                       }}
                       className="ml-auto rounded-full p-0.5 text-muted-foreground transition-colors hover:text-foreground"
                     >
