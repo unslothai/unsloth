@@ -82,3 +82,13 @@ def test_nemochonk_on_16_gb_stays_as_it_was(plans):
     assert metrics[:4] == threads[:4] != auto[:4]
     assert metrics[2] == "draft-mtp" and auto[2] != "draft-mtp"
     assert _facts(plans[_NEMO % 24 + "metrics"]) == _facts(plans[_NEMO % 24 + "auto"])
+
+
+def test_the_planner_asks_only_for_arguments_that_plan():
+    # A bare "not extra_args" switches an improvement off for --metrics too.
+    from pathlib import Path
+
+    from core.inference import llama_cpp
+
+    source = Path(llama_cpp.__file__).read_text(encoding = "utf-8")
+    assert "and not extra_args\n" not in source, "use args_that_plan(extra_args)"

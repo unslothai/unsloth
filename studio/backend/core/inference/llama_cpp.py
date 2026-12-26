@@ -48934,7 +48934,7 @@ class LlamaCppBackend:
                     _one_key_ok = bool(
                         _experts_spill
                         and not explicit_ctx
-                        and not extra_args
+                        and not args_that_plan(extra_args)
                         and not _user_named_batch
                         and _auto_studio_mtp
                         and _mtp_effective == "dflash"
