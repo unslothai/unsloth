@@ -523,8 +523,6 @@ def _abort_connection(connection: http.client.HTTPConnection) -> None:
 
 
 class _SlimRuntimeFailedError(Exception):
-    """``failure`` is what the user sees when the full package cannot take over."""
-
     def __init__(
         self,
         failure: AudioCppUnavailableError,
@@ -555,7 +553,6 @@ class AudioCppServer:
         self.backend = backend
         self._config_dir = config_dir
         self.binary = binary
-        # What the one restart on the full package needs again.
         self._restart: dict = {}
         self._stopped = False
 
@@ -771,7 +768,6 @@ class AudioCppServer:
         )
 
     def _move_to_full_package(self, cancel_event: Optional[threading.Event]) -> None:
-        """This object and its model id stay, the process changes."""
         slim = self.binary
         # Before the stop: without the full package, a slim server that refused one request serves the others.
         full = audio_cpp_full_runtime.full_binary(slim, cancel_event)
@@ -856,8 +852,7 @@ class AudioCppServer:
         sink: Optional[BinaryIO] = None,
         **kwargs,
     ) -> tuple[int, str, bytes]:
-        """A sink takes 2xx bodies (returned as b''); separation answers run to hundreds of MB. A model the slim
-        package turns out not to run is moved to the full one, and the request repeated there."""
+        """A sink takes 2xx bodies (returned as b''); separation answers run to hundreds of MB."""
         kwargs.update(cancel_event = cancel_event, sink = sink)
         try:
             answer = self._request_once(method, path, **kwargs)

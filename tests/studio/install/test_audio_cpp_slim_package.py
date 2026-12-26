@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# The slim audio.cpp package: the server without ggml, on the ggml libraries of the installed llama.cpp. It may only
-# replace the full package once it ran here, and the full one stays reachable for the models it cannot run.
 
 import json
 import zipfile
@@ -29,8 +27,6 @@ BACKENDS = "audio.cpp test\nbackends: cpu, cuda, vulkan"
 
 
 class Host:
-    """A Linux PC with an AMD card, a managed Vulkan llama.cpp, and the releases that exist."""
-
     def __init__(self, monkeypatch, tmp_path):
         self.monkeypatch, self.tmp_path = monkeypatch, tmp_path
         self.root = tmp_path / "audio.cpp"
@@ -171,7 +167,6 @@ def test_the_slim_package_replaces_the_full_one_and_keeps_it_beside(host, capsys
     server = host.install()
     record = host.record()
     assert record["install_kind"] == "slim"
-    # Every version check goes by the full release.
     assert (record["release_tag"], record["slim_release_tag"]) == (FORK_TAG, SLIM_TAG)
     assert record["requires_ggml_tree"] == TREE
     assert record["linked_libraries"] == sorted(LIBS)
@@ -193,7 +188,7 @@ def test_the_slim_package_replaces_the_full_one_and_keeps_it_beside(host, capsys
     [
         ("Linux", "cuda", False, True),
         ("Linux", "vulkan", True, True),
-        ("Linux", "vulkan", False, False),  # asked for by hand on an Intel or NVIDIA card
+        ("Linux", "vulkan", False, False),
         ("Linux", "cpu", False, False),
         ("Windows", "cuda", False, True),
         ("Windows", "vulkan", True, True),
@@ -256,7 +251,6 @@ def test_a_llama_without_vulkan_keeps_the_full_package_on_amd(host, module):
 
 @pytest.fixture
 def rocm(host, monkeypatch):
-    """A headless AMD server: llama.cpp on ROCm, no Vulkan driver."""
     (host.llama / "libggml-vulkan.so").unlink()
     (host.llama / "libggml-hip.so").write_bytes(b"hip")
     catalog = host.llama / "rocblas" / "library"
@@ -446,7 +440,6 @@ def test_a_manifest_for_another_ggml_is_refused(host):
 
 @pytest.mark.parametrize("answer", [RuntimeError("does not start"), "x\nbackends: cpu"])
 def test_a_failed_self_test_leaves_the_full_package_and_is_not_repeated(host, answer):
-    """It does not start, or starts without the backend this machine needs."""
     host.install()
     server = _tree_digest(host.root / "bin")
     host.publish_slim()
@@ -458,7 +451,6 @@ def test_a_failed_self_test_leaves_the_full_package_and_is_not_repeated(host, an
     host.version = BACKENDS
     host.install()
     assert host.downloads == [] and host.asked == []
-    # Another llama.cpp brings another slim package, which gets its own chance.
     host.tree = OTHER_TREE
     tag = host.publish_slim(tree = OTHER_TREE)
     host.install()
@@ -567,7 +559,6 @@ def test_offline_the_slim_package_and_its_full_one_stay(host, monkeypatch):
     host.latest = None
     assert host.install() == server
     assert _tree_digest(host.root) == before and host.downloads == []
-    # A refused model needs no network either.
     assert M.main(["--install-dir", str(host.root), "--full-beside"]) == M.EXIT_OK
     assert host.downloads == []
 

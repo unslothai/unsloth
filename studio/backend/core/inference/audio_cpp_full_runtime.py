@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The slim audio runtime runs on llama.cpp's ggml and lacks a few of audio.cpp's own kernels and weight types. A model
-it cannot run goes to the full package, which install_audio_cpp_prebuilt.py keeps or downloads once in ``full/``."""
+"""Models the slim audio.cpp package cannot run are served by the full package in ``full/``."""
 
 from __future__ import annotations
 
@@ -23,7 +22,6 @@ logger = get_logger(__name__)
 _REFUSED = re.compile(r"shared (?:llama\.cpp )?runtime", re.IGNORECASE)
 # SIGILL, SIGABRT, SIGBUS, SIGFPE, SIGSEGV; Windows: abort(), illegal instruction, access violation, fast fail.
 _CRASHES = frozenset((-4, -6, -7, -8, -10, -11, 3, 0xC000001D, 0xC0000005, 0xC0000409))
-# SIGKILL, SIGTERM: Studio or the system ended it.
 _STOPPED = frozenset((-9, -15))
 # Models that need the full package; the next slim release drops the file and gets a new chance.
 _MODELS_FILE = "full_models.json"
@@ -32,7 +30,6 @@ _models_lock = threading.Lock()
 
 
 def _slim_dir(binary: Optional[str]) -> Optional[Path]:
-    """The managed folder when ``binary`` is its slim server, else None."""
     from core.inference import audio_cpp_server
 
     if not binary or audio_cpp_server.read_install_record(binary).get("install_kind") != "slim":
@@ -145,7 +142,7 @@ def full_binary(binary: str, cancel_event: Optional[threading.Event] = None) -> 
                 f"connection and load the model again.{f' Details: {problem}' if problem else ''}"
             )
     try:
-        (folder / "full" / ".used").touch()  # an update keeps a full package that is used
+        (folder / "full" / ".used").touch()
     except OSError:
         pass
     return found

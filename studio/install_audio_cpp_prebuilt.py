@@ -69,7 +69,6 @@ KEPT_EXISTING_LINE = "audio.cpp: keeping the existing complete install"
 CPU_FALLBACK_LINE = "audio.cpp: audio runs on the CPU"
 _NO_VULKAN_LOADER = "libvulkan.so.1 missing"
 
-# Inside a slim install: the full package, for models the slim one cannot run.
 FULL_DIR = "full"
 # Studio touches it when a model runs on full/; the next release drops an unused full/.
 FULL_USED_MARKER = ".used"
@@ -1427,7 +1426,6 @@ def _swap_in(tree: Path, target: Path) -> Optional[Path]:
 
 # The slim package has no ggml: it runs on the installed llama.cpp's, paired by ggml tree id like whisper.cpp.
 # Each pair is a prerelease <full release>-slim-<ggml tree>: no search, and invisible to older Studios.
-# Whatever says no here leaves the full package in charge.
 class SlimSelfTestFailed(RuntimeError):
     """The slim server does not start here, or finds no backend for the accelerator."""
 
@@ -1441,8 +1439,8 @@ def _whisper():
 
 
 def slim_fits(accel: Optional[str]) -> bool:
-    """Windows and Linux with an NVIDIA or AMD card. Pairing also needs that backend in llama.cpp's package, so
-    AMD beside a ROCm llama.cpp, which has no Vulkan, keeps the full one while Vulkan works."""
+    """Pairing needs the accelerator's backend in llama.cpp's package: AMD beside a ROCm llama.cpp, which has no
+    Vulkan, keeps the full one while Vulkan works."""
     # macOS waits for llama.cpp's Metal patches. On the CPU slim is 5 to 20 % slower (v0.9.9 on b13656).
     if platform.system().lower() not in ("linux", "windows"):
         return False
@@ -1457,7 +1455,6 @@ def _slim_accel(
     detected: Optional[str],
     vulkan_state: Optional[list[str]] = None,
 ) -> str:
-    """An AMD host where Vulkan finds no GPU runs on the ROCm of its llama.cpp instead of on the CPU."""
     if detected != "vulkan":
         return accel
     rocm = vulkan_state or record.get("accelerator") == "hip" or _vulkan_fell_back(record)
@@ -1468,7 +1465,6 @@ def _full_package_requested() -> bool:
     return (os.environ.get("UNSLOTH_AUDIO_CPP_PACKAGE") or "").strip().lower() == "full"
 
 
-# Slim releases this process found missing.
 _NO_SLIM_RELEASE: set[tuple[str, str]] = set()
 # Install dir -> slim release that failed its self test in this process, for the record of a first install.
 _REFUSED_SLIM: dict[Path, str] = {}
@@ -1721,7 +1717,7 @@ def _install_slim(
 
 
 def _keep_full_beside(target: Path, retired: Path, existing: dict, full_tag: str) -> None:
-    """So a model only the full package runs works offline too. A later release drops it unless a model used it."""
+    """So a model only the full package runs works offline too."""
     if existing.get("install_kind") == "slim":
         source = retired / FULL_DIR
         keep = existing.get("release_tag") == full_tag or (source / FULL_USED_MARKER).is_file()
@@ -1738,7 +1734,6 @@ def _keep_full_beside(target: Path, retired: Path, existing: dict, full_tag: str
 
 
 def _update_used_full(target: Path, requested: str, full_tag: str) -> None:
-    """The older one stays when this fails."""
     full = target / FULL_DIR
     if (
         not (full / FULL_USED_MARKER).is_file()

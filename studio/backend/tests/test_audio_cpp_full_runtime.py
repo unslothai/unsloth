@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A model the slim audio package cannot run is served by the full package: same model id, no error for the user."""
-
 import io
 import json
 import sys
@@ -20,7 +18,6 @@ REFUSAL = (
     "Please use another version of the model, for example Q8_0"
 )
 
-# The slim server does what FAKE_SLIM says; the full one always works.
 FAKE_SERVER = textwrap.dedent(
     r"""
     import json, os, socketserver, sys
@@ -95,7 +92,6 @@ def _model(key = "TQ2_1"):
 
 @pytest.fixture
 def slim(tmp_path, monkeypatch):
-    """A managed slim install with the full package in full/."""
     script = tmp_path / "fake_server.py"
     script.write_text(FAKE_SERVER, encoding = "utf-8")
     root = tmp_path / "audio.cpp"
@@ -172,7 +168,6 @@ def test_a_model_refused_at_start_loads_on_the_full_package(slim, what):
         server.stop()
     assert slim.starts() == ["slim", "full"] and slim.used.exists()
 
-    # Remembered: the next load goes straight there. Another quant of the model gets its own try.
     srv.AudioCppServer.start(_model(), "/models/fake.gguf").stop()
     assert slim.starts() == ["slim", "full", "full"]
     slim.does("")
@@ -232,7 +227,6 @@ def test_a_model_neither_package_runs_keeps_its_error_and_is_not_remembered(slim
         srv.AudioCppServer.start(_model(), "/models/fake.gguf")
     assert slim.starts() == ["slim", "full"] and slim.remembered() == []
 
-    # Its own error, too, when the full package is missing and cannot be downloaded.
     (slim.root / "full").rename(slim.root / "away")
     monkeypatch.setattr(full_runtime, "_download", lambda *a: "network is unreachable")
     with pytest.raises(srv.AudioCppUnavailableError, match = "wrong shape"):
