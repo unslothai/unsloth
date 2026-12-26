@@ -300,6 +300,15 @@ def check(config: Any, device: Any) -> bool:
     return True
 
 
+def _load_bf16_matmul(device: Any) -> None:
+    """One small bf16 matmul: the first in a process loads the library's kernels, about 0.1 s. A bf16 encode did that for the
+    image model; after an fp16 one its first picture would wait for it."""
+    import torch
+
+    x, w = (torch.zeros(n, 256, dtype = torch.bfloat16, device = device) for n in (1, 3072))
+    torch.nn.functional.linear(x, w)
+
+
 def prepare(config: Any, state: Any, device: Any) -> None:
     """Runs ``check`` beside the rest of the load; ``ready`` waits for it."""
     import torch
@@ -316,6 +325,9 @@ def prepare(config: Any, state: Any, device: Any) -> None:
         except Exception as exc:  # noqa: BLE001 - no working Triton: the stored dtype
             state.checked = False
             state.check_error = repr(exc)[:300]
+        if state.checked and device.type == "cuda":
+            with contextlib.suppress(Exception):  # the first picture loads them then
+                _load_bf16_matmul(device)
 
     state.worker = threading.Thread(target = work, daemon = True, name = "unsloth-te-kernels")
     state.worker.start()
