@@ -58,7 +58,9 @@ def main() -> int:
     survive_refused_windows_libraries()
     install_bnb_stand_in()
     from core.inference.diffusion import get_diffusion_backend
+    from utils.windows_power import full_speed_without_window
 
+    full_speed_without_window()
     backend = get_diffusion_backend()
     message = conn.recv()
     if not message or message[0] != "load":

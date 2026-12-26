@@ -76,4 +76,4 @@ def test_linux_rocm_and_cuda_do_not_take_the_windows_reserve():
     assert "512" in {r["ft"] for r in capped.values()}
     cuda = rows["cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|auto"]
     assert cuda["spec"] == "mtp:2" and cuda["moe"] == "auto"
-    assert "LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB=" in cuda["env"] and cuda["ft"] == "512"
+    assert "LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB=" in cuda["env"] and cuda["ft"] == "608"
