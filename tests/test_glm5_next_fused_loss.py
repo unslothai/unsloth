@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 """Text-only GLM-5.3-Flash trains with the fused loss: no logits of every token over the 151,552 word vocabulary."""
 
+import importlib.metadata
 import json
 import os
 import subprocess
@@ -80,6 +81,10 @@ def _script():
 
 
 def test_the_fused_loss_is_used_and_equals_the_loss_of_the_logits(tmp_path):
+    try:
+        importlib.metadata.version("triton")  # conftest.py may have put a stand-in into sys.modules
+    except importlib.metadata.PackageNotFoundError:
+        pytest.skip("the GPU loader needs triton")
     env = dict(
         os.environ,
         UNSLOTH_COMPILE_LOCATION = str(tmp_path / "compiled"),
