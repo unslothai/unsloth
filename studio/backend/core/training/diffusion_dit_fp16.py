@@ -1,15 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""fp16 DiT LoRA training on non-bf16 GPUs: nf4 matmuls in fp16, fp32 residual stream / LoRA / overflowing modules."""
-
 from __future__ import annotations
 
 import contextlib
 import re
 from typing import Any, Iterable, Optional
 
-# Per-family module-name patterns run in fp32; overflowing entries measured with overflow_probe on a T4.
 FP16_FP32_MODULES: dict[str, tuple[str, ...]] = {
     "flux.2-klein": (
         r"^time_guidance_embed$",
@@ -22,7 +19,7 @@ FP16_FP32_MODULES: dict[str, tuple[str, ...]] = {
     "z-image": (
         r"^t_embedder$",
         r"^all_final_layer\.",
-        # to_out / w2 feed post-norms, so nothing bounds them: measured overflowing in every block family on a T4.
+        # No norm bounds to_out / w2 outputs, so they overflow fp16.
         r"^(noise_refiner|context_refiner|layers)\.\d+\.attention\.to_out\.0$",
         r"^(noise_refiner|context_refiner|layers)\.\d+\.feed_forward\.w2$",
         r"^(noise_refiner|layers)\.\d+\.adaLN_modulation$",
@@ -35,10 +32,7 @@ FP16_FP32_MODULES: dict[str, tuple[str, ...]] = {
     ),
 }
 
-# Islands whose nf4 matmul runs on fp16 tensor cores with fp32 accumulate and output instead of an fp32 sgemm.
-# Inputs are scaled by a power of two (exact), so the fp16 cast cannot overflow. The forward splits the input
-# into fp16 high + low parts (about 22 mantissa bits): one fp16 rounding there moved the LoRA grads 2x further
-# from an fp32 reference on a T4. The input-grad GEMM takes one fp16 term: rounding it changed nothing measurable.
+# Modules whose nf4 matmul uses fp16 operands, fp32 accumulate/output; pow2 input scaling prevents overflow.
 FP16_SCALED_MM_MODULES: dict[str, tuple[str, ...]] = {
     "z-image": (
         r"\.attention\.to_out\.0$",
@@ -46,14 +40,12 @@ FP16_SCALED_MM_MODULES: dict[str, tuple[str, ...]] = {
     ),
 }
 SCALED_MM_ENV = "UNSLOTH_STUDIO_DIT_FP16_SCALED_MM"
-# Per-tensor amax after the scale lands in (2^14, 2^15]: 2x under fp16 max, subnormals start 2^29 below.
+# Scaled amax lands in (2^14, 2^15], 2x under fp16 max.
 _SCALE_TARGET = 2.0**15
-# Scale exponent bound: fp32 max is just under 2^128, so 2^-113 still takes it to 2^15 (2^-112 would not).
+# fp32 max is just under 2^128, so 2^-113 takes it to 2^15.
 _SCALE_EXP_MAX = 113
-# Scaled-GEMM forwards actually taken (``scaled_mm_stats``); the trainer reports the per-run delta.
 SCALED_MM_STATS: dict[str, int] = {"calls": 0}
 
-# This many skips in a row means the forward itself overflows (loss scaling cannot fix it): stop the run.
 MAX_CONSECUTIVE_SKIPS = 30
 
 
@@ -77,7 +69,6 @@ def _cast_floats(obj, dtype):
 
 
 def make_fp32_island(module, device_type: str = "cuda") -> None:
-    """Run ``module`` with autocast off and floating inputs in fp32; nf4 matmuls inside compute in fp32. Idempotent."""
     import torch
 
     if getattr(module, "_unsloth_fp32_island", False):
@@ -95,7 +86,7 @@ def make_fp32_island(module, device_type: str = "cuda") -> None:
     module._unsloth_fp32_island = True
 
 
-# Probe verdict per device, keyed (type, index): one process can drive cards of different generations.
+# Keyed (type, index): cards can be of different generations.
 _MM_FP32_OUT_OK: dict[tuple, bool] = {}
 
 
@@ -105,7 +96,6 @@ def _mm_fp32_out(a, b):
 
 
 def _no_tensor_cores_sm75(dev) -> bool:
-    """GTX 16xx cards are sm75 without tensor cores."""
     import torch
     try:
         return "GTX 16" in torch.cuda.get_device_name(dev)
@@ -114,7 +104,6 @@ def _no_tensor_cores_sm75(dev) -> bool:
 
 
 def scaled_mm_supported(device) -> bool:
-    """Whether fp16 x fp16 -> fp32 torch.mm(out_dtype=) runs on tensor cores on this device."""
     import os
 
     import torch
@@ -135,7 +124,7 @@ def scaled_mm_supported(device) -> bool:
     key = (dev.type, dev.index)
     if key not in _MM_FP32_OUT_OK:
         try:
-            # Tensor cores (sm70+) only: on Pascal an fp16 GEMM is no faster than the fp32 one it replaces.
+            # Below sm70 there are no tensor cores, so fp16 GEMM is no faster.
             if tuple(torch.cuda.get_device_capability(dev)) < (7, 0) or _no_tensor_cores_sm75(dev):
                 _MM_FP32_OUT_OK[key] = False
                 return False
@@ -143,7 +132,7 @@ def scaled_mm_supported(device) -> bool:
             y = _mm_fp32_out(a, a)
             ok = bool(y.dtype == torch.float32 and float(y[0, 0]) == 16.0)
         except torch.cuda.OutOfMemoryError:
-            # A full card says nothing about the GEMM: never cache it as unsupported.
+            # Running out of memory says nothing about support: never cache it.
             raise
         except Exception:  # noqa: BLE001 -- older torch: no out_dtype
             ok = False
@@ -156,8 +145,7 @@ def scaled_mm_stats() -> dict:
 
 
 def _dequant_4bit(layer):
-    """The nf4 weight dequantised straight to fp16 (one rounding of the exact value), like bitsandbytes' own fp16
-    forward. The quant state's dtype is bf16 on Z-Image: 8 mantissa bits, 1.6e-3 off the fp32 island's weights."""
+    """Dequantise the nf4 weight straight to fp16; the quant state's dtype may be bf16, which is coarser."""
     import copy
 
     import bitsandbytes.functional as bnbf
@@ -169,7 +157,7 @@ def _dequant_4bit(layer):
 
 
 def _pow2_scale(t):
-    """Power of two taking ``t``'s amax into (2^14, 2^15]; nan / inf stay non-finite, so GradScaler still skips."""
+    """Nan / inf stay non-finite, so GradScaler still skips."""
     import torch
 
     amax = torch.linalg.vector_norm(t, float("inf")).float()
@@ -182,7 +170,7 @@ def _scaled_fp32_mm(
     w16t,
     split: bool = False,
 ):
-    """``x2 @ w16t`` in fp32 from fp16 operands; ``split`` adds the input's fp16 rounding residual as a second term."""
+    """x2 @ w16t in fp32; split adds the input's fp16 rounding residual as a second term."""
     import torch
 
     s = _pow2_scale(x2)
@@ -191,8 +179,7 @@ def _scaled_fp32_mm(
     if not split:
         torch.mul(x2, s, out = x16)
         return _mm_fp32_out(x16, w16t).div_(s)
-    # hi = fp16(x2 * s); lo = fp16(x2 * s - hi), with x2 * s exact (power of two) and formed inside each kernel:
-    # no fp32 copy of the input. -hi + x2 * s rounds like x2 * s - hi, so +0 lands where hi is exact.
+    # hi = fp16(x2 * s); lo = fp16(x2 * s - hi); x2 * s is exact.
     hi, lo = x16[:m], x16[m:]
     torch.mul(x2, s, out = hi)
     hi.neg_()
@@ -205,7 +192,7 @@ def _scaled_fp32_mm(
 def _make_scaled_mm_fn():
     import torch
     class ScaledFp16MM(torch.autograd.Function):
-        """y = x @ W^T for a frozen nf4 W: fp16 operands (input split hi + lo), fp32 accumulate and output; dx one term."""
+        """y = x @ W^T for a frozen nf4 W; dx = dy @ W without the split."""
 
         @staticmethod
         def forward(ctx, x, layer):
@@ -243,7 +230,6 @@ def _scaled_mm_forward(self, x, *args, **kwargs):
 
 
 def install_scaled_mm(module) -> int:
-    """Route ``module``'s nf4 linears through ``ScaledFp16MM``; a weight past fp16 range keeps the fp32 path."""
     import types
 
     import torch
@@ -270,14 +256,13 @@ def island_names(
     family: str,
     extra: Iterable[str] = (),
 ) -> list[str]:
-    """Module names matching the family's patterns; a PEFT wrapper's inner ``base_layer`` is never matched on its own."""
     patterns = [re.compile(p) for p in (*FP16_FP32_MODULES.get(family, ()), *extra)]
     names = [n for n, _ in model.named_modules() if n and any(p.search(n) for p in patterns)]
     return [n for n in names if not any(n.startswith(o + ".") for o in names if o != n)]
 
 
 def prepare_fp16_base(model) -> dict[str, Any]:
-    """nf4 matmuls in fp16, every other floating param / buffer in fp32. Call before the LoRA attaches."""
+    """Call before the LoRA attaches."""
     import torch
 
     n4 = 0
@@ -302,7 +287,6 @@ def prepare_fp16_base(model) -> dict[str, Any]:
 
 
 def _weight_device(modules, device_type):
-    """The card the routed nf4 weights live on (``cuda:N``), else ``device_type``: the probe must run there."""
     import torch
 
     want = torch.device(device_type).type
@@ -321,7 +305,7 @@ def install_fp32_islands(
     extra: Iterable[str] = (),
     report: Optional[dict] = None,
 ) -> list[str]:
-    """Call AFTER the LoRA attaches, so the island wraps the PEFT wrapper and its adapter branch runs fp32 too."""
+    """Call after the LoRA attaches, so its adapter branch runs in fp32 too."""
     import torch
 
     names = island_names(model, family, extra)
@@ -334,7 +318,7 @@ def install_fp32_islands(
     autocast_type = torch.device(device_type).type
     n_scaled = 0
     for n in names:
-        # Scaled GEMM first: a bare nf4 island root wraps it (fp32 in/out), not replaced.
+        # Scaled GEMM first, so the fp32 island wraps it.
         if use_scaled and n in targets:
             n_scaled += install_scaled_mm(mods[n])
         make_fp32_island(mods[n], autocast_type)
@@ -345,7 +329,6 @@ def install_fp32_islands(
 
 @contextlib.contextmanager
 def overflow_probe(model, record: Optional[dict] = None):
-    """Record leaf modules whose output goes non-finite from finite inputs (``first_overflow``, ``overflows``, ``max_abs``)."""
     import torch
 
     rec = record if record is not None else {}

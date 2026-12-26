@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Rebuilds int8/fp8 pre-quants without the torchao deserializer; unknown layouts return None and
-the caller falls back to the torchao reader; UNSLOTH_PREQUANT_NATIVE_REBUILD=0 disables it"""
+"""Rebuilds int8/fp8 without torchao's deserializer (UNSLOTH_PREQUANT_NATIVE_REBUILD=0 disables)."""
 
 from __future__ import annotations
 
