@@ -23,6 +23,14 @@ SHIM_INIT = os.path.join(REPO, "unsloth", "bnb_shim", "__init__.py")
 NVIDIA = torch.version.hip is None
 
 
+@pytest.fixture(scope = "module", autouse = True)
+def _bitsandbytes_encoding():
+    # Bit for bit against bitsandbytes, which lets a second moment encode to zero (own_8bit.floors_second_moment).
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "0")
+        yield
+
+
 def run(
     body,
     shim = True,

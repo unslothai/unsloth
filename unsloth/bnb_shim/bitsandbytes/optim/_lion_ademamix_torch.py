@@ -169,6 +169,7 @@ def ademamix_8bit_blockwise_torch(
     weight_decay,
     gnorm_scale = 1.0,
     compute_dtype = torch.float32,
+    v_floor = False,
 ):
     n = p.numel()
     if n == 0:
@@ -214,7 +215,10 @@ def ademamix_8bit_blockwise_torch(
         )
         pv.copy_(torch.where(cut(finite), stepped, pv))
         flat_1[lo:hi] = cut(_signed_codes(code1, s1, new1)).to(torch.uint8)
-        flat_2[lo:hi] = cut(quantize_2d_torch(code2, s2 / new2[:, None], False)).to(torch.uint8)
+        new_q2 = quantize_2d_torch(code2, s2 / new2[:, None], False)
+        if v_floor:
+            new_q2 = torch.where((s2 > 0) & (new_q2 == 0), 1, new_q2)
+        flat_2[lo:hi] = cut(new_q2).to(torch.uint8)
         flat_3[lo:hi] = cut(_signed_codes(code1, s3, new3)).to(torch.uint8)
 
 

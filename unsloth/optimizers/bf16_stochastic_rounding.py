@@ -2364,7 +2364,14 @@ def patch_trainer_bf16_stochastic_rounding(Trainer):
             except Exception as exc:  # never block training on this
                 print(f"Unsloth: torchao chunked optimizer step was not enabled ({exc}).")
             try:
+                from .torchao_8bit_floor import floor_torchao_8bit_state
+
+                floor_torchao_8bit_state(inner)
+                from .own_8bit import lift_loaded_zeros
+
+                lift_loaded_zeros(inner)
                 from .torchao_fast_8bit import fast_torchao_8bit_step
+
                 fast_torchao_8bit_step(inner)
             except Exception as exc:
                 print(f"Unsloth: torchao 8-bit Triton step was not enabled ({exc}).")

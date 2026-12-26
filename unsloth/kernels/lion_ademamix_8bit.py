@@ -50,6 +50,11 @@ __all__ = [
 _ELEMS_32 = 1024
 
 
+def _floors():
+    from ..optimizers.own_8bit import floors_second_moment
+    return floors_second_moment()
+
+
 @triton.jit
 def _rcp(x, EXACT: tl.constexpr):  # EXACT: rcp.approx as nvcc fast math, else IEEE 1 / x
     # fast-math x / c with c uniform: nvcc hoists rcp.approx(c) and multiplies
@@ -245,6 +250,7 @@ def _ademamix8bit_blockwise_kernel(
     ROWS: tl.constexpr,  # 256-element quantization blocks per program
     BLOCK: tl.constexpr,  # quantization block size: elements per row
     EXACT: tl.constexpr,  # PTX fast-math ops (NVIDIA) vs IEEE (ROCm, interpreter): per process
+    V_FLOOR: tl.constexpr,  # a positive second moment never encodes to zero (own_8bit.v_floor)
 ):
     rows = tl.program_id(0).to(tl.int64) * ROWS + tl.arange(0, ROWS)
     offs = rows[:, None] * BLOCK + tl.arange(0, BLOCK)[None, :]
@@ -292,6 +298,8 @@ def _ademamix8bit_blockwise_kernel(
     tl.store(P + offs, tl.where(finite, p, p_in), valid)
     tl.store(S1 + offs, _signed_codes(Q1, s1, new1, EXACT), valid)
     q2 = _quantize(Q2, _div(s2, new2[:, None], EXACT), False, EXACT)
+    if V_FLOOR:
+        q2 = tl.where((s2 > 0.0) & (q2 == 0), 1, q2)
     tl.store(S2 + offs, q2.to(tl.uint8), valid)
     tl.store(S1 + N + offs, _signed_codes(Q1, s3, new3, EXACT), valid)
 
@@ -515,7 +523,7 @@ def ademamix_8bit_blockwise_step(
     if planned:
         tensors = (p, state1, state2, qmap1, qmap2, absmax1, absmax2)
         weight_decay = float(weight_decay)
-        mode = (weight_decay > 0.0, decay_first())
+        mode = (weight_decay > 0.0, decay_first(), _floors())
         plan = _plan(state1, tensors, g, mode)
         if plan is not None:
             _relaunch(plan, (p, g, state1, state2, qmap1, qmap2, absmax1, absmax2, plan.n, plan.sizes, step, lr,
@@ -554,6 +562,7 @@ def ademamix_8bit_blockwise_step(
         ROWS = _ROWS,
         BLOCK = BLOCKSIZE,
         EXACT = _EXACT,
+        V_FLOOR = _floors(),
     )  # fmt: skip
     if planned:
         _remember(state1, tensors, g, mode, entry, grid, blocks)

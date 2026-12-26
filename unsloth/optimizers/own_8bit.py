@@ -14,6 +14,8 @@ __all__ = [
     "match_installed_decay_order",
     "embedding_state_8bit",
     "v_floor",
+    "floors_second_moment",
+    "lift_loaded_zeros",
     "ROUTED",
 ]
 
@@ -498,10 +500,20 @@ def _mark_v_floor(p):
     _V_FLOOR[key] = weakref.ref(p, drop)
 
 
+def floors_second_moment():
+    """8-bit Adam / AdEMAMix keep a positive second moment on a nonzero code. bitsandbytes' CUDA kernels do not: a weight
+    whose gradient stops (an expert no token is routed to) then steps by m / eps, hundreds of times the learning rate.
+    UNSLOTH_8BIT_SECOND_MOMENT_FLOOR=0 keeps bitsandbytes' encoding bit for bit."""
+    value = os.environ.get("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "1")
+    return value.strip().lower() not in ("0", "false", "no", "off")
+
+
 def v_floor(p):
-    """True for a weight embedding_state_8bit moved to 8-bit state: its kernels keep a positive second
-    moment off the zero code. A rare token row shares its 256-element block's absmax with frequent rows,
-    so its v can encode to 0 while its m does not, and m / eps then throws the row far off."""
+    """True when p's 8-bit step keeps a positive second moment off the zero code. A small one shares its 256-element
+    block's absmax with large ones (rare token rows, experts that get few tokens), so it can encode to 0 while m does
+    not, and m / eps then throws the weight far off. Without the floor only weights embedding_state_8bit marked."""
+    if floors_second_moment():
+        return True
     ref = _V_FLOOR.get(id(p))
     return ref is not None and ref() is p
 
@@ -684,6 +696,53 @@ def _paged_on_device(a):
     return out
 
 
+def lift_zero_second_moment(state1, state2, qmap1):
+    """The floor for codes another kernel wrote (bitsandbytes' own, a checkpoint from before the floor): a zero second
+    moment beside a nonzero first one becomes the smallest code. state1 may hold AdEMAMix's two moments."""
+    if not all(torch.is_tensor(t) for t in (state1, state2, qmap1)) or not floors_second_moment():
+        return
+    if state1.dtype != torch.uint8 or state2.dtype != torch.uint8 or not state2.numel():
+        return
+    with torch.no_grad():
+        zero = (qmap1 == 0).to(torch.uint8).argmax().to(device = state1.device, dtype = torch.uint8)
+        moving = state1 != zero
+        if state1.numel() == 2 * state2.numel():
+            moving = moving.reshape(2, -1).any(0)
+        elif state1.numel() != state2.numel():
+            return
+        moving = moving.reshape(state2.shape).to(state2.device)
+        state2.masked_fill_(moving & (state2 == 0), 1)
+
+
+def lift_loaded_zeros(optimizer):
+    """Before the first step after a load, for the states of an 8-bit bitsandbytes Adam or AdEMAMix. True if hooked."""
+    if getattr(optimizer, "optimizer_name", None) not in ("adam", "ademamix"):
+        return False
+    if _lift_before_step not in optimizer._optimizer_step_pre_hooks.values():
+        optimizer.register_step_pre_hook(_lift_before_step)
+    optimizer.__dict__[_LIFTED] = False
+    return True
+
+
+_LIFTED = "_unsloth_v_floor_lifted"
+
+
+def _lift_before_step(optimizer, args, kwargs):
+    if optimizer.__dict__.get(_LIFTED) is not False:
+        return
+    optimizer.__dict__[_LIFTED] = True
+    if len(optimizer._optimizer_step_pre_hooks) == 1:
+        # Alone: gone after its one use, since the step folds the gradient clipping in only without hooks. A new dict,
+        # because torch is iterating over this one.
+        optimizer._optimizer_step_pre_hooks = type(optimizer._optimizer_step_pre_hooks)()
+    for state in optimizer.state.values():
+        s1, s2, qmap = (
+            getattr(state.get(k), "_local_tensor", state.get(k))
+            for k in ("state1", "state2", "qmap1")
+        )
+        lift_zero_second_moment(s1, s2, qmap)
+
+
 def _route_8bit_blockwise(original):
     bind = _binder(original)
 
@@ -695,7 +754,11 @@ def _route_8bit_blockwise(original):
             if step is not None and step(_paged_on_device(a)):
                 ROUTED[counter] += 1
                 return None
-        return original(*args, **kwargs)
+        out = original(*args, **kwargs)
+        if a is not None and a.get("optimizer_name") in ("adam", "ademamix"):
+            a = _paged_on_device(a)
+            lift_zero_second_moment(a.get("state1"), a.get("state2"), a.get("qmap1"))
+        return out
 
     optimizer_update_8bit_blockwise.__dict__[_MARK] = True
     return optimizer_update_8bit_blockwise
