@@ -922,7 +922,13 @@ def _notes(
             names.update(dict.fromkeys(re.findall("“[^”]*”", line)))
             older += sum(map(int, _OLDER_FILES.findall(line)))
     for message in messages:
-        if id(message) in alive or not is_substantive(message, min_chars = 0):
+        if message.get("role") != "user" or id(message) in alive:
+            continue
+        # Most turns are short and without a marker: they are not cleaned once more.
+        raw = _text_of(message)
+        if 2 * len(raw) < budget and "<" not in raw and "[" not in raw:
+            continue
+        if not is_substantive(message, min_chars = 0):
             continue
         text = _user_text(message)
         for name in _attached_names(text):
