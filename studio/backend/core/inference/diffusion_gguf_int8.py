@@ -32,8 +32,8 @@ FAMILIES = frozenset(
 # These families' INT8 builds have no rotation table; ``diffusion_gguf_w8a8.mark`` rotates the layers it takes.
 ROTATED_BY_THE_ROUTE = frozenset({"qwen-image", "qwen-image-edit", "flux.1", "flux.1-kontext"})
 NOT_COMPARED = frozenset({"nvidia/Qwen-Image-Flash"})
-# FLUX.1-Krea-dev has no base of its own in the family table, so its name keeps it out.
-NOT_COMPARED_NAMES = {"flux.1": ("krea",)}
+# Kept out by name. Krea-dev: pictures not compared. schnell: 4 steps save less than the kernel checks of each start cost.
+NOT_COMPARED_NAMES = {"flux.1": ("krea", "schnell")}
 # Of these families only this release was compared; others run as stored.
 COMPARED_RELEASE = {"qwen-image-edit": "qwen-image-edit-2511"}
 STORED_FOR_LORA_REASON = "a LoRA is on, so the GGUF file runs as stored"
@@ -80,7 +80,7 @@ def takes(
         and not any(
             named_variant_base(fam, n) in NOT_COMPARED for n in (base_repo, gguf_filename, *names)
         )
-        and not _named(NOT_COMPARED_NAMES.get(family, ()), base_repo, gguf_filename, *names)
+        and not _kept_out_by_name(fam, base_repo, gguf_filename, *names)
         and family_pipeline_class(fam, base_repo, gguf_filename, *names)
         == getattr(fam, "pipeline_class", None)
         and _compared_release(family, gguf_filename, base_repo)
@@ -89,8 +89,15 @@ def takes(
     )
 
 
-def _named(keys: tuple[str, ...], *names: Optional[str]) -> bool:
+def _kept_out_by_name(fam: Any, *names: Optional[str]) -> bool:
+    from .diffusion_families import _first_variant, canonical_base
     from .family_name_match import model_identity
+
+    keys = NOT_COMPARED_NAMES.get(fam.name, ())
+    # A dev file whose model card cannot be read gets the family's default base, which is schnell.
+    own = tuple(n for n in names if canonical_base(n) != fam.base_repo)
+    if _first_variant(fam.transformer_config_variants, own):
+        names = own
     return any(key in model_identity(name).lower() for name in names for key in keys)
 
 

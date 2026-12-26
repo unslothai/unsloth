@@ -121,7 +121,6 @@ def test_a_pc_without_a_compiler_keeps_the_old_labels(monkeypatch, backend):
 # In INT8 too, but not timed against the model's 16-bit row on an NVIDIA card: they keep the list's "(Slow)".
 _INT8_BUT_NOT_TIMED = {
     "unsloth/Qwen-Image-GGUF",
-    "unsloth/FLUX.1-schnell-GGUF",
     "unsloth/FLUX.1-dev-GGUF",
     "unsloth/FLUX.1-Kontext-dev-GGUF",
 }

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""4-bit GGUFs of FLUX.1 schnell, dev and Kontext multiply in INT8 on an NVIDIA card, Krea-dev's stays as stored."""
+"""4-bit GGUFs of FLUX.1 dev and Kontext multiply in INT8 on an NVIDIA card, those of schnell and Krea-dev stay as stored."""
 
 import base64
 import functools
@@ -176,7 +176,7 @@ def _small_kontext_pictures(monkeypatch):
 @pytest.mark.parametrize(
     "model_name, family, taken",
     [
-        ("FLUX.1-schnell", "flux.1", True),
+        ("FLUX.1-schnell", "flux.1", False),
         ("FLUX.1-dev", "flux.1", True),
         ("FLUX.1-Kontext-dev", "flux.1-kontext", True),
         ("FLUX.1-Krea-dev", "flux.1", False),

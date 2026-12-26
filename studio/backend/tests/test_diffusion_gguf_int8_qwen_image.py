@@ -149,8 +149,9 @@ def test_only_a_compared_release_leaves_the_stored_path(family, name, base, take
 
 def test_the_route_rotates_every_family_it_takes():
     """Unrotated INT8 costs accuracy: a family is in the rotation table, or `mark` rotates all it takes (group 0)."""
+    taken = {**gi8.COMPARED_RELEASE, "flux.1": "black-forest-labs/FLUX.1-dev"}
     for fam in _FAMILIES:
-        if gi8.takes(fam, CARD, "m-Q4_K_M.gguf", gi8.COMPARED_RELEASE.get(fam.name, fam.base_repo)):
+        if gi8.takes(fam, CARD, "m-Q4_K_M.gguf", taken.get(fam.name, fam.base_repo)):
             group = tq.convrot_spec_for_scheme(tq.TQ_INT8, fam.name)[0]
             assert group == (0 if fam.name in gi8.ROTATED_BY_THE_ROUTE else 256)
 

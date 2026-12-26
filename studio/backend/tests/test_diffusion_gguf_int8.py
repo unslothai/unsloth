@@ -56,8 +56,7 @@ def test_only_a_family_with_compared_pictures_leaves_the_stored_path():
         "z-image",
         "qwen-image",
         "qwen-image-edit",  # its base is Edit 2511
-        "flux.1",
-        "flux.1-kontext",
+        "flux.1-kontext",  # flux.1 is asked by its default base here, schnell
     }
 
 
@@ -80,7 +79,14 @@ def test_only_a_family_with_compared_pictures_leaves_the_stored_path():
         ("flux.2-klein", "black-forest-labs/FLUX.2-klein-9b-kv", "m-Q4_K_M.gguf", False),
         ("flux.2-klein", "/models/FLUX.2-klein-base-4B", "m-Q4_K_M.gguf", True),
         ("flux.2-klein", "black-forest-labs/FLUX.2-klein-base-9B", "m-Q4_K_M.gguf", True),
-        ("flux.1", "black-forest-labs/FLUX.1-schnell", "flux1-schnell-Q4_K_M.gguf", True),
+        ("flux.1", "black-forest-labs/FLUX.1-schnell", "flux1-schnell-Q4_K_M.gguf", False),
+        ("flux.1", "black-forest-labs/FLUX.1-schnell", "m-Q4_K_M.gguf", False),
+        ("flux.1", "black-forest-labs/FLUX.1-dev", "flux1-schnell-Q4_K_M.gguf", False),
+        ("flux.1", None, "FLUX.1_schnell-Q4_K_M.gguf", False),
+        # the default base of a dev file whose model card cannot be read
+        ("flux.1", "black-forest-labs/FLUX.1-schnell", "flux1-dev-Q4_K_M.gguf", True),
+        ("flux.1", "unsloth/FLUX.1-schnell", "flux1-dev-Q4_K_M.gguf", True),
+        ("flux.1", "black-forest-labs/FLUX.1-schnell", "flux1-krea-dev-Q4_K_M.gguf", False),
         ("flux.1", "black-forest-labs/FLUX.1-dev", "flux1-dev-Q4_K_M.gguf", True),
         ("flux.1-kontext", "black-forest-labs/FLUX.1-Kontext-dev", "m-Q4_K_M.gguf", True),
         # FLUX.1-Krea-dev is a member of flux.1; either name is enough, whatever the other one says
@@ -116,6 +122,7 @@ def test_klein_9b_kv_beside_the_stock_9b_base_runs_as_stored(gguf_name, repo, ow
     [
         ("flux.1", "black-forest-labs/FLUX.1-dev", "QuantStack/FLUX.1-Krea-dev-GGUF", None),
         ("flux.1", "black-forest-labs/FLUX.1-dev", "x/f", "black-forest-labs/FLUX.1-Krea-dev"),
+        ("flux.1", "black-forest-labs/FLUX.1-dev", "city96/FLUX.1-schnell-gguf", None),
         ("qwen-image", "Qwen/Qwen-Image", "x/Qwen-Image-Flash-GGUF", None),
     ],
 )
