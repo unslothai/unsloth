@@ -11443,7 +11443,6 @@ def fix_accelerate_dtensor_check_without_torch_distributed():
 
 
 def _fix_accelerate_unwrap_of_plain_models(torch):
-    """A GRPO step unwraps ten times, each a walk for compiled parts; a model without a wrapper needs none."""
     try:
         from accelerate import Accelerator
     except Exception:
@@ -11461,7 +11460,6 @@ def _fix_accelerate_unwrap_of_plain_models(torch):
             len(args) <= 2
             and kwargs.keys() <= {"keep_fp32_wrapper", "keep_torch_compile"}
             and isinstance(model, torch.nn.Module)
-            # What accelerate unwraps: DDP, DataParallel, DeepSpeed; FSDP; torch.compile and compiled regions.
             and not {"module", "_fsdp_wrapped_module", "_orig_mod"} & model._modules.keys()
             and "_orig_mod" not in model.__dict__
             # All that keep_fp32_wrapper = False undoes: the mixed precision forward and Transformer Engine layers.

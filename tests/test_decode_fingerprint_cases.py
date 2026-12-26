@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The fingerprint of the kept decode graphs sees every change that makes them wrong, and nothing else."""
-
 import inspect
 
 import pytest
@@ -120,7 +118,6 @@ def test_an_optimizer_step_keeps_the_graphs(fingerprint):
 def test_the_search_finds_what_hasattr_finds(save):
     model = _model(save = save)
     base = model.base_model.model
-    # By instance attribute, buffer, submodule, class attribute, property and a class's own __getattr__.
     linear = lambda: torch.nn.Linear(2, 2)
     base.a, base.b, base.c = linear(), linear(), linear()
     base.a.active_adapter = "x"
@@ -155,7 +152,7 @@ def test_the_search_finds_what_hasattr_finds(save):
 
 def test_parameters_in_the_order_of_parameters():
     base = _model().base_model.model
-    base.lm_head.weight = base.model.embed_tokens.weight  # tied: listed once
+    base.lm_head.weight = base.model.embed_tokens.weight
     expected = [id(p) for p in base.parameters()]
     assert [id(p) for p in walk_parameters(walk_modules(base))] == expected
 

@@ -28,7 +28,6 @@ def walk_modules(model):
 
 
 def walk_parameters(modules):
-    """The parameters of model.parameters(), in its order, from walk_modules(model)."""
     root = modules[0]
     for cls in set(map(type, modules)):
         if (
@@ -51,8 +50,7 @@ def modules_with(
     names,
     ask = True,
 ):
-    """The modules with one of names, found in the class and own dicts first: a failing hasattr on a torch module is slow.
-    ask = False keeps the unclear ones unasked: `weight` of a packed layer is a property that decodes the whole weight."""
+    """The modules with one of names. ask = False skips hasattr on the unclear ones: `weight` of a packed layer is a property that decodes the whole weight."""
     plain, found = {}, []
     for module in modules:
         cls = type(module)

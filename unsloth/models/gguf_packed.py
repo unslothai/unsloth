@@ -1811,7 +1811,6 @@ def prepare_gguf_int8(model):
     if not enabled or (auto and any(_GGUF_INT8_LEFT in root.__dict__ for root in roots)):
         drop_gguf_int8_codes(model)
         return 0
-    # Nothing to prepare: skip the search for fused layers, which every GRPO step would repeat.
     if not packed:
         return 0
     from .float8_training import _tensor_parallel_pending, _tensor_parallel_shards
