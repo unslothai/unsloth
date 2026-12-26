@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# DoRA's row norm ||W_n + s * (B A)_n|| in one pass over the weight, summed directly from its elements. A 4-bit NF4
-# weight is read packed and decoded in registers (bit for bit fast_dequantize's 16-bit values), so nothing is unpacked
-# to memory. dora.py's factored form needs the unpacked weight, a GEMM and about ten small launches per layer for the
-# same number. B A stays float32 (no TF32), so a row that B A nearly cancels keeps its precision.
-# SPLIT > 1 writes partial sums that a second launch adds in a fixed order (deterministic).
+# Packed NF4 decodes bit for bit as fast_dequantize. B A stays float32 (no TF32): nearly cancelling rows keep precision.
 
 import functools
 
@@ -19,8 +15,7 @@ from .triton_launch import launch
 
 __all__ = ["dora_row_norm", "MAX_RANK", "MAX_RANK_16BIT"]
 
-# The float32 B A costs rows x columns x rank FMAs; larger ranks keep the factored form. A 16-bit weight has less to
-# gain (nothing to unpack): at rank 32 the layers of a 14B model took longer than the factored form.
+# A 16-bit weight gains less (nothing to unpack): at rank 32 a 14B model's layers ran slower than the factored form.
 MAX_RANK = 32
 MAX_RANK_16BIT = 16
 
@@ -41,20 +36,20 @@ def _dora_row_norm_kernel(
     R,
     k_per_split,
     SCALING,
-    PACKED: tl.constexpr,  # NF4 bytes, else a dense 16-bit weight
-    NESTED: tl.constexpr,  # double quantized state
-    BLOCKSIZE: tl.constexpr,  # nf4 absmax block, per weight
-    BLOCKSIZE2: tl.constexpr,  # nested absmax block, per weight
-    WTYPE: tl.constexpr,  # the 16-bit dtype the weight decodes to
-    USE_MUL_RN: tl.constexpr,  # libdevice mul_rn available (CUDA)
-    SPLIT: tl.constexpr,  # K splits; > 1 writes float32 partial sums
-    BLOCK_R: tl.constexpr,  # rank columns per dot product: a whole large rank would spill registers
-    R_TILES: tl.constexpr,  # dot products that cover the rank
-    BLOCK_N: tl.constexpr,  # weight rows per program
-    BLOCK_K: tl.constexpr,  # columns per step, a multiple of BLOCKSIZE when packed
+    PACKED: tl.constexpr,
+    NESTED: tl.constexpr,
+    BLOCKSIZE: tl.constexpr,
+    BLOCKSIZE2: tl.constexpr,
+    WTYPE: tl.constexpr,
+    USE_MUL_RN: tl.constexpr,
+    SPLIT: tl.constexpr,
+    BLOCK_R: tl.constexpr,
+    R_TILES: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    BLOCK_K: tl.constexpr,
 ):
     if PACKED:
-        # FSDP-QLoRA packs the 4bit weight into float storage; it is bytes either way.
+        # FSDP-QLoRA stores the packed bytes in a float tensor; read them as bytes.
         W = W.to(tl.pointer_type(tl.uint8))
     pid_k = tl.program_id(1)
     rn = tl.program_id(0) * BLOCK_N + tl.arange(0, BLOCK_N)
@@ -78,7 +73,7 @@ def _dora_row_norm_kernel(
                 mask = n_mask[:, None] & (rh < K // 2)[None, :],
                 other = 0,
             ).to(tl.int32)
-            # High nibble is the earlier element, as bitsandbytes packs it.
+            # High nibble first, as bitsandbytes packs it.
             hi = _nf4_lut(LUT, byte >> 4, 0)
             lo = _nf4_lut(LUT, byte & 15, 0)
             w = tl.reshape(tl.join(hi, lo), (BLOCK_N, NB, BLOCKSIZE))
@@ -89,14 +84,14 @@ def _dora_row_norm_kernel(
                 q = tl.load(ABSMAX + blk, mask = b_mask, other = 0).to(tl.int32)
                 c2 = tl.load(CODE2 + q, mask = b_mask, other = 0.0)
                 s2 = tl.load(ABSMAX2 + blk // BLOCKSIZE2, mask = b_mask, other = 0.0)
-                # Two separate float32 roundings as in fast_dequantize, even with fp fusion on.
+                # Two float32 roundings as in fast_dequantize, even with fp fusion on.
                 scale = _mul(c2, s2, USE_MUL_RN)
                 scale = scale + offset
             else:
                 scale = tl.load(ABSMAX + blk, mask = b_mask, other = 0.0)
             scale = tl.broadcast_to(scale[:, :, None], (BLOCK_N, NB, BLOCKSIZE))
             w = tl.reshape(_mul(w, scale, USE_MUL_RN), (BLOCK_N, BLOCK_K)).to(WTYPE)
-            # Past the last column the scale is OFFSET, not 0.
+            # Past the last column a nested scale is OFFSET, not 0.
             w = tl.where((rk < K)[None, :], w.to(tl.float32), 0.0)
         else:
             w = tl.load(
@@ -126,13 +121,7 @@ def _dora_row_norm_kernel(
 
 
 @triton.jit(do_not_specialize = ["N"])
-def _sqrt_of_sum_kernel(
-    P,
-    OUT,
-    N,
-    SPLIT: tl.constexpr,  # number of partial sums, added in index order
-    BLOCK_N: tl.constexpr,  # rows per program
-):
+def _sqrt_of_sum_kernel(P, OUT, N, SPLIT: tl.constexpr, BLOCK_N: tl.constexpr):
     rn = tl.program_id(0) * BLOCK_N + tl.arange(0, BLOCK_N)
     mask = rn < N
     acc = tl.zeros((BLOCK_N,), dtype = tl.float32)
@@ -141,13 +130,11 @@ def _sqrt_of_sum_kernel(
     tl.store(OUT + rn, tl.sqrt(acc).to(OUT.dtype.element_ty), mask = mask)
 
 
-# (BLOCK_N, BLOCK_K, SPLIT, num_warps, BLOCK_R) for sweeps and tests; None picks per shape below.
 _FORCED = None
 
 
 @functools.lru_cache(maxsize = None)
 def _config(N, K, blocksize):
-    """(BLOCK_N, BLOCK_K, SPLIT, num_warps, BLOCK_R)."""
     block_n, block_k = 64, max(blocksize, 128)
     programs, steps = -(-N // block_n), -(-K // block_k)
     split = 1
@@ -168,11 +155,7 @@ def dora_row_norm(
     dtype,
     nf4 = None,
 ):
-    """Norm of every row of weight + scaling * lora_B_weight @ lora_A_weight as dtype, or None where it does not apply.
-
-    weight: (d_out, d_in) in a 16-bit dtype, or the packed bytes of an NF4 weight with
-    nf4 = (absmax, code, offset, absmax2, code2, blocksize, blocksize2, 16-bit dtype), the middle three None when flat.
-    """
+    """Row norms of weight + scaling * B @ A as dtype; None where the kernel does not apply."""
     R, K = lora_A_weight.shape
     N = lora_B_weight.shape[0]
     if (

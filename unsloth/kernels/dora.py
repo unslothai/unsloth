@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DoRA row norms from rank-sized terms, without the dense B @ A update (arXiv 2603.22276).
-
-On NVIDIA GPUs dora_norm.py sums the norm of a packed NF4 weight (up to rank 32) or a 16-bit weight (up to rank 16)
-directly in one pass; the form above is its fallback (UNSLOTH_DORA_ONE_PASS_NORM=0 always uses it).
-"""
+"""DoRA row norms from rank-sized terms, without the dense B @ A update (arXiv 2603.22276)."""
 
 import functools
 import os
@@ -595,11 +591,10 @@ def _unpack_nf4(base_weight, shape, tensors, sizes, dtype):
 
 
 _ONE_PASS_NORM = os.environ.get("UNSLOTH_DORA_ONE_PASS_NORM", "1") != "0"
-_ROW_NORM = None  # dora_norm.dora_row_norm, imported at the first use; False where it cannot run
+_ROW_NORM = None
 
 
 def _one_pass_norm(weight, lora_A_weight, lora_B_weight, base_weight, scaling, dtype, packed):
-    """The norm in one pass over the packed or 16-bit weight, None where the kernel does not apply."""
     global _ROW_NORM
     device = base_weight.device if weight is None else weight.device
     if not _ONE_PASS_NORM or triton is None or device.type != "cuda" or _ROW_NORM is False:
@@ -607,7 +602,7 @@ def _one_pass_norm(weight, lora_A_weight, lora_B_weight, base_weight, scaling, d
     if _ROW_NORM is None:
         try:
             from .dora_norm import dora_row_norm
-        except Exception:  # loaded as a standalone file (tests)
+        except Exception:
             _ROW_NORM = False
             return None
         _ROW_NORM = dora_row_norm
