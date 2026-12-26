@@ -1530,7 +1530,7 @@ def _window_rows(
             )
     rows.sort(key = lambda r: -r[0])  # stable: equal lengths keep the window's order
     lengths = [r[0] for r in rows]
-    width = None
+    width, over = None, False
     dp, _, mesh = _dp_info(stage)
     if documents:
         # Replicas pack different numbers of documents: all plan with the largest.
@@ -1546,6 +1546,7 @@ def _window_rows(
         if held:  # documents that cannot be packed are all padded to the longest
             width = min(per_mb * lengths[0], held)
             per_mb = max(min(per_mb, held // lengths[0]), -(-documents // default))
+            over = per_mb * lengths[0] > held
     else:
         first = window[0][0].shape[0]
         m0, pad0 = resolve_microbatches(stage, first)
@@ -1590,7 +1591,9 @@ def _window_rows(
     ):
         # Planned from dp-shared lengths: a replica's i-th longest row is at most the shared i-th, so its rows fit.
         best = _pack_plan(plan_lengths, per_mb, p, floor, cap, launch, width)
-        if best is not None and best[0] < _fold_cost(plan, plan_lengths, per_mb, p, launch):
+        if best is not None and (
+            over or best[0] < _fold_cost(plan, plan_lengths, per_mb, p, launch)
+        ):
             packed = (best[1], best[2], best[3][: len(rows)], floor)
     return rows, per_mb, plan, packed
 

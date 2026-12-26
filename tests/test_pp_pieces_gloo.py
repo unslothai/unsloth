@@ -217,6 +217,18 @@ def test_documents_stay_within_the_memory_that_was_checked(
         assert tokens <= max(held, largest(_stage())[0])
 
 
+def test_documents_are_packed_when_padding_them_needs_more_than_was_checked(monkeypatch):
+    from unsloth.models import pp_env
+
+    monkeypatch.setattr(pp_env, "_packs_documents", lambda stage: True)
+    ids = torch.ones(1, 256, dtype = torch.long)
+    documents = [(n, ids[:, :n], ids[:, :n], {}) for n in (211, 200, 164, 147, 109, 92, 45, 41, 15)]
+    # Five packed rows cost more turns than four padded ones of 3 x 211 tokens.
+    stage = _stage(_unsloth_pieces = (4, 1, 2000, 256))
+    packed = pp_env._window_rows(stage, [documents])[3]
+    assert packed is not None and packed[1] <= 256
+
+
 def test_launches_count_in_the_plans_of_packed_and_accumulated_batches():
     from unsloth.models import pp_env
 
