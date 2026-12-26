@@ -5361,17 +5361,20 @@ def _patch_base_reference_resume(cls):
 
 def _rescore_base_reference(trainer):
     """precompute_ref_log_probs scored the datasets with the trained copy when the trainer was built: score again."""
-    if getattr(trainer, "_precompute_model_hash", None) is None:
+    args = trainer.args
+    if not getattr(args, "precompute_ref_log_probs", False):
         return
-    trainer._precompute_model_hash += "-unsloth-base"
+    # Older TRL hashes the model at every call, so its cache needs no new key.
+    if getattr(trainer, "_precompute_model_hash", None) is not None:
+        trainer._precompute_model_hash += "-unsloth-base"
 
     def rescore(dataset, name, batch_size):
-        columns = [c for c in dataset.column_names if c.startswith("ref_") and c.endswith("logps")]
+        # ref_*_logps, or reference_*logps in KTO before TRL 1.7.
+        columns = [c for c in dataset.column_names if re.fullmatch(r"ref(erence)?_(\w+_)?logps", c)]
         if not columns:
             return dataset
         return trainer._precompute_ref_logps(dataset.remove_columns(columns), name, batch_size)
 
-    args = trainer.args
     size = getattr(args, "precompute_ref_batch_size", None)
     if trainer.train_dataset is not None:
         trainer.train_dataset = rescore(

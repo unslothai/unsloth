@@ -135,8 +135,13 @@ def test_resume_from_a_loaded_checkpoint_keeps_the_base_reference(
         precompute = precompute,
     )
     # A moved reference shows in the rewards at once; tiny KTO steps can still round to the same weights.
-    assert len(first.logged) == 4 and trainer.logged == first.logged
-    assert _largest_change(whole, resumed) == 0.0
+    assert len(first.logged) == len(trainer.logged) == 4
+    # TRL before 1.15 computes scores made during training from hidden states, those made at the start from logits:
+    # one float32 rounding step apart. A moved reference is over 1000 times larger.
+    exact = not precompute or hasattr(first, "_precompute_model_hash")
+    for a, b in zip(first.logged, trainer.logged):
+        assert a == b if exact else a == pytest.approx(b, abs = 2e-6)
+    assert _largest_change(whole, resumed) <= (0.0 if exact else 1e-5)
     assert "ref" not in trainer.model.peft_config
     # The next checkpoint can be resumed the same way; a saved model for sharing has no marker.
     assert (Path(checkpoint) / MARKER).is_file()
