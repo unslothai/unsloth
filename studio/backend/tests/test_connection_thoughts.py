@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
+import io
 import json
 
 import httpx
@@ -10,6 +11,7 @@ import pytest
 from core.inference import external_provider as ep
 from core.inference.external_provider import ExternalProviderClient
 from routes import inference as inf
+from starlette.requests import Request
 from studio.backend.tests.test_external_auto_compaction import _Handler, _proxy, _truncations
 
 
@@ -171,6 +173,10 @@ def _chat(turns, words, thought):
 
 @pytest.fixture(autouse = True)
 def from_the_page(monkeypatch):
+    async def connected(self):
+        return False
+
+    monkeypatch.setattr(Request, "is_disconnected", connected)
     monkeypatch.setattr(inf, "_ui_stream_events_enabled", lambda request: True)
 
 
@@ -232,7 +238,6 @@ def test_a_caller_who_asks_for_them_gets_them_unless_the_chat_rolls(monkeypatch,
 
 def test_a_tool_run_lets_them_go_once_it_passes_the_half(monkeypatch):
     from core.inference import studio_tool_loop
-    from starlette.requests import Request
 
     bodies = []
 
@@ -261,10 +266,6 @@ def test_a_tool_run_lets_them_go_once_it_passes_the_half(monkeypatch):
             self.end_headers()
             self.wfile.write(raw)
 
-    async def connected(self):
-        return False
-
-    monkeypatch.setattr(Request, "is_disconnected", connected)
     monkeypatch.setattr(studio_tool_loop, "execute_tool", lambda *a, **k: "result " * 400)
     _proxy(
         "vllm",
@@ -287,26 +288,42 @@ def test_a_tool_run_lets_them_go_once_it_passes_the_half(monkeypatch):
     assert sum("step" in (m.get("reasoning_content") or "") for m in bodies[-1]["messages"]) == 5
 
 
-@pytest.mark.parametrize("turns", [1, 4])
-def test_a_refused_prompt_is_sent_again_without_them(turns):
+@pytest.mark.parametrize(
+    "tools", [{}, {"enable_tools": True, "enabled_tools": ["python"], "permission_mode": "off"}]
+)
+@pytest.mark.parametrize("rolls", [False, True])
+@pytest.mark.parametrize("refusals", [1, 2])
+def test_a_refused_prompt_loses_its_thoughts_before_any_message(tools, rolls, refusals):
     bodies = []
 
     class Refuses(_Handler):
         def do_POST(self):
-            if bodies:
-                bodies.append(None)
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            bodies.append(json.loads(raw))
+            if len(bodies) > refusals:
+                self.rfile = io.BytesIO(raw)
                 return super().do_POST()
-            bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-            raw = json.dumps(
-                {"error": {"message": "too long", "code": "context_length_exceeded"}}
-            ).encode()
+            self.server.recorded.append(bodies[-1])
+            error = "This model's maximum context length is 1000 tokens."
+            raw = json.dumps({"error": {"message": error, "code": 400}}).encode()
             self.send_response(400)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
 
-    fields = {"context_overflow": "truncate_oldest", "compaction_threshold": 7_000}
-    _, thoughts, keep, _ = _send(_chat(turns, 20, 100), True, handler = Refuses, **fields)
-    assert sum("reasoning_content" in m for m in bodies[0]["messages"]) == turns
-    assert len(bodies) > 1 and (thoughts, keep) == (0, False)
+    fields = {"preserve_thinking": True, "context_window": 8_000, "handler": Refuses, **tools}
+    if rolls:
+        fields |= {"context_overflow": "truncate_oldest", "compaction_threshold": 7_000}
+    _proxy("vllm", _chat(4, 20, 100), **fields)
+    # A second refusal compacts, which can take a summary call; without auto-compact it stands.
+    assert len(bodies) == 2 or (refusals == 2 and rolls and len(bodies) > 2)
+    first, second = bodies[0]["messages"], bodies[1]["messages"]
+    assert sum("reasoning_content" in m for m in first) == 4
+    assert second == [
+        {k: v for k, v in m.items() if k not in ("reasoning", "reasoning_content")} for m in first
+    ]
+    assert [b["chat_template_kwargs"]["preserve_thinking"] for b in bodies[:2]] == [True, False]
+    if refusals == 2 and rolls:
+        assert "question 0" not in json.dumps(bodies[-1]["messages"][-1:])
+        assert len(bodies[-1]["messages"]) < len(first)

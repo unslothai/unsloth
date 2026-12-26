@@ -36837,14 +36837,15 @@ async def _proxy_to_external_provider(
         default = None,
     )
 
-    def _with_earlier_thoughts_that_fit(
-        messages,
-        tools = _external_fit_tools,
-        refused = False,
-    ):
+    def _drop_earlier_thoughts(messages):
+        nonlocal _request_branch
+        client.earlier_thoughts_left = True
+        _request_branch = _without_thoughts(_request_branch, _earlier_thoughts)
+        return _without_thoughts(messages, _earlier_thoughts)
+
+    def _with_earlier_thoughts_that_fit(messages, tools = _external_fit_tools):
         """Thoughts go for the rest of the request once the prompt passes half the window (less when
         compacting); no message leaves earlier for them."""
-        nonlocal _request_branch
         if not _earlier_thoughts:
             return messages
         if not client.earlier_thoughts_left:
@@ -36853,13 +36854,29 @@ async def _proxy_to_external_provider(
             if payload.compaction_threshold:
                 from core.inference.context_window import prompt_budget
                 line = min(line, prompt_budget(*_external_fit_limits(payload, size)))
-            if size <= line and not refused:
+            if size <= line:
                 return messages
-            client.earlier_thoughts_left = True
-            _request_branch = _without_thoughts(_request_branch, _earlier_thoughts)
-        return _without_thoughts(messages, _earlier_thoughts)
+        return _drop_earlier_thoughts(messages)
 
     chat_messages = _with_earlier_thoughts_that_fit(chat_messages)
+    if _earlier_thoughts and not client.earlier_thoughts_left:
+        from core.inference.cloud_compaction import stream_with_overflow_retry
+
+        _stream_chat = client.stream_chat_completion
+
+        def _stream_chat_or_without_thoughts(messages, **options):
+            async def drop_thoughts():
+                if client.earlier_thoughts_left:
+                    return None
+                bare = _drop_earlier_thoughts(messages)
+                return lambda: _stream_chat(messages = bare, **options)
+
+            return stream_with_overflow_retry(
+                lambda: _stream_chat(messages = messages, **options), drop_thoughts
+            )
+
+        # Every send, with or without tools or compaction: a refused prompt first loses its thoughts.
+        client.stream_chat_completion = _stream_chat_or_without_thoughts
     # No summary call; dropped turns go to the archive. "rolling" is the pre-summary cloud fit.
     _evict_only = managed is None and payload.compaction_mode in ("rolling", "checkpoint")
     _rolling_only = _evict_only and payload.compaction_mode == "rolling"
@@ -36966,14 +36983,15 @@ async def _proxy_to_external_provider(
         nonlocal _evicting_payload, _first_payload, _last_fit, _overflow_shrunk
         from core.inference import cloud_compaction
 
+        messages = _with_earlier_thoughts_that_fit(messages, tools)
         if force is None and _manual_summary_pending:
             force = "manual"
         _manual_summary_pending = False
         if force == "overflow":
             # Unfitted rounds send the live conversation; _last_fit is then a stale earlier fit.
             refused = _last_fit if _fit_active and _last_fit is not None else messages
+            refused = _with_earlier_thoughts_that_fit(refused, tools)
             refused_tokens = _external_token_counter(payload, tools)(refused)
-        messages = _with_earlier_thoughts_that_fit(messages, tools, refused = force == "overflow")
         if _evict_only and force == "overflow":
             # Half the refused prompt first, looser only when what the fit keeps is larger; kept for
             # the loop's later passes. The window stays: the fit clamps the reply cap against it.
