@@ -22530,17 +22530,16 @@ class DiffusionBackend:
                             resolution = ref_resolution,
                             logger = logger,
                         )
-                        q21_answer = None
+                        q21_answer = q21_cards = None
 
                         def _admit_q21(cur: Optional[dict] = None) -> tuple[dict, Any, Any]:
-                            """``(guard kwargs, verdict or the refusal's text, undo)``; the same answer while the card's
-                            free memory is the same"""
-                            nonlocal q21_answer
+                            """``(guard kwargs, verdict or the refusal's text, undo)``; the same answer while the free
+                            memory of the card (of both, for a model in halves) is the same"""
+                            nonlocal q21_answer, q21_cards
                             cur = cur or _guard_kwargs()
-                            if (
-                                q21_answer is None
-                                or q21_answer[0]["device_memory"] != cur["device_memory"]
-                            ):
+                            cards = q21_host_prefix.cards_memory(state.pipe, cur["device_memory"])
+                            if q21_answer is None or q21_cards != cards:
+                                q21_cards = cards
                                 try:
                                     q21_answer = (
                                         cur,
