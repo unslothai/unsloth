@@ -6680,11 +6680,12 @@ def _refine_plan_from_loaded_weights(
                     measured_reference_reserve_mib = int(basis) + spare + reference_cut,
                     measured_reference_te_cut_mib = reference_cut,
                 )
+        # held whole: unhooked by the group plan, or every streamed group pinned
         whole_beside = (
-            (policy == OFFLOAD_GROUP and stream_te and not wide_dit and not whole_dit
-             and (not bool(getattr(plan, "stream_transformer", True)) or dit_room >= dit))
-            or (policy == OFFLOAD_STREAMING and whole_dit)
-        )  # fmt: skip
+            (stream_te or policy == OFFLOAD_STREAMING)
+            and not wide_dit
+            and (dit_room >= dit or not bool(getattr(plan, "stream_transformer", True)))
+        )
         if (
             whole_beside
             and te_room < encoders
@@ -7308,7 +7309,8 @@ def release_resident_groups(
 
     def restore(strict: bool = False) -> None:
         """strict raises if a group stays streamed, since re-pin catches its failures."""
-        for module in released:
+        # the denoiser first: where the room has shrunk meanwhile, the encoder's groups are the ones that stay streamed
+        for module in reversed(released):
             _keep_groups_resident(
                 module,
                 module._unsloth_resident_room,
