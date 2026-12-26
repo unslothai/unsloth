@@ -128,6 +128,7 @@ def test_one_model_stays_under_it_too(amd_windows, shared_halo, monkeypatch):
         (51712, 64000, 512),
         (25952, 31800, 512),
         (111088, 97900, 32768),  # 128 GB with 32 GB set aside
+        (169695, 130198, 65536),  # 192 GB with 64 GB set aside
     ],
 )
 def test_one_model_keeps_its_plan_on_other_splits(amd_windows, shared_halo, total, ram, own):

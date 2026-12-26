@@ -19076,8 +19076,8 @@ _WINDOWS_AMD_IDLE_MIN_BYTES = 1024**3
 # Past this share of the shared RAM, all processes together, a starting Vulkan server aborts
 # (gfx1151 with 104671 MiB in all: 85063 ran, 88000 failed).
 _WINDOWS_AMD_SHARED_SHARE = 0.81
-# Where Windows lends the GPU more, the limit is two thirds of the RAM (gfx1151, 130198 MiB: 86227 ran, 86800 did not,
-# also with 24 GiB of it in use). Measured on 128 GB alone: the RAM that Windows reports with up to about 8 GB set aside.
+# Two thirds of the RAM where Windows lends more (gfx1151, 130198 MiB: 86227 ran, 86800 aborted). Only measured on 128 GB
+# PCs with little set aside.
 _WINDOWS_AMD_SHARED_OF_RAM = 0.66
 _WINDOWS_AMD_MEASURED_RAM_MIB = range(120_000, 136_000)
 
@@ -30516,8 +30516,8 @@ class LlamaCppBackend:
             ram_mib = self._total_system_memory_mib()
             shared_mib = max(0, total_mib - own_mib)
             ram_binds = (
-                ram_mib is not None
-                and int(ram_mib) in _WINDOWS_AMD_MEASURED_RAM_MIB
+                ram_mib in _WINDOWS_AMD_MEASURED_RAM_MIB
+                and own_mib + ram_mib < _WINDOWS_AMD_MEASURED_RAM_MIB.stop
                 and ram_mib * _WINDOWS_AMD_SHARED_OF_RAM < shared_mib
             )
             pool_mib = own_mib + int(
@@ -30525,9 +30525,8 @@ class LlamaCppBackend:
                 if ram_binds
                 else shared_mib * _WINDOWS_AMD_SHARED_SHARE
             )
+        left_mib = max(0, pool_mib - reserve_mib - held_mib)
         if not beside:
-            # The driver's free figure holds for a model alone, except where the share of the RAM is measured.
-            left_mib = max(0, pool_mib - reserve_mib - held_mib)
             if not own or not ram_binds or left_mib >= free_mib:
                 return gpu_mem, 0
             logger.info(
@@ -30540,7 +30539,6 @@ class LlamaCppBackend:
                 _WINDOWS_AMD_COUNTS_OTHERS_ENV,
             )
             return [(idx, left_mib, gpu_mem[0][2])], free_mib - left_mib
-        left_mib = max(0, pool_mib - reserve_mib - held_mib)
         if own_mib * 2 > total_mib:
             # Two models share the carve-out; past it they need RAM that Windows fills with the idle one.
             own_left_mib = max(0, own_mib - held_mib)
