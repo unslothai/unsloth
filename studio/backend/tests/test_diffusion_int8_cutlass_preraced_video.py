@@ -143,7 +143,7 @@ _H3_VIDEO = (
     (5376, 7168, False),
     (7168, 5376, False),
 )
-# (N, K, rows) a table leaves to the card: one RTX 4060 Ti chose a CUTLASS tile there, another one the Triton kernel
+# (N, K, rows) left to the card: one 4060 Ti chose CUTLASS there, another Triton
 _LEFT_OPEN = {"geforce_rtx_4060_ti_16g_572b34b08e.json": {(5376, 7168, 16384)}}
 
 
@@ -171,7 +171,7 @@ def test_the_tables_carry_the_minimax_h3_video_shapes(name):
         assert shape in race, (name, shape)
         xs_name, ws_name, hit = race[shape]
         assert (xs_name, ws_name) == ("torch.float32", "torch.bfloat16"), (name, shape)
-        # None means Triton won; a tile id or None is required.
+        # None means Triton won.
         assert set(hit) == {512, 4096, 16384}, (name, shape)
         undecided = {(*shape[:2], m) for m, v in hit.items() if v == "unseen"}
         assert undecided == {p for p in _LEFT_OPEN.get(name, ()) if p[:2] == shape[:2]}, (name, hit)
@@ -188,8 +188,7 @@ def _h3_video_load(
     mem = None,
     **other,
 ):
-    """[(N, K, rows)] a first MiniMax-H3 video load races on a made-up card: the one ``table_name`` was raced on, except for
-    ``other`` (card fields), ``mem`` (GiB) and ``digest`` (race code and kernel library)."""
+    """[(N, K, rows)] a first H3 video load races on table_name's card, changed by other, mem (GiB), digest"""
     from test_diffusion_int8_cutlass_preraced_builds import _card_key  # imports this file
 
     doc = json.loads((SHIPPED_DIR / table_name).read_text(encoding = "utf-8"))

@@ -24,7 +24,6 @@ _depth = 0
 _usable: Optional[bool] = None
 _restore: Optional[str] = None
 _streamed: Optional[str] = None
-# owners of the streamed engagement; the last release restores the settings
 _owners: set = set()
 STATS = {"engaged": 0, "skipped": 0, "streamed": 0}
 

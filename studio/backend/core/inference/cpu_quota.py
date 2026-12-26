@@ -12,6 +12,5 @@ from utils.cpu_threads import _cgroup_v2_cpu_quota
 def _cgroup_cpu_limit(
     root: str = "/sys/fs/cgroup", proc_cgroup: str = "/proc/self/cgroup"
 ) -> Optional[int]:
-    """Includes parent cgroups; None if unreadable."""
     cpus = _cgroup_v2_cpu_quota(root, proc_cgroup)
     return None if cpus is None else max(1, math.ceil(cpus))

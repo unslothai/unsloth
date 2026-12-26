@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-# The XPU torch trio must match across install.sh, install_python_stack.py and install.ps1.
+# XPU torch pins must match in all three installers.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -31,7 +31,7 @@ check "install.sh torch floor"    "$(sh_has "$TORCH")"  yes
 check "install.sh torchvision"    "$(sh_has "$VISION")" yes
 check "install.sh torchaudio"     "$(sh_has "$AUDIO")"  yes
 
-# Read the tuple, not the whole file: a stray match would hide drift.
+# Read the tuple only: strays hide drift.
 spec=$(awk '/^_XPU_TORCH_PKG_SPEC/, /^\)/' "$STACK_PY")
 [ -n "$spec" ] || { echo "FATAL: _XPU_TORCH_PKG_SPEC not found in $STACK_PY" >&2; exit 1; }
 py_has() { printf '%s' "$spec" | grep -qF "\"$1\"" && echo yes || echo no; }

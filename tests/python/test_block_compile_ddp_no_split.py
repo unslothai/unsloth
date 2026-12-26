@@ -10,7 +10,7 @@ import sys
 
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # spawned ranks inherit sys.path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # for spawned ranks
 import _block_compile_ddp_worker as worker  # noqa: E402
 
 torch = pytest.importorskip("torch")

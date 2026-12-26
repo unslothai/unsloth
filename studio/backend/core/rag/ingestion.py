@@ -206,7 +206,7 @@ _vision_turns = _VisionTurns()
 
 
 def _abort_if_document_deleted(conn, job_id: str, document_id: str) -> bool:
-    """Opens the write transaction first so a delete cannot slip between the check and the write."""
+    """Begins the write transaction first, so no delete slips between check and write."""
     conn.execute("BEGIN IMMEDIATE")
     if not account_is_retired() and store.get_document(conn, document_id) is not None:
         return False
@@ -1302,7 +1302,7 @@ def job_events(job_id: str):
 
 
 def get_job_status(job_id: str) -> dict | None:
-    """Includes num_chunks, since the poll path cannot get the count from SSE."""
+    """Includes num_chunks: the poll path cannot get it from SSE."""
     conn = rag_db.get_connection()
     try:
         row = conn.execute(

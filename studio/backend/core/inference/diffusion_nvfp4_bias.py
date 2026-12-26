@@ -38,7 +38,7 @@ if _HAVE_TRITON:
         mask = offsets < n_elements
         x = tl.load(ptr + offsets, mask = mask)
         b = tl.load(bias_ptr + (offsets % n_cols), mask = mask)
-        # fp32 accumulate, one rounding on store, as torch's bf16 add.
+        # fp32 accumulate, one rounding on store, as torch's bf16 add
         tl.store(ptr + offsets, (x.to(tl.float32) + b.to(tl.float32)).to(x.dtype), mask = mask)
 
 

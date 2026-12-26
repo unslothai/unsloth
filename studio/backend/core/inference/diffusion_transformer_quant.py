@@ -623,7 +623,7 @@ _AUTO_LADDER: tuple[tuple[tuple[int, int], tuple[str, ...]], ...] = (
         (TQ_INT8, TQ_FP8, TQ_MXFP8),
     ),  # Blackwell sm_100+
     ((8, 9), (TQ_INT8, TQ_FP8)),  # Ada sm_89 / Hopper sm_90
-    ((8, 0), (TQ_INT8,)),  # Ampere sm_80 / sm_86
+    ((8, 0), (TQ_INT8,)),
 )
 # Blackwell Ultra (sm_103 only, matched exactly): its tensor cores drop nearly all dense INT8 throughput.
 _SM103_CAP = (10, 3)
@@ -2541,7 +2541,6 @@ def _smoke_probe(
     unproven_ok: bool = False,
 ) -> bool:
     """Half the input is zero rows: fp8 scale 0 gives NaN unless activation_value_lb floors it."""
-    # Keyed by CARD: on a heterogeneous host one GPU's verdict must not stand for another.
     key = (scheme, _smoke_cache_device_key(device))
     if key in _SMOKE_CACHE:
         return _SMOKE_CACHE[key]
@@ -2719,7 +2718,7 @@ def make_filter_fn(
     require_divisible: int = 0,
     require_dtype: Any = None,
 ):
-    """A non-bf16 Linear aborts the whole quantise pass; an unaligned one crashes the first matmul later."""
+    """A non-bf16 Linear aborts the whole quantise pass; an unaligned one crashes the first matmul."""
 
     def filter_fn(module: Any, fqn: str = "") -> bool:
         try:

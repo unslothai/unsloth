@@ -152,7 +152,7 @@ def content_match_query(query: str) -> str:
     return _or_terms([t for t in tokens if t not in _ARCHIVE_STOPWORDS] or tokens)
 
 
-# 'no' and 'not' are deliberately not stopwords, since they carry meaning.
+# 'no' and 'not' are deliberately not stopwords: they carry meaning.
 _ARCHIVE_STOPWORDS = frozenset(
     """
 a about all am an and any are as at be been being but by can could did do does doing
@@ -185,7 +185,7 @@ def conversation_match_queries(query: str) -> list[str]:
     # All-caps queries disable the capitals rule: every word would pass it.
     raw_tokens = frozenset() if query == query.upper() else frozenset(_TOKEN.findall(query))
     identifiers = [t for t in tokens if _is_identifier(t, raw_tokens)]
-    # Quoted stopwords are kept as content; quoting does not make a token an identifier.
+    # Quoted stopwords stay content; quoting does not make a token an identifier.
     quoted = frozenset(
         token
         for match in _QUOTED.findall(query.lower())
@@ -402,7 +402,7 @@ def list_all_documents(conn: sqlite3.Connection) -> list[dict]:
 
 
 def next_archive_ordinal(conn: sqlite3.Connection, scope: str) -> int:
-    """A counter, not created_at, because one compaction writes its turns microseconds apart."""
+    """One compaction writes turns microseconds apart, so not created_at."""
     row = conn.execute(
         "SELECT COALESCE(MAX(archive_ordinal), -1) + 1 AS n FROM documents WHERE scope=?",
         (scope,),
@@ -532,7 +532,6 @@ def add_chunks(
     model_name: str | None = None,
 ) -> None:
     if len(vectors) != len(chunks):
-        # zip() would silently drop the unpaired chunks.
         raise ValueError(
             f"{len(chunks)} chunks but {len(vectors)} vectors for document {document_id}"
         )
@@ -610,7 +609,7 @@ def _vector_identity(conn: sqlite3.Connection, document_id: str) -> str | None:
 def vectors_refused(
     conn: sqlite3.Connection, dim: int, model_name: str | None, identity: str | None
 ) -> bool:
-    """True if writing would resize chunks_vec for a stale model/server or unreadable setting; hold write lock."""
+    """True if a stale model/server or unreadable setting would resize chunks_vec; hold write lock."""
     if model_name is None:
         return False
     existing = rag_db.vec_table_dim(conn)
@@ -658,7 +657,7 @@ def replace_document_vectors(
     model_name: str,
     known_rowids: dict[str, list[int]] | None = None,
 ) -> bool:
-    """Swaps only if row, chunks, model and server are unchanged, else returns False; updates known_rowids."""
+    """Swaps only if row, chunks, model and server are unchanged; updates known_rowids."""
     conn.execute("BEGIN IMMEDIATE")
     try:
         row = conn.execute(
@@ -676,7 +675,7 @@ def replace_document_vectors(
             or current != list(chunk_ids)
             or len(vectors) != len(current)
             or not current
-            # Uncached, under the write lock: old-width vectors would drop every row the new model wrote.
+            # Uncached, under the write lock: old-width vectors would drop the new model's rows.
             or config.effective_embedding_model(fresh = True) != model_name
             or _connection_moved(model_name, identity)
         ):
@@ -803,7 +802,6 @@ def delete_document_by_rowids(
         if gone == len(ids):
             _delete_vec_rowids(conn, vec_rowids)
             conn.execute("DELETE FROM chunks WHERE document_id=?", (document_id,))
-    # Scans only if chunks are left.
     delete_documents(conn, [document_id], commit = False, vec = vec)
 
 
@@ -974,7 +972,7 @@ def copy_documents(
         )
         chunk_ids.update(_copy_chunk_rows(conn, source["id"], document_id, scope))
     if chunk_ids and rag_db.vec_table_exists(conn):
-        # vec0 scans the whole partition for any chunk filter, so read each source scope once.
+        # vec0 scans the partition for any chunk filter, so read each source scope once.
         for source_scope in {source["scope"] for source, _ in documents}:
             conn.executemany(
                 "INSERT INTO chunks_vec(scope, chunk_id, embedding) VALUES(?,?,?)",
@@ -1017,7 +1015,7 @@ def _lexical_scope_filter(conn: sqlite3.Connection, scopes: list[str], placehold
     if lo is None:
         return None, None
     if len(scopes) > 1:
-        # Past one scope, reading content is cheaper than one index seek per scope per match.
+        # With several scopes, reading content beats an index seek per scope per match.
         return f"chunks_fts.rowid BETWEEN ? AND ? AND chunks_fts.scope IN ({placeholders})", [
             lo,
             hi,
@@ -1133,11 +1131,10 @@ def _search_dense(conn: sqlite3.Connection, scope, vector, k: int, embedding_mod
         return []
     dim = rag_db.vec_table_dim(conn)
     if dim is not None and dim != len(vector):
-        # vec0 errors on a MATCH of another width.
         return []
     # The pre-tag identity stays accepted so existing indexes answer after an upgrade.
     untagged = config.embedding_identity_model(embedding_model) or embedding_model
-    # Dedupe, since a repeated scope would double its hits.
+    # A repeated scope would double hits.
     scopes = list(
         dict.fromkeys(
             s
@@ -1159,7 +1156,7 @@ def _search_dense(conn: sqlite3.Connection, scope, vector, k: int, embedding_mod
             rows, cap, complete = _knn(conn, db_file, s, vector, query, fetch)
             kept[s] = _drop_incompatible(
                 conn,
-                # A NaN vector from an fp16 embedder reads back as a NULL distance, so skip it.
+                # A NaN fp16 vector reads back as NULL distance.
                 [(cid, 1.0 - d) for cid, d in rows if d is not None and math.isfinite(d)],
                 embedding_model,
                 untagged,
@@ -1169,7 +1166,7 @@ def _search_dense(conn: sqlite3.Connection, scope, vector, k: int, embedding_mod
                     fetches[s] = min(fetch * 4, cap)
                     widen.append(s)
                 else:
-                    # Merge, not replace: an ANN pass can hold more hits than vec0's fallback cap.
+                    # Merge: ANN can hold more hits than vec0's capped fallback.
                     merged = dict(kept[s])
                     merged.update(
                         _search_compatible_dense(conn, s, query, embedding_model, untagged)
@@ -1321,7 +1318,7 @@ def opening_chunks(
     for r in conn.execute(
         "SELECT id, text, document_id, chunk_index, page_number, source_page_index, "
         "page_char_start, page_char_end, token_count "
-        # Chunks never span pages, so a sparse deck would otherwise pull in a chunk per page.
+        # Chunks never span pages, so a sparse deck would add one per page.
         "FROM chunks WHERE document_id=? ORDER BY chunk_index LIMIT ?",
         (doc["id"], max_chunks),
     ):

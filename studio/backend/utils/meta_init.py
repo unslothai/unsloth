@@ -43,7 +43,7 @@ def install() -> bool:
             stack = getattr(_tls, "devices", None)
             if not stack or stack[-1] is None or param is None:
                 return
-            # accelerate's register_empty_parameter body, per thread.
+            # From accelerate's register_empty_parameter.
             param_cls = type(module._parameters[name])
             kwargs = module._parameters[name].__dict__
             kwargs["requires_grad"] = param.requires_grad

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Plain reads of a cold mapped weight's file beat page faults."""
-
 from __future__ import annotations
 
 import contextlib
@@ -111,7 +109,6 @@ class _Pace:
             self.way = self._left.pop(0)
         else:
             best = max(self.rates, key = self.rates.get)
-            # the first way measured keeps its place unless another is clearly faster
             first = next(iter(self.rates))
             self.way = best if self.rates[best] > self.rates[first] * _GAIN else first
         self._draining, self._bytes, self._busy = False, 0, 0.0

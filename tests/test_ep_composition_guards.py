@@ -237,9 +237,8 @@ def test_ep_env_load_refuses_unsupported_precision_before_loading(monkeypatch, f
 
 
 def test_low_precision_loads_say_what_runs_instead(monkeypatch):
-    import types
-
     from unsloth.models import tp_env
+    from unsloth.parallel_env import ParallelLayout
 
     for name in _ENV:
         monkeypatch.delenv(name, raising = False)
@@ -254,7 +253,7 @@ def test_low_precision_loads_say_what_runs_instead(monkeypatch):
         raise AssertionError("refused before the load")
 
     def said(tp, pp, **asked):
-        layout = types.SimpleNamespace(tp = tp, pp = pp, env_vars = f"tp={tp},pp={pp}")
+        layout = ParallelLayout(tp = tp, dp = 1, world = tp * pp, fsdp2 = False, pp = pp)
         monkeypatch.setattr(tp_env, "env_layout", lambda: layout)
         with pytest.raises(NotImplementedError) as info:
             tp_env.tensor_parallel_env_load(from_pretrained)("x", **asked)

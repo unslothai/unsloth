@@ -19,7 +19,7 @@ PREFERENCE_TRAINERS = ("dpo_trainer", "kto_trainer", "orpo_trainer", "cpo_traine
 
 
 def _clamp_snippet():
-    # Clamp only: the branch also adds an unsloth import, which needs torch.
+    # Clamp only: the branch's unsloth import needs torch.
     found = [
         node.value.value
         for branch in ast.walk(ast.parse(RL_PY.read_text(encoding = "utf-8")))

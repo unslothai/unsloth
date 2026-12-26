@@ -160,7 +160,7 @@ def _tuple_safe_globals_supported() -> bool:
 
 
 def _register_prequant_safe_globals() -> bool:
-    """Never removed (overlapping loads would race a context-manager exit), so other weights_only loads see it too."""
+    """Safe globals are never removed (a context exit would race other loads), so all weights_only loads see them."""
     global _SAFE_GLOBALS_REGISTERED
 
     if _SAFE_GLOBALS_REGISTERED is not None:
@@ -244,7 +244,7 @@ def _native_convrot_readable(scheme: Optional[str], filename: Optional[str]) -> 
 def restricted_prequant_load_supported(
     scheme: Optional[str] = None, filename: Optional[str] = None
 ) -> bool:
-    """Per scheme (int8 constructors retire first); safetensors need no allowlist but need torchao or native reader."""
+    """Safetensors need no allowlist, but need torchao or the native ConvRot reader."""
     from .prequant_safetensors import is_safetensors_checkpoint, safetensors_scheme_supported
 
     if is_safetensors_checkpoint(filename):
@@ -491,7 +491,6 @@ PREFER_SAFETENSORS_ENV = "UNSLOTH_PREQUANT_PREFER_SAFETENSORS"
 _PICKLE_SUFFIXES = (".pt", ".pth")
 _logged_twin_choices: set = set()
 
-# Twin of a hosted artifact that both ComfyUI and Studio load.
 COMFY_PREQUANT_TAG = "-ComfyUI"
 COMFY_PREQUANT_SUFFIX = COMFY_PREQUANT_TAG + ".safetensors"
 COMFY_PREQUANT_ENV = "UNSLOTH_DIFFUSION_PREQUANT_COMFY"
@@ -893,7 +892,7 @@ class PrequantSource:
 
     @property
     def fallback_filename(self) -> Optional[str]:
-        """Kept because callers outside this module read it by name."""
+        """Callers outside this module read it by name."""
         return self.fallback_filenames[0] if self.fallback_filenames else None
 
     @property
@@ -1109,7 +1108,7 @@ def _is_variant_prequant_repo(fam: Any, repo_id: Optional[str]) -> bool:
 
 
 def hosted_convrot_filename(fam: Any, scheme: str, repo_id: str) -> Optional[str]:
-    """Ignores the ConvRot switch (loading callers must check it): cache cleanup needs files fetched before it was off."""
+    """Ignores the ConvRot switch (loading callers must check it): cleanup needs files fetched before it was off."""
     from .diffusion_transformer_quant import (
         convrot_prequant_filename,
         convrot_prequant_repo,
@@ -1490,7 +1489,6 @@ def canonical_weight_digest(tensor: Any) -> Optional[str]:
     return digest.hexdigest()
 
 
-# md5 and the torch casts release the GIL, so threads help.
 FINGERPRINT_THREADS_ENV = "UNSLOTH_PREQUANT_FINGERPRINT_THREADS"
 _FINGERPRINT_THREADS_DEFAULT = 8
 
@@ -2088,7 +2086,7 @@ def usable_prequant_source(
         if local_prequant_scheme(src.location) != scheme:
             return None
         if not _comfy_prequant_family(fam):
-            # Elsewhere than the image denoiser loader, a ComfyUI-format file would be refused at load.
+            # Outside the image denoiser loader, a ComfyUI-format file is refused at load.
             try:
                 from .diffusion_comfy_quant import scan_comfy_quant
 
@@ -2174,7 +2172,6 @@ def cached_checkpoint_path(
     names: Optional[Sequence[str]] = None,
     online: Optional[bool] = None,
 ) -> Optional[str]:
-    """Searches the live cache root, then huggingface_hub's own."""
     roots = (cache_dir, None) if cache_dir else (None,)
     wanted = set(names) if names is not None else None
 
@@ -3323,7 +3320,7 @@ def pin_prequantized_module(
 
 
 def tensor_payload_bytes(tensor: Any) -> int:
-    """torchao subclasses report their logical bf16 size, so sum the inner tensors."""
+    """torchao subclasses report their logical bf16 size, not the payload."""
     flatten = getattr(tensor, "__tensor_flatten__", None)
     if callable(flatten) and type(tensor).__name__ not in ("Tensor", "Parameter"):
         try:
@@ -3363,7 +3360,7 @@ def _weights_pinnable(module: Any) -> bool:
 
 
 def _evict_rotation_hook(manager: Any, device: Any) -> Any:
-    """The manager only evicts inside another managed pre_forward, so this hook offloads rotating components itself."""
+    """The manager evicts only inside a managed pre_forward, so this hook offloads rotating components."""
     import torch
 
     execution = torch.device(device)
@@ -3423,7 +3420,7 @@ def stream_prequantized_module(
     label: str = "pre-quantized denoiser",
     defer_pin: bool = False,
 ) -> Optional[str]:
-    """Streams via group offload; raises on failure once unhooked, as a resident fallback would OOM each render."""
+    """Streams via group offload; once unhooked, failure raises: a resident fallback would OOM each render."""
     if not torchao_group_offload_supported():
         return None
     import inspect

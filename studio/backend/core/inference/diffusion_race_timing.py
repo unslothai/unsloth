@@ -12,7 +12,7 @@ AWAKE_S = 0.4
 GAP_S = 0.5
 BURST_S = 0.08
 DOUBT_S = 1.0
-# Wall-clock cap on a race, after which it is not stored; host stalls over GAP_S restart the work count.
+# Wall-clock cap on a race (then not stored); host stalls over GAP_S restart the work count.
 LIMIT_S = 3.0
 ROUNDS = 4
 STEADY = 1.15

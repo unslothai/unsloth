@@ -115,7 +115,6 @@ _untagged_warned = False
 
 
 def _warn_once_on_untagged(conn: sqlite3.Connection) -> None:
-    """Reports untagged documents once rather than re-embedding them unasked."""
     global _untagged_warned
     if _untagged_warned:
         return
@@ -252,7 +251,7 @@ def retrieve_hybrid(
     """lexical_query changes only the FTS5 leg; dense_weight fuses by weighted score instead of RRF.
     Fused output never exceeds lexical_k + dense_k."""
     k = k if k is not None else config.TOP_K_HYBRID
-    k = int(k)  # top_k may arrive as a float; LIMIT and slicing need int.
+    k = int(k)  # top_k may arrive as a float.
     if mode == "lexical":
         lexical = retrieve_lexical(conn, scope, query, k, match_query = lexical_query)
         return _with_context(conn, scope, lexical, context, k)[:k] if context else lexical

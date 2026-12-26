@@ -19,7 +19,7 @@ DISABLE_ENV_VAR = "UNSLOTH_DISABLE_DIFFUSERS_AUTOREPAIR"
 _STUDIO_DIR = Path(__file__).resolve().parents[2]
 _INSTALLER = _STUDIO_DIR / "install_python_stack.py"
 _MAIN_PIN = _STUDIO_DIR / "backend" / "requirements" / "diffusers-main.txt"
-# Must fit inside the desktop app's 300 s start deadline, plus the later app import.
+# Must fit, with app import, in the desktop app's 300 s start deadline.
 _REPAIR_TIMEOUT_S = 120
 _INSTALL_MIN_TIMEOUT_S = 30
 _INSTALLED, _NOTHING_TO_DO = 0, 1
@@ -272,7 +272,7 @@ def _run_repair(
         if _peer_holds_pass():
             logger.warning("diffusers self-heal timed out behind a peer's dependency pass")
             raise PeerInstallInProgress(PEER_INSTALL_MESSAGE)
-        # Possibly stopped mid-replace, so importing is unsafe; not recorded as failed to retry.
+        # May be half replaced, so unsafe to import; not recorded as failed, so it retries.
         logger.warning("diffusers self-heal install stopped after %.0fs", budget)
         raise InstallInterrupted(INTERRUPTED_MESSAGE)
     if code == _INSTALLED:

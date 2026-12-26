@@ -4,6 +4,7 @@
 """GRPO trainer side of unsloth_zoo's MoE routing replay (UNSLOTH_GRPO_ROUTING_REPLAY=1)."""
 
 import contextlib
+import functools
 import inspect
 import os
 import warnings
@@ -11,6 +12,7 @@ import warnings
 import torch
 
 __all__ = [
+    "isolate_eval_routes",
     "routing_replay_hook_snapshot",
     "prepare_routing_replay",
     "warn_routing_replay_inert",
@@ -36,6 +38,38 @@ def warn_routing_replay_inert(trainer_name):
             stacklevel = 2,
         )
     return requested
+
+
+_ROLLOUT_FIELDS = (
+    "generations",
+    "forwarded_since_record",
+    "r2_exact",
+    "r2_unpadded",
+    "r2_rollout",
+    "r2_generating",
+)
+
+
+def isolate_eval_routes(trainer):
+    """Evaluation can generate between two GRPO iterations over the same training rollout."""
+    from unsloth_zoo import routing_replay as rr
+
+    original = trainer.evaluation_loop
+
+    @functools.wraps(original)
+    def evaluation_loop(*args, **kwargs):
+        state = rr._STATE
+        saved = {f: getattr(state, f) for f in _ROLLOUT_FIELDS if hasattr(state, f)}
+        fresh = type(state)()
+        for f in saved:
+            setattr(state, f, getattr(fresh, f))
+        try:
+            return original(*args, **kwargs)
+        finally:
+            for f, v in saved.items():
+                setattr(state, f, v)
+
+    trainer.evaluation_loop = evaluation_loop
 
 
 def routing_replay_hook_snapshot(model):

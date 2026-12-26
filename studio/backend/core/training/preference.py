@@ -46,7 +46,7 @@ class PreferenceConfigError(ValueError):
 
 
 class EmptyRowError(PreferenceConfigError):
-    """One row with an empty prompt or response: it is left out, not a reason to refuse the dataset."""
+    """A row with an empty prompt or response is left out; the dataset is not refused."""
 
 
 def method_label(method: Optional[str]) -> str:
@@ -448,7 +448,6 @@ def _without_reasoning(turn: dict) -> dict:
 
 
 def _repeats(turn: dict, prompt_turn: dict) -> bool:
-    """The same turn, though its reasoning and the whitespace around its text may differ."""
     left, right = (
         {**_without_reasoning(t), "content": t["content"].strip()} for t in (turn, prompt_turn)
     )

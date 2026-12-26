@@ -1002,7 +1002,6 @@ def _notes_response(
         truncated = True
 
     return {
-        # Echoed so the UI can drop stale responses.
         "version": version,
         "markdown": markdown or None,
         "heading": heading,

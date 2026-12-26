@@ -320,6 +320,34 @@ def test_lora_change_between_generations_recaptures(name, stale_control, monkeyp
 
 
 @cuda
+@pytest.mark.parametrize("load_in_4bit", [False, True])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_generate_decodes_a_hotswapped_adapter(enabled, load_in_4bit, monkeypatch, tmp_path):
+    from peft.utils.hotswap import hotswap_adapter
+
+    model, tok = _load(MODELS[0], load_in_4bit, lora = True)
+    enc = tok(PROMPTS[:1], return_tensors = "pt").to("cuda")
+    lora_B = [p for n, p in model.named_parameters() if "lora_B" in n]
+    first = [p.detach().clone() for p in lora_B]
+    g = torch.Generator().manual_seed(1)
+    with torch.no_grad():
+        for p in lora_B:
+            p.copy_(torch.randn(p.shape, generator = g) * 0.05)
+    model.save_pretrained(tmp_path)
+    with torch.no_grad():
+        for p, value in zip(lora_B, first):
+            p.copy_(value)
+    old = _generate(model, tok, enc, enabled, monkeypatch)
+    hotswap_adapter(model, str(tmp_path), adapter_name = "default")
+    live = _generate(model, tok, enc, enabled, monkeypatch)
+    for p in model.parameters():
+        p.__dict__.pop("_fast_lora", None)
+    fresh = _generate(model, tok, enc, enabled, monkeypatch)
+    assert not torch.equal(old[1], fresh[1])
+    assert torch.equal(live[0], fresh[0]) and torch.equal(live[1], fresh[1])
+
+
+@cuda
 @pytest.mark.gpu
 @pytest.mark.parametrize("stale, keep", [(False, "1"), (True, "1"), (False, "auto")])
 def test_kept_graphs_replay_updated_adapters_after_optimizer_steps(stale, keep, monkeypatch):
