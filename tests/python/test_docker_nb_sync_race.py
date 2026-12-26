@@ -152,18 +152,6 @@ def test_the_recorded_hash_is_rechecked_immediately_before_publishing(sync: str)
     )
 
 
-def test_a_pristine_pre_existing_file_is_not_rewritten_on_first_boot(sync: str):
-    block = sync[sync.index('if [ ! -f "$STATE" ] || [ -f "$PARTIAL" ]; then') :]
-    block = block[: block.index('mv "$STATE.tmp" "$STATE"')]
-    assert "kept existing user file" in block
-    same = block.index("kept existing user file")
-    tail = block[same:]
-    assert tail.index("$STATE.tmp") < tail.index('cp -a "$TEMPLATE/$rel"'), (
-        "an existing file with the template's exact bytes must be recorded as "
-        "managed without being copied over"
-    )
-
-
 def test_the_recorded_hash_is_the_staged_copy_not_the_published_file(sync: str):
     block = sync[sync.index("while IFS= read -r -d '' f; do") :]
     block = block[: block.index("done < <(find")]

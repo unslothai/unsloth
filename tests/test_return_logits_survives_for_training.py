@@ -134,7 +134,7 @@ def _fast_base_model():
         "demote_for_training": lambda model: (0, 0),
     }
     # Lifted relative imports resolve here (#18285); missing ones fail naming what to stub.
-    relative = {}
+    relative = {("pp_driver", "driving"): lambda model: False}  # outside a trainer step
     lifted = {n.name for n in wanted} | set(stubbed)
     todo = list(wanted)
     while todo:

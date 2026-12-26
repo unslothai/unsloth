@@ -30,6 +30,7 @@ STATE="$DEST/.unsloth_sync_state"     # "sha256  relpath" of what we last wrote
 SYNCED="$DEST/.unsloth_sync_commit"   # upstream commit we last synced to
 LOCK="$DEST/.unsloth_sync.lock"       # serialises this script against itself
 PARTIAL="$DEST/.unsloth_sync_partial" # set when first-boot populate left files behind
+CLEAN="$DEST/.unsloth_sync_clean"     # written by the strip helper: nothing left to clean
 TIMEOUT="${UNSLOTH_NOTEBOOK_FETCH_TIMEOUT:-60}"
 LOCK_WAIT="${UNSLOTH_NOTEBOOK_LOCK_TIMEOUT:-600}"
 
@@ -200,86 +201,16 @@ record_state() {
     mv "$STATE.tmp" "$STATE" 2>/dev/null || rm -f "$STATE.tmp"
 }
 
-# 1) First-boot populate; re-runs when the last one left files behind. Process
-# substitution so the counter survives the loop.
+# 1) First-boot populate; re-runs when the last one left files behind. One process for
+# the whole set: a few programs per file cost longer than the copy itself.
 if [ ! -f "$STATE" ] || [ -f "$PARTIAL" ]; then
-    # Unlink a leftover $STATE.tmp from a different uid, or appends fail and a foreign file
-    # is published as our state.
-    # -- which needs write on $DEST, not on the file -- then publishes the FOREIGN
-    rm -f "$STATE.tmp" 2>/dev/null || true
-    populate_failed=0
-    # Set if the merge loop loses a record; for upstream-only notebooks it is the only record.
-    merge_lost=0
-    stage_ok=1
-    if ! : > "$STATE.tmp" 2>/dev/null; then
-        # Unstageable $DEST is the problem: nothing is copied yet, so leave the marker off.
-        echo "[unsloth-nb] the sync state could not be staged in $DEST; leaving the sync marker off so the next start retries"
-        stage_ok=0
-    fi
-    while IFS= read -r -d '' rel; do
-        [ "$stage_ok" = 1 ] || continue
-        rel="${rel#./}"
-        case "$rel" in .unsloth_template_commit) continue ;; esac
-        mkdir_keep_owner "$DEST/$(dirname "$rel")"
-        # user data: do NOT record it, else the refresh reads it as pristine
-        if [ -e "$DEST/$rel" ]; then
-            if [ "$(hash_of "$DEST/$rel")" != "$(hash_of "$TEMPLATE/$rel")" ]; then
-                echo "[unsloth-nb] kept existing user file: $DEST/$rel"
-                continue
-            fi
-            # Same bytes already there, so copying would only stamp root:root on it.
-            # Check every append: an unrecorded file reads as a user edit forever.
-            printf '%s  %s\n' "$(hash_of "$DEST/$rel")" "$rel" >> "$STATE.tmp" \
-                || populate_failed=$((populate_failed + 1))
-            continue
-        fi
-        if cp -a "$TEMPLATE/$rel" "$DEST/$rel" 2>/dev/null; then
-            # cp -a preserves the TEMPLATE's root:root 0644; hand it to the host user.
-            own_like_dir "$DEST/$rel" "$(dirname "$DEST/$rel")"
-            printf '%s  %s\n' "$(hash_of "$DEST/$rel")" "$rel" >> "$STATE.tmp" \
-                || populate_failed=$((populate_failed + 1))
-        else
-            populate_failed=$((populate_failed + 1))
-        fi
-    done < <(cd "$TEMPLATE" && find . -type f -print0)
-    # Retry keeps records: -r, not just -f, since an unreadable $STATE would contribute nothing.
-    if [ "$stage_ok" = 1 ] && [ -f "$STATE" ] && [ ! -r "$STATE" ]; then
-        echo "[unsloth-nb] the sync state in $DEST is unreadable; leaving it alone rather than republishing it without the records it holds"
-        stage_ok=0
-    fi
-    if [ "$stage_ok" = 1 ] && [ -f "$STATE" ]; then
-        declare -A POPULATED=()
-        while IFS= read -r line; do
-            p="${line#*  }"
-            [ -n "$p" ] && [ "$p" != "$line" ] && POPULATED["$p"]=1
-        done < "$STATE.tmp"
-        while IFS= read -r line; do
-            p="${line#*  }"
-            [ -n "$p" ] && [ "$p" != "$line" ] || continue
-            [ -n "${POPULATED[$p]:-}" ] && continue
-            # Same reason: a dropped record hands a managed notebook to the user for good.
-            printf '%s\n' "$line" >> "$STATE.tmp" \
-                || { populate_failed=$((populate_failed + 1)); merge_lost=1; }
-        done < "$STATE"
-        unset POPULATED
-    fi
-    # Only publish a COMPLETE state; discarding is recoverable, a short state is not.
-    if [ "$stage_ok" = 1 ] && [ "$merge_lost" -eq 0 ]; then
-        mv "$STATE.tmp" "$STATE" 2>/dev/null || rm -f "$STATE.tmp"
-    else
-        rm -f "$STATE.tmp" 2>/dev/null || true
-    fi
-    if [ "$stage_ok" != 1 ]; then
-        : > "$PARTIAL" 2>/dev/null || true
-        rm -f "$SYNCED" 2>/dev/null || true
-    elif [ "$populate_failed" -eq 0 ]; then
+    keep_intro=""
+    [ "${UNSLOTH_KEEP_COLAB_INTRO:-0}" = "1" ] && keep_intro="--keep-intro"
+    if "$PYBIN" "$STRIP_HELPER" --populate "$TEMPLATE" --state "$STATE" --dest "$DEST" $keep_intro; then
         rm -f "$PARTIAL" 2>/dev/null || true
-        cp -a "$TEMPLATE/.unsloth_template_commit" "$SYNCED" 2>/dev/null || true
-        echo "[unsloth-nb] notebooks ready at $DEST"
     else
         : > "$PARTIAL" 2>/dev/null || true
         rm -f "$SYNCED" 2>/dev/null || true
-        echo "[unsloth-nb] $populate_failed notebook(s) could not be written; leaving the sync marker off so the next start retries"
     fi
 fi
 
@@ -308,9 +239,13 @@ if [ -f "$STATE" ] && [ "${UNSLOTH_KEEP_DELETED_NOTEBOOKS:-0}" != "1" ]; then
         if [ -n "$rel" ] && [ "$rel" != "$line" ] \
            && [ ! -e "$DEST/$rel" ] && [ -f "$TEMPLATE/$rel" ]; then
             mkdir_keep_owner "$DEST/$(dirname "$rel")"
-            if cp -a "$TEMPLATE/$rel" "$DEST/$rel" 2>/dev/null; then
-                # cp -a preserves the TEMPLATE's root:root 0644; hand it to the host user.
-                own_like_dir "$DEST/$rel" "$(dirname "$DEST/$rel")"
+            # The template's copy can match its record and still need the cleanup.
+            [ "$restored" -gt 0 ] || rm -f "$CLEAN" 2>/dev/null || true
+            # Renamed into place: half a file after a stop or on a full disk would pass for a user edit.
+            new="$(dirname "$DEST/$rel")/.unsloth_nb_new.$$"
+            if cp -a "$TEMPLATE/$rel" "$new" 2>/dev/null \
+               && own_like_dir "$new" "$(dirname "$DEST/$rel")" \
+               && [ ! -e "$DEST/$rel" ] && mv -f "$new" "$DEST/$rel" 2>/dev/null; then
                 RESTORED_PATHS+=("$DEST/$rel")
                 new_h="$(hash_of "$DEST/$rel")"
                 printf '%s  %s\n' "$new_h" "$rel" >> "$RS_TMP" || rs_ok=0
@@ -319,6 +254,7 @@ if [ -f "$STATE" ] && [ "${UNSLOTH_KEEP_DELETED_NOTEBOOKS:-0}" != "1" ]; then
                 [ "$new_h" != "$h" ] && downgraded=$((downgraded + 1))
                 continue
             fi
+            rm -f "$new" 2>/dev/null || true
         fi
         printf '%s\n' "$line" >> "$RS_TMP" || rs_ok=0
     done < "$STATE"
@@ -517,6 +453,7 @@ fi
 
 # The state must land before the marker, or stale hashes strand notebooks as user edits.
 published=1
+[ "$updated" -eq 0 ] || rm -f "$CLEAN" 2>/dev/null || true
 mv "$TMPSTATE" "$STATE" 2>/dev/null || { rm -f "$TMPSTATE"; published=0; }
 # recording the commit after a failure makes the next boot exit on remote == last
 if [ "$failed" -eq 0 ] && [ "$published" -eq 1 ]; then
