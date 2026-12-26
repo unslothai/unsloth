@@ -658,6 +658,12 @@ export function WindowTitlebar({
         <>
           <div
             aria-hidden="true"
+            data-testid="desktop-window-border"
+            className="pointer-events-none fixed inset-0 border border-border/80"
+            style={{ zIndex: Z_LAYER.WINDOW_RESIZE_EDGE }}
+          />
+          <div
+            aria-hidden="true"
             className="modal-pe-live pointer-events-auto fixed inset-x-2 top-0 h-1 cursor-n-resize"
             style={{ zIndex: Z_LAYER.WINDOW_RESIZE_EDGE }}
             onPointerDown={handleResizePointerDown("North")}
