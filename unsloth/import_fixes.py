@@ -6457,8 +6457,7 @@ def patch_enable_input_require_grads():
         return handles
 
     def _set_input_grad_hooks(model, hooks):
-        # TRL re-enables checkpointing after each rollout. On transformers 5 this can register
-        # another embedding hook and a frozen-tower scan per token without removing the old ones.
+        # TRL re-enables checkpointing per rollout; without removing old hooks, transformers 5 stacks them.
         previous = vars(model).get("_require_grads_hooks")
         model._require_grads_hooks = hooks + register_inputs_embeds_hooks(model)
         if hooks:
