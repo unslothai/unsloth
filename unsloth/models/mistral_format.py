@@ -393,7 +393,6 @@ def prepare_mistral_format_checkpoint(
     source_dir = os.path.dirname(shard_paths[shards[0]])
 
     def find(name):
-        # The shards may sit in a subfolder.
         paths = (os.path.join(folder, name) for folder in (source_dir, checkpoint_root))
         return next(filter(os.path.isfile, paths), None)
 
@@ -438,7 +437,7 @@ def prepare_mistral_format_checkpoint(
     sources = {name: find(name) for name in _TOKENIZER_FILES}
     missing = [name for name, src in sources.items() if src is None]
     if missing and not local_files_only and not os.path.isdir(model_name):
-        # snapshot_download returns a partial cached folder, without an error, when the Hub API fails (429, 5xx).
+        # snapshot_download silently returns a partial cached folder when the Hub API fails (429, 5xx).
         from huggingface_hub import model_info
         try:
             info = model_info(model_name, revision = revision, token = token)
