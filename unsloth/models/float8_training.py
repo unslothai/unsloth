@@ -2345,6 +2345,14 @@ def resolve_fp8_lora(
     return recipe
 
 
+def refuse_int8_lora_of_quantized(load_in_4bit, load_in_8bit, load_in_fp8):
+    if load_in_4bit or load_in_8bit or (load_in_fp8 not in (False, None)):
+        raise _precision.PrecisionRefused(
+            "Unsloth: the int8 LoRA base (UNSLOTH_LORA_BASE_INT8=1) quantizes a 16-bit base itself; pass "
+            "load_in_4bit = False (and no load_in_8bit / load_in_fp8), or unset UNSLOTH_LORA_BASE_INT8."
+        )
+
+
 def _resolve_int8_lora(
     *,
     dtype,
@@ -2358,11 +2366,7 @@ def _resolve_int8_lora(
     deferred = False,
 ):
     refused = _precision.PrecisionRefused
-    if load_in_4bit or load_in_8bit or (load_in_fp8 not in (False, None)):
-        raise refused(
-            "Unsloth: the int8 LoRA base (UNSLOTH_LORA_BASE_INT8=1) quantizes a 16-bit base itself; pass "
-            "load_in_4bit = False (and no load_in_8bit / load_in_fp8), or unset UNSLOTH_LORA_BASE_INT8."
-        )
+    refuse_int8_lora_of_quantized(load_in_4bit, load_in_8bit, load_in_fp8)
     if qat_scheme is not None:
         raise refused(
             "Unsloth: the int8 LoRA base and qat_scheme cannot be combined: QAT fake-quantizes the base weight."

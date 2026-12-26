@@ -247,6 +247,11 @@ def tensor_parallel_env_load(fn):
             from . import int8_lora_stage
             int8_stages = int8_lora_stage.plain_pipeline_launch()
             if int8_stages:  # a 16-bit load; each stage converts its own layers at the first step
+                from .float8_training import refuse_int8_lora_of_quantized
+
+                refuse_int8_lora_of_quantized(
+                    _four_bit(values, fn), values.get("load_in_8bit"), values.get("load_in_fp8")
+                )
                 kwargs = {**kwargs, "float8_training": None}
                 values = _bound(fn, args, kwargs)
         what = (

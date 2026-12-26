@@ -289,6 +289,30 @@ def test_low_precision_loads_say_what_runs_instead(monkeypatch):
     assert "the int8 base" in tp_env._refused_flags(tp_env._REFUSED_EP_LOAD_FLAGS, values)[0]
 
 
+@pytest.mark.parametrize("asked", [{}, dict(load_in_4bit = False, load_in_fp8 = True)])
+def test_int8_over_stages_needs_a_16bit_load_as_on_one_gpu(monkeypatch, asked):
+    from unsloth.models import tp_env
+    from unsloth.parallel_env import ParallelLayout
+    from unsloth.precision import PrecisionRefused
+
+    for name in _ENV:
+        monkeypatch.delenv(name, raising = False)
+
+    def from_pretrained(
+        model_name,
+        load_in_4bit = True,
+        load_in_fp8 = False,
+        **kwargs,
+    ):
+        raise AssertionError("refused before the load")
+
+    layout = ParallelLayout(tp = 1, dp = 1, world = 2, fsdp2 = False, pp = 2)
+    monkeypatch.setattr(tp_env, "env_layout", lambda: layout)
+    load = tp_env.tensor_parallel_env_load(from_pretrained)
+    with pytest.raises(PrecisionRefused, match = "load_in_4bit = False"):
+        load("x", float8_training = "int8_lora", **asked)
+
+
 @pytest.mark.parametrize("key, value", [("offload_layers", 2), ("block_swap_layers", "auto")])
 def test_ep_env_swaps_after_the_experts_are_cut(monkeypatch, key, value):
     from unsloth_models_loader import load_models_module
