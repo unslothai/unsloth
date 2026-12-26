@@ -62,7 +62,7 @@ def _drafter_stem_rank(candidate_name: str, *, kind: str) -> int:
 
 
 def _drafter_launch_path(candidate: Path) -> str:
-    """Split copies keep the snapshot path: the blob target lacks sibling shard names."""
+    """Split copies keep snapshot path: the blob target lacks sibling shard names."""
     from utils.models.model_config import _GGUF_SPLIT_FILE_RE, _local_gguf_load_path
 
     loadable = _local_gguf_load_path(candidate)

@@ -209,7 +209,7 @@ def request_via_trusted_proxy(scope) -> bool:
     return host_allowed or bool(forwarded_hosts)
 
 
-# Not in the client tuple, which Colab's tolerated-header check walks; these name no client.
+# Not in the client tuple, walked by Colab's tolerated-header check; these name no client.
 _PROXY_HOP_HEADERS = ("via", "x-forwarded-port", "x-forwarded-proto", "x-forwarded-server")
 
 

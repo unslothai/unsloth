@@ -43,7 +43,7 @@ def is_trusted_org_repo(
     cache_key = (name, verify_remote, _token_key(hf_token), endpoint)
     if cache_key in _verdict_cache:
         return _verdict_cache[cache_key]
-    # Offline loads read only the cache; this verdict isn't memoised, so online lookups still verify.
+    # Offline loads read only the cache; the verdict isn't memoised, so online lookups still verify.
     if verify_remote and constants.HF_HUB_OFFLINE:
         return _evaluate(name, hf_token, False, endpoint)
 

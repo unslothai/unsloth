@@ -16,7 +16,7 @@ from typing import Any, Callable, Optional
 # Mirrors unsloth_zoo.hf_xet_fallback; literals avoid importing zoo.
 DEFAULT_GRACE_PERIOD = 10.0
 DEFAULT_HEARTBEAT_INTERVAL = 30.0
-# Seconds without progress; HTTP gets longer as the last resort.
+# Seconds without progress; HTTP gets longer as last resort.
 DEFAULT_STALL_TIMEOUT = 30.0
 DEFAULT_CONNECT_TIMEOUT = 90.0
 DEFAULT_HTTP_STALL_TIMEOUT = 180.0
@@ -32,7 +32,7 @@ _load_lock = threading.RLock()
 
 
 def _gpu_present() -> bool:
-    """No unsloth_zoo import here; MPS does not count, as zoo's full init rejects it."""
+    """No unsloth_zoo import here; MPS does not count: zoo's full init rejects it."""
     try:
         import torch
     except Exception:  # noqa: BLE001 -- no torch at all: the light path is the right one
@@ -109,7 +109,7 @@ def _load_shared() -> bool:
                 _shared_import_error = None
                 return True
             except Exception as exc:  # noqa: BLE001 - any import failure must degrade, not crash
-                # Zoo's __init__ raises without torch/GPU, so retry with GPU init disabled.
+                # Zoo's __init__ raises without torch/GPU: retry with GPU init disabled.
                 _shared_import_error = exc
                 import os as _os
 
@@ -198,7 +198,7 @@ def _load_optional(module_name: str) -> Any:
             if _gpu_present():
                 import sys as _sys
 
-                # A late zoo __init__ failure leaves already-run submodules in sys.modules.
+                # Late zoo __init__ failures leave already-run submodules in sys.modules.
                 module = _sys.modules.get(module_name)
                 # Never memoise a half-built module still executing in another thread.
                 if getattr(getattr(module, "__spec__", None), "_initializing", False):
@@ -315,7 +315,7 @@ def xet_env_overrides() -> "dict[str, str]":
 
 
 def apply_xet_env(env: dict, cache_dir: "Optional[str]" = None) -> "Optional[dict[str, str]]":
-    """Zoo sizes HF_XET_* from total RAM, so clamp_to_available_ram must follow."""
+    """Zoo sizes HF_XET_* from total RAM: clamp_to_available_ram must follow."""
     module = _load_optional("unsloth_zoo.hf_xet_tuning")
     if module is None or not hasattr(module, "apply_xet_env"):
         return None
@@ -480,7 +480,7 @@ def clamp_to_available_ram(
                 new_limit = int(candidate[_BUFFER_LIMIT_KEY])
                 if new_limit <= budget:
                     break
-                # Monotonic in total RAM, so scaling by the overshoot converges.
+                # Monotonic in total RAM: scaling by the overshoot converges.
                 synthetic = max(floor, synthetic * budget // new_limit)
 
             written = {}
@@ -625,7 +625,7 @@ def _degraded_start_watchdog(
     xet_disabled: bool = False,
     **kwargs: Any,
 ) -> "threading.Event":
-    # Keep heartbeats so the orchestrator's inactivity deadline is not tripped.
+    # Keep heartbeats so the orchestrator's inactivity deadline never trips.
     stop = threading.Event()
     if on_heartbeat is None:
         return stop
@@ -720,7 +720,7 @@ _DEGRADED_ATTRS = {
 }
 
 
-# utf8_child_env strips the GPU-init flag from children while this is nonzero.
+# utf8_child_env strips the GPU-init flag from children while nonzero.
 _gpu_init_override_depth = 0
 
 
@@ -746,7 +746,7 @@ def _supported_kwargs(fn: Any, kwargs: "dict[str, Any]") -> "dict[str, Any]":
 
 
 def start_watchdog(**kwargs: Any) -> Any:
-    """Drop unknown kwargs: a TypeError would stop the watchdog from starting."""
+    """Drop unknown kwargs: a TypeError would stop the watchdog starting."""
     impl = _shared.start_watchdog if _load_shared() else _degraded_start_watchdog
     kwargs.setdefault("stall_timeout", xet_data_patience())
     return impl(**_supported_kwargs(impl, kwargs))
@@ -926,7 +926,7 @@ def hf_hub_download_with_xet_fallback(
     local_files_only: bool = False,
     gguf_header_delta: bool = False,
 ) -> str:
-    """local_files_only skips the fallback: an old zoo could start a download."""
+    """local_files_only skips the fallback: an old zoo could download."""
     if cache_dir is None:
         from utils.hf_cache_settings import get_hf_cache_paths
         cache_dir = str(get_hf_cache_paths().hub_cache)
@@ -945,7 +945,7 @@ def hf_hub_download_with_xet_fallback(
         except Exception:  # noqa: BLE001 - a cache we cannot read just keeps the live root
             pass
     if local_files_only:
-        # force_download is not forwarded; the hub rejects it with local_files_only.
+        # force_download isn't forwarded: hub rejects it with local_files_only.
         from huggingface_hub import hf_hub_download
 
         if cancel_event is not None and cancel_event.is_set():
