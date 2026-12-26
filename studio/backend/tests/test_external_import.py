@@ -535,6 +535,79 @@ def test_claude_attachments_written_before_their_parent_keep_one_conversation(
     assert [m["parentId"] for m in messages] == [None, ids[0], ids[1]]
 
 
+def c_queued(
+    uuid,
+    prompt,
+    parent,
+    origin = "human",
+    mode = "prompt",
+    ts = "2026-08-01T10:00:02Z",
+    **extra,
+):
+    attachment = {"type": "queued_command", "prompt": prompt, "commandMode": mode, **extra}
+    if origin:
+        attachment["origin"] = {"kind": origin}
+    return {
+        "type": "attachment",
+        "uuid": uuid,
+        "parentUuid": parent,
+        "timestamp": ts,
+        "attachment": attachment,
+    }
+
+
+def _reply_with_queued(*queued):
+    return [
+        c_user("u1", "Fix the header"),
+        c_asst(
+            "a1",
+            [{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"cmd": "ls"}}],
+            parent = "u1",
+        ),
+        c_user(
+            "r1", [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}], parent = "a1"
+        ),
+        *queued,
+        c_asst(
+            "a2",
+            [{"type": "text", "text": "Done."}],
+            parent = queued[-1]["uuid"],
+            ts = "2026-08-01T10:00:03Z",
+        ),
+    ]
+
+
+def test_claude_keeps_prompts_typed_while_it_was_working(claude_home):
+    image = {"type": "base64", "media_type": "image/png", "data": "aGk="}
+    path = _session(
+        claude_home,
+        records = _reply_with_queued(
+            c_queued("q1", "Use blue instead", "r1"),
+            c_queued(
+                "q2",
+                [{"type": "image", "source": image}, {"type": "text", "text": "Like this"}],
+                "q1",
+                origin = None,
+            ),
+            c_queued(
+                "n1", "Background task finished", "q2", "task-notification", "task-notification"
+            ),
+            c_queued("p1", "Message from another session", "n1", "peer", isMeta = True),
+        ),
+    )
+    messages = claude.read_transcript(path, "t", "s1").messages
+    ids = [m["id"] for m in messages]
+    assert [m["role"] for m in messages] == ["user", "assistant", "user", "user", "assistant"]
+    assert [m["content"] for m in messages[2:4]] == [
+        [{"type": "text", "text": "Use blue instead"}],
+        [
+            {"type": "image", "image": "data:image/png;base64,aGk="},
+            {"type": "text", "text": "Like this"},
+        ],
+    ]
+    assert [m["parentId"] for m in messages] == [None, *ids[:-1]]
+
+
 def test_claude_a_prompt_written_before_its_parent_stays_in_the_conversation(claude_home):
     path = _session(
         claude_home,
@@ -1154,6 +1227,50 @@ def test_a_chat_imported_before_commands_were_kept_resumes_after_its_turns(claud
     assert run_import(claude.SOURCE).messages == 2
     texts = {m["id"]: m["content"][0]["text"] for m in _messages(claude.SOURCE, "s1")}
     assert sorted(texts.values()) == ["/explain the cache", "First", "One.", "Three.", "edited"]
+    assert run_import(claude.SOURCE).messages == 0
+
+
+@pytest.mark.parametrize("revision", ["", "commands", "notes"])
+def test_a_chat_imported_before_queued_prompts_were_kept_resumes_after_its_turns(
+    claude_home, revision
+):
+    path = _session(
+        claude_home, records = _reply_with_queued(c_queued("q1", "Use blue instead", "r1"))
+    )
+    run_import(claude.SOURCE)
+    tid = thread_id_for(claude.SOURCE, "s1")
+    queued = next(
+        m
+        for m in _messages(claude.SOURCE, "s1")
+        if m["content"][0].get("text") == "Use blue instead"
+    )
+    # What an earlier parser left: no queued prompt, 3 turns.
+    conn = studio_db.get_connection()
+    conn.execute("DELETE FROM chat_messages WHERE id = ?", (queued["id"],))
+    conn.execute(
+        "UPDATE external_import_sessions SET turns_imported = 3, revision = ?", (revision,)
+    )
+    conn.commit()
+    conn.close()
+    done = next(m for m in _messages(claude.SOURCE, "s1") if m["content"][0].get("text") == "Done.")
+    edited = {**done, "content": [{"type": "text", "text": "edited"}]}
+    studio_db.sync_chat_messages(tid, [edited], prune_missing = False)
+    _append(
+        path,
+        [
+            c_queued("q2", "And bold", "a2", ts = "2026-08-01T10:00:04Z"),
+            c_asst("a3", [{"type": "text", "text": "Bold."}], parent = "q2"),
+        ],
+    )
+
+    assert run_import(claude.SOURCE).messages == 2
+    rows = _messages(claude.SOURCE, "s1")
+    assert sorted(m["content"][0]["text"] for m in rows if "text" in m["content"][0]) == [
+        "And bold",
+        "Bold.",
+        "Fix the header",
+        "edited",
+    ]
     assert run_import(claude.SOURCE).messages == 0
 
 

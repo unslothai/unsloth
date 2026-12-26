@@ -40,8 +40,8 @@ _INJECTED = re.compile(
 _BASH_INPUT = re.compile(r"<bash-input>(.*?)</bash-input>", re.DOTALL)
 _BASH_OUTPUT = re.compile(r"<bash-(?:stdout|stderr)>(.*?)</bash-(?:stdout|stderr)>", re.DOTALL)
 _TASK_NOTIFICATION = re.compile(r"^\s*<task-notification>")
-# Ledger revision; older values are "" and "commands".
-_REVISION = "notes"
+# Ledger revision; older values are "", "commands" and "notes".
+_REVISION = "queued"
 NO_FOLDER_SLUG = "no-folder"
 
 
@@ -139,6 +139,23 @@ def _shell_turn(text: str) -> str:
         output = "\n".join(o.strip() for o in _BASH_OUTPUT.findall(text) if o.strip())
         return f"```\n{output}\n```" if output else ""
     return clean_text(text)
+
+
+def _queued_prompt(line: dict) -> dict | None:
+    """A prompt typed while Claude was working, stored only as an attachment, as a user record."""
+    attachment = line.get("attachment")
+    if not isinstance(attachment, dict) or attachment.get("type") != "queued_command":
+        return None
+    origin = attachment.get("origin")
+    if isinstance(origin, dict) and origin.get("kind") != "human":
+        return None
+    if attachment.get("commandMode") != "prompt" or attachment.get("isMeta"):
+        return None
+    return {
+        **line,
+        "type": "user",
+        "message": {"role": "user", "content": attachment.get("prompt")},
+    }
 
 
 def _visible(parts: list[dict], record: dict) -> list[dict]:
@@ -254,6 +271,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             previous_node = node
         if line.get("isMeta") and line.get("type") == "user":
             expanded.add(line.get("parentUuid"))
+        line = _queued_prompt(line) or line
         if (
             line.get("type") in ("user", "assistant")
             and isinstance(line.get("message"), dict)
@@ -270,6 +288,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     messages: list[dict] = []
     legacy_ends = [0]
     command_ends = [0]
+    note_ends = [0]
     first_prompt = ""
     for index, (record, node, parent_node) in enumerate(records):
         if node is not None:
@@ -290,6 +309,8 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             active_blocks = []
         message_id = stable_id("claude", session_id, uuid or f"index:{index}", length = 16)
         kept, results, legacy = _parts(record, message_id, uuid in expanded)
+        # Older readers skipped queued prompts, so their turn counts do too.
+        queued = "attachment" in record
         for call_id, result in results.items():
             if call_id in open_calls:
                 open_calls.pop(call_id)["result"] = result
@@ -298,8 +319,8 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         parts = _visible(kept, record)
         if not parts:
             # Older readers kept it: their turn counts still step past it.
-            legacy_ends += [len(messages)] * legacy
-            command_ends += [len(messages)] * bool(kept)
+            legacy_ends += [len(messages)] * (legacy and not queued)
+            command_ends += [len(messages)] * (bool(kept) and not queued)
             continue
         open_calls.update((p["toolCallId"], p) for p in parts if p["type"] == "tool-call")
         # use the nearest imported ancestor so rewinds stay on their original branch.
@@ -320,9 +341,11 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
                 "metadata": {"importedFrom": "claude", "claudeSessionId": session_id},
             }
         )
-        if legacy:
-            legacy_ends.append(len(messages))
-        command_ends.append(len(messages))
+        if not queued:
+            if legacy:
+                legacy_ends.append(len(messages))
+            command_ends.append(len(messages))
+            note_ends.append(len(messages))
         if node is not None:
             imported[node] = message_id
             if reply:
@@ -338,7 +361,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         updated_at_ms = max(messages[-1]["createdAt"] if messages else 0, file_updated),
         messages = messages,
         revision = _REVISION,
-        earlier = {"": legacy_ends, "commands": command_ends},
+        earlier = {"": legacy_ends, "commands": command_ends, "notes": note_ends},
         auto_titles = frozenset(
             {fallback, title_from(first_prompt, "Claude session"), *titles} - {""}
         ),
