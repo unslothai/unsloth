@@ -171,6 +171,9 @@ def _loads(model):
 @pytest.mark.parametrize("l8", [True, "int8", "bnb"])
 @pytest.mark.parametrize("auto", ["1", "0"])
 def test_a_moe_load_says_once_that_its_experts_stay_16bit(int8_gpu, monkeypatch, capsys, l8, auto):
+    from unsloth.models import packed_expert_loader
+
+    monkeypatch.setattr(packed_expert_loader, "_packed_by_4bit", lambda module: True)
     monkeypatch.setenv(oq.AUTO_8BIT_ENV, auto)
     model = torch.nn.Module()
     model.experts = torch.nn.Module()
