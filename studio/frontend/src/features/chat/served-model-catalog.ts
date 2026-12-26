@@ -35,17 +35,16 @@ export async function refreshServedModelCatalog(
       providerId: provider.id,
       apiKey: "",
     });
-    // llama.cpp reports only its loaded models; a Custom listing is the whole answer, even when empty.
+    // llama.cpp lists only loaded models; a Custom listing is complete, even if empty.
     const partial = provider.providerType === "llama_cpp";
     if ((partial && models.length === 0) || (isCurrent && !isCurrent())) return;
     const catalogKey = providerLiveCatalogKey(provider.providerType, provider);
     setProviderModelCatalog(catalogKey, models, Date.now(), partial);
   } catch {
-    // Offline: the controls last reported stay.
+    // Offline: keep the last controls.
   }
 }
 
-/** Asks again for a model with no answer yet: its server may still have been loading it. */
 export function ensureServedModelControls(
   checkpoint: string | null | undefined,
   now: number = Date.now(),

@@ -684,8 +684,7 @@ export function ChatSettingsPanel({
     platformChatOnlyReason,
     platformMlxInference,
   );
-  // The backend's own classification: the native token survives a switch to a remote GGUF, and
-  // org/name.gguf is a repo id, not a file.
+  // Use the backend's classification: the native token survives a remote-GGUF switch; org/name.gguf is no file.
   const isLocalGguf =
     isGguf && (activeModelIsLocal || isLocalModelPath(currentCheckpoint ?? ""));
   const maxContextLength = useChatRuntimeStore(
@@ -951,8 +950,6 @@ export function ChatSettingsPanel({
   const externalSelection = currentCheckpoint
     ? parseExternalModelId(currentCheckpoint)
     : null;
-  // Budget, duration and dedupe are knobs of Unsloth's own tool loop, which external turns run
-  // only when the provider supports Unsloth tools (`=== true`, the same test the request uses).
   const showStudioToolLoopControls =
     !isExternalModel ||
     providerModelSupportsStudioTools(

@@ -7821,8 +7821,6 @@ export const en = {
     update: "Update",
     undo: "Undo",
   },
-  // The live prompt and reply figures (Settings > Chat > Display > Generation details), the reply's
-  // timing tooltip and the Run settings "Weight placement" row. Keep GPU, CPU, RAM and VRAM.
   claudeAgent: {
     title: "Claude Agent",
     experimental: "Experimental",

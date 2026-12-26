@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 const MAX_NAME = 80;
-// Windows refuses these names with any extension too ("CON.txt").
 const RESERVED = /^(?:con|prn|aux|nul|com\d|lpt\d)$/i;
 
 export function safeFileName(title: string, fallback = "chat"): string {
