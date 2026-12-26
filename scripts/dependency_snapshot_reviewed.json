@@ -221,6 +221,11 @@
       "reason": "The path of a constraints file."
     },
     {
+      "file": "studio/backend/core/inference/science_packages.py",
+      "code": "{name: asked[package] for name, package in _REFUSED.items()}",
+      "reason": "The rows of studio/backend/requirements/on-demand.txt."
+    },
+    {
       "file": "studio/install_python_stack.py",
       "code": "buf.value",
       "reason": "The path of a constraints file."
