@@ -251,6 +251,7 @@ export const ParamSlider = steady(function ParamSlider({
           {labelAction}
         </div>
         <Slider
+          aria-label={label}
           min={min}
           max={max}
           step={step}
@@ -297,6 +298,7 @@ export const ParamSlider = steady(function ParamSlider({
         />
       </div>
       <Slider
+        aria-label={label}
         min={min}
         max={max}
         step={step}
