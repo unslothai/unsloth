@@ -5335,13 +5335,15 @@ def _folds_studio_tool_history(payload, llama_backend) -> bool:
 
 
 def _folded_studio_tool_messages(messages) -> list:
+    from core.inference.earlier_recalls import without_later_recalls
+
     # Keep chain order in step with _sanitize_anthropic_openai_messages; Gemma 400s on role parity.
     return [
         ChatMessage.model_validate(_revalidatable(message))
         for message in _coalesce_consecutive_user_turns(
             fold_tool_results_into_user(
                 _strip_provider_synthetic_tool_history(
-                    [m.model_dump(exclude_none = True) for m in messages]
+                    without_later_recalls([m.model_dump(exclude_none = True) for m in messages])
                 )
             )
         )
@@ -6916,7 +6918,7 @@ _ROSTER_NAMES_SQL = (
     f"SELECT roster_name(d.filename) AS name FROM documents d "
     f"WHERE d.scope = ? AND {_ROSTER_PREDICATE} "
     "GROUP BY name HAVING name <> '' "
-    "ORDER BY MAX(d.created_at) DESC, MIN(d.id) LIMIT ?"
+    "ORDER BY MAX(d.created_at) DESC, MAX(d.rowid) DESC LIMIT ?"
 )
 _ROSTER_COUNT_SQL = (
     "SELECT COUNT(DISTINCT roster_name(d.filename)) FROM documents d "
@@ -33195,6 +33197,10 @@ def _build_external_messages(
                 if emit_message_extra_content and msg.role == "assistant" and msg.extra_content:
                     entry["extra_content"] = msg.extra_content
                 result.append(entry)
+    from core.inference.earlier_recalls import without_later_recalls
+
+    # Before a provider's own ids replace the ones it goes by.
+    result = without_later_recalls(result)
     originals = {
         tc["id"]
         for entry in result
@@ -42817,6 +42823,9 @@ async def produce_openai_chat_completions(
         # On the generation thread, once: every choice and retry starts from this prompt.
         if "kwargs" in _sf_fit_cache:
             return _sf_fit_cache["kwargs"], ()
+        if gen_kwargs.get("messages"):
+            from core.inference.earlier_recalls import without_later_recalls
+            gen_kwargs["messages"] = without_later_recalls(gen_kwargs["messages"])
         fitted_kwargs, events = gen_kwargs, ()
         # The count cannot price video, or an attachment beside replayed pictures.
         if _sf_fit_overflow and all(gen_kwargs.get(key) is None for key in ("images", "videos")):
@@ -51034,6 +51043,7 @@ def _count_chat_context_tokens(
     memory_text = None,
     skill_sections = (),
     inventory = None,
+    branch_states = None,
 ):
     """Returns (total, parts, rendered prompt); the last two only for a breakdown."""
     from core.inference.llama_cpp import (
@@ -51085,6 +51095,7 @@ def _count_chat_context_tokens(
             context_policy = policy,
             can_reset = can_reset,
             compaction_headroom_ratio = ratio,
+            branch_states = branch_states,
         )
         if sticky > 0 or recap.get("sticky_thoughts"):
             fitted, truncation = _fit_with_instruction_pins(
@@ -51258,11 +51269,15 @@ async def chat_count_tokens(
     if _folds_studio_tool_history(payload, llama_backend):
         _count_messages = _folded_studio_tool_messages(_count_messages)
     _count_dumped = [m.model_dump(exclude_none = True) for m in _count_messages]
+    _count_states = None
     if not _takes_passthrough:
+        from core.inference.earlier_recalls import branch_states, without_left_recalls
         from core.inference.tool_loop_controller import restore_replayed_tool_results
 
         # Off the loop: restoring may parse an envelope.
         _count_dumped = await asyncio.to_thread(restore_replayed_tool_results, _count_dumped)
+        _count_states = await asyncio.to_thread(branch_states, payload.thread_id, _count_dumped)
+        _count_dumped = without_left_recalls(_count_dumped, _count_states)
     _count_kept = _strip_provider_synthetic_tool_history(
         _drop_empty_assistant_sentinels(_count_dumped)
     )
@@ -51476,6 +51491,7 @@ async def chat_count_tokens(
             memory_text,
             skill_sections,
             inventory,
+            _count_states,
         )
     except CountAborted:
         raise HTTPException(
