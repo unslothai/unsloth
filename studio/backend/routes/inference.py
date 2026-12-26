@@ -33189,7 +33189,6 @@ def _build_external_messages(
                 result.append(entry)
     from core.inference.earlier_recalls import without_later_recalls
 
-    # Before a provider's own ids replace the ones it goes by.
     result = without_later_recalls(result)
     originals = {
         tc["id"]

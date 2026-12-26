@@ -2966,7 +2966,6 @@ def _archive_and_recall(
                             found, earlier = fresh, []
                 elif later:
                     left = room - sum(blocks[keys[index]]["cost"] for index in earlier)
-                    # In the room a compaction would leave they can stay for the questions after it.
                     for size in dict.fromkeys((min(left, stays_within or 0), left)):
                         found = lookup(size) if size > 0 else None
                         if found is not None:

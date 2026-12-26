@@ -152,7 +152,6 @@ _ASCII_GAPS = {c: " " for c in range(128) if not (chr(c).isalnum() or chr(c) == 
 
 def words(text: str) -> list[str]:
     text = text.lower()
-    # Several times faster than the pattern, with the same words.
     return text.translate(_ASCII_GAPS).split() if text.isascii() else _TOKEN.findall(text)
 
 

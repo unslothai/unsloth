@@ -4260,7 +4260,6 @@ class InferenceOrchestrator:
                 def leaves_room(whole: list) -> bool:
                     size[0] = _count_prompt(whole, active_tools) if _fits else 0
                     if size[0] is None and fits.get("prompt_tokens_after"):
-                        # Pictures and audio are priced by the fit alone.
                         held = [message for _, message in _earlier.held]
                         size[0] = fits["prompt_tokens_after"] + estimate_messages_tokens_dense(held)
                     line = prompt_budget(

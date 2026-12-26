@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Earlier look-ups leave the prompt at the next question if it brings its own or overflows."""
-
 from __future__ import annotations
 
 import logging
@@ -15,7 +13,6 @@ from core.inference.context_window import estimate_message_tokens, left_out, sou
 logger = logging.getLogger(__name__)
 
 PREFIX = "conv_recall_"
-# Saved with a reply: {id: tokens} of the look-ups that were out of its prompt.
 RECORD = "left_recalls"
 _sizes: "OrderedDict[tuple, int]" = OrderedDict()
 _SIZES_MAX = 64
@@ -91,8 +88,6 @@ class EarlierRecalls:
 
     @contextmanager
     def left_out(self, messages: Sequence[dict], count: Callable[[list[dict]], int]):
-        """The place of the look-ups that left stays empty in the fit; a later look-up fills part of it."""
-
         def size(cards: list[dict]) -> int:
             key = (self.model, *((*_card_ids(m), len(str(m.get("content")))) for m in cards))
             tokens = _sizes.get(key)
@@ -153,7 +148,6 @@ class EarlierRecalls:
         return whole
 
     def drop(self, messages: list[dict], branches: Iterable[list[dict]]) -> list[dict]:
-        """After a compaction rewrote the prompt, earlier look-ups are gone and leave no empty place."""
         self.left, self.turns = dict.fromkeys(self.left, 0), None
         self.tokens = {}
         newest = max((i for i, m in enumerate(self.messages) if m.get("role") == "user"), default = 0)
@@ -178,9 +172,7 @@ def room_line(budget: int, headroom_ratio: Optional[float]) -> int:
 
 
 def without_later_recalls(messages: Sequence[Any]) -> list[Any]:
-    """For a prompt without Studio's tools: the look-ups made for later questions are not in it."""
     from core.rag.conversation_archive import LATER_RECALL_PREFIX
-
     newest = max(
         (i for i, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == "user"),
         default = -1,

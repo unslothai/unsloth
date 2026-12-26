@@ -2818,8 +2818,7 @@ def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str)
 
 
 LATER_RECALL_PREFIX = "conv_recall_later_"
-# A passage must hold this share of a later question's words, rare ones weighing more, and this many.
-# In a long chat chance alone reaches that, so what it holds must outweigh what it lacks, more as chats grow.
+# Enough of a later question's words (rare ones weigh more) to beat chance, which grows with chat length.
 _LATER_SHARE = 0.6
 _LATER_WORDS = 2
 _LATER_CHANCE = 3.33
@@ -2835,7 +2834,6 @@ _word_parts_lock = threading.Lock()
 
 
 def _parts_by_word(conn, scope: str) -> tuple[dict, dict]:
-    """({chunk id: document id}, {word: places in it}), under ``_word_parts_lock``."""
     key = (str(rag_db.rag_db_path()), scope)
     epoch = vec_cache.read_epoch(conn, scope)
     seen, parts, places = _word_parts.pop(key, (None, {}, {}))
@@ -2896,7 +2894,6 @@ def holds_an_answer(
     query: str,
     branch_messages: Optional[list[dict]] = None,
 ) -> bool:
-    """By the words alone, so no embedder starts for a question that needs no look-up."""
     asked = [w for w in store.words(query) if w not in store._ARCHIVE_STOPWORDS]
     words = list(dict.fromkeys(map(_singular, asked)))
     if not thread_id or len(words) < _LATER_WORDS or not enabled():
@@ -2908,7 +2905,6 @@ def holds_an_answer(
         document, good = _good_parts(conn, scope, words)
         if not good:
             return False
-        # Only what the look-up would quote counts: its first passages on the live branch.
         transcript, index, live = _recall_transcript(branch_messages, thread_id)
         shown = 0
         for hit in _focused_lexical(
