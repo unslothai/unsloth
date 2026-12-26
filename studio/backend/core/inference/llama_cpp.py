@@ -16853,6 +16853,7 @@ def _qwen4_step_kernels_with_room(cmd: Sequence[str], env: Mapping[str, str]) ->
     )
 
 
+# Any quant: llama.cpp itself skips what it cannot join, e.g. BF16 products.
 # Timed only here (compute capability, free MiB, drafts); 89 = RTX 40, 86 = RTX 30.
 _QWEN4_STEP_CARDS = (
     (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels),
@@ -16872,6 +16873,7 @@ def _qwen4_step_experts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 def _qwen4_step_pair(
     when: Callable, llama_env: str, cuda_env: str, cmd: Sequence[str], env: Mapping[str, str]
 ) -> bool:
+    """Tested only together, so both or neither."""
     lib_dir = _llama_lib_dir(cmd[0])
     return (
         when(cmd, env)
