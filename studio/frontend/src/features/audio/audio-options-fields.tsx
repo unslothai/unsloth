@@ -50,8 +50,13 @@ export function AudioOptionFields({
             />
           );
         }
-        if (audioOptionUsesSlider(spec) && spec.min != null && spec.max != null) {
-          const step = spec.type === "int" ? 1 : audioOptionFloatStep(spec.min, spec.max);
+        if (
+          audioOptionUsesSlider(spec) &&
+          spec.min != null &&
+          spec.max != null
+        ) {
+          const step =
+            spec.type === "int" ? 1 : audioOptionFloatStep(spec.min, spec.max);
           return (
             <ParamSlider
               key={spec.name}
@@ -75,46 +80,57 @@ export function AudioOptionFields({
               label={label}
               hint={spec.description}
               value={typeof value === "string" ? value : ""}
-              placeholder="Model default"
+              placeholder="Auto"
               onChange={(next) => onChange(spec.name, next)}
               disabled={disabled}
               options={(spec.values ?? []).map((choice) => [
                 choice,
-                spec.name === "voice" ? audioVoiceLabel(choice, family) : choice,
+                spec.name === "voice"
+                  ? audioVoiceLabel(choice, family)
+                  : choice,
               ])}
             />
           );
         }
         const numeric = spec.type === "int" || spec.type === "float";
         return (
-          <PanelRow key={spec.name} label={label} hint={spec.description} htmlFor={id}>
-            <Input
-              id={id}
-              className="h-8 w-[min(calc(168px*var(--ui-space-scale,1)),60%)] shrink-0 !text-ui-13"
-              type={numeric ? "number" : "text"}
-              inputMode={numeric ? "decimal" : undefined}
-              step={spec.type === "int" ? 1 : numeric ? "any" : undefined}
-              min={spec.min ?? undefined}
-              max={spec.max ?? undefined}
-              // As typed: clamping mid-entry breaks multi-digit input. The request clamps.
-              value={
-                values[spec.name] === undefined ? "" : String(values[spec.name])
-              }
-              placeholder={
-                spec.default != null ? String(spec.default) : "Model default"
-              }
-              disabled={disabled}
-              onChange={(event) => {
-                const raw = event.target.value;
-                if (raw === "") {
-                  onChange(spec.name, undefined);
-                } else if (!numeric) {
-                  onChange(spec.name, raw);
-                } else if (Number.isFinite(Number(raw))) {
-                  onChange(spec.name, Number(raw));
+          <PanelRow
+            key={spec.name}
+            label={label}
+            hint={spec.description}
+            htmlFor={id}
+          >
+            <div className="w-[min(calc(168px*var(--ui-space-scale,1)),60%)] shrink-0">
+              <Input
+                id={id}
+                className="h-8 !text-ui-13"
+                type={numeric ? "number" : "text"}
+                inputMode={numeric ? "decimal" : undefined}
+                step={spec.type === "int" ? 1 : numeric ? "any" : undefined}
+                min={spec.min ?? undefined}
+                max={spec.max ?? undefined}
+                // As typed: clamping mid-entry breaks multi-digit input. The request clamps.
+                value={
+                  values[spec.name] === undefined
+                    ? ""
+                    : String(values[spec.name])
                 }
-              }}
-            />
+                placeholder={
+                  spec.default != null ? String(spec.default) : "Auto"
+                }
+                disabled={disabled}
+                onChange={(event) => {
+                  const raw = event.target.value;
+                  if (raw === "") {
+                    onChange(spec.name, undefined);
+                  } else if (!numeric) {
+                    onChange(spec.name, raw);
+                  } else if (Number.isFinite(Number(raw))) {
+                    onChange(spec.name, Number(raw));
+                  }
+                }}
+              />
+            </div>
           </PanelRow>
         );
       })}

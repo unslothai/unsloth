@@ -16,6 +16,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { ParamSlider } from "@/features/chat";
 import {
+  AdvancedSettings,
   COMPOSER_INPUT,
   COMPOSER_NOTE,
   COMPOSER_RUN,
@@ -41,6 +42,7 @@ import { PlayIcon } from "@/lib/play-icon";
 import { AiSpeechIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { addAudioClipToProject, type AudioGalleryClip } from "../api";
+import { splitAudioOptions } from "../audio-options";
 import { AudioOptionFields } from "../audio-options-fields";
 import {
   type audioGenerationPresentation,
@@ -293,6 +295,13 @@ export function TtsRailFields({
   const audioOptionSpecs = claimedOptions?.size
     ? allAudioOptionSpecs.filter((spec) => !claimedOptions.has(spec.name))
     : allAudioOptionSpecs;
+  const { everyday, advanced } = splitAudioOptions(audioOptionSpecs);
+  const optionFields = {
+    values: audioOptionValues,
+    onChange: handleAudioOptionChange,
+    disabled: busy === "generating",
+    family: status?.audio_family,
+  };
   return (
     <>
       {inputs ?? (
@@ -384,14 +393,8 @@ export function TtsRailFields({
               onChange={setMaxTokens}
             />
           ) : null}
-          {audioOptionSpecs.length > 0 ? (
-            <AudioOptionFields
-              specs={audioOptionSpecs}
-              values={audioOptionValues}
-              onChange={handleAudioOptionChange}
-              disabled={busy === "generating"}
-              family={status?.audio_family}
-            />
+          {everyday.length > 0 ? (
+            <AudioOptionFields specs={everyday} {...optionFields} />
           ) : null}
         </PanelGroup>
         <PanelGroup title="Load model into">
@@ -425,6 +428,15 @@ export function TtsRailFields({
                 : "New loads use the GPU when there is one, and the CPU otherwise."}
             </p>
         </PanelGroup>
+        {advanced.length > 0 && (
+          <AdvancedSettings
+            changed={advanced.some(({ name }) => audioOptionValues[name] !== undefined)}
+          >
+            <div className="grid min-w-0 grid-cols-1 gap-4 [&_.panel-number-input]:-mr-3">
+              <AudioOptionFields specs={advanced} {...optionFields} />
+            </div>
+          </AdvancedSettings>
+        )}
       </RailAdvanced>
     </>
   );

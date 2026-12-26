@@ -78,6 +78,39 @@ export function audioOptionSpecsFor(
   );
 }
 
+const EVERYDAY_OPTIONS: ReadonlySet<string> = new Set([
+  "speed",
+  "speaking_rate",
+  "variation",
+  "emotion",
+  "exaggeration",
+  "bpm",
+  "keyscale",
+  "timesignature",
+  "duration",
+  "duration_sec",
+  "temperature",
+  "num_inference_steps",
+  "guidance_scale",
+  "negative_prompt",
+  "seed",
+]);
+
+/** The options most runs touch, and the rest for Advanced. A model with none of the first shows all of its own. */
+export function splitAudioOptions(specs: readonly AudioOptionSpec[]): {
+  everyday: AudioOptionSpec[];
+  advanced: AudioOptionSpec[];
+} {
+  const first = (spec: AudioOptionSpec) =>
+    spec.required === true ||
+    EVERYDAY_OPTIONS.has(spec.name.split(".").pop() ?? spec.name);
+  if (!specs.some(first)) return { everyday: [...specs], advanced: [] };
+  return {
+    everyday: specs.filter(first),
+    advanced: specs.filter((spec) => !first(spec)),
+  };
+}
+
 /** A slider needs a range and a value to sit on: without a default it would rest at the
  *  minimum and look like a setting, so such an option gets a number box instead. */
 export function audioOptionUsesSlider(spec: AudioOptionSpec): boolean {

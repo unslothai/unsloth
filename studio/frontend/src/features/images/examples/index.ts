@@ -19,6 +19,7 @@ import foxWatercolor from "./fox-watercolor.webp";
 import frog from "./frog.webp";
 import poppy from "./poppy.webp";
 import turtle from "./turtle.webp";
+import watermelon from "./watermelon.webp";
 
 export const IMAGE_EXAMPLES: readonly WallExample[] = [
   {
@@ -164,5 +165,15 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
       "Handmade claymation film still: a small green frog chef in a tall white hat flipping a pancake in a cozy kitchen inside a mushroom, tiny copper pans, visible fingerprints in the clay, warm lamplight, miniature set, shallow depth of field, delightful and funny",
     style:
       "handmade claymation film still, visible fingerprints in the clay, warm lamplight, miniature set, shallow depth of field",
+  },
+  {
+    id: "watermelon",
+    name: "Watermelon slope",
+    src: watermelon,
+    size: [864, 1152],
+    prompt:
+      "Risograph print of an enormous slice of watermelon used as a ski slope, tiny skiers in colorful suits gliding down the red flesh between giant black seeds, a small chairlift climbing the green rind, overprinted hot pink, green and navy inks, visible halftone grain, slight misregistration, flat butter yellow sky, bold shapes, summery and surreal",
+    style:
+      "risograph print, overprinted hot pink, green and navy inks, visible halftone grain, slight misregistration, flat color sky, bold shapes",
   },
 ];

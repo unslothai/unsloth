@@ -976,10 +976,10 @@ export function MediaWall({
       ...items.map(wallRatio),
       ...(offered ?? []).map(({ size: [w, h] }) => w / h),
     ];
-    // Only the examples are known to be enough to fill their rows.
-    return (
-      offered && items.length === 0 && !starred ? balancedRows : justifiedRows
-    )(all, view.width, height, GAP);
+    // Only the examples are known to be enough to fill their rows. A little smaller, so all of them fit a laptop.
+    return offered && items.length === 0 && !starred
+      ? balancedRows(all, view.width, height * 0.9, GAP)
+      : justifiedRows(all, view.width, height, GAP);
   }, [pendingRatios, items, offered, starred, kind, view.width, tileHeight]);
   const last = rows[rows.length - 1];
   const nothing = items.length === 0 && shown.length === 0 && !offered;
