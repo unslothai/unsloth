@@ -13,6 +13,7 @@ import {
   insetPastChatSettings,
   subscribeCornerInsets,
   watchChatSettingsInset,
+  watchComposerClearance,
 } from "../src/lib/toast-offset.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -302,5 +303,46 @@ test("panel insets are written to their consumers, never to <html>", () => {
   assert.equal(readSrc("app/provider.tsx").match(/ref=\{cornerInsetScope\}\s*\/\/ Scrolls at the cap/g)?.length, 2, "both corner rails read the Run settings inset");
   for (const file of ["features/chat/chat-settings-sheet.tsx", "features/browser/native-view.ts", "lib/toast-offset.ts"]) {
     assert.equal(/documentElement\.style\.setProperty\((?:CHAT_SETTINGS_INSET_VAR|BROWSER_PAGE_INSET_VAR)/.test(readSrc(file)), false, file);
+  }
+});
+
+test("update cards rise above an open menu, or wait when there is no room for them", () => {
+  const globals = globalThis as Record<string, unknown>;
+  const kept = ["window", "ResizeObserver"].map((name) => [name, globals[name]] as const);
+  globals.window = { innerWidth: 1280, innerHeight: 720, addEventListener() {}, removeEventListener() {} };
+  globals.ResizeObserver = class {
+    observe() {}
+    disconnect() {}
+  };
+  const vars = new Map<string, string>();
+  const rail = {
+    dataset: { overlayRail: "" },
+    children: [{ offsetWidth: 448, offsetHeight: 147 }],
+    style: {
+      visibility: "",
+      setProperty: (name: string, value: string) => void vars.set(name, value),
+      removeProperty: (name: string) => void vars.delete(name),
+    },
+  };
+  const leave = cornerInsetScope(rail as unknown as HTMLElement);
+  const menu = (top: number) =>
+    ({
+      getBoundingClientRect: () => ({ top, right: 1100, height: 400 }),
+      addEventListener() {},
+      removeEventListener() {},
+    }) as unknown as HTMLElement;
+  try {
+    let close = watchComposerClearance(menu(300), 1, "or-hide");
+    assert.equal(vars.get("--studio-composer-clearance"), "412px");
+    assert.equal(rail.style.visibility, "");
+    close();
+    close = watchComposerClearance(menu(130), 1, "or-hide");
+    assert.equal(rail.style.visibility, "hidden");
+    close();
+    assert.equal(rail.style.visibility, "");
+    assert.equal(vars.size, 0);
+  } finally {
+    leave?.();
+    for (const [name, value] of kept) globals[name] = value;
   }
 });
