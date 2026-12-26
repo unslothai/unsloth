@@ -515,7 +515,6 @@ class FileHistory:
                 )
             )
         self._db.executemany("INSERT INTO file_versions VALUES(?,?,?,?,?,?,?,?)", rows)
-        # Apart from the versions: a rewind has nothing to undo in these.
         self._db.executemany(
             "INSERT INTO rewrites VALUES(?,?,?)",
             [(cur.lastrowid, rel, blob) for rel, blob in (rewritten or {}).items()],
