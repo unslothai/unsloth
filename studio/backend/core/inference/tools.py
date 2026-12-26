@@ -2449,7 +2449,7 @@ def _git_exec_payloads(tokens: "list[str]") -> "list[str] | None":
             else:
                 base = _token_command_base(token)
                 in_git = base in ("git", "git.exe")
-                # After any other command, git is only an argument (`echo git --exec=x`).
+                # Before any wrapper, a non-git command makes the rest inert (`echo git --exec=x`).
                 inert = not in_git and not wrapped and base not in _GIT_RUNNERS
                 wrapped = wrapped or base in _GIT_RUNNERS
                 continue
