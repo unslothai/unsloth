@@ -64,7 +64,7 @@ async function characterChatInput(characterIds: string[]) {
   // Not the selected model: that can still be the one of the saved chat being left.
   const { modelId, ggufVariant } = runtime.newChatModel;
   const newChat = { ...runtime, activeGgufVariant: ggufVariant, params: { ...runtime.params, checkpoint: modelId } };
-  const connection = parseExternalModelId(ownAnsweringModel(cast[0], newChat) ?? modelId);
+  const connection = parseExternalModelId(ownAnsweringModel(cast[0], newChat)?.id ?? modelId);
   const provider = useExternalProvidersStore.getState().providers.find(({ id }) => id === connection?.providerId);
   return {
     characterIds,

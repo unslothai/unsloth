@@ -47,7 +47,7 @@ const guardedLocalStorage: StateStorage = {
     try {
       window.localStorage.setItem(name, value);
     } catch {
-      // stays in memory for this session
+      // stays in memory this session
     }
   },
   removeItem: (name) => {
@@ -176,12 +176,12 @@ export function useGlassStrength(): number {
 
 let nativeApplied = false;
 
-// WebKit repaints blurred glass when anything inside changes, so index.css gives its children their own layers.
+// WebKit repaints blurred glass on inner changes; index.css layers children.
 const WEBKIT_LAYERS =
   typeof navigator !== "undefined" &&
   /AppleWebKit/.test(navigator.userAgent) &&
   !/Chrom|Edg|Android/i.test(navigator.userAgent);
-// WebKitGTK paints on CPU, so index.css swaps out Frosted grain and Liquid 3D glows.
+// WebKitGTK paints on CPU: index.css swaps out Frosted grain and Liquid 3D glows.
 const WEBKIT_GTK =
   typeof navigator !== "undefined" &&
   isWebKitGTK(navigator.platform, navigator.userAgent);
@@ -268,11 +268,11 @@ export function WindowMaterialMount({ route }: { route?: BackgroundRoute }) {
       }
       return;
     }
-    // A transparent page over an opaque window shows a blank fill.
+    // Transparent pages on opaque windows look blank.
     void setNativeVibrancy(true)
       .then((applied) => {
         if (cancelled) {
-          // Undo a late native success unless macOS is selected again.
+          // Undo late native success unless macOS is reselected.
           if (!applied) return;
           if (useMaterialStore.getState().material === "macos") nativeApplied = true;
           else void setNativeVibrancy(false).catch(() => undefined);

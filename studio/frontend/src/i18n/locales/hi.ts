@@ -3107,6 +3107,7 @@ export const hi = {
         moreModels: "और मॉडल",
         pinMoreModels: "और मॉडल पिन करें",
         defaultTag: "डिफ़ॉल्ट",
+        multilingualTag: "बहुभाषी · अधिक सटीक",
         localModel: "लोकल मॉडल",
         switched: "एम्बेडिंग मॉडल {model} पर सेट किया गया",
         switchedNeedsDownload: "{model} अभी डाउनलोड नहीं हुआ है",
@@ -3124,6 +3125,19 @@ export const hi = {
         deviceGpu: "GPU",
         deviceLocked: "{name} द्वारा सेट।",
         deviceSaveError: "एम्बेडिंग डिवाइस नहीं बदला जा सका",
+        rerank: {
+          label: "परिणामों को फिर से क्रम दें",
+          description:
+            "चैट के पढ़ने से पहले एक दूसरा छोटा मॉडल सबसे अच्छे मिलान सबसे ऊपर रखता है।",
+          hint:
+            "यह सबसे ज़्यादा तब मदद करता है जब आपकी फ़ाइलें अंग्रेज़ी में न हों या कई अंश लगभग एक ही बात कहते हों। हर सवाल में GPU पर लगभग एक सेकंड और CPU पर लगभग 10 सेकंड जुड़ते हैं। यह दस्तावेज़ खोजने पर लोड होता है और कुछ मिनट इस्तेमाल न होने पर मेमोरी से हट जाता है।",
+          downloadSize: "चालू करने पर {size} डाउनलोड होगा",
+          downloading: "डाउनलोड हो रहा है: {total} में से {done}",
+          unfinished: "डाउनलोड पूरा नहीं हुआ।",
+          retry: "फिर से कोशिश करें",
+          loadError: "फिर से क्रम देने की सेटिंग लोड नहीं हो सकी",
+          saveError: "फिर से क्रम देने की सेटिंग सहेजी नहीं जा सकी",
+        },
       },
       storage: {
         sectionTitle: "स्टोरेज",
@@ -3846,6 +3860,7 @@ export const hi = {
             vllm: "vLLM कैश",
             unslothCompiled: "Unsloth कंपाइल किए गए मॉड्यूल",
             mlxDiffusion: "Mac के लिए परिवर्तित इमेज मॉडल",
+            unslothFp8: "FP8 में बदले गए मॉडल",
             hfXet: "Hugging Face ट्रांसफ़र कैश",
             hfAssets: "Hugging Face एसेट कैश",
             hfDatasets: "Hugging Face डेटासेट कैश",
@@ -9769,6 +9784,13 @@ export const hi = {
     failed: "इंस्टॉलेशन पूरा नहीं हुआ। विवरण सर्वर लॉग में है।",
     retry: "फिर से कोशिश करें",
     notInstalled: "Data Recipes के पैकेज अभी इंस्टॉल नहीं हैं।",
+  },
+  recipeCommand: {
+    title: "इस रेसिपी का कमांड चलाएँ?",
+    body: "यह रेसिपी इम्पोर्ट की गई है और एक लोकल MCP सर्वर शुरू करती है: नीचे दिया गया कमांड Unsloth चलाने वाले कंप्यूटर पर, सैंडबॉक्स के बाहर चलता है। इसे तभी चलाएँ जब आपको रेसिपी के स्रोत पर भरोसा हो।",
+    env: "एनवायरनमेंट वेरिएबल: {names}",
+    run: "चलाएँ",
+    refused: "इम्पोर्ट की गई रेसिपी के कमांड को मंज़ूरी नहीं दी गई।",
   },
   projectDialog: {
     removeItem: "{name} हटाएँ",

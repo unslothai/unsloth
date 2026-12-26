@@ -10,8 +10,9 @@ INSTALL_SH="$SCRIPT_DIR/../../install.sh"
 # Inline: an extracted function missing a helper would send every ROCm case to cpu.
 _FN_FILE=$(mktemp)
 trap 'rm -f "$_FN_FILE"' EXIT
-# An explicit end marker: a second `if` at the same indent would truncate at `fi`.
-awk '/# Archs measured to compute INCORRECTLY under ROCm/,/^        # end of the miscomputing-arch gate/' \
+# Start at the gate's first statement (comments get reworded); end at its marker, since `fi` would cut it short.
+_GATE_START='^        _amd_gfx_gate_probe=[$][(]_probe_amd_gfx_arch physical'
+awk "/$_GATE_START/"',/^        # end of the miscomputing-arch gate/' \
     "$INSTALL_SH" > "$_FN_FILE"
 
 if ! grep -q 'gfx1033' "$_FN_FILE"; then
@@ -274,7 +275,7 @@ _index_for_spoofed_host() {
     rm -rf "$_ish_dir"
 }
 
-# The mock must really spoof, or the gate assertion passes vacuously.
+# The mock must really spoof, or the gate assertion is vacuous.
 _spoofed_probe=$( _sp_check=$(_make_spoofing_host)
     PATH="$_sp_check:$_TOOLS_DIR" "$_SH" -c "
         unset UNSLOTH_ROCM_GFX_ARCH
@@ -420,7 +421,7 @@ assert_eq "declared gfx1033 with no probe tool -> cpu" \
     "https://download.pytorch.org/whl/cpu" "$_no_probe_index"
 
 echo "=== Structural: the gate precedes the version-keyed index selection ==="
-_gate_line=$(grep -n 'Archs measured to compute INCORRECTLY under ROCm' "$INSTALL_SH" | head -1 | cut -d: -f1)
+_gate_line=$(grep -n "$_GATE_START" "$INSTALL_SH" | head -1 | cut -d: -f1)
 _idx_line=$(grep -n 'rocm7.2|rocm7.2.\*) echo "\$_base/rocm7.2"' "$INSTALL_SH" | head -1 | cut -d: -f1)
 assert_eq "gate is before the rocm index case" "yes" \
     "$([ -n "$_gate_line" ] && [ -n "$_idx_line" ] && [ "$_gate_line" -lt "$_idx_line" ] && echo yes || echo no)"

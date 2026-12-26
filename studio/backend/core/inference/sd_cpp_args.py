@@ -411,6 +411,7 @@ def _conv_direct_in_help(binary: str, size: int, mtime_ns: int) -> bool:
 # With per-module --flash-attn, --diffusion-fa makes an LLM encoder build the full score matrix.
 LEGACY_DIFFUSION_FA = "--diffusion-fa"
 FLASH_ATTN_MODULES = "off,diffusion=on,te=auto"
+FLASH_ATTN_MODULES_TIMED = "off,diffusion=auto,te=auto"
 
 
 def sd_cpp_supports_flash_attn_modules(binary: Optional[str]) -> bool:
@@ -437,6 +438,13 @@ def _flash_attn_modules_in_help(binary: str, size: int, mtime_ns: int) -> bool:
         and re.search(r"(?<![\w-])--flash-attn\b", text) is not None
         and re.search(r"\bte=(?:on|off)\b", text) is not None
     )
+
+
+def with_timed_flash_attn(flags: Sequence[str], binary: Optional[str]) -> tuple[str, ...]:
+    if LEGACY_DIFFUSION_FA not in flags or not sd_cpp_supports_flash_attn_modules(binary):
+        return tuple(flags)
+    kept = tuple(f for f in flags if f != LEGACY_DIFFUSION_FA)
+    return kept + ("--flash-attn", FLASH_ATTN_MODULES_TIMED)
 
 
 def with_module_flash_attn(flags: Sequence[str], binary: Optional[str]) -> list[str]:
@@ -947,6 +955,13 @@ _ALLOCATION_FAILURE_MARKERS: tuple[str, ...] = (
 IMAGE_VRAM_RETRY_SCALE = 0.5
 
 
+# The Images page shows this text as is; it must match no failure marker.
+LOW_VRAM_BUDGET_HINT = (
+    "The VRAM Budget setting leaves this render too little memory. Raise the VRAM Budget and load the model again, "
+    "or lower the resolution."
+)
+
+
 def is_vram_refusal_text(text: Optional[str]) -> bool:
     lines = str(text or "").lower().splitlines()
     if not any(marker in line for line in lines for marker in _SEGMENT_REFUSAL_MARKERS):
@@ -962,13 +977,21 @@ def is_vram_refusal_text(text: Optional[str]) -> bool:
 
 
 def image_vram_retry_budget(
-    planned_free_mib: Optional[Mapping[str, int]], render_devices: Iterable[str] = ()
+    planned_free_mib: Optional[Mapping[str, int]],
+    render_devices: Iterable[str] = (),
+    cap: Optional[str] = None,
 ) -> Optional[str]:
+    """``cap``: the load's own ``--max-vram``, which the retry never exceeds."""
+    limit = explicit_max_vram_gib(["--max-vram", cap]) if cap else None
     planned = dict(planned_free_mib or {})
     budgets: dict[str, float] = {}
     for name, mib in planned.items():
         gib = graph_cut_budget_gib(int(mib) << 20, reserve_bytes = 0, scale = IMAGE_VRAM_RETRY_SCALE)
         if gib is not None:
+            if isinstance(limit, dict):
+                gib = min(gib, limit.get(name, min(limit.values())))
+            elif limit is not None:
+                gib = min(gib, limit)
             budgets[name] = gib
     if not budgets:
         return None

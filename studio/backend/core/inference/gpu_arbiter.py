@@ -26,14 +26,14 @@ _owner: Optional[str] = None
 _owner_epoch = 0
 _owner_account: Optional[str] = None
 _prior_account: Optional[str] = None
-# Resident to the physical GPU ids it uses (None = unknown, treat as every GPU).
+# Resident to physical GPU ids (None = unknown, treat as every GPU).
 _residents: dict[str, Optional[frozenset[int]]] = {}
 _accounts: dict[str, tuple[Optional[str], Optional[str]]] = {}
-# What each image or video resident was admitted with under When they fit / Always (MediaNeed).
+# MediaNeed each image or video resident was admitted with under When they fit / Always.
 _media_needs: dict[str, dict] = {}
 _media_need_rollback: dict[str, Optional[dict]] = {}
 
-# Phrases the refusal copy must contain, for readers that lose the header.
+# The refusal copy must contain these for readers that lose the header.
 MULTI_MODEL_REFUSAL_MARKERS = ("is set to Always", "is set to keep loaded")
 MULTI_MODEL_REFUSAL_HEADERS = {"X-Unsloth-Refusal": "multi-model-always"}
 
@@ -121,7 +121,7 @@ def _evict_chat() -> None:
     llama = get_llama_cpp_backend()
     # is_active, not is_loaded: a model still starting holds VRAM.
     if llama.is_active or chat_load_active():
-        # unload_model clears the identity, so read it first.
+        # Read the identity before unload_model clears it.
         unloaded = _chat_identity(llama)
         llama.unload_model()
         _commit_swap_kv(unloaded)
@@ -141,7 +141,6 @@ def _evict_chat() -> None:
         raise RuntimeError(
             "The inference engine did not stop; GPU ownership cannot be transferred."
         )
-    # The driver reclaims killed VRAM asynchronously.
     llama._wait_for_vram_settle(since_kill = time.monotonic())
     from hub.services.models.account_access import clear_resident
 
@@ -345,7 +344,7 @@ def _chat_occupied() -> bool:
 
 
 def _media_occupied(owner: str) -> bool:
-    """An unreadable image or video model counts as loaded, so Always never evicts it blind."""
+    """An unreadable image or video model counts as loaded, so Always never evicts it."""
     try:
         return _media_status(owner) is not None or _media_loading(owner)
     except Exception:  # noqa: BLE001
@@ -395,7 +394,7 @@ def refuse_replacing_media(
         if policy == "always":
             raise refusal_for(slots, KIND_LABELS[owner])
         return slots
-    # The in-flight load's own repo comes first; the rest are companions.
+    # loading[0] is the load's own repo, the rest companions.
     if policy == "always" and loading and names.isdisjoint(aliases(loading[0])):
         raise refusal_for([], KIND_LABELS[owner])
     return []
@@ -404,7 +403,7 @@ def refuse_replacing_media(
 def guarded_media_begin(
     owner: str, policy: str, requested: Iterable[Optional[str]], begin: Callable[[], Any]
 ) -> Callable[[], Any]:
-    """Under Always, re-checks under _lock against a concurrent load; off/fit return begin unchanged."""
+    """Under Always, re-checks under _lock against a concurrent load."""
     if policy != "always":
         return begin
     names = tuple(requested)
@@ -421,7 +420,7 @@ def begin_media_load(
 ) -> Any:
     register = guarded_media_begin(owner, policy, requested, begin)
     with _lock:
-        # An older load's rollback must not apply to this load's failure.
+        # This load's failure must not apply an older load's rollback.
         _media_need_rollback.pop(owner, None)
     if register is begin:
         return begin()
@@ -439,7 +438,7 @@ def _media_slot(kind: str, owner: str, status: Optional[dict]) -> list[dict[str,
     return [{"kind": kind, "model": str(model), "account": _resident_loader(owner)}]
 
 
-# Slot reporters are read under _lock before the evictor, so they must not re-lock.
+# Read under _lock before the evictor, so reporters must not re-lock.
 _SLOT_REPORTERS: dict[str, Callable[[], list[dict[str, Any]]]] = {
     CHAT: _chat_slots,
     DIFFUSION: _diffusion_slots,
@@ -488,7 +487,6 @@ def policy_kwargs(policy: str) -> dict[str, str]:
 
 
 def physical_gpu_ids(visible: Optional[Iterable[int]]) -> Optional[frozenset[int]]:
-    """CUDA_VISIBLE_DEVICES=2,3 makes ordinal 0 GPU 2."""
     if visible is None:
         return None
     ordinals = [int(i) for i in visible]
@@ -679,7 +677,7 @@ def acquire_for(
                 raise GpuBusyForAnotherAccountError(owner, busy)
         _sync_from_view()
         prev_owner, prev_pair = _owner, (_owner_account, _prior_account)
-        # Read before evicting, which promotes a parked resident and pops its accounts.
+        # Read first: evicting promotes a parked resident and pops its accounts.
         parked = owner in _accounts
         others = [name for name in _residents if name != owner]
         if others and coreside:
@@ -706,7 +704,7 @@ def acquire_for(
             if policy == "always" and owner in _KEPT_UNDER_ALWAYS:
                 kept = [name for name in others if name in _KEPT_UNDER_ALWAYS]
                 slots = [slot for name in kept for slot in resident_slots(name)]
-                # A claim whose load failed holds nothing: evicting it unloads nothing.
+                # A claim whose load failed holds nothing to unload.
                 if slots or any(
                     _chat_occupied() if name == CHAT else _media_occupied(name) for name in kept
                 ):
@@ -751,7 +749,7 @@ def acquire_for(
             if register is None and not replacing and gpus_now is None:
                 gpus_now = held_before
             elif alongside or model_slots.holds_vram():
-                # Every chat model kept loaded counts; unknown (None) means every GPU.
+                # Every chat model kept loaded counts; unknown (None) is every GPU.
                 gpus_now = (
                     None if held_before is None or gpus_now is None else held_before | gpus_now
                 )
@@ -789,7 +787,7 @@ def would_evict(
     if not (holds(CHAT) if callable(holds) else _owner == CHAT):
         return False
     if policy in ("fit", "always"):
-        # Must match gpu_residency.coreside_locked: chat on other GPUs is never touched.
+        # Must match gpu_residency.coreside_locked: never touch chat on other GPUs.
         target = (
             physical_gpu_ids(gpu_ids)
             if gpu_ids is not None
@@ -799,7 +797,6 @@ def would_evict(
         if chat_gpus is not None and target is not None and not set(chat_gpus) & set(target):
             return False
     if policy == "always":
-        # Always refuses the load, except over a claim whose load failed and holds nothing.
         try:
             from core.inference.gpu_residency import _claim_holds_anything
             return not _claim_holds_anything(CHAT)
@@ -825,7 +822,7 @@ def would_evict(
 
 
 def _idle_media_frees_room(gpu_residency, owner: str, info: dict) -> bool:
-    """Whether evicting the idle image or video model frees enough; False when unsure."""
+    """Whether evicting the idle image or video model frees enough; False if unsure."""
     try:
         short = dict((info or {}).get("short_mib") or {})
         if not short or info.get("reason") != "short":
@@ -879,13 +876,13 @@ def release(owner: str) -> None:
         if owner == DIFFUSION and owner in _view():
             _stop_prompt_upsampler()
         if owner == DIFFUSION:
-            # Training releases DIFFUSION before it starts, resident or not.
+            # Training releases DIFFUSION before starting, resident or not.
             _release_mask_segmenter("image GPU released")
         _drop_resident(owner)
 
 
 def release_if(owner: str, predicate: Callable[[], bool]) -> bool:
-    """``predicate`` runs under _lock: it must be quick and not re-enter the arbiter."""
+    """``predicate`` runs under _lock: must be quick and not re-enter the arbiter."""
     with _lock:
         if owner not in _view() or not predicate():
             return False

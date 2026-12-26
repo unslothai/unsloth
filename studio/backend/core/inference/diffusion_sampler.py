@@ -123,7 +123,7 @@ def sampler_options(scheduler: Any, flow_solvers: bool = False) -> list[dict[str
         flow = _flow_options(scheduler)
         if flow:
             return flow
-    # A DPM / UniPC scheduler driving a flow model lists the epsilon samplers as compatible too.
+    # A DPM / UniPC scheduler driving a flow model lists the epsilon samplers as compatible.
     if (
         scheduler is None
         or config.get("use_flow_sigmas")

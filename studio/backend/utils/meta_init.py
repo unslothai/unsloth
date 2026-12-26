@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-thread accelerate meta init (child threads lack it); its process-wide swap leaked meta params."""
+"""Per-thread accelerate meta init (child threads lack it); its global swap leaked meta params."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ def install() -> bool:
             stack = getattr(_tls, "devices", None)
             if not stack or stack[-1] is None or param is None:
                 return
-            # accelerate's register_empty_parameter body, per thread.
+            # From accelerate's register_empty_parameter.
             param_cls = type(module._parameters[name])
             kwargs = module._parameters[name].__dict__
             kwargs["requires_grad"] = param.requires_grad
@@ -56,7 +56,7 @@ def install() -> bool:
         def init_on_device(device: Any, include_buffers: Optional[bool] = None):
             if include_buffers is None:
                 include_buffers = parse_flag_from_env("ACCELERATE_INIT_INCLUDE_BUFFERS", False)
-            # With buffers, torch.device places params; re-wrapping breaks tied weights.
+            # With buffers, torch.device places params; rewrapping unties weights.
             stack = _device_stack()
             stack.append(None if include_buffers else device)
             try:
@@ -70,7 +70,7 @@ def install() -> bool:
 
         nn.Module.register_parameter = register_parameter
         big_modeling.init_on_device = init_on_device
-        # Unbound mid-import of accelerate; its own from-import picks ours up.
+        # Unbound mid-import of accelerate; its from-import picks ours up.
         accelerate = sys.modules.get("accelerate")
         if getattr(accelerate, "init_on_device", None) is not None:
             accelerate.init_on_device = init_on_device
@@ -87,7 +87,7 @@ class _PatchOnImport(importlib.abc.MetaPathFinder):
     ):
         if fullname != "accelerate.big_modeling" or _installed or getattr(_tls, "finding", False):
             return None
-        # Stays on sys.meta_path: removing it races other threads' imports.
+        # Stays on sys.meta_path: removal races other threads' imports.
         _tls.finding = True
         try:
             spec = importlib.util.find_spec(fullname)

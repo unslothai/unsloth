@@ -3293,6 +3293,7 @@ export const fa = {
         moreModels: "مدل‌های بیشتر",
         pinMoreModels: "سنجاق کردن مدل‌های بیشتر",
         defaultTag: "پیش‌فرض",
+        multilingualTag: "چندزبانه · دقیق‌تر",
         localModel: "مدل محلی",
         switched: "مدل جاسازی روی {model} تنظیم شد",
         switchedNeedsDownload: "{model} هنوز دانلود نشده است",
@@ -3312,6 +3313,19 @@ export const fa = {
         deviceGpu: "GPU",
         deviceLocked: "با {name} تنظیم شده است.",
         deviceSaveError: "تغییر دستگاه جاسازی ممکن نشد",
+        rerank: {
+          label: "بازچینی نتایج",
+          description:
+            "یک مدل کوچک دوم بهترین موارد را پیش از خوانده شدن در گفتگو در ابتدا قرار می‌دهد.",
+          hint:
+            "بیشترین کمک را وقتی می‌کند که فایل‌ها انگلیسی نیستند یا بخش‌های زیادی تقریباً یک چیز می‌گویند. به هر پرسش حدود یک ثانیه روی GPU و حدود 10 ثانیه روی CPU اضافه می‌کند. هنگام جستجوی اسناد بارگذاری می‌شود و پس از چند دقیقه بیکاری از حافظه خارج می‌شود.",
+          downloadSize: "با روشن شدن {size} دانلود می‌کند",
+          downloading: "در حال دانلود: {done} از {total}",
+          unfinished: "دانلود کامل نشد.",
+          retry: "تلاش دوباره",
+          loadError: "بارگذاری تنظیم بازچینی ممکن نشد",
+          saveError: "ذخیره تنظیم بازچینی ممکن نشد",
+        },
       },
       storage: {
         sectionTitle: "فضای ذخیره‌سازی",
@@ -4071,6 +4085,7 @@ export const fa = {
             vllm: "کش vLLM",
             unslothCompiled: "ماژول‌های کامپایل‌شدهٔ Unsloth",
             mlxDiffusion: "مدل‌های تصویر تبدیل‌شده برای Mac",
+            unslothFp8: "مدل‌های تبدیل‌شده به FP8",
             hfXet: "کش انتقال Hugging Face",
             hfAssets: "کش دارایی‌های Hugging Face",
             hfDatasets: "کش مجموعه‌دادهٔ Hugging Face",
@@ -10128,6 +10143,13 @@ export const fa = {
     failed: "نصب کامل نشد. جزئیات در گزارش سرور است.",
     retry: "تلاش دوباره",
     notInstalled: "بسته‌های Data Recipes هنوز نصب نشده‌اند.",
+  },
+  recipeCommand: {
+    title: "فرمان این دستور اجرا شود؟",
+    body: "این دستور وارد شده است و یک سرور MCP محلی را راه‌اندازی می‌کند: فرمان زیر روی رایانه‌ای که Unsloth را اجرا می‌کند و بیرون از محیط ایزوله اجرا می‌شود. فقط در صورتی آن را اجرا کنید که به منبع دستور اعتماد دارید.",
+    env: "متغیرهای محیطی: {names}",
+    run: "اجرا",
+    refused: "فرمان دستور واردشده تأیید نشد.",
   },
   projectDialog: {
     removeItem: "حذف {name}",

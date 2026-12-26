@@ -124,7 +124,6 @@ def ast_inventory() -> dict:
 
 
 def runtime_inventory() -> dict:
-    """Catches re-export aliasing the AST cannot see."""
     out = {}
     for mod_name in BEHAVIOUR_MODULES:
         module = importlib.import_module(mod_name)
@@ -227,7 +226,7 @@ def build_corpus(seed: int = 20260811, count: int = 600) -> list:
     return list(dict.fromkeys(corpus))
 
 
-# Offsets come from the text so scanners start on a real delimiter.
+# Offsets put scanners on a real delimiter.
 _ARG_FIXTURES = {
     "brace_start": lambda text: max(text.find("{"), 0),
     "brace_pos": lambda text: max(text.find("{"), 0),
@@ -277,7 +276,7 @@ _TEXT_ADAPTERS = {
     "_gemma_arguments_to_json": lambda text: _gemma_argument_body(text),
     "_lfm_pythonic_calls": lambda text: _lfm_block_body(text),
     "_lfm_one_string_call": lambda text: _lfm_block_body(text),
-    # The corpus holds no backticked tags, so add backticks to vary the spans.
+    # The corpus has no backticked tags.
     "tag_mention_spans": lambda text: re.sub(r"<[^<>`\n]+>|\[/?TOOL_CALLS\]", r"`\g<0>`", text),
 }
 
@@ -338,7 +337,7 @@ def _tool_healing_all_pats():
 
 
 def _drive(func, text: str):
-    """A function that starts or stops raising is a change, so a raise returns a marker."""
+    """A raise returns a marker, so raise changes are seen."""
     params = inspect.signature(func).parameters
     names = list(params)
     kwargs = {}
@@ -669,7 +668,7 @@ def _diff(
         and isinstance(new, list)
         and all(isinstance(v, str) for v in old + new)
     ):
-        # Counted, not set-compared, so dropping one of several identical entries shows.
+        # Counted so a dropped duplicate shows.
         old_counts, new_counts = Counter(old), Counter(new)
         for name in sorted(set(old) | set(new)):
             delta = new_counts[name] - old_counts[name]

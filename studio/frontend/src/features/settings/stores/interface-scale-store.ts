@@ -20,7 +20,7 @@ import {
 export { getAppliedInterfaceZoom };
 
 export const INTERFACE_SCALE_STORAGE_KEY = "unsloth_interface_scale";
-// Floor is 50: at 25% the undo row is unreadable.
+// Min 50: at 25% the undo row is unreadable.
 export const INTERFACE_SCALE_RANGE = {
   min: 50,
   max: 200,
@@ -39,7 +39,7 @@ const guardedLocalStorage: StateStorage = {
     try {
       window.localStorage.setItem(name, value);
     } catch {
-      // ignore: the scale stays in memory for this session
+      // ignore: scale stays in memory this session
     }
   },
   removeItem: (name) => {
@@ -159,7 +159,7 @@ export function applyInterfaceScale(scale: number): Promise<void> {
       releaseContainmentAfterZoom();
     }
     if (nextScale !== requestedInterfaceScale) {
-      // a timed-out command can overwrite a newer native zoom when it finishes.
+      // a timed-out command finishing can overwrite a newer native zoom.
       appliedInterfaceScale = null;
       void applyInterfaceScale(requestedInterfaceScale).catch(() => undefined);
       return;
@@ -180,7 +180,7 @@ export function applyInterfaceScaleBeforeFirstPaint(
   const applied = applyInterfaceScale(scale).catch(() => undefined);
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
-      // Cut the queue loose from the hung call, or later scale changes never apply.
+      // Free the queue from the hung call, or later scale changes never apply.
       interfaceScaleApplicationQueue = Promise.resolve();
       releaseContainmentAfterZoom();
       resolve();

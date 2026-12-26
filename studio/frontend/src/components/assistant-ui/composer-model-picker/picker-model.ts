@@ -566,7 +566,7 @@ export function pickerDropOffset(
   return Math.max(PICKER_EDGE - triggerBottom, Math.min(PICKER_GAP, fits));
 }
 
-/** Mirrors --composer-picker-w (index.css) or the Settings override. */
+/** Mirrors --composer-picker-w (index.css) or Settings override. */
 export function pickerWidth(
   viewportWidth: number,
   scale: number,

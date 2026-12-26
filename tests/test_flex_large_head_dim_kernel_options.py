@@ -18,7 +18,7 @@ def test_no_kernel_options_at_or_below_256(head_dim):
 
 @pytest.mark.parametrize("head_dim", [264, 272, 288, 320, 384, 512])
 def test_kernel_options_above_256(head_dim):
-    # 264 is the first multiple of 8 above 256 and already faults without these.
+    # 264, the first multiple of 8 above 256, faults without these.
     assert u._flex_kernel_options_for_head_dim(head_dim) == {
         "BLOCK_M": 32,
         "BLOCK_N": 32,

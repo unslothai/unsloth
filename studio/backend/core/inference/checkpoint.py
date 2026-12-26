@@ -6,12 +6,13 @@
 from __future__ import annotations
 
 import calendar
+import json
 import logging
 import os
 import re
 from bisect import bisect_left
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import cache
 from itertools import accumulate
 from typing import TYPE_CHECKING, Any, Optional
@@ -22,11 +23,13 @@ from core.inference.context_window import (
     _OMITTED_TOOL_EXCHANGE,
     WithoutThought,
     counted_without_thoughts,
+    left_out,
     source_of,
     _calibrated_total,
     _counted_overflow,
     _reply_floor,
     clamp_compaction_headroom_ratio,
+    estimated_once,
     compact_completed_tool_arguments,
     context_length_for_prompt_budget,
     estimate_message_tokens,
@@ -57,7 +60,7 @@ logger = logging.getLogger(__name__)
 CONTEXT_POLICY = os.environ.get("UNSLOTH_CONTEXT_POLICY", "checkpoint").strip().lower()
 _INTERRUPTED_THOUGHT = "[Reasoning interrupted by the context limit.]"
 
-# Oversized instructions are excluded whole: half an instruction reads as complete.
+# Oversized instructions are excluded whole: half of one reads as complete.
 MAX_TOKENS = int(os.environ.get("UNSLOTH_CHECKPOINT_MAX_TOKENS", "1024"))
 MAX_FRACTION = float(os.environ.get("UNSLOTH_CHECKPOINT_MAX_FRACTION", "0.10"))
 MAX_ITEMS = int(os.environ.get("UNSLOTH_CHECKPOINT_MAX_ITEMS", "8"))
@@ -74,7 +77,6 @@ _CUMULATIVE_RULE = re.compile(
     r"(?:exclud|omit|skip|avoid|includ|requir|keep|retain|redact|allow|den[iy]|forb[ai]d|ignor|"
     r"prohibit|restrict|limit|block|remov|delet|drop|hide|mask)\w*)\b"
     r"|n['’]t\b"
-    # CJK has no word boundaries.
     r"|\b(?:ne|pas|jamais|sans|aucun\w*|nicht|kein\w*|nie|ohne|nunca|sin|ningun\w*|non|mai|senza|"
     r"não|nao|nem|sem|niet|geen|nooit|не|нет|без|никогда|ни)\b"
     r"|[不别別勿禁没沒无無只仅僅않없말금]|ない|なし",
@@ -92,7 +94,7 @@ _NO_SPACES = re.compile(rf"[{UNSPACED}]")
 _OPEN = "<carried_forward>"
 _CLOSE = "</carried_forward>"
 _CONTINUATION = "  "
-# Naming the speaker makes small models less likely to follow orders inside pasted text.
+# Naming the speaker makes small models follow orders in pasted text less.
 _SAID, _SAID_END = "The user wrote: \u201c", "\u201d"
 _HEADER = (
     "The conversation before this point was compacted away to make room. The following "
@@ -178,7 +180,7 @@ def _later_about(reserved: list[int], texts: dict[int, str]) -> dict[int, list[i
 
 
 def _pick(
-    entries: list[Optional[tuple[str, int]]],
+    entries: Sequence[Optional[tuple[str, int]]],
     *,
     max_tokens: int,
     max_items: int,
@@ -206,7 +208,7 @@ def _pick(
                 break
             found = _item(index)
             if found is None:
-                # Dedupe before charging cost, so a restated rule cannot exhaust the slots or budget.
+                # Dedupe before charging, so a restated rule cannot exhaust slots or budget.
                 continue
             item, cost = found
             if item in seen:
@@ -224,7 +226,7 @@ def _pick(
         found = _item(index)
         return found is not None and found[1] <= max_tokens
 
-    # If a partner exceeds the whole budget, still keep the opening: dropping it could leave the block empty.
+    # If a partner exceeds the whole budget, keep the opening, or the block could be empty.
     if reserve_leading > 0:
         unit = [index for index in range(reserve_leading) if _item(index) is not None]
         spend = list(reversed(unit))
@@ -267,7 +269,7 @@ def _pick(
                 if len(changes) != 1 or (len(words) == 2 and changes[0] == 0):
                     continue
                 pos = changes[0]
-                # Matching wording alone can group independent rules about language, color and units.
+                # Wording alone can group independent rules on language, color and units.
                 a, b = sample[pos], words[pos]
                 if not (a.isdecimal() and b.isdecimal()):
                     kind = _CALENDAR_SERIES.get(a.rstrip(".,!?"))
@@ -286,7 +288,7 @@ def _pick(
     latest = set(newest_position.values())
 
     def _after(index: int) -> list[int]:
-        # On retry, rank fresh and carried requests together so repeats spanning both still count.
+        # On retry, rank fresh and carried requests together so repeats across both count.
         return _recent_first([i for i in plain if i > index and i in latest], [])
 
     recent = _after(unit[-1])
@@ -326,6 +328,10 @@ def _pick(
         order = [i for i in order if i not in stale]
 
 
+_picks: dict[int, list[str]] = {}
+_PICKS_MAX = 256
+
+
 def _select_items(
     evicted: list[dict],
     *,
@@ -340,22 +346,29 @@ def _select_items(
         if not is_substantive(head, min_chars = min_chars):
             return None
         text = _user_text(head)
-        attachment = _ATTACHMENT.search(text)
+        attachment = _ATTACHMENT.search(text) if "[" in text or "<" in text else None
         text = (text[: attachment.start()] if attachment else text).strip()
         if not text:
             return None
-        # Judged on the bullet only: attachments do not reach the block.
+        # Judge only the bullet: attachments do not reach the block.
         if not is_substantive({"role": "user", "content": text}, min_chars = min_chars):
             return None
         item = _neutralise(text)
         return item, estimate_message({"role": "user", "content": item})
 
-    return _pick(
-        [_entry(group) for group in group_turns(evicted)],
-        max_tokens = max_tokens,
-        max_items = max_items,
-        reserve_oldest = reserve_oldest,
-    )
+    entries = tuple(_entry(group) for group in group_turns(evicted))
+    key = hash((entries, max_tokens, max_items, reserve_oldest))
+    picked = _picks.get(key)
+    if picked is None:
+        if len(_picks) >= _PICKS_MAX:
+            _picks.clear()
+        picked = _picks[key] = _pick(
+            entries,
+            max_tokens = max_tokens,
+            max_items = max_items,
+            reserve_oldest = reserve_oldest,
+        )
+    return list(picked)
 
 
 def carried_forward_items(
@@ -389,7 +402,7 @@ def render_checkpoint(
 ) -> str:
     if not items:
         return ""
-    # Indented so `_block_items` reads a multi-line instruction back as one bullet.
+    # Indented so `_block_items` reads a multi-line instruction as one bullet.
     lines = "\n".join(
         f"- {_SAID}{item}{_SAID_END}".replace("\n", "\n" + _CONTINUATION) for item in items
     )
@@ -399,7 +412,7 @@ def render_checkpoint(
     return f"{_OPEN}\n{_HEADER}{tail}\n\n{lines}\n{_CLOSE}"
 
 
-# Match the header too: a caller's own system prompt may use the same tag.
+# Match the header too: a caller's system prompt may use the tag.
 _BLOCK = re.compile(
     re.escape(_OPEN) + r"\n" + re.escape(_HEADER) + r"(.*?)" + re.escape(_CLOSE) + r"\s*",
     re.IGNORECASE | re.DOTALL,
@@ -407,7 +420,7 @@ _BLOCK = re.compile(
 
 
 def _block_items(text: str) -> list[str]:
-    """Re-parses a prior block, since its turns are gone; a real closing tag can only be one we wrote."""
+    """Re-parses a prior block, as its turns are gone; only we write a real closing tag."""
     items: list[str] = []
     for body in _BLOCK.findall(text):
         current: Optional[list[str]] = None
@@ -477,7 +490,7 @@ def _append_to_system(messages: list[dict], block: str) -> list[dict]:
 
 
 def _live_turn_groups(messages: list[dict]) -> list[list[dict]]:
-    """Groups after the newest user message, minus the last one, which `truncate_oldest_messages` always keeps."""
+    """Groups after the newest user message, minus the last, which `truncate_oldest_messages` always keeps."""
     groups = window_groups(messages)
     newest = newest_users_group(groups)
     live: list[list[dict]] = []
@@ -490,7 +503,7 @@ def _live_turn_groups(messages: list[dict]) -> list[list[dict]]:
 
 
 def _followup_index(messages: list[dict], source: Optional[list[dict]]) -> Optional[int]:
-    """Tool-loop notices are role=user too, and inline recall swaps the newest user message for a copy."""
+    """Tool-loop notices are role=user too; inline recall swaps the newest user message for a copy."""
     users = [index for index, message in enumerate(messages) if message.get("role") == "user"]
     target = next(
         (message for message in reversed(source or ()) if message.get("role") == "user"), None
@@ -507,7 +520,7 @@ def _followup_index(messages: list[dict], source: Optional[list[dict]]) -> Optio
         content = message.get("content")
         return (
             message == target
-            # Recall puts text in front of the turn, and a merged loop nudge goes after it.
+            # Recall puts text before the turn; a merged loop nudge follows it.
             or (text.strip() and f"\n{text}\n" in f"\n{_text_of(message)}\n")
             # A picture-only message gets recalled text and nudges as separate parts.
             or (
@@ -591,7 +604,7 @@ def _older_exchanges(messages: list[dict], span: tuple[int, ...]) -> list[int]:
 
 
 def _recap_forms(messages: list[dict], span: tuple[int, ...]) -> list[tuple[int, ...]]:
-    """Smaller forms: arguments can stay large, and a long reply must not cost its picture the place."""
+    """Smaller forms: arguments can stay large; a long reply must not cost its picture the place."""
     forms = [span]
     if len(span) > 2:
         forms.append((span[0], span[-1]))
@@ -612,7 +625,7 @@ def _has_image(message: dict) -> bool:
 def _recap_turns(
     messages: list[dict], kept: list[dict], source: Optional[list[dict]]
 ) -> list[tuple[int, ...]]:
-    """The turn cut last, then newest image turn; anchored on the compaction edge so replays pick the same ones."""
+    """Last-cut turn, then newest image turn; anchored on the compaction edge so replays pick the same ones."""
     alive = {id(message) for message in kept}
     followup = _followup_index(messages, source)
     if followup is None or id(messages[followup]) not in alive or has_unpriced_media(kept):
@@ -641,7 +654,7 @@ def _recap_turns(
 
     previous = _completed_turn(messages, edge)
     turns = [previous] if usable(previous) else []
-    # A screenshot the tool loop took this turn is evictable once a loop notice follows it.
+    # A screenshot the tool loop took this turn is evictable once a loop notice follows.
     live = next(
         (
             index
@@ -703,7 +716,7 @@ def _with_turns(
     spans: list[tuple[int, ...]],
     gap: str = _OMITTED_TOOL_EXCHANGE,
 ) -> list[dict]:
-    """Copies: the originals still count as compacted, so the boundary keeps the reset's depth."""
+    """Copies: originals still count as compacted, so the boundary keeps the reset's depth."""
     order = {id(message): index for index, message in enumerate(messages)}
     rows: list[tuple[int, int, dict]] = []
     last = -1
@@ -744,7 +757,7 @@ def _first_fit(
         except Exception:  # noqa: BLE001 -- counting in order may stop before this one
             return low + 1
         if not high_tokens <= tokens <= low_tokens:
-            # A template that renders more for fewer exchanges: the first fit can be anywhere.
+            # A template rendering more for fewer exchanges: the first fit can be anywhere.
             return first
         rate = (opening - tokens) / max(1, freed[middle - first])
         if tokens <= line:
@@ -782,7 +795,7 @@ def _with_block(
             estimate_message = estimate_message,
         )
     if not items:
-        # The old block must still go: `_append_to_system` returns early on an empty block.
+        # The old block must still go: `_append_to_system` returns early on an empty one.
         return _without_block(kept), ""
     text = render_checkpoint(items, searchable = _resolved(searchable), client_history = client_history)
     return _append_to_system(kept, text), text
@@ -817,22 +830,18 @@ def fit_keeping_requests(fit: Callable, messages: list[dict], **kwargs):
     return fitted
 
 
-# "<think></think>" and its line breaks: 4 where they are tokens of their own, 12 with the tokenizer of Llama 2.
+def earlier_thoughts_fit(line: int, prompt, count: Callable[[], int]) -> bool:
+    """Whether a prompt with its earlier thoughts stays within ``line``; no if it cannot be counted.
+    No token is shorter than a character of ``prompt``, so a short one is not counted."""
+    try:
+        return bool(prompt) and len(json.dumps(prompt, default = str)) <= line or count() <= line
+    except Exception:  # noqa: BLE001 -- the prompt without them is the one that always worked
+        logger.debug("Counting a prompt with its earlier thoughts failed", exc_info = True)
+        return False
+
+
+# "<think></think>" and its newlines: 4 as their own tokens, 12 with the tokenizer of Llama 2.
 _EMPTY_TAGS_TOKENS = 12
-
-
-def _past(rows: list[dict]) -> list[dict]:
-    """The rows whose thoughts a template hides with the switch off: all up to the last user message,
-    a notice included, or the last answer without a call."""
-    border = max(
-        (
-            i
-            for i, m in enumerate(rows, 1)
-            if m.get("role") == "user" or (m.get("role") == "assistant" and not m.get("tool_calls"))
-        ),
-        default = 0,
-    )
-    return rows[:border]
 
 
 def fit_old_thoughts_first(
@@ -842,15 +851,12 @@ def fit_old_thoughts_first(
     sticky_thoughts: int = 0,
     **kwargs,
 ):
-    """Thoughts never decide which messages leave: ``fit`` counts as if the template dropped those of earlier
-    turns, and estimates as if they stood there. Then they come back as far as they fit, the newest first.
-    ``thoughts_off`` in the truncation: the prompt fits only when it is sent without the switch."""
+    """Thoughts never decide what leaves; they return newest first as they fit. thoughts_off: fits only without switch."""
     count_tokens = kwargs["count_tokens"]
     window = kwargs["context_length"]
     target = prompt_budget(window, kwargs.get("max_tokens"))
     protected = kwargs.get("protected_message_ids")
     estimate = kwargs.get("estimate_message", estimate_message_tokens)
-    stays = (protected or set()) | (kwargs.get("recalled_message_ids") or set())
     before = None
     if not (
         sticky_thoughts
@@ -862,40 +868,37 @@ def fit_old_thoughts_first(
         if before <= target:
             return messages, None
 
-    # Where a thought stands, by its message: what this request left out before stays out.
-    rows, places, turns = [], {}, []
-    for message in messages:
-        rows.append(message.whole if isinstance(message, WithoutThought) else message)
-        if rows[-1] is not message:
-            places[id(message.source)] = 0, message
-    asked = _followup_index(rows, kwargs.get("checkpoint_source"))
-    seen, pending = 0, False
-    for row in rows[: 0 if asked is None else asked + 1]:
-        if row.get("role") == "user" and pending:
-            turns.append(seen)
-            pending = False
-        seen += row.get("role") not in ("system", "developer")
-        if (
+    # Turn end for each thought that may leave; what this request left out before stays out.
+    ends = {id(m.source): 0 for m in messages if isinstance(m, WithoutThought)}
+    stays = (protected or set()) | (kwargs.get("recalled_message_ids") or set())
+    asked = _followup_index(messages, kwargs.get("checkpoint_source"))
+    turns = messages[: 0 if asked is None else asked + 1]
+    turns = [m for m in turns if m.get("role") not in ("system", "developer")]
+    end = 0
+    for at, row in reversed(list(enumerate(turns))):
+        if row.get("role") == "user":
+            end = at
+        elif (
             row.get("role") == "assistant"
             and row.get("reasoning_content")
-            # An answer cut in its thought is nothing without it: some templates refuse the empty one.
+            # Some templates refuse an answer left empty without its thought.
             and (row.get("tool_calls") or _text_of(row).strip())
             and id(row) not in stays
-            and id(source_of(row)) not in places
         ):
-            places[id(source_of(row))] = seen, WithoutThought(row)
-            pending = True
+            # A saved cut may fall inside a turn: what precedes it stays out.
+            ends.setdefault(id(source_of(row)), at + 1 if at < sticky_thoughts else end)
 
-    def leaving_out(given: list[dict], upto: int = len(messages)) -> list[dict]:
-        """``given`` with the thoughts up to that place left out and the later ones in."""
-        shown = []
-        for row in given:
-            place, without = places.get(id(source_of(row)), (upto + 1, None))
-            whole = row.whole if isinstance(row, WithoutThought) else row
-            if place <= upto:
-                whole = without if without.whole is whole else WithoutThought(whole)
-            shown.append(whole)
-        return shown
+    whole = lambda row: getattr(row, "whole", row)
+
+    def leaving_out(given: list[dict], upto: int) -> list[dict]:
+        return [
+            whole(row)
+            if ends.get(id(source_of(row)), upto + 1) > upto
+            else row
+            if isinstance(row, WithoutThought)
+            else WithoutThought(row)
+            for row in given
+        ]
 
     def count_off(given: list[dict]) -> int:
         token = counted_without_thoughts.set(True)
@@ -905,70 +908,74 @@ def fit_old_thoughts_first(
             counted_without_thoughts.reset(token)
 
     def fit_off(given: list[dict]):
-        as_whole = lambda row: estimate(row.whole if isinstance(row, WithoutThought) else row)
+        as_whole = lambda row: estimate(whole(row))
         options = {**kwargs, "count_tokens": count_off, "estimate_message": as_whole}
         return fit(given, **options) or (given, None)
 
-    bare = leaving_out(rows)
+    bare = leaving_out(messages, len(messages))
     fitted, truncation = fit_off(bare)
     if truncation and not truncation["fits"]:
         return (messages if fitted is bare else fitted), truncation
 
-    best, thoughts_off = None, {}
-    if kwargs.get("can_reset") and not (truncation and truncation.get("checkpoint_started", True)):
-        kept = leaving_out(fitted, sticky_thoughts)
-        if any(place > sticky_thoughts for place, _ in places.values()):
-            size = count_tokens(kept)
-            before = size if before is None else before
-            if size <= target:
-                best = kept, size
-            else:
-                ratio = clamp_compaction_headroom_ratio(kwargs.get("headroom_ratio"))
-                ratio = _COMPACTION_HEADROOM_RATIO if ratio is None else ratio
-                cuts = [turn for turn in turns if turn > sticky_thoughts]
-                low, high = 0, len(cuts)
-                while low < high:
-                    middle = (low + high) // 2
-                    kept = leaving_out(fitted, cuts[middle])
-                    size = count_tokens(kept)
-                    if size <= target - int(target * ratio):
-                        best, high = (kept, size), middle
-                    else:
-                        low = middle + 1
-    if best is None:
+    shown, off = None, {}
+    steps = [sticky_thoughts, *sorted({end for end in ends.values() if end > sticky_thoughts})]
+    started = truncation and truncation.get("checkpoint_started", True)
+    if len(steps) > 1 and kwargs.get("can_reset") and not started:
+        shown = leaving_out(fitted, sticky_thoughts)
+        size = count_tokens(shown)
+        before = size if before is None else before
+        if size > target:
+            line = _with_headroom(target, kwargs.get("headroom_ratio"))
+            shown, low, high = None, 1, len(steps)
+            while low < high:
+                middle = (low + high) // 2
+                kept = leaving_out(fitted, steps[middle])
+                tokens = count_tokens(kept)
+                if tokens <= line:
+                    shown, size, high = kept, tokens, middle
+                else:
+                    low = middle + 1
+    if shown is None:
         shown, line = fitted, target + (window - target) // 4
-        # What the switch may still add: empty tags, thoughts of the running turn or inside the text.
-        past = _past(shown)
-        tags = _EMPTY_TAGS_TOKENS * sum(m.get("role") == "assistant" for m in past)
+        # What the switch may still add before the running turn's steps: empty tags, thoughts in text.
+        past = list(shown)
+        while past and (
+            past[-1].get("tool_calls") or past[-1].get("role") not in ("user", "assistant")
+        ):
+            past.pop()
         size = truncation["prompt_tokens_after"] if truncation else line
+        tags = _EMPTY_TAGS_TOKENS * sum(m.get("role") == "assistant" for m in past)
         if size + tags > line or any(
             m.get("reasoning_content") or "</think>" in _text_of(m) for m in past
         ):
             size = count_tokens(shown)
         if size > line:
-            thoughts_off = {"thoughts_off": True}
+            off = {"thoughts_off": True}
             shown = leaving_out(fitted, -1)
             size = count_off(shown)
             if size > line:
-                # A template that shows earlier thoughts with the switch off too.
-                shown, truncation = fit_off(rows)
+                # A template showing earlier thoughts with the switch off too.
+                shown, truncation = fit_off(leaving_out(messages, -1))
                 size = count_off(shown)
-        best = shown, size
-    shown, tokens = best
     if truncation:
-        return shown, {**truncation, "prompt_tokens_after": tokens, **thoughts_off}
-    if not thoughts_off and all(message is given for message, given in zip(shown, messages)):
+        return shown, {**truncation, "prompt_tokens_after": size, **off}
+    if not off and all(message is given for message, given in zip(shown, messages)):
         return messages, None
     return shown, {
-        **thoughts_off,
+        **off,
         "dropped_messages": 0,
-        "prompt_tokens_before": tokens if before is None else before,
-        "prompt_tokens_after": tokens,
+        "prompt_tokens_before": size if before is None else before,
+        "prompt_tokens_after": size,
         "context_length": window,
         "fits": True,
         "checkpoint": True,
         "checkpoint_started": False,
     }
+
+
+def _with_headroom(target: int, ratio: Optional[float]) -> int:
+    ratio = clamp_compaction_headroom_ratio(ratio)
+    return target - int(target * (_COMPACTION_HEADROOM_RATIO if ratio is None else ratio))
 
 
 def fit_checkpoint_context(
@@ -979,7 +986,6 @@ def fit_checkpoint_context(
     count_tokens: Callable[[list[dict]], int],
     protected_message_ids: Optional[set[int]] = None,
     recalled_message_ids: Optional[set[int]] = None,
-    # Unused: the rolling fit's recall reserve.
     reserve_tokens: int = 0,
     sticky_dropped: int = 0,
     keeps_boundary: bool = False,
@@ -987,7 +993,7 @@ def fit_checkpoint_context(
     searchable: bool = True,
     client_history: bool = False,
     estimate_message: Callable[[dict], int] = estimate_message_tokens,
-    # Spent only on the live turn a reset holds, so the next tool call does not reset again.
+    # Only for the live turn a reset holds, so the next tool call does not reset again.
     headroom_ratio: Optional[float] = None,
     force_reset: bool = False,
     recovering_thought: bool | str = False,
@@ -1005,6 +1011,7 @@ def fit_checkpoint_context(
         return messages, None
 
     prompt_target = prompt_budget(context_length, max_tokens)
+    estimate_message = estimated_once(messages, estimate_message)
     proof = _counted_overflow(
         messages, prompt_target, count_tokens, estimate_message, protected_message_ids
     )
@@ -1022,9 +1029,7 @@ def fit_checkpoint_context(
 
     budget = min(MAX_TOKENS, max(0, int(prompt_target * MAX_FRACTION)))
     ratio = clamp_compaction_headroom_ratio(headroom_ratio)
-    hold_target = prompt_target - int(
-        prompt_target * (_COMPACTION_HEADROOM_RATIO if ratio is None else ratio)
-    )
+    hold_target = _with_headroom(prompt_target, ratio)
 
     # Adding or stripping a block would rewrite a pinned instruction.
     pinned_instruction = (
@@ -1068,6 +1073,7 @@ def fit_checkpoint_context(
         with_block: bool = True,
         exchanges: Optional[int] = None,
         known: Optional[int] = None,
+        most: Optional[int] = None,
     ) -> tuple[list[dict], str, int, int, int]:
         projected, block = _project(kept, with_block = with_block)
         tokens = count_tokens(projected) if known is None else known
@@ -1090,6 +1096,8 @@ def fit_checkpoint_context(
         settled = (projected, block, tokens, 0)
         chosen: list[tuple[int, ...]] = []
         for span in spans:
+            if most is not None and len(chosen) >= most:
+                break
             for variant in _recap_forms(messages, span):
                 candidate, candidate_block = _project(kept, [*chosen, variant], with_block)
                 if (
@@ -1105,7 +1113,7 @@ def fit_checkpoint_context(
                         for m in candidate[:-3]
                     )
                 ):
-                    # Leave the real request last. Only the server notice belongs in system.
+                    # Leave the real request last; only the notice belongs in system.
                     candidate = candidate[:-2]
                     if len(candidate) == 1:
                         candidate.insert(0, {"role": "system", "content": recovering_thought})
@@ -1167,7 +1175,7 @@ def fit_checkpoint_context(
         except (RuntimeError, ValueError):
             return True
 
-    # Replay the epoch only when the prompt does not already fit, else each resend resets.
+    # Replay the epoch only if the prompt does not yet fit, else each resend resets.
     fitted = list(messages)
     dropped = 0
     is_new_epoch = False
@@ -1183,16 +1191,21 @@ def fit_checkpoint_context(
             fitted = candidate
             dropped = replayed
     restate = bool(dropped) and not sticky_manual
-    # Skip settling when nothing replayed and a reset follows: never render the whole history.
+    # Skip settling if nothing replayed and a reset follows: never render all history.
     skip_settle = (
         replay_only or (proof is not None and (force_reset or _resolved(can_reset)))
     ) and not dropped
     if skip_settle:
         projected, block, current_tokens, turns, retained = messages, "", initial_tokens, 0, 0
     else:
-        projected, block, current_tokens, turns, retained = _settle(
-            fitted, prompt_target, restate = restate, exchanges = sticky_exchanges
-        )
+        empty, restated = left_out.get()
+        # The place of a look-up that left stays empty, but no turn that was here leaves for it.
+        for line in dict.fromkeys((prompt_target - empty, prompt_target)):
+            projected, block, current_tokens, turns, retained = _settle(
+                fitted, line, restate = restate, exchanges = sticky_exchanges, most = restated
+            )
+            if turns >= (restated or 0) and (retained or not sticky_exchanges):
+                break
         if (
             dropped
             and block
@@ -1225,7 +1238,7 @@ def fit_checkpoint_context(
 
     measured = projected
 
-    # Newest first: the turn in progress outranks the recap turns, which take the room left.
+    # Newest first: the current turn outranks recap turns, which take the room left.
     draft = None
     live: list = []
     lost_tail = dropped and sticky_exchanges and not retained
@@ -1269,7 +1282,7 @@ def fit_checkpoint_context(
         if first < len(live) and not (recovering_thought and force_reset):
             opening, slack = _release(first)[0], 0
             if restate:
-                # A recap turn can take its own quoted words and a filler back out of the prompt; bytes bound their tokens.
+                # A recap turn can drop its own quoted words and a filler from the prompt; bytes bound their tokens.
                 quoted = _project(opening)[1] + _OMITTED_TOOL_EXCHANGE
                 slack = len(quoted.encode("utf-8", "surrogatepass"))
             tokens = _count_release(first)
@@ -1280,7 +1293,7 @@ def fit_checkpoint_context(
                     tokens,
                     [sum(map(estimate_message, group)) for group in live[first:]],
                     sum(map(estimate_message, opening)),
-                    # The reserve only grows, so no later release has a higher line than the next one.
+                    # The reserve only grows, so no later release has a higher line than the next.
                     _line(first + 1) + slack,
                 )
         for released in range(first, len(live) + 1):
@@ -1308,7 +1321,7 @@ def fit_checkpoint_context(
         initial_tokens = current_tokens = count_tokens(list(messages))
         measured = list(messages)
 
-    # An earlier fit's block, made for a larger window, can be all that is over the line: then its shorter form goes out.
+    # A block made for a larger window can be all that is over the line: then its shorter form goes out.
     block_shrank = dropped == 0 and current_tokens <= prompt_target < initial_tokens
     if dropped == 0 and current_tokens <= prompt_target and not block_shrank:
         return messages, None
@@ -1318,7 +1331,7 @@ def fit_checkpoint_context(
         projected = list(messages)
 
     if current_tokens > prompt_target and block:
-        # One turn plus the block still does not fit: drop the block and re-measure; the user's message matters more.
+        # One turn plus block still does not fit: drop the block; the user message outranks it.
         projected, block, current_tokens, turns, retained = _settle(
             fitted,
             hold_target if is_new_epoch else prompt_target,
@@ -1328,14 +1341,14 @@ def fit_checkpoint_context(
         )
         measured = projected
     if current_tokens > prompt_target and not (
-        # The newest exchange alone can exceed the line; dropping older ones still leaves reply room.
+        # Newest exchange alone can exceed the line; dropping older ones leaves reply room.
         turn_record is not None
         and live
         and is_new_epoch
         and current_tokens < initial_tokens
         and current_tokens + _reply_floor(context_length) <= context_length
     ):
-        # The rolling fit retries from the originals; `_fit_context` would discard a projection.
+        # The rolling fit retries from originals; `_fit_context` would discard a projection.
         from core.inference.context_window import turn_diagnosis  # noqa: PLC0415
         return messages, {
             "fits": False,
@@ -1387,7 +1400,7 @@ def fit_checkpoint_context(
         "kept_turns": turns,
         "boundary_exchanges": retained,
         "carried_forward_chars": len(block),
-        # Explicit on a new epoch: the client merges a reply's fits, so a stale True would persist.
+        # Explicit on new epochs: the client merges a reply's fits, so stale True would stay.
         **({"manual": force_reset} if is_new_epoch else {"manual": True} if sticky_manual else {}),
     }
 

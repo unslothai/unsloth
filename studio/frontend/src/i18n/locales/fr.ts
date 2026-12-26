@@ -3136,6 +3136,7 @@ export const fr = {
         moreModels: "Plus de modèles",
         pinMoreModels: "Épingler d'autres modèles",
         defaultTag: "Par défaut",
+        multilingualTag: "Multilingue · Plus précis",
         localModel: "Modèle local",
         switched: "Modèle d'embedding défini sur {model}",
         switchedNeedsDownload: "{model} n'est pas encore téléchargé",
@@ -3153,6 +3154,19 @@ export const fr = {
         deviceGpu: "GPU",
         deviceLocked: "Défini par {name}.",
         deviceSaveError: "Impossible de changer l'appareil d'embedding",
+        rerank: {
+          label: "Reclasser les résultats",
+          description:
+            "Un second petit modèle place les meilleurs résultats en tête avant que le chat les lise.",
+          hint:
+            "Surtout utile quand vos fichiers ne sont pas en anglais ou que de nombreux passages disent presque la même chose. Ajoute environ une seconde par question sur GPU et environ 10 secondes sur CPU. Il se charge lors d'une recherche dans les documents et se décharge après quelques minutes d'inactivité.",
+          downloadSize: "Télécharge {size} à l'activation",
+          downloading: "Téléchargement : {done} sur {total}",
+          unfinished: "Le téléchargement n'est pas allé au bout.",
+          retry: "Réessayer",
+          loadError: "Impossible de charger le réglage de reclassement",
+          saveError: "Impossible d'enregistrer le réglage de reclassement",
+        },
       },
       storage: {
         sectionTitle: "Stockage",
@@ -3879,6 +3893,7 @@ export const fr = {
             vllm: "Cache vLLM",
             unslothCompiled: "Modules compilés Unsloth",
             mlxDiffusion: "Modèles d’image convertis pour Mac",
+            unslothFp8: "Modèles convertis en FP8",
             hfXet: "Cache de transfert Hugging Face",
             hfAssets: "Cache des ressources Hugging Face",
             hfDatasets: "Cache des jeux de données Hugging Face",
@@ -9870,6 +9885,13 @@ export const fr = {
     failed: "L’installation ne s’est pas terminée. Les détails se trouvent dans le journal du serveur.",
     retry: "Réessayer",
     notInstalled: "Les paquets de Data Recipes ne sont pas encore installés.",
+  },
+  recipeCommand: {
+    title: "Exécuter la commande de cette recette ?",
+    body: "Cette recette a été importée et démarre un serveur MCP local : la commande ci-dessous s’exécute sur l’ordinateur qui fait tourner Unsloth, hors du bac à sable. Ne l’exécutez que si vous faites confiance à l’origine de la recette.",
+    env: "Variables d’environnement : {names}",
+    run: "Exécuter",
+    refused: "La commande de la recette importée n’a pas été approuvée.",
   },
   projectDialog: {
     removeItem: "Retirer {name}",

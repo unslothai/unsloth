@@ -343,6 +343,7 @@ def windows_host(monkeypatch, backend, tmp_path):
     # The Adrenalin driver puts amdhip64 in System32; hipblas only comes with the HIP SDK.
     (system32 / "amdhip64_7.dll").write_bytes(b"")
     monkeypatch.delenv("UNSLOTH_SD_CPP_WINDOWS_ROCM", raising = False)
+    monkeypatch.setattr("core.inference.host_pinning.device_integrated_status", lambda *_a: False)
     monkeypatch.setattr(backend, "_on_windows", lambda: True, raising = False)
     monkeypatch.setattr(
         backend, "_windows_dll_search_dirs", lambda: [str(system32), str(sdk)], raising = False
@@ -515,6 +516,7 @@ def windows_path_only(tmp_path, monkeypatch, backend):
     monkeypatch.setenv("SystemRoot", str(system_root))
     monkeypatch.setenv("PATH", str(_dll_dir(tmp_path / "on-path")))
     monkeypatch.delenv("UNSLOTH_SD_CPP_WINDOWS_ROCM", raising = False)
+    monkeypatch.setattr("core.inference.host_pinning.device_integrated_status", lambda *_a: False)
     monkeypatch.setattr(backend, "_on_windows", lambda: True, raising = False)
     return backend
 

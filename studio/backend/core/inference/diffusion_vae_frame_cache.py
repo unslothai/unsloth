@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Single-frame Wan VAE calls skip feat_cache (bitwise stock); UNSLOTH_DIFFUSION_VAE_FRAME_CACHE=0 disables."""
-
 from __future__ import annotations
 
 import functools

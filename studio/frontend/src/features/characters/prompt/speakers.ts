@@ -93,7 +93,7 @@ export function planReplies(input: {
   if (input.order === "list") return active.map((member) => member.id);
   if (input.order === "manual") {
     if (mentioned.length) return [mentioned[0]];
-    // Counted in the full cast, so a muted last speaker still sets who is next.
+    // Full cast, so a muted last speaker still sets who is next.
     const last = input.cast.findIndex((member) => member.id === input.lastSpeakerId);
     for (let step = 1; step <= input.cast.length; step += 1) {
       const member = input.cast[(last + step) % input.cast.length];

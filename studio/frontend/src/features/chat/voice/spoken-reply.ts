@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { numberedCitations } from "@/components/assistant-ui/citation-utils";
 import { findCodeBlockRegions } from "@/lib/latex";
 import { useCharacterPreferences } from "@/features/characters/preferences-store";
 import type { Character } from "@/features/characters/types";
@@ -42,6 +43,7 @@ function replySpeechText(
   const answer = withoutCodeBlocks(stripSearchImageTokens(answerTextFromParts(content)));
   return markdownToSpeechText(
     speaker ? spokenReply(answer, speaker, useCharacterPreferences.getState().narration) : answer,
+    numberedCitations(content).map((citation) => citation.number as number),
   );
 }
 

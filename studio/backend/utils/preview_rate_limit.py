@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-IP limit for the /p preview chat; in-process, so single-worker only."""
+"""Per-IP /p preview chat limit; in-process, so single-worker only."""
 
 from __future__ import annotations
 
