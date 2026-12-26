@@ -60,7 +60,7 @@ export function connectedRestoreNote(
 ): string | undefined {
   if (!connection) return made ? `This clip was made with ${made}, which is not connected now.` : undefined;
   if (connectedVideoId(connection) === current) return undefined;
-  return `Run on is now ${connection.label}. ${connection.provider_name} bills your account for each clip.`;
+  return `Run on is now ${connection.label}. ${connection.provider_name} charges for each clip.`;
 }
 
 export function connectedVideoSettings(

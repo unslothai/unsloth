@@ -46,7 +46,7 @@ test("a restored clip never moves to another account's connection", () => {
 });
 
 test("a file that moves Run on to a paid model says so", () => {
-  const note = "Run on is now Clip 1. My key bills your account for each clip.";
+  const note = "Run on is now Clip 1. My key charges for each clip.";
   assert.equal(connectedRestoreNote(MODEL.label, MODEL, ""), note);
   assert.equal(connectedRestoreNote(MODEL.label, MODEL, connectedVideoId(MODEL)), undefined);
   assert.equal(connectedRestoreNote("Clip 9", null, ""), "This clip was made with Clip 9, which is not connected now.");
