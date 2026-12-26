@@ -11,6 +11,7 @@ import {
   PINNED_POINTER_EVENTS,
   pinPointerListenerRegions,
 } from "../src/lib/pointer-listener-pin.ts";
+import { relayoutUnderScrollbar, scrollbarRelayoutRef } from "../src/lib/scrollbar-relayout.ts";
 import { dropViewportStyle, selectViewportStyle, VIEWPORT_CSS } from "../vite-plugin-select-style.ts";
 import { readSrc, readText } from "./helpers/kit.ts";
 
@@ -176,4 +177,23 @@ test("the select viewport's stylesheet is static, not mounted and removed with e
   const { filter } = selectViewportStyle().transform as { filter: { id: RegExp } };
   for (const id of [path, path.replaceAll("/", "\\"), `${path}?v=1`]) assert.match(id, filter.id);
   assert.equal(readText("../vite.config.ts").match(/selectViewportStyle\(\)/g)?.length, 2);
+});
+
+test("select rows that WebKit left under a new scrollbar are laid out again, and no others", () => {
+  const scroller = ([offsetWidth, clientWidth, scrollWidth]: readonly number[]) => {
+    const writes: string[] = [];
+    const style = { set paddingRight(value: string) { writes.push(value); } };
+    return { writes, element: { offsetWidth, clientWidth, scrollWidth, style } as unknown as HTMLElement };
+  };
+  for (const [sizes, writes] of [
+    [[241, 233, 241], ["1px", ""]],
+    [[241, 233, 233], []],
+    [[241, 241, 300], []],
+  ] as const) {
+    const { element, writes: made } = scroller(sizes);
+    relayoutUnderScrollbar(element);
+    assert.deepEqual(made, writes, sizes.join());
+  }
+  assert.equal(scrollbarRelayoutRef(null), undefined);
+  assert.match(readSrc("components/ui/select.tsx"), /<SelectPrimitive\.Viewport\s+ref=\{scrollbarRelayoutRef\}/);
 });
