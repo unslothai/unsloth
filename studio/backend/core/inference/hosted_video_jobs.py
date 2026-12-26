@@ -399,7 +399,6 @@ async def _make(job: HostedVideoJob) -> dict[str, Any]:
         job.phase = "queued"
     else:
         from core.inference import video_gallery
-
         if (done := await asyncio.to_thread(video_gallery.get_record, job.id)) is not None:
             return done
         try:

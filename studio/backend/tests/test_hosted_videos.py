@@ -541,7 +541,10 @@ def test_three_clips_run_at_once_the_rest_wait_and_each_is_ordered_once(studio, 
     until(lambda: orders(studio) == 3)
     queue = studio.client.get(f"{API}/queue").json()
     assert [j["video_id"] for j in queue["running"]] == ids[:3]
-    assert [(j["video_id"], j["queue_position"]) for j in queue["jobs"]] == [(ids[3], 1), (ids[4], 2)]
+    assert [(j["video_id"], j["queue_position"]) for j in queue["jobs"]] == [
+        (ids[3], 1),
+        (ids[4], 2),
+    ]
     for dropped in (ids[4], ids[1]):
         studio.client.post(f"{API}/generate/cancel", json = {"video_id": dropped})
     assert ended(studio, ids[4])["error"] == VIDEO_CANCELLED_MSG
