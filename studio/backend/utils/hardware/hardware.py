@@ -4085,10 +4085,7 @@ def rocm_windows_apu_card_bytes(
 def _rocm_windows_apu_own_bytes(
     device: Any = None, more_than: int = 0
 ) -> Optional[tuple[int, int]]:
-    """(free, size) of the memory that the firmware set aside for a shared-memory AMD GPU under Windows (96 of 128 GB on
-    many Ryzen AI Max PCs), apart from the RAM that Windows shows. What spilled into RAM counts as used, so free is
-    never too high. None on every other machine, when it is not larger than ``more_than`` (the counters are not asked
-    then) and when a reading is missing."""
+    """(free, size) of firmware-set AMD shared GPU memory on Windows; None if not over more_than or unavailable."""
     if platform.system() != "Windows" or not IS_ROCM:
         return None
     try:
@@ -4119,9 +4116,7 @@ def rocm_windows_apu_own_free_bytes(device: Any = None) -> Optional[int]:
 
 
 def rocm_windows_apu_own_memory(device: Any = None) -> Optional[tuple[int, int]]:
-    """(free, size) in bytes to plan image and video models with, where that own memory is larger than the RAM: they
-    stay inside it. HIP's total adds a part of the RAM, which such a PC has little of, and past what Windows really
-    lends the GPU no allocation fails, the process loses the GPU. None elsewhere."""
+    """Windows ROCm APU (free, size) if own memory exceeds RAM, else None. Plan image/video models within it."""
     if platform.system() != "Windows" or not IS_ROCM:
         return None
     from utils import host_memory
