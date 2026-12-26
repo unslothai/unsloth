@@ -126,6 +126,13 @@ def test_adapter_base_resolution_updates_report_before_base_config_load(cls):
         on_model_resolved = reports.append,
         bf16_repo_loads_16bit = bf16_repo_loads_16bit,
         kwargs = {},
+        full_finetuning = False,
+        load_in_8bit = False,
+        load_in_16bit = False,
+        text_only = False,
+        adapter_fp8_source = None,
+        # No load_in_fp8 here: the mapped name comes back as it is.
+        _adapter_base_in_fp8 = lambda base, mapped, *a, **k: (mapped, None),
     )
     module = ast.Module(body = block.body[:end], type_ignores = [])
     exec(compile(ast.fix_missing_locations(module), str(LOADER), "exec"), scope)

@@ -127,6 +127,13 @@ _BLACKWELL_MIN_SM = 100
 _BLACKWELL_MIN_TOOLKIT = (12, 8)
 _BLACKWELL_SM_MIN_TOOLKIT = {103: (12, 9), 121: (12, 9)}
 
+LIBGOMP_INSTALL_HINT = (
+    "To fix it, install libgomp and try again: "
+    "sudo apt-get update && sudo apt-get install -y libgomp1 "
+    "(Fedora: dnf install libgomp, Arch: pacman -S gcc-libs, openSUSE: zypper install libgomp1)"
+)
+LIBGOMP_ABSENT = "libgomp.so.1: cannot open shared object file"
+
 
 def log(message: str) -> None:
     print(f"[prebuilt-core] {message}", file = sys.stderr)
@@ -2862,6 +2869,8 @@ def write_prebuilt_metadata(ops: ModuleOps, install_dir: Path, selection: Instal
     }
     if selection.walk_back is not None:
         payload.update(selection.walk_back.marker_fields())
+    if selection.release_tag == (os.environ.get(getattr(ops, "RELEASE_TAG_ENV", "")) or "").strip():
+        payload["release_pinned"] = True
     if selection.platform_os and selection.platform_arch:
         payload["os"] = selection.platform_os
         payload["arch"] = selection.platform_arch

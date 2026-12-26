@@ -32,6 +32,8 @@ import weakref
 import pytest
 import torch
 
+from method_to_wrap_by_path import method_to_wrap
+
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
 RL_SOURCE_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl.py")
 NAMES = (
@@ -51,6 +53,7 @@ NAMES = (
     "_async_grpo_end_of_turn_stop",
     "_async_grpo_stop_token_ids",
     "_text_prepended_position_ids",
+    "_same_on_every_rank",
     "_packing_honored",
     "_align_vlm_text_config",
     "_hold_peft_requires_grad",
@@ -87,6 +90,7 @@ def _load(fast_backbone_types = ()):
         "weakref": __import__("weakref"),
         "contextvars": __import__("contextvars"),
         "logger": _Logger(),
+        "method_to_wrap": method_to_wrap,
         "Version": __import__("packaging.version", fromlist = ["Version"]).Version,
         "importlib_version": __import__("importlib.metadata", fromlist = ["version"]).version,
         "__name__": "unsloth.models.rl",

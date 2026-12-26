@@ -69,6 +69,7 @@ test("the selected H3 task reaches both the plan and the load", () => {
     source.indexOf("const startRequest = loadVideoModel({") + 1500,
   );
   assert.ok(planCall.includes("h3_task: opts.h3Task"));
+  assert.ok(planCall.includes("speed_mode: advanced.speed_mode"));
   assert.ok(loadCall.includes("h3_task: opts.h3Task"));
   assert.ok(source.includes('chooseH3Task("fl2va")'));
   assert.ok(source.includes('chooseH3Task("ref2va")'));

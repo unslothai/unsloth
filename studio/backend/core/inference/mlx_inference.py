@@ -27,6 +27,7 @@ from core.inference.lfm3_speech import (
 )
 from core.inference import context_refusal
 from core.inference.incremental_decode import IncrementalDecode, id_before as _id_before
+from core.inference.model_ids import hf_cache_repo_id
 from core.inference.native_tool_tokens import (
     NativeToolTokenDecoder,
     closes_an_open_envelope,
@@ -765,8 +766,13 @@ def _moved(entry):
     return getattr(entry, "keys", 0) is None and getattr(entry, "offset", 0) > 0
 
 
-def publish_skeletons(banked, final):
-    """``banked`` filled from one exact copy per ``final`` layer; drops what ``final`` lost."""
+def publish_skeletons(
+    banked,
+    final,
+    owned = False,
+):
+    """``banked`` filled from one exact copy per ``final`` layer; drops what ``final`` lost.
+    ``owned``: ``final`` was just copied out of a batch, so its whole layers serve as they are."""
     import mlx.core as mx
 
     moved = {i for _n, entries, _r in banked for i, e in enumerate(entries) if _moved(e)}
@@ -794,8 +800,11 @@ def publish_skeletons(banked, final):
     copies = {}
     for i, n in need.items():
         layer = final[i]
-        # Always a copy: even an n-row layer may be a view (a turn that never wrote its served rows).
-        pair = (layer.keys[..., :n, :] * 1, layer.values[..., :n, :] * 1)
+        # Else always a copy: even an n-row layer may be a view (a turn that never wrote its served rows).
+        if owned and n == layer.keys.shape[2] and type(layer) in _kv_classes()[0]:
+            pair = (layer.keys, layer.values)
+        else:
+            pair = (layer.keys[..., :n, :] * 1, layer.values[..., :n, :] * 1)
         mx.eval(*pair)
         layer.keys = layer.values = None
         copies[i] = pair
@@ -804,6 +813,39 @@ def publish_skeletons(banked, final):
             if _moved(entry):
                 entry.keys, entry.values = (a[..., : entry.offset, :] for a in copies[i])
     return kept
+
+
+def _store_published(
+    store,
+    key,
+    token_ids,
+    banked,
+    moves,
+    carried = (),
+    lineage = False,
+):
+    stored = False
+    for n, entries, is_replay in sorted(banked, key = lambda item: item[0]):
+        ids, taken = token_ids[:n], id(entries) in carried
+        # A taken entry may link to another branch's entry: storing it does not refresh that.
+        stored = (
+            store.store(
+                key,
+                ids,
+                entries,
+                replay = is_replay,
+                touch_base = not taken,
+                lineage = lineage,
+            )
+            or stored
+        )
+    owner = max(banked, key = lambda item: item[0], default = (0, None))[1]
+    for n, entries, _replay in banked:
+        item, layers = (key, tuple(token_ids[:n])), moves[id(entries)]
+        # A shorter view the store did not share would pin the owner, charged as a slice.
+        if layers and entries is not owner:
+            store.own_rows(item, layers)
+    return stored
 
 
 def own_kv_rows(layers, wait = True):
@@ -890,6 +932,7 @@ class VLMPromptSnapshotStore:
         # Unlinked entries whose rows a hand-down already copied.
         self._handed_down = set()
         self.nbytes = 0
+        self._newest_key = None
         # One request's boundary and replay.
         self._held = VLMPromptSnapshotStore(math.inf, 2, holds = False) if holds else None
 
@@ -966,6 +1009,7 @@ class VLMPromptSnapshotStore:
         lineage = False,
     ):
         """Only a ``lineage`` its session owns uses the eviction rules; other stores keep LRU."""
+        self._newest_key = key
         compact_sliding_windows(entries)
         nbytes = cache_entries_nbytes(entries)
         if nbytes > self._max_bytes:
@@ -1154,23 +1198,53 @@ class VLMPromptSnapshotStore:
             self.discard(other)
         self.release_held()
 
-    def resume_entries(self):
+    def drop(self, items):
+        """Discard ``items``, but not the shorter snapshots that read their rows."""
+        for item in items:
+            self._hand_down(item, refresh = False)
+            self.discard(item)
+
+    def trim_to(self, n_bytes):
+        while self._entries and self.nbytes > n_bytes:
+            self.discard(next(iter(self._entries)))
+
+    def prefixes_of(
+        self,
+        key,
+        token_ids,
+        include_held = True,
+    ):
+        items = {**self._entries, **(self._held._entries if include_held and self._held else {})}
+        return sorted(
+            (
+                (len(ids), entries)
+                for (stored, ids), (entries, _nbytes) in items.items()
+                if stored == key and tuple(token_ids[: len(ids)]) == ids
+            ),
+            key = lambda item: -item[0],
+        )
+
+    def resume_entries(self, include_held = True):
         """The newest turn's longest boundary snapshot, then its replay."""
         newest = next(reversed(self._entries), None)
-        if newest is None:
+        held = self.held_entries(self._newest_key) if include_held else []
+        key = self._newest_key if held else newest and newest[0]
+        if key is None:
             return []
-        key = newest[0]
-        replay = self._replays.get(key)
-        boundaries = [i for i in self._entries if i[0] == key and not self._is_replay(i)]
+        found = [
+            (i[1], self._entries[i][0], self._is_replay(i)) for i in self._entries if i[0] == key
+        ]
+        found += held
+        # A replay no longer than a held boundary is an older turn's.
+        top = max((len(f[0]) for f in held if not f[2]), default = 0)
+        replays = (f for f in found if f[2] and len(f[0]) > top)
+        replay = max(replays, key = lambda f: len(f[0]), default = None)
+        boundaries = [f for f in found if not f[2]]
         # _touch keeps the longest last, but after an edit that can be an older base the replay's
         # turn no longer extends: prefer the longest one it does.
-        fits = [i for i in boundaries if replay is not None and replay[1][: len(i[1])] == i[1]]
-        boundary = max(fits, key = lambda i: len(i[1])) if fits else next(reversed(boundaries), None)
-        return [
-            (item[0], list(item[1]), self._entries[item][0], self._is_replay(item))
-            for item in (boundary, replay)
-            if item is not None
-        ]
+        fits = [f for f in boundaries if replay is not None and replay[0][: len(f[0])] == f[0]]
+        boundary = max(fits, key = lambda f: len(f[0])) if fits else next(reversed(boundaries), None)
+        return [(key, list(f[0]), f[1], f[2]) for f in (boundary, replay) if f is not None]
 
     def clear(self):
         self._entries.clear()
@@ -1437,28 +1511,14 @@ class VLMPromptCacheSession:
             except Exception as exc:
                 logger.info("MLX VLM prompt cache: snapshots not published (%s)", exc)
                 banked = []
-        stored, lineage = self._store_rehold(), self._keeps_rows is not None
-        for n, entries, is_replay in sorted(banked, key = lambda item: item[0]):
-            ids, taken = self._token_ids[:n], id(entries) in carried
-            # A taken entry may link to another branch's entry: storing it does not refresh that.
-            stored = (
-                self._store.store(
-                    self._key,
-                    ids,
-                    entries,
-                    replay = is_replay,
-                    touch_base = not taken,
-                    lineage = lineage,
-                )
-                or stored
+        stored = self._store_rehold()
+        lineage = self._keeps_rows is not None
+        return (
+            _store_published(
+                self._store, self._key, self._token_ids, banked, moves, carried, lineage
             )
-        owner = max(banked, key = lambda item: item[0], default = (0, None))[1]
-        for n, entries, _replay in banked:
-            item, layers = (self._key, tuple(self._token_ids[:n])), moves[id(entries)]
-            # A shorter view the store did not share would pin the owner, charged as a slice.
-            if layers and entries is not owner:
-                self._store.own_rows(item, layers)
-        return stored
+            or stored
+        )
 
     def _store_rehold(self):
         skeleton, self._rehold = self._rehold, None
@@ -3313,9 +3373,11 @@ def _build_generation_stats(
     finish_reason = None,
     drafts = None,
     stop_sequence = None,
+    decode_steps = None,
 ):
     """Map mlx stream stats onto the usage/timings shape llama-server emits, plus the reason
-    generation ended. ``drafts`` is a speculative reply's (drafted, accepted) token counts."""
+    generation ended. ``drafts`` is a speculative reply's (drafted, accepted) token counts.
+    ``gen_tps`` is mlx's, all tokens over the time after the first; ``decode_steps`` are those really in it."""
     prompt_n = int(prompt_n or 0)
     gen_n = int(gen_n or 0)
     cached_n = int(cached_n or 0)
@@ -3323,6 +3385,8 @@ def _build_generation_stats(
     gen_tps = float(gen_tps or 0.0)
     prompt_ms = (prompt_n / prompt_tps * 1000.0) if prompt_tps > 0 else 0.0
     predicted_ms = (gen_n / gen_tps * 1000.0) if gen_tps > 0 else 0.0
+    if decode_steps is None:
+        decode_steps = max(gen_n - 1, 0)
     total_prompt_n = prompt_n + cached_n
     return {
         "usage": {
@@ -3339,8 +3403,10 @@ def _build_generation_stats(
             "prompt_per_second": prompt_tps,
             "predicted_n": gen_n,
             "predicted_ms": predicted_ms,
-            "predicted_per_token_ms": (predicted_ms / gen_n) if gen_n > 0 else 0.0,
-            "predicted_per_second": gen_tps,
+            "predicted_per_token_ms": (predicted_ms / decode_steps) if decode_steps > 0 else 0.0,
+            "predicted_per_second": (decode_steps / predicted_ms * 1000.0)
+            if predicted_ms > 0
+            else 0.0,
             "cache_n": cached_n,
             **({} if drafts is None else {"draft_n": drafts[0], "draft_n_accepted": drafts[1]}),
         },
@@ -4594,6 +4660,12 @@ def _kv_quant_status(
 
 PROMPT_CACHE_MEMORY_FRACTION = 0.15
 PROMPT_CACHE_FALLBACK_BYTES = 2 * 1024**3
+PROMPT_SNAPSHOT_ENTRIES = 24
+# Room for about six Granite 4 H recurrent states (~80 MB each). Where a window slides, also the
+# most that idle chats may hold, KV rows included.
+PROMPT_SNAPSHOT_STATE_BYTES = 512 * 1024**2
+# Longer than what a template appends to open the reply ("<|im_start|>assistant\n<think>\n").
+GENERATION_PROMPT_TOKENS = 64
 # Prompt-cache share for a drafter's kept prompt features (~40 MB per prompt, DFlash2 window).
 DRAFT_CONTEXT_FRACTION = 0.125
 DRAFT_CONTEXT_MAX_BYTES = 256 * 1024**2
@@ -4638,8 +4710,9 @@ def _flatten_kv_entries(cache):
             yield from _flatten_kv_entries(nested)
 
 
-def _kv_prefix_coverage(cache):
-    """Recurrent entries carry no offset, so an attention sibling must attest the token count."""
+def _kv_prefix_coverage(cache, wrapped = lambda window: False):
+    """Recurrent entries carry no offset, so an attention sibling must attest the token count.
+    ``wrapped`` says which windows may have slid: such a cache only ever serves a longer prompt."""
     covered = None
     for entry in _flatten_kv_entries(cache):
         offset = getattr(entry, "offset", None)
@@ -4651,13 +4724,98 @@ def _kv_prefix_coverage(cache):
         if getattr(entry, "start_position", 0):
             return None
         window = getattr(entry, "max_size", None)
-        if window is not None and offset > window:
+        if window is not None and offset > window and not wrapped(window):
             return None
         if covered is None:
             covered = offset
         elif covered != offset:
             return None
     return covered
+
+
+class _PromptBoundaries:
+    """Snapshots at chunk ends the prefill makes anyway: the last, and the last one clear of the
+    generation prompt, which a template may render differently once the reply is history."""
+
+    def __init__(self, history, cached, rows):
+        self._history, self._cached = history, cached
+        self._keeps = functools.partial(_owner_eligible, rows = rows, converts = False)
+        self._last = 0
+        self.prompt_n = 0
+        self.banked = []
+        self.nbytes = 0
+
+    def reached(self, done, total, cache):
+        size, self._last, left = done - self._last, done, total - done
+        if done <= 0 or not (left == 1 or left >= GENERATION_PROMPT_TOKENS > left - size):
+            return
+        try:
+            self._capture(self._cached + done, cache())
+        except Exception as exc:
+            if is_metal_queue_dead(exc):
+                raise
+            logger.debug("MLX prompt cache: prompt boundary not kept (%s)", exc)
+
+    def _capture(self, n, cache):
+        compact_sliding_windows(cache)
+        if self._history.coverage(cache) != n:
+            return
+        copied = cache_entries_nbytes([entry for entry in cache if not self._keeps(entry)])
+        # Paid for before it is copied, so what is kept never passes the budget.
+        if self._history.make_room(copied):
+            self.banked.append((n, kv_skeleton(cache, self._keeps), False))
+            self.nbytes += copied
+
+    def take(self):
+        banked, self.banked, self.nbytes = self.banked, [], 0
+        return banked
+
+
+class _SnapshotChat:
+    """One chat's snapshots by hash: most are long evicted, and no limit covers their token lists."""
+
+    def __init__(self, key, tokens, lengths, prompt_n, turn):
+        self._key, self._tokens, self._prompt_n, self._turn = key, tokens, prompt_n, turn
+        self._last = {self._name(n): n for n in lengths}
+        self._before = {}
+        self._continues = None
+
+    def _name(self, n):
+        return hash((self._key, tuple(self._tokens[:n])))
+
+    def continued_by(self, key, tokens):
+        n = max(self._prompt_n - GENERATION_PROMPT_TOKENS, self._prompt_n // 2)
+        return key == self._key and tokens[:n] == self._tokens[:n]
+
+    def _kind(self, n):
+        """0 for the whole turn, 1 for its prompt, 2 for a shorter one."""
+        return 0 if n > self._prompt_n else 1 if n == self._prompt_n else 2
+
+    def follow(self, last):
+        self._before, self._continues = dict(last._before), last._continues
+        if self._prompt_n == last._prompt_n:
+            # Regenerated: says nothing about how the reply is rendered, and read no prompt anew.
+            for name, n in last._last.items():
+                if n <= self._prompt_n:
+                    self._last.setdefault(name, n)
+            return
+        for name, n in last._last.items():
+            if self._name(n) == name:
+                self._continues = last._kind(n)
+                self._before[name] = (2 if self._continues else 0, -last._turn)
+                return
+
+    def ranks(self, live = False):
+        """{hash of a snapshot: (how soon it may go, age)}, lowest last."""
+        ranks = dict(self._before)
+        for name, n in self._last.items():
+            kind = self._kind(n)
+            ranks[name] = (kind + (kind > 0 and self._continues is not None), -self._turn)
+        needed = [name for name, n in self._last.items() if self._kind(n) == self._continues]
+        needed = needed or [*self._before][-1:]
+        if self._continues and needed:
+            ranks[needed[0]] = (0 if live else 1, -self._turn)
+        return ranks
 
 
 class _MLXPromptCacheHistory:
@@ -4682,6 +4840,148 @@ class _MLXPromptCacheHistory:
         self._oversized = None
         self._newest = None
         self._lent = None
+        self._snapshots = VLMPromptSnapshotStore(max_bytes, PROMPT_SNAPSHOT_ENTRIES)
+        self._recording = weakref.WeakSet()
+        self._most_at_once = 1
+        self._max_entries = max_entries
+        self._chats, self._turns = [], 0
+
+    def coverage(self, cache):
+        """Past the model's own windows too. One ``max_kv_size`` bounds lost rows a cold prefill keeps."""
+        return _kv_prefix_coverage(cache, lambda window: window != self._max_kv_size)
+
+    def _stuck(self, cache, rows):
+        stuck = False
+        for entry in _flatten_kv_entries(cache):
+            window = getattr(entry, "max_size", None)
+            if window is not None:
+                if window == self._max_kv_size:
+                    return False
+                stuck = stuck or window <= rows
+            elif getattr(entry, "offset", None) is None:
+                stuck = True
+        return stuck
+
+    def record(self, cache, cached, rows):
+        if not self._stuck(cache, rows):
+            return None
+        recorder = _PromptBoundaries(self, cached, rows)
+        self._recording.add(recorder)
+        self._most_at_once = max(self._most_at_once, len(self._recording))
+        return recorder
+
+    def make_room(self, nbytes):
+        if nbytes + sum(turn.nbytes for turn in self._recording) > self._max_bytes:
+            return False
+        self._fit(self._snapshots, self._lru, nbytes = nbytes)
+        return True
+
+    def _fit(
+        self,
+        *stores,
+        nbytes = 0,
+    ):
+        recording = sum(turn.nbytes for turn in self._recording)
+        for store in stores:
+            over = self._lru.nbytes + self._snapshots.nbytes + recording + nbytes - self._max_bytes
+            if over > 0:
+                store.trim_to(n_bytes = max(store.nbytes - over, 0))
+
+    def _remember(self, key, tokens, lengths, prompt_n):
+        self._turns += 1
+        chat = _SnapshotChat(key, tokens, lengths, prompt_n, self._turns)
+        for last in reversed(self._chats):
+            if last.continued_by(key, tokens):
+                chat.follow(last)
+                self._chats.remove(last)
+                break
+        self._chats.append(chat)
+
+    def _thin(self, count, slides):
+        """Thin to ``count``, then to the LRU's entry limit; a sliding window also caps bytes of idle chats."""
+        store = self._snapshots
+        idle, live = self._chats[: -self._most_at_once], self._chats[-self._most_at_once :]
+        ranks = {}
+        for chat in self._chats:
+            for name, rank in chat.ranks(chat in live).items():
+                ranks[name] = min(rank, ranks.get(name, rank))
+        worst = sorted(store._entries, key = lambda i: ranks.get(hash(i), (9, 0)), reverse = True)
+        store.drop(worst[: max(len(worst) - count, 0)])
+
+        items = {hash(item): item for item in store._entries}
+        live = {name for chat in live for name in chat.ranks()}
+        spare = [[name] for name in items if name not in ranks]
+        spare += [[name for name in chat.ranks() if name not in live] for chat in idle]
+        for names in spare:
+            beside = sum(
+                nbytes for item, (_, nbytes) in store._entries.items() if hash(item) not in live
+            )
+            whole = len(store) - len(store._bases)
+            if whole <= max(self._max_entries, self._most_at_once) and not (
+                slides and beside > PROMPT_SNAPSHOT_STATE_BYTES
+            ):
+                break
+            store.drop([items[name] for name in names if items.get(name) in store._entries])
+        kept = {hash(item) for item in store._entries}
+        self._chats = [chat for chat in self._chats if not kept.isdisjoint(chat.ranks())]
+
+    def _insert_snapshots(self, key, tokens, cache, banked, prompt_n, owned):
+        compact_sliding_windows(cache)
+        covered = self.coverage(cache)
+        classes = _kv_classes()
+        state = cache_entries_nbytes(
+            [
+                entry
+                for entry in cache
+                if type(entry) not in classes[0] + classes[1] or not _rows_in_order(entry, classes)
+            ]
+        )
+        final = None
+        if covered is not None and 0 < covered <= len(tokens):
+            final = [
+                copy.copy(entry)
+                if type(entry) in classes[0] + classes[1] and _rows_in_order(entry, classes)
+                else entry
+                for entry in cache
+            ]
+            moved = [entry for entry, live in zip(final, cache) if entry is not live]
+            nbytes = state + sum(
+                array.nbytes // array.shape[2] * entry.offset
+                for entry in moved
+                for array in (entry.keys, entry.values)
+            )
+            boundary = max(banked, key = lambda item: item[0], default = None)
+            if boundary is not None and nbytes <= self._max_bytes < nbytes + cache_entries_nbytes(
+                boundary[1]
+            ):
+                # Room for one: the boundary also serves when the reply is rendered differently.
+                final = None
+            else:
+                for entry in moved:
+                    entry.keys = entry.values = None
+                banked = [*[item for item in banked if item[0] < covered], (covered, final, False)]
+        if not banked:
+            logger.debug("MLX prompt cache: skipping cache with unverifiable prefix coverage")
+            return
+        moves = {id(b[1]): [i for i, e in enumerate(b[1]) if _moved(e)] for b in banked}
+        prompt_n = prompt_n or max(
+            (n for n, entries, _ in banked if entries is not final), default = 0
+        )
+        banked = publish_skeletons(banked, cache, owned)
+        if not banked:
+            return
+        self._newest = (key, tokens[: max(item[0] for item in banked)], prompt_n)
+        self._oversized = None
+        _store_published(self._snapshots, key, tokens, banked, moves)
+        self._remember(
+            key, tokens, sorted({n for n, _, _ in banked}, reverse = True), prompt_n or len(tokens)
+        )
+        # Four per answering chat: a turn's three snapshots and the one it continued.
+        self._thin(
+            max(4 * self._most_at_once, PROMPT_SNAPSHOT_STATE_BYTES // max(state, 1)),
+            slides = any(getattr(e, "max_size", None) for e in _flatten_kv_entries(cache)),
+        )
+        self._fit(self._lru, self._snapshots)
 
     def _lend(self, key, tokens):
         """The stored prefix ``fetch_nearest_cache`` would deep-copy, handed over instead."""
@@ -4765,6 +5065,7 @@ class _MLXPromptCacheHistory:
 
     def release_oversized(self):
         self._oversized = None
+        self._snapshots.release_held()
 
     def fetch(
         self,
@@ -4773,6 +5074,21 @@ class _MLXPromptCacheHistory:
         tokens,
         lend = False,
     ):
+        entries, covered = self._snapshots.lookup(key, tokens, len(tokens) - 1)
+        cache, rest = self._fetch(model, key, tokens, lend)
+        if covered <= len(tokens) - len(rest):
+            return cache, rest
+        if (key, tuple(tokens[:covered])) in self._snapshots:
+            # Advanced by this turn: the store keeps the original. A held one is handed over.
+            try:
+                entries = copy_cache_entries(entries)
+            except Exception as exc:
+                logger.debug("MLX prompt cache: snapshot not served (%s)", exc)
+                return cache, rest
+        self.settle_lent()
+        return entries, list(tokens[covered:])
+
+    def _fetch(self, model, key, tokens, lend):
         self.settle_lent()
         held = self._take_oversized(key, tokens)
         if held is not None:
@@ -4802,7 +5118,21 @@ class _MLXPromptCacheHistory:
             cache = self._make_prompt_cache(model, max_kv_size = self._max_kv_size)
         return cache if self._prepare is None else self._prepare(cache), list(tokens)
 
-    def insert(self, key, tokens, cache):
+    def insert(
+        self,
+        key,
+        tokens,
+        cache,
+        boundaries = None,
+        owned = False,
+    ):
+        banked = boundaries.take() if boundaries is not None else []
+        covered = self.coverage(cache)
+        # By what the cache holds (a restored one too), not the LRU: it would trim it, and its copies share no rows.
+        if covered is not None and self._stuck(cache, covered):
+            prompt_n = boundaries.prompt_n if boundaries is not None else 0
+            self._insert_snapshots(key, list(tokens), cache, banked, prompt_n, owned)
+            return
         sizes = [_kv_entry_nbytes(entry) for entry in cache]
         if any(size is None for size in sizes):
             logger.debug("MLX prompt cache: skipping state whose size is unmeasurable")
@@ -4827,7 +5157,7 @@ class _MLXPromptCacheHistory:
             self.settle_lent()
         # The turn's own cache replaces the entry it was lent, as on the copy path.
         lent, self._lent = self._lent, None
-        self._newest = (key, tokens)
+        self._newest = (key, tokens, 0)
         if nbytes > self._max_bytes:
             if lent is not None:
                 # Beside the held turn, the copy path keeps the lent prefix in the LRU.
@@ -4844,14 +5174,28 @@ class _MLXPromptCacheHistory:
             self._oversized = (key, tokens, cache, nbytes)
             return
         self._lru.insert_cache(key, tokens, cache)
+        if len(self._snapshots):
+            self._fit(self._snapshots, self._lru)
 
-    def resume_entries(self):
+    def resume_entries(self, include_held = True):
         self.settle_lent()
         if self._newest is None:
             return []
-        key, tokens = self._newest
+        key, tokens, prompt_n = self._newest
+        stored = self._snapshots.prefixes_of(key, tokens, include_held)
+        if stored and stored[0][0] == len(tokens):
+            clear = [item for item in stored[1:] if item[0] <= prompt_n - GENERATION_PROMPT_TOKENS]
+            kept = [stored[0], *(clear or stored[-1:])[:1]]
+            if (
+                len(stored) == 1
+                or sum(cache_entries_nbytes(entries) for _n, entries in kept)
+                > _resume_save_max_bytes()
+            ):
+                kept = kept[:1]
+            # The whole turn last: restored in this order, it is the newest again.
+            return [(key, tokens[:n], entries, False) for n, entries in reversed(kept)]
         held = self._oversized
-        if held is not None and held[0] == key and held[1] == tokens:
+        if include_held and held is not None and held[0] == key and held[1] == tokens:
             return [(key, tokens, held[2], False)]
         try:
             # The trie's own entry: fetch_nearest_cache would deep-copy it.
@@ -5880,6 +6224,7 @@ class _TextBatchRow:
         "failure",
         "live",
         "prefills_in_batch",
+        "boundaries",
     )
 
     def __init__(
@@ -5894,6 +6239,7 @@ class _TextBatchRow:
         prefills_in_batch = True,
     ):
         self.handle = handle
+        self.boundaries = None
         self.plan = plan
         self.uid = None
         self.cache_key = cache_key
@@ -6105,8 +6451,12 @@ class _TextBatchSession:
         )
         if image is not None:
             row.processing_at, row.live = began, live
-        elif sink is not None:
-            row.live = _LiveProgress(sink, row.cached)
+        else:
+            row.boundaries = backend._prompt_boundaries(
+                cache_key, all_tokens, cache, row.cached, plan.max_tokens
+            )
+            if sink is not None:
+                row.live = _LiveProgress(sink, row.cached)
         uids = self.generator.insert(
             [remainder],
             max_tokens = [plan.max_tokens],
@@ -6156,12 +6506,19 @@ class _TextBatchSession:
             if row.live is not None and row.prefills_in_batch:
                 # Each chunk is reported by the next() that runs it, so the pass began with that step.
                 row.live.prefill(*event.progress, started = row.processing_at)
+            if row.boundaries is not None:
+                row.boundaries.reached(
+                    *event.progress,
+                    lambda uid = event.uid: self.generator.extract_cache([uid])[uid][0],
+                )
         # A processor runs a step ahead, so the single path raises before yielding this token;
         # reported first, so a sibling ending in this step cannot answer the request as done.
         for row in [row for row in self._rows.values() if row.failure is not None]:
             self.generator.remove([row.uid])
             self._rows.pop(row.handle, None)
             self._by_uid.pop(row.uid, None)
+            # The failure's traceback holds the row, and with it the budget its snapshots took.
+            row.boundaries = None
             yield row.handle, row.failure
         for event in events:
             row = self._by_uid.get(event.uid)
@@ -6192,14 +6549,18 @@ class _TextBatchSession:
             [row.uid],
             return_prompt_caches = event.finish_reason is None,
         )
-        self.backend._bank_row_cache(
-            row.cache_key,
-            event,
-            banked.get(row.uid),
-            row.all_tokens,
-            stream,
-        )
-        yield from self._retire(row, cancelled = False)
+        try:
+            # First: keeping the cache copies its rows, which would delay the reply.
+            yield from self._retire(row, cancelled = False)
+        finally:
+            self.backend._bank_row_cache(
+                row.cache_key,
+                event,
+                banked.get(row.uid),
+                row.all_tokens,
+                stream,
+                row.boundaries,
+            )
 
     def withdraw(self, handles):
         rows = [self._rows[handle] for handle in handles if handle in self._rows]
@@ -6214,6 +6575,7 @@ class _TextBatchSession:
                 taken.get(row.uid),
                 row.all_tokens,
                 row.plan.stream,
+                row.boundaries,
             )
             yield from self._retire(row, cancelled = True)
         self._release_held_cache_beside_live_rows()
@@ -6888,6 +7250,10 @@ class MLXInferenceBackend:
                 files.append((str(path), st.st_size, st.st_mtime_ns))
         return tuple(files)
 
+    def _cache_model_name(self):
+        """/load names a cached model by repo id, a /v1 switch by snapshot path: same weights, same KV."""
+        return hf_cache_repo_id(self.active_model_name) or self.active_model_name
+
     def _resume_fingerprint(self):
         """What a restore must match: the weights this load read and every KV-affecting setting."""
         import mlx.core as mx
@@ -6899,13 +7265,12 @@ class MLXInferenceBackend:
         for module in ("mlx_lm", "mlx_vlm"):
             versions.append(getattr(sys.modules.get(module), "__version__", None))
         return (
-            self.active_model_name,
+            self._cache_model_name(),
             files,
             tuple(versions),
             self._is_vlm,
             self._kv_quant_bits(),
             bool(getattr(self, "_turboquant", False)),
-            self._kv_cache_window,
             bool(self._int8_prefill.get("active")),
             bool(self._ane_prefill.get("active")),
             bool(self._fast_verify.get("active")),
@@ -6930,16 +7295,20 @@ class MLXInferenceBackend:
         if not self._generation_lock.acquire(blocking = False):
             return None
         try:
-            kept = [
-                (store_name, store.resume_entries() if store is not None else ())
-                for store_name, store in self._resume_stores()
-            ]
             # llama-slots' bounds: a cap, and 1 GiB of disk left after it.
-            total = sum(cache_entries_nbytes(item[2]) for _, items in kept for item in items)
-            if total > _resume_save_max_bytes() or shutil.disk_usage(directory).free < total + (
-                1 << 30
-            ):
-                logger.debug("MLX prompt cache: %d bytes do not fit the save budget", total)
+            free = shutil.disk_usage(directory).free
+            fits = lambda total: total <= _resume_save_max_bytes() and free >= total + (1 << 30)
+            for held, replays in ((True, True), (True, False), (False, True), (False, False)):
+                kept = [
+                    (name, [] if store is None else store.resume_entries(include_held = held))
+                    for name, store in self._resume_stores()
+                ]
+                kept = [(name, [i for i in items if replays or not i[3]]) for name, items in kept]
+                total = sum(cache_entries_nbytes(i[2]) for _, items in kept for i in items)
+                if any(items for _, items in kept) and fits(total):
+                    break
+            else:
+                logger.debug("MLX prompt cache: nothing to save fits the save budget")
                 return None
             slots = []
             for store_name, items in kept:
@@ -6947,16 +7316,31 @@ class MLXInferenceBackend:
                     filename = f"{store_name}-{index}.safetensors"
                     save_resume_cache(os.path.join(directory, filename), key, tokens, entries)
                     slots.append({"filename": filename, "store": store_name, "replay": replay})
-            if not slots:
-                return None
             return {
                 "engine": "mlx",
                 "dir": directory,
                 "fingerprint": self._resume_fingerprint(),
+                "window": self._kv_cache_window,
                 "slots": slots,
             }
         finally:
             self._generation_lock.release()
+
+    def _rewindow(self, entries):
+        own = _make_kv_entries(self._model, self._is_vlm, max_kv_size = self._kv_cache_window)
+        if [type(entry) for entry in entries] != [type(entry) for entry in own]:
+            return False
+        for entry, fresh in zip(entries, own):
+            size = getattr(fresh, "max_size", None)
+            if size == getattr(entry, "max_size", None):
+                continue
+            rows = entry.offset
+            if rows > entry.max_size or rows >= size:
+                return False
+            # Without the spare rows, which a smaller window would keep instead of real ones.
+            entry.keys, entry.values = entry.keys[..., :rows, :], entry.values[..., :rows, :]
+            entry.max_size = size
+        return True
 
     def restore_prompt_cache_for_resume(self, manifest):
         """Restores a manifest saved under this exact load; the entry count."""
@@ -6967,7 +7351,15 @@ class MLXInferenceBackend:
             return 0
         restored = 0
         with self._generation_lock:
+            # A store ever written to is newer than the save, even with its newest entry gone.
+            text, vlm = self._prompt_cache_history, self._vlm_snapshot_store
+            used = {
+                "text": text is not None and text._newest is not None,
+                "vlm": vlm is not None and vlm._newest_key is not None,
+            }
             for slot in manifest.get("slots") or ():
+                if used.get(slot.get("store")):
+                    continue
                 if slot.get("store") == "text":
                     store = self._prompt_cache()
                 elif slot.get("store") == "vlm":
@@ -6979,10 +7371,12 @@ class MLXInferenceBackend:
                 key, tokens, entries = load_resume_cache(
                     os.path.join(manifest["dir"], slot["filename"])
                 )
+                if manifest["window"] != self._kv_cache_window and not self._rewindow(entries):
+                    continue
                 if slot["store"] == "text":
                     store.insert(key, tokens, entries)
                 else:
-                    store.store(key, tokens, entries, replay = bool(slot.get("replay")))
+                    store.store(key, tokens, entries, replay = bool(slot.get("replay")), lineage = True)
                 restored += 1
         return restored
 
@@ -7131,7 +7525,7 @@ class MLXInferenceBackend:
         language_model = getattr(self._model, "language_model", self._model)
         window = self._kv_cache_window
         # Base-vs-LoRA compare must not serve one side's KV to the other.
-        key = f"{self.active_model_name}|{adapter_state!r}"
+        key = f"{self._cache_model_name()}|{adapter_state!r}"
         if images:
             key += f"|{self._vlm_image_digest(images)}"
         if audios:
@@ -7234,12 +7628,25 @@ class MLXInferenceBackend:
             tokens = list(prompt) if isinstance(prompt, list) else self._encode_prompt(prompt)
             if not tokens:
                 return prompt, None, None, None, 0
-            key = f"{self.active_model_name}|{adapter_state!r}"
+            key = f"{self._cache_model_name()}|{adapter_state!r}"
             cache, rest = history.fetch(self._model, key, tokens, lend = lend)
         except Exception as exc:
             logger.debug("MLX prompt cache lookup failed: %s", exc)
             return prompt, None, None, None, 0
         return rest, cache, key, tokens, len(tokens) - len(rest)
+
+    def _prompt_boundaries(self, key, tokens, cache, cached, max_new_tokens):
+        history = self._prompt_cache_history
+        if history is None or key is None or not tokens or not isinstance(cache, list):
+            return None
+        try:
+            boundaries = history.record(cache, cached, len(tokens) + int(max_new_tokens or 0))
+            if boundaries is not None:
+                boundaries.prompt_n = len(tokens) - 1
+            return boundaries
+        except Exception as exc:
+            logger.debug("MLX prompt cache: prompt boundaries not recorded (%s)", exc)
+            return None
 
     def _unset_generation_budget(
         self,
@@ -9426,7 +9833,7 @@ class MLXInferenceBackend:
                 type(self._model).__name__,
                 type(self._tokenizer).__name__,
             )
-            final_response = None
+            final_response = boundaries = None
             try:
                 # Enter request-scoped model state before yielding any response.
                 if think_prefix:
@@ -9457,6 +9864,17 @@ class MLXInferenceBackend:
                 live = self._live_progress(cached_n)
                 if live is not None:
                     gen_kwargs["prompt_progress_callback"] = live.prefill
+                boundaries = self._prompt_boundaries(
+                    cache_key, prompt_tokens, prompt_cache, cached_n, max_new_tokens
+                )
+                if boundaries is not None:
+
+                    def _prefilled(done, total):
+                        boundaries.reached(done, total, lambda: prompt_cache)
+                        if live is not None:
+                            live.prefill(done, total)
+
+                    gen_kwargs["prompt_progress_callback"] = _prefilled
                 for response in _stream_until_cancelled(
                     stream_generate,
                     cancel_event,
@@ -9513,9 +9931,21 @@ class MLXInferenceBackend:
                     history = self._prompt_cache_history
                     if history is not None:
                         try:
-                            history.insert(cache_key, prompt_tokens + token_ids, prompt_cache)
+                            history.insert(
+                                cache_key, prompt_tokens + token_ids, prompt_cache, boundaries
+                            )
                         except Exception as exc:
                             logger.debug("MLX prompt cache insert failed: %s", exc)
+            except GeneratorExit:
+                if boundaries is not None and boundaries.banked:
+                    # Stopped by its reader: the prompt it read still serves the next turn.
+                    try:
+                        self._prompt_cache_history.insert(
+                            cache_key, prompt_tokens + token_ids, prompt_cache, boundaries
+                        )
+                    except Exception as exc:
+                        logger.debug("MLX prompt cache insert failed: %s", exc)
+                raise
             except Exception as e:
                 import traceback
                 logger.error("stream_generate failed:\n%s", traceback.format_exc())
@@ -10752,6 +11182,10 @@ class MLXInferenceBackend:
                             drafts = None
                             if draft is None
                             else (draft.draft_n, draft.draft_n_accepted),
+                            # Diffusion writes its first token inside the timed part too.
+                            decode_steps = getattr(final_response, "generation_tokens", 0)
+                            if _vlm_generation_is_diffusion(self._model)
+                            else None,
                         )
                         if token_logprobs is not None:
                             self.last_generation_stats["token_logprobs"] = token_logprobs
@@ -11138,7 +11572,15 @@ class MLXInferenceBackend:
             return make_prompt_cache(self._model)
         return make_prompt_cache(self._model, max_kv_size = window)
 
-    def _bank_row_cache(self, cache_key, event, withdrawn, prompt_tokens, stream):
+    def _bank_row_cache(
+        self,
+        cache_key,
+        event,
+        withdrawn,
+        prompt_tokens,
+        stream,
+        boundaries = None,
+    ):
         history = self._prompt_cache_history
         if history is None or cache_key is None:
             return
@@ -11151,7 +11593,8 @@ class MLXInferenceBackend:
         if not tokens:
             tokens = prompt_tokens + stream.token_ids
         try:
-            history.insert(cache_key, list(tokens), cache)
+            # mlx-lm hands a row over as its own copy, never as a view of the batch.
+            history.insert(cache_key, list(tokens), cache, boundaries, owned = True)
         except Exception as exc:
             logger.debug("MLX prompt cache insert failed: %s", exc)
 
@@ -11538,6 +11981,7 @@ class MLXInferenceBackend:
             sum(r.generation_tokens for r in results),
             _overall_rate((r.generation_tokens, r.generation_tps) for r in results),
             finish_reason = "length" if cut else result.finish_reason,
+            decode_steps = sum(max(r.generation_tokens - 1, 0) for r in results),
         )
         return (None, None) if cancelled else (result, wav)
 

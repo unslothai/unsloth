@@ -8,6 +8,7 @@ Qwen needs 4.57.x), the old subprocess is killed and a new one spawned with the 
 Pattern follows core/training/training.py."""
 
 from core.inference.chat_template_helpers import joined_to_partial
+from core.inference.decode_rate import summed_decode_rate
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 import atexit
 import contextvars
@@ -416,15 +417,11 @@ def _summed_tool_loop_stats(total, turn):
     prior = total.get("timings") or {}
     # Folded unconditionally as in llama.cpp, so a turn with no timings keeps the running totals.
     if timings or prior:
+        rate = summed_decode_rate((prior, timings))
         for field in ("predicted_ms", "predicted_n"):
             timings[field] = (timings.get(field) or 0) + (prior.get(field) or 0)
-        # Rates come from the summed totals, not the last turn, which would contradict the counts.
-        predicted_ms = timings.get("predicted_ms") or 0
-        predicted_n = timings.get("predicted_n") or 0
-        timings["predicted_per_token_ms"] = (predicted_ms / predicted_n) if predicted_n else 0.0
-        timings["predicted_per_second"] = (
-            (predicted_n / (predicted_ms / 1000.0)) if predicted_ms else 0.0
-        )
+        timings["predicted_per_token_ms"] = (1000.0 / rate) if rate else 0.0
+        timings["predicted_per_second"] = rate
         summed["timings"] = timings
     return summed
 
@@ -2329,6 +2326,11 @@ class InferenceOrchestrator:
 
                 raise RuntimeError("Timeout waiting for distributed object share")
 
+    # While a load still saves the outgoing model: cancelling it must not stop that model's worker.
+    _prior_worker_serves: bool = False
+    _prior_save_lock = threading.Lock()
+    # The last load was an in-place retune: the worker's own cache is newer than any save.
+    _worker_kept: bool = False
     # Bumped at publish, not load start, so a same-model reload mid-install is detected.
     load_generation: int = 0
     _image_token_counts: tuple = (None, None)
@@ -2370,6 +2372,7 @@ class InferenceOrchestrator:
         post_handoff_expected_free_gb: Optional[dict[int, float]] = None,
         audio_device: Optional[str] = None,
         on_prior_worker_released: Optional[Callable[[], None]] = None,
+        before_prior_teardown: Optional[Callable[[Callable[[], bool]], None]] = None,
         cache_environment: Optional[Mapping[str, str]] = None,
         anonymous_hf_access: bool = False,
         audio_codec_path: Optional[str] = None,
@@ -2377,11 +2380,14 @@ class InferenceOrchestrator:
         engine_options = None,
         n_parallel: Optional[int] = None,
         preserve_mlx_dtype: bool = False,
+        lora_base_precision: Optional[str] = None,
     ) -> bool:
         """Load a model for inference. Spawns a fresh subprocess per load for a clean interpreter
         (no stale unsloth patches, torch.compile caches, or getsource failures); only a smaller
         context on the MLX load already held is applied in place."""
         if engine != "auto":
+            if before_prior_teardown is not None:
+                before_prior_teardown(load_cancel_event.is_set if load_cancel_event else bool)
             return self._load_managed_engine(
                 engine,
                 config,
@@ -2458,6 +2464,12 @@ class InferenceOrchestrator:
                 sub_config["anonymous_hf_access"] = True
             if audio_codec_path is not None:
                 sub_config["audio_codec_path"] = audio_codec_path
+            if lora_base_precision is None and getattr(config, "is_lora", False):
+                # `unsloth chat` calls this without the route, with the user's own 4-bit switch.
+                from core.training.low_precision import base_precision_for_chat
+                lora_base_precision = base_precision_for_chat(config, load_in_4bit)
+            if lora_base_precision:
+                sub_config["lora_base_precision"] = lora_base_precision
             audio_cpp_model = getattr(config, "audio_cpp", None) is not None
             if audio_cpp_model:
                 # The worker picks its backend from this: a Hub id alone does not say audio.cpp.
@@ -2478,7 +2490,8 @@ class InferenceOrchestrator:
                     gpu_ids,
                     model_name = model_name,
                     hf_token = hf_token,
-                    load_in_4bit = load_in_4bit,
+                    load_in_4bit = load_in_4bit and not lora_base_precision,
+                    lora_base_precision = lora_base_precision,
                 )
             sub_config["resolved_gpu_ids"] = resolved_gpu_ids
             sub_config["gpu_selection"] = gpu_selection
@@ -2507,11 +2520,29 @@ class InferenceOrchestrator:
                     "retry when it completes."
                 )
 
+            held = getattr(self, "_worker_load_settings", None)
             if self._retune_in_place(sub_config, model_name, parallel_slots, load_cancel_event):
                 self.loading_models.discard(model_name)
                 if on_prior_worker_released is not None:
                     on_prior_worker_released()
                 return True
+
+            # A worker that a retune given up midway may have changed is replaced, never kept.
+            unchanged = getattr(self, "_worker_load_settings", None) == held
+            if before_prior_teardown is not None and unchanged:
+                cancelled = lambda: model_name not in self.loading_models or (
+                    load_cancel_event is not None and load_cancel_event.is_set()
+                )
+                self._prior_worker_serves = True
+                try:
+                    before_prior_teardown(cancelled)
+                finally:
+                    with self._prior_save_lock:
+                        self._prior_worker_serves = False
+                        if called_off := cancelled():
+                            self.loading_models.discard(model_name)
+                if called_off:
+                    return False
 
             # Otherwise spawn fresh: unsloth patches torch internals, breaking getsource on reuse.
             had_worker_handle = self._proc is not None
@@ -2692,6 +2723,7 @@ class InferenceOrchestrator:
                             model_info, model_name
                         )
                         self._worker_load_settings = (self._proc, _load_settings(sub_config))
+                        self._worker_kept = False
                         self.models[self.active_model_name]["parallel_slots"] = parallel_slots
                         # Who may share an adapter must also be allowed its base, which is what answers.
                         self.models[self.active_model_name]["base_model"] = (
@@ -2821,6 +2853,7 @@ class InferenceOrchestrator:
                 if self._active_cancel_events:
                     return False
             with self._send_order_lock:
+                self._worker_load_settings = None
                 self._send_cmd(
                     {
                         "type": "retune",
@@ -2830,6 +2863,7 @@ class InferenceOrchestrator:
                 )
                 fields = self._wait_response("retuned", timeout = 60.0).get("fields")
             if not fields:
+                self._worker_load_settings = (proc, held)
                 return False
             from utils.process_lifetime import is_process_shutting_down
 
@@ -2843,6 +2877,7 @@ class InferenceOrchestrator:
                     return False
                 entry.update(fields)
                 self._worker_load_settings = (proc, wanted)
+                self._worker_kept = True
                 self._note_restart_guard(sub_config)
                 self.load_generation += 1
                 self._loaded_by_user_action = False
@@ -3043,12 +3078,14 @@ class InferenceOrchestrator:
             )
         if target not in self.loading_models:
             return False
-        logger.info(
-            "Cancelling in-flight load for model '%s' by terminating subprocess",
-            target,
-        )
+        logger.info("Cancelling in-flight load for model '%s'", target)
         # Clear the marker BEFORE teardown, or an off-gate load_model passes its recheck and loads.
-        self.loading_models.discard(target)
+        with self._prior_save_lock:
+            if target not in self.loading_models:
+                return False
+            self.loading_models.discard(target)
+            if self._prior_worker_serves:
+                return True
         self.active_model_name = None
         self.models.clear()
         managed = getattr(self, "_managed_engine", None) is not None
@@ -3208,6 +3245,10 @@ class InferenceOrchestrator:
     ) -> tuple[int, Optional[str]]:
         """Reads through an addressed mailbox: in compare mode a dispatcher owns the response queue
         instead."""
+        from core.inference.context_window import counted_without_thoughts
+
+        if preserve_thinking and counted_without_thoughts.get():
+            preserve_thinking = False
         managed = getattr(self, "_managed_engine", None)
         if managed is not None:
             if tools:
@@ -3510,6 +3551,7 @@ class InferenceOrchestrator:
                 recalled_message_ids = recalled_message_ids,
                 turn_record = turn_record,
                 estimate_message = estimate_message_tokens,
+                thoughts_first = not estimated,
                 **_compaction_fit_kwargs(
                     context_policy, compaction_headroom_ratio, compaction_percent
                 ),
@@ -3539,6 +3581,9 @@ class InferenceOrchestrator:
                     }
             if not truncation:
                 return {**unchanged, "boundary_applied": True}
+            thoughts_off = truncation.pop("thoughts_off", False)
+            if thoughts_off:
+                count_kwargs["preserve_thinking"] = False
 
             released = bool(
                 truncation.get("checkpoint_started")
@@ -3589,6 +3634,7 @@ class InferenceOrchestrator:
                 "recalled": bool(recall["recalled"]),
                 "anchored": list(recall["anchored"]),
                 "released": released,
+                "thoughts_off": thoughts_off,
                 "boundary_applied": True,
                 "dropped_images": sorted(set(range(len(markers))) - set(_marked(fitted))),
                 "dropped_audio": sorted(
@@ -3746,9 +3792,14 @@ class InferenceOrchestrator:
         manifest: dict,
         timeout: float = 120.0,
     ) -> int:
-        if not self._serves_mlx() or not self._gen_lock.acquire(timeout = timeout):
+        deadline = time.monotonic() + 5.0
+        if self._worker_kept or not self._serves_mlx() or not self._gen_lock.acquire(timeout = 5.0):
             return 0
         try:
+            while self._replies_in_flight():
+                if time.monotonic() >= deadline:
+                    return 0
+                time.sleep(0.05)
             resp = self._prompt_cache_resume_reply(
                 {"type": "restore_prompt_cache", "manifest": manifest}, timeout
             )
@@ -4163,7 +4214,7 @@ class InferenceOrchestrator:
 
         def _fit_iteration(conversation: list, active_tools: list, live_branch: list) -> dict:
             nonlocal _sticky_boundary_applied, _conversation_recall_done, _loop_cut
-            nonlocal _live, _current, _recall_released
+            nonlocal _live, _current, _recall_released, preserve_thinking
             percent = compaction_percent
             if cut_replies.text or cut_replies.stopped:
                 percent = cut_replies.room.percent(percent)
@@ -4217,6 +4268,8 @@ class InferenceOrchestrator:
                 on_compacting = _compaction_reporter(perf_callback),
                 audios = loop_audios,
             )
+            if result.get("thoughts_off"):
+                preserve_thinking = False
             for gone in reversed(result.get("dropped_audio") or ()):
                 del loop_audios[gone]
             _loop_cut = _loop_cut or any(

@@ -36,11 +36,6 @@ export async function pickNativeDocumentFolder(): Promise<NativeDocumentFolderSe
   );
 }
 
-export async function drainNativeIntents(): Promise<NativeIntent[]> {
-  if (!isTauri) return [];
-  return invokeNative<NativeIntent[]>("drain_native_intents");
-}
-
 export async function pickHuggingFaceCacheDir(): Promise<string | null> {
   if (!isTauri) return null;
   return invokeNative<string | null>("pick_hugging_face_cache_dir");
@@ -100,10 +95,6 @@ export async function consumeNativePathToken(
 
 export async function revealPathToken(token: string): Promise<void> {
   return invokeNative<void>("reveal_path_token", { token });
-}
-
-export async function openPathToken(token: string): Promise<void> {
-  return invokeNative<void>("open_path_token", { token });
 }
 
 // Tauri validates that the path is a real directory.

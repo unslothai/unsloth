@@ -73,3 +73,13 @@ test("a list body without folders reads as none instead of crashing the page", a
     bareBody = false;
   }
 });
+
+test("a reread that changed nothing keeps the list, a changed one replaces it", async () => {
+  store.resetScanFoldersStoreForTests();
+  const first = await store.refreshScanFolders();
+  assert.equal(await store.refreshScanFolders(), first);
+  server[0].recursive = true;
+  const changed = await store.refreshScanFolders();
+  assert.notEqual(changed, first);
+  assert.equal(changed[0].recursive, true);
+});

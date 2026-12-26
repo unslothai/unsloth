@@ -2515,6 +2515,7 @@ export const sv = {
       levelHigh: "Hög",
       levelLow: "Låg",
       levelHighShort: "Lägger till OS-isolering för Python och Terminal",
+      levelHighFolderShort: "Av i det här projektets mapp. Slå på det i projektets inställningar",
       editorMcpWarning: "{name} MCP kör kod med appens behörigheter utanför Unsloths sandlåda, även när sandlådenivån Hög är vald. Koden kan komma åt filer utanför ditt projekt.",
       levelLowShort: "Endast programvara. Riskabel kod frågar först",
       levelFullAccessNote:
@@ -5175,6 +5176,7 @@ export const sv = {
       checkpointTooltip:
         "Laya-kontrollpunkten som ska finjusteras. Den flerspråkiga passar de flesta datauppsättningar.",
       methodLabel: "Metod",
+      methodNeedsTextDataset: "Kräver en textdatamängd utan bilder eller ljud",
       methodTooltip:
         "Hur modellen tränas. LoRA och QLoRA uppdaterar små adaptrar i stället för varje vikt.",
       trainAsLabel: "Träna som",
@@ -5895,8 +5897,8 @@ export const sv = {
         grpoGroupSize: "Batchstorlek gånger gradientackumulering måste vara en multipel av GRPO-genereringarna per prompt.",
         grpoPatternRequired: "Varje regex-belöning behöver ett giltigt mönster.",
         grpoCompletionLength: "GRPO:s maximala svarslängd måste vara kortare än kontextlängden.",
-        grpoTextOnly: "GRPO tränar textmodeller på en GPU med en textdatamängd; välj en textmodell (inte på Mac).",
-        preferenceTextOnly: "DPO, ORPO och KTO tränar textmodeller på en GPU från en textdatamängd; välj en textmodell (inte på Mac).",
+        grpoTextOnly: "GRPO tränar text- och visionmodeller på en GPU med en textdatamängd, utan bilder, ljud eller strömning (inte på Mac).",
+        preferenceTextOnly: "DPO, ORPO och KTO tränar text- och visionmodeller på en GPU med en textdatamängd, utan bilder, ljud eller strömning (inte på Mac).",
         preferenceBeta: "Beta måste vara större än 0 och högst 10.",
         preferenceKtoBatchSize: "KTO behöver en batchstorlek på minst 2.",
         preferencePromptLength: "Den maximala promptlängden måste vara kortare än kontextlängden.",
@@ -7897,6 +7899,7 @@ export const sv = {
     skippedUpdates: "Hoppade över uppdateringarna av {components} tills vidare",
     vulkanFaster: "Över 10 % snabbare",
     noRestart: "Ingen omstart krävs",
+    takenBack: "{component} {version} har ett fel och har dragits tillbaka. Uppdateringen går tillbaka till {target}.",
     downloadSize: "{size} att ladda ned",
     backendChange: "Bakände: {change}",
     updating: "Uppdaterar {component}...",
@@ -8600,8 +8603,6 @@ export const sv = {
     loadingSelectedGguf: "Läser in vald lokal GGUF-modell.",
     loadingDroppedGguf: "Läser in släppt lokal GGUF-modell.",
     replacingWithDroppedGguf: "Ersätter med släppt lokal GGUF-modell.",
-    imageSnippet: "Bild",
-    audioSnippet: "Ljud",
     project: {
       newChatIn: "Ny chatt i {name}",
       chats: "Chattar",
@@ -10081,7 +10082,7 @@ export const sv = {
       instructionsHint: "Skickas med varje chatt i det här projektet, före konversationen.",
       instructionsPlaceholder: "Hur ska modellen svara i det här projektet?",
       sandboxLabel: "Håll sandlådan på i den här mappen",
-      sandboxHint: "När Sandlåda är Hög kan Python och Terminal bara ändra filer i den här mappen och kan inte läsa dina andra filer. Byggen som behöver mappar utanför den kan misslyckas.",
+      sandboxHint: "När Sandlåda är Hög kan Python och Terminal bara ändra filer i den här mappen och kan inte läsa dina andra filer. Byggen som behöver mappar utanför den kan misslyckas. När detta är av körs de utanför operativsystemets sandlåda, med enbart programvaruskydd.",
       mcpLoadFailed: "Det gick inte att läsa in MCP-servrar.",
       saveFailed: "Det gick inte att spara projektet",
     },
