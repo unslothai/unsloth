@@ -839,7 +839,7 @@ def test_a_shared_project_copy_changed_by_another_chat_stays_out(chats, monkeypa
     assert _files_in(prompts) == ARTICLE.strip()
 
 
-@pytest.mark.parametrize("then", ["stays", "leaves", "deleted"])
+@pytest.mark.parametrize("then", ["stays", "leaves", "deleted", "first leaves"])
 @pytest.mark.parametrize("mine", ["none", "before", "after"])
 def test_only_this_chats_changes_to_a_shared_attachment_are_read(chats, monkeypatch, then, mine):
     chats.project("p1")
@@ -854,6 +854,8 @@ def test_only_this_chats_changes_to_a_shared_attachment_are_read(chats, monkeypa
         chats.edit("thread-1", path, "Paul", old = "Peter")
     if then == "leaves":
         chats.move("thread-2", None)
+    if then == "first leaves":
+        chats.move("thread-1", None)
     if then == "deleted":
         body = {"ids": ["thread-2"]}
         assert chats.client.request("DELETE", "/api/chat/threads", json = body).status_code == 200

@@ -50,6 +50,7 @@ class MovedFiles:
     _placed: set[str] = field(default_factory = set)
     _replaced: dict[str, tuple[str, str]] = field(default_factory = dict)  # path -> backup, digest
     _rows: list[tuple] = field(default_factory = list)
+    _attachment_edits: list[tuple] = field(default_factory = list)
     _seen: dict[str, Optional[str]] = field(default_factory = dict)
     _source: str = ""
     _since: int = 0
@@ -68,6 +69,8 @@ class MovedFiles:
                     self.put_back(self._replaced[rel][0], rel)
 
     def finish(self) -> None:
+        for edit in self._attachment_edits:
+            _history("copy_attachment_edit", *edit)
         for rel, (spare, digest) in self._replaced.items():
             with contextlib.suppress(OSError):
                 self._drop(spare, self._unedited(spare, digest), rel)
@@ -418,6 +421,8 @@ def _copy_files(
                     continue
                 if placed in moved._made:
                     room -= size
+                if hidden:
+                    moved._attachment_edits.append((root, rel, dest, placed, digest, thread_id))
                 if placed != _path_of(name):
                     moved.renamed[rel] = placed
                 text = digest if mine(digest) else file_history.OTHERS + digest

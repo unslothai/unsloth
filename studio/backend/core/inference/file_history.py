@@ -761,12 +761,21 @@ class FileHistory:
                 (chat_id, os.path.realpath(workdir), rel, digest),
             )
 
-    def copy_attachment_edit(self, source, rel, target, name, digest) -> None:
+    def copy_attachment_edit(
+        self,
+        source,
+        rel,
+        target,
+        name,
+        digest,
+        chat_id = None,
+    ) -> None:
         with self._lock:
             self._db.execute(
                 "INSERT OR REPLACE INTO attachment_writes SELECT chat_id, ?, ?, digest"
-                " FROM attachment_writes WHERE workdir=? AND rel_path=? AND digest=?",
-                (target, name, source, rel, digest),
+                " FROM attachment_writes WHERE workdir=? AND rel_path=? AND digest=?"
+                " AND (? IS NULL OR chat_id=?)",
+                (target, name, source, rel, digest, chat_id, chat_id),
             )
 
     def last_wrote(self, chat_id, workdir, rel, digest) -> bool:
