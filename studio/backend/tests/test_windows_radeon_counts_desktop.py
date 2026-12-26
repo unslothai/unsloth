@@ -15,6 +15,8 @@ KEEPS = (QWEN, GEMMA, "inkling2_mini_q4kxl", "qwen36_35b_a3b_q4kxl")
 SPILLS = (*KEEPS, NO_LEND)
 HELD = (0, 717, 1638, 2560)
 LOW_RAM_MIB = 18 * 1024
+# In the llama.cpp release after the one the fixtures describe.
+NEXT_LIB = {"lib_names": ["GGML_HIP_FREE_WAIT_MS"]}
 
 
 def _cid(
@@ -37,10 +39,11 @@ def plans(tmp_path_factory):
             "Shared Usage": 0,
             "Total Committed": held,
         }
-        profiles[f"held{held}"] = {"wddm": counters}
-        profiles[f"held{held}low"] = {"wddm": counters, "avail_mib": LOW_RAM_MIB}
+        profiles[f"held{held}"] = {"wddm": counters, **NEXT_LIB}
+        profiles[f"held{held}low"] = {"wddm": counters, "avail_mib": LOW_RAM_MIB, **NEXT_LIB}
+        profiles[f"held{held}now"] = {"wddm": counters}
     cids = [_cid(m, held) for m in (*SPILLS, DENSE) for held in HELD]
-    cids += [_cid(QWEN, held, 32, low) for held in HELD for low in ("", "low")]
+    cids += [_cid(QWEN, held, 32, low) for held in HELD for low in ("", "low", "now")]
     # The names of the llama.cpp release decide which switches a launch gets.
     rows = H.plan_variants(
         tmp_path_factory.mktemp("plans"), [(cids, {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles
@@ -75,20 +78,22 @@ def test_programs_beside_a_moe_cost_no_context_slot_or_drafter(plans, model, hel
 
 
 @pytest.mark.parametrize("held", HELD[2:])
-def test_qwen4_without_lending_gives_context_for_the_expert_cache(plans, held):
-    """On an RX 9060 XT beside 1.6 GB the long context without lending wrote 15% slower than this one."""
-    empty, beside = plans[_cid(NO_LEND, 0)], plans[_cid(NO_LEND, held)]
+@pytest.mark.parametrize("model, ram, lib", [(NO_LEND, 64, ""), (QWEN, 32, "now")])
+def test_qwen4_without_lending_gives_context_for_the_expert_cache(plans, model, ram, lib, held):
+    empty, beside = plans[_cid(model, 0, ram, lib)], plans[_cid(model, held, ram, lib)]
     assert 65536 <= int(_flag(beside, "-c")) < int(_flag(empty, "-c"))
     assert _flag(beside, "--parallel") == _flag(empty, "--parallel")
     assert _drafts(beside)[0] == "draft-mtp"
+    assert "LLAMA_KV_LEND" not in beside[0]["env_added"]
 
 
-def test_the_long_context_needs_a_llama_cpp_that_grows_the_kv_in_steps(monkeypatch):
-    names = {L._KV_LEND_STEP_ENV}
+@pytest.mark.parametrize("missing", [L._KV_LEND_STEP_ENV, L._HIP_FREE_WAIT_ENV])
+def test_the_long_context_needs_a_llama_cpp_that_grows_the_kv_safely(monkeypatch, missing):
+    names = {L._KV_LEND_STEP_ENV, L._HIP_FREE_WAIT_ENV}
     monkeypatch.setattr(L, "_llama_lib_dir", lambda binary: "lib")
     monkeypatch.setattr(L, "_lib_has_bytes", lambda *a: True)
     monkeypatch.setattr(L, "_lib_reads_env", lambda lib, globs, name: name in names)
-    for name in ("LLAMA_KV_LEND", L._KV_LEND_STEP_ENV, "UNSLOTH_KV_LEND"):
+    for name in ("LLAMA_KV_LEND", "UNSLOTH_KV_LEND", *names):
         monkeypatch.delenv(name, raising = False)
     path, free = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", 16239
     lends = L._qwen4_rocm_lends_in_steps
@@ -99,7 +104,10 @@ def test_the_long_context_needs_a_llama_cpp_that_grows_the_kv_in_steps(monkeypat
     monkeypatch.setenv("UNSLOTH_KV_LEND", "off")
     assert not lends(path, "bin", False, free)
     monkeypatch.delenv("UNSLOTH_KV_LEND")
-    names.clear()
+    monkeypatch.setenv(L._HIP_FREE_WAIT_ENV, "0")
+    assert not lends(path, "bin", False, free)
+    monkeypatch.delenv(L._HIP_FREE_WAIT_ENV)
+    names.remove(missing)
     assert not lends(path, "bin", False, free)
 
 
@@ -161,11 +169,11 @@ def test_the_context_gives_way_where_the_expert_cache_would_be_too_small():
 
 @pytest.mark.parametrize(
     "free, others, seen",
-    [((13808,), 2431, (16239,)), ((12000,), 3072, (12000,)), ((8000, 8000), 1024, (8000, 8000))],
+    [((13808,), 2431, (16239,)), ((12000,), 0, (12000,)), ((8000, 8000), 1024, (8000, 8000))],
 )
 def test_programs_beside_a_model_do_not_make_a_smaller_card(free, others, seen):
     backend = L.LlamaCppBackend.__new__(L.LlamaCppBackend)
-    backend._detected_gpu_free_mib, backend._amd_others_fit_mib = free, others
+    backend._detected_gpu_free_mib, backend._amd_others_ctx_mib = free, others
     assert backend._card_class_free_mib() == seen
 
 

@@ -15543,7 +15543,6 @@ def _card24_fit_target_argv(
 
 # Not higher: at 1248 the draft context keeps its idle 626 MiB compute buffer, leaving almost no VRAM free.
 _QWEN4_ROCM_LEND_FIT_TARGET = 1120
-_KV_LEND_GROWTH_ROOM_MIB = 192
 
 
 def _rocm_lend_fit_target_argv(
@@ -15552,9 +15551,7 @@ def _rocm_lend_fit_target_argv(
     arch: Optional[str],
     hidden_mib: int = 0,
 ) -> Optional[list[str]]:
-    # The card still holds the old expert cache for a moment when the K/V grows.
-    room = _KV_LEND_GROWTH_ROOM_MIB if hidden_mib else 0
-    target = _QWEN4_ROCM_LEND_FIT_TARGET + hidden_mib + room
+    target = _QWEN4_ROCM_LEND_FIT_TARGET + hidden_mib
     flags = frozenset({"--fit-target", "-fitt"})
     try:
         have = int(_last_flag_value(cmd, flags) or 0)
@@ -16555,6 +16552,8 @@ _LM_POOL_ENV = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB"
 # llama.cpp's own floor on cards of 15 GiB and more; smaller ones have none.
 _LM_GROW_FLOOR_MIB = 512
 _LM_GROW_FLOOR_MIN_TOTAL_MIB = 15 * 1024
+# llama.cpp builds with this name let an allocation wait for the memory that hipFree gives back late.
+_HIP_FREE_WAIT_ENV = "GGML_HIP_FREE_WAIT_MS"
 _KV_LEND_STEP_ENV = "LLAMA_KV_LEND_STEP"
 _KV_LEND_STEP_CELLS = 16384
 _KV_LEND_STEP_START_CELLS = 32768
@@ -16607,7 +16606,9 @@ def _kv_lend_step_beside_others_env(
 def _qwen4_rocm_lends_in_steps(
     model_path: Optional[str], binary: Optional[str], is_vulkan: bool, card_free_mib: int
 ) -> bool:
-    """Whether this load gets LLAMA_KV_LEND and can grow it in steps: only then does the long context cost no speed beside other programs."""
+    """Whether the long context fits beside other programs: it needs LLAMA_KV_LEND, growth in steps and the wait for freed memory.
+
+    Without lending, an RX 9060 XT beside 1.6 GB wrote 15% slower with it; without the wait the card was full for a moment at each growth."""
     low, high = _KV_LEND_FREE_MIB_16
     lib_dir = _llama_lib_dir(binary) if binary else None
     return (
@@ -16619,6 +16620,8 @@ def _qwen4_rocm_lends_in_steps(
         and _KV_LEND_STEP_ENV not in os.environ
         and _lib_has_bytes(lib_dir, _LLAMA_LIB_GLOBS, _KV_LEND_FREE_KEEP_MARKER)
         and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _KV_LEND_STEP_ENV)
+        and os.environ.get(_HIP_FREE_WAIT_ENV, "").strip() != "0"
+        and _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS["hip"], _HIP_FREE_WAIT_ENV)
     )
 
 
@@ -42330,10 +42333,10 @@ class LlamaCppBackend:
         return kept if moved else None
 
     def _card_class_free_mib(self) -> Optional[tuple[int, ...]]:
-        """Free memory that picks a card's measured switches: programs beside it do not make it a smaller card."""
+        """Free memory that picks a card's measured switches: programs that cost no context do not make it a smaller card."""
         free = getattr(self, "_detected_gpu_free_mib", None)
-        others = getattr(self, "_amd_others_fit_mib", 0)
-        if not free or len(free) != 1 or not 0 < others < _WINDOWS_AMD_OTHERS_MIN_MIB:
+        others = getattr(self, "_amd_others_ctx_mib", 0)
+        if not free or len(free) != 1 or not others:
             return free
         return (free[0] + others,)
 
@@ -44386,7 +44389,7 @@ class LlamaCppBackend:
                 _shared_pool_gpus: set[int] = set()
                 _probed_total_by_idx: dict[int, int] = {}
                 _windows_commit_gap_mib = 0
-                _amd_others_mib = self._amd_others_fit_mib = 0
+                _amd_others_mib = self._amd_others_fit_mib = self._amd_others_ctx_mib = 0
                 # Memory of other programs, and the part of it that shortens no context.
                 _desktop_mib = _ctx_others_mib = 0
                 # {physical id: (commit gap MiB, commit free MiB)} this launch's --fit-target carries.
@@ -45094,6 +45097,7 @@ class LlamaCppBackend:
 
                     if _amd_others_mib and gpus:
                         self._amd_others_fit_mib = _amd_others_mib
+                        self._amd_others_ctx_mib = _ctx_others_mib
                         _min_delta = _VRAM_FLOOR_RESERVE_MIB - (
                             _VRAM_FLOOR_RESERVE_MIB
                             if gpu_memory_mode == "manual" and gpu_layers < 0
