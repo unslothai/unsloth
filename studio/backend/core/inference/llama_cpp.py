@@ -6751,6 +6751,8 @@ _CUDA_FIT_COUNTS_OTHERS_ENV = "UNSLOTH_CUDA_FIT_COUNTS_OTHERS"
 _CUDA_FIT_OTHERS_MIN_GAP_MIB = 512
 # Reserve a new CUDA context (431 MiB) that nvidia-smi misses, or the model loaded first runs at half speed.
 _CUDA_FIT_OWN_CONTEXT_MIB = 512
+# WSL2 at a full context: a 640 MiB reserve left 229 to 297 MiB free (RTX 5090); 704 left 299.
+_CUDA_FIT_OWN_CONTEXT_WSL_MIB = 704
 
 
 def _cuda_fit_counts_others() -> bool:
@@ -6759,7 +6761,8 @@ def _cuda_fit_counts_others() -> bool:
 
 def _cuda_own_context_room_mib(device_free_mib: int, pending_mib: float) -> int:
     room = device_free_mib - _LLAMA_FIT_TARGET_DEFAULT_MIB - pending_mib
-    return int(min(_CUDA_FIT_OWN_CONTEXT_MIB, max(0, room - _VRAM_FLOOR_RESERVE_MIB)))
+    own = _CUDA_FIT_OWN_CONTEXT_WSL_MIB if _is_wsl() else _CUDA_FIT_OWN_CONTEXT_MIB
+    return int(min(own, max(0, room - _VRAM_FLOOR_RESERVE_MIB)))
 
 
 def _windows_cuda_fit_extra_mib(
@@ -6769,9 +6772,9 @@ def _windows_cuda_fit_extra_mib(
     extra_args: Optional[Iterable[str]],
     pending_mib: float = 0,
 ) -> float:
-    """Additional --fit-target MiB for a single Windows CUDA card under WDDM."""
+    """Additional --fit-target MiB for a single CUDA card under WDDM (Windows, WSL2)."""
     min_gap_mib = 0
-    if total_mib < _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB:
+    if total_mib < _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB or _is_wsl():
         if not _cuda_fit_counts_others():
             return 0.0
         min_gap_mib = _CUDA_FIT_OTHERS_MIN_GAP_MIB
@@ -46237,6 +46240,17 @@ class LlamaCppBackend:
                             _windows_fit_probe = self._lone_cuda_fit_probe(
                                 _single_gpu_row, _raised_by_idx.get(0, 0.0)
                             )
+                    elif (
+                        gpus
+                        and gpu_memory_mode == "auto"
+                        and _is_wsl()
+                        and not is_vulkan_backend
+                        and server_caps.get("supports_fit_target")
+                        and int(gpus[0][0]) not in _integrated_gpus
+                    ):
+                        _windows_fit_probe = self._lone_cuda_fit_probe(
+                            _single_gpu_row, _fit_target_delta_mib
+                        )
 
                     # Each card keeps its own margin plus the headroom a mid-session OOM earned.
                     _oom_headroom_mib = self._gpu_oom_headroom_mib(intent)
@@ -56905,7 +56919,7 @@ class LlamaCppBackend:
                         if _fit_target_delta_by_idx:
                             _fit_target_delta_by_idx[0] += _extra_mib
                         logger.info(
-                            "Windows CUDA: raising --fit-target by %.0f MiB to account for "
+                            "CUDA under WDDM: raising --fit-target by %.0f MiB to account for "
                             "VRAM in use outside llama.cpp.",
                             _extra_mib,
                         )
