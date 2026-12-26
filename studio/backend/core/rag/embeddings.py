@@ -19,6 +19,9 @@ from concurrent.futures import Future
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar, copy_context
 from functools import lru_cache, wraps
+from importlib import import_module
+from importlib.util import find_spec
+from pathlib import Path
 from typing import Any, Callable
 
 from utils.cpu_threads import (
@@ -109,6 +112,11 @@ def _load_device() -> str:
     from utils.torch_device_probe import device_can_allocate
 
     if device_can_allocate(device):
+        if device == "cuda":
+            import torch
+
+            from utils.rocm_blas_env import protect_torch_matmuls
+            protect_torch_matmuls(torch)
         return device
     if device_can_allocate("cpu"):
         logger.warning(
@@ -1501,8 +1509,111 @@ def encode_media_with_identity(images: list[bytes], *, model_name: str | None = 
     return vectors, _identity(True, name, backend, backend.served_embedding_identity())
 
 
+_CHEAP_LOAD_FREE_MIB = 4096
+
+
+def _cheap_to_load(name: str, in_process: bool) -> bool:
+    from utils import host_memory
+
+    device = config.embed_device_preference()
+    if not in_process:
+        from utils.hardware import is_apple_silicon
+        from utils.models.model_config import colocated_split_shards
+
+        from .embed_llama_server import LlamaServerBackend
+
+        weights = LlamaServerBackend.cached_model_path(name)
+        if weights is None:
+            return False
+        # Apple's GPU shares the RAM checked below.
+        if device != "cpu" and not is_apple_silicon():
+            if device == "gpu" or LlamaServerBackend._gpu_available():
+                return False
+        files, complete = colocated_split_shards(Path(weights))
+        if not complete:
+            return False
+    else:
+        if device == "gpu":
+            return False
+        from utils.paths import is_local_path
+        from utils.utils import cached_st_source, is_st_weight_name
+
+        source = (name, name) if is_local_path(name) else cached_st_source(name)
+        if source is None:
+            return False
+        folder = Path(source[1]).expanduser()
+        files = [path for path in folder.rglob("*") if is_st_weight_name(path.name)]
+        if not files:
+            return False
+    # Twice the files: a half-precision checkpoint is widened to float32 on CPU.
+    needed = _CHEAP_LOAD_FREE_MIB + 2 * (sum(path.stat().st_size for path in files) >> 20)
+    readings = [host_memory.system_available_mib(), host_memory.usable_host_ram_mib()]
+    if sys.platform == "win32":
+        # Windows refuses an allocation past the commit limit, whatever RAM is free.
+        commit = host_memory.windows_commit_mib()
+        readings.append(commit[0] if commit else None)
+    return all(free is not None and free >= needed for free in readings)
+
+
+def _import_st_in_background(cancelled: Callable[[], bool]) -> bool:
+    """Imports sentence-transformers in the media window, so media loads wait only for the step in flight. A lost import race ends here instead of pinning the llama-server fallback."""
+    from utils import torch_warmup
+
+    torch_warmup.join_background_warm()
+    if not torch_warmup.gate_torch_stack_import("embedder warm-up", logger):
+        return False
+    with torch_warmup.background_media_import() as window_open:
+        if not window_open and "sentence_transformers" not in sys.modules:
+            return False
+        try:
+            _install_torchao_stub_once()
+            if cancelled():
+                return False
+            import_module("transformers.modeling_utils")
+            if cancelled():
+                return False
+            import_module("sentence_transformers")
+        except Exception as exc:  # noqa: BLE001 - the embedder's own load reports it
+            logger.debug("sentence-transformers warm-up import failed: %r", exc)
+            return False
+    return not cancelled()
+
+
 def warm(model_name: str | None = None) -> None:
     _get_backend(model_name).warm(model_name = model_name)
+
+
+def warm_if_cheap(
+    model_name: str | None = None, cancelled: Callable[[], bool] = lambda: False
+) -> bool:
+    """Never a remote embedder: it is billed and is sent the text."""
+    name = model_name or config.effective_embedding_model()
+    if config.is_connection_model(name):
+        return False
+    if backend_is_loaded(name):
+        return True
+    try:
+        # Looked up, not imported: the import alone takes seconds.
+        in_process = (
+            not _identity_backend_is_llama(name) and find_spec("sentence_transformers") is not None
+        )
+        if not _cheap_to_load(name, in_process):
+            return False
+        if in_process and not _import_st_in_background(cancelled):
+            return False
+        if cancelled():
+            return False
+        if in_process:
+            # Not `warm`: on a failure it falls back to llama-server, which may download or take VRAM.
+            _st_encode(["x"], model_name = name)
+        else:
+            warm(name)
+    except EmbedderTimeoutError:
+        raise
+    except Exception:  # noqa: BLE001 - unknown is not cheap
+        logger.debug("early embedder load failed for %s", name, exc_info = True)
+        return False
+    return True
 
 
 def encode(

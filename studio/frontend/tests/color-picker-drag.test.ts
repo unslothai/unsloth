@@ -11,7 +11,7 @@ type Props = Record<string, (event: object) => void>;
 
 function mountPicker() {
   const slots: unknown[] = [];
-  const cleanups: (() => void)[] = [];
+  const cleanups: ((() => void) | void)[] = [];
   let cursor = 0;
   const element = (type: unknown, props: Record<string, unknown>) => ({ type, props });
   const pass = (props: { children: unknown }) => props.children;
@@ -27,7 +27,7 @@ function mountPicker() {
       return slots[at];
     },
     useEffect: () => {},
-    useLayoutEffect: (effect: () => () => void) => {
+    useLayoutEffect: (effect: () => (() => void) | void) => {
       const at = cursor++;
       if (slots[at]) return;
       slots[at] = true;
@@ -45,6 +45,10 @@ function mountPicker() {
     "@hugeicons/core-free-icons": {},
     "@hugeicons/react": {},
     "@/hooks/use-paced-commit": loadWithStubs(new URL("../src/hooks/use-paced-commit.ts", import.meta.url), { react }),
+    "@/hooks/use-touch-slide": loadWithStubs(new URL("../src/hooks/use-touch-slide.ts", import.meta.url), {
+      react,
+      "react-dom": { flushSync: (run: () => void) => run() },
+    }),
   });
   const colors: string[] = [];
   const find = (match: (node: StubElement) => boolean) => {
@@ -74,7 +78,7 @@ function mountPicker() {
     shown: () => find((node) => node.props.role === "slider")["aria-valuetext"],
     release: (type = "onPointerUp") => (find((node) => node.props.className === "flex flex-col gap-3") as Props)[type]({}),
     hue: () => find((node) => node.props.type === "range") as Props,
-    unmount: () => cleanups.forEach((cleanup) => cleanup()),
+    unmount: () => cleanups.forEach((cleanup) => cleanup?.()),
   };
 }
 
@@ -114,8 +118,8 @@ test("a colour drag on a cheap page is shown once per frame", (t) => {
 test("hue, keys and closing the page keep the last colour", (t) => {
   stubFrames(t);
   const held = mountPicker();
-  held.hue().onChange({ target: { value: "120" } });
-  held.hue().onChange({ target: { value: "240" } });
+  held.hue().onChange({ currentTarget: { value: "120" } });
+  held.hue().onChange({ currentTarget: { value: "240" } });
   assert.deepEqual(held.colors, ["#00ff00"]);
   held.release();
   assert.deepEqual(held.colors, ["#00ff00", "#0000ff"]);
@@ -129,4 +133,23 @@ test("hue, keys and closing the page keep the last colour", (t) => {
   held.area().onPointerMove(held.at(100, 50));
   held.unmount();
   assert.deepEqual(held.colors.slice(4), ["#0000ff", "#000080"]);
+});
+
+test("a finger on the hue commits when it lifts, a scroll does not", (t) => {
+  stubFrames(t);
+  const picker = mountPicker();
+  const touch = (type: string, clientX: number, clientY: number) => {
+    picker.hue()[type]({ pointerType: "touch", pointerId: 1, clientX, clientY, timeStamp: 5000, target: { parentNode: null } });
+    if (type === "onPointerUp") picker.release();
+  };
+  touch("onPointerDown", 0, 0);
+  picker.hue().onChange({ currentTarget: { value: "120" } });
+  touch("onPointerMove", 0, 40);
+  touch("onPointerUp", 0, 40);
+  picker.hue().onTouchEnd({});
+  assert.deepEqual(picker.colors, []);
+  touch("onPointerDown", 0, 0);
+  picker.hue().onChange({ currentTarget: { value: "120" } });
+  touch("onPointerUp", 0, 0);
+  assert.deepEqual(picker.colors, ["#00ff00"]);
 });
