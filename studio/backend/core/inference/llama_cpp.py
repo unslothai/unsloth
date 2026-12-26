@@ -2881,11 +2881,15 @@ def _archive_and_recall(
     keep_sent: bool = False,
     replacement_budget_tokens: Optional[int] = None,
     turn_record: Optional[TurnRecord] = None,
+    first_step: bool = False,
+    recall_most_tokens: Optional[int] = None,
 ) -> dict:
     """Never raises: any failure falls back to the plain fitted messages. Recall runs at most once per request or refits stack recall blocks.
     ``query_messages`` is the client's transcript: a tool loop's live branch ends on its own notices, not the user's question.
     ``keep_sent``: the caller priced sent blocks (`_sent_recall_blocks`); the budget is new room.
-    ``turn_record``: its stand-ins are never archived, and while it is shown recall skips the turn it covers."""
+    ``turn_record``: its stand-ins are never archived, and while it is shown recall skips the turn it covers.
+    ``first_step``: a new message, not yet worked on. Where nothing is looked up by force, its passages
+    come only if they match closely; ``recall_most_tokens`` is their room if earlier thoughts give way."""
     result = {
         "conversation": conversation,
         "events": [],
@@ -2950,6 +2954,7 @@ def _archive_and_recall(
         head, keys, attached, blocks = _sticky_recall_state(thread_id, conversation)
         newest = max(keys, default = None)
         budget = max(0, int(recall_budget_tokens or 0))
+        later = False
 
         def lookup(room: int):
             return _search_recall(
@@ -2960,6 +2965,7 @@ def _archive_and_recall(
                 count_tokens = count_tokens,
                 branch_messages = branch_messages,
                 query_messages = query_messages,
+                later = later,
             )
 
         def assemble(blocks: dict[str, dict]):
@@ -3017,6 +3023,12 @@ def _archive_and_recall(
                             found is None or fresh[1].get("sources", 0) > found[1].get("sources", 0)
                         ):
                             found, earlier = fresh, []
+                elif later:
+                    # Beside the kept blocks or not at all: a provider has the prompt before it cached.
+                    left = room - (
+                        0 if keep_sent else sum(blocks[keys[index]]["cost"] for index in earlier)
+                    )
+                    found = lookup(left) if left > 0 else None
             kept = {}
             updated = conversation
             if found is not None:
@@ -3046,8 +3058,33 @@ def _archive_and_recall(
 
         from core.rag.retrieval import query_vector_memo
 
-        with query_vector_memo():
+        with query_vector_memo(), conversation_archive.recall_session():
+            later = (
+                first_step
+                and not force_recall
+                and _is_unanswered(conversation)
+                and _matches_a_later_question(
+                    thread_id, query_messages or branch_messages or conversation, branch_messages
+                )
+            )
+            room_now = budget
+            if (
+                later
+                and recall_most_tokens
+                and count_tokens is not None
+                and recall_most_tokens > budget
+            ):
+                from core.inference.checkpoint import leave_out_oldest_thoughts
+                bare = leave_out_oldest_thoughts(conversation, lambda _: False)
+                if bare is not conversation:
+                    free = count_tokens(conversation) - count_tokens(bare)
+                    budget = max(budget, min(budget + free, recall_most_tokens))
             found, kept, updated = assemble(blocks)
+            if later and found is not None and budget > room_now:
+                line = count_tokens(conversation) + room_now
+                updated = leave_out_oldest_thoughts(
+                    updated, lambda messages: count_tokens(messages) <= line
+                )
             if (
                 not keep_sent
                 and blocks
@@ -3075,6 +3112,31 @@ def _archive_and_recall(
     return result
 
 
+def _is_unanswered(conversation: list[dict]) -> bool:
+    """Nothing but automatic searches stands behind the newest message."""
+    from core.inference.message_content import is_injected
+
+    for message in reversed(conversation):
+        if message.get("role") == "user":
+            return True
+        if not is_injected(message):
+            return False
+    return False
+
+
+def _matches_a_later_question(
+    thread_id: str, asked: list[dict], branch_messages: Optional[list[dict]]
+) -> bool:
+    from core.inference import instruction_pin
+    from core.inference.tools import _last_user_text
+    from core.rag import conversation_archive
+
+    query = _last_user_text(asked)
+    return not instruction_pin.is_thin_query(query) and conversation_archive.holds_an_answer(
+        thread_id, query, branch_messages
+    )
+
+
 def _kept_recall_cap() -> int:
     try:
         from core.rag import config as rag_config
@@ -3092,6 +3154,7 @@ def _search_recall(
     count_tokens: Optional[Callable[[list[dict]], int]],
     branch_messages: Optional[list[dict]],
     query_messages: Optional[list[dict]],
+    later: bool = False,
 ) -> Optional[tuple[dict, dict, Optional[int], bool]]:
     from core.inference.tools import build_conversation_recall
     from core.rag import conversation_archive
@@ -3109,11 +3172,14 @@ def _search_recall(
         attempt_k = _recall_top_k(1 << 30)
     while True:
         attempts.append(attempt_k)
-        if attempt_k <= 1:
+        # One passage alone is mostly the first statement without the later one that corrects it.
+        if attempt_k <= (2 if later else 1):
             break
         attempt_k = max(1, attempt_k // 2)
 
     recall_kwargs = {"branch_messages": branch_messages}
+    if later:
+        recall_kwargs["call_prefix"] = conversation_archive.LATER_RECALL_PREFIX
     if query_messages is not None:
         recall_kwargs["query_messages"] = query_messages
     with query_vector_memo(), conversation_archive.recall_session():
@@ -71271,6 +71337,15 @@ class LlamaCppBackend:
                             ),
                             # Checkpoint recalls once on reset; rolling recalls per eviction.
                             force_recall = bool(truncation.get("checkpoint_started", True)),
+                            first_step = iteration == 0
+                            and not _open_reply
+                            and "search_conversation" in _enabled_tool_names,
+                            recall_most_tokens = _retrieval_budget(
+                                self._effective_context_length,
+                                _iteration_max_tokens,
+                                0,
+                                reply_returns = True,
+                            ),
                             # A rescued refusal may evict messages; archive them without recall.
                             recall_done = _conversation_recall_done
                             or not truncation["fits"]

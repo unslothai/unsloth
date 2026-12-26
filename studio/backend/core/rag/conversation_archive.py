@@ -14,6 +14,7 @@ import itertools
 import logging
 import json
 import os
+import math
 import re
 import threading
 import time
@@ -2866,6 +2867,87 @@ def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str)
             )
             break
     return hits
+
+
+# A look-up made for one later question of a compacted chat; it leaves with the next question.
+LATER_RECALL_PREFIX = "conv_recall_later_"
+# What one earlier passage must hold of a later question: this share of its words, rare ones counting
+# more, and this many of them.
+_LATER_SHARE = 0.6
+_LATER_WORDS = 2
+
+
+def _singular(word: str) -> str:
+    return word[:-1] if len(word) > 3 and word.endswith("s") else word
+
+
+def _words_held(words: list[str], texts: list[str]) -> list[set]:
+    """Per text, which of ``words`` it holds as a whole word, with or without an s at the end."""
+    find = {
+        word: store.whole_word(rf"{re.escape(word)}s?" if len(word) > 2 else word) for word in words
+    }
+    return [
+        {word for word in words if word in text and find[word].search(text)}
+        for text in map(str.lower, texts)
+    ]
+
+
+def holds_an_answer(
+    thread_id: str,
+    query: str,
+    branch_messages: Optional[list[dict]] = None,
+) -> bool:
+    """By the words alone, so no embedder starts for a question that needs no look-up."""
+    asked = [w for w in store.words(query) if w not in store._ARCHIVE_STOPWORDS]
+    words = list(dict.fromkeys(map(_singular, asked)))
+    if not thread_id or len(words) < _LATER_WORDS or not enabled():
+        return False
+    conn = None
+    try:
+        conn = rag_db.get_connection()
+        scope = store.conversation_archive_scope(thread_id)
+        rows = conn.execute(
+            "SELECT id, document_id, text FROM chunks WHERE scope=?", (scope,)
+        ).fetchall()
+        held = dict(zip((r["id"] for r in rows), _words_held(words, [r["text"] for r in rows])))
+        weight = {
+            word: math.log((len(rows) + 1) / (sum(word in h for h in held.values()) + 0.5))
+            for word in words
+        }
+        enough = _LATER_SHARE * sum(weight.values())
+        good = {
+            i
+            for i, h in held.items()
+            if len(h) >= _LATER_WORDS and sum(weight[word] for word in h) >= enough
+        }
+        if not good or enough <= 0:
+            return False
+        # Only what the look-up would quote counts: its first passages on the live branch.
+        document = {r["id"]: r["document_id"] for r in rows}
+        transcript, index, live = _recall_transcript(branch_messages, thread_id)
+        shown = 0
+        for hit in _focused_lexical(
+            conn, scope, query, config.effective_embedding_model(), _BRANCH_FILTER_MAX_CANDIDATES
+        ):
+            if hit.chunk_id not in document or (
+                transcript
+                and not _document_on_live_branch(
+                    conn, document[hit.chunk_id], transcript, live, index
+                )
+            ):
+                continue
+            if hit.chunk_id in good:
+                return True
+            shown += 1
+            if shown >= config.CONVERSATION_ARCHIVE_TOP_K:
+                break
+        return False
+    except Exception:
+        logger.warning("conversation_archive.later_match_failed", exc_info = True)
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def _transcript_records(messages):

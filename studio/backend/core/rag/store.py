@@ -150,6 +150,15 @@ def _or_terms(tokens) -> str:
     )
 
 
+def words(text: str) -> list[str]:
+    return _TOKEN.findall(text.lower())
+
+
+def whole_word(pattern: str) -> "re.Pattern[str]":
+    mark = _class(_MARKS)
+    return re.compile(rf"(?<![\w{mark}]){pattern}(?![\w{mark}])")
+
+
 def _match_query(query: str) -> str:
     """User text -> safe FTS5 OR-of-quoted-terms query; quoting defuses FTS5
     operators. "" (no tokens) means no lexical results."""

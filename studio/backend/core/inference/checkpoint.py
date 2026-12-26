@@ -886,6 +886,32 @@ def _thought_can_go(message: dict) -> bool:
     )
 
 
+def leave_out_oldest_thoughts(
+    messages: list[dict], fits: Callable[[list[dict]], bool]
+) -> list[dict]:
+    """The thoughts of the oldest turns go, whole turns at a time, until ``fits``."""
+    turns, turn = [], []
+    for index, message in enumerate(messages):
+        if message.get("role") == "user" and turn:
+            turns.append(turn)
+            turn = []
+        if _thought_can_go(message):
+            turn.append(index)
+
+    def without(count: int) -> list[dict]:
+        gone = {index for turn in turns[:count] for index in turn}
+        return [WithoutThought(m) if i in gone else m for i, m in enumerate(messages)]
+
+    low, high = 0, len(turns)
+    while low < high:
+        middle = (low + high) // 2
+        if fits(without(middle)):
+            high = middle
+        else:
+            low = middle + 1
+    return without(low) if low else messages
+
+
 def fit_old_thoughts_first(
     fit: Callable,
     messages: list[dict],

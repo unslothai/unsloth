@@ -3602,6 +3602,10 @@ class InferenceOrchestrator:
                 # A forged tool exchange is only safe when the request advertises the tool.
                 style = "tool" if recall_offered else "inline",
                 force_recall = bool(truncation.get("checkpoint_started", True)),
+                first_step = recall_offered and replay_boundary,
+                recall_most_tokens = retrieval_budget(
+                    context_length, fit_max_tokens, 0, reply_returns = calls_tools
+                ),
                 # A rescued refusal may evict messages; archive them without recall.
                 recall_done = (recall_done and not released) or not truncation["fits"],
                 recall_budget_tokens = recall_budget,

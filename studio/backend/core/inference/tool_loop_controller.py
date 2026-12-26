@@ -1072,9 +1072,38 @@ def with_appended_text(content, text: str):
     return f"{content}{text}"
 
 
+def _without_earlier_later_recalls(messages: Sequence[Any]) -> list[Any]:
+    """The look-up for a later question goes when the next one comes: kept, they fill the window and
+    bring on the next compaction. Nothing before that question changes."""
+    from core.rag.conversation_archive import LATER_RECALL_PREFIX
+
+    def later(call_id) -> bool:
+        return str(call_id or "").startswith(LATER_RECALL_PREFIX)
+
+    newest = max(
+        (i for i, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == "user"),
+        default = -1,
+    )
+    out = []
+    for i, message in enumerate(messages):
+        if i < newest and isinstance(message, dict):
+            if later(message.get("tool_call_id")):
+                continue
+            calls = message.get("tool_calls") or []
+            left = [call for call in calls if not later((call or {}).get("id"))]
+            if len(left) < len(calls):
+                message = {k: v for k, v in message.items() if k != "tool_calls"}
+                if left:
+                    message["tool_calls"] = left
+                elif not message.get("content") and not message.get("reasoning_content"):
+                    continue
+        out.append(message)
+    return out
+
+
 def restore_replayed_tool_results(messages: Sequence[Any]) -> list[Any]:
     """Tool results as the model saw them on replay, so the cached prefix holds; idempotent."""
-    out = list(messages)
+    out = _without_earlier_later_recalls(messages)
     for i, message in enumerate(out):
         if not isinstance(message, dict) or message.get("role") != "tool":
             continue
