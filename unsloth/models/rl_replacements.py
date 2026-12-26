@@ -192,6 +192,9 @@ _DPO_VISION_KEYS = (
     # Qwen2-VL / Qwen2.5-VL / Qwen3-VL: one (t, h, w) row per image; TRL < 0.29 DPO drops it.
     "image_grid_thw",
 )
+# What TRL < 0.29 keeps of a DPO row (`remove_unused_columns` is on by default) names neither of these two: the pictures
+# were dropped before the collator, and the model trained on their placeholder tokens alone.
+_DPO_PICTURE_COLUMNS = ("pixel_values", "pixel_attention_mask", *_DPO_VISION_KEYS)
 
 torch_compile_options = {
     "epilogue_fusion": True,
@@ -739,6 +742,16 @@ def dpo_trainer_vision_process_row(
         rejected_input_ids = rejected_input_ids + [tokenizer.eos_token_id]
 
     if max_prompt_length is not None:
+        if images:
+            picture = getattr(processor, "image_token_id", None)
+            if picture is None and getattr(processor, "image_token", None):
+                picture = tokenizer.convert_tokens_to_ids(processor.image_token)
+            if picture is not None and picture in list(prompt_input_ids[:-max_prompt_length]):
+                raise ValueError(
+                    f"Unsloth: `max_prompt_length = {max_prompt_length}` cuts into the picture of a row whose prompt "
+                    f"has {len(prompt_input_ids)} tokens. Set `max_prompt_length = None` in DPOConfig, and "
+                    "`max_length` to at least the longest prompt plus its answer."
+                )
         prompt_input_ids = prompt_input_ids[-max_prompt_length:]
     if max_completion_length is not None:
         chosen_input_ids = chosen_input_ids[:max_completion_length]
@@ -782,10 +795,10 @@ def dpo_trainer_vision_signature_columns(function_name, function):
     if function_name != "_set_signature_columns_if_needed":
         return function
 
-    if all(_k in function for _k in _DPO_VISION_KEYS):
+    if all(_k in function for _k in _DPO_PICTURE_COLUMNS):
         return function
 
-    _extra_columns = "".join(f'                "{_k}",\n' for _k in _DPO_VISION_KEYS)
+    _extra_columns = "".join(f'                "{_k}",\n' for _k in _DPO_PICTURE_COLUMNS)
     new_function = function.replace(
         '                "image_sizes",\n                "token_type_ids",\n',
         f'                "image_sizes",\n{_extra_columns}                "token_type_ids",\n',
