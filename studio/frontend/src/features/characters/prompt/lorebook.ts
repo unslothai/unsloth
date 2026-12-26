@@ -11,7 +11,6 @@ export interface ActivatedLore {
   before: string[];
   after: string[];
   atDepth: { depth: number; content: string }[];
-  /** Entries that fired, for the prompt inspector. */
   fired: { id: string | number; label: string; reason: "constant" | "keyword" }[];
 }
 
@@ -19,18 +18,16 @@ const REGEX_KEY = /^\/(.+)\/([gimsuy]*)$/;
 const MAX_REGEX_KEY = 160;
 const MAX_LITERAL_KEY = 500;
 const MAX_SCAN_CHARS = 16_000;
-// NFA steps (live threads x characters) all regex keys of one prompt may take, about 200 ms worst case.
+// Per-prompt regex NFA steps (threads x chars).
 const MAX_REGEX_STEPS = 6_000_000;
-// Characters all literal keys of one prompt may scan, about 100 ms; past it the rest of a huge card stays quiet.
+// Literal-key scan budget per prompt, in chars.
 const MAX_LITERAL_CHARS = 400_000_000;
 const MAX_RECURSION = 3;
 const MAX_CACHED_MATCHERS = 4096;
 const WORDY_KEY = /^[\p{L}\p{N}_][\p{L}\p{N}_\s'-]*[\p{L}\p{N}_]$|^[\p{L}\p{N}_]$/u;
 const WORD_CHAR = /[\p{L}\p{N}_]/u;
-// Scripts written without spaces between words, where a whole-word key could never match.
 const NO_SPACE_SCRIPT = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\p{sc=Thai}\p{sc=Lao}\p{sc=Khmer}\p{sc=Myanmar}]/u;
 
-/** A RegExp source for a name or keyword: whole words, unless the key is in a script without spaces. */
 export function wordSource(key: string, wholeWords = true): string {
   const escaped = escapeRegExp(key);
   const wordy = WORDY_KEY.test(key);
@@ -38,7 +35,6 @@ export function wordSource(key: string, wholeWords = true): string {
   return `(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`;
 }
 
-/** What one prompt's lore may spend, shared by every book in the cast. */
 export interface LoreBudget {
   tokens: number;
   regexSteps: StepBudget;
@@ -49,7 +45,6 @@ function bookBudget(book: Lorebook | null | undefined, fallback = DEFAULT_LORE_B
   return book && book.token_budget > 0 ? book.token_budget : fallback;
 }
 
-/** `fallback`: the budget for books that set none (Settings > Characters). */
 export function loreBudget(
   books: readonly (Lorebook | null | undefined)[],
   fallback = DEFAULT_LORE_BUDGET,
@@ -63,15 +58,14 @@ export function loreBudget(
 }
 
 type KeyOptions = { caseSensitive: boolean; useRegex: boolean; wholeWords: boolean };
-// null: the prompt's budget ran out before this key was checked.
+// null: the budget ran out before this key was checked.
 type Matcher = (text: string, budget: LoreBudget) => boolean | null;
-// Compiled once per key: keys are matched on every send and every token count.
 const matchers = new Map<string, Matcher | null>();
 
 function buildMatcher(trimmed: string, options: KeyOptions): Matcher | null {
   const slashed = REGEX_KEY.exec(trimmed);
   const regex = slashed ? [slashed[1], slashed[2]] : options.useRegex ? [trimmed, options.caseSensitive ? "" : "i"] : null;
-  // Card keys run on the UI thread, so they never reach the backtracking RegExp engine.
+  // Card keys run on the UI thread, so never use the backtracking RegExp engine.
   if (regex) {
     if (trimmed.length > MAX_REGEX_KEY) return null;
     const match = linearRegex(regex[0], regex[1]);
@@ -81,14 +75,13 @@ function buildMatcher(trimmed: string, options: KeyOptions): Matcher | null {
   return literalMatcher(trimmed, options);
 }
 
-// The simple folds (CaseFolding.txt S) whose characters only uppercase to several, so no case mapping reaches them.
+// Simple folds (CaseFolding.txt S) no case mapping reaches.
 const folds = new Map<string, string>([
   ["\u1fd3", "\u0390"],
   ["\u1fe3", "\u03b0"],
   ["\ufb05", "\ufb06"],
 ]);
-// Simple case folding checked against the /iu engine itself: the lowercase of the uppercase when /iu agrees,
-// so Σ σ ς and µ μ fold together while ı, İ and ß stay apart, as the RegExp keys matched.
+// ı, İ and ß must stay apart, as in /iu.
 function foldChar(ch: string): string {
   let out = folds.get(ch);
   if (out === undefined) {
@@ -109,7 +102,6 @@ export function foldCase(text: string): string {
 
 let foldedFrom = "";
 let folded = "";
-// The scan text folded once per prompt pass, not once per key.
 function foldedOf(text: string): string {
   if (text !== foldedFrom) {
     foldedFrom = text;
@@ -125,7 +117,6 @@ function charBefore(text: string, at: number): string {
   return low >= 0xdc00 && low <= 0xdfff && at >= 2 ? charAt(text, at - 2) : text[at - 1];
 }
 
-/** A plain key as a substring search: a RegExp per key costs milliseconds to compile, and a card can hold thousands. */
 function literalMatcher(key: string, options: KeyOptions): Matcher {
   const needle = options.caseSensitive ? key : foldCase(key);
   const whole = options.wholeWords && WORDY_KEY.test(key) && !NO_SPACE_SCRIPT.test(key);
@@ -155,8 +146,7 @@ function keyMatcher(key: string, options: KeyOptions): Matcher | null {
   return matcher;
 }
 
-/** Exports with these fields set use_regex on every entry but mean regex only for /pattern/ keys,
- *  and substring matches unless whole words is on. */
+/** SillyTavern sets use_regex everywhere but means only /pattern/ keys. */
 function fromSillyTavern(entry: LorebookEntry): boolean {
   const ext = entry.extensions;
   return Boolean(ext) && ("match_whole_words" in ext! || "display_index" in ext!);
@@ -177,7 +167,7 @@ function keyHits(key: string, text: string, budget: LoreBudget, options: KeyOpti
   return matcher ? matcher(text, budget) : false;
 }
 
-// A key the budget never reached is unknown: it neither fires an entry nor clears an exclusion.
+// An unchecked key neither fires an entry nor clears an exclusion.
 function entryHits(entry: LorebookEntry, text: string, budget: LoreBudget): boolean {
   const options = keyOptions(entry);
   if (!(entry.keys ?? []).some((key) => keyHits(key, text, budget, options) === true)) return false;
@@ -198,7 +188,7 @@ function entryHits(entry: LorebookEntry, text: string, budget: LoreBudget): bool
 export function emptyLorebook(): Lorebook {
   return {
     name: "",
-    // 0: follow the Settings > Characters defaults until the book sets its own.
+    // 0 follows the Settings > Characters defaults.
     scan_depth: 0,
     token_budget: 0,
     recursive_scanning: false,
@@ -227,7 +217,6 @@ export function newLorebookEntry(entries: LorebookEntry[]): LorebookEntry {
   };
 }
 
-/** Keys typed as one comma-separated line; a /regex/ key keeps its own commas, as in /a{2,4}/. */
 export function parseKeyList(text: string): string[] {
   const keys: string[] = [];
   let at = 0;
@@ -256,7 +245,6 @@ export function parseKeyList(text: string): string[] {
 const priorityOf = (entry: LorebookEntry) => (typeof entry.priority === "number" ? entry.priority : 0);
 const orderOf = (entry: LorebookEntry) => entry.insertion_order ?? DEFAULT_INSERTION_ORDER;
 
-/** Which lorebook entries the recent chat calls for, split by where they go in the prompt. */
 export function activateLorebook(
   book: Lorebook | null | undefined,
   recentNewestFirst: string[],
@@ -266,12 +254,10 @@ export function activateLorebook(
   const result: ActivatedLore = { before: [], after: [], atDepth: [], fired: [] };
   if (!book || !Array.isArray(book.entries) || book.entries.length === 0) return result;
   const depth = Math.max(1, book.scan_depth || defaults.scanDepth || DEFAULT_SCAN_DEPTH);
-  // Oldest to newest, keeping the tail: an over-long window drops the oldest text, not a reply's ending.
   const chat = recentNewestFirst.slice(0, depth).reverse().join("\n");
   const live = book.entries.filter((entry) => entry.enabled !== false && entry.content?.trim());
   const candidates = new Map<LorebookEntry, "constant" | "keyword">();
   for (const entry of live) if (entry.constant) candidates.set(entry, "constant");
-  // Recursion reads always-on lore too; the first pass reads only the chat, as exclude_recursion expects.
   let lore = book.recursive_scanning
     ? live
         .filter((entry) => entry.constant && !entry.extensions?.prevent_recursion)
@@ -288,13 +274,11 @@ export function activateLorebook(
     );
     if (found.length === 0 && (pass > 0 || !lore)) break;
     for (const entry of found) candidates.set(entry, "keyword");
-    // A recursive pass also reads the lore that just fired, except entries that opt out.
     lore += found
       .filter((entry) => !entry.extensions?.prevent_recursion)
       .map((entry) => `\n${entry.content}`)
       .join("");
   }
-  // Over budget, constants stay, then higher priority, then lower insertion order (CCv2).
   const ranked = [...candidates].sort(
     ([a, ra], [b, rb]) =>
       Number(rb === "constant") - Number(ra === "constant") || priorityOf(b) - priorityOf(a) || orderOf(a) - orderOf(b),
@@ -304,13 +288,12 @@ export function activateLorebook(
   const kept: [LorebookEntry, "constant" | "keyword"][] = [];
   for (const [entry, reason] of ranked) {
     const cost = estimateTokenCount(entry.content) ?? 0;
-    // Even the first: an oversized system-block entry would fail every turn.
+    // Even the first: an oversized entry would fail every turn.
     if (used + cost > own || cost > budget.tokens) continue;
     used += cost;
     budget.tokens -= cost;
     kept.push([entry, reason]);
   }
-  // Placed by insertion order: lower goes higher in the prompt.
   kept.sort(([a], [b]) => orderOf(a) - orderOf(b));
   for (const [entry, reason] of kept) {
     const content = entry.content.trim();

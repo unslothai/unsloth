@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Fused LoRA must not bypass torchao QAT linears that fake-quantize inside forward().
-
-torchao's QATConfig(step="prepare") swaps nn.Linear for NVFP4FakeQuantizedLinear / MXFakeQuantizedLinear
-when the base config is NVFP4 or MX. Those classes fake-quantize in forward() and expose no
-weight_fake_quantizer / activation_fake_quantizer, so the fused kernels, which read base_layer.weight
-directly, trained on the unquantized weights. They must take the module-forward fallback instead,
-while ordinary LoRA and the int4 weight-only scheme keep the fused path.
-"""
+"""NVFP4 / MX QAT linears fake-quantize inside forward(), so fused LoRA must not bypass them."""
 
 import pytest
 import torch
@@ -85,7 +78,7 @@ def test_forward_fake_quant_base_layer_falls_back_to_module_forward(scheme, monk
     expected = {"nvfp4": "NVFP4FakeQuantizedLinear", "mx": "MXFakeQuantizedLinear"}[scheme]
     base_layer = block.o_proj.base_layer
     assert type(base_layer).__name__ == expected
-    # The premise: no fake quantizer children, so the existing child check cannot see it.
+    # NVFP4 / MX linears have no fake quantizer children for the child check to see.
     assert getattr(base_layer, "weight_fake_quantizer", None) is None
     assert base_layer._modules.get("activation_fake_quantizer") is None
 

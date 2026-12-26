@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The prefix collapse depends on order, so the result must not vary with PYTHONHASHSEED."""
-
 import ast
 import json
 import os
@@ -81,7 +79,7 @@ def test_ollama_eos_tokens_keep_unk_beside_an_unused_family():
 
 
 def test_ollama_eos_tokens_keep_short_tokens_whole():
-    # Collapsing "<" (a 3-char token's half) rewrote every token and left no usable stop.
+    # Collapsing "<" rewrote every token and left no usable stop.
     for seed in range(8):
         assert _run(seed, ["<pad>", "<eos>", "<eot>", "<s>"], "<pad>") == [
             "<eos>",

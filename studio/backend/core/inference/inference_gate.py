@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Mark a function as inference so background archive embedding never runs alongside it."""
-
 from __future__ import annotations
 
 import functools
@@ -13,8 +11,7 @@ import httpx
 
 
 def holds_inference(fn):
-    """The archive's gap worker pauses (waiting out its batch in flight) for ``fn``'s whole run; a generator
-    holds it until exhausted or closed. Imported lazily: this module must stay free of the RAG stack."""
+    """The archive's gap worker stays paused while fn runs (generators: until exhausted or closed)."""
     if inspect.iscoroutinefunction(fn):
 
         @functools.wraps(fn)
@@ -25,7 +22,6 @@ def holds_inference(fn):
 
             release = hold_inference()
             try:
-                # The join waits out the batch in flight, so off the event loop.
                 await asyncio.to_thread(_pause_prewarm)
                 return await fn(*args, **kwargs)
             finally:
@@ -53,15 +49,11 @@ def holds_inference(fn):
 
 
 def pauses_background_embedding(fn):
-    """For starts of long jobs (training): stop the gap worker and wait out its batch before admitting the job;
-    the worker's own busy probe keeps it idle for the job's lifetime."""
-
     @functools.wraps(fn)
     def call(*args, **kwargs):
         from core.rag.conversation_archive import _busy
 
-        # Held across the start, so a stream ending meanwhile cannot restart the worker before the job publishes
-        # the state the busy probe reads.
+        # Held so a stream ending during the start cannot restart the worker.
         with _busy(restart = False):
             return fn(*args, **kwargs)
 
@@ -69,7 +61,7 @@ def pauses_background_embedding(fn):
 
 
 def gated_async_client(*args, **kwargs):
-    """Embedding paused until aclosed or collected; built at call time so patches apply."""
+    """Embedding stays paused until the client is aclosed or collected."""
     from core.rag.conversation_archive import hold_inference
 
     client = httpx.AsyncClient(*args, **kwargs)
@@ -78,7 +70,6 @@ def gated_async_client(*args, **kwargs):
     send = getattr(client, "send", None)
 
     async def gated_send(*send_args, **send_kwargs):
-        # Waits out any in-flight batch off the event loop; every httpx verb goes through send.
         from core.rag.conversation_archive import _pause_prewarm, prewarm_running
         if prewarm_running():
             import asyncio

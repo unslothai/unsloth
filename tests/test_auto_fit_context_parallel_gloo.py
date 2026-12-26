@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The in-backward optimizer (optimizers/auto_fit.py) under context parallelism asked for in the config alone:
-SFTConfig(context_parallel_size = 2) with native FSDP2 (UNSLOTH_FSDP2=1) and no UNSLOTH_CP_SIZE. auto_fit refuses
-context parallelism (its calibration pass runs the class's training_step, below the CP wrapper, on the whole
-sequence); the config-only request must be refused too, so the run trains like one process."""
-
 import multiprocessing
 import os
 
@@ -13,7 +8,7 @@ if os.environ.get("UNSLOTH_TEST_RANKS_ON_GPU") != "1" and (
     multiprocessing.parent_process() is not None
     or getattr(multiprocessing.current_process(), "_inheriting", False)
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # Spawned ranks stay on CPU
 
 import sys  # noqa: E402
 

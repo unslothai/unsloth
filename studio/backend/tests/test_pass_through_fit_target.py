@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A pass-through --fit-target is honoured on a load that fits (#19240).
-
-llama.cpp reads --fit-target only while its fitter runs (common_fit_apply returns at once
-under --fit off), so a fitting load must keep --fit on for a user margin to apply.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -53,7 +47,7 @@ def test_a_fitting_split_load_keeps_the_fitter_for_a_per_gpu_margin(tmp_path):
 
 
 def test_a_list_leaves_a_one_card_pick_alone(tmp_path):
-    # The child renumbers a narrowed pick, so the list would land on the dedicated card.
+    # The child renumbers a narrowed pick, so the list would hit the dedicated card.
     r = _launch(tmp_path, 10, extra_args = ["--fit-target", "3072,256"])
     assert r["cmd"][r["cmd"].index("--fit") + 1] == "off"
     assert r["env"].get("CUDA_VISIBLE_DEVICES") == "1"
@@ -76,7 +70,6 @@ def test_a_fitting_load_is_not_reported_partial(tmp_path):
     backend, gguf = placement._backend(tmp_path, vulkan = False, memory = TWO)
     backend.probe_server_capabilities = lambda _binary = None: dict(CAPS)
     backend._get_gguf_size_bytes = lambda _path: 30 * GIB
-    # refuse_partial_gpu_fit raises on a partial verdict; a user margin on a fitting plan is not one.
     r = placement._launch(
         backend, gguf, extra_args = ["--fit-target", "3072,256"], refuse_partial_gpu_fit = True
     )
@@ -88,7 +81,6 @@ def test_a_fitting_load_is_not_reported_partial(tmp_path):
     [
         None,
         ["--top-k", "5"],
-        # The user owns the mode or the layer count: their flags decide, as before.
         ["--fit-target", "3072,256", "--fit", "off"],
         ["--fit-target", "3072,256", "-ngl", "99"],
     ],

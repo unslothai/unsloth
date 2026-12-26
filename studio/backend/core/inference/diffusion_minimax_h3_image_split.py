@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One MiniMax-H3-Image denoise step on two cards of the same model.
-
-Each card runs every block on half of the packed rows. In attention the cards swap halves of the heads
-(``diffusion_sequence_parallel._ulysses``): each attends over all rows for half of the heads, so the result is the
-one-card one. Everything else in a block works row by row.
-
-The second card holds no copy of the DiT, so host RAM does not grow: three block shells take the weights in turn, a
-few blocks ahead of the compute, from the pinned host copies the first card streams from or from the first card."""
+"""Each card runs every block on half of the packed rows; in attention the cards swap halves of the heads."""
 
 from __future__ import annotations
 
@@ -25,8 +18,7 @@ logger = get_logger(__name__)
 SPLIT_ENV = "UNSLOTH_H3_IMAGE_SPLIT"
 SPLIT_ATTR = "_unsloth_h3_split"
 SHELLS = 3
-# Second card's working set beside the shells. One card's grows by 0.30 GB per megapixel of rows (977 of them,
-# STREAM_WORKING_GB_PER_MP); half the rows here, plus the swapped halves of Q, K, V and the output.
+# Second card's working set beside the shells: half the rows, plus swapped halves of Q, K, V and output.
 ROW_BYTES = 450_000
 RESERVE_BYTES = 500_000_000
 # Priced step time against one card a split must reach.
@@ -45,7 +37,6 @@ def working_bytes(rows: int) -> int:
 
 
 def card_free_bytes(card: Any) -> int:
-    """Free memory of ``card`` with the allocator's own cache."""
     import torch
 
     cached = torch.cuda.memory_reserved(card) - torch.cuda.memory_allocated(card)
@@ -59,8 +50,7 @@ class StepSplitError(RuntimeError):
 
 
 def priced(*, rows: int, blocks: int, block_bytes: int, hidden: int, link: tuple) -> float:
-    """Priced split step over one-card step (compute only: the streamed copies overlap it). ``link``: this load's
-    measured (host to card GiB/s, block TOPS)."""
+    """``link``: this load's measured (host to card GiB/s, block TOPS)."""
     from .diffusion_minimax_h3_image import BLOCK_PARAMS
 
     h2d_gib_s, block_tops = link
@@ -107,7 +97,6 @@ def _signature(block: Any) -> tuple:
 
 
 def _sources(block: Any, group: Any) -> list:
-    """The plain tensors ``block``'s weights live in: its pinned host copies when it streams, else its own."""
     from .diffusion_offload_prefetch import _plain_leaves
 
     host = group.cpu_param_dict if group is not None else None
@@ -122,8 +111,6 @@ def _sources(block: Any, group: Any) -> list:
 
 
 class BlockFeeder:
-    """Serves the blocks in turn on ``card``, each in a shell filled ahead of its turn on a copy stream."""
-
     def __init__(self, blocks: Sequence[Any], groups: dict, home: Any, card: Any) -> None:
         import torch
 
@@ -182,7 +169,6 @@ class BlockFeeder:
         return self.shells[n]
 
     def done(self, i: int) -> None:
-        """Block ``i`` ran: its shell may take the block ``SHELLS`` turns later."""
         if self.cuda:
             import torch
             event = self.free[i % len(self.shells)] = torch.cuda.Event()
@@ -199,8 +185,6 @@ class BlockFeeder:
 
 
 class _Swap:
-    """Set on one card's attention processors for a step: runs their attention as that card's half of the split."""
-
     def __init__(self, ctx: Any, home: Any) -> None:
         self.ctx = ctx
         self.home = home
@@ -229,7 +213,6 @@ class _Swap:
 
 
 def _route_refusal(proc: Any) -> Optional[str]:
-    """Why this strided processor's calls would not reach :func:`_attend`'s kernels, or None."""
     from .video_minimax_h3_attn import _CUDNN, _FLASH, STRIDED_SAGE_BACKENDS, _backend_value
 
     backend = _backend_value(proc._attention_backend)
@@ -245,7 +228,6 @@ def _route_refusal(proc: Any) -> Optional[str]:
 
 
 def block_refusal(blocks: Sequence[Any]) -> Optional[str]:
-    """Why these blocks cannot be split, or None."""
     for block in blocks:
         proc = getattr(block.attn, "processor", None)
         if not hasattr(proc, "_unsloth_split"):
@@ -264,8 +246,6 @@ def block_refusal(blocks: Sequence[Any]) -> Optional[str]:
 
 
 class StepSplit:
-    """The block stack of one transformer over ``home`` (its own card) and ``card``."""
-
     def __init__(self, transformer: Any, streamer: Any, home: Any, card: Any) -> None:
         self.blocks = list(transformer.transformer_blocks)
         self.home, self.card = home, card
@@ -320,7 +300,6 @@ class StepSplit:
         states: list,
         gate: Any = None,
     ) -> None:
-        """Every image's block stack (``states[j][0]`` in place), as ``lockstep_blocks`` leaves it."""
         import torch
 
         from . import diffusion_sequence_parallel as sp
@@ -379,14 +358,12 @@ class StepSplit:
         for j, state in enumerate(states):
             state[0] = torch.cat((halves[0][j][0], halves[1][j][0].to(self.home)), dim = 1)
         if self.feeder.cuda:
-            # what follows may empty the allocator's cache, which does not wait for work queued on another card; and a
-            # fault there must show up in its own step
+            # Later code may empty the allocator's cache, which does not wait for work queued on another card.
             torch.cuda.synchronize(self.card)
         STATS["steps"] += 1
 
 
 def arm(pipe: Any, transformer: Any, jobs: Sequence[dict]) -> None:
-    """Split this render's steps where the second card's free memory and the price allow it."""
     ordinal = pipe._unsloth_h3_split_card
     if ordinal is None:
         return
@@ -488,7 +465,7 @@ def step(pipe: Any, transformer: Any, **inputs: Any) -> Any:
     try:
         return transformer(**inputs)
     except StepSplitError as exc:
-        # run this step again on one card, outside the handler: its traceback holds the failed step's tensors
+        # Retry outside the handler: its traceback holds the failed step's tensors.
         why = str(exc)
     logger.warning(
         "diffusion.minimax_h3_image: h3_split failed (%s): this and later steps run on one card",

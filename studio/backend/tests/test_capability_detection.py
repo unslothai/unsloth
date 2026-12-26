@@ -34,8 +34,6 @@ def _write_model_dir(
     cfg,
     with_evil_module = False,
 ):
-    """Write a local model dir, optionally with an auto_map module that writes a sentinel
-    on import so accidental code execution during detection shows up on disk."""
     (tmp_path / "config.json").write_text(json.dumps(cfg))
     if with_evil_module:
         sentinel = tmp_path / "PWNED_SENTINEL"
@@ -245,8 +243,7 @@ def test_gpu_estimate_probe_is_code_free():
 
 
 def test_models_route_source_has_no_remote_code_probe():
-    # The metadata probe must never build a trust_remote_code=True loader; referencing
-    # the static consent scanner or the requires_trust_remote_code flag is fine.
+    # The metadata probe must never build a trust_remote_code=True loader.
     import inspect
     import routes.models as models_route
 

@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The per-load ``int8_attention`` toggle (auto / on / off) and MiniMax-H3 video's raced INT8 attention default (CPU):
-precedence of the per-load value over the env switch over the family default, the policy resolved once per load,
-``off`` on every route, ``on`` like the request by name, an explicit attention pick kept in Auto, H3 video's own
-race sizes and token floor, the H3 install order and status, the H3 sink mode, FlashInfer standing aside, the
-resolved record, the deferred speed profile, and old clients that send nothing."""
-
 from __future__ import annotations
 
 import inspect
@@ -26,14 +20,11 @@ ENV = I8.INT8_ATTENTION_ENV
 
 @pytest.fixture(autouse = True)
 def _clean_env(monkeypatch):
-    # pythonpath puts the test's own tree first: a base arm must not import head code (or the reverse)
+    # A base arm must not import head code, or the reverse.
     assert Path(I8.__file__).resolve().is_relative_to(BACKEND_DIR)
     assert Path(D.__file__).resolve().is_relative_to(BACKEND_DIR)
     assert Path(A.__file__).resolve().is_relative_to(BACKEND_DIR)
     monkeypatch.delenv(ENV, raising = False)
-
-
-# ---------------------------------------------------------------- policy and precedence
 
 
 @pytest.mark.parametrize(
@@ -58,7 +49,6 @@ def test_precedence_matrix(monkeypatch, env, request_value, expected):
         monkeypatch.setenv(ENV, env)
     assert I8.mode(request_value) == expected
     assert I8.resolve_policy(request_value).mode == expected
-    # no override: the env switch alone, as before
     assert I8.mode() == {"0": "off", "1": "force", None: "auto"}[env]
 
 
@@ -75,7 +65,6 @@ def test_policy_is_resolved_once(monkeypatch):
     policy = I8.resolve_policy(None)
     assert policy.mode == "auto" and policy.source == "default"
     monkeypatch.setenv(ENV, "1")
-    # a later env change does not reach a policy already resolved for a load
     assert I8.mode(policy) == "auto"
     assert I8.resolve_policy(policy) is policy
     assert I8.resolve_policy(None).source == "env"
@@ -83,7 +72,7 @@ def test_policy_is_resolved_once(monkeypatch):
 
 
 def test_per_load_on_is_not_the_env_force(monkeypatch):
-    # the env switch 1 alone skips the Triton stand-in's race; a per-load On races it like the name does
+    # Env 1 skips the Triton stand-in's race; a per-load On still races it.
     assert not I8.env_forced("on")
     monkeypatch.setenv(ENV, "1")
     assert I8.env_forced(None)
@@ -97,9 +86,6 @@ def test_status_reports_the_load_policy(monkeypatch):
     st = I8.status(None, I8.resolve_policy("off"))
     assert st["mode"] == "off" and st["requested"] == "off" and st["source"] == "load"
     assert I8.status()["mode"] == "force"
-
-
-# ---------------------------------------------------------------- off / on on every route
 
 
 def _pipe_with_transformer():
@@ -130,7 +116,6 @@ def test_on_beats_env_off_like_the_request_by_name(monkeypatch):
     monkeypatch.setattr(I8, "install_int8_attention", lambda t, **k: called.append(k) or 3)
     target = types.SimpleNamespace(device = "cuda", torch_device = "cuda:1", dtype = torch.bfloat16)
     pipe = _pipe_with_transformer()
-    # env 0 alone: nothing, even by name
     assert I8.install_requested(pipe, "unsloth_int8", target) == 0
     assert I8.install_requested(pipe, None, target, policy = "on") == 3
     assert called[-1]["force"] is True and called[-1]["device"] == "cuda:1"
@@ -141,9 +126,6 @@ def test_install_returns_zero_with_off_policy_before_touching_the_card(monkeypat
     monkeypatch.setenv(ENV, "1")
     t = torch.nn.Linear(2, 2)
     assert I8._install(t, "cuda:0", torch.bfloat16, None, None, True, None, None, "off") == 0
-
-
-# ---------------------------------------------------------------- explicit attention pick in Auto
 
 
 def _route_recorder(monkeypatch, engaged):
@@ -178,10 +160,8 @@ def test_auto_keeps_an_explicit_attention_pick(monkeypatch, requested, engaged):
     target = types.SimpleNamespace(device = "cuda", dtype = torch.bfloat16)
     out = A.apply_attention_backend(object(), engaged, target = target, requested = requested)
     assert out == engaged
-    # neither the strided race nor the dispatch race runs over the user's pick
     assert calls["dispatch"] == 0 and calls["auto"] == 0
     assert calls["removed"] == 1
-    # an attention pick left to Studio still races both routes
     A.apply_attention_backend(object(), engaged, target = target, requested = None)
     assert calls["dispatch"] == 1
     assert calls["auto"] == (1 if engaged is None or engaged.startswith("_native") else 0)
@@ -196,9 +176,6 @@ def test_on_layers_the_kernel_over_an_explicit_pick(monkeypatch, requested, enga
     )
     assert calls["dispatch"] == 1
     assert I8.resolve_policy(calls["policy"]).mode == "force"
-
-
-# ---------------------------------------------------------------- H3 video Auto: its own race
 
 
 class MiniMaxH3Transformer3DModel(torch.nn.Module):
@@ -225,14 +202,13 @@ def _family_floor(
     impl: str = "cuda",
     ok: bool = True,
 ):
-    """Run install_family_auto with the card check and the race faked; returns (floor result, raced sizes)."""
     raced = []
     monkeypatch.setattr(I8, "_is_rocm", lambda: False)
     monkeypatch.setattr(I8, "implementation", lambda index, hd: impl)
     real_verdict = I8.verdict
 
     def fake_verdict(*args, **kwargs):
-        # Bound against the real verdict, so a parameter added there cannot turn into a TypeError here.
+        # Binding to the real signature keeps a new parameter from raising TypeError.
         bound = inspect.signature(real_verdict).bind(*args, **kwargs)
         bound.apply_defaults()
         return {"ok": ok, "impl": impl, "timed": bound.arguments["timed"]}
@@ -263,10 +239,10 @@ def _family_floor(
 def test_h3_auto_engages_where_it_wins_the_long_race(monkeypatch):
     n, got, raced = _family_floor(monkeypatch, {16384: True, 8192: False})
     assert n == 40
-    # raced at H3's lengths, never at the 4096-token card race that rejects A100
+    # H3's lengths, never the 4096-token card race that rejects A100.
     assert raced == [16384, 8192]
     found, floor = got["floor"]
-    assert found["timed"] is False  # the accuracy check alone, untimed
+    assert found["timed"] is False
     # the floor keeps the token refiner (20-200 tokens) on the incumbent
     assert floor >= D.MIN_TOKENS and floor == (16384 + 8192) // 2
     assert got["kwargs"]["device"] == "cuda:2"
@@ -314,9 +290,6 @@ def test_long_verdict_takes_family_sizes(monkeypatch):
     assert raced == list(D.LONG_RACE_TOKENS)
 
 
-# ---------------------------------------------------------------- H3 video load block (source order)
-
-
 def _h3_block() -> str:
     src = (BACKEND_DIR / "core" / "inference" / "video.py").read_text(encoding = "utf-8")
     start = src.index("h3_attn_backend = select_attention_backend(")
@@ -326,21 +299,19 @@ def _h3_block() -> str:
 
 def test_h3_block_installs_strided_then_int8_then_reports_it():
     block = _h3_block()
-    # the stock processors' routes never take the kernel first (that would cost the fused q/k norm + RoPE)
+    # Stock processors must not take the kernel first: it costs fused q/k norm + RoPE.
     assert 'int8_policy = int8_attention.Int8Policy(request = "off"' in block
     strided = block.index("install_strided_attention(")
     assert strided < block.index("int8_attention.install_int8_attention(")
     assert strided < block.index("int8_attention.install_family_auto(")
-    # status names the kernel when it engaged
     assert "attention_engaged = int8_attention.BACKEND" in block
-    # the probe keys on the load's real card
     assert "device = h3_torch_device" in block
     assert 'getattr(umem_target, "torch_device", None)' in block
 
 
 def test_h3_block_auto_is_gated_to_the_evidenced_configuration():
     block = _h3_block()
-    # the decision itself is h3_int8_load_gate (behaviour in test_h3_int8_auto_arch.py); these are its inputs
+    # The decision is h3_int8_load_gate; these are its inputs.
     auto = block[
         block.index("h3_int8_gate = h3_int8_load_gate(") : block.index("h3_torch_device =")
     ]
@@ -361,9 +332,6 @@ def test_h3_load_status_carries_int8_attention():
     assert '"int8_attention": int8_resolved_entry(' in h3
     assert "int8_annotate_resolved(resolved, int8_policy, speed_view)" in h3
     assert "int8_policy = int8_attention_policy(int8_policy)" in h3
-
-
-# ---------------------------------------------------------------- H3 strided processor sink mode, FlashInfer
 
 
 def test_h3_strided_processor_forwards_the_sink_mode(monkeypatch):
@@ -436,9 +404,6 @@ def test_flashinfer_stands_aside_for_an_engaged_int8_processor(monkeypatch):
     assert out["blocks"] == 0 and "INT8 attention" in out["reason"]
 
 
-# ---------------------------------------------------------------- resolved record
-
-
 class _Proc:
     _unsloth_int8 = False
 
@@ -493,9 +458,6 @@ def test_resolved_entry_explicit_off():
 def test_resolved_entry_counts_a_list_of_views():
     e = _record(None, [_pipe(1), _pipe(2)])
     assert e["modules"] == 3
-
-
-# ---------------------------------------------------------------- load plumbing: requests, begin_load, deferred profile
 
 
 def test_request_models_carry_the_field_and_old_clients_send_nothing():
