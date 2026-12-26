@@ -665,8 +665,7 @@ class NemoChonkDecoderLayer(GradientCheckpointingLayer):
     def _attention(self, x, attention_mask, *cache):
         if not isinstance(attention_mask, tuple):
             return self.self_attn(x, attention_mask, *cache)
-        # Only attention mixes tokens. Give the convolution, recurrent state and sparse
-        # attention the same independent, right-padded rows as in the ordinary path.
+        # Token mixers would leak across packed documents, so they get per-document padded rows.
         valid, slots = attention_mask
         padded = x.new_zeros(valid.numel(), x.size(-1)).index_copy_(0, slots, x[0])
         y = self.self_attn(padded.view(*valid.shape, -1), valid)
@@ -942,7 +941,7 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
         lengths = [length for _, _, length in segments]
         where, parts = [], []
         groups = relayout_groups(lengths, b * t)
-        # Budget for the widest intermediates (attention is still padded).
+        # Padded tokens even when compact: attention still holds them.
         report_relayout(self, lengths, groups)
         compact = (
             self.training
@@ -958,8 +957,6 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
                 index[j, :length] = torch.arange(
                     row * t + start, row * t + start + length, device = "cpu"
                 )
-            # Amortize the round trip through padded attention over at least 1/8 fewer
-            # stream and expert rows. Build the two index vectors once, on the host.
             if compact and 8 * sum(lengths[g] for g in group) <= 7 * index.numel():
                 slots = (index.view(-1) >= 0).nonzero().flatten()
                 source = index.view(-1).index_select(0, slots).to(flat.device)
