@@ -128,6 +128,30 @@ def test_row_name_in_a_button_is_kept():
     assert "| Price | 4 | 9 |" in html_to_markdown(html, main_content = True)
 
 
+@pytest.mark.parametrize("role", ["table", "grid", "treegrid"])
+def test_sortable_aria_headers_keep_names_but_data_cells_drop_buttons(role):
+    html = (
+        f'<main>{_PROSE}<div role="{role}"><div role="row">'
+        '<div role="columnheader">Item</div><div role="columnheader"><button>Price</button></div>'
+        '</div><div role="row"><div role="rowheader"><button>Bolt</button></div>'
+        '<div role="cell">4 <button>Buy</button></div></div></div></main>'
+    )
+    out = _render_page(("html", "https://example.com/parts", html), 20000)
+    assert "| Item | Price |\n| --- | --- |\n| Bolt | 4 |" in out
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        "<table><tr><td><button>Buy</button></td></tr></table>",
+        '<div role="grid"><div role="row"><div role="gridcell"><button>Buy</button></div></div></div>',
+    ],
+)
+def test_inner_table_action_cannot_name_outer_header(inner):
+    html = _parts_table(f"<th>Name</th><th>{inner}<button>Price</button></th><th>Weight</th>")
+    assert "| Name | Price | Weight |" in html_to_markdown(html)
+
+
 @pytest.mark.parametrize(
     "price",
     [
@@ -154,6 +178,8 @@ def test_table_buttons_that_are_not_a_heading_stay_out(price, main_content):
         ("<svg><title>Weight</title></svg><button>Sort</button>", "Weight Sort"),
         ('<button>Weight<img src="up.svg" alt="ascending"></button>', "Weight"),
         ('<button>Weight<svg aria-label="ascending"></svg></button>', "Weight"),
+        ('<button>Weight <i role="img" aria-label="ascending"></i></button>', "Weight"),
+        ('<i role="img" aria-label="Weight"></i><button>Sort</button>', "Weight Sort"),
         ('<img src="dot.svg" alt=""><button>Weight</button>', "Weight"),
         ("<svg></svg><button>Weight</button>", "Weight"),
         ("<svg></svg>Weight", "Weight"),

@@ -834,8 +834,12 @@ class _TitleButtonScan:
         index = len(self._open) - 1
         if hidden or (tag in _SKIP_TAGS and tag != "button"):
             self._muted.append(index)
-        if tag in _HEADING_TAGS or tag == "th" or aria_heading:
+        part = _aria_table_part(attr_dict) if "role" in attr_dict else None
+        if tag in _HEADING_TAGS or tag == "th" or aria_heading or part == "th":
             self._headings.append([index, None, False, self._text_seq])
+        elif self._headings and (tag == "table" or part == "table"):
+            # A nested table cannot supply a button to the enclosing heading.
+            self._headings.append([index, None, False, None])
         elif tag == "button" and self._button_at is None:
             self._button_at = index
             frame = self._headings[-1] if self._headings else None
@@ -1193,7 +1197,7 @@ class _MarkdownRenderer(HTMLParser):
         self._row_link: str | None = None
         self._current_row: list[str] = []
         self._cell_parts: list[str] = []
-        # None stands for a kept button, so that its text and the icons join in the order of the page
+        # None marks the button's position among sibling icons.
         self._cell_icons: list[list[str] | None] = []
         self._cell_marks: int = 0
         self._svg_title: list[str] | None = None
@@ -1440,7 +1444,6 @@ class _MarkdownRenderer(HTMLParser):
             return
         self._in_cell = False
         cell_text = "".join(self._cell_parts).strip().replace("\n", " ")
-        # An empty <i role="img"> leaves only emphasis markers; keep any literal * footnote.
         named_by_button = None in self._cell_icons
         if self._cell_icons and (named_by_button or not cell_text.strip("*")):
             labels = (
@@ -2162,12 +2165,11 @@ class _MarkdownRenderer(HTMLParser):
 
         if self._in_cell and title_button and not self._heading_marks:
             self._cell_icons.append(None)
-        elif (
-            self._in_cell
-            and (tag == "img" or _has_role(attr_dict, "img"))
-            and not self._open_at.get("button")
-        ):
-            self._cell_icons.append([attr_dict.get("aria-label") or attr_dict.get("alt") or ""])
+        elif self._in_cell and (tag == "img" or _has_role(attr_dict, "img")):
+            if not self._open_at.get("button"):
+                self._cell_icons.append([attr_dict.get("aria-label") or attr_dict.get("alt") or ""])
+            if tag in _INLINE_EMPHASIS and not part:
+                part = "span"  # An icon such as <i role="img"> adds no emphasis marks.
 
         anchor_href = None
         if part:
