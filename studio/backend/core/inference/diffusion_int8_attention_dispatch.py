@@ -663,6 +663,16 @@ def install(
         return 0
 
 
+def _incumbent_call(original: Any, backend: Any) -> Any:
+    """The incumbent as the processor runs it (a strided cuDNN pin races without diffusers' copies)."""
+
+    def run(q: Any, k: Any, v: Any) -> Any:
+        out = _Q21.maybe_strided(backend, (q, k, v), {"backend": backend})
+        return out if out is not None else original(q, k, v, backend = backend)
+
+    return run
+
+
 def _race_wins(
     device: Any, dtype: Any, heads: int, head_dim: int, incumbent: Any, name: str, tokens: int
 ) -> bool:
@@ -897,11 +907,7 @@ def settles_without_flash(
         if not geometries or _secondary_cards(index, dits):
             return False
         I8.int8_attention_op()
-        original = original_dispatch()
-
-        def native(q: Any, k: Any, v: Any) -> Any:
-            return original(q, k, v, backend = "native")
-
+        native = _incumbent_call(original_dispatch(), "native")
         for heads, head_dim in sorted(geometries):
             if I8.implementation(index, head_dim) is None:
                 return False
@@ -1140,17 +1146,7 @@ def _install(
         if head_dim is None:
             continue
         incumbent = proc._attention_backend
-
-        def run(
-            q: Any,
-            k: Any,
-            v: Any,
-            backend: Any = incumbent,
-        ) -> Any:
-            # the incumbent as the processor runs it (a strided cuDNN pin races without diffusers' copies)
-            out = _Q21.maybe_strided(backend, (q, k, v), {"backend": backend})
-            return out if out is not None else original(q, k, v, backend = backend)
-
+        run = _incumbent_call(original, incumbent)
         floors: dict = {}
         impl = None
         for card in cards:
