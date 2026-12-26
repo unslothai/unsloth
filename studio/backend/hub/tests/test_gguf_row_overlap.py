@@ -42,6 +42,16 @@ def test_a_folder_listed_through_a_link_contains_what_is_below_it(tmp_path, monk
     assert gguf.suppress_grouped_gguf_file_rows([child, parent, child]) == [parent]
 
 
+def test_hardlinks_are_one_physical_model(tmp_path):
+    original = tmp_path / "kokoro-82m-q8_0.gguf"
+    original.write_bytes(b"GGUF")
+    link = tmp_path / "aliases" / "kokoro-82m-q8_0.gguf"
+    link.parent.mkdir()
+    os.link(original, link)
+    identity = gguf.local_path_physical_identity
+    assert identity(str(original)) == identity(str(link))
+
+
 def test_a_folder_behind_a_link_is_below_the_folder_with_the_link(tmp_path):
     parent = _model_rows(tmp_path / "model", "Q8_0")[0]
     (tmp_path / "outside" / "Q8_0").mkdir(parents = True)
