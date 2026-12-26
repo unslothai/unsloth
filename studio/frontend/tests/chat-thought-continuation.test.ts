@@ -336,3 +336,16 @@ test("Vertex shares Gemini's thought replay and resume in the adapter", () => {
     /const hasGeminiReplayContinuation = Boolean\(\s*continuation &&\s*isGeminiApiProviderType\(externalProvider\?\.providerType\)/,
   );
 });
+
+test("a resumed tool turn numbers its thoughts after the finished ones", () => {
+  const time = clock();
+  const tracker = createReasoningDurationTracker(time.now);
+  tracker.seedFinishedGroups(2, [4, 7, 9]);
+  tracker.seedThought({ duration: 9, open: true, textLength: 5 });
+  time.advance(1);
+  tracker.finishGroup();
+  tracker.startGroup();
+  time.advance(2);
+  tracker.finishGroup();
+  assert.deepEqual(tracker.metadata().reasoningDurations, [4, 7, 10, 2]);
+});

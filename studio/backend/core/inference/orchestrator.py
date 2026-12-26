@@ -3245,16 +3245,19 @@ class InferenceOrchestrator:
         width: int,
         height: int,
         timeout: float = 30.0,
+        screenshot: bool = True,
+        cancel_event = None,
     ) -> Optional[int]:
-        """Prompt tokens a screenshot of this size costs; None while busy or when the worker cannot count it."""
+        """Prompt tokens of a screenshot (else a photo) this size; None while busy or uncountable."""
         if getattr(self, "_managed_engine", None) is not None or self.active_model_name is None:
             return None
         generation, counts = self._image_token_counts
         if generation != self.load_generation:
             counts = {}
             self._image_token_counts = (self.load_generation, counts)
-        if (width, height) in counts:
-            return counts[(width, height)]
+        key = ((width, height), screenshot)
+        if key in counts:
+            return counts[key]
         if not self._gen_lock.acquire(blocking = False):
             return None
         try:
@@ -3276,10 +3279,16 @@ class InferenceOrchestrator:
                             "request_id": request_id,
                             "width": width,
                             "height": height,
+                            "screenshot": screenshot,
                         }
                     )
                     resp = self._await_reply(
-                        read_one, request_id, "image_tokens_response", "image tokens", timeout
+                        read_one,
+                        request_id,
+                        "image_tokens_response",
+                        "image tokens",
+                        timeout,
+                        cancel_event.is_set if cancel_event is not None else None,
                     )
                 finally:
                     release_mailbox()
@@ -3288,8 +3297,8 @@ class InferenceOrchestrator:
         if resp is None or resp.get("error"):
             return None
         tokens = resp.get("tokens")
-        counts[(width, height)] = tokens if type(tokens) is int else None
-        return counts[(width, height)]
+        counts[key] = tokens if type(tokens) is int else None
+        return counts[key]
 
     def compact_chat_context(
         self,
