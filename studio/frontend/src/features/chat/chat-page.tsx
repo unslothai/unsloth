@@ -189,6 +189,7 @@ import {
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactElement,
+  type RefObject,
   createContext,
   lazy,
   memo,
@@ -540,30 +541,37 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
 // Compare keeps the base view mounted but hidden; the overlay owns the browser then, so it runs once.
 const BrowserOverlaidContext = createContext(false);
 
-function BrowserOverlay({ allowFullView }: { allowFullView: boolean }): ReactElement {
-  const t = useT();
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const modalRef = useSurfaceRef(MODAL_SURFACE, dialogRef);
-  useDocumentFlag("data-browser-overlay-open", true);
+const BROWSER_DIALOG_CLASS =
+  "size-full overflow-hidden border-border bg-background outline-none sm:h-[min(92dvh,900px)] sm:w-[min(96vw,1200px)] sm:rounded-3xl sm:border sm:shadow-xl";
+
+function useBrowserModal(dialogRef: RefObject<HTMLDivElement | null>, open: boolean) {
+  useDocumentFlag("data-browser-overlay-open", open);
   useEffect(() => {
+    if (!open) return;
     const uncover = () => useBrowserStore.getState().closePanel();
     jumpListeners.add(uncover);
     return () => {
       jumpListeners.delete(uncover);
     };
-  }, []);
+  }, [open]);
   useEffect(() => {
+    if (!open) return;
+    const dialog = dialogRef.current;
     const previous = document.activeElement;
+    let placed: Element | null = null;
     const id = window.setTimeout(() => {
-      const dialog = dialogRef.current;
-      if (dialog && !dialog.contains(document.activeElement)) (focusableIn(dialog)[0] ?? dialog).focus();
+      if (!dialog || dialog.contains(document.activeElement)) return;
+      (focusableIn(dialog)[0] ?? dialog).focus();
+      placed = document.activeElement;
     }, 0);
     return () => {
       window.clearTimeout(id);
+      const { activeElement } = document;
+      if (activeElement !== placed && dialog?.contains(activeElement)) return;
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
     };
-  }, []);
-  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+  }, [dialogRef, open]);
+  return (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
       // Menus, fields and annotating handle their own Escape first.
       const target = event.target as HTMLElement;
@@ -588,6 +596,13 @@ function BrowserOverlay({ allowFullView }: { allowFullView: boolean }): ReactEle
       first.focus();
     }
   };
+}
+
+function BrowserOverlay({ allowFullView }: { allowFullView: boolean }): ReactElement {
+  const t = useT();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const modalRef = useSurfaceRef(MODAL_SURFACE, dialogRef);
+  const onKeyDown = useBrowserModal(dialogRef, true);
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 sm:p-4"
@@ -605,7 +620,7 @@ function BrowserOverlay({ allowFullView }: { allowFullView: boolean }): ReactEle
         aria-label={t("browser.title")}
         tabIndex={-1}
         onKeyDown={onKeyDown}
-        className="size-full overflow-hidden border-border bg-background outline-none sm:h-[min(92dvh,900px)] sm:w-[min(96vw,1200px)] sm:rounded-3xl sm:border sm:shadow-xl"
+        className={BROWSER_DIALOG_CLASS}
       >
         <Suspense fallback={null}>
           <BrowserPanel active={true} allowFullView={allowFullView} />
@@ -780,6 +795,7 @@ const SingleContent = memo(function SingleContent({
 }: {
   threadId?: string;
 }): ReactElement {
+  const t = useT();
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
   const isMobile = useIsMobile();
   const chatActive = useChatActive();
@@ -958,6 +974,10 @@ const SingleContent = memo(function SingleContent({
 
   // Width on header/notice only: on the root it would restyle the whole thread per resize.
   const contextSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const contextModalRef = useSurfaceRef(MODAL_SURFACE, contextSurfaceRef);
+  // Mounted in the same place as beside the chat, so narrowing the window never reloads the page.
+  const browserCovers = isMobile && chatActive && !browserOverlaid && browserOpen;
+  const onCoverKeyDown = useBrowserModal(contextSurfaceRef, browserCovers);
   useEffect(() => {
     const surface = contextSurfaceRef.current;
     const root = surface?.closest<HTMLElement>("[data-chat-content-root]");
@@ -1169,27 +1189,42 @@ const SingleContent = memo(function SingleContent({
             !showContextPanel && "pointer-events-none",
           )}
         >
+          {browserCovers ? (
+            <div
+              className="pointer-events-auto fixed inset-0 z-50 bg-background/80"
+              onMouseDown={() => useBrowserStore.getState().closePanel()}
+            />
+          ) : null}
           <div
-            ref={contextSurfaceRef}
+            ref={contextModalRef}
             data-artifact-surface-visible={
-              (IMMEDIATE_CONTEXT_PANEL ? showContextPanel : isArtifactSurfaceVisible)
+              browserCovers || (IMMEDIATE_CONTEXT_PANEL ? showContextPanel : isArtifactSurfaceVisible)
                 ? "true"
                 : "false"
             }
             {...{ "data-browser-floating": browserFloating ? "" : undefined }}
+            {...(browserCovers && {
+              role: "dialog",
+              "aria-modal": true,
+              "data-find-host": "",
+              "aria-label": t("browser.title"),
+              tabIndex: -1,
+              onKeyDown: onCoverKeyDown,
+            })}
             className={cn(
               "chat-artifact-pop-surface flex h-full min-h-0 min-w-0 flex-col overflow-visible",
               browserDocked && (chatOnRight ? "border-r" : "border-l"),
               browserDocked && "border-border/70",
+              browserCovers && cn(BROWSER_DIALOG_CLASS, "fixed inset-0 z-50 m-auto sm:max-w-[calc(100vw-2rem)]"),
               browserFloating && "chat-browser-floating",
-              holdsTypedPages && !showBrowserPanel && "hidden",
+              holdsTypedPages && !showBrowserPanel && !browserCovers && "hidden",
             )}
             // Easing off the closed state's scale would bounce the docked bar's buttons.
-            style={showBrowserPanel ? { transform: "none", transitionProperty: browserDocked ? "opacity" : undefined } : undefined}
+            style={showBrowserPanel || browserCovers ? { transform: "none", transitionProperty: browserCovers ? "none" : browserDocked ? "opacity" : undefined } : undefined}
           >
-            {showBrowserPanel || holdsTypedPages ? (
+            {showBrowserPanel || browserCovers || holdsTypedPages ? (
               <Suspense fallback={null}>
-                <BrowserPanel active={chatActive} open={showBrowserPanel} floating={browserFloating} floatable={true} />
+                <BrowserPanel active={chatActive} open={showBrowserPanel || browserCovers} floating={browserFloating} floatable={!isMobile} />
                 {browserFloating ? <FloatingResizeHandles /> : null}
               </Suspense>
             ) : null}
@@ -6079,7 +6114,9 @@ export function ChatPage({
         ) : null}
         <SideChatHost active={active} projectId={view.projectId} />
         </LibraryAttachmentTargetContext.Provider>
-        {showBrowserOverlay ? <BrowserOverlay allowFullView={!projectOverview} /> : null}
+        {showBrowserOverlay && !(isMobile && hasConversationLayout) ? (
+          <BrowserOverlay allowFullView={!projectOverview} />
+        ) : null}
         {active && isMobile && view.mode === "single" && editorPreviewOpen ? (
           <Sheet open onOpenChange={(open) => { if (!open) closeEditorPreview(); }}>
             <SheetContent

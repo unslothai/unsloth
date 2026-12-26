@@ -52,7 +52,9 @@ def _cancel(backend: Any, ticket: Any = None) -> None:
 def main() -> int:
     conn = _connect()
     from core.inference.diffusion import get_diffusion_backend
+    from utils.windows_power import full_speed_without_window
 
+    full_speed_without_window()
     backend = get_diffusion_backend()
     message = conn.recv()
     if not message or message[0] != "load":

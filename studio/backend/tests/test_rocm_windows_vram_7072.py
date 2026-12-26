@@ -30,6 +30,11 @@ def _shared_setup_2(monkeypatch):
     )
 
 
+@pytest.fixture(autouse = True)
+def _get_counter_only(monkeypatch):
+    monkeypatch.setenv(hw._WINDOWS_GPU_PDH_ENV, "0")
+
+
 GB = 1024**3
 MiB = 1024**2
 
