@@ -51,6 +51,8 @@ def _create_cli_trainer(model_name: str, hf_token: Optional[str]):
 
     ensure_studio_backend_path()
     with studio_backend_imports("unsloth train"):
+        from utils.subprocess_compat import run_without_science_packages
+        run_without_science_packages()
         from studio.backend.core.training.trainer import UnslothTrainer
 
     return UnslothTrainer()

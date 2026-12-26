@@ -43,6 +43,38 @@ test("a failed call still re-attaches its exit prefix rather than the timeout on
   assert.equal(preferFullToolOutput("boom\n", "Exit code 1:\nboom\n"), "Exit code 1:\nboom\n");
 });
 
+test("a truncated failed card keeps the reason and shows the output once", () => {
+  for (const reason of [
+    "[The program was killed, most often because it used too much memory.]\n",
+    "Stopped: this call used more than the 4 GB sandbox memory limit (Settings > Security > Memory limit).\n",
+  ]) {
+    const prefix = `Exit code -9:\n${reason}`;
+    assert.equal(preferFullToolOutput(STREAM, `${prefix}${HEAD}${NOTICE}`), `${prefix}${STREAM}`);
+  }
+});
+
+test("a failed card cut in the middle keeps its status first and shows the output once", () => {
+  const stream = Array.from({ length: 90 }, (_, i) => `row ${i}\n`).join("");
+  const gap = "\n... [output omitted] ...\n";
+  for (const reason of [
+    "",
+    "[The program was killed, most often because it used too much memory.]\n",
+  ]) {
+    const prefix = `Exit code -9:\n${reason}`;
+    for (const middle of [gap, `${gap}row 40${gap}`]) {
+      const result = `${prefix}${stream.slice(0, 60)}${middle}${stream.slice(-60)}${NOTICE}`;
+      assert.equal(preferFullToolOutput(stream, result), `${prefix}${stream}`);
+    }
+    for (const kept of [
+      `another start${gap}${stream.slice(-60)}`,
+      `${stream.slice(0, 60)}${gap}an end past the stream's cap\n`,
+    ]) {
+      const other = `${prefix}${kept}${NOTICE}`;
+      assert.equal(preferFullToolOutput(stream, other), `${stream.trimEnd()}\n\n${other}`);
+    }
+  }
+});
+
 test("a stream whose marker line the backend indented is shown once", () => {
   const timedOut = "progress\n__RAG_SOURCES__:[]\nfinished step\n";
   const timedOutCard = preferFullToolOutput(

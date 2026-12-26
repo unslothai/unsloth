@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""MoE families over two pipeline stages with gradient checkpointing match one process (CPU gloo, tiny checkpoints)."""
-
 import json
 import os
 import sys
@@ -138,9 +136,7 @@ def test_pp2_moe_family_matches_one_process(family, case, tmp_path):
     aux = family.startswith("qwen")  # the others have no router loss, or train with it off
     extra = {"TEST_LONGEST_FIRST": "1", "TEST_WRAPPER": str(int(aux or family == "gemma4"))}
     if family == "gemma4" and not four:
-        extra["TEST_DTYPE"] = (
-            "float64"  # float32 rounding grows over the steps: 5e-4 in the loss on some CPUs
-        )
+        extra["TEST_DTYPE"] = "float64"  # float32 rounding grows over the steps on some CPUs.
     [one] = _train(str(tmp_path), "one", 1, path, CASES[case], aux, **extra)
     for compiled in (False, True) if torch.__version__ >= "2.13" else (False,):
         if compiled:
@@ -155,7 +151,7 @@ def test_pp2_moe_family_matches_one_process(family, case, tmp_path):
                 for b in res["blocks"].values():
                     assert not b["fallback"] + b["recompile_limit"] + b["compile_error"], b
             assert res["loss"] == pytest.approx(one["loss"], abs = 1e-3 if four else 5e-5)
-        # After step 0, Adam-amplified float32 rounding separates the weights (Gemma 4: 20x less in float64).
+        # After step 0, Adam amplifies float32 rounding and the weights drift apart.
         for step, want in one["grads"].items():
             limit = 5e-3 if step else 2e-3 if four else 1e-5
             _close({**two[0]["grads"][step], **two[1]["grads"][step]}, want, limit)
@@ -205,7 +201,7 @@ def test_pp2_moe_family_packed_rows_match_one_process(family, mode, tmp_path):
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_pp2_moe_family_with_a_loss_of_the_trainer_matches_one_process(family, tmp_path):
-    """label_smoothing_factor: the last stage runs the trainer's own step (pp_driver), not the schedule."""
+    """label_smoothing_factor makes the last stage run the trainer's own step (pp_driver)."""
     pytest.importorskip("torch.distributed.pipelining")
     pytest.importorskip("transformers.models." + {"nemochonk": "nemotron_h"}.get(family, family))
     path = str(tmp_path / "model")
