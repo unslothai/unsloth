@@ -177,6 +177,22 @@ def test_residual_initialised_adapters_are_not_sampled():
     assert ratios is not None and len(ratios) == 1
 
 
+def test_a_packed_nvfp4_base_is_left_out_without_a_message():
+    """Its state has no bitsandbytes fields: the estimate failed on it and printed the AttributeError."""
+    M, model, said = _load(), _tiny_lora(0.005), []
+
+    class State:
+        __slots__ = ("scale", "global_scale", "shape", "dtype")
+
+    for module in model.modules():
+        if hasattr(module, "base_layer"):
+            weight = torch.nn.Parameter(torch.zeros(4, 4, dtype = torch.uint8), requires_grad = False)
+            weight.quant_state = State()
+            module.base_layer.weight = weight
+    assert M.report_lora_quant_survival(model, "NVFP4A16", log = said.append) is None
+    assert said == []
+
+
 def test_float16_merge_is_measured_after_the_bfloat16_reload():
     # 1.0615234375 + 0.001953125 crosses an fp8 boundary in float16, but both reload as bf16 1.0625.
     M = _load()
