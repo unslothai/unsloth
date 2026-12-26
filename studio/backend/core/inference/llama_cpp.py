@@ -12854,6 +12854,7 @@ def _vulkan_launch_is_nvidia_only(
 # Lookup table on disk: read prompt rows ahead; whole table once when idle, if table + 4 GiB RAM is available.
 _LAZY_LOOKAHEAD_ENV = "LLAMA_LAZY_LOOKAHEAD"
 _LAZY_READ_ONCE_ENV = "LLAMA_LAZY_READ_ONCE"
+_LAZY_READ_ONCE_SPARE_MIB = 4096
 _LAZY_TABLE_READ_SWITCH_ENV = "UNSLOTH_LOOKUP_TABLE_READ_AHEAD"
 
 
@@ -15438,7 +15439,12 @@ class _PinOptIn:
     markers: tuple = ()
     hip_archs: frozenset = frozenset()
     cuda_sms: frozenset = frozenset()
+    # host link (GB/s) of the launch's single NVIDIA GPU, by its highest PCIe generation (the current one drops at idle) and its lanes;
+    # unknown = off
     min_link_gbps: Optional[float] = None
+    max_link_gbps: Optional[float] = None
+    # only while the per-layer lookup table lies in RAM
+    table_in_ram: bool = False
     # byte strings none of the globs libraries may contain; =on never lifts it
     absent: tuple = ()
 
@@ -16648,6 +16654,34 @@ def _qwen4_16gb_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+# PCIe 3 x8 and 4 x4 (7.88 GB/s by the table of lanes, 6 to 7 measured) and every slower link. PCIe 3 x16 and 4 x8 have 15.75.
+_SLOW_LINK_MAX_GBPS = 9.0
+# 12288: with 16384 the drafter's rows of a pass are 512 MiB when the cache takes its loan back, and 175 MiB stay free.
+# The last two only ever with one pass: its own defaults (1 and 400) cut some prompts elsewhere, so replies changed, and left 223 MiB free.
+_ONE_PASS_SETS = (
+    ("LLAMA_SERVER_CKPT_INCALL", "1"),
+    ("LLAMA_MOE_PROMPT_LEND", "1"),
+    ("LLAMA_MOE_LAYER_MAJOR_BATCH", "12288"),
+    ("LLAMA_BATCH_CUTS_BALANCE", "0"),
+    ("LLAMA_MOE_PROMPT_LEND_FLOOR_MIB", "480"),
+)
+
+
+def _qwen4_one_pass_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The 16 GB launch whose long prompts were timed in one pass: UD-Q4_K_XL, micro-batches of 1024, MTP, experts in RAM."""
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1024"
+        and _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) is None
+        and _moe_cache_on(cmd, env)
+        and _argv_loads_pinned(cmd, env)
+        and _extra_args_requests_mtp(cmd, env)
+        and _moe_switch(_MOE_GROUPS_ENV) != "off"
+        and not any(k in env for k in ("LLAMA_ARG_BATCH", *(k for k, _ in _ONE_PASS_SETS)))
+    )
+
+
 def _moe_cache_near_compute(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return env.get(_KV_LEND_KEEP_ENV, "0").strip() in ("", "0")
 
@@ -17550,6 +17584,24 @@ _PIN_OPT_INS = (
         free_mib = _KV_LEND_FREE_MIB_16,
         hip_archs = frozenset({"gfx1200"}),
     ),
+    # unslothai/llama.cpp#896: a prompt of 6144 tokens or more ("auto") uploads the experts outside the cache once, in memory the
+    # cache lends, not once per 4096 tokens. RTX 5060 Ti behind PCIe 3 x8: 1.31x at 6.3K, 1.72x at 8K, 1.37x at 16K, 1.63x at 32K,
+    # 1.60x with a full context, writing 0.995x, same replies, 305 MiB free (287 without). RTX 40 is only timed in a PC with 32 GB.
+    _PinOptIn(
+        "LLAMA_PROMPT_ONE_PASS_MIN",
+        "UNSLOTH_MOE_PROMPT_ONE_PASS",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_one_pass_prompts,
+        host = _x86_64_linux,
+        value = "auto",
+        free_mib = _KV_LEND_FREE_MIB_16,
+        sets = _ONE_PASS_SETS,
+        cuda_sms = frozenset({120}),
+        max_link_gbps = _SLOW_LINK_MAX_GBPS,
+        # A pass wants the table's rows of 12288 tokens at once. With the table on disk new prompts of 16K were level (0.89x to 1.38x).
+        table_in_ram = True,
+    ),
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN",
         "UNSLOTH_MOE_PROMPT_CHAIN",
@@ -18277,6 +18329,7 @@ def _pin_opt_in_env(
     hip_arch: Union[Optional[str], Callable[[], Optional[str]]] = None,
     cuda_sm: Union[Optional[int], Callable[[], Optional[int]]] = None,
     link_gbps: Union[Optional[float], Callable[[], Optional[float]]] = None,
+    table_in_ram: Union[bool, Callable[[], bool]] = False,
 ) -> list:
     binary = binary or (cmd[0] if cmd else None)
     if not architecture or not binary:
@@ -18344,9 +18397,13 @@ def _pin_opt_in_env(
                 sm = cuda_sm() if callable(cuda_sm) else cuda_sm
                 if sm not in row.cuda_sms:
                     continue
-            if switch != "on" and row.min_link_gbps is not None:
+            if switch != "on" and (row.min_link_gbps or row.max_link_gbps):
                 link = link_gbps() if callable(link_gbps) else link_gbps
-                if link is None or link < row.min_link_gbps:
+                lo, hi = row.min_link_gbps or 0.0, row.max_link_gbps or math.inf
+                if link is None or not lo <= link <= hi:
+                    continue
+            if switch != "on" and row.table_in_ram:
+                if not (table_in_ram() if callable(table_in_ram) else table_in_ram):
                     continue
             if row.cpu_only and not (_args_keep_target_on_cpu(cmd, env) or _weights_on_cpu()):
                 continue
@@ -42539,6 +42596,19 @@ class LlamaCppBackend:
         )
         return kept if moved else None
 
+    def _lookup_table_in_ram(self, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+        """Whether the per-layer lookup table is in RAM: loaded with the rest, or read once after the load beside the pinned experts."""
+        if _effective_lazy_mode(cmd, env) == "off":
+            return True
+        scan = self._gguf_tensor_scan(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+        available = self._host_ram_budget_mib()
+        if scan is None or available is None or env.get(_LAZY_READ_ONCE_ENV) != "1":
+            return False
+        architecture, named, experts = scan
+        table = _lazy_read_bytes(architecture, named, "auto")
+        spare = (_LAZY_READ_ONCE_SPARE_MIB + _HOST_RAM_HEADROOM_MIB) * 1024 * 1024
+        return available * 1024 * 1024 >= experts + table + spare
+
     def _pin_opt_in_spawn_env(
         self,
         cmd: Sequence[str],
@@ -42628,6 +42698,7 @@ class LlamaCppBackend:
             hip_arch = _pin_hip_arch,
             cuda_sm = _pin_cuda_sm,
             link_gbps = _pin_link_gbps,
+            table_in_ram = lambda: self._lookup_table_in_ram(cmd, env),
         )
         row = _measured_reserve(cmd, _env, _arch, getattr(self, "_detected_gpu_total_mib", None))
         floor = row.grow_floor if row is not None else None
