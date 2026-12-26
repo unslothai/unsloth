@@ -374,13 +374,11 @@ def prepare_mistral_format_checkpoint(
         if os.path.isabs(norm) or os.path.splitdrive(norm)[0] or norm.split(os.sep)[0] == os.pardir:
             return None
 
-    shard_paths = {}
     if os.path.isdir(model_name):
-        for shard in shards:
-            shard_paths[shard] = os.path.abspath(os.path.join(model_name, shard))
+        checkpoint_root = os.path.abspath(model_name)
     else:
         from huggingface_hub import snapshot_download
-        snapshot = snapshot_download(
+        checkpoint_root = snapshot_download(
             model_name,
             revision = revision,
             token = token,
@@ -388,8 +386,7 @@ def prepare_mistral_format_checkpoint(
             cache_dir = cache_dir,
             allow_patterns = shards + ["params.json", *list(_TOKENIZER_FILES)],
         )
-        for shard in shards:
-            shard_paths[shard] = os.path.join(snapshot, shard)
+    shard_paths = {shard: os.path.join(checkpoint_root, shard) for shard in shards}
     if not all(os.path.isfile(p) for p in shard_paths.values()):
         return None
 
@@ -433,8 +430,9 @@ def prepare_mistral_format_checkpoint(
     for name in _TOKENIZER_FILES:
         src = os.path.join(source_dir, name)
         if not os.path.isfile(src):
-            src = _fetch(model_name, name, token, revision, local_files_only, cache_dir)
-        if src and os.path.isfile(src):
+            # The shards may sit in a subfolder. snapshot_download already asked the Hub for every name.
+            src = os.path.join(checkpoint_root, name)
+        if os.path.isfile(src):
             import shutil
             shutil.copyfile(src, tmp(name))
             os.replace(tmp(name), os.path.join(view, name))

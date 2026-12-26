@@ -886,6 +886,45 @@ def test_view_downloads_honour_cache_dir(tmp_path, monkeypatch):
     assert seen == [str(tmp_path)]
 
 
+@pytest.mark.parametrize("shard", ["consolidated.safetensors", "weights/part-1.safetensors"])
+def test_tokenizer_files_are_not_asked_for_after_the_snapshot(
+    tmp_path, hub_cache, monkeypatch, shard
+):
+    import huggingface_hub
+
+    root = tmp_path / "snapshot"
+    (root / shard).parent.mkdir(parents = True)
+    (root / shard).write_bytes(b"weights")
+    (root / "params.json").write_text("{}")
+    (root / "consolidated.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"w": shard}})
+    )
+    (root / "tokenizer.json").write_text("the tokenizer")
+    asked = []
+
+    def hf_hub_download(repo, name, **kwargs):
+        asked.append(name)
+        if not (root / name).is_file():
+            raise FileNotFoundError(name)
+        return str(root / name)
+
+    listed = []
+
+    def snapshot_download(repo, **kwargs):
+        listed.append((kwargs["token"], kwargs["revision"], kwargs["local_files_only"]))
+        assert set(mf._TOKENIZER_FILES) <= set(kwargs["allow_patterns"])
+        return str(root)
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", hf_hub_download)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot_download)
+    monkeypatch.setattr(mf, "mistral_params_to_mistral4_config", lambda params: {"a": 1})
+    view = mf.prepare_mistral_format_checkpoint("org/repo", token = "tok", revision = "r1")
+    with open(os.path.join(view, "tokenizer.json")) as f:
+        assert f.read() == "the tokenizer"
+    assert listed == [("tok", "r1", False)]
+    assert asked == ["params.json", "consolidated.safetensors.index.json"]
+
+
 def test_adapter_retry_on_a_view_base_refuses_fast_inference(tmp_path, monkeypatch):
     # vLLM cannot read a view either, so no retry with a new path.
     monkeypatch.setattr(mf, "_mistral_format_conversions", _null_context)
