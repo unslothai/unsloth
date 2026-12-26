@@ -168,11 +168,20 @@ def test_unwrap_model_still_unwraps_every_wrapper():
     model, lone = Net(), object()
     assert unwrap(lone, model) is model
     model.layers.__dict__["_modules"] = Counted(model.layers._modules)
-    assert unwrap(lone, model) is model and walks(unwrap, lone, model) == 0, TOO_MANY
+    # The two forms a GRPO step uses.
+    for call in (unwrap, lambda *a: unwrap(*a, keep_fp32_wrapper = False)):
+        assert call(lone, model) is model and walks(call, lone, model) == 0, TOO_MANY
     assert unwrap(lone, nn.DataParallel(model)) is model
     compiled = torch.compile(model)
     assert unwrap(lone, compiled) is compiled
     assert unwrap(lone, compiled, keep_torch_compile = False) is model
+    mixed = Net()  # as accelerate's prepare() leaves it under mixed precision
+    plain_forward = mixed._original_forward = mixed.forward
+    mixed.forward = lambda x: x
+    mixed.forward.__wrapped__ = plain_forward
+    assert unwrap(lone, mixed) is mixed and "_original_forward" in mixed.__dict__
+    assert unwrap(lone, mixed, keep_fp32_wrapper = False) is mixed
+    assert mixed.forward == plain_forward and "_original_forward" not in mixed.__dict__
     regions = Net()  # as accelerate's compile_regions leaves it
     regions.layers[1].proj = torch.compile(regions.layers[1].proj)
     regions.__dict__["_orig_mod"] = model

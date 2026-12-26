@@ -11228,13 +11228,20 @@ def _fix_accelerate_unwrap_of_plain_models(torch):
 
     @functools.wraps(original)
     def unwrap_model(self, model, *args, **kwargs):
+        keep_fp32 = kwargs.get("keep_fp32_wrapper", args[0] if args else True)
         if (
-            not args
-            and not kwargs
+            len(args) <= 2
+            and kwargs.keys() <= {"keep_fp32_wrapper", "keep_torch_compile"}
             and isinstance(model, torch.nn.Module)
             # What accelerate unwraps: DDP, DataParallel, DeepSpeed; FSDP; torch.compile and compiled regions.
             and not {"module", "_fsdp_wrapped_module", "_orig_mod"} & model._modules.keys()
             and "_orig_mod" not in model.__dict__
+            # All that keep_fp32_wrapper = False undoes: the mixed precision forward and Transformer Engine layers.
+            and (
+                keep_fp32
+                or "_original_forward" not in model.__dict__
+                and not getattr(model, "_converted_to_transformer_engine", False)
+            )
         ):
             return model
         return original(self, model, *args, **kwargs)
