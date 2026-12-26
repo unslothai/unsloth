@@ -4,8 +4,11 @@
 """AMD graphics that share the RAM, on a PC size where Windows' limit is assumed, not measured: the first start stays as
 it is, and only an abort like the one past the measured limit brings the assumed one. The crash is simulated."""
 
+import json
+import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from unittest.mock import patch
 
@@ -58,14 +61,20 @@ def pc(tmp_path, monkeypatch):
             return real_net(self, *args, **kwargs)
 
     monkeypatch.setattr(B, "_net_of_windows_amd_others", net)
+    driver = {"driver_version": "32.0.31007.1017"}
+    monkeypatch.setattr(hw, "_windows_amd_adapter_records_or_none", lambda *a: {1: dict(driver)})
 
     def load(
         outcomes = (),
         *,
         size_mib = 40_000,
+        cancel_event = None,
         **settings,
     ):
         backend, gguf = placement._backend(tmp_path, vulkan = True, memory = [(0, FREE, 0)])
+        if cancel_event is not None:
+            backend._cancel_event = cancel_event
+        os.utime(gguf, ns = (load.model_mtime, load.model_mtime))
         backend._get_gguf_size_bytes = lambda _path: size_mib * MIB
         caps = {"supports_fit_target": True, "supports_fit_ctx": True, "supports_kv_unified": True}
         backend.probe_server_capabilities = lambda _binary = None: dict(caps)
@@ -107,7 +116,7 @@ def pc(tmp_path, monkeypatch):
                 loaded, error = False, e
         return spawned, loaded, error
 
-    load.ram = ram
+    load.ram, load.driver, load.model_mtime = ram, driver, 1_700_000_000 * 10**9
     load.home = tmp_path / "home"
     return load
 
@@ -181,3 +190,41 @@ def test_no_more_starts_than_today_when_nothing_helps(pc, monkeypatch):
 def test_a_context_of_the_user_stays(pc):
     spawned, loaded, _ = pc([(ABORT, SILENT)], n_ctx = 8192)
     assert loaded and [c[c.index("-c") + 1] for c in spawned] == ["8192", "8192"]
+
+
+@pytest.mark.parametrize("changed", ["driver", "llama.cpp", "model", "windows"])
+def test_a_change_gets_todays_first_start_again(pc, monkeypatch, changed):
+    build = ["b1"]
+    monkeypatch.setattr(B, "_binary_revision", staticmethod(lambda binary: tuple(build)))
+    pc([(ABORT, SILENT)])
+    assert _fit(pc()[0][0]) == "on"
+    if changed == "driver":
+        pc.driver["driver_version"] = "32.0.32015.2008"
+    elif changed == "llama.cpp":
+        build[0] = "b2"
+    elif changed == "model":
+        pc.model_mtime += 10**9
+    else:
+        monkeypatch.setattr(lc.platform, "version", lambda: "10.0.99999")
+    spawned, loaded, _ = pc([(ABORT, SILENT)])
+    assert loaded and [_fit(c) for c in spawned] == ["off", "on"]
+    assert _fit(pc()[0][0]) == "on"
+    assert len(json.loads((pc.home / lc._WINDOWS_AMD_LIMITS_FILE).read_text())) == 1
+
+
+def test_a_limit_that_did_not_help_is_not_remembered(pc):
+    spawned, loaded, _ = pc([(ABORT, SILENT), (ABORT, SILENT)])
+    assert len(spawned) == 3
+    assert not (pc.home / lc._WINDOWS_AMD_LIMITS_FILE).exists()
+
+
+def test_planning_again_does_not_undo_an_unload(pc):
+    cleared = []
+
+    class Cancel(threading.Event):
+        def clear(self):
+            cleared.append(getattr(lc._ASSUMED_LIMIT_PLAN, "active", False))
+            super().clear()
+
+    spawned, loaded, _ = pc([(ABORT, SILENT)], cancel_event = Cancel())
+    assert loaded and len(spawned) == 2 and cleared == [False]

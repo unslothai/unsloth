@@ -19237,7 +19237,7 @@ _WINDOWS_AMD_LIMIT_ABORT = 0xC0000409
 _LOGGED_CAUSE_RE = re.compile(
     r"^\d+\.\d+\.\d+\.\d+ E |GGML_ASSERT|GGML_ABORT|terminate called|what\(\)", re.MULTILINE
 )
-# Models that needed the assumed limit, so that their next first start has it: {model and PC: MiB}.
+# Models that needed the assumed limit, so that their next first start has it: {model and PC: [MiB, what it held for]}.
 _WINDOWS_AMD_LIMITS_FILE = "windows_gpu_limits.json"
 _WINDOWS_AMD_LIMITS_LOCK = threading.Lock()
 
@@ -19252,12 +19252,29 @@ def _windows_amd_limits() -> dict:
         return {}
 
 
-def _remember_windows_amd_limit(key: str, mib: int) -> None:
+def _windows_amd_limit_held_for(model_path: str, binary: Optional[str]) -> str:
+    """A new model file, llama.cpp build, AMD driver or Windows gets today's first start again."""
+    from utils.hardware.hardware import _windows_amd_adapter_records_or_none
+
+    drivers = {
+        str(r.get("driver_version"))
+        for r in (_windows_amd_adapter_records_or_none() or {}).values()
+    }
+    parts = (
+        LlamaCppBackend._binary_stamp(Path(model_path)),
+        LlamaCppBackend._binary_revision(binary),
+        sorted(drivers),
+        platform.version(),
+    )
+    return hashlib.sha256(repr(parts).encode("utf-8", "replace")).hexdigest()
+
+
+def _remember_windows_amd_limit(key: str, limit: list) -> None:
     with _WINDOWS_AMD_LIMITS_LOCK:
         found = _windows_amd_limits()
-        if found.get(key) == mib:
+        if found.get(key) == limit:
             return
-        found[key] = mib
+        found[key] = limit
         path = studio_root() / _WINDOWS_AMD_LIMITS_FILE
         try:
             path.parent.mkdir(parents = True, exist_ok = True)
@@ -30678,7 +30695,7 @@ class LlamaCppBackend:
         gpu_mem: list[tuple[int, int, int]],
         binary: Optional[str],
         is_vulkan_backend: bool,
-        model_key: Optional[str] = None,
+        model: Optional[tuple[str, int]] = None,
     ) -> tuple[list[tuple[int, int, int]], int]:
         """(rows, MiB taken off): free memory less other processes' share, which llama.cpp's fitter cannot see.
 
@@ -30726,14 +30743,15 @@ class LlamaCppBackend:
                 and ram_mib in _WINDOWS_AMD_MEASURED_RAM_MIB
                 and own_mib + ram_mib < _WINDOWS_AMD_MEASURED_RAM_MIB.stop
             )
-            if share_binds and not ram_binds and own and not beside and model_key:
+            if share_binds and not ram_binds and own and not beside and model:
                 assumed_mib = own_mib + int(ram_mib * _WINDOWS_AMD_SHARED_OF_RAM)
-                key = f"{model_key}|{int(ram_mib)}|{total_mib}|{own_mib}"
+                key = f"{Path(model[0]).name}|{model[1]}|{int(ram_mib)}|{total_mib}|{own_mib}"
+                limit = [assumed_mib, _windows_amd_limit_held_for(model[0], binary)]
                 active = getattr(_ASSUMED_LIMIT_PLAN, "active", False)
-                ram_binds = active or _windows_amd_limits().get(key) == assumed_mib
+                ram_binds = active or _windows_amd_limits().get(key) == limit
                 left_mib = max(0, assumed_mib - reserve_mib - held_mib)
                 if left_mib < free_mib:
-                    self._windows_amd_assumed = (key, assumed_mib, left_mib, ram_binds)
+                    self._windows_amd_assumed = (key, limit, left_mib, ram_binds)
             pool_mib = own_mib + int(
                 ram_mib * _WINDOWS_AMD_SHARED_OF_RAM
                 if ram_binds
@@ -42489,6 +42507,7 @@ class LlamaCppBackend:
                 and _unused_head_plan is None
                 and _shared_table_plan is None
                 and not getattr(_CPU_REPLAN, "active", False)
+                and not getattr(_ASSUMED_LIMIT_PLAN, "active", False)
             ):
                 self._cancel_event.clear()
             # Per attempt: a guard before the first health wait would see the old cancellation.
@@ -44043,9 +44062,7 @@ class LlamaCppBackend:
                         _gpu_mem,
                         binary,
                         is_vulkan_backend,
-                        f"{Path(model_path).name}|{gguf_size}"
-                        if gpu_memory_mode != "manual"
-                        else None,
+                        (model_path, gguf_size) if gpu_memory_mode != "manual" else None,
                     )
                     _held_by_others = self._other_planned_vram_mib()
                     _shared_gpus = frozenset(_held_by_others)
