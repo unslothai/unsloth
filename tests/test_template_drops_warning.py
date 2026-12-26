@@ -48,6 +48,11 @@ def _rows(count, calls):
     return [[*row[:-1], {"role": "assistant", "content": f"A{i}"}] for i, row in enumerate(rows)]
 
 
+@pytest.fixture(autouse = True)
+def _no_templates_checked_before(monkeypatch):
+    monkeypatch.setattr(drops, "_dropped", {})
+
+
 @pytest.fixture
 def warnings_(monkeypatch):
     records = []

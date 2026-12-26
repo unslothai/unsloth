@@ -935,8 +935,15 @@ class _ImportIsACrash:
 def test_load_device_keeps_the_accelerator_when_it_is_usable(monkeypatch):
     monkeypatch.setattr(embeddings, "_device", lambda: "cuda")
     asked = _patch_probe(monkeypatch, {"cuda": True})
+    from utils import rocm_blas_env
+
+    # Not every job that runs this file has torch.
+    torch, protected = SimpleNamespace(), []
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setattr(rocm_blas_env, "protect_torch_matmuls", protected.append)
     assert embeddings._load_device() == "cuda"
     assert asked == ["cuda"]
+    assert protected == [torch], "a Radeon needs its safe kernels before the first product"
 
 
 def test_load_device_degrades_to_cpu_when_the_accelerator_crashes(monkeypatch):

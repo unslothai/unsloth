@@ -28,6 +28,9 @@ def radeon(monkeypatch):
     monkeypatch.setattr(ahead, "_shares_the_pc_memory", lambda index: True)
     monkeypatch.setattr(page_read_ahead, "_busy", lambda: "")
     monkeypatch.setattr(page_read_ahead, "last_speed_off", lambda account = None: False)
+    monkeypatch.setattr(
+        page_read_ahead, "last_needed_no_checks", lambda account = None: False, raising = False
+    )
     target = types.SimpleNamespace(device = "cuda", ordinal = 0, dtype = torch.bfloat16)
     monkeypatch.setattr(ahead, "_int8_card", lambda: target)
     from core.inference import (
@@ -89,6 +92,9 @@ def test_no_check_starts_before_the_bitsandbytes_library_is_loaded(
     monkeypatch.syspath_prepend(str(tmp_path))
     for name in [n for n in sys.modules if n.split(".")[0] == "bitsandbytes"]:
         monkeypatch.delitem(sys.modules, name)
+    # Windows: Unsloth's stand-in answers for bitsandbytes before any folder is searched.
+    finders = [f for f in sys.meta_path if not getattr(f, "_unsloth_bnb_shim", False)]
+    monkeypatch.setattr(sys, "meta_path", finders)
     monkeypatch.setattr(ahead, "_shares_the_pc_memory", lambda index: case != "own memory")
     try:
         finish = ahead.start_checks(stop = lambda: case == "a load waits")
@@ -342,3 +348,24 @@ def test_an_answering_chat_counts_as_busy(monkeypatch):
     before = ahead._busy()
     monkeypatch.setattr(active_generations, "count", lambda *a, **kw: 1)
     assert not before and ahead._busy()
+
+
+def test_after_a_16_bit_model_the_page_checks_only_what_it_reads(radeon, monkeypatch):
+    monkeypatch.setattr(page_read_ahead, "last_needed_no_checks", lambda account = None: True)
+    assert ahead.start_checks() is None
+    _settle()
+    assert radeon == [("cuda:0", torch.bfloat16)]
+
+
+def test_a_load_waits_for_the_compile_check(radeon, monkeypatch):
+    """A compile saves and restores the default dtype, which from_pretrained changes process-wide."""
+    from core.inference import diffusion_rocm_compile
+
+    on = []
+    monkeypatch.setattr(
+        diffusion_rocm_compile,
+        "rocm_block_compile_probe",
+        lambda index: on.append(threading.current_thread()),
+    )
+    ahead.start_checks()()
+    assert on == [threading.current_thread()]

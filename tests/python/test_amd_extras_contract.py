@@ -18,7 +18,15 @@ PYPROJECT = REPO_ROOT / "pyproject.toml"
 SECURITY_AUDIT = REPO_ROOT / ".github" / "workflows" / "security-audit.yml"
 
 # 4-bit decode is unreliable on ROCm before bnb 0.50.0 (bnb #1887, #1979, #2012).
-BNB_MIN = Version("0.50.0")
+BNB_FIXED = Version("0.50.0")
+
+
+def _installer_bnb_floor() -> Version:
+    source = (REPO_ROOT / "install.sh").read_text(encoding = "utf-8")
+    [floor] = re.findall(
+        r'^_BNB_ROCM_PYPI_FALLBACK="bitsandbytes>=([\d.]+)"$', source, re.MULTILINE
+    )
+    return Version(floor)
 
 
 def _extras() -> dict[str, list[str]]:
@@ -110,6 +118,8 @@ class TestAmdBitsandbytesFloor:
     def test_every_marker_line_excludes_the_broken_range(self):
         specs = [s for s in _extras()["amd"] if _project_name(s) == "bitsandbytes"]
         assert specs, "the amd extra must pin bitsandbytes"
+        floor = _installer_bnb_floor()
+        assert floor >= BNB_FIXED, f"install.sh still accepts bnb {floor} on ROCm"
         for spec in specs:
             requirement = spec.split(";", 1)[0].strip()
             allowed = SpecifierSet(requirement[len("bitsandbytes") :].strip())
@@ -117,12 +127,12 @@ class TestAmdBitsandbytesFloor:
             floors = [
                 Version(sp.version) for sp in allowed if sp.operator in (">=", ">", "==", "~=")
             ]
-            assert (
-                floors and min(floors) >= BNB_MIN
-            ), f"{requirement} has no lower bound at or above {BNB_MIN}"
+            assert floors and min(floors) == floor, f"{requirement} does not start at {floor}"
             for old in ("0.45.0", "0.49.2", "0.49.3", "0.49.99"):
                 assert not allowed.contains(Version(old)), f"{requirement} still admits bnb {old}"
-            assert allowed.contains(BNB_MIN), f"{requirement} excludes the fixed release {BNB_MIN}"
+            assert allowed.contains(
+                floor
+            ), f"{requirement} excludes {floor}, which install.sh takes"
 
 
 class TestSecurityAuditWorkflowStaysInSync:
