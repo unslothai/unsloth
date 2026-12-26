@@ -11,6 +11,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
+from stat import S_ISREG
 import hashlib as _hashlib
 import hmac as _hmac
 import secrets as _secrets
@@ -96,6 +97,7 @@ from urllib.parse import quote as _urlquote, unquote as _urlunquote
 
 # Model size extraction (shared with core/inference/llama_cpp.py)
 from utils.models import extract_model_size_b as _extract_model_size_b
+from utils.models.model_config import _ACTIVE_SIZE_RE
 from utils.models.checkpoints import is_full_finetune_output
 
 from utils.api_errors import (
@@ -142,6 +144,7 @@ from core.inference.audio_errors import (
 from core.inference.audio_cpp_outputs import NO_STEMS
 from core.inference import chat_swap_kv, context_refusal, hub_replay
 from core.inference.gen_stepper import ThreadStepper
+from core.inference.checkpoint import earlier_thoughts_fit
 from core.inference.context_window import (
     _counted_overflow,
     estimate_message_tokens as _estimate_message_tokens,
@@ -205,6 +208,8 @@ from core.inference.llama_cpp import (
     _local_ssl_context,
     _report_live_llama_timings,
     _report_stopping_word,
+    _switch_for_thoughts_that_fit,
+    _with_thoughts_that_fit,
     register_serving_backend,
     reasoning_effort_is_off,
     requested_video_fps,
@@ -1132,7 +1137,11 @@ def _context_truncated_sse_chunk(completion_id: str, model_name: str, truncation
     return f"data: {json.dumps(data)}\n\n"
 
 
-def _quote_cut_sse_chunk(completion_id: str, model_name: str) -> str:
+def _quote_cut_sse_chunk(
+    completion_id: str,
+    model_name: str,
+    notice: str = "quote_cut",
+) -> str:
     # Report the warning separately to preserve llama-server's finish reason.
     data = {
         "id": completion_id,
@@ -1140,7 +1149,7 @@ def _quote_cut_sse_chunk(completion_id: str, model_name: str) -> str:
         "created": int(time.time()),
         "model": model_name,
         "choices": [],
-        "quote_cut": True,
+        notice: True,
     }
     return f"data: {json.dumps(data)}\n\n"
 
@@ -2646,13 +2655,6 @@ def _replay_preserve_thinking(llama_backend, payload, messages):
     )
 
 
-def _with_thoughts_that_fit(llama_backend, payload, body: dict) -> dict:
-    rule = getattr(llama_backend, "_with_thoughts_that_fit", None)
-    if rule is None or payload.preserve_thinking is not None:
-        return body
-    return rule(body)
-
-
 def _without_promoted_thought_echo(llama_backend, payload, messages):
     """Before admission counts it, so the duplicate is neither reserved for nor forwarded."""
     strip = getattr(llama_backend, "_without_promoted_thought_echo", None)
@@ -2695,15 +2697,9 @@ def _count_gguf_admission_prompt(
                 and trailing_assistant_resume_kind(messages) is not None
             )
             if _rolling_context_policy(payload) is None:
-                template_kwargs = _with_thoughts_that_fit(
-                    llama_backend,
-                    payload,
-                    {
-                        "messages": text_messages,
-                        "tools": tools,
-                        "chat_template_kwargs": template_kwargs,
-                    },
-                )["chat_template_kwargs"]
+                template_kwargs = _switch_for_thoughts_that_fit(
+                    llama_backend, text_messages, tools, template_kwargs
+                )
         else:
             template_kwargs = prepared_body.get("chat_template_kwargs")
             continue_final = bool(prepared_body.get("continue_final_message"))
@@ -4212,6 +4208,7 @@ from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
 from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
 from core.inference.external_tool_transport import OAICompatTransport
 from core.inference.sse_control_frames import (
+    delta_reasoning_text,
     is_sse_error,
     is_ui_control_sse_line,
     UI_EVENTS_HEADER,
@@ -4820,48 +4817,35 @@ def _sf_rendered_features(
     return dict(features, supports_tools = True), override
 
 
-def _fill_preserve_thinking(payload, flags) -> None:
-    if payload.preserve_thinking is None and (flags or {}).get("preserve_thinking_default"):
-        payload.preserve_thinking = True
-
-
-async def _fill_preserve_thinking_that_fits(
+async def _fill_preserve_thinking(
     backend, payload, info, flags, messages, system_prompt, *, counts: bool
 ) -> None:
-    if payload.preserve_thinking is None and flags.get("adds_earlier_thoughts"):
-        if info.get("chat_template_override_requested") and not info.get(
-            "chat_template_override_reason"
+    """A request without the field renders with the default that load and status report; thoughts only
+    Studio adds need a fit, or half of the window."""
+    if payload.preserve_thinking is not None or not flags.get("preserve_thinking_default"):
+        return
+    added, window = flags.get("adds_earlier_thoughts"), info.get("context_length")
+    overridden = info.get("chat_template_override_requested")
+    if added and overridden and not info.get("chat_template_override_reason"):
+        return
+    thoughts = any(message.get("reasoning_content") for message in messages)
+    if added and window and thoughts and _rolling_context_policy(payload) is None:
+        count = lambda: backend.count_chat_tokens(
+            messages,
+            system_prompt,
+            tools = payload.tools,
+            enable_thinking = payload.enable_thinking,
+            reasoning_effort = payload.reasoning_effort,
+            preserve_thinking = True,
+        )[0]
+        prompt = [messages, system_prompt, payload.tools]
+        # An engine refuses a prompt over its window, and not every one can count.
+        counts = counts and not is_managed_engine(info.get("engine"))
+        if not counts or not await asyncio.to_thread(
+            earlier_thoughts_fit, window // 2, prompt, count
         ):
             return
-        window = info.get("context_length")
-        if (
-            _rolling_context_policy(payload) is None
-            and window
-            and any(message.get("reasoning_content") for message in messages)
-        ):
-            # An engine refuses a prompt over its window, and not every one can count.
-            if not counts or is_managed_engine(info.get("engine")):
-                return
-            # No token is shorter than a character of this, so a short request is not counted.
-            size = len(json.dumps([messages, system_prompt, payload.tools], default = str))
-            if size > window // 2:
-                try:
-                    size, _ = await asyncio.to_thread(
-                        backend.count_chat_tokens,
-                        messages,
-                        system_prompt,
-                        tools = payload.tools,
-                        enable_thinking = payload.enable_thinking,
-                        reasoning_effort = payload.reasoning_effort,
-                        preserve_thinking = True,
-                    )
-                except Exception:
-                    logger.debug(
-                        "Counting a prompt with its earlier thoughts failed", exc_info = True
-                    )
-            if size > window // 2:
-                return
-    _fill_preserve_thinking(payload, flags)
+    payload.preserve_thinking = True
 
 
 def _detect_safetensors_features(
@@ -5694,12 +5678,8 @@ async def _anthropic_studio_prompt(llama_backend, payload, request, messages, se
     return await asyncio.to_thread(restore_replayed_tool_results, messages), server_tools
 
 
-# Stores counts, lengths and digests of requests, never their text.
-_anthropic_counts: collections.deque[tuple[int, int, str]] = collections.deque(maxlen = 8)
-
-
-def _digest_of(text: str) -> str:
-    return _hashlib.sha256(text.encode()).hexdigest()
+# Stores counts, lengths and hashes of requests, never their text.
+_anthropic_counts: collections.deque[tuple[int, int, int]] = collections.deque(maxlen = 8)
 
 
 async def _anthropic_messages_that_fit(
@@ -5723,33 +5703,25 @@ async def _anthropic_messages_that_fit(
         prompt, tools = await _anthropic_studio_prompt(
             llama_backend, payload, request, messages, server_tools
         )
-    images = _anthropic_image_allowance(llama_backend, messages)
-    # Skip counting when safe, assuming no token is shorter than a character.
-    model = [getattr(llama_backend, "model_identifier", None), _anthropic_reasoning_args(payload)]
-    text = json.dumps([*model, tools, prompt])[:-2]
-    spare = room - images - 2 - len(text)
-    if spare >= 0 or any(
-        length <= len(text) and counted - length <= spare and _digest_of(text[:length]) == digest
-        for counted, length, digest in list(_anthropic_counts)
-    ):
-        return messages
-    try:
-        args = await _resolved_anthropic_reasoning_args_async(llama_backend, payload, prompt)
-        count = await asyncio.to_thread(
-            lambda: llama_backend.count_chat_tokens(
-                prompt,
-                None,
-                tools or None,
-                strict = True,
-                chat_template_kwargs = _anthropic_count_template_kwargs(llama_backend, args),
-            )
+    room -= _anthropic_image_allowance(llama_backend, messages)
+    model = getattr(llama_backend, "model_identifier", None)
+    text = json.dumps([model, _anthropic_reasoning_args(payload), tools, prompt])
+
+    def count() -> int:
+        # One that adds little to a counted request, or to an empty one, is not counted.
+        for tokens, length, start in [(0, 0, hash("")), *_anthropic_counts]:
+            if tokens + len(text) - length <= room and hash(text[:length]) == start:
+                return room
+        args = _resolved_anthropic_reasoning_args(llama_backend, payload, prompt)
+        kwargs = _anthropic_count_template_kwargs(llama_backend, args)
+        tokens = llama_backend.count_chat_tokens(
+            prompt, None, tools or None, strict = True, chat_template_kwargs = kwargs
         )
-        _anthropic_counts.append((count, len(text), _digest_of(text)))
-        if count + images <= room:
-            return messages
-    except Exception:
-        logger.debug("Counting a request with its earlier thoughts failed", exc_info = True)
-    return await translate(False)
+        _anthropic_counts.append((tokens, len(text) - 2, hash(text[:-2])))
+        return tokens
+
+    fits = await asyncio.to_thread(earlier_thoughts_fit, room, None, count)
+    return messages if fits else await translate(False)
 
 
 def _anthropic_image_allowance(llama_backend, messages) -> int:
@@ -6548,6 +6520,15 @@ _TOOL_CODE_TIP = (
     "Use code execution for math, calculations, data processing, or to parse "
     "and analyze information from tool results."
 )
+_TOOL_FILE_TIP = (
+    "You can create files: when the user asks for a {kinds} file, write it with the python tool, "
+    "and the user gets a download link. Word: python-docx, without Markdown signs. "
+    "PDF: write one HTML text per page, then doc = fitz.open(); "
+    "doc.new_page().insert_htmlbox(fitz.Rect(50, 50, 545, 790), html) for each page; doc.save(name)."
+)
+_TOOL_OFFICE_TIP = (
+    " Excel: openpyxl and PowerPoint: python-pptx, after pip install in the terminal tool."
+)
 # Small models claim to be sandboxed, so state the local environment outright.
 _LOCAL_CODE_TOOLS = ("python", "terminal", "edit_file")
 
@@ -6778,7 +6759,16 @@ def _build_tool_action_nudge(
             "missing fact if needed. Only change durable facts the user states, corrects or forgets."
         )
     model_size_b = _extract_model_size_b(model_name)
-    compact = brief or (model_size_b is not None and model_size_b < 9)
+    small = model_size_b is not None and model_size_b < 9
+    compact = brief or small
+    file_tip = ""
+    if small and "python" in tool_names and not _ACTIVE_SIZE_RE.search(model_name):
+        # pip would put its packages between the user's own files.
+        can_install = "terminal" in tool_names and not user_folder
+        kinds = "Word, PDF, Excel or PowerPoint" if can_install else "Word or PDF"
+        file_tip = _TOOL_FILE_TIP.format(kinds = kinds) + (_TOOL_OFFICE_TIP if can_install else "")
+        if has_artifact:
+            file_tip += " HTML or SVG: render_html instead."
     from core.inference.tools import mcp_server_notes
 
     app_notes = mcp_server_notes(tools, compact = compact)
@@ -6796,6 +6786,8 @@ def _build_tool_action_nudge(
         tips = [memory_tip]
         if brief and has_images:
             tips.append(_TOOL_IMAGES_TIP)
+        if brief:
+            tips.append(file_tip)
         if full_access and has_code:
             tips.append(_full_access_tip(code_tools))
         if folder_tip:
@@ -6823,6 +6815,8 @@ def _build_tool_action_nudge(
         tool_tip_parts.append(_TOOL_IMAGES_TIP)
     if has_code:
         tool_tip_parts.append(_TOOL_CODE_TIP)
+        if file_tip:
+            tool_tip_parts.append(file_tip)
         if full_access:
             tool_tip_parts.append(_full_access_tip(code_tools))
         if folder_tip:
@@ -9039,6 +9033,7 @@ def _monitor_openai_chunk(
         raw_content = delta.get("content") if isinstance(delta, dict) else None
         if isinstance(delta, dict) and (
             delta.get("reasoning_content")
+            or delta_reasoning_text(delta)
             or (
                 isinstance(raw_content, list)
                 and any(
@@ -19029,10 +19024,9 @@ def _visible_gpu_memory_gb() -> dict[int, tuple[float, float]]:
         try:
             index = int(device["index"])
             total = float(device["vram_total_gb"])
-            used = float(device["vram_used_gb"])
+            live[index] = (float(hardware.device_free_vram_gb(device)), total)
         except (KeyError, TypeError, ValueError):
             continue
-        live[index] = (max(total - used, 0.0), total)
     return live
 
 
@@ -19197,7 +19191,7 @@ def _wait_for_native_audio_gpu_free_gb(
     max_wait: float = 5.0,
     interval: float = 0.25,
 ) -> bool:
-    from utils.hardware import get_visible_gpu_utilization
+    from utils.hardware import device_free_vram_gb, get_visible_gpu_utilization
     deadline = time.monotonic() + max(max_wait, 0.0)
     while True:
         try:
@@ -19207,9 +19201,7 @@ def _wait_for_native_audio_gpu_free_gb(
             for device in devices:
                 if int(device["index"]) != int(gpu_index):
                     continue
-                total = float(device["vram_total_gb"])
-                used = float(device["vram_used_gb"])
-                if max(total - used, 0.0) >= required_gb:
+                if float(device_free_vram_gb(device)) >= required_gb:
                     return True
         except (KeyError, TypeError, ValueError, OverflowError):
             pass
@@ -19313,6 +19305,13 @@ def _spec_dspark_sidecar_absent(llama_backend) -> Optional[bool]:
     """An absent DSpark sidecar is permanent for most repos; reloading would relaunch the same server."""
     try:
         return bool(llama_backend._dspark_sidecar_absent)
+    except Exception:
+        return None
+
+
+def _spec_dflash_sidecar_absent(llama_backend) -> Optional[bool]:
+    try:
+        return bool(llama_backend._dflash_sidecar_absent)
     except Exception:
         return None
 
@@ -19484,7 +19483,7 @@ async def _preflight_native_audio_placement(
         )
 
     # Before every VRAM question: sizing a CPU load refuses it on a full GPU.
-    if _native_audio_cpu_load(config, request):
+    if await asyncio.to_thread(_native_audio_cpu_load, config, request):
         if audio_type == "minimax_music3":
             raise HTTPException(
                 status_code = 400,
@@ -23347,7 +23346,7 @@ async def _load_model_impl(
             "cancelled": lambda: load_cancel_event is not None and load_cancel_event.is_set(),
         }
         chat_load_needs_gpu = not (
-            _native_audio_cpu_load(config, request)
+            await asyncio.to_thread(_native_audio_cpu_load, config, request)
             or config.is_gguf
             and await asyncio.to_thread(
                 zero_vram_chat_load,
@@ -26848,6 +26847,7 @@ async def _slot_status(current_subject: str):
                 spec_probe_retry_pending = _spec_probe_retry_pending(llama_backend),
                 spec_dflash_retry_pending = _spec_dflash_retry_pending(llama_backend),
                 spec_dspark_sidecar_absent = _spec_dspark_sidecar_absent(llama_backend),
+                spec_dflash_sidecar_absent = _spec_dflash_sidecar_absent(llama_backend),
                 gpu_placement_paravirtual = _gpu_placement_paravirtual(),
                 audio_probe_pending = _audio_probe_pending(llama_backend),
                 diffusion_split_supported = _diffusion_split_supported(llama_backend),
@@ -35626,40 +35626,36 @@ async def _proxy_to_external_provider(
         payload = payload.model_copy(
             update = {"compaction_threshold": _fit_length_for_trigger(payload)}
         )
-    _earlier_thoughts = set()
     # The page and a rolling chat; another caller who asks for them gets them as asked.
-    if (
-        payload.preserve_thinking
+    _earlier_thoughts = {
+        m["reasoning_content"]
+        for m in chat_messages
+        if m.get("reasoning_content")
+        and payload.preserve_thinking
         and provider_type in ("vllm", "unsloth_studio", "llama_cpp")
         and (_rolling or _ui_events)
-    ):
-        _earlier_thoughts = {
-            m["reasoning_content"] for m in chat_messages if m.get("reasoning_content")
-        }
+    }
     _thought_window = _earlier_thoughts and min(
         filter(None, (payload.context_window, await client.served_context_window(model))),
-        default = None,
+        default = 0,
     )
 
-    def _drop_earlier_thoughts(messages):
-        nonlocal _request_branch
-        client.earlier_thoughts_left = True
-        _request_branch = _without_thoughts(_request_branch, _earlier_thoughts)
-        return _without_thoughts(messages, _earlier_thoughts)
-
     def _with_earlier_thoughts_that_fit(messages, tools = _external_fit_tools):
-        """Earlier thoughts drop for the rest of the request once the prompt passes half the window, or less if compacting."""
+        """Earlier thoughts drop for the rest of the request once it is refused or passes half the window, or less if compacting."""
+        nonlocal _request_branch
         if not _earlier_thoughts:
             return messages
         if not client.earlier_thoughts_left:
             size = _external_token_counter(payload, tools, _usage_anchor)(messages)
-            line = (_thought_window or 0) // 2
+            line = _thought_window // 2
             if payload.compaction_threshold:
                 from core.inference.context_window import prompt_budget
                 line = min(line, prompt_budget(*_external_fit_limits(payload, size)))
             if size <= line:
                 return messages
-        return _drop_earlier_thoughts(messages)
+        client.earlier_thoughts_left = True
+        _request_branch = _without_thoughts(_request_branch, _earlier_thoughts)
+        return _without_thoughts(messages, _earlier_thoughts)
 
     chat_messages = _with_earlier_thoughts_that_fit(chat_messages)
     if _earlier_thoughts and not client.earlier_thoughts_left:
@@ -35671,7 +35667,8 @@ async def _proxy_to_external_provider(
             async def drop_thoughts():
                 if client.earlier_thoughts_left:
                     return None
-                bare = _drop_earlier_thoughts(messages)
+                client.earlier_thoughts_left = True
+                bare = _with_earlier_thoughts_that_fit(messages)
                 return lambda: _stream_chat(messages = bare, **options)
 
             return stream_with_overflow_retry(
@@ -37801,7 +37798,7 @@ async def _collect_chat_completion(lines, model: str):
         for choice in chunk.get("choices") or []:
             delta = choice.get("delta") or {}
             content += delta.get("content") or ""
-            reasoning += delta.get("reasoning_content") or ""
+            reasoning += delta_reasoning_text(delta)
             refusal += delta.get("refusal") or ""
             for part in delta.get("tool_calls") or []:
                 call = calls.setdefault(
@@ -40100,10 +40097,10 @@ async def produce_openai_chat_completions(
                                 yield _OPENAI_PASSTHROUGH_SSE_KEEPALIVE
                             continue
 
-                        if event["type"] == "quote_cut":
+                        if event["type"] in ("quote_cut", "repeating"):
                             # Bypass content handling to avoid resetting the text cursor.
                             if _ui_events:
-                                yield _quote_cut_sse_chunk(completion_id, model_name)
+                                yield _quote_cut_sse_chunk(completion_id, model_name, event["type"])
                             elif _drop_keepalive.due():
                                 yield _OPENAI_PASSTHROUGH_SSE_KEEPALIVE
                             continue
@@ -40784,9 +40781,11 @@ async def produce_openai_chat_completions(
                                 _stream_timings = cumulative.get("timings")
                                 _stream_finish = cumulative.get("finish_reason")
                                 checkpoint = cumulative.get("reasoning_checkpoint")
-                            elif cumulative.get("type") == "quote_cut":
+                            elif cumulative.get("type") in ("quote_cut", "repeating"):
                                 if _ui_events:
-                                    yield _quote_cut_sse_chunk(completion_id, model_name)
+                                    yield _quote_cut_sse_chunk(
+                                        completion_id, model_name, cumulative["type"]
+                                    )
                                 elif _drop_keepalive.due():
                                     yield _OPENAI_PASSTHROUGH_SSE_KEEPALIVE
                             elif cumulative.get("type") == "diffusion_frame":
@@ -41478,7 +41477,7 @@ async def produce_openai_chat_completions(
             )
         from routes.managed_engine_chat import managed_tool_chat
 
-        await _fill_preserve_thinking_that_fits(
+        await _fill_preserve_thinking(
             backend,
             payload,
             _sf_model_info,
@@ -41669,7 +41668,7 @@ async def produce_openai_chat_completions(
             prefer_tool_use = False,
         )
 
-    await _fill_preserve_thinking_that_fits(
+    await _fill_preserve_thinking(
         backend,
         payload,
         _sf_model_info,
@@ -43567,8 +43566,13 @@ from core.inference.tools import (
     _MAX_SANDBOX_PATH_SEGMENTS,
     _MAX_SNAPSHOT_DIRS,
     _MAX_SNAPSHOT_FILES,
+    _NEAR_PATH_SEGMENTS,
+    _SNAPSHOT_SKIP_DIRS,
+    _deeper_walk_skips_dir,
+    _is_compiled,
     _servable_segment,
     _user_path_parts,
+    recorded_workdir,
     reply_session,
     split_folder_session,
 )
@@ -43599,39 +43603,63 @@ def _contained_sandbox_path(session_id: str, filename: str) -> tuple[str, str]:
 
 
 def _sandbox_listing_names(sandbox_dir: str) -> "list[str]":
+    names, complete = _listing_walk(sandbox_dir, _MAX_SNAPSHOT_FILES)
+    if complete:
+        room = _MAX_SNAPSHOT_FILES - len(names)
+        names += _listing_walk(sandbox_dir, room, deeper = True)[0]
+    return names
+
+
+def _listing_walk(
+    sandbox_dir: str,
+    room: int,
+    deeper: bool = False,
+) -> "tuple[list[str], bool]":
     """Bounded so an unpacked archive cannot turn a listing into a crawl."""
     names: "list[str]" = []
     visited = 0
+    limit = _MAX_SANDBOX_PATH_SEGMENTS if deeper else _NEAR_PATH_SEGMENTS
     for base, dirs, entries in os.walk(sandbox_dir):
         visited += 1
         if visited > _MAX_SNAPSHOT_DIRS:
-            return names
+            return names, False
         relative = base[len(sandbox_dir) :].strip(os.sep)
         depth = len(_user_path_parts(relative.split(os.sep) if relative else []))
-        # Depth 0 files are one segment, hence minus one; unservable segments are dropped.
+        parent = f"{relative}/".replace(os.sep, "/") if relative else ""
         dirs[:] = (
             []
-            if depth >= _MAX_SANDBOX_PATH_SEGMENTS - 1
-            else [d for d in sorted(dirs) if not d.startswith(".") and _servable_segment(d)]
+            if depth >= limit - 1
+            else [
+                d
+                for d in sorted(dirs)
+                if not d.startswith(".")
+                and _servable_segment(d)
+                and not (
+                    deeper
+                    and (d in _SNAPSHOT_SKIP_DIRS or _deeper_walk_skips_dir(parent, d, entries))
+                )
+            ]
         )
+        if deeper and depth < _NEAR_PATH_SEGMENTS:
+            continue
         for entry in sorted(entries):
             # Mirrors the snapshot, dotfiles included; bookkeeping is hidden only in the sandbox root.
             if base == sandbox_dir and entry in _INTERNAL_SANDBOX_FILES:
                 continue
-            if not _servable_segment(entry):
+            if not _servable_segment(entry) or (deeper and _is_compiled(entry)):
                 continue
             path = os.path.join(base, entry)
             try:
-                if not os.path.isfile(path) or os.path.islink(path):
+                if not S_ISREG(os.lstat(path).st_mode):
                     continue
             except OSError:
                 continue
             if is_appledouble_metadata(Path(path)):
                 continue
             names.append(os.path.relpath(path, sandbox_dir).replace(os.sep, "/"))
-            if len(names) >= _MAX_SNAPSHOT_FILES:
-                return names
-    return names
+            if len(names) >= room:
+                return names, False
+    return names, True
 
 
 def _sandbox_listing(sandbox_dir: str) -> "list[dict]":
@@ -43867,15 +43895,15 @@ _SANDBOX_DOWNLOAD_SECRET = _secrets.token_bytes(32)
 _SANDBOX_DOWNLOAD_TTL = 300
 
 
-def _sandbox_download_id(session_id: str, filename: str) -> str:
-    return _hashlib.sha256(json.dumps([session_id, filename]).encode()).hexdigest()
+def _sandbox_download_id(session_id: str, filename: str, chat: Optional[str]) -> str:
+    return _hashlib.sha256(json.dumps([session_id, filename, chat]).encode()).hexdigest()
 
 
 def _sandbox_download_signature(payload: str) -> str:
     return _hmac.new(_SANDBOX_DOWNLOAD_SECRET, payload.encode(), _hashlib.sha256).hexdigest()
 
 
-def _sandbox_download_account(token: str, session_id: str, filename: str):
+def _sandbox_download_account(token: str, session_id: str, filename: str, chat: Optional[str]):
     try:
         target, expiration, signature = token.rsplit(".", 2)
         payload = f"{target}.{expiration}"
@@ -43885,7 +43913,29 @@ def _sandbox_download_account(token: str, session_id: str, filename: str):
             return None
     except ValueError:
         return None
-    return media_link_account(target, _sandbox_download_id(session_id, filename))
+    return media_link_account(target, _sandbox_download_id(session_id, filename, chat))
+
+
+def _chat_file_version(
+    session_id: str, filename: str, chat: Optional[str]
+) -> "tuple[Optional[bytes], bool]":
+    if not chat:
+        return None, False
+    from core.inference import file_history
+
+    sandbox_dir, path = _contained_sandbox_path(session_id, filename)
+    rel = os.path.relpath(path, sandbox_dir).replace(os.sep, "/")
+    try:
+        version_of = file_history.store().version_of
+        named = os.path.realpath(recorded_workdir(session_id) or sandbox_dir)
+        kept, changed = version_of(chat, named, rel, path)
+        if kept is None and named != sandbox_dir:
+            kept, later = version_of(chat, sandbox_dir, rel, path)
+            changed = kept is None and (changed or later)
+        return kept, changed
+    except Exception:
+        logger.warning("Could not read the file history of %s", chat, exc_info = True)
+        return None, False
 
 
 @router.post("/sandbox-download-link")
@@ -43894,6 +43944,7 @@ async def create_sandbox_download_link(
     filename: str = Query(max_length = 4096),
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
+    chat: Annotated[Optional[str], Query(max_length = 4096)] = None,
 ):
     from starlette.concurrency import run_in_threadpool
 
@@ -43903,16 +43954,23 @@ async def create_sandbox_download_link(
             status_code = 403,
             detail = "Download links can only be created from the Unsloth UI.",
         )
+    kept, changed = await run_in_threadpool(_chat_file_version, session_id, filename, chat)
     try:
-        await run_in_threadpool(_sandbox_regular_file, session_id, filename)
+        if kept is None:
+            await run_in_threadpool(_sandbox_regular_file, session_id, filename)
     except HTTPException as exc:
         plain, _ = await run_in_threadpool(split_folder_session, session_id)
         if exc.status_code != 404 or not remote_unsloth.ran_remotely(plain, current_account_id()):
             raise
-    target = media_link_target(_sandbox_download_id(session_id, filename))
+        if chat:
+            found = await remote_unsloth.fetch_remote_sandbox_file(
+                _external_http_client(), plain, filename, current_account_id(), chat, "HEAD"
+            )
+            changed = found is not None and found[1]
+    target = media_link_target(_sandbox_download_id(session_id, filename, chat))
     payload = f"{target}.{int(time.time()) + _SANDBOX_DOWNLOAD_TTL}"
     return JSONResponse(
-        {"token": f"{payload}.{_sandbox_download_signature(payload)}"},
+        {"token": f"{payload}.{_sandbox_download_signature(payload)}", "changed": changed},
         headers = {"Cache-Control": "no-store"},
     )
 
@@ -43925,6 +43983,7 @@ async def serve_sandbox_file(
     token: Optional[str] = None,
     session: Optional[str] = None,
     download_token: Optional[str] = None,
+    chat: Optional[str] = None,
 ):
     """
     Serve a file a tool call created in this chat's sandbox.
@@ -43943,7 +44002,7 @@ async def serve_sandbox_file(
         await _authenticate_header_or_query(request, token)
     else:
         account = await run_in_threadpool(
-            _sandbox_download_account, download_token, session or session_id, filename
+            _sandbox_download_account, download_token, session or session_id, filename, chat
         )
         if account is None:
             raise HTTPException(status_code = 401, detail = "Invalid or expired download link")
@@ -43952,7 +44011,10 @@ async def serve_sandbox_file(
 
     safe_filename = os.path.basename(filename)
 
-    def _open_checked() -> "tuple[int, int]":
+    def _open_checked() -> "tuple[Optional[int], int, Optional[bytes], bool]":
+        kept, changed = _chat_file_version(session or session_id, filename, chat)
+        if kept is not None:
+            return None, len(kept), kept, False
         _dir, path = _contained_sandbox_path(session or session_id, filename)
         if not os.path.isfile(path):
             # The legacy move can rename the tree after resolve; retry once.
@@ -43975,11 +44037,11 @@ async def serve_sandbox_file(
         except BaseException:
             os.close(handle)
             raise
-        return handle, info.st_size
+        return handle, info.st_size, None, changed
 
-    remote_bytes = None
+    changed = False
     try:
-        handle, size = (
+        handle, size, body, changed = (
             await run_in_threadpool(_open_checked)
             if account is None
             else await run_in_threadpool(run_as, account, _open_checked)
@@ -43993,15 +44055,14 @@ async def serve_sandbox_file(
         async def _fetch_remote():
             plain, _ = await run_in_threadpool(split_folder_session, session or session_id)
             return await remote_unsloth.fetch_remote_sandbox_file(
-                _external_http_client(), plain, filename, current_account_id()
+                _external_http_client(), plain, filename, current_account_id(), chat
             )
 
-        remote_bytes = await (
-            _fetch_remote() if account is None else arun_as(account, _fetch_remote())
-        )
-        if remote_bytes is None:
+        found = await (_fetch_remote() if account is None else arun_as(account, _fetch_remote()))
+        if found is None:
             raise
-        handle, size = None, len(remote_bytes)
+        body, changed = found
+        handle, size = None, len(body)
     head_only = getattr(request, "method", "GET").upper() == "HEAD"
     if head_only and handle is not None:
         # FastAPI adds no HEAD to GET routes, so HEAD is handled here without reading.
@@ -44021,11 +44082,13 @@ async def serve_sandbox_file(
             f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quoted}"
         )
 
+    if changed:
+        headers[remote_unsloth.FILE_CHANGED_HEADER] = "1"
     headers["Content-Length"] = str(size)
     if head_only:
         return Response(status_code = 200, media_type = media_type, headers = headers)
-    if remote_bytes is not None:
-        return Response(content = remote_bytes, media_type = media_type, headers = headers)
+    if body is not None:
+        return Response(content = body, media_type = media_type, headers = headers)
 
     def _read():
         # Exactly Content-Length: another call can still append to this file.
@@ -44375,9 +44438,9 @@ def _validated_media_picks(catalog_at: float) -> dict:
             return _MEDIA_PICK_CACHE["picks"]
         from core.inference.media_locality import (
             _PLANNED_ORDINAL,
+            cached_build,
             catalog_gpu_ranker,
             is_edit_only,
-            missing_download_bytes,
         )
         from core.inference.media_model_index import (
             available_media_model_ids,
@@ -44398,7 +44461,7 @@ def _validated_media_picks(catalog_at: float) -> dict:
                 owner = _media_owner(task)
                 planned = _PLANNED_ORDINAL.set(planned_card(owner, pick))
                 try:
-                    local = missing_download_bytes(owner, pick) == 0
+                    local = cached_build(owner, pick, reuse_miss = True)[0] == 0
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("media locality unavailable for %s: %s", model_id, exc)
                     local = False
@@ -48654,7 +48717,7 @@ class _ResponsesStreamTranslator:
         delta = choices[0].get("delta", {}) or {}
         reasoning_delta, visible_delta = self.extractor.feed(
             delta.get("content") or "",
-            delta.get("reasoning_content"),
+            delta.get("reasoning_content") or delta_reasoning_text(delta),
         )
         if delta.get("tool_calls") or delta.get("refusal"):
             visible_delta += self.extractor.release()
@@ -50454,7 +50517,7 @@ async def _mlx_count_chat_tokens(
     managed = is_managed_engine(entry.get("engine"))
     # A managed engine declines to count with preserve_thinking, so set it only if it changes the prompt.
     if managed and any(m.reasoning_content for m in payload.messages):
-        await _fill_preserve_thinking_that_fits(
+        await _fill_preserve_thinking(
             backend,
             payload,
             entry,
@@ -50739,7 +50802,7 @@ async def _mlx_count_chat_tokens(
         payload.enable_thinking, payload.reasoning_effort = _fit_reasoning_effort_to_features(
             payload.enable_thinking, payload.reasoning_effort, _features, _template
         )
-        await _fill_preserve_thinking_that_fits(
+        await _fill_preserve_thinking(
             backend,
             payload,
             entry,
@@ -51356,13 +51419,13 @@ async def chat_count_tokens(
     )
     _template_kwargs = _with_extra_chat_template_kwargs(payload, _template_kwargs)
     if _takes_passthrough or _rolling_context_policy(payload) is None:
-        _priced = {
-            "messages": openai_messages,
-            "tools": openai_tools,
-            "chat_template_kwargs": _template_kwargs,
-        }
-        _priced = await asyncio.to_thread(_with_thoughts_that_fit, llama_backend, payload, _priced)
-        _template_kwargs = _priced["chat_template_kwargs"]
+        _template_kwargs = await asyncio.to_thread(
+            _switch_for_thoughts_that_fit,
+            llama_backend,
+            openai_messages,
+            openai_tools,
+            _template_kwargs,
+        )
 
     # Another tab's load can swap the tokenizer unseen, so report the id.
     _tokenizer_model = _llama_status_checkpoint_id(llama_backend)
@@ -51714,7 +51777,10 @@ def _split_connection_text(chunk: dict, think: Any, stop: _StopSequenceFilter) -
     choices = chunk.get("choices") or []
     if not any(
         isinstance(choice.get("delta"), dict)
-        and any(choice["delta"].get(k) for k in ("content", "reasoning_content", "refusal"))
+        and any(
+            choice["delta"].get(k)
+            for k in ("content", "reasoning_content", "reasoning_details", "refusal")
+        )
         for choice in choices
     ):
         return chunk
@@ -51725,7 +51791,9 @@ def _split_connection_text(chunk: dict, think: Any, stop: _StopSequenceFilter) -
         refusal = delta.pop("refusal", None)
         text += refusal if isinstance(refusal, str) else ""
         if think is not None:
-            reasoning, text = think.feed(text, delta.get("reasoning_content"))
+            reasoning, text = think.feed(
+                text, delta.get("reasoning_content") or delta_reasoning_text(delta)
+            )
             delta["reasoning_content"] = reasoning or None
         delta["content"] = stop.feed(text) or None
         chunk["choices"].append(
@@ -55739,7 +55807,7 @@ def _build_openai_passthrough_body(
         # llama-server rejects both flags set true.
         body["continue_final_message"] = True
         body["add_generation_prompt"] = False
-    return _with_thoughts_that_fit(llama_backend, payload, body)
+    return _with_thoughts_that_fit(llama_backend, body)
 
 
 def _thought_budget_applies(body: dict, llama_backend) -> bool:
@@ -57331,16 +57399,17 @@ def _has_active_loras(loras: Any) -> bool:
     return has_active_loras(loras)
 
 
-async def _outgrows_mac_kwarg(
+async def _outgrows_torch_kwarg(
     request: DiffusionLoadRequest,
     fam: Any,
     kind: Optional[str],
     *,
     allow_network: bool = True,
+    gpu_ordinal: Optional[int] = None,
 ) -> dict[str, bool]:
-    from core.inference.mac_native_route import gguf_outgrows_mac
+    from core.inference.mac_native_route import gguf_outgrows_torch
     outgrows = await asyncio.to_thread(
-        gguf_outgrows_mac,
+        gguf_outgrows_torch,
         fam,
         request.model_path,
         request.gguf_filename,
@@ -57351,8 +57420,9 @@ async def _outgrows_mac_kwarg(
         load_blocker = _mlx_load_blocker(request),
         allow_oversized = bool(request.allow_oversized_load),
         allow_network = allow_network,
+        gpu_ordinal = gpu_ordinal,
     )
-    return {"outgrows_mac": True} if outgrows else {}
+    return {"outgrows_torch": True} if outgrows else {}
 
 
 def _refuse_mlx_loras(request: DiffusionLoadRequest, fam: Any) -> None:
@@ -57482,7 +57552,11 @@ async def diffusion_download_plan(
                 request.gpu_ids, allow_ranking = not training, request = request, fam = fam
             )
         # Plan for the engine /images/load will pick; card-scoped, since failure records are per card.
-        outgrows_mac = await _outgrows_mac_kwarg(request, fam, kind) if fam is not None else {}
+        outgrows_torch = (
+            await _outgrows_torch_kwarg(request, fam, kind, gpu_ordinal = gpu_ordinal)
+            if fam is not None
+            else {}
+        )
         # Off the event loop: finding the native engine can run `sd-server --help`.
         predicted = (
             await asyncio.to_thread(
@@ -57494,7 +57568,7 @@ async def diffusion_download_plan(
                     engine = request.engine,
                     with_loras = _has_active_loras(request.loras),
                     mlx_blocker = _mlx_load_blocker(request),
-                    **outgrows_mac,
+                    **outgrows_torch,
                 )
             )
             if fam is not None
@@ -57564,6 +57638,24 @@ async def diffusion_download_plan(
             memory_verdict = not training,
         )
         if fam is not None and planner is backend:
+            from utils.torch_warmup import warm_media_imports_on_page_open
+
+            if not training:
+                hosted_int8 = kind == "pipeline" and any(
+                    name.endswith("-INT8-ConvRot.safetensors") and "-text_encoder-" not in name
+                    for entry in plan["entries"]
+                    for name in entry["files"]
+                )
+                warm_media_imports_on_page_open(
+                    to_download = plan["total_bytes"],
+                    then = functools.partial(
+                        backend.prepare_beside_download,
+                        fam,
+                        int8 = hosted_int8,
+                        speed_mode = request.speed_mode,
+                        gpu_ordinal = gpu_ordinal,
+                    ),
+                )
             from core.inference.diffusion import _memory_request_forces_offload
             from core.inference.diffusion_transformer_quant import plan_precision_options
 
@@ -57870,7 +57962,9 @@ async def load_diffusion_model_gated(
                 allow_network = allow_network,
             )
 
-        outgrows_mac = await _outgrows_mac_kwarg(request, fam, kind, allow_network = allow_network)
+        outgrows_torch = await _outgrows_torch_kwarg(
+            request, fam, kind, allow_network = allow_network, gpu_ordinal = gpu_ordinal
+        )
 
         # Refuse a gated companion repo before selection unloads the current engine; fails open on offline/transient errors.
         try:
@@ -57885,7 +57979,7 @@ async def load_diffusion_model_gated(
                         engine = request.engine,
                         with_loras = _has_active_loras(request.loras),
                         mlx_blocker = _mlx_load_blocker(request),
-                        **outgrows_mac,
+                        **outgrows_torch,
                     )
                 )
                 if fam is not None
@@ -58052,7 +58146,7 @@ async def load_diffusion_model_gated(
                 engine = request.engine,
                 with_loras = _has_active_loras(request.loras),
                 mlx_blocker = _mlx_load_blocker(request),
-                **outgrows_mac,
+                **outgrows_torch,
             ),
         )
         # A failed sd-cli install lands on an engine predict_engine didn't name: re-preflight.
@@ -59895,9 +59989,31 @@ async def list_gallery_audio(
     )
 
 
+async def _audio_file_response(path, peaks: bool, cache_control: str) -> Response:
+    from fastapi.responses import FileResponse
+
+    headers = {"Cache-Control": cache_control}
+    if not peaks:
+        return FileResponse(path, media_type = "audio/wav", headers = headers)
+    from core.inference import audio_inputs, audio_peaks
+
+    def _read() -> list[float]:
+        with open(path, "rb") as handle:
+            return audio_peaks.file_peaks(handle)
+
+    try:
+        return JSONResponse({"peaks": await audio_peaks.limited(_read)}, headers = headers)
+    except audio_inputs.AudioInputError as exc:
+        raise _audio_source_error(exc) from None
+    except FileNotFoundError:
+        raise HTTPException(status_code = 404, detail = "Audio not found.") from None
+
+
 @router.get("/audio/gallery/{audio_id}/file")
 async def get_gallery_audio_file(
-    audio_id: str, current_subject: str = Depends(get_current_subject)
+    audio_id: str,
+    peaks: bool = False,
+    current_subject: str = Depends(get_current_subject),
 ):
     from core.inference import audio_gallery
 
@@ -59905,13 +60021,7 @@ async def get_gallery_audio_file(
     path = await asyncio.to_thread(audio_gallery.owned_audio_path, audio_id)
     if path is None:
         raise HTTPException(status_code = 404, detail = "Audio not found.")
-    from fastapi.responses import FileResponse
-
-    return FileResponse(
-        path,
-        media_type = "audio/wav",
-        headers = {"Cache-Control": "private, max-age=31536000, immutable"},
-    )
+    return await _audio_file_response(path, peaks, "private, max-age=31536000, immutable")
 
 
 @router.get("/audio/gallery/{audio_id}/signed-url")
@@ -59963,7 +60073,9 @@ async def get_gallery_audio_file_signed(audio_id: str, token: str = Query(...)):
 
 @studio_router.get("/audio/gallery/{audio_id}/source/file")
 async def get_gallery_audio_source_file(
-    audio_id: str, current_subject: str = Depends(get_current_subject)
+    audio_id: str,
+    peaks: bool = False,
+    current_subject: str = Depends(get_current_subject),
 ):
     """The upload a conversion clip converted, when it kept a copy."""
     from core.inference import audio_gallery
@@ -59971,13 +60083,7 @@ async def get_gallery_audio_source_file(
     path = await asyncio.to_thread(audio_gallery.owned_source_path, audio_id)
     if path is None:
         raise HTTPException(status_code = 404, detail = "Audio not found.")
-    from fastapi.responses import FileResponse
-
-    return FileResponse(
-        path,
-        media_type = "audio/wav",
-        headers = {"Cache-Control": "private, max-age=31536000, immutable"},
-    )
+    return await _audio_file_response(path, peaks, "private, max-age=31536000, immutable")
 
 
 @studio_router.patch("/audio/gallery/{audio_id}", response_model = AudioGalleryItem)
@@ -60128,16 +60234,55 @@ async def upload_audio_input(
 
 
 @router.get("/audio/inputs/{input_id}/file")
-async def get_audio_input_file(input_id: str, current_subject: str = Depends(get_current_subject)):
+async def get_audio_input_file(
+    input_id: str,
+    peaks: bool = False,
+    current_subject: str = Depends(get_current_subject),
+):
     from core.inference import audio_inputs
-    from fastapi.responses import FileResponse
 
     path = await asyncio.to_thread(audio_inputs.input_path, input_id)
     if path is None:
         raise HTTPException(status_code = 404, detail = "This reference expired. Add it again.")
-    return FileResponse(
-        path, media_type = "audio/wav", headers = {"Cache-Control": "private, max-age=3600"}
+    return await _audio_file_response(path, peaks, "private, max-age=3600")
+
+
+@studio_router.get("/audio/inputs/{input_id}/signed-url")
+async def get_audio_input_signed_url(
+    input_id: str,
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
+):
+    from auth.authentication import request_admitted_without_credential
+
+    if request_admitted_without_credential(request):
+        raise HTTPException(
+            status_code = 403,
+            detail = "Audio links can only be created from the Unsloth UI or with an API key.",
+        )
+    from core.inference import audio_inputs
+
+    if await asyncio.to_thread(audio_inputs.input_path, input_id) is None:
+        raise HTTPException(status_code = 404, detail = "This reference expired. Add it again.")
+    token = _sign_audio_id(input_id, _AUDIO_INPUT_LINK_SECRET)
+    return {"url": f"/api/inference/audio/inputs/{input_id}/file-signed?token={token}"}
+
+
+@studio_router.get("/audio/inputs/{input_id}/file-signed")
+async def get_audio_input_file_signed(input_id: str, token: str = Query(...)):
+    """Serve one upload gated by its HMAC token, not the bearer; the token names the account."""
+    from core.inference import audio_inputs
+
+    account = media_link_account(
+        _verify_audio_link_token(token, _AUDIO_INPUT_LINK_SECRET), input_id
     )
+    if account is None:
+        raise HTTPException(status_code = 401, detail = "Invalid or expired audio link.")
+    path = await asyncio.to_thread(run_as, account, audio_inputs.input_path, input_id)
+    if path is None:
+        raise HTTPException(status_code = 404, detail = "This reference expired. Add it again.")
+    # Not kept by the browser: a copy would outlive the link and the account's access.
+    return await _audio_file_response(path, False, "private, no-store")
 
 
 @router.delete("/audio/inputs/{input_id}")
@@ -60327,16 +60472,17 @@ async def delete_audio_voice(voice_id: str, current_subject: str = Depends(get_c
 
 
 @router.get("/audio/voices/{voice_id}/file")
-async def get_audio_voice_file(voice_id: str, current_subject: str = Depends(get_current_subject)):
+async def get_audio_voice_file(
+    voice_id: str,
+    peaks: bool = False,
+    current_subject: str = Depends(get_current_subject),
+):
     from core.inference import audio_voices
-    from fastapi.responses import FileResponse
 
     path = await asyncio.to_thread(audio_voices.voice_path, voice_id)
     if path is None:
         raise HTTPException(status_code = 404, detail = "Voice not found.")
-    return FileResponse(
-        path, media_type = "audio/wav", headers = {"Cache-Control": "private, max-age=3600"}
-    )
+    return await _audio_file_response(path, peaks, "private, max-age=3600")
 
 
 @studio_router.get("/audio/transcripts")
@@ -61687,22 +61833,23 @@ def _verify_image_link_token(token: str) -> Optional[str]:
 # Audio links have their own secret, so a token for one media type never serves another.
 _AUDIO_LINK_TTL = 3600
 _AUDIO_LINK_SECRET = _secrets.token_bytes(32)
+_AUDIO_INPUT_LINK_SECRET = _secrets.token_bytes(32)
 
 
-def _sign_audio_id(audio_id: str) -> str:
+def _sign_audio_id(audio_id: str, secret: Optional[bytes] = None) -> str:
     exp = int(time.time()) + _AUDIO_LINK_TTL
     payload = f"{media_link_target(audio_id)}.{exp}"
-    sig = _hmac.new(_AUDIO_LINK_SECRET, payload.encode(), _hashlib.sha256).hexdigest()
+    sig = _hmac.new(secret or _AUDIO_LINK_SECRET, payload.encode(), _hashlib.sha256).hexdigest()
     return f"{payload}.{sig}"
 
 
-def _verify_audio_link_token(token: str) -> Optional[str]:
+def _verify_audio_link_token(token: str, secret: Optional[bytes] = None) -> Optional[str]:
     try:
         target, exp_s, sig = token.rsplit(".", 2)
     except ValueError:
         return None
     expected = _hmac.new(
-        _AUDIO_LINK_SECRET, f"{target}.{exp_s}".encode(), _hashlib.sha256
+        secret or _AUDIO_LINK_SECRET, f"{target}.{exp_s}".encode(), _hashlib.sha256
     ).hexdigest()
     # Bytes: compare_digest raises TypeError on non-ASCII str, giving a 500 instead of 401.
     if not _hmac.compare_digest(sig.encode(), expected.encode()):

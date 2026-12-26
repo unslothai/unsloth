@@ -4,6 +4,8 @@
 "use client";
 
 import { wasAttachmentAddCancelled } from "@/features/chat/draft-attachment-adapter";
+import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { isThreadIncognito } from "@/features/chat/utils/chat-history-storage";
 import { ImageInputUnavailableError } from "@/features/chat/utils/image-input-support";
 import {
   type NativeIntent,
@@ -103,7 +105,14 @@ export function useNativeAttachmentDrain(
         while (!disposed) {
           const intents = store[`take${kind}Attachments`](targetKey);
           if (intents.length === 0) break;
+          const temporary = useChatRuntimeStore.getState().incognito;
+          const threadId = temporary ? aui.threadListItem().getState().remoteId : null;
+          const temporaryEnded = () => {
+            if (!temporary || useChatRuntimeStore.getState().incognito) return false;
+            return !threadId || isThreadIncognito(threadId) || aui.threadListItem().getState().remoteId !== threadId;
+          };
           for (const [index, intent] of intents.entries()) {
+            if (temporaryEnded()) break;
             if (disposed) {
               requeue(intents.slice(index));
               return;
@@ -121,7 +130,10 @@ export function useNativeAttachmentDrain(
               cancelQueuedSend();
               continue;
             }
-            // A chat switch mid-read must not steal the file.
+            if (temporaryEnded()) {
+              cancelQueuedSend();
+              break;
+            }
             if (disposed || latest.current.targetKey !== targetKey) {
               requeue(intents.slice(index));
               return;
@@ -136,6 +148,10 @@ export function useNativeAttachmentDrain(
               continue;
             }
             if (!wasAttachmentAddCancelled(file)) continue;
+            if (temporaryEnded()) {
+              cancelQueuedSend();
+              break;
+            }
             // Same owner and key means destination refused; retry once.
             const sameDestination =
               stillThisComposer() && latest.current.targetKey === targetKey;

@@ -75,7 +75,7 @@ export function protectedBackendPath(url: string): string | null {
     : null
 }
 
-// Never allow routes that forward or act on the query (Hub relay).
+// Never allow routes that forward or act on the query.
 export function protectedBackendMediaPath(url: string): string | null {
   const path = protectedBackendPath(url)
   if (path === null) return null
@@ -88,6 +88,7 @@ export function protectedBackendMediaPath(url: string): string | null {
     : null
 }
 
+// The signed URL is the credential, so a plain <img> may load it.
 export function isSignedGalleryMediaUrl(url: string): boolean {
   if (!isStudioUrl(url)) return false
   const page = typeof window === 'undefined' ? 'http://localhost/' : window.location.href

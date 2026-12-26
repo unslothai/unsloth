@@ -9,11 +9,8 @@ import {
 } from "@/lib/format-fastapi-error";
 import { openStreamResponse } from "@/lib/open-stream-response";
 import { takeSseFrame } from "@/lib/sse-framing";
-
-const DEFAULT_BASE = "/api/data-recipe";
-
-export const DATA_DESIGNER_API_BASE =
-  import.meta.env.VITE_DATA_DESIGNER_API ?? DEFAULT_BASE;
+import { commandGate, postCommandApproval } from "./command-approval";
+import { DATA_DESIGNER_API_BASE, packagesGate } from "./packages";
 
 export type JobCreateResponse = {
   // biome-ignore lint/style/useNamingConvention: api schema
@@ -222,13 +219,17 @@ async function parseErrorResponse(response: Response): Promise<string> {
 }
 
 async function postJson<T>(path: string, payload: unknown): Promise<T> {
-  const response = await authFetch(`${DATA_DESIGNER_API_BASE}${path}`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(payload),
-  });
+  const response = await commandGate.send(() =>
+    packagesGate.send(() =>
+      authFetch(`${DATA_DESIGNER_API_BASE}${path}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      }),
+    ),
+  );
 
   if (!response.ok) {
     throw new Error(await parseErrorResponse(response));
@@ -394,6 +395,25 @@ export async function listMcpTools(
   payload: McpToolsListRequest,
 ): Promise<McpToolsListResponse> {
   return postJson<McpToolsListResponse>("/mcp/tools", payload);
+}
+
+export async function confirmImportedCommands(
+  // biome-ignore lint/style/useNamingConvention: api schema
+  mcp_providers: Record<string, unknown>[],
+): Promise<boolean> {
+  if (!mcp_providers.some((provider) => provider.imported === true)) {
+    return true;
+  }
+  const response = await commandGate.confirm(() =>
+    postCommandApproval({ mcp_providers }),
+  );
+  if (response === null) {
+    return false;
+  }
+  if (!response.ok) {
+    throw new Error(await parseErrorResponse(response));
+  }
+  return true;
 }
 
 export async function streamRecipeJobEvents(options: {

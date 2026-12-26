@@ -40,6 +40,12 @@ FAKE_SERVER = textwrap.dedent(
     entry = cfg["models"][0]
     with open(os.path.join(here, "starts.jsonl"), "a", encoding="utf-8") as log:
         log.write(json.dumps({"backend": cfg["backend"], "entry": entry}) + "\n")
+    fits = os.path.join(here, "gpu_fits.txt")
+    if cfg["backend"] != "cpu" and os.path.exists(fits):
+        offloaded = "nemotron_transcribe.disk_experts" in (entry.get("session_options") or {})
+        if open(fits).read() != "offloaded" or not offloaded:
+            print("alloc_tensor_range: failed to allocate CUDA0 buffer of size 20798916608", flush=True)
+            sys.exit(1)
 
     SPANS = [(1920, 16000, "Hello there.", "S01"), (17600, 32000, "General Kenobi.", "S02")]
     MOSS = {
@@ -711,6 +717,16 @@ def test_training_moves_the_server_only_when_its_placement_changes(
     assert len(fake.starts) == (3 if gpu_visible else 1)
 
 
+def test_dictation_starts_on_the_cpu_when_the_vulkan_build_finds_no_gpu(fake, side, monkeypatch):
+    monkeypatch.setattr(
+        srv, "select_backend", lambda binary, force_cpu: "cpu" if force_cpu else "vulkan"
+    )
+    monkeypatch.setattr(stt, "runtime_runs_on_cpu", lambda: True)
+    side.transcribe(wav_bytes(), QWEN3, "en")
+    side.transcribe(wav_bytes(), QWEN3, "en")
+    assert [s["backend"] for s in fake.starts] == ["cpu"] and side.device == "cpu"
+
+
 def test_a_device_less_load_follows_the_saved_voice_setting(fake, side, monkeypatch, tmp_path):
     from storage import studio_db
 
@@ -744,3 +760,61 @@ def test_a_start_again_after_a_lost_port_counts_as_one_load(fake, side, monkeypa
         for blocker in blockers:
             blocker.close()
     assert len(fake.log("starts.jsonl")) >= 2 and len(fake.starts) == 1
+
+
+def _placements(fake):
+    return [(s["backend"], s["entry"].get("session_options")) for s in fake.starts]
+
+
+ON_DISK = {"nemotron_transcribe.disk_experts": True}
+
+
+def _moe(monkeypatch):
+    monkeypatch.setattr(stt, "offload_options", lambda model: ["disk_experts", "pin_experts"])
+
+
+def test_a_moe_model_too_big_for_the_gpu_reads_its_experts_from_disk(
+    fake, side, source, monkeypatch
+):
+    _moe(monkeypatch)
+    (fake.root / "gpu_fits.txt").write_text("offloaded")
+    for _ in range(2):
+        side.transcribe_path(source, TRANSCRIBE, "en")
+    assert _placements(fake) == [("cuda", None), ("cuda", ON_DISK)]
+    assert side.device == "cuda"
+
+
+def test_a_model_the_gpu_cannot_hold_falls_back_to_the_cpu_and_stays_loaded(
+    fake, side, source, monkeypatch
+):
+    _moe(monkeypatch)
+    (fake.root / "gpu_fits.txt").write_text("nothing")
+    for _ in range(2):
+        side.transcribe_path(source, TRANSCRIBE, "en")
+    assert _placements(fake) == [("cuda", None), ("cuda", ON_DISK), ("cpu", None)]
+    assert side.device == "cpu"
+
+
+def test_a_dense_model_goes_straight_to_the_cpu(fake, side, source):
+    (fake.root / "gpu_fits.txt").write_text("nothing")
+    side.transcribe_path(source, QWEN3, "en")
+    assert _placements(fake) == [("cuda", None), ("cpu", None)]
+
+
+def test_a_start_that_fails_for_another_reason_is_not_retried(fake, side, source, monkeypatch):
+    starts = []
+
+    def start(
+        model,
+        path,
+        *,
+        force_cpu = False,
+        **_kwargs,
+    ):
+        starts.append(force_cpu)
+        raise srv.AudioCppUnavailableError("The audio runtime did not start in time.")
+
+    monkeypatch.setattr(srv.AudioCppServer, "start", start)
+    with pytest.raises(stt.SttEngineUnavailableError, match = "did not start in time"):
+        side.transcribe_path(source, QWEN3, "en")
+    assert starts == [False]

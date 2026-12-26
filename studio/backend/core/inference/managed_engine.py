@@ -160,7 +160,7 @@ def _windows_rows_matching_hip() -> dict[int, bool] | None:
     from utils.hardware import hardware
 
     def key(name):
-        return hardware._normalize_adapter_name(str(name or "")).replace(" ", "")
+        return hardware._normalize_adapter_name(str(name or ""))
 
     try:
         devices = hardware.get_backend_visible_gpu_info().get("devices") or []
@@ -395,6 +395,11 @@ def _hub_gguf_filename(config, hf_token) -> str:
     raise ValueError("That quantization is not in this GGUF repository.")
 
 
+def _quant_method(quant) -> str:
+    method = quant.get("quant_method") if isinstance(quant, dict) else None
+    return method.strip().lower() if isinstance(method, str) else ""
+
+
 def _validate_server_model(server, config, hf_token) -> dict:
     local = Path(config.path) if getattr(config, "is_local", False) else None
     found = model_format(local, str(getattr(config, "path", None) or config.identifier))
@@ -414,8 +419,7 @@ def _validate_server_model(server, config, hf_token) -> dict:
             quant = metadata.get("quantization_config") or (
                 text_config.get("quantization_config") if isinstance(text_config, dict) else None
             )
-            method = quant.get("quant_method") if isinstance(quant, dict) else None
-            found = method if method in ("exl3", "gptq", "awq") else "safetensors"
+            found = _quant_method(quant) or "safetensors"
     if getattr(config, "is_gguf", False):
         found = "gguf"
     if found not in server.formats:
@@ -491,6 +495,10 @@ def validate_model(
         or metadata.get("text_config", {}).get("quantization_config")
         or {}
     )
+    if _quant_method(quant) == "exl3":
+        raise ValueError(
+            f"{ENGINE_NAMES[engine]} cannot load EXL3 checkpoints. Choose ExLlamaV3 for this model."
+        )
     if quant and precision != "auto":
         raise ValueError(
             "This checkpoint is already quantized. Choose Model default to use its stored precision."

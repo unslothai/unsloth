@@ -127,10 +127,7 @@ def _count_layer(
 
 
 def _runs_in_parts(function):
-    """Whether Dynamo tried `function` and holds no graph for it: it met something it cannot trace, runs the function
-    eagerly and compiles only what that calls. A decorator's own frame says nothing (it may keep a call to the
-    function): the innermost one tried decides, and one traced inside its decorator was never tried by itself.
-    False when this torch cannot tell."""
+    """True if Dynamo tried `function` (innermost tried wrapper) but holds no graph; False if torch can't tell."""
     try:
         from torch._dynamo import eval_frame
         from torch._dynamo.convert_frame import input_codes
@@ -739,8 +736,7 @@ _CPP_WRAPPER_PROBE_OOM_RETRIES = 3
 
 
 def _install_cpp_wrapper_param_fix():
-    """Inductor's lazy C++ launch (torch >= 2.14) looks up by kernel name only and may get another graph's kernel.
-    A kernel that already ran saves nothing by itself, so each lookup must follow a save by that kernel object."""
+    """torch >= 2.14 lazy C++ launch looks up kernels by name only: each lookup must follow that kernel's own save."""
     try:
         from torch._inductor.runtime import triton_lazy_compile as lazy
         from torch._inductor.codecache import CudaKernelParamCache
@@ -2256,8 +2252,7 @@ def _nonreentrant_refuses(layer):
     )
 
 
-# 16-bit and NF4 MoE layers take graphs only on grad-mode calls: graphed no-grad calls returned NaN.
-# Auto mode needs zoo's Triton grouped GEMM for every expert GEMM: torch._grouped_mm copies offsets to the host.
+# 16-bit/NF4 MoE: graph grad-mode only (no-grad gave NaN). Auto needs zoo's GEMM; torch's copies to host.
 _MOE_GRAPHS_MODE = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE", "auto").strip().lower()
 _MOE_GRAPHS = _MOE_GRAPHS_MODE not in ("0", "false", "no", "off")
 _MOE_GRAPHS_FORCE = _MOE_GRAPHS_MODE in ("1", "true", "yes", "on", "force")
@@ -3097,8 +3092,7 @@ def _auto_off(auto, why):
     _auto_note(f"Unsloth: block CUDA graphs stay off ({why}).")
 
 
-# UNSLOTH_BLOCK_CUDAGRAPHS_DDP must match on every rank and be set before import.
-# Every rank joins each scheduled all_reduce(MIN): a local refusal votes 0, it never skips the vote.
+# UNSLOTH_BLOCK_CUDAGRAPHS_DDP: same on all ranks, set before import. A refusing rank votes 0, never skips.
 _AUTO_DDP = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_DDP", "1").strip() != "0"
 _AUTO_DDP_RECHECK = 64
 _AUTO_DDP_MAX_PROBES = 64  # synced forwards a rank may still be probing before graphs stay off
@@ -3335,8 +3329,7 @@ def _auto_ddp_step(ddp, compiling):
     auto = session["auto"]
     live = _CUDAGRAPH_STATE["auto"] is auto and auto["ddp"] is session
     if _join_enabled(ddp):
-        # No vote under join (a joined rank shadows only DDP's own collectives) and no count, so the schedule stays
-        # the same on every rank afterwards.
+        # No vote or count under join: joined ranks shadow only DDP's collectives, and schedules must stay aligned.
         if live:
             _auto_ddp_veto(auto, "DDP join (uneven inputs)")
         return
@@ -5136,8 +5129,7 @@ def _route_gdn_instance(gdn):
     if callable(scan) and not getattr(scan, "_unsloth_block_adapter", False):
         _route_fla_kernel()
         scan = gdn.__dict__.get("chunk_gated_delta_rule")
-        # Packing's scan wrapper (@wraps copies fla's __module__) injects cu_seqlens, so it stays outermost; route its
-        # `_orig` kernel.
+        # Packing's scan wrapper injects cu_seqlens, so it stays outermost: route its `_orig` kernel instead.
         packed = (
             gdn.__dict__.get("_unsloth_varlen_wrapped", False)
             and "_unsloth_varlen_orig_scan" in gdn.__dict__
@@ -5346,12 +5338,35 @@ def _stable_parametrized_classes():
     parametrize._inject_new_class = _inject_new_class
 
 
-# zoo's Gemma-4 sliding router declines while compiling, so the block scans the mask eagerly.
+# zoo's Gemma-4 / Muse sliding routers decline while compiling, so the block scans the mask eagerly.
 _BAND_MODULE = "unsloth_zoo.temporary_patches.gemma4_banded_attention"
 _FLASH_MODULE = "unsloth_zoo.temporary_patches.gemma4_flash_sliding"
+_MUSE_BAND_MODULE = "unsloth_zoo.temporary_patches.muse_glimmer_banded_attention"
+_MUSE_SLIDING_PREFIXES = ("MuseGlimmerText", "MuseSparkText")
+_MUSE_BLOCK_SLIDING = os.environ.get("UNSLOTH_BLOCK_MUSE_SLIDING", "1").strip() != "0"
 # Read by unsloth/kernels/large_head_attention.py (PLAIN_CAUSAL_ATTR): keep the name in sync.
 _PLAIN_CAUSAL_ATTR = "_unsloth_plain_causal"
 _BAND_CHECK = [None]
+
+
+def _is_muse_sliding_module(module):
+    name = type(module).__name__
+    return (
+        _MUSE_BLOCK_SLIDING
+        and bool(getattr(module, "is_local_attention", False))
+        and name.startswith(_MUSE_SLIDING_PREFIXES)
+        and name.endswith("Attention")
+    )
+
+
+def _is_sliding_module(module):
+    return bool(getattr(module, "is_sliding", False) or _is_muse_sliding_module(module))
+
+
+def _is_block_sliding_router_module(module):
+    return (
+        bool(getattr(module, "is_sliding", False)) and type(module).__name__.startswith("Gemma4")
+    ) or _is_muse_sliding_module(module)
 
 
 def _gemma4_router_hook():
@@ -5361,16 +5376,31 @@ def _gemma4_router_hook():
     except Exception:
         return
     router = ALL_ATTENTION_FUNCTIONS.get("sdpa")
-    if not getattr(router, "_unsloth_gemma4_flash", False) or getattr(
-        router, "_unsloth_block_band", False
-    ):
+    if not (
+        getattr(router, "_unsloth_gemma4_flash", False)
+        or (_MUSE_BLOCK_SLIDING and getattr(router, "_unsloth_muse_glimmer_banded", False))
+    ) or getattr(router, "_unsloth_block_band", False):
         return
-    # The head_dim 512 kernel's module lacks _ORIG_SDPA, so fall back to zoo's module.
+    # head_dim 512 kernel lacks _ORIG_SDPA: fall back to the other zoo modules; unwrap stacked zoo sliding routers.
     plain = None
-    for name in (router.__module__, _FLASH_MODULE):
+    for name in (router.__module__, _FLASH_MODULE, _MUSE_BAND_MODULE):
         plain = getattr(sys.modules.get(name), "_ORIG_SDPA", [None])[0]
         if plain is not None:
             break
+    seen_plain = set()
+    while (
+        plain is not None
+        and id(plain) not in seen_plain
+        and (
+            getattr(plain, "_unsloth_gemma4_flash", False)
+            or getattr(plain, "_unsloth_muse_glimmer_banded", False)
+        )
+    ):
+        seen_plain.add(id(plain))
+        nxt = getattr(sys.modules.get(getattr(plain, "__module__", "")), "_ORIG_SDPA", [None])[0]
+        if nxt is None or nxt is plain:
+            break
+        plain = nxt
     check = getattr(sys.modules.get(_BAND_MODULE), "_mask_is_plain_band", None)
     if plain is None or not callable(check):
         return
@@ -5392,8 +5422,7 @@ def _gemma4_router_hook():
         if (
             _IN_BLOCK[0]
             and torch.compiler.is_compiling()
-            and getattr(module, "is_sliding", False)
-            and type(module).__name__.startswith("Gemma4")
+            and _is_block_sliding_router_module(module)
             and query.dim() == 4
             and query.shape[-1] <= 256
         ):
@@ -5519,7 +5548,7 @@ def _band_kernel_ready(layer, hidden_states):
 def _band_kernel_check(layer, device):
     head_dim = None
     for module in layer.modules():
-        if getattr(module, "is_sliding", False) and getattr(module, "sliding_window", None):
+        if _is_sliding_module(module) and getattr(module, "sliding_window", None):
             head_dim = getattr(module, "head_dim", None)
             break
     if head_dim not in (64, 128, 256):
@@ -5555,7 +5584,7 @@ def _sliding_window(layer):
     if window == 0:
         window = None
         for module in layer.modules():
-            if getattr(module, "is_sliding", False) and getattr(module, "sliding_window", None):
+            if _is_sliding_module(module) and getattr(module, "sliding_window", None):
                 window = module.sliding_window
                 break
         layer.__dict__["_unsloth_block_window"] = window
@@ -5716,8 +5745,7 @@ def _segment_mask(layer, hidden_states, kwargs):
     attn = getattr(layer, "self_attn", None)
     if (
         mask is None
-        or not getattr(attn, "is_sliding", False)
-        or not type(attn).__name__.startswith("Gemma4")
+        or not _is_block_sliding_router_module(attn)
         or getattr(mask, "_unsloth_block_band", None) is not False
         or getattr(mask, _LONG_BAND_ATTR, None) is not False
         or getattr(getattr(attn, "config", None), "_attn_implementation", None)
@@ -6192,6 +6220,15 @@ def _norm_sums_in_fixed_blocks():
     return True
 
 
+def norm_sums_in_fixed_blocks():
+    if (
+        os.environ.get("UNSLOTH_COMPILE_DISABLE", "0") != "1"
+        and torch.cuda.is_available()
+        and _torch_supported()
+    ):
+        _norm_sums_in_fixed_blocks()
+
+
 def _flex_split_hook():
     """Some masks do not lower inside a larger graph (torch 2.13, Gemma-4 12B): flex then compiles on its own."""
     try:
@@ -6383,7 +6420,11 @@ def _layer_kind(layer):
         type(attn).__name__,
         type(mlp).__name__,
         getattr(layer, "attention_type", None),
-        getattr(attn, "is_sliding", None),
+        (
+            getattr(attn, "is_sliding", None)
+            if hasattr(attn, "is_sliding")
+            else getattr(attn, "is_local_attention", None)
+        ),
         getattr(attn, "sliding_window", None),
         getattr(attn, "head_dim", None),
         # A layer with an extra part (Qwen4's n-gram layer) compiles another graph, which may fail alone.
@@ -6661,8 +6702,6 @@ def _wrap(
     # Failures are kept per layer: a recompute must not switch graph.
     state = {"reported": set(), "start": {}, "cause": {}}
     ran_stock = [False]  # a call ran the stock forward on purpose, so no graph says nothing
-    # Under Unsloth checkpointing each block call is a new cudagraph generation, so outputs/grads
-    # are cloned out of the pool; auto keeps compiled graphs-off, graphed once graphs turn on.
     auto = not graphs and _CUDAGRAPH_MODE == "auto"
     if auto:
         _watch_compile_time()
@@ -6679,8 +6718,7 @@ def _wrap(
         plain = compiled
     # One region per caller kind: its own backward, or a plain recompute before it.
     graphed_box = [compiled if graphs else None, None]
-    # C++ wrapper region: never for CUDA graphs; its slow build waits for _CPP_WRAPPER_AFTER calls per layer.
-    # Not before auto mode stops timing launches: its thresholds were measured on the Python wrapper.
+    # C++ wrapper: not with CUDA graphs, nor while auto mode times launches (thresholds assume Python wrapper).
     cpp = {
         "on": _CPP_WRAPPER_REASON is None and not graphs,
         "region": None,
@@ -7224,8 +7262,7 @@ def _wrap(
             trial_due = trial_due or packed_sig not in trials
             trials.add(packed_sig)
         if trial_due:
-            # The grad-mode trial runs first: recomputes must not demote below it.
-            # Detaching hooks keep the trial out of non-reentrant checkpoint frames; the RNG is forked.
+            # Grad-mode trial first, so recomputes can't demote below it; detach hooks avoid non-reentrant checkpoint frames.
             devices = [hidden_states.device.index] if hidden_states.is_cuda else []
             hooks = (
                 torch.autograd.graph.saved_tensors_hooks(_detached, _same)
@@ -7848,8 +7885,7 @@ def _raise_cache_limit(kinds):
 
 
 def _install_router_capture_hooks(model):
-    """Dynamo does not guard on module hooks: install transformers' capture hooks before any block compiles.
-    Needs the zoo collector mirror: the stock ContextVar.get graph-breaks every compiled block."""
+    """Install capture hooks before blocks compile (Dynamo doesn't guard them); needs zoo's collector mirror."""
     try:
         from transformers.utils import output_capturing
     except Exception:
@@ -7930,8 +7966,7 @@ def disable_block_compile(model):
 
 
 def pin_compile_on_one_rank():
-    """Inductor's first compile sets compile_on_one_rank in the main thread only: backward guards would fail.
-    Never pin True: torch patches the option to False while it traces patterns."""
+    """Pin False or backward guards fail; never pin True, as torch patches it to False while tracing patterns."""
     try:
         from torch.compiler import config
         entry = config._config["compile_on_one_rank"]
@@ -7950,6 +7985,7 @@ def _in_distributed_session(state, layers):
 
 
 def patch_block_compile(model):
+    norm_sums_in_fixed_blocks()
     # The env fills only unstamped layers, so a re-patch keeps the stamp.
     forced = getattr(model, "_unsloth_forced_float32", None)
     env = os.environ.get("UNSLOTH_FORCE_FLOAT32", "0") == "1"
@@ -8039,7 +8075,6 @@ def patch_block_compile(model):
     _flex_split_hook()
     _close_abandoned_contexts()
     _sdpa_alignment_without_guard()
-    _norm_sums_in_fixed_blocks()
     _gemma4_router_hook()
     _stable_parametrized_classes()
     if any(type(m).__name__ == "Linear4bit" for m in model.modules()):

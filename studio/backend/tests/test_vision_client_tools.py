@@ -254,6 +254,7 @@ def test_only_a_screenshot_turn_lifts_a_soft_token_processor_to_the_screenshot_b
     processor.apply_chat_template = lambda turn, **_k: "template"
     type(processor).__call__ = lambda self, **kwargs: count(**kwargs)
     assert backend.image_tokens(1008, 560) == 1120
+    assert backend.image_tokens(1008, 560, screenshot = False) == 280
     processor.image_processor = None
     assert backend.image_tokens(1008, 560) is None
     processor.image_processor = image_processor

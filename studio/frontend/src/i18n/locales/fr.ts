@@ -109,6 +109,7 @@ export const fr = {
     revealFolder: "Afficher dans le dossier",
     pathCopied: "Chemin copié",
     contentsCopied: "Contenu copié",
+    versionNotKept: "La version de {name} de cette réponse n'a pas été conservée. Voici celle qui se trouve maintenant dans le dossier du projet.",
     openFailed: "Impossible d’ouvrir {name}.",
     revealFailed: "Impossible d’afficher {name} dans son dossier.",
   },
@@ -3878,6 +3879,7 @@ export const fr = {
             vllm: "Cache vLLM",
             unslothCompiled: "Modules compilés Unsloth",
             mlxDiffusion: "Modèles d’image convertis pour Mac",
+            unslothFp8: "Modèles convertis en FP8",
             hfXet: "Cache de transfert Hugging Face",
             hfAssets: "Cache des ressources Hugging Face",
             hfDatasets: "Cache des jeux de données Hugging Face",
@@ -4280,6 +4282,8 @@ export const fr = {
         size: "{used} / {max} Ko",
         save: "Enregistrer",
         saved: "Mémoire enregistrée",
+        changedElsewhere: "Ce texte a été modifié ailleurs, le vôtre n'a donc pas été enregistré. Le texte enregistré figure ci-dessous. Enregistrez à nouveau pour le remplacer par le vôtre, ou annulez pour le conserver.",
+        savedText: "Texte enregistré",
         loadError: "Impossible de charger la mémoire.",
         saveError: "Impossible d'enregistrer la mémoire.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md mémoire souvenir personnalisation profil notes",
@@ -4989,6 +4993,8 @@ export const fr = {
         dockerCopyData: "Pour les conserver, copiez-les dans un nouveau volume avant de passer à l'image la plus récente. La commande arrête d'abord Unsloth. Les fichiers enregistrés dans d'autres dossiers du conteneur ne sont pas copiés. Sous Windows, exécutez-la dans l'Invite de commandes (cmd), car PowerShell peut corrompre la copie :",
         dockerCopyDataCommand: "Commande de copie Docker",
         dockerPullThenAddVolume: "Téléchargez ensuite l'image la plus récente, supprimez le conteneur et relancez-le avec la même commande docker run, en ajoutant l'option de volume ci-dessous :",
+        dockerModelsNotKept: "Les modèles téléchargés ne sont ni sur un volume nommé ni dans un dossier de l'hôte : ils seront perdus à la suppression de ce conteneur. L'option de volume ci-dessous conserve les modèles que vous téléchargerez ensuite. Le volume est vide au départ et ne ramène pas ceux que vous avez maintenant.",
+        dockerPullAndAddVolume: "Pour passer à l'image la plus récente, téléchargez-la, puis supprimez le conteneur et relancez-le avec la même commande docker run et les mêmes volumes, en ajoutant l'option de volume ci-dessous :",
         dockerVolumeOption: "Option de volume de docker run",
         desktopReady: "Mises à jour de l’application de bureau",
         desktopReadyDescription:
@@ -6330,7 +6336,7 @@ export const fr = {
       presencePenalty: "Pénalité de présence",
       modelDefaultHint: "Désactivé, le réglage de la discussion s'applique.",
       webFetch: "Lire les pages web",
-      webFetchHint: "Permet aux nouvelles discussions d'ouvrir et de lire des liens.",
+      webFetchHint: "Permet aux nouvelles discussions d'ouvrir et de lire des liens. Active Recherche si le modèle en a besoin.",
       deepResearch: "Recherche approfondie",
       deepResearchHint: "Active la recherche approfondie dans les nouvelles discussions.",
       settings: "Paramètres",
@@ -8267,6 +8273,10 @@ export const fr = {
         "Aucun sidecar DFlash correspondant n'a été trouvé. Placez son dflash-*.gguf à côté du modèle, puis rechargez le modèle.",
       dflashNotFoundRemote:
         "Le sidecar DFlash n'a pas pu être téléchargé, ce modèle s'exécute donc sans décodage spéculatif. Vérifiez le réseau ou l'accès à Hugging Face, puis rechargez-le.",
+      drafterNotPublished:
+        "Le dépôt de ce modèle ne contient pas de drafter {drafter}, il s'exécute donc sans décodage spéculatif. Choisissez Auto ou une autre méthode de décodage spéculatif.",
+      mtpNotInModel:
+        "Ce modèle n'a ni tête MTP ni drafter MTP, MTP n'est donc pas utilisé. Choisissez Auto ou une autre méthode de décodage spéculatif.",
       mtpNotFoundLocal:
         "Ce modèle local prend en charge MTP, mais aucun fichier de drafter correspondant n'a été trouvé. Placez son mtp-*.gguf à côté du modèle ou dans son dossier MTP, puis rechargez le modèle.",
       mtpNotFoundRemote:
@@ -8827,6 +8837,7 @@ export const fr = {
       fastVerifyHint: "Accélère le décodage spéculatif grâce à des vérifications plus rapides des tokens du drafter. Les réponses peuvent légèrement différer du décodage simple, de la même façon à chaque exécution. S'applique uniquement lorsqu'un drafter est chargé ; le modifier recharge le modèle.",
       ggufHint: "Génération plus rapide. Auto choisit la meilleure stratégie pour le modèle et la plateforme, ou choisissez-en une pour la forcer. DSpark et DFlash téléchargent un sidecar de drafter (environ 11 GB et 1,5 GB) et échangent de la VRAM contre de la vitesse ; MTP et ngram ne modifient pas la sortie.",
       ggufDraftTokensHint: "Nombre maximal de tokens de brouillon par étape. Laissez vide pour la valeur par défaut (2 ou 3, selon la stratégie et l'appareil).",
+      noDrafter: "Ce modèle n'a pas de drafter {drafter}.",
     },
     npu: {
       powerSaver: "Économie d'énergie",
@@ -9777,11 +9788,13 @@ export const fr = {
         contextWindow: "La réponse a rempli la fenêtre de contexte du modèle.",
         empty: "Le modèle a renvoyé une réponse vide.",
         quoteCut: "Cette réponse s'est peut-être terminée trop tôt.",
+        repeating: "Arrêté, car le modèle répétait sans cesse le même texte.",
       },
       remedy: {
         contextWindow: "Démarrez un nouveau chat ou raccourcissez celui-ci pour continuer.",
         empty: "Réessayez ou choisissez un autre modèle.",
         quoteCut: "Le modèle a peut-être émis un token spécial en le citant. Écrivez les tokens spéciaux avec un espace à l'intérieur, comme < |im_end|> ou < end_of_turn>, demandez au modèle de faire de même, puis réessayez.",
+        repeating: "La réponse obtenue jusqu'ici est conservée. Réessayez ou réduisez l'effort de raisonnement.",
       },
     },
     infoHint: {
@@ -9844,6 +9857,27 @@ export const fr = {
     newFolder: "Nouveau dossier",
     folderName: "Nom du dossier",
     confirm: "Utiliser ce dossier",
+  },
+  recipePackages: {
+    title: "Préparation de Data Recipes",
+    body: "Data Recipes a besoin de quelques paquets supplémentaires. Cela n’arrive qu’une fois et prend environ une demi-minute ; votre recette continue ensuite.",
+    preparing: "Préparation...",
+    waiting: "En attente de la fin d’une autre installation...",
+    downloading: "Téléchargement de {packages}...",
+    installing: "Installation...",
+    failedTitle: "Data Recipes n’a pas pu être préparé",
+    offline: "Unsloth n’a pas pu joindre le serveur de paquets. Vérifiez votre connexion Internet.",
+    diskFull: "L’espace disque libre est insuffisant.",
+    failed: "L’installation ne s’est pas terminée. Les détails se trouvent dans le journal du serveur.",
+    retry: "Réessayer",
+    notInstalled: "Les paquets de Data Recipes ne sont pas encore installés.",
+  },
+  recipeCommand: {
+    title: "Exécuter la commande de cette recette ?",
+    body: "Cette recette a été importée et démarre un serveur MCP local : la commande ci-dessous s’exécute sur l’ordinateur qui fait tourner Unsloth, hors du bac à sable. Ne l’exécutez que si vous faites confiance à l’origine de la recette.",
+    env: "Variables d’environnement : {names}",
+    run: "Exécuter",
+    refused: "La commande de la recette importée n’a pas été approuvée.",
   },
   projectDialog: {
     removeItem: "Retirer {name}",

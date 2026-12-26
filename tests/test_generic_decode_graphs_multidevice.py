@@ -125,7 +125,7 @@ def test_failed_split_capture_resets_the_rng_only_on_cards_it_began_on(
     "setup, reason",
     [
         ("kill", "multi-device (UNSLOTH_DECODE_MULTIDEVICE_GRAPHS=0)"),
-        ("old_torch", "multi-device capture needs a newer torch"),
+        ("old_torch", "multi-device capture is not supported here"),
         ("offload", "multi-device with offload or non-align hooks"),
         ("other_hook", "multi-device with offload or non-align hooks"),
     ],

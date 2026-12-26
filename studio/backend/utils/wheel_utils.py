@@ -245,8 +245,12 @@ _UNSLOTH_PREBUILT_EXTRA_CELL_PREFIXES: dict[str, frozenset[str]] = {
     "linux_aarch64": frozenset({"causal_conv1d", "mamba_ssm"}),
 }
 
-_UNSLOTH_WIN_ARM64_PREFIXES = frozenset({"causal_conv1d", "mamba_ssm"})
-_WIN_ARM64_TORCH_MM = "2.14"
+_WIN_ARM64_FLASH_PYTHONS = frozenset({"cp311", "cp312", "cp313", "cp314"})
+_UNSLOTH_WIN_ARM64_CELLS: dict[str, dict[str, frozenset[str]]] = {
+    "flash_attn": {"2.14": _WIN_ARM64_FLASH_PYTHONS, "2.15": _WIN_ARM64_FLASH_PYTHONS},
+    "causal_conv1d": {"2.14": frozenset({"cp313"})},
+    "mamba_ssm": {"2.14": frozenset({"cp313"})},
+}
 _WIN_ARM64_MIN_CUDA = (13, 4)
 
 
@@ -258,7 +262,6 @@ def _cuda_at_least(env: dict[str, str], floor: tuple[int, int]) -> bool:
     return (major, minor) >= floor
 
 
-# Third-party wheels, pinned by #sha256= fragments that uv and pip enforce.
 NVIDIA_WOA_FLASH_ATTN_RELEASE_URL = (
     "https://github.com/NVIDIA/pytorch-windows-ci/releases/download/Flash-Attention-for-WoA"
 )
@@ -316,6 +319,14 @@ def nvidia_woa_flash_attn_wheel_url(env: dict[str, str] | None) -> str | None:
     return f"{release_url}/{filename}#sha256={digest}"
 
 
+def is_nvidia_woa_flash_attn(version: str | None) -> bool:
+    # NVIDIA's metadata version carries +cu13torchX.Y; ours is the plain version.
+    return bool(
+        wheel_platform_tag() == "win_arm64"
+        and re.fullmatch(r"[0-9.]+\+cu13torch[0-9.]+", str(version or ""))
+    )
+
+
 def unsloth_prebuilt_wheel_url(*, filename_prefix: str, env: dict[str, str] | None) -> str | None:
     """None leaves resolution unchanged; answer only for published cells, as a wrong URL 404s."""
     if env is None:
@@ -323,7 +334,12 @@ def unsloth_prebuilt_wheel_url(*, filename_prefix: str, env: dict[str, str] | No
     platform_tag = str(env.get("platform_tag") or "")
     torch_mm = str(env.get("torch_mm"))
     asset_torch_mm = _UNSLOTH_PREBUILT_REUSED_TORCH_MM.get((platform_tag, torch_mm), torch_mm)
-    extra_pythons = _UNSLOTH_PREBUILT_EXTRA_CELLS.get((platform_tag, asset_torch_mm))
+    if platform_tag == "win_arm64":
+        extra_pythons = _UNSLOTH_WIN_ARM64_CELLS.get(filename_prefix, {}).get(torch_mm)
+        if extra_pythons is None or not _cuda_at_least(env, _WIN_ARM64_MIN_CUDA):
+            return None
+    else:
+        extra_pythons = _UNSLOTH_PREBUILT_EXTRA_CELLS.get((platform_tag, asset_torch_mm))
     if asset_torch_mm not in _UNSLOTH_PREBUILT_TORCH_MM and extra_pythons is None:
         return None
     if env.get("cuda_major") != "13":
@@ -337,12 +353,6 @@ def unsloth_prebuilt_wheel_url(*, filename_prefix: str, env: dict[str, str] | No
         if extra_prefixes is not None and filename_prefix not in extra_prefixes:
             return None
         published_pythons = extra_pythons
-    if env.get("platform_tag") == "win_arm64" and (
-        filename_prefix not in _UNSLOTH_WIN_ARM64_PREFIXES
-        or env.get("torch_mm") != _WIN_ARM64_TORCH_MM
-        or not _cuda_at_least(env, _WIN_ARM64_MIN_CUDA)
-    ):
-        return None
     if env.get("cxx11abi") != cxx11abi:
         return None
     python_tag = env.get("python_tag")

@@ -31,6 +31,7 @@ import {
   pinnedReasoningEffort,
   useModelReasoningEffortStore,
 } from "@/features/model-picker";
+import { runConfigInbox } from "@/features/model-picker/sharing/inbox";
 import {
   ProjectComposer,
   ReplyReloadUnavailableContext,
@@ -77,6 +78,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { useIsMobile, useIsCompact } from "@/hooks/use-mobile";
 import { holdSidebarPinned, releaseSidebarPinned } from "@/hooks/use-sidebar-pin";
+import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import {
   DOWNLOAD_KIND,
   dismissStartToast,
@@ -128,6 +130,7 @@ import { chatModelLoaded } from "./lib/chat-model-loaded";
 import { hasKnownContextWindow } from "./lib/context-window-known";
 import { isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
+import { watchComposerClearance } from "@/lib/toast-offset";
 import { MODAL_SURFACE, useSurfaceRef } from "@/lib/surface-registry";
 import { cn } from "@/lib/utils";
 import { setInAppLinkHandler } from "@/lib/open-link";
@@ -189,6 +192,7 @@ import {
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactElement,
+  type RefObject,
   createContext,
   lazy,
   memo,
@@ -397,12 +401,16 @@ import {
   getStoredChatThread,
   getStoredChatThreadReadResult,
   isExpectedBackgroundChatStorageError,
+  isPendingNewThread,
   listStoredChatMessages,
   listStoredChatThreads,
+  isThreadIncognito,
 } from "./utils/chat-history-storage";
 import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
+import { isQueryDraftId, returnDraftFromMemory, takeDraftIntoMemory } from "./utils/composer-draft";
+import { hasPreStreamRunReservation } from "./utils/pre-stream-run-reservation";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
-import { settleCarriedDraft } from "./utils/draft-project-pick";
+import { carryDraftToNewChat, settleCarriedDraft } from "./utils/draft-project-pick";
 import {
   heldPickAfterDelete,
   hubAutoLoadChatKey,
@@ -511,7 +519,7 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
         useChatArtifactsStore.getState().stageFixPrompt(prompt);
         if (overlay) useBrowserStore.getState().closePanel();
       },
-      // No mark sending in the overlay, which would hide the reply; a prompt is staged instead, as in compare.
+      // No mark sending in the overlay: it would hide the reply.
       sendAnnotations: overlay ? null : (annotations, files) => sendDocumentAnnotations(aui, annotations, files),
       attachToChat: (file) =>
         aui
@@ -540,30 +548,37 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
 // Compare keeps the base view mounted but hidden; the overlay owns the browser then, so it runs once.
 const BrowserOverlaidContext = createContext(false);
 
-function BrowserOverlay({ allowFullView }: { allowFullView: boolean }): ReactElement {
-  const t = useT();
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const modalRef = useSurfaceRef(MODAL_SURFACE, dialogRef);
-  useDocumentFlag("data-browser-overlay-open", true);
+const BROWSER_DIALOG_CLASS =
+  "size-full overflow-hidden border-border bg-background outline-none sm:h-[min(92dvh,900px)] sm:w-[min(96vw,1200px)] sm:rounded-3xl sm:border sm:shadow-xl";
+
+function useBrowserModal(dialogRef: RefObject<HTMLDivElement | null>, open: boolean) {
+  useDocumentFlag("data-browser-overlay-open", open);
   useEffect(() => {
+    if (!open) return;
     const uncover = () => useBrowserStore.getState().closePanel();
     jumpListeners.add(uncover);
     return () => {
       jumpListeners.delete(uncover);
     };
-  }, []);
+  }, [open]);
   useEffect(() => {
+    if (!open) return;
+    const dialog = dialogRef.current;
     const previous = document.activeElement;
+    let placed: Element | null = null;
     const id = window.setTimeout(() => {
-      const dialog = dialogRef.current;
-      if (dialog && !dialog.contains(document.activeElement)) (focusableIn(dialog)[0] ?? dialog).focus();
+      if (!dialog || dialog.contains(document.activeElement)) return;
+      (focusableIn(dialog)[0] ?? dialog).focus();
+      placed = document.activeElement;
     }, 0);
     return () => {
       window.clearTimeout(id);
+      const { activeElement } = document;
+      if (activeElement !== placed && dialog?.contains(activeElement)) return;
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
     };
-  }, []);
-  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+  }, [dialogRef, open]);
+  return (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
       // Menus, fields and annotating handle their own Escape first.
       const target = event.target as HTMLElement;
@@ -588,6 +603,13 @@ function BrowserOverlay({ allowFullView }: { allowFullView: boolean }): ReactEle
       first.focus();
     }
   };
+}
+
+function BrowserOverlay({ allowFullView }: { allowFullView: boolean }): ReactElement {
+  const t = useT();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const modalRef = useSurfaceRef(MODAL_SURFACE, dialogRef);
+  const onKeyDown = useBrowserModal(dialogRef, true);
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 sm:p-4"
@@ -605,7 +627,7 @@ function BrowserOverlay({ allowFullView }: { allowFullView: boolean }): ReactEle
         aria-label={t("browser.title")}
         tabIndex={-1}
         onKeyDown={onKeyDown}
-        className="size-full overflow-hidden border-border bg-background outline-none sm:h-[min(92dvh,900px)] sm:w-[min(96vw,1200px)] sm:rounded-3xl sm:border sm:shadow-xl"
+        className={BROWSER_DIALOG_CLASS}
       >
         <Suspense fallback={null}>
           <BrowserPanel active={true} allowFullView={allowFullView} />
@@ -780,6 +802,7 @@ const SingleContent = memo(function SingleContent({
 }: {
   threadId?: string;
 }): ReactElement {
+  const t = useT();
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
   const isMobile = useIsMobile();
   const chatActive = useChatActive();
@@ -958,6 +981,10 @@ const SingleContent = memo(function SingleContent({
 
   // Width on header/notice only: on the root it would restyle the whole thread per resize.
   const contextSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const contextModalRef = useSurfaceRef(MODAL_SURFACE, contextSurfaceRef);
+  // Mounted in the same place as beside the chat, so narrowing the window never reloads the page.
+  const browserCovers = isMobile && chatActive && !browserOverlaid && browserOpen;
+  const onCoverKeyDown = useBrowserModal(contextSurfaceRef, browserCovers);
   useEffect(() => {
     const surface = contextSurfaceRef.current;
     const root = surface?.closest<HTMLElement>("[data-chat-content-root]");
@@ -1169,27 +1196,42 @@ const SingleContent = memo(function SingleContent({
             !showContextPanel && "pointer-events-none",
           )}
         >
+          {browserCovers ? (
+            <div
+              className="pointer-events-auto fixed inset-0 z-50 bg-background/80"
+              onMouseDown={() => useBrowserStore.getState().closePanel()}
+            />
+          ) : null}
           <div
-            ref={contextSurfaceRef}
+            ref={contextModalRef}
             data-artifact-surface-visible={
-              (IMMEDIATE_CONTEXT_PANEL ? showContextPanel : isArtifactSurfaceVisible)
+              browserCovers || (IMMEDIATE_CONTEXT_PANEL ? showContextPanel : isArtifactSurfaceVisible)
                 ? "true"
                 : "false"
             }
             {...{ "data-browser-floating": browserFloating ? "" : undefined }}
+            {...(browserCovers && {
+              role: "dialog",
+              "aria-modal": true,
+              "data-find-host": "",
+              "aria-label": t("browser.title"),
+              tabIndex: -1,
+              onKeyDown: onCoverKeyDown,
+            })}
             className={cn(
               "chat-artifact-pop-surface flex h-full min-h-0 min-w-0 flex-col overflow-visible",
               browserDocked && (chatOnRight ? "border-r" : "border-l"),
               browserDocked && "border-border/70",
+              browserCovers && cn(BROWSER_DIALOG_CLASS, "fixed inset-0 z-50 m-auto sm:max-w-[calc(100vw-2rem)]"),
               browserFloating && "chat-browser-floating",
-              holdsTypedPages && !showBrowserPanel && "hidden",
+              holdsTypedPages && !showBrowserPanel && !browserCovers && "hidden",
             )}
             // Easing off the closed state's scale would bounce the docked bar's buttons.
-            style={showBrowserPanel ? { transform: "none", transitionProperty: browserDocked ? "opacity" : undefined } : undefined}
+            style={showBrowserPanel || browserCovers ? { transform: "none", transitionProperty: browserCovers ? "none" : browserDocked ? "opacity" : undefined } : undefined}
           >
-            {showBrowserPanel || holdsTypedPages ? (
+            {showBrowserPanel || browserCovers || holdsTypedPages ? (
               <Suspense fallback={null}>
-                <BrowserPanel active={chatActive} open={showBrowserPanel} floating={browserFloating} floatable={true} />
+                <BrowserPanel active={chatActive} open={showBrowserPanel || browserCovers} floating={browserFloating} floatable={!isMobile} />
                 {browserFloating ? <FloatingResizeHandles /> : null}
               </Suspense>
             ) : null}
@@ -1274,7 +1316,6 @@ function useCompareVariant(pairId: string): {
     };
     listStoredChatThreads({ pairId })
       .then(async (threads) => {
-        // The listing leaves the settings out.
         const saved = await Promise.all(threads.map(({ id }) => getStoredChatThreadReadResult(id, { bounded: true })));
         if (saved.some(({ unread }) => unread)) throw new Error("A comparison's settings were not read");
         adoptCompareSettings(
@@ -1508,6 +1549,12 @@ function CompareShell({
   composer: ReactElement;
 }): ReactElement {
   useMarkChatCompare();
+  const composerRef = useRef<HTMLDivElement | null>(null);
+  const uiSpaceScale = useUiSpaceScale();
+  useEffect(() => {
+    const column = composerRef.current;
+    return column ? watchComposerClearance(column, uiSpaceScale) : undefined;
+  }, [uiSpaceScale]);
   return (
     <CompareHandlesProvider handlesRef={handlesRef}>
       <div className="flex min-h-0 min-w-0 flex-1 basis-0 flex-col">
@@ -1522,7 +1569,10 @@ function CompareShell({
           className="shrink-0 bg-background pl-5 pr-5 md:px-[calc(30px*var(--ui-space-scale,1))] pb-2 pt-1"
         >
           {/* unsloth-composer-shell: the size container the single composer's narrow layout queries. */}
-          <div className="unsloth-composer-shell mx-auto w-full max-w-[var(--custom-chat-max-width,48rem)]">
+          <div
+            ref={composerRef}
+            className="unsloth-composer-shell mx-auto w-full max-w-[var(--custom-chat-max-width,48rem)]"
+          >
             {/* The panes have their own provider; the shared composer sits outside them. */}
             <ChatProjectScopeContext.Provider value={projectId ?? null}>{composer}</ChatProjectScopeContext.Provider>
           </div>
@@ -3059,7 +3109,6 @@ const ContextPanel = lazy(() =>
   })),
 );
 
-// `search` comes from RootLayout so ChatPage stays mounted off-route; `active` is false there.
 function connectionPreserveThinking(
   provider: ExternalProviderConfig | null | undefined,
   modelId: string | null | undefined,
@@ -3108,21 +3157,50 @@ export function ChatPage({
   const toggleIncognito = useCallback(() => {
     const store = useChatRuntimeStore.getState();
     const wasIncognito = store.incognito;
-    store.setIncognito(!store.incognito);
-    // Flip in place only on an empty scratch chat; else start clean so no persisted thread leaks in.
-    const onEmptyScratchChat =
+    const unsent =
       !search.thread &&
       !search.compare &&
-      !search.project &&
-      store.activeThreadId == null;
+      !hasPreStreamRunReservation([store.activeThreadId]) &&
+      (store.activeThreadId == null || isPendingNewThread(store.activeThreadId));
+    const nonce = (unsent && search.new) || crypto.randomUUID();
+    const sharing = useChatPreferencesStore.getState().shareComposerDraft && !isQueryDraftId(nonce);
     if (wasIncognito) {
       requestTemporaryPromptQueueStop();
     }
-    if (onEmptyScratchChat) return;
-    store.setActiveThreadId(null);
+    const sameChat = unsent && (!wasIncognito || returnDraftFromMemory(nonce, sharing));
+    store.setIncognito(!wasIncognito);
+    const inPlace = sameChat && Boolean(search.new) && !search.project;
+    if (!inPlace) store.setActiveThreadId(null);
+    // Last: leaving a chat ends a rewrite in progress, which puts the question back into its draft.
+    if (unsent && !wasIncognito && !sharing) takeDraftIntoMemory(nonce);
+    if (inPlace) return;
+    if (sameChat) carryDraftToNewChat(nonce);
     store.setActiveProjectId(null);
-    navigate({ to: "/chat", search: { new: crypto.randomUUID() } });
+    navigate({
+      to: "/chat",
+      search: { new: sameChat ? nonce : crypto.randomUUID() },
+      replace: sameChat,
+    });
   }, [navigate, search]);
+  const newChatsShown = useRef({ now: undefined as string | undefined, temporary: new Map<string, boolean>() });
+  useLayoutEffect(() => {
+    const { now: left, temporary } = newChatsShown.current;
+    newChatsShown.current.now = active ? search.new : undefined;
+    if (!active) return;
+    if (!search.new) {
+      const { activeThreadId: shown } = useChatRuntimeStore.getState();
+      const unsent = shown === null || isPendingNewThread(shown);
+      if (left && temporary.get(left) && unsent) setIncognito(newChatsStartTemporary());
+      return;
+    }
+    const before = search.new === left ? undefined : temporary.get(search.new);
+    if (before === undefined) {
+      temporary.set(search.new, incognito);
+      return;
+    }
+    const sent = newChatRef.current?.nonce === search.new ? newChatRef.current.threadId : null;
+    setIncognito(before && (sent === null || isThreadIncognito(sent)));
+  }, [active, incognito, search.new, setIncognito]);
   const hydratePersistedSettings = useChatRuntimeStore(
     (s) => s.hydratePersistedSettings,
   );
@@ -3365,8 +3443,10 @@ export function ChatPage({
   const newChatIdentityBlankedRef = useRef<string | null>(null);
   if (search.new && activeThreadId === null) {
     newChatIdentityBlankedRef.current = search.new;
+  } else if (newChatIdentityBlankedRef.current !== search.new) {
+    newChatIdentityBlankedRef.current = null;
   }
-  // Re-latch after every blank: a nonce whose chat was deleted while hidden comes back on a fresh thread.
+  // Re-latch after every blank: a nonce whose chat was deleted while hidden returns on a fresh thread.
   const newChatRef = useRef<{ nonce: string; threadId: string } | null>(null);
   if (search.new && activeThreadId && newChatIdentityBlankedRef.current === search.new) {
     newChatRef.current = { nonce: search.new, threadId: activeThreadId };
@@ -3990,6 +4070,23 @@ export function ChatPage({
       setIncognito(false);
     }
   }, [view, incognito, setIncognito]);
+  useEffect(() => {
+    if (view.mode !== "single" || view.threadId || !activeThreadId) return;
+    // While a new chat opens, the last one's id can still be set.
+    if (view.newThreadNonce && view.newThreadNonce !== newChatRef.current?.nonce) return;
+    if (isThreadIncognito(activeThreadId)) setIncognito(true);
+  }, [activeThreadId, setIncognito, view]);
+  // Once per open: a temporary chat with no address gets a new-chat one, unless a link or preview uses the URL.
+  const openedRef = useRef(false);
+  useEffect(() => {
+    if (!active || openedRef.current) return;
+    openedRef.current = true;
+    const { new: draft, thread, compare, project, live } = search;
+    const taken = draft || thread || compare || project || live || runConfigInbox.getSnapshot();
+    if (incognito && !taken) {
+      void navigate({ to: "/chat", search: { new: createThreadNonce() }, replace: true });
+    }
+  }, [active, incognito, navigate, search]);
 
   // A comparison first renders with the last chat's tabs, which must not be drawn in both panels.
   const browserOpen = useBrowserStore(
@@ -4737,9 +4834,11 @@ export function ChatPage({
             selectedExternal?.modelId,
           );
         adoptedExternalCheckpointRef.current = meta?.adoptOnly ? value : null;
+        // Read again: `store` predates the model change, which gives the chat its own Thinking back.
+        const { reasoningEnabled: liveThinking } = useChatRuntimeStore.getState();
         const adoptedThinking = meta?.adoptOnly
-          ? (threadScopedOverride("reasoningEnabled") ?? store.reasoningEnabled)
-          : store.reasoningEnabled;
+          ? (threadScopedOverride("reasoningEnabled") ?? liveThinking)
+          : liveThinking;
         const searchOnByDefault =
           supportsBuiltinWebSearch &&
           (selectedProvider?.providerType === "anthropic" ||
@@ -6079,7 +6178,9 @@ export function ChatPage({
         ) : null}
         <SideChatHost active={active} projectId={view.projectId} />
         </LibraryAttachmentTargetContext.Provider>
-        {showBrowserOverlay ? <BrowserOverlay allowFullView={!projectOverview} /> : null}
+        {showBrowserOverlay && !(isMobile && hasConversationLayout) ? (
+          <BrowserOverlay allowFullView={!projectOverview} />
+        ) : null}
         {active && isMobile && view.mode === "single" && editorPreviewOpen ? (
           <Sheet open onOpenChange={(open) => { if (!open) closeEditorPreview(); }}>
             <SheetContent

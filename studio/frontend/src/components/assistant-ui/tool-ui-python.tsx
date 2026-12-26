@@ -37,6 +37,7 @@ import {
 } from "./tool-pictures";
 import { useMessageMemo } from "./use-message-memo";
 import { useSandboxImage } from "./use-sandbox-image";
+import { useSideSession } from "./use-side-session";
 import { CopyBtn, ToolCodeCell } from "./tool-code-cell";
 import { isToolCallRunning, toolArgText } from "./tool-arg-text";
 import {
@@ -46,6 +47,7 @@ import {
 } from "./tool-fallback";
 import { ToolLiveOutput } from "./tool-live-output";
 import { ToolResultOutput } from "./tool-result-output";
+import { VersionNote } from "./version-note";
 import { BackgroundTaskPanel } from "./background-task-panel";
 
 interface StructuredResult {
@@ -124,6 +126,7 @@ function PythonToolImage({
         loading="lazy"
         className="block h-auto max-h-[min(70dvh,620px)] max-w-full rounded-lg border border-border"
       />
+      {kept ? null : <VersionNote state={state} url={path} />}
     </button>
   );
 }
@@ -238,18 +241,19 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
   let output: string;
   let images: string[] = [];
   let files: SandboxFile[] = [];
-  let sessionId = "";
+  let ranIn = "";
 
   if (isStructuredResult(result)) {
     output = result.text;
     images = result.images;
     files = result.files ?? [];
-    sessionId = folderSession(result);
+    ranIn = folderSession(result);
   } else if (result != null) {
     output = toolResultText(result);
   } else {
     output = "";
   }
+  const sessionId = useSideSession(ranIn);
 
   const fullOutput = useToolOutput("toolFullOutput", toolCallId);
   const displayOutput = useMemo(

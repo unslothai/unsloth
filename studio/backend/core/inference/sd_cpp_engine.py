@@ -32,6 +32,7 @@ from utils.subprocess_compat import (
     windows_hidden_subprocess_kwargs,
     windows_loader_error_boxes_suppressed,
 )
+from utils.windows_power import full_speed_without_window
 from core.inference.sd_cpp_args import (
     SdCppGenParams,
     SdCppModelFiles,
@@ -820,6 +821,7 @@ class SdCppEngine:
             # A parent crash must not orphan sd-cli holding VRAM.
             **child_popen_kwargs(),
         )
+        full_speed_without_window(proc)
         # child_popen_kwargs is empty on macOS, so record the pid for the shutdown sweep too.
         adopt_pid(proc.pid)
         # Covers a shutdown that began between the check above and adopt_pid.

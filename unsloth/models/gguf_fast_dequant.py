@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Faster `gguf.dequantize` with bit-identical values; UNSLOTH_GGUF_FAST_DEQUANT=0 disables, =cpu avoids the GPU."""
+"""Faster, bit-identical `gguf.dequantize`; UNSLOTH_GGUF_FAST_DEQUANT=0 disables, =cpu avoids the GPU."""
 
 import contextlib
 import contextvars
@@ -17,7 +17,7 @@ _CARD_PIECE = 1 << 24
 _CARD_FREE = 1 << 30  # a piece needs about 0.4 GB with its temporaries
 
 
-# The 16 bit dtype the caller converts to after decoding, so the card sends half the bytes.
+# The caller's 16 bit dtype, so the card sends half the bytes.
 _WANTED = contextvars.ContextVar("unsloth_gguf_dequant_dtype", default = None)
 
 
@@ -60,7 +60,6 @@ def decode_to(dtype):
 
 
 def _copies():
-    """Falls back to a plain copy on an older unsloth_zoo."""
     try:
         from unsloth_zoo.host_copy import fast_copies_to_ram, to_ram
         return fast_copies_to_ram, to_ram
@@ -88,7 +87,7 @@ def _decode(rows, out, ggml_type, rows_per_piece, device):
     import torch
     from ..kernels.gguf_reference import dequantize_gguf
 
-    # A default device or inference mode set by the load around this must not reach the decoder.
+    # A default device or inference mode set by the load must not reach the decoder.
     to_ram = _copies()[1]
     dtype = getattr(out, "dtype_of_values", None) or torch.float32
     out = out.view(np.ndarray)

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 on a Ryzen AI Max with 64 GB whose desktop uses a few GB of GPU memory: the text connectors (6 GB, read once
-per prompt) stay in their file too, so the video model still fits on the GPU."""
-
 from __future__ import annotations
 
 import sys
@@ -34,7 +31,6 @@ CAPTION, LAYERS, SEQ = 8, 3, 32
 
 
 def _connectors(folder = None):
-    """Tiny LTX-2.5 connectors in bf16; with ``folder`` read back from a file, as a load does."""
     torch.manual_seed(0)
     module = connectors_mod.LTX2TextConnectors(
         caption_channels = CAPTION,
@@ -82,7 +78,7 @@ def _pipeline(connectors):
     import diffusers
     from core.inference.ltx2_import_compat import ensure_ltx2_pipelines_importable
 
-    # As a load does: the server's Transformers may lack an encoder that diffusers names.
+    # The server's Transformers may lack an encoder that diffusers names.
     ensure_ltx2_pipelines_importable()
     return diffusers.LTX2Pipeline(
         scheduler = diffusers.FlowMatchEulerDiscreteScheduler(),
@@ -98,8 +94,6 @@ def _pipeline(connectors):
 
 @pytest.fixture
 def pipe(monkeypatch):
-    """The fake pipeline with real connectors; ``placed`` is what ``pipe.to`` was given to move."""
-
     class _Pipe(tvb._FakePipe):
         def to(self, device):
             self.placed = self.connectors
@@ -141,10 +135,10 @@ def _pc(
 @pytest.mark.parametrize(
     "free_gib, way",
     [
-        (30.2, "encoder"),  # the desktop holds 1 GB: as before
+        (30.2, "encoder"),
         (28.4, "encoder and connectors"),  # 2.8 GB
         (24.4, "encoder and connectors"),  # 6.8 GB
-        (23.8, "RAM"),  # 7.4 GB: every weight streams, as before
+        (23.8, "RAM"),
     ],
 )
 def test_what_stays_in_its_file(
@@ -219,7 +213,7 @@ def test_the_check_before_the_download_agrees(monkeypatch, sizes, baking_loras, 
 
 @pytest.mark.parametrize("file_gb", [9.5, 14.0])
 def test_a_48_gb_pc_is_refused_before_the_download_as_before(monkeypatch, sizes, file_gb):  # noqa: F811
-    """The smallest file would fit with the connectors in theirs, but the second and third clip then push 2.7 GB into swap."""
+    """The smallest file would fit, but the second and third clip would then swap."""
     early._pc(monkeypatch, ram_gib = 48)
     early._desktop(monkeypatch, 48, 2)
     early._target(monkeypatch)
@@ -230,14 +224,12 @@ def test_a_48_gb_pc_is_refused_before_the_download_as_before(monkeypatch, sizes,
         assert ask() is None
 
 
-# 1280x704 at 121 frames on a Ryzen AI Max held to 64 GB, file UD-Q4_K_XL. Free before the decode: 12.8 GB beside a
-# desktop of 2.8 GB, 9.3 beside 6.5 GB; 8.8 and 8.65: with the connectors on the GPU, 1.0 and 1.1 GB.
+# Free MiB measured before the decode at 1280x704x121 on a 64 GB Ryzen AI Max.
 @pytest.mark.parametrize(
     "free_mib, tight_tiles, usual_tiles",
     [(12828, 2, 1), (9346, 3, 2), (8795, 3, 3), (8650, 3, 3)],
 )
 def test_the_decode_leaves_room_for_what_the_allocator_takes(free_mib, tight_tiles, usual_tiles):
-    """Untiled with 12.8 GB free and two tiles with 9.3 ran out: the model went to RAM and back, 10 to 20 s per clip."""
     from core.inference import video_ltx2_vae_tiles as tiles
     from core.inference.video_vae_untiled import TIGHT_TILES_ATTR
 
@@ -302,7 +294,7 @@ def test_one_decode_short_of_memory_does_not_keep_the_clip_size_tiled(
 
     vae, z = load(), torch.zeros(1, 128, 16, 22, 40)
     assert vae.decode(z) == ("tiled",)
-    free_mib[0] = 17500  # the other program was closed
+    free_mib[0] = 17500
     assert (load() if restart else vae).decode(z) == ("untiled",)
 
 
@@ -345,7 +337,7 @@ def test_which_loads_may_leave_them_in_the_file(monkeypatch):
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "reads /proc/self/maps")
 def test_rocm_copies_them_from_a_shared_mapping(monkeypatch, tmp_path):
-    """A ROCm copy out of a private mapping turns its pages into private memory, which only swap can take back."""
+    """A ROCm copy out of a private mapping makes its pages private, which only swap can take back."""
     monkeypatch.setenv(rocm_shared_mapping.SHARED_MAPPING_ENV, "1")
     expected = _run(_connectors(tmp_path))
     connectors = _connectors(tmp_path)
@@ -376,7 +368,6 @@ def test_the_layer_copies_are_given_back_before_the_clip(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("weight, second_run", [(0.0, False), (1.0, True)])
 def test_a_lora_loads_as_before(monkeypatch, sizes, weight, second_run):  # noqa: F811
-    """The page's load knows about the LoRA before it fetches anything."""
     from core.inference import diffusion_memory as dm
     from core.inference import video as V
     from core.inference import video_lora
@@ -450,7 +441,7 @@ def test_the_placement_leaves_them_in_the_file_and_each_layer_borrows_the_card(t
         got = _run(connectors)
     assert all(torch.equal(a, b) for a, b in zip(got, expected))
     assert borrowed[0] == len(before), "every weight was copied once"
-    # the registers of one connector stay for its whole call, everything else for one layer
+    # One connector's registers stay for its whole call, the rest for one layer.
     total = sum(t.nbytes for t in _tensors(connectors).values())
     assert most[0] < total / 3
     assert {k: (id(t), t.data_ptr()) for k, t in _tensors(connectors).items()} == before
@@ -458,7 +449,7 @@ def test_the_placement_leaves_them_in_the_file_and_each_layer_borrows_the_card(t
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "reads /proc/self/maps")
 def test_the_weights_are_file_pages_before_and_after_a_run(tmp_path):
-    """What makes them free: the kernel can drop these pages, private memory would go to swap."""
+    """The kernel can drop file pages; private memory goes to swap."""
     connectors = _connectors(tmp_path)
     pipe = _pipeline(connectors)
     with v25.connectors_off_the_card(pipe, "cpu"):
@@ -477,8 +468,7 @@ def test_the_weights_are_file_pages_before_and_after_a_run(tmp_path):
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "reads /proc/self/maps")
 @pytest.mark.parametrize("stay", [True, False])
 def test_a_load_short_of_ram_still_maps_them(monkeypatch, tmp_path, stay):
-    """Short of RAM, a Ryzen AI PC reads every shard into private memory. On a 64 GB PC that was 6 GB, 4 to 7 of it
-    swapped out and read back for the next prompt."""
+    """Short of RAM, a Ryzen AI PC reads every shard into private memory."""
     from core.inference import safetensors_pread as reader
 
     monkeypatch.delenv(reader.PREAD_ENV, raising = False)

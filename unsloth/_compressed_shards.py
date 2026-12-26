@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth AI Inc. team. All rights reserved.
-"""FP8 / FP4 / INT8 / INT4 export of a merged 16-bit checkpoint without building the model: one layer at a time is read,
-quantized by llm-compressor's own functions and written, so the RAM and the card hold one layer. The layers come
-from the model class on the meta device, so the files are those of an export of the loaded model.
-
-Loaded by path from `_compressed_quantize.py`, whose process must not import unsloth."""
+"""Layer-by-layer FP8/FP4/INT8/INT4 export; loaded by path, as the loading process must not import unsloth."""
 
 import json
 import math
@@ -13,6 +9,7 @@ import re
 import shutil
 
 SHARD_BYTES = 4 << 30
+_COPY_BYTES = 8 << 20
 # The limit of the safetensors library.
 MAX_HEADER_BYTES = 100_000_000
 
@@ -50,8 +47,7 @@ def _inside(folder, name):
 
 
 def _entries(path):
-    """[(name, dtype, shape, first byte, bytes)] of a safetensors file, in the order of the file. A header that does not
-    describe exactly the bytes of this file is refused before anything is allocated."""
+    """[(name, dtype, shape, first byte, bytes)] in file order; refuses a misfit header before allocating."""
     import torch
 
     damaged = CannotStream(f"{path} is damaged: its header does not fit the file")
@@ -86,9 +82,7 @@ def _entries(path):
 
 
 class _Files:
-    """The tensors of a checkpoint folder, read one at a time. As Transformers does, it takes `model.safetensors` or what the
-    index names: an adapter or an older shard can lie beside them. Plain reads, no mapped file: its pages would count as
-    this process's memory."""
+    """Reads model.safetensors or indexed shards, as Transformers does; no mmap, whose pages count as our memory."""
 
     def __init__(self, folder):
         self.where, self.shapes, self.at, self.parts, self.open = {}, {}, {}, {}, None
@@ -133,33 +127,35 @@ class _Files:
             self.open[1].close()
             self.open = None
 
-    def read(self, name):
-        import torch
-
-        key, index, rows = self.parts.get(name, (name, None, None))
+    def read_into(self, name, start, view):
         path = self.where[name]
         if self.open is None or self.open[0] != path:
             self.close()
             self.open = (path, open(path, "rb", buffering = 0))
-        start, size, dtype, shape = self.at[key]
-        if index is not None:
-            size, shape = size // shape[0], shape[1:]
-            start += index * size
-        data = torch.empty(size, dtype = torch.uint8)
-        view, done = memoryview(data.numpy()), 0
+        size, done = len(view), 0
         self.open[1].seek(start)
         while done < size:
             got = self.open[1].readinto(view[done:])
             if not got:
                 raise OSError(f"{path} ends before {name}")
             done += got
+
+    def read(self, name):
+        import torch
+
+        key, index, rows = self.parts.get(name, (name, None, None))
+        start, size, dtype, shape = self.at[key]
+        if index is not None:
+            size, shape = size // shape[0], shape[1:]
+            start += index * size
+        data = torch.empty(size, dtype = torch.uint8)
+        self.read_into(name, start, memoryview(data.numpy()))
         tensor = data.view(getattr(torch, _DTYPES[dtype])).reshape(shape)
         return tensor if rows is None else tensor[rows]
 
 
 class _Writer:
-    """Writes tensors to files of at most `SHARD_BYTES` as they come. The header goes in front, so room for `header` bytes is
-    left there; what is not used stays blank, which the format allows."""
+    """The header goes in front, so `header` bytes are left there; the format allows unused ones to stay blank."""
 
     def __init__(self, folder, variant, header):
         self.folder, self.variant, self.left = folder, variant, header
@@ -171,6 +167,32 @@ class _Writer:
 
         tensor = tensor.detach().cpu().contiguous()
         size = tensor.nbytes
+        dtype = {v: k for k, v in _DTYPES.items()}[str(tensor.dtype).removeprefix("torch.")]
+        self._begin(name, size, dtype, tensor.shape)
+        if size:
+            self.file.write(memoryview(tensor.reshape(-1).view(torch.uint8).numpy()))
+
+    def copy_tensor(self, name, files):
+        """Keep large unquantized tables off the heap. Expert slices still go through read()."""
+        import torch
+
+        if name in files.parts or files.at[name][1] <= _COPY_BYTES:
+            tensor = files.read(name)
+            self.add(name, tensor.bfloat16() if tensor.dtype == torch.float16 else tensor)
+            return
+        start, size, dtype, shape = files.at[name]
+        self._begin(name, size, "BF16" if dtype == "F16" else dtype, shape)
+        buffer = torch.empty(_COPY_BYTES, dtype = torch.uint8)
+        view = memoryview(buffer.numpy())
+        for offset in range(0, size, _COPY_BYTES):
+            chunk = view[: min(size - offset, _COPY_BYTES)]
+            files.read_into(name, start + offset, chunk)
+            if dtype == "F16":
+                half = buffer[: len(chunk)].view(torch.float16)
+                chunk = memoryview(half.bfloat16().view(torch.uint8).numpy())
+            self.file.write(chunk)
+
+    def _begin(self, name, size, dtype, shape):
         if self.file is not None and self.size and self.size + size > SHARD_BYTES:
             self.flush()
         if self.file is None:
@@ -179,12 +201,9 @@ class _Writer:
             self.file, self.size, self.entries = open(path, "wb"), 0, {}
             self.room = (self.left + 7) // 8 * 8
             self.file.seek(8 + self.room)
-        if size:
-            self.file.write(memoryview(tensor.reshape(-1).view(torch.uint8).numpy()))
-        dtype = {v: k for k, v in _DTYPES.items()}[str(tensor.dtype).removeprefix("torch.")]
         entry = {
             "dtype": dtype,
-            "shape": list(tensor.shape),
+            "shape": list(shape),
             "data_offsets": [self.size, self.size + size],
         }
         self.entries[name] = entry
@@ -238,8 +257,7 @@ class _Writer:
 
 
 class _Names:
-    """From the name of a module's tensor in the live model to its name in the files. Older checkpoints keep other
-    prefixes, for example `language_model.model.` for `model.language_model.`."""
+    """Maps live module names to file names: older checkpoints keep other prefixes."""
 
     def __init__(self, keys):
         self.keys, self.prefixes, self.tails = set(keys), {}, {}
@@ -271,15 +289,14 @@ class _Names:
         return None
 
 
-# Classes whose stacks were compared with what llm-compressor makes of them: the gate's half of `gate_up_proj` comes first.
+# Classes checked against llm-compressor's output: the gate's half of `gate_up_proj` comes first.
 _STACKS = ("Gemma4TextExperts", "Qwen4MoeTextExperts", "Qwen4ExpTextExperts")
-# GPT-OSS is only loaded with its experts as stacks, by Transformers, Unsloth and vLLM alike: they stay in 16 bits.
+# Transformers, Unsloth and vLLM load GPT-OSS experts only as stacks: they stay in 16 bits.
 _KEEP_STACKS = ("GptOssExperts",)
 
 
 def _unstack(files, names, name, module):
-    """Offer the expert stacks of `module` in the files as one matrix per expert, as llm-compressor saves them. Returns the
-    prefix of the new names, or None if the files have no such stacks."""
+    """Offers expert stacks as one matrix per expert; returns the new prefix, or None without such stacks."""
     both, down = (names.find(f"{name}.{x}") for x in ("gate_up_proj", "down_proj"))
     if both is None or down is None or type(module).__name__ not in _STACKS:
         return None
@@ -304,9 +321,7 @@ def _unstack(files, names, name, module):
 
 
 def _add_experts(model, files):
-    """Transformers 5 keeps the experts of a layer as stacks, the files keep one matrix per expert and llm-compressor
-    makes one linear layer of each: give the model on the meta device those layers too. Some files keep the stacks. Returns
-    the names of the stacks that stay as they are."""
+    """Gives the meta model one linear layer per expert, as llm-compressor does; returns the stacks that stay."""
     import torch
 
     stored = {}
@@ -396,7 +411,7 @@ def _fuse(modules):
 
 
 def plan(model, files):
-    """What to do with every tensor: ({name in the files: module's name}, {module's name: (key, scheme)}, extra ignores)."""
+    """({name in the files: module's name}, {module's name: (key, scheme)}, extra ignores)"""
     names = _Names(files.where)
     todo, taken = {}, {}
     for name, module in model.named_modules():
@@ -426,7 +441,7 @@ def plan(model, files):
 
 
 def _quantize(names, todo, files, device, keep_lora):
-    """The packed tensors of the layers `names`, which share a scale if there are several, and how many kept a LoRA."""
+    """The packed tensors of `names`, which share a scale if there are several, and how many kept a LoRA."""
     import torch
     from compressed_tensors.compressors import compress_module
     from compressed_tensors.quantization import initialize_module_for_quantization
@@ -464,8 +479,7 @@ def _quantize(names, todo, files, device, keep_lora):
 
 
 def _header_bytes(files, taken, todo):
-    """At most what the names, types and shapes of all tensors take in the headers. A small layer shows into how many
-    tensors this format turns one."""
+    """Upper bound of the header size; a small layer shows how many tensors this format makes of one."""
     import types
 
     import torch
@@ -529,9 +543,7 @@ def export(
     trust_remote_code = False,
     variant = "",
 ):
-    """Quantize the checkpoint in `folder` into `out`. `ignored(config, model, scheme)` lists what stays in 16 bits,
-    `keep_lora(name, module)` rounds a layer's weights between the search of its scales and packing. Returns how many layers
-    it changed. `CannotStream`: nothing was written."""
+    """Quantizes `folder` into `out`; returns how many layers `keep_lora` changed. `CannotStream`: nothing written."""
     import torch
     import transformers
 
@@ -578,8 +590,7 @@ def export(
             for key in files.where:
                 name = taken.get(key)
                 if name is None:
-                    tensor = files.read(key)
-                    writer.add(key, tensor.bfloat16() if tensor.dtype == torch.float16 else tensor)
+                    writer.copy_tensor(key, files)
                     continue
                 if name in done:
                     continue

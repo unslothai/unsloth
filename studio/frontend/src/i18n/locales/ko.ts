@@ -109,6 +109,7 @@ export const ko = {
     revealFolder: "폴더에서 보기",
     pathCopied: "경로를 복사했습니다",
     contentsCopied: "내용을 복사했습니다",
+    versionNotKept: "이 답변의 {name} 버전은 보관되지 않았습니다. 지금 프로젝트 폴더에 있는 버전입니다.",
     openFailed: "{name}을(를) 열지 못했습니다.",
     revealFailed: "{name}을(를) 폴더에서 보여주지 못했습니다.",
   },
@@ -3810,6 +3811,7 @@ export const ko = {
             vllm: "vLLM 캐시",
             unslothCompiled: "Unsloth 컴파일된 모듈",
             mlxDiffusion: "Mac용으로 변환된 이미지 모델",
+            unslothFp8: "FP8로 변환된 모델",
             hfXet: "Hugging Face 전송 캐시",
             hfAssets: "Hugging Face 에셋 캐시",
             hfDatasets: "Hugging Face 데이터셋 캐시",
@@ -4204,6 +4206,8 @@ export const ko = {
         size: "{used} / {max} KB",
         save: "저장",
         saved: "메모리를 저장했습니다",
+        changedElsewhere: "이 텍스트가 다른 곳에서 변경되어 입력한 내용이 저장되지 않았습니다. 저장된 텍스트는 아래에 있습니다. 다시 저장하면 입력한 내용으로 바뀌고, 취소하면 저장된 텍스트가 그대로 유지됩니다.",
+        savedText: "저장된 텍스트",
         loadError: "메모리를 불러오지 못했습니다.",
         saveError: "메모리를 저장하지 못했습니다.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md 메모리 기억 개인화 프로필 메모",
@@ -4896,6 +4900,8 @@ export const ko = {
         dockerCopyData: "보관하려면 최신 이미지로 옮기기 전에 새 볼륨으로 복사하세요. 이 명령은 먼저 Unsloth를 중지합니다. 컨테이너의 다른 폴더에 저장한 파일은 복사되지 않습니다. Windows에서는 PowerShell이 복사본을 손상시킬 수 있으므로 명령 프롬프트(cmd)에서 실행하세요:",
         dockerCopyDataCommand: "Docker 복사 명령",
         dockerPullThenAddVolume: "그런 다음 최신 이미지를 pull하고 컨테이너를 삭제한 뒤, 같은 docker run 명령에 아래 볼륨 옵션을 추가해 다시 시작하세요:",
+        dockerModelsNotKept: "다운로드한 모델이 이름 있는 볼륨이나 호스트 폴더에 있지 않으므로, 이 컨테이너를 삭제하면 사라집니다. 아래 볼륨 옵션을 추가하면 그 이후에 다운로드하는 모델이 유지됩니다. 이 볼륨은 빈 상태로 시작하며 지금 있는 모델을 되돌려 주지 않습니다.",
+        dockerPullAndAddVolume: "최신 이미지로 옮기려면 이미지를 pull한 다음 컨테이너를 삭제하고, 같은 docker run 명령과 같은 볼륨에 아래 볼륨 옵션을 추가해 다시 시작하세요:",
         dockerVolumeOption: "docker run 볼륨 옵션",
         desktopReady: "데스크톱 앱 업데이트",
         desktopReadyDescription:
@@ -6200,7 +6206,7 @@ export const ko = {
       presencePenalty: "존재 페널티",
       modelDefaultHint: "끄면 채팅 자체 설정을 사용합니다.",
       webFetch: "웹 페이지 읽기",
-      webFetchHint: "새 채팅에서 링크를 열고 읽을 수 있게 합니다.",
+      webFetchHint: "새 채팅에서 링크를 열고 읽을 수 있게 합니다. 모델에 필요하면 '검색'을 켭니다.",
       deepResearch: "심층 리서치",
       deepResearchHint: "새 채팅에서 심층 리서치를 켭니다.",
       settings: "설정",
@@ -8112,6 +8118,10 @@ export const ko = {
         "일치하는 DFlash 사이드카 파일을 찾지 못했습니다. dflash-*.gguf를 모델 옆에 넣은 다음 모델을 다시 로드하세요.",
       dflashNotFoundRemote:
         "DFlash 사이드카 파일을 다운로드하지 못해 이 모델은 추측 디코딩 없이 실행 중입니다. 네트워크 또는 Hugging Face 접근 권한을 확인한 다음 다시 로드하세요.",
+      drafterNotPublished:
+        "이 모델의 저장소에는 {drafter} 드래프터가 없어 추측 디코딩 없이 실행 중입니다. 추측 디코딩에서 자동 또는 다른 방식을 선택하세요.",
+      mtpNotInModel:
+        "이 모델에는 MTP 헤드도 MTP 드래프터도 없어 MTP를 사용하지 않습니다. 추측 디코딩에서 자동 또는 다른 방식을 선택하세요.",
       mtpNotFoundLocal:
         "이 로컬 모델은 MTP를 지원하지만 일치하는 드래프터 파일을 찾지 못했습니다. mtp-*.gguf를 모델 옆이나 MTP 폴더에 넣은 다음 모델을 다시 로드하세요.",
       mtpNotFoundRemote:
@@ -8649,6 +8659,7 @@ export const ko = {
       fastVerifyHint: "드래프터 토큰을 더 빠르게 확인해 추측 디코딩 속도를 높입니다. 답변이 일반 디코딩과 약간 달라질 수 있으며, 실행할 때마다 같은 방식으로 달라집니다. 드래프터가 로드될 때만 적용되며, 변경하면 다시 로드합니다.",
       ggufHint: "생성이 빨라집니다. 자동은 모델과 플랫폼에 가장 적합한 전략을 고르며, 강제로 사용하려면 하나를 선택하세요. DSpark와 DFlash는 드래프터 사이드카(약 11 GB와 1.5 GB)를 다운로드하며 VRAM을 써서 속도를 높입니다. MTP와 ngram은 출력을 바꾸지 않습니다.",
       ggufDraftTokensHint: "단계당 최대 드래프트 토큰 수입니다. 비워 두면 기본값(전략과 기기에 따라 2 또는 3)을 사용합니다.",
+      noDrafter: "이 모델에는 {drafter} 드래프터가 없습니다.",
     },
     npu: {
       powerSaver: "절전",
@@ -9599,11 +9610,13 @@ export const ko = {
         contextWindow: "응답이 모델의 컨텍스트 창을 가득 채웠습니다.",
         empty: "모델이 빈 응답을 반환했습니다.",
         quoteCut: "이 응답이 일찍 끝났을 수 있습니다.",
+        repeating: "모델이 같은 텍스트를 계속 반복하여 중지했습니다.",
       },
       remedy: {
         contextWindow: "계속하려면 새 채팅을 시작하거나 이 채팅을 줄이세요.",
         empty: "다시 시도하거나 다른 모델을 선택하세요.",
         quoteCut: "모델이 특수 토큰을 인용하다가 실제로 출력했을 수 있습니다. 특수 토큰은 < |im_end|>나 < end_of_turn>처럼 안에 공백을 넣어 쓰고, 모델에도 그렇게 하도록 요청한 다음 다시 시도하세요.",
+        repeating: "지금까지의 답변은 유지됩니다. 다시 시도하거나 추론 강도를 낮추세요.",
       },
     },
     infoHint: {
@@ -9666,6 +9679,27 @@ export const ko = {
     newFolder: "새 폴더",
     folderName: "폴더 이름",
     confirm: "이 폴더 사용",
+  },
+  recipePackages: {
+    title: "Data Recipes 준비 중",
+    body: "Data Recipes에 패키지가 몇 개 더 필요합니다. 처음 한 번만 진행되며 30초 정도 걸립니다. 그런 다음 레시피가 계속됩니다.",
+    preparing: "준비 중...",
+    waiting: "다른 설치가 끝나기를 기다리는 중...",
+    downloading: "{packages} 다운로드 중...",
+    installing: "설치 중...",
+    failedTitle: "Data Recipes를 준비하지 못했습니다",
+    offline: "Unsloth가 패키지 서버에 연결하지 못했습니다. 인터넷 연결을 확인하세요.",
+    diskFull: "디스크 여유 공간이 부족합니다.",
+    failed: "설치가 완료되지 않았습니다. 자세한 내용은 서버 로그에 있습니다.",
+    retry: "다시 시도",
+    notInstalled: "Data Recipes 패키지가 아직 설치되지 않았습니다.",
+  },
+  recipeCommand: {
+    title: "이 레시피의 명령을 실행할까요?",
+    body: "이 레시피는 가져온 것이며 로컬 MCP 서버를 시작합니다. 아래 명령은 Unsloth를 실행하는 컴퓨터에서 샌드박스 밖에서 실행됩니다. 레시피의 출처를 신뢰하는 경우에만 실행하세요.",
+    env: "환경 변수: {names}",
+    run: "실행",
+    refused: "가져온 레시피의 명령이 승인되지 않았습니다.",
   },
   projectDialog: {
     removeItem: "{name} 제거",

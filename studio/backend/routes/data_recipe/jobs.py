@@ -39,6 +39,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from core.data_recipe import packages
 from core.data_recipe.export import (
     ExportFormat,
     RecipeDatasetExportError,
@@ -51,6 +52,7 @@ from core.data_recipe.huggingface import (
     RecipeDatasetPublishError,
     publish_recipe_dataset,
 )
+from core.data_recipe.imported_commands import require_approved_commands
 from core.data_recipe.jobs import get_job_manager
 from core.data_recipe.service import (
     recipe_has_stdio_mcp,
@@ -595,7 +597,10 @@ def create_job(
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
     if recipe_has_stdio_mcp(recipe):
         require_ui_session_for_local_commands(via_api_key)
+        require_approved_commands(recipe.get("mcp_providers"))
     require_ui_session_for_host_env_credentials(recipe, via_api_key)
+
+    packages.require()
 
     run: dict[str, Any] = payload.run or {}
     run.pop("artifact_path", None)
@@ -977,6 +982,7 @@ def publish_job_dataset(
             detail = "This execution does not have publishable dataset artifacts.",
         )
 
+    packages.require()
     try:
         url = publish_recipe_dataset(
             artifact_path = artifact_path,

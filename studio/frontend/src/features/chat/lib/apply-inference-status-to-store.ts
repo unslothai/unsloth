@@ -57,6 +57,7 @@ import {
 } from "../types/api";
 import { type ChatModelRow, DEFAULT_INFERENCE_PARAMS } from "../types/runtime";
 import { showLoadWarning } from "../utils/load-warning-toast";
+import { shownSpecFallbackReason } from "./spec-fallback-reason";
 import { resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
 import { sameGpuSelection } from "@/hooks/gpu-selection";
 import { resolveBatchSizeSeed } from "./resolve-batch-size-seed";
@@ -343,7 +344,7 @@ export function applyActiveModelStatusToStore(
     status.chat_template === undefined
       ? prevState.defaultChatTemplate
       : status.chat_template;
-  // performLoad owns the params during a load; a stale poll must not clobber them.
+  // performLoad owns params during a load; stale polls must not clobber them.
   const seedLoadParams = options.seedLoadParams ?? !prevState.modelLoading;
   const slotsModelChanged = hydratingExistingModel;
   const slotsUnseeded =
@@ -571,7 +572,7 @@ export function applyActiveModelStatusToStore(
     loadedIsMultimodal: isMultimodalResponse(status),
     loadedIsDiffusion: status.is_diffusion ?? false,
     activeModelIsLocal: status.is_local_model ?? false,
-    specFallbackReason: status.spec_fallback_reason ?? null,
+    specFallbackReason: shownSpecFallbackReason(status),
     mmprojFallbackReason: status.mmproj_fallback_reason ?? null,
     loadedPlacement: loadedPlacementFrom(status),
     specDrafterKind: status.spec_drafter_kind ?? null,
@@ -632,7 +633,6 @@ export function applyActiveModelStatusToStore(
       }) && {
         disableVision: status.disable_vision,
       }),
-    // The rollback baseline must track the running server.
     ...(seedLoadParams &&
       status.disable_vision !== undefined && {
         loadedDisableVision: status.disable_vision,

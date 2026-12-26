@@ -21,6 +21,7 @@ from starlette.requests import Request
 
 from core.characters.prompt import ChatPrompt, ChatTurn, character_prompt, plain_prompt
 from core.inference.message_content import with_attachments
+from core.inference.sse_control_frames import delta_reasoning_text
 from core.scheduled_tasks.schedule import next_run_after, parse_schedule, resolve_timezone
 from core.training.account_jobs import job_accounts
 from loggers import get_logger
@@ -1229,8 +1230,9 @@ class _ToolSteps:
 
     def _delta(self, delta: dict) -> None:
         self.text += delta.get("content") or ""
-        if delta.get("reasoning_content"):
-            self.reasoning += delta["reasoning_content"]
+        thought = delta_reasoning_text(delta)
+        if thought:
+            self.reasoning += thought
             self._thought = [*self._thought[:1], time.monotonic()]
         for call in delta.get("tool_calls") or []:
             if not isinstance(call, dict):

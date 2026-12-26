@@ -146,7 +146,7 @@ export function useSidebarSectionsSync(): void {
             store.setState({ syncedLayout: sent, pendingLayoutEdit: undefined });
             rememberSidebarSyncBaseline(sent);
           } else if (peerEditedAt === undefined && base === undefined) {
-            // The first GET predates this edit, so use the pre-edit view as the next base.
+            // The first GET predates this edit: base on the pre-edit view.
             store.setState({ syncedLayout: sent });
           }
           schedule();

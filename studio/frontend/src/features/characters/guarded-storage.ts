@@ -3,7 +3,6 @@
 
 import type { StateStorage } from "zustand/middleware";
 
-// localStorage can throw.
 export const guardedLocalStorage: StateStorage = {
   getItem: (name) => {
     try {

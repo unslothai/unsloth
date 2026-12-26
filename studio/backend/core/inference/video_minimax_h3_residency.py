@@ -8,6 +8,8 @@ import os
 import sys
 from typing import Any, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 H3_DIT_RESIDENT_ENV = "UNSLOTH_H3_DIT_RESIDENT"
 
 # Decimal GB each H3 render phase needs on top of the resident set (B200 peaks).
@@ -1078,6 +1080,7 @@ def pin_streamed_top_level_group(transformer: Any, logger: Any = None) -> bool:
             top.non_blocking,
             top.cpu_param_dict,
         ) = saved
+        raise_if_load_stopped()
         if logger is not None:
             logger.warning(
                 "video.h3_top_group: pinned copy refused, keeping the pageable group: %s", exc
@@ -1144,6 +1147,7 @@ def pin_streamed_block_groups(transformer: Any, logger: Any = None) -> tuple[int
                 group.cpu_param_dict = group._init_cpu_param_dict()
             except Exception as exc:  # noqa: BLE001 -- this group and the rest stay lazily pinned
                 group.low_cpu_mem_usage, group.cpu_param_dict = saved
+                raise_if_load_stopped()
                 if logger is not None:
                     logger.warning("video.h3_block_pin: stopped at a group: %s", exc)
                 break

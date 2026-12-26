@@ -67,7 +67,7 @@ def load_canary_rows(path: Path) -> list[dict]:
 
 
 def dataset_digest(path: Path) -> str:
-    """Hashes parsed rows, not file bytes, so reformatting does not force a recapture."""
+    """Hashes parsed rows so reformatting does not force a recapture."""
     try:
         rows = load_canary_rows(path)
     except Exception as exc:  # noqa: BLE001
@@ -829,7 +829,7 @@ def saved_adapter_failures(state: dict) -> list[str]:
 
 
 def canary_failures(run: dict, *, require: bool) -> list[str]:
-    """Exact match: a substring check would pass a model that no longer knows where to stop."""
+    """Exact match: a substring check would miss a broken stop."""
     generated = run.get("generated") or ""
     if generated.strip() == CANARY:
         return []
@@ -1163,7 +1163,7 @@ def reference_failures(verdict: dict, rel_tol: float) -> list[str]:
         return [f"metrics outside +/-{rel_tol:.0%} of the reference: " f"{verdict['deviations']}"]
     if verdict["status"] == "length_mismatch":
         return ["reference has a different number of logged steps: nothing was compared"]
-    # Refusals are fatal: an uncomparable reference looks like cover and is not.
+    # Fatal: an uncomparable reference looks like cover and is not.
     if verdict["status"] in (
         "step_count_mismatch",
         "reference_step_count_unknown",

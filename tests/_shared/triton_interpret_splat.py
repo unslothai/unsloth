@@ -53,7 +53,7 @@ def fix_scalar_splat_dtype() -> bool:
 
     def create_splat(self, ret_ty, arg):
         if isinstance(ret_ty, interp.TensorHandle):
-            # Triton <= 3.2 passes (arg, shape), with no result type.
+            # Triton <= 3.2 passes (arg, shape), no result type.
             arg, shape = ret_ty, arg
             if np.asarray(arg.data).dtype == np.bool_ and arg.dtype != tl.int1:
                 arg = interp.TensorHandle(arg.data, tl.int1)

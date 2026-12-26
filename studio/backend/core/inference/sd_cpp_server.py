@@ -19,6 +19,7 @@ from typing import Any, Callable, Optional
 
 import httpx
 
+from core.inference.port_owner import has_ancestor
 from core.inference.sd_cpp_args import SdCppModelFiles, build_sd_cpp_server_command
 from core.inference.sd_cpp_engine import (
     NATIVE_GENERATION_TIMEOUT_S,
@@ -41,6 +42,7 @@ from utils.process_lifetime import (
     is_process_shutting_down,
 )
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
+from utils.windows_power import full_speed_without_window
 
 logger = logging.getLogger(__name__)
 
@@ -124,26 +126,6 @@ class _LogPacedWait:
 def _socket_owner_is_always_named() -> bool:
     """Windows names every socket's owner: an unnamed one there is a psutil quirk (#15022)."""
     return sys.platform == "win32"
-
-
-def _has_ancestor(
-    pid: int,
-    ancestor_pid: int,
-    *,
-    max_depth: int = 8,
-) -> bool:
-    try:
-        import psutil
-        proc = psutil.Process(pid)
-        for _ in range(max_depth):
-            proc = proc.parent()
-            if proc is None:
-                return False
-            if proc.pid == ancestor_pid:
-                return True
-    except Exception:  # noqa: BLE001 -- gone / no permission: treat as unknown
-        return False
-    return False
 
 
 class SdCppServerUnsupported(RuntimeError):
@@ -341,6 +323,7 @@ class SdCppServer:
                     return
                 self._process = proc
                 self.port = port
+                full_speed_without_window(proc)
                 adopt_pid(proc.pid)
                 if is_process_shutting_down():
                     logger.info("shutdown began during the spawn; killing the new sd-server")
@@ -472,7 +455,7 @@ class SdCppServer:
                 # pid 0 is the System Idle Process on Windows: psutil's other "unknown owner".
                 if owner is None or (windows and owner == 0):
                     continue
-                if owner == proc.pid or _has_ancestor(owner, proc.pid):
+                if owner == proc.pid or has_ancestor(owner, proc.pid):
                     return True
                 logger.error(
                     "sd-server readiness port %s is held by pid %s, not our child %s; "

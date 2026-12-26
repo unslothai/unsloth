@@ -1329,6 +1329,13 @@ _MAX_COMPLETE_LISTING = 50_000
 _HUB_MODEL_INFO_TIMEOUT = 15.0
 # Longer retries because identical 15s reads never pass on a slow link (#11551).
 _GGUF_LISTING_TIMEOUTS = (_HUB_MODEL_INFO_TIMEOUT, 30.0, 60.0)
+_HUB_SILENT_S = 60.0
+_hub_silent_since: Dict[str, float] = {}
+
+
+def _hub_was_silent(repo_id: str) -> bool:
+    since = _hub_silent_since.get(repo_id)
+    return since is not None and time.monotonic() - since < _HUB_SILENT_S
 
 
 @_contextlib.contextmanager
@@ -1442,9 +1449,11 @@ def _hub_model_info_slow_link(
     """Retries with a longer bound only after a timeout."""
     for attempt, timeout in enumerate(_GGUF_LISTING_TIMEOUTS):
         try:
-            return _hub_model_info(
+            info = _hub_model_info(
                 repo_id, hf_token, files_metadata = files_metadata, timeout = timeout
             )
+            _hub_silent_since.pop(repo_id, None)
+            return info
         except Exception as e:
             if attempt == len(_GGUF_LISTING_TIMEOUTS) - 1 or not _is_timeout_error(e):
                 raise
@@ -2307,13 +2316,16 @@ def _is_gguf_filename(filename: str) -> bool:
 
 
 def _iter_gguf_files(directory: Path, recursive: bool = False):
-    if not directory.is_dir():
+    if not scan_is_dir(directory):
         return
 
-    iterator = directory.rglob("*") if recursive else directory.iterdir()
-    for f in iterator:
-        if f.is_file() and _is_gguf_filename(f.name) and not is_appledouble_metadata(f):
-            yield f
+    for entry in tree_entries(directory) if recursive else folder_entries(directory):
+        if (
+            _is_gguf_filename(entry.name)
+            and entry.is_file()
+            and not is_appledouble_metadata(entry.path)
+        ):
+            yield entry.path
 
 
 _GGUF_SPLIT_FILE_RE = re.compile(
@@ -2630,6 +2642,7 @@ from utils.models.drafters import (  # noqa: E402
     dspark_preference_key as _drafters_dspark_preference_key,
 )
 from utils.paths.path_utils import is_appledouble_metadata
+from utils.scan_listing import folder_entries, relative_name, scan_is_dir, scan_stat, tree_entries  # noqa: E402
 
 
 def dspark_preference_key(name: str) -> Tuple[int, int, str]:
@@ -2906,7 +2919,7 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
             is_dir = False
         if not is_dir:
             return str(_local_gguf_load_path(p))
-    if p.is_dir():
+    if scan_is_dir(p):
         gguf_files = []
         for f in _iter_gguf_files(p):
             context_rel = f"{f.parent.name}/{f.name}"
@@ -2919,7 +2932,7 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
             ):
                 continue
             gguf_files.append(f)
-        gguf_files.sort(key = lambda f: f.stat().st_size, reverse = True)
+        gguf_files.sort(key = lambda f: scan_stat(f).st_size, reverse = True)
 
         # A torn split's lone shard can sort largest but cannot load.
         def _split_is_whole(f: Path) -> bool:
@@ -3294,6 +3307,10 @@ def list_gguf_variants(
     if hf_env_offline():
         cached = _list_gguf_variants_from_hf_cache(repo_id)
         return cached if cached is not None else ([], False)
+    if _hub_was_silent(repo_id):
+        cached = _list_gguf_variants_from_hf_cache(repo_id)
+        if cached is not None:
+            return cached
 
     try:
         info = _hub_model_info_slow_link(repo_id, hf_token, files_metadata = True)
@@ -3542,7 +3559,7 @@ def _detect_gguf_from_hf_cache(repo_id: str) -> Optional[str]:
 def _main_gguf_rel_files(folder: Path) -> list[str]:
     rel_files = []
     for f in _iter_gguf_files(folder, recursive = True):
-        rel = f.relative_to(folder).as_posix()
+        rel = relative_name(f, folder)
         if (
             _is_mmproj(f.name)
             or _is_mtp_drafter(rel)
@@ -3748,6 +3765,8 @@ def detect_gguf_model_remote(repo_id: str, hf_token: Optional[str] = None) -> Op
     """Retries transient Hub failures: a silent None would send a GGUF-only repo down the MLX path."""
     if hf_env_offline():
         return _detect_gguf_from_hf_cache(repo_id)
+    if _hub_was_silent(repo_id) and (cached := _detect_gguf_from_hf_cache(repo_id)) is not None:
+        return cached
 
     last_err: Optional[Exception] = None
     for attempt, timeout in enumerate(_GGUF_LISTING_TIMEOUTS):
@@ -3786,6 +3805,8 @@ def detect_gguf_model_remote(repo_id: str, hf_token: Optional[str] = None) -> Op
 
     cached = _detect_gguf_from_hf_cache(repo_id)
     if cached is not None:
+        if last_err is not None and _is_timeout_error(last_err):
+            _hub_silent_since[repo_id] = time.monotonic()
         logger.warning(
             "HF API unreachable for '%s' (%s); using local cache to detect GGUF.",
             repo_id,

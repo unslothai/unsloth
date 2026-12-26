@@ -25,7 +25,7 @@ interface ExternalProvidersState {
   setConnectionsEnabled: (enabled: boolean) => void;
 }
 
-/** Auto reload holds writes for ids with a save in flight. */
+/** Auto reload holds writes for ids being saved. */
 export const providerSavesInFlight = new Set<string>();
 
 export const useExternalProvidersStore = create<ExternalProvidersState>(

@@ -7,7 +7,7 @@ import { useHfTokenStore } from "@/features/hub";
 import { getDrafterCapability } from "../api/train-api";
 import { useTrainingConfigStore } from "../stores/training-config-store";
 
-// Mount in both modes: start needs this to send `drafter`. Shared per (model, token); retries while active.
+// Mount in both modes: start needs this to send `drafter`. Shared per (model, token); retries.
 let lastProbe: { key: string; failed: boolean; done: boolean } | null = null;
 const RETRY_MS = 15_000;
 

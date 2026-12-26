@@ -58,6 +58,10 @@ export function projectFolder(projectId: string): { folder?: number; sessionId: 
   return { folder, sessionId: folderSession({ sessionId: sandboxSessionIdFor(undefined, projectId) ?? "", folder }) };
 }
 
+export function unmarkedFolder(sessionId: string): number | undefined {
+  return cachedProjects.find(({ id }) => sandboxSessionIdFor(undefined, id) === sessionId)?.unmarkedFolder;
+}
+
 function publishProjects(projects: ProjectRecord[]): void {
   projectsLoadedAt = Date.now();
   if (projectsLoaded && JSON.stringify(projects) === JSON.stringify(cachedProjects)) return;

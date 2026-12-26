@@ -682,6 +682,22 @@ class TestWorkflow:
             assert "prebuilt_wheels_timeout.py" in run
             assert 'timeout --signal=INT --kill-after=120 "$BUILD_TIMEOUT"' in run
 
+    def test_the_deadline_runner_starts_the_program_path_finds(self, monkeypatch):
+        started = []
+
+        class Process:
+            def __init__(self, command, **kwargs):
+                started.append(command)
+
+            def wait(self, timeout = None):
+                return 0
+
+        monkeypatch.setattr(deadline.subprocess, "Popen", Process)
+        monkeypatch.setattr(deadline.shutil, "which", {"python": "C:/buildenv/python.exe"}.get)
+        assert deadline.run(5, ["python", "setup.py"]) == 0
+        assert deadline.run(5, ["other"]) == 0
+        assert started == [["C:/buildenv/python.exe", "setup.py"], ["other"]]
+
     def test_the_rename_expects_the_cells_platform(self, workflow):
         step = _step(workflow, "build", "Name the wheel the way upstream names it")
         assert step["env"]["WHEEL_PLATFORM"] == "${{ matrix.platform }}"

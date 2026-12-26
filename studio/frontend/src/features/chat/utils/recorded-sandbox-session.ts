@@ -8,7 +8,7 @@ import {
 
 import type { MessageRecord } from "../types";
 
-/** Moves change only projectId; use recorded session ids. */
+/** Moves only change projectId; use recorded sessions. */
 export function allRecordedSandboxSessionIds(
   messages: MessageRecord[],
 ): string[] {

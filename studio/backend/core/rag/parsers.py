@@ -105,7 +105,12 @@ _HTML_BLOCK_TAGS = frozenset(
     " td text textarea th title tr ul xmp".split()
 )
 _HTML_PRE_TAGS = frozenset(("listing", "plaintext", "pre", "textarea", "xmp"))
-_HTML_BOX_TAGS = frozenset(("button", "img", "input", "select"))
+_HTML_BOX_TAGS = frozenset(("button", "img", "select"))
+# a browser shows any type not listed here, even an unknown one, as a text field
+_HTML_OTHER_INPUT_TYPES = frozenset(
+    "button checkbox color date datetime-local file hidden image month number password radio"
+    " range reset submit time week".split()
+)
 _HTML_ROW_GROUPS = frozenset(("thead", "tbody", "tfoot"))
 _HTML_RAW_TEXT = frozenset("iframe noembed noframes plaintext textarea title xmp".split())
 _HTML_LIST_TAGS = frozenset(("dir", "menu", "ol", "ul"))
@@ -506,8 +511,17 @@ class _Stripper(HTMLParser):
                 self._lists[-1][2].append(item)
                 self._label = f"\ue000{self.nonce}.{len(self.labels)}\ue001 "
                 self.labels.append("")
-        elif tag == "input" and (dict(attrs).get("type") or "").lower() in ("checkbox", "radio"):
-            self.handle_data(" ☒ " if "checked" in dict(attrs) else " ☐ ")
+        elif tag == "input" and not self._skip:
+            # HTML keeps the first occurrence of a duplicate attribute.
+            input_attrs = dict(reversed(attrs))
+            input_type = (input_attrs.get("type") or "text").lower()
+            if input_type in ("checkbox", "radio"):
+                self.handle_data(" ☒ " if "checked" in input_attrs else " ☐ ")
+            elif input_type not in _HTML_OTHER_INPUT_TYPES and (value := input_attrs.get("value")):
+                value = value.replace("\r", "").replace("\n", "")
+                self.handle_data(f" {value} ")
+            elif not self._pre:
+                self._line.append(" ")
         elif tag in _HTML_BOX_TAGS and not self._skip and not self._pre:
             self._line.append(" ")
         elif tag == "tspan" and not self._skip and any(k in ("x", "y") for k, _ in attrs):
@@ -769,6 +783,19 @@ def _graphics_bboxes(rects: list) -> list:
     return boxes
 
 
+def _drawn_edges(item) -> list[tuple]:
+    if item[0] == "l":
+        return [item[1:3]]
+    if item[0] == "re":
+        x0, y0, x1, y1 = item[1]
+        ul, ur, ll, lr = (x0, y0), (x1, y0), (x0, y1), (x1, y1)
+    elif item[0] == "qu":
+        ul, ur, ll, lr = item[1]
+    else:
+        return []
+    return [(ul, ll), (ll, lr), (lr, ur), (ur, ul)]
+
+
 def _no_lined_table_possible(page) -> bool:
     """Must stay an upper bound: lines_strict needs 3+ vertical and 3+ horizontal edges for a 2x2 table."""
     if page.rotation != 0:
@@ -790,18 +817,8 @@ def _no_lined_table_possible(page) -> bool:
         rects.append(path["rect"])
         items = path["items"]
         for item in items:
-            if item[0] == "l":
-                line(item[1], item[2])
-            elif item[0] == "re":
-                rx0, ry0, rx1, ry1 = item[1]
-                if abs(ry1 - ry0) >= 1:
-                    v += 2
-                if abs(rx1 - rx0) >= 1:
-                    h += 2
-            elif item[0] == "qu":
-                ul, ur, ll, lr = item[1]
-                for a, b in ((ul, ll), (ll, lr), (lr, ur), (ur, ul)):
-                    line(a, b)
+            for a, b in _drawn_edges(item):
+                line(a, b)
         if path.get("closePath", True) and items and items[0][0] == "l" and items[-1][0] == "l":
             line(items[-1][2], items[0][1])
         if v >= 3 and h >= 3:
@@ -1044,6 +1061,271 @@ def _spans_outside_cells(textpage, tables, boxes) -> dict[tuple[int, int], list[
     return outside
 
 
+_MONEY = "[$\u00a2-\u00a5\u058f\u060b\u09f2\u09f3\u0e3f\u17db\u20a0-\u20c0\ufdfc\uff04\uffe0\uffe1\uffe5\uffe6]"
+_CURRENCY = rf"(?:{_MONEY}|EUR|USD|GBP|CHF|SEK|NOK|DKK|PLN|R\$|kr\.?|Fr\.?|zł)"
+_AMOUNT = re.compile(
+    rf"\(?[-+\u2212]?\s*(?:{_CURRENCY}\s*)?[-+\u2212]?[0-9]{{1,3}}(?:[ ,.\u00a0]?[0-9]{{3}})*"
+    rf"(?:[.,](?:[0-9]{{1,2}}|[-\u2013]{{1,2}}))?(?:\s*{_CURRENCY})?\)?[-*+]?"
+)
+_PRICE_RANGE = re.compile(
+    rf"({_MONEY})\s*[0-9]+(?:[.,][0-9]{{1,2}})?\s*[-–—]\s*\1\s*[0-9]+(?:[.,][0-9]{{1,2}})?"
+)
+_ITEM_HEADER = re.compile(r"item(?:\s*(?:#|no\.?|id|code))?|sku|id|code", re.IGNORECASE)
+_GROUPED = re.compile(r"(?<=[0-9])[ ,.\u00a0](?=[0-9]{3}(?![0-9]))")
+_NOT_GIVEN = re.compile(r"n/?a", re.IGNORECASE)
+_DASHES = "-\u2010\u2011\u2012\u2013\u2014\u2015"
+_RTL_TEXT = re.compile(r"[\u0590-\u08ff\ufb1d-\ufdfb\ufe70-\ufefc]")
+
+
+def _number(text: str) -> float:
+    text = _GROUPED.sub("", text)
+    try:
+        return float(
+            re.sub("[^0-9.-]", "", re.sub("[\u2212\u2013]", "-", text.replace(",", ".", 1)))
+        )
+    except ValueError:
+        return float("nan")
+
+
+@dataclass(eq = False)
+class _PdfLine:
+    key: tuple[int, int]
+    text: str
+    left: float
+    right: float
+    y: float
+    em: float
+    spans: list[dict]
+    area: int
+    kind: str = ""
+
+
+def _extent(lines: list[_PdfLine]) -> tuple[float, float]:
+    return min(l.left for l in lines), max(l.right for l in lines)
+
+
+def _meets(line: _PdfLine, extent: tuple[float, float]) -> bool:
+    return line.left < extent[1] and line.right > extent[0]
+
+
+def _flat_rules(page) -> list[list[float]]:
+    rules = []
+    for path in page.get_cdrawings():
+        for item in path["items"]:
+            edges = _drawn_edges(item)
+            heights = [y for edge in edges for _, y in edge]
+            if len(edges) == 4 and path["type"] == "f" and max(heights) - min(heights) > 3:
+                continue
+            rules += [
+                [(ay + by) / 2, min(ax, bx), max(ax, bx)]
+                for (ax, ay), (bx, by) in edges
+                if abs(by - ay) <= 3 and ax != bx
+            ]
+    joined = []
+    for at, left, right in sorted(rules):
+        if joined and joined[-1][0] == at and left <= joined[-1][2] + 3:
+            joined[-1][2] = max(joined[-1][2], right)
+        else:
+            joined.append([at, left, right])
+    return joined
+
+
+def _amounts_beside_names(
+    blocks: list[dict],
+    area_of,
+    flat = (),
+) -> dict[tuple[int, int], list[_PdfLine]]:
+    """Amounts drawn as a list beside names, keyed by the name's line; rules mirror amountsBesideNames in pdf-text.ts."""
+    lines, runs = [], [[]]
+    for block_no, block in enumerate(blocks):
+        for line_no, line in enumerate(block.get("lines", ())):
+            spans = [span for span in line["spans"] if span["text"].strip()]
+            area = area_of((block_no, line_no), spans[-1]["bbox"]) if spans else None
+            if area is None:
+                continue
+            text = "".join(span["text"] for span in line["spans"]).strip()
+            if _RTL_TEXT.search(text):
+                return {}
+            l = _PdfLine(
+                (block_no, line_no),
+                text,
+                spans[0]["bbox"][0],
+                max(span["bbox"][2] for span in spans),
+                spans[0]["origin"][1],
+                spans[0]["size"],
+                spans,
+                area,
+            )
+            lines.append(l)
+            if line["dir"][0] > 0.999:
+                if _AMOUNT.fullmatch(text) or _PRICE_RANGE.fullmatch(text):
+                    l.kind = "amount"
+                elif sum(map(str.isalpha, text)) > 1 and not _NOT_GIVEN.fullmatch(text):
+                    l.kind = "name"
+            above = runs[-1][-1] if runs[-1] else None
+            if l.kind != "amount" or not (
+                above
+                and l.y > above.y
+                and min(
+                    abs(l.left - above.left),
+                    abs(l.right - above.right),
+                    abs(l.left - above.left + l.right - above.right) / 2,
+                )
+                < l.em * 0.3
+            ):
+                runs.append([])
+            if l.kind == "amount":
+                runs[-1].append(l)
+    lists = [run for run in runs if len(run) > 2]
+    if not lists:
+        return {}
+
+    by_height = sorted(lines, key = lambda l: l.y)
+    heights = [l.y for l in by_height]
+
+    def row_of(l, reach):
+        start = bisect_right(heights, l.y - l.em * reach)
+        stop = bisect_right(heights, l.y + l.em * reach)
+        return [] if stop - start > 200 else sorted(by_height[start:stop], key = lambda l: l.left)
+
+    def is_before(a, b):
+        return a.right <= b.left + b.em * 0.3
+
+    def names_before(l, row):
+        names = [other for other in row if other.kind == "name" and is_before(other, l)]
+        if not names:
+            return []
+        column = max(names, key = lambda name: name.right)
+        return sorted(
+            (name for name in names if name.right > column.left), key = lambda name: abs(name.y - l.y)
+        )
+
+    def is_apart(l, name, row):
+        across = [rule for rule in flat if rule[1] <= l.left and rule[2] >= l.right]
+        over = next((rule for rule in reversed(across) if rule[0] < l.y), None)
+        under = next((rule for rule in across if rule[0] >= l.y), None)
+        return all(
+            rule
+            and (rule[1] > name.left or rule[2] < name.right)
+            and any(o is not l and o.left >= rule[1] and o.right <= rule[2] for o in row)
+            for rule in (over, under)
+        )
+
+    def place(l):
+        row = row_of(l, 0.4)
+        name = next(iter(names_before(l, row)), None)
+        if name and any(
+            other.y != name.y
+            and other.kind == "name"
+            and other.left < name.right
+            and other.right > name.left
+            and abs(other.y - l.y) - abs(name.y - l.y) < l.em * 0.3
+            for other in row_of(l, 0.8)
+        ):
+            name = None
+        if name and is_apart(l, name, row):
+            name = None
+        last_price = next((i for i in reversed(range(len(row))) if row[i].kind == "amount"), 0)
+        return (
+            name,
+            next((other for other in row if other is not l and is_before(l, other)), None),
+            row[last_price : last_price + 2],
+        )
+
+    places = {l: place(l) for l in lines if l.kind == "amount"}
+    first = sum(
+        (not name and next_ is not None and next_.kind == "name") - (name is not None and not next_)
+        for name, next_, _ in places.values()
+    )
+
+    def is_list_of_names(amounts):
+        names = [places[l][0] for l in amounts]
+        if not all(names):
+            return False
+        top = amounts[0]
+        if all(l.text.isdigit() for l in amounts) and any(
+            h.y < top.y and _meets(h, (top.left, top.right)) and _ITEM_HEADER.fullmatch(h.text)
+            for h in row_of(top, 2.5)
+        ):
+            return False
+        rise = [(l.y - name.y) / l.em for l, name in zip(amounts, names)]
+        is_even = max(rise) - min(rise) < 0.4 and all(
+            abs(b - a) < 0.2 for a, b in zip(rise, rise[1:])
+        )
+        if not is_even and any(abs(r) > 0.3 for r in rise):
+            return False
+        if not re.search(_MONEY, amounts[0].text):
+            value = [_number(l.text) for l in amounts]
+            step = value[1] - value[0]
+            if step and all(abs(b - a - step) < 1e-6 for a, b in zip(value, value[1:])):
+                return False
+            if len({l.text for l in amounts}) == len(amounts) and all(
+                re.fullmatch("0*10*", re.sub("[^0-9]", "", l.text)) for l in amounts
+            ):
+                return False
+        leads = ends_in_name = prose = 0
+        for l, name in zip(amounts, names):
+            _, next_, last = places[l]
+            if [other.kind for other in last] == ["amount", "name"]:
+                before, end = last
+                ends_in_name += first >= 0 or end.left - before.right < before.left - name.right
+            if re.fullmatch("[0-9]+", l.text) and next_ and next_.kind == "name":
+                leads += next_.left - l.right < l.em * 4
+            prose += next(filter(str.isalnum, name.text)).islower()
+        return (
+            leads * 2 < len(amounts)
+            and ends_in_name * 2 < len(amounts)
+            and prose * 3 < len(amounts)
+        )
+
+    kept = {id(amounts): amounts for amounts in lists if is_list_of_names(amounts)}
+    listed = {l for amounts in kept.values() for l in amounts}
+    lists_of = {}
+    for amounts in kept.values():
+        for l in amounts:
+            lists_of.setdefault(places[l][0], []).append(amounts)
+    unsure = [
+        name
+        for l in (lines if kept else ())
+        if l.kind != "name"
+        and l not in listed
+        and (_NOT_GIVEN.fullmatch(l.text) or any(c.isnumeric() or c in _DASHES for c in l.text))
+        for name in names_before(l, row_of(l, 0.8))
+        if abs(name.y - l.y) < name.em * 0.8
+    ]
+    for amounts in kept.values():
+        x = _extent(amounts)
+        row = _extent([*amounts, *(places[l][0] for l in amounts)])
+        steps = sorted(below.y - l.y for l, below in zip(amounts, amounts[1:]))
+        reach = steps[len(steps) // 2] * 1.9
+        top, bottom, em = amounts[0].y - reach, amounts[-1].y + reach, amounts[0].em
+        near = by_height[bisect_right(heights, top - em) : bisect_right(heights, bottom + em)]
+        near = [l for l in near if l in places and places[l][0]]
+        priced = {places[l][0] for l in near if _meets(l, x)}
+        alone = [
+            places[l][0]
+            for l in near
+            if top < l.y < bottom and places[l][0] not in priced and _meets(places[l][0], row)
+        ]
+        if alone:
+            unsure += [*alone, *(places[l][0] for l in amounts)]
+    last_of = {}
+    for l in sorted(listed, key = lambda l: l.left):
+        name = places[l][0]
+        if name in last_of and l.area < last_of[name].area:
+            unsure.append(name)
+        last_of[name] = l
+    while unsure:
+        for amounts in lists_of.get(unsure.pop(), ()):
+            if kept.pop(id(amounts), None):
+                unsure += [places[l][0] for l in amounts]
+    moved = {}
+    for amounts in kept.values():
+        for l in amounts:
+            moved.setdefault(places[l][0], []).append(l)
+    return {name.key: sorted(amounts, key = lambda l: l.left) for name, amounts in moved.items()}
+
+
 # pymupdf4llm drops every line touching a table, though the table prints only its cells.
 @contextlib.contextmanager
 def _lines_beside_tables_kept():
@@ -1056,24 +1338,51 @@ def _lines_beside_tables_kept():
         yield
         return
     parameters, get_raw_lines = pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines
-    outside_bbox, page = pymupdf_rag.outside_bbox, None
+    column_boxes, outside_bbox, page = pymupdf_rag.column_boxes, pymupdf_rag.outside_bbox, None
 
     class PageParameters(parameters):
         def __init__(self):
             nonlocal page
             page = self
-            self.outside_cells, self.printed = None, set()
+            self.outside_cells, self.printed, self.amounts = None, set(), None
+            self.text_boxes = None
+
+    def recorded_boxes(*args, **kwargs):
+        page.text_boxes = column_boxes(*args, **kwargs)
+        return page.text_boxes
+
+    def area_of(key, box):
+        if key in page.outside_cells:
+            return None
+        areas = [box] if page.text_boxes is None else page.text_boxes
+        return next((n for n, area in enumerate(areas) if _covered(box, [(area, 0.8)])), None)
 
     def lines_beside_tables(textpage, *, clip, **kwargs):
-        if not page.tabs:
-            return get_raw_lines(textpage, clip = clip, **kwargs)
         if page.outside_cells is None:
-            page.outside_cells = _spans_outside_cells(textpage, page.tabs, page.tab_rects0)
+            page.outside_cells = (
+                _spans_outside_cells(textpage, page.tabs, page.tab_rects0) if page.tabs else {}
+            )
         blocks = textpage.extractDICT()["blocks"]
+        if page.amounts is None:
+            page.amounts = _amounts_beside_names(blocks, area_of)
+            if page.amounts and (flat := _flat_rules(page.page)):
+                page.amounts = _amounts_beside_names(blocks, area_of, flat)
         for (block, line), spans in page.outside_cells.items():
             blocks[block]["lines"][line]["spans"] = [dict(span) for span in spans]
+        for (block, line), amounts in page.amounts.items():
+            spans = [s for s in blocks[block]["lines"][line]["spans"] if s["text"].strip()]
+            left, top, right, bottom = spans[-1]["bbox"]
+            for n, amount in enumerate(amounts):
+                blocks[amount.key[0]]["lines"][amount.key[1]]["spans"] = []
+                x = (left + right) / 2 + n * 0.01
+                moved = [{**span, "bbox": (x, top, x + 0.01, bottom)} for span in amount.spans]
+                moved[0]["text"] = f" {moved[0]['text']}"
+                spans += moved
+            blocks[block]["lines"][line]["spans"] = spans
         blocks = [b for b in blocks if b["type"] == 0 and not pymupdf_rag.bbox_is_empty(b["bbox"])]
         lines = get_raw_lines(blocks = blocks, clip = clip, **kwargs)
+        if not page.tabs:
+            return lines
         for line in lines:
             rect = line[0]
             for table in page.tab_rects0:
@@ -1096,10 +1405,12 @@ def _lines_beside_tables_kept():
         return lines
 
     pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines = PageParameters, lines_beside_tables
+    pymupdf_rag.column_boxes = recorded_boxes
     try:
         yield
     finally:
         pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines = parameters, get_raw_lines
+        pymupdf_rag.column_boxes = column_boxes
 
 
 def _pdf(

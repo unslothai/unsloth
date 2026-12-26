@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Allocated CUDA memory must stay flat over a LoRA SFT run. Open a failure's snapshot at https://pytorch.org/memory_viz."""
+"""Snapshot viewer: https://pytorch.org/memory_viz"""
 
 import json
 import os
@@ -12,7 +12,6 @@ import pytest
 
 from real_accelerator import has_real_cuda
 
-# Deselected by default; CI runs it in the `-m 'gpu or slow'` leg.
 pytestmark = [
     pytest.mark.gpu,
     pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA GPU"),

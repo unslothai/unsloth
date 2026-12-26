@@ -14,6 +14,8 @@ from typing import Any, Optional
 
 from loggers import get_logger
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 logger = get_logger(__name__)
 
 ENCODER_CARD_ENV = "UNSLOTH_H3_IMAGE_ENCODER_CARD"
@@ -326,6 +328,7 @@ def stream_encoder_layers(
 
     def room(layer: Any) -> bool:
         h3i._check_te_stop()
+        raise_if_load_stopped()
         return host_copies([h3i._module_host_bytes(layer)], h3i._host_available_gb()) == 1
 
     pinned = None
@@ -388,7 +391,7 @@ def record(pipe: Any, plan: Any) -> None:
         )
     if card is not None:
         parts.append(
-            f"large images, or several made together, share each denoiser step with cuda:{card}"
+            f"large images, or several made together, share each denoiser step with cuda:{card} where that is faster"
         )
     mg._record_decision(
         pipe,

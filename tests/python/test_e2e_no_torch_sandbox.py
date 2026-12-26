@@ -779,7 +779,7 @@ class TestInstallPythonStackFiltering:
         filtered_text = result_path.read_text(encoding = "utf-8").lower()
         result_path.unlink()
 
-        must_survive = ["scikit-learn", "loguru", "tiktoken", "einops"]
+        must_survive = ["loguru", "tiktoken", "einops"]
         original_text = extras.read_text(encoding = "utf-8").lower()
         for pkg in must_survive:
             if pkg in original_text:

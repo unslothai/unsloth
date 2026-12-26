@@ -337,6 +337,12 @@ export async function fetchLibraryStreamUrl(item: LibraryItem): Promise<string> 
   return apiUrl(url);
 }
 
+export async function fetchLibraryPeaks(item: LibraryItem): Promise<number[]> {
+  const params = new URLSearchParams({ id: item.id });
+  const response = await ensureOk(await authFetch(`/api/library/items/peaks?${params}`));
+  return ((await response.json()) as { peaks: number[] }).peaks;
+}
+
 export async function fetchLibraryThumbnail(item: LibraryItem): Promise<Blob> {
   const params = new URLSearchParams({ id: item.id, v: itemVersion(item) });
   const response = await ensureOk(await authFetch(`/api/library/items/thumbnail?${params}`));

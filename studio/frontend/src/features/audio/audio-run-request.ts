@@ -61,7 +61,10 @@ export function sourceRefOf(selection: AudioSourceSelection): AudioSourceRef {
   }
 }
 
-export function sourceFileUrl(selection: AudioSourceSelection): string {
+export function sourceFileUrl(
+  selection: Pick<AudioSourceSelection, "kind" | "id"> &
+    Partial<AudioSourceSelection>,
+): string {
   const id = encodeURIComponent(selection.id);
   switch (selection.kind) {
     case "input":

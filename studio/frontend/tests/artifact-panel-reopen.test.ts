@@ -55,7 +55,7 @@ test("the panel's resize handle opts out of the double-click reset", () => {
 test("HTML runs whole in the browser; only the source view is capped", () => {
   const view = read("../src/features/browser/file-view.tsx");
   assert.match(view, /const bytes = kind === "html" \? blob\.size : MAX_TEXT_BYTES;/);
-  assert.match(view, /embedSandboxImages\(text, origin, authFetch, \{ signal \}\)/);
+  assert.match(view, /embedSandboxImages\(text, origin, authFetch, \{ signal, onLaterVersion: noteLaterVersion \}\)/);
   assert.match(view, /<ArtifactHtmlFrame\s+code=\{previewHtml\}/);
   assert.match(view, /const previewHtml = origin \? resolvedHtml : text;/);
   assert.match(view, /const preview = truncateAttachmentPreviewText\(text\)/);
@@ -64,7 +64,7 @@ test("HTML runs whole in the browser; only the source view is capped", () => {
 
 test("the browser over the chat is a modal: focus moves in, is trapped, and Escape closes it", () => {
   const page = read("../src/features/chat/chat-page.tsx");
-  const overlay = page.slice(page.indexOf("function BrowserOverlay"), page.indexOf("const ProjectSourcesPanel"));
+  const overlay = page.slice(page.indexOf("function useBrowserModal"), page.indexOf("const ProjectSourcesPanel"));
   assert.match(overlay, /role="dialog"/);
   assert.match(overlay, /aria-modal=\{true\}/);
   assert.match(overlay, /\(focusableIn\(dialog\)\[0\] \?\? dialog\)\.focus\(\)/);
@@ -79,6 +79,7 @@ test("the browser over the chat is a modal: focus moves in, is trapped, and Esca
 test("compare's hidden base view leaves the browser to the overlay, so a page runs once", () => {
   const page = read("../src/features/chat/chat-page.tsx");
   assert.match(page, /const showBrowserPanel = !isMobile && !browserOverlaid && browserOpen;/);
+  assert.match(page, /const browserCovers = isMobile && chatActive && !browserOverlaid && browserOpen;/);
   assert.match(page, /<BrowserOverlaidContext\.Provider value=\{baseBackgrounded\}>/);
   assert.match(page, /const showBrowserOverlay =\s*active &&\s*browserOpen &&\s*\(view\.mode === "compare" \|\|\s*isMobile \|\|/);
 });
@@ -106,7 +107,11 @@ test("the project overview hosts its modal and the conversation uses the single-
   const toggle = read("../src/features/browser/browser-toggle.tsx");
   assert.match(toggle, /if \(overlaid && open\) return null;/);
   assert.match(toggle, /\{ enabled: active && besideChat && !panelOpen \}/);
-  assert.match(page, /<BrowserOverlay allowFullView=\{!projectOverview\} \/>/);
+  assert.match(
+    page,
+    /\{showBrowserOverlay && !\(isMobile && hasConversationLayout\) \? \(\s*<BrowserOverlay allowFullView=\{!projectOverview\} \/>/,
+    "the conversation covers itself with its own panel, so a resize never reloads the page",
+  );
 });
 
 test("a project's modal overlay closes before Request edits or Attach hand off to its composer", () => {

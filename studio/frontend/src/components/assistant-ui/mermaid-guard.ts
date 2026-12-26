@@ -15,7 +15,6 @@ const STYLE_FETCHES = new RegExp(STYLE_FETCH.source, "gi");
 const MIDLINE_STYLE = /^[^\S\n]*(?:stateDiagram|erDiagram|block(?:-beta)?|requirementDiagram)\b/im;
 const STATE_DIAGRAM = /^\s*stateDiagram/;
 const STATE_LABEL = /^[^\S\n]*state[^\S\n]+"[^"\n{}]*"/;
-// These markers take lexer priority over a quoted state description.
 const STATE_EXIT = /<<(?:fork|join|choice)>>|\[\[(?:fork|join|choice)\]\]/i;
 const STATE_CONTEXT = /"|accDescr\s*\{|\b(?:style|classDef)(?:[^\S\n]+[\w,]+)?[^\S\n]*$/i;
 
@@ -57,7 +56,7 @@ function shapeDataBlocks(source: string): { start: number; end: number; body: st
   const hintEnd = new Int32Array(source.length + 1).fill(-1);
   for (let index = source.length - 1; index >= 0; index--) {
     if (source[index] === "\\" || source[index] === "#") hintEnd[index] = index + 1;
-    // Mermaid deletes %%{...}%% anywhere, so a directive can split the img key.
+    // Mermaid strips %%{...}%% anywhere, so a directive can split the img key.
     else if (/^img|^%%\{/i.test(source.slice(index, index + 3))) hintEnd[index] = index + 3;
     else hintEnd[index] = hintEnd[index + 1];
   }
@@ -139,6 +138,7 @@ function withoutRemoteImage(rawBody: string): string | null {
     (doc) => isRecord(doc) && "img" in doc && !(typeof doc.img === "string" && INLINE_IMAGE.test(doc.img)),
   );
   if (fetching === undefined) {
+    // A quoted img key or value may still hide a fetch: fail closed.
     const keyed = readings.some((doc) => isRecord(doc) && "img" in doc);
     return !keyed && /["']\s*img\s*["']?\s*:|img\s*:\s*["']?\s*(?!data:)[a-z/\\]/i.test(body) ? "" : null;
   }

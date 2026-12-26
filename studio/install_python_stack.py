@@ -12,10 +12,12 @@ activated. Expects `pip` and `python` on PATH to point at the venv.
 from __future__ import annotations
 
 import ast
+import atexit
 import contextlib
 import functools
 import glob
 import importlib
+import importlib.metadata
 import importlib.util
 import json
 import locale
@@ -67,6 +69,8 @@ from backend.utils.wheel_utils import (
     flash_attn_wheel_url,
     int8_gemm_platform_supported,
     int8_gemm_wheel_url,
+    is_nvidia_woa_flash_attn,
+    nvidia_woa_flash_attn_wheel_url,
     TRITON_HELPER_DISTRIBUTION,
     TRITON_HELPER_VERSION,
     triton_helper_wheel_url,
@@ -1459,38 +1463,14 @@ _GFX_TO_AMD_INDEX_ARCH: dict[str, str] = {
 # These arches install ROCm wheels but compute wrong answers, so stay on CPU torch (as install.sh).
 _ROCM_MISCOMPUTING_GFX: "frozenset[str]" = frozenset({"gfx1033"})
 
-# bnb <= 0.49.2 NaNs at decode shape on any AMD GPU.
-_BNB_ROCM_PRERELEASE_URLS: dict[str, str] = {
-    "x86_64": (
-        "https://github.com/bitsandbytes-foundation/bitsandbytes/releases/"
-        "download/continuous-release_main/"
-        "bitsandbytes-1.33.7.preview-py3-none-manylinux_2_24_x86_64.whl"
-    ),
-    "aarch64": (
-        "https://github.com/bitsandbytes-foundation/bitsandbytes/releases/"
-        "download/continuous-release_main/"
-        "bitsandbytes-1.33.7.preview-py3-none-manylinux_2_24_aarch64.whl"
-    ),
-    # BNB_ROCM_VERSION must match the Windows wheel's libbitsandbytes_rocm{VER}.dll.
-    "win_amd64": (
-        "https://github.com/bitsandbytes-foundation/bitsandbytes/releases/"
-        "download/continuous-release_main/"
-        "bitsandbytes-1.33.7.preview-py3-none-win_amd64.whl"
-    ),
-}
-# Keep in step with the amd extra in pyproject.toml and the install.sh fallback.
-_BNB_ROCM_PYPI_FALLBACK = "bitsandbytes>=0.50.0"
-
-
-def _bnb_rocm_prerelease_url() -> str | None:
-    arch = platform.machine().lower()
-    arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch)
-    return _BNB_ROCM_PRERELEASE_URLS.get(arch)
+_BNB_MOVING_RELEASE = "/releases/download/continuous-release"
+# <= 0.49.2 NaNs on AMD 4-bit; 0.50.2 is the first with rocm715. Keep in step with pyproject.toml's
+# amd extra, install.sh and docker/Dockerfile.rocm.
+_BNB_ROCM_PYPI_FALLBACK = "bitsandbytes>=0.50.2"
 
 
 # Records the bnb this pass installed; a second _ensure_rocm_torch() must skip the download yet still repair it.
 _BNB_ROCM_PASS_PROVENANCE: "str | None" = None
-_BNB_ROCM_PASS_ASSET: "str | None" = None
 
 
 def _installed_direct_url(dist_name: str) -> "str | None":
@@ -1511,29 +1491,6 @@ def _installed_direct_url(dist_name: str) -> "str | None":
     return str(url) if isinstance(url, str) and url else None
 
 
-def _bnb_asset_identity(url: str) -> "str | None":
-    import urllib.request
-
-    try:
-        request = urllib.request.Request(
-            url, method = "HEAD", headers = {"User-Agent": "unsloth-studio-installer"}
-        )
-        with urllib.request.urlopen(request, timeout = 15) as response:
-            etag = (response.headers.get("ETag") or "").strip()
-            size = (response.headers.get("Content-Length") or "").strip()
-    except Exception:  # noqa: BLE001 - unreachable is "cannot say"; the caller decides
-        return None
-    if not etag and not size:
-        return None
-    return f"{etag}|{size}"
-
-
-def _bnb_wheel_version(url: str) -> "str | None":
-    name = url.rsplit("/", 1)[-1]
-    parts = name.split("-")
-    return parts[1] if len(parts) > 2 and parts[0] and parts[1] else None
-
-
 def _installed_bnb_provenance() -> "str | None":
     installed = _installed_distribution_version("bitsandbytes")
     if not installed:
@@ -1548,74 +1505,31 @@ def _installed_bnb_provenance() -> "str | None":
     return f"url:{recorded_url}" if recorded_url else f"version:{installed}"
 
 
-def _bnb_provenance_matches_request(provenance: str, url: "str | None") -> bool:
-    kind, _, value = provenance.partition(":")
-    if kind == "url":
-        return url is not None and value == url
-    if url is not None:
-        wheel_version = _bnb_wheel_version(url)
-        if wheel_version is not None and _versions_are_same_release(value, wheel_version):
-            return True
-    return _spec_is_satisfied(_BNB_ROCM_PYPI_FALLBACK, value)
-
-
 def _refuse_bnb(reason: str) -> bool:
     if VERBOSE:
         _note(f"bitsandbytes (ROCm): {reason} -- reinstalling")
     return False
 
 
-def _bnb_rocm_install_is_current(url: "str | None") -> bool:
-    global _BNB_ROCM_PASS_ASSET
+def _bnb_rocm_install_is_current() -> bool:
+    """Any build at the floor stays, the user's own too; only bnb's moving release is replaced."""
     provenance = _installed_bnb_provenance()
     if provenance is None:
         return _refuse_bnb("no usable bitsandbytes on disk")
-    if _BNB_ROCM_PASS_PROVENANCE is not None:
+    if _full_deps_requested():
+        # _ensure_rocm_torch runs twice per pass: reinstall once.
         return provenance == _BNB_ROCM_PASS_PROVENANCE
-    if not _may_skip_on_evidence():
-        return _refuse_bnb("no dependency pass evidence")
-    # A generic bnb from another step looks like the PyPI fallback, so require a recorded landing.
-    recorded = (_PASS_EVIDENCE or {}).get("bnb_rocm")
-    if not isinstance(recorded, str) or recorded != provenance:
-        return _refuse_bnb(f"last run recorded {recorded!r}, on disk {provenance!r}")
-    if not _bnb_provenance_matches_request(provenance, url):
-        return _refuse_bnb(f"{provenance!r} is not the build this run installs ({url})")
-    if provenance.startswith("url:") and url is not None:
-        # Same URL is not the same wheel: continuous-release_main republishes under a fixed path.
-        recorded_asset = (_PASS_EVIDENCE or {}).get("bnb_rocm_asset")
-        if not isinstance(recorded_asset, str) or not recorded_asset:
-            return _refuse_bnb("the last run did not record which bytes the release URL served")
-        published = _bnb_asset_identity(url)
-        if published is None:
-            if VERBOSE:
-                _note("bitsandbytes (ROCm): release page unreachable -- keeping the recorded build")
-            _BNB_ROCM_PASS_ASSET = recorded_asset
-            return True
-        if published != recorded_asset:
-            return _refuse_bnb(
-                f"the wheel at {url} was republished ({recorded_asset} -> {published})"
-            )
-        _BNB_ROCM_PASS_ASSET = published
+    if _BNB_MOVING_RELEASE in provenance:
+        return _refuse_bnb("it came from bnb's moving release")
+    installed = _installed_distribution_version("bitsandbytes") or ""
+    if not _spec_is_satisfied(_BNB_ROCM_PYPI_FALLBACK, installed):
+        return _refuse_bnb(f"{installed} does not satisfy {_BNB_ROCM_PYPI_FALLBACK}")
     return True
 
 
 def _record_bnb_rocm_provenance() -> None:
-    global _BNB_ROCM_PASS_PROVENANCE, _BNB_ROCM_PASS_ASSET
+    global _BNB_ROCM_PASS_PROVENANCE
     _BNB_ROCM_PASS_PROVENANCE = _installed_bnb_provenance()
-    if _BNB_ROCM_PASS_ASSET is not None:
-        return
-    url = _installed_direct_url("bitsandbytes")
-    _BNB_ROCM_PASS_ASSET = _bnb_asset_identity(url) if url else None
-
-
-def _versions_are_same_release(installed: str, wheel: str) -> bool:
-    if installed == wheel:
-        return True
-    try:
-        from packaging.version import Version
-        return Version(installed) == Version(wheel)
-    except Exception:  # noqa: BLE001 - unparseable is not a match
-        return False
 
 
 def _spec_is_satisfied(spec: str, installed: str) -> bool:
@@ -2390,21 +2304,6 @@ def _torch_requires_rocm_sdk() -> bool:
     return False
 
 
-def _detect_bnb_rocm_dll_ver() -> str | None:
-    import importlib.util
-
-    spec = importlib.util.find_spec("bitsandbytes")
-    if spec is None or not spec.submodule_search_locations:
-        return None
-    all_vers: list[str] = []
-    for pkg_dir in spec.submodule_search_locations:
-        for dll in glob.glob(os.path.join(pkg_dir, "libbitsandbytes_rocm*.dll")):
-            m = re.search(r"libbitsandbytes_rocm(\d+)\.dll", os.path.basename(dll))
-            if m:
-                all_vers.append(m.group(1))
-    return max(all_vers, key = lambda v: int(v)) if all_vers else None
-
-
 # Lets _ensure_rocm_torch drop a fresh generic bnb on gfx906 but keep a source build.
 _GFX906_BNB_ABSENT_BEFORE_BASE = False
 
@@ -2426,71 +2325,6 @@ def _bitsandbytes_installed() -> bool:
         )
     except Exception:
         return False
-
-
-_BNB_ROCM_SITECUSTOMIZE_BEGIN = "# BEGIN Unsloth BNB_ROCM_VERSION"
-_BNB_ROCM_SITECUSTOMIZE_END = "# END Unsloth BNB_ROCM_VERSION"
-_BNB_ROCM_VERSION_SOURCE_ENV = "UNSLOTH_BNB_ROCM_VERSION_SOURCE"
-_BNB_ROCM_VERSION_SOURCE_SITECUSTOMIZE = "sitecustomize"
-_BNB_ROCM_VERSION_SOURCE_DETECTED = "detected"
-
-
-def _persist_bnb_rocm_version(version: str) -> bool:
-    version = str(version).strip()
-    if not version:
-        return False
-
-    site_packages = sysconfig.get_path("purelib")
-    if not site_packages:
-        return False
-
-    sitecustomize_path = Path(site_packages) / "sitecustomize.py"
-    block = (
-        f"{_BNB_ROCM_SITECUSTOMIZE_BEGIN}\n"
-        "import os as _unsloth_os\n"
-        "_unsloth_existing_bnb_rocm = _unsloth_os.environ.get('BNB_ROCM_VERSION')\n"
-        f"_unsloth_os.environ.setdefault('BNB_ROCM_VERSION', {version!r})\n"
-        "if _unsloth_existing_bnb_rocm is None and "
-        f"_unsloth_os.environ.get('BNB_ROCM_VERSION') == {version!r}:\n"
-        "    _unsloth_os.environ.setdefault("
-        f"{_BNB_ROCM_VERSION_SOURCE_ENV!r}, "
-        f"{_BNB_ROCM_VERSION_SOURCE_SITECUSTOMIZE!r})\n"
-        "del _unsloth_existing_bnb_rocm\n"
-        f"{_BNB_ROCM_SITECUSTOMIZE_END}\n"
-    )
-
-    try:
-        sitecustomize_path.parent.mkdir(parents = True, exist_ok = True)
-        existing = (
-            sitecustomize_path.read_text(encoding = "utf-8") if sitecustomize_path.exists() else ""
-        )
-        # Strip all managed regions, even END-less ones from an interrupted write.
-        pattern = re.compile(
-            rf"{re.escape(_BNB_ROCM_SITECUSTOMIZE_BEGIN)}.*?"
-            rf"(?:{re.escape(_BNB_ROCM_SITECUSTOMIZE_END)}\n?|\Z)",
-            re.DOTALL,
-        )
-        remainder = pattern.sub("", existing)
-        separator = "" if not remainder or remainder.endswith("\n") else "\n"
-        updated = f"{remainder}{separator}{block}"
-        tmp_path = sitecustomize_path.with_name(
-            f"{sitecustomize_path.name}.unsloth-tmp{os.getpid()}"
-        )
-        try:
-            tmp_path.write_text(updated, encoding = "utf-8")
-            if sitecustomize_path.exists():
-                shutil.copymode(sitecustomize_path, tmp_path)
-            os.replace(tmp_path, sitecustomize_path)
-        finally:
-            tmp_path.unlink(missing_ok = True)
-    except (OSError, UnicodeDecodeError) as exc:
-        _safe_print(
-            f"   Warning: could not persist BNB_ROCM_VERSION={version} "
-            f"to {sitecustomize_path}: {exc}"
-        )
-        return False
-
-    return True
 
 
 def _rocm_torch_request_from_env() -> "bool | None":
@@ -3220,65 +3054,6 @@ def _first_set_visible_mask() -> "str | None":
 
 
 _rocm_windows_torch_installed: bool = False
-
-
-def _install_bnb_windows_rocm() -> bool:
-    """Plain pip (https://unsloth.ai/docs/get-started/install/amd/amd-hackathon): uv rejects it."""
-    _bnb_win_url = _BNB_ROCM_PRERELEASE_URLS.get("win_amd64")
-    if _bnb_rocm_install_is_current(_bnb_win_url):
-        _safe_print(_dim("   bitsandbytes (AMD Windows) is already this build -- keeping it"))
-        # Record on skip too, or the next update refetches.
-        _record_bnb_rocm_provenance()
-        _ok = True
-    else:
-        _ok = False
-        if _bnb_win_url is not None:
-            _ok = pip_install_try(
-                "bitsandbytes (AMD Windows, pre-release main)",
-                "--force-reinstall",
-                "--no-cache-dir",
-                "--no-deps",
-                _bnb_win_url,
-                constrain = False,
-                force_pip = True,
-            )
-            if not _ok:
-                _safe_print(
-                    _red(
-                        "   bnb pre-release install failed; falling back to PyPI "
-                        f"{_BNB_ROCM_PYPI_FALLBACK}, which carries the ROCm 4-bit fix"
-                    )
-                )
-        if not _ok:
-            _ok = pip_install_try(
-                "bitsandbytes (AMD Windows)",
-                "--force-reinstall",
-                "--no-cache-dir",
-                "--no-deps",
-                _BNB_ROCM_PYPI_FALLBACK,
-                constrain = False,
-            )
-        # Never pair the new asset identity with the old wheel.
-        if _ok:
-            _record_bnb_rocm_provenance()
-    if not _ok:
-        return False
-    _env_ver = os.environ.get("BNB_ROCM_VERSION")
-    _env_is_persisted_default = (
-        os.environ.get(_BNB_ROCM_VERSION_SOURCE_ENV) == _BNB_ROCM_VERSION_SOURCE_SITECUSTOMIZE
-    )
-    _persist_detected_version = False
-    if _env_ver and not _env_is_persisted_default:
-        _ver = _env_ver
-    else:
-        _ver = _detect_bnb_rocm_dll_ver() or "72"
-        os.environ["BNB_ROCM_VERSION"] = _ver
-        os.environ[_BNB_ROCM_VERSION_SOURCE_ENV] = _BNB_ROCM_VERSION_SOURCE_DETECTED
-        _persist_detected_version = True
-    if _persist_detected_version:
-        _persist_bnb_rocm_version(_ver)
-    # Venv Scripts stays off PATH: its hipInfo.exe is unsigned and children would inherit it.
-    return True
 
 
 def _nvidia_smi_candidates() -> "list[str]":
@@ -5043,7 +4818,6 @@ def _ensure_rocm_torch() -> "bool | None":
                 )
         if _torch_ok:
             _rocm_windows_torch_installed = True
-            _install_bnb_windows_rocm()
             return
     if IS_MACOS:
         return
@@ -5136,13 +4910,8 @@ def _ensure_rocm_torch() -> "bool | None":
                     "later to retry ROCm."
                 )
                 return
+        # No bitsandbytes on Windows: unsloth/bnb_shim takes its place.
         _rocm_windows_torch_installed = True
-        if not _install_bnb_windows_rocm():
-            _safe_print(
-                "   Warning: AMD Windows bitsandbytes install failed "
-                "(pre-release and PyPI); "
-                "ROCm torch is installed but bitsandbytes may need manual install"
-            )
         return
 
     if platform.machine().lower() not in {"x86_64", "amd64"}:
@@ -5596,44 +5365,18 @@ def _ensure_rocm_torch() -> "bool | None":
                 [sys.executable, "-m", "pip", "uninstall", "-y", "bitsandbytes"],
                 capture_output = True,
             )
-    # The pre-release bnb wheel needs pip, not uv.
     elif rocm_torch_ready:
-        _bnb_url = _bnb_rocm_prerelease_url()
-        if _bnb_rocm_install_is_current(_bnb_url):
-            _safe_print(_dim("   bitsandbytes (AMD) is already this build -- keeping it"))
-            # Record on skip too, or the next update refetches.
-            _record_bnb_rocm_provenance()
+        if _bnb_rocm_install_is_current():
+            _safe_print(_dim("   bitsandbytes (AMD) is already current -- keeping it"))
         else:
-            _bnb_installed = False
-            if _bnb_url is not None:
-                _bnb_installed = pip_install_try(
-                    "bitsandbytes (AMD, pre-release main)",
-                    "--force-reinstall",
-                    "--no-cache-dir",
-                    "--no-deps",
-                    _bnb_url,
-                    constrain = False,
-                    force_pip = True,
-                )
-                if not _bnb_installed:
-                    _fallback_note = (
-                        ", which carries the ROCm 4-bit fix" if _bnb_rocm_arch_has_binary() else ""
-                    )
-                    _safe_print(
-                        _red(
-                            "   bnb pre-release install failed; falling back to PyPI "
-                            f"{_BNB_ROCM_PYPI_FALLBACK}{_fallback_note}"
-                        )
-                    )
-            if not _bnb_installed:
-                pip_install(
-                    "bitsandbytes (AMD)",
-                    "--force-reinstall",
-                    "--no-cache-dir",
-                    "--no-deps",
-                    _BNB_ROCM_PYPI_FALLBACK,
-                    constrain = False,
-                )
+            pip_install(
+                "bitsandbytes (AMD)",
+                "--force-reinstall",
+                "--no-cache-dir",
+                "--no-deps",
+                _BNB_ROCM_PYPI_FALLBACK,
+                constrain = False,
+            )
             _record_bnb_rocm_provenance()
         if not _bnb_rocm_arch_has_binary():
             _safe_print(
@@ -6982,6 +6725,36 @@ def _flash_attn_gpu_below_floor() -> bool:
     return gpu_below_flash_attn_floor()
 
 
+def _replace_nvidia_woa_flash_attn(env: dict[str, str] | None) -> None:
+    ours = _build_flash_attn_wheel_url(env) if env else None
+    nvidia = nvidia_woa_flash_attn_wheel_url(env)
+    if not ours or ours == nvidia or not url_exists(ours):
+        return
+    _count_install_action()
+    with _install_heartbeat("flash-attn"):
+        for wheel_url in (ours, nvidia):
+            outcome = install_prebuilt(
+                wheel_url,
+                install = install_wheel,
+                verify = _flash_attn_importable,
+                on_failed = lambda installer, wheel_result: _print_optional_install_failure(
+                    f"Replacing flash-attn with the smaller wheel with {installer}",
+                    wheel_result,
+                ),
+                use_uv = USE_UV,
+                uv_needs_system = UV_NEEDS_SYSTEM,
+                reinstall = True,
+            )
+            if outcome == "installed":
+                return
+            # A failed download leaves the working copy in place; only a rejected wheel replaced it.
+            if outcome == "failed" and _flash_attn_importable():
+                return
+            if not nvidia:
+                break
+    _remove_stale_flash_attn()
+
+
 def _ensure_flash_attn() -> None:
     if _flash_attn_install_disabled():
         return
@@ -6989,7 +6762,8 @@ def _ensure_flash_attn() -> None:
         return
     if IS_MACOS:
         return
-    if _flash_attn_importable():
+    works = _flash_attn_importable()
+    if works and not is_nvidia_woa_flash_attn(_installed_distribution_version("flash-attn")):
         return
 
     # Bounded: a wedged Windows driver must not hang setup.
@@ -6999,6 +6773,9 @@ def _ensure_flash_attn() -> None:
     )
     # a failed flash-attn probe proves staleness only when torch still imports.
     stale = env is not None and _installed_distribution_version("flash-attn") is not None
+    if works:
+        _replace_nvidia_woa_flash_attn(env)
+        return
     if env is not None and env.get("hip_version") and not IS_WINDOWS:
         _ensure_rocm_triton_flash_attn(env, stale)
         return
@@ -8875,6 +8652,9 @@ def _desktop_unsloth_spec(package_name: str) -> "tuple[str, str]":
     return f"unsloth=={available}", f"unsloth-zoo=={zoo}"
 
 
+_RUN_UV = None
+
+
 def pip_install(
     label: str,
     *args: str,
@@ -8928,7 +8708,7 @@ def _pip_install_once(
             )
             if VERBOSE:
                 _safe_print(f"   {label}...")
-            result = subprocess.run(
+            result = (_RUN_UV or subprocess.run)(
                 uv_cmd,
                 stdout = subprocess.PIPE,
                 stderr = subprocess.STDOUT,
@@ -9617,8 +9397,6 @@ def _plan_pass(package_name: str, local_repo: str, ci_source_overlay: str) -> "d
         "mlx_health": manifest.get("mlx_health"),
         "known_unmet": manifest.get("known_unmet"),
         "known_unmet_index": manifest.get("known_unmet_index"),
-        "bnb_rocm": manifest.get("bnb_rocm"),
-        "bnb_rocm_asset": manifest.get("bnb_rocm_asset"),
     }
 
 
@@ -10646,6 +10424,156 @@ def _local_plugin_digest(plugin_dir: Path) -> "str | None":
     return digest.hexdigest()
 
 
+_DATA_RECIPES_PLUGINS = (LOCAL_DD_UNSTRUCTURED_PLUGIN, LOCAL_DD_GITHUB_PLUGIN)
+_DATA_RECIPES_STEPS = (
+    ("single-env/data-designer-deps.txt", "data designer deps"),
+    ("single-env/data-designer.txt", "data designer"),
+    ("plugins", "local plugin"),
+)
+_DATA_RECIPES_PREFETCH_ENV = "UNSLOTH_DATA_RECIPES_PREFETCH"
+
+
+def _data_recipes_wanted() -> bool:
+    if os.environ.get(_DATA_RECIPES_PREFETCH_ENV, "").strip().lower() in ("1", "true", "yes", "on"):
+        return True
+    return bool(_installed_distribution_version("data-designer"))
+
+
+def _data_recipes_steps() -> "tuple[bool, dict[str, str]]":
+    deps_ran = not _skip_step(
+        SINGLE_ENV / "data-designer-deps.txt", "data designer deps", no_deps = False
+    )
+    if deps_ran:
+        pip_install(
+            "Installing data-designer base dependencies",
+            "--no-cache-dir",
+            req = SINGLE_ENV / "data-designer-deps.txt",
+        )
+
+    dd_ran = not _skip_step(SINGLE_ENV / "data-designer.txt", "data designer", no_deps = True)
+    if dd_ran:
+        pip_install(
+            "Installing data-designer",
+            "--no-cache-dir",
+            "--no-deps",
+            req = SINGLE_ENV / "data-designer.txt",
+        )
+
+    # Digested, not version-compared: a path-installed plugin's version never moves.
+    digests: dict[str, str] = {}
+    work: list[Path] = []
+    recorded = (_PASS_EVIDENCE or {}).get("pass_inputs") or {}
+    for plugin_dir in _DATA_RECIPES_PLUGINS:
+        key = f"plugins/{plugin_dir.name}"
+        digest = _local_plugin_digest(plugin_dir)
+        if digest is not None:
+            digests[key] = digest
+        current = (
+            _PASS_EVIDENCE is not None
+            and digest is not None
+            and recorded.get(key) == digest
+            and bool(_installed_distribution_version(plugin_dir.name))
+            and not _local_plugin_payload_is_damaged(plugin_dir.name)
+        )
+        if not current:
+            work.append(plugin_dir)
+    _progress("local plugin" if work else "local plugin (satisfied, skipped)")
+    _record_step("plugins", "ran" if work else "skipped")
+    for plugin_dir in work:
+        pip_install(
+            f"Installing local {plugin_dir.name} plugin",
+            "--no-cache-dir",
+            "--no-deps",
+            str(plugin_dir),
+            constrain = False,
+        )
+    return deps_ran or dd_ran, digests
+
+
+_DATA_RECIPES_PROGRESS = "UNSLOTH_DATA_RECIPES|"
+
+
+def _data_recipes_progress(phase: str, detail: str = "") -> None:
+    _safe_print(f"{_DATA_RECIPES_PROGRESS}{phase}|{detail}", flush = True)
+
+
+def _run_with_download_lines(cmd: "list[str]", **kwargs) -> "subprocess.CompletedProcess[bytes]":
+    kept: list[bytes] = []
+    with subprocess.Popen(cmd, **kwargs) as proc:
+        for line in proc.stdout:
+            kept.append(line)
+            found = re.match(rb"\s*(Downloading|Downloaded) ([\w.-]+)", line)
+            if found:
+                _data_recipes_progress(found[1].decode().lower(), found[2].decode())
+    return subprocess.CompletedProcess(cmd, proc.returncode, b"".join(kept))
+
+
+def _site_dist_infos() -> "list[Path]":
+    folders = {sysconfig.get_path("purelib"), sysconfig.get_path("platlib")}
+    return [path for folder in folders if folder for path in Path(folder).glob("*.dist-info")]
+
+
+def _drop_half_installed(before: "set[str]") -> None:
+    for path in _site_dist_infos():
+        name = path.name.split("-", 1)[0]
+        if path.name not in before and (
+            not (path / "METADATA").is_file() or install_manifest.damaged_payload_files(name, 1)
+        ):
+            shutil.rmtree(path, ignore_errors = True)
+
+
+def _keep_what_is_installed() -> None:
+    """Pins what is installed as a uv override (pip has none): sqlfluff's old click would break huggingface-hub."""
+    lines = [
+        f"{dist.metadata['Name']}=={dist.version}\n"
+        for dist in importlib.metadata.distributions()
+        if dist.metadata["Name"] and dist.version
+    ]
+    folder = Path(tempfile.mkdtemp(prefix = "unsloth-data-recipes-"))
+    atexit.register(shutil.rmtree, folder, ignore_errors = True)
+    kept = folder / "installed.txt"
+    kept.write_text("".join(sorted(set(lines))), encoding = "utf-8")
+    os.environ["UV_OVERRIDE"] = " ".join(
+        filter(None, (os.environ.get("UV_OVERRIDE"), _uv_safe_path(kept)))
+    )
+
+
+def _install_data_recipes() -> int:
+    global USE_UV, _STEP, _TOTAL, _RUN_UV
+    pending = install_manifest.data_recipes_pending_path()
+    told = False
+    while True:
+        with install_manifest.pass_lock() as uncontended:
+            if uncontended:
+                if not install_manifest.data_recipes_missing():
+                    return 0
+                _data_recipes_progress("preparing")
+                USE_UV = _bootstrap_uv()
+                _STEP, _TOTAL = 0, len(_DATA_RECIPES_STEPS)
+                try:
+                    before = set(json.loads(pending.read_text(encoding = "utf-8")))
+                    _drop_half_installed(before)
+                    importlib.invalidate_caches()
+                except (OSError, ValueError, TypeError):
+                    names = sorted(path.name for path in _site_dist_infos())
+                    pending.write_text(json.dumps(names), encoding = "utf-8")
+                _keep_what_is_installed()
+                _RUN_UV = _run_with_download_lines
+                try:
+                    _data_recipes_steps()
+                    _run_patch_metadata()
+                except SystemExit:
+                    return 2
+                finally:
+                    _RUN_UV = None
+                pending.unlink(missing_ok = True)
+                return 0
+        if not told:
+            told = True
+            _data_recipes_progress("waiting")
+        time.sleep(1)
+
+
 def _read_own_source() -> "bytes | None":
     try:
         return Path(__file__).read_bytes()
@@ -10703,14 +10631,13 @@ def _under_pass_lock(func):
 def install_python_stack() -> int:
     global USE_UV, _STEP, _TOTAL, _PROGRESS_LINE_ACTIVE
     global _INSTALL_ACTIONS, _PASS_EVIDENCE, _CONSTRAINTS_CACHE, _CLOSURE_INDEX_CACHE
-    global _BNB_ROCM_PASS_PROVENANCE, _BNB_ROCM_PASS_ASSET, _LAST_PASS_MS
+    global _BNB_ROCM_PASS_PROVENANCE, _LAST_PASS_MS
     _STEP = 0
     _INSTALL_ACTIONS = 0
     _PASS_EVIDENCE = None
     _CONSTRAINTS_CACHE = None
     _CLOSURE_INDEX_CACHE = None
     _BNB_ROCM_PASS_PROVENANCE = None
-    _BNB_ROCM_PASS_ASSET = None
     _STEP_RESULTS.clear()
     _AUDITED_STEPS.clear()
     _PROGRESS_LINE_ACTIVE = False
@@ -11078,61 +11005,17 @@ def install_python_stack() -> int:
     # After the pins above, which bring versions that work with the raised packages.
     _ensure_security_floors()
 
-    _dd_deps_ran = not _skip_step(
-        SINGLE_ENV / "data-designer-deps.txt", "data designer deps", no_deps = False
-    )
-    if _dd_deps_ran:
-        pip_install(
-            "Installing data-designer base dependencies",
-            "--no-cache-dir",
-            req = SINGLE_ENV / "data-designer-deps.txt",
-        )
-
-    _dd_ran = not _skip_step(SINGLE_ENV / "data-designer.txt", "data designer", no_deps = True)
-    if _dd_ran:
-        pip_install(
-            "Installing data-designer",
-            "--no-cache-dir",
-            "--no-deps",
-            req = SINGLE_ENV / "data-designer.txt",
-        )
-
-    local_dd_plugins = [
-        ("unstructured", LOCAL_DD_UNSTRUCTURED_PLUGIN),
-        ("github", LOCAL_DD_GITHUB_PLUGIN),
-    ]
-    for _plugin_name, plugin_dir in local_dd_plugins:
-        if not plugin_dir.is_dir():
-            _note(f"❌ Missing local plugin directory: {plugin_dir}", _red)
-            return 1
-    # Digested, because a path-installed plugin's version never moves.
-    _plugin_digests: dict[str, str] = {}
-    _plugin_work: list[tuple[str, Path]] = []
-    _recorded_plugins = (_PASS_EVIDENCE or {}).get("pass_inputs") or {}
-    for _plugin_name, plugin_dir in local_dd_plugins:
-        _plugin_key = f"plugins/{plugin_dir.name}"
-        _plugin_digest = _local_plugin_digest(plugin_dir)
-        if _plugin_digest is not None:
-            _plugin_digests[_plugin_key] = _plugin_digest
-        _plugin_current = (
-            _PASS_EVIDENCE is not None
-            and _plugin_digest is not None
-            and _recorded_plugins.get(_plugin_key) == _plugin_digest
-            and bool(_installed_distribution_version(plugin_dir.name))
-            and not _local_plugin_payload_is_damaged(plugin_dir.name)
-        )
-        if not _plugin_current:
-            _plugin_work.append((_plugin_name, plugin_dir))
-    _progress("local plugin" if _plugin_work else "local plugin (satisfied, skipped)")
-    _record_step("plugins", "ran" if _plugin_work else "skipped")
-    for plugin_name, plugin_dir in _plugin_work:
-        pip_install(
-            f"Installing local data-designer {plugin_name} plugin",
-            "--no-cache-dir",
-            "--no-deps",
-            str(plugin_dir),
-            constrain = False,
-        )
+    _dd_ran, _plugin_digests = False, {}
+    if _data_recipes_wanted():
+        for _plugin_dir in _DATA_RECIPES_PLUGINS:
+            if not _plugin_dir.is_dir():
+                _note(f"❌ Missing local plugin directory: {_plugin_dir}", _red)
+                return 1
+        _dd_ran, _plugin_digests = _data_recipes_steps()
+    else:
+        for _dd_key, _dd_label in _DATA_RECIPES_STEPS:
+            _progress(f"{_dd_label} (on first use)")
+            _record_step(_dd_key, "on-demand")
 
     # Stands down while 11c's main build is pinned and resident, else every update reinstalls both.
     if not _skip_step(
@@ -11167,7 +11050,7 @@ def install_python_stack() -> int:
     _hnsw_prebuilt_step()
 
     # 12. Patch metadata for single-env compatibility
-    _finalize_ran = _dd_deps_ran or _dd_ran or _patch_metadata_is_pending()
+    _finalize_ran = _dd_ran or _full_deps_requested() or _patch_metadata_is_pending()
     _progress("finalizing" if _finalize_ran else "finalizing (satisfied, skipped)")
     _record_step("patch-metadata", "ran" if _finalize_ran else "skipped")
     if _finalize_ran:
@@ -11392,8 +11275,6 @@ def install_python_stack() -> int:
                 "step_results": dict(_STEP_RESULTS),
                 "known_unmet": _closure_record(),
                 "known_unmet_index": _installed_index_digest(),
-                "bnb_rocm": _BNB_ROCM_PASS_PROVENANCE,
-                "bnb_rocm_asset": _BNB_ROCM_PASS_ASSET,
                 "pip_check_ok": _pip_check_ok,
                 "uv_version": _uv_version(),
                 "installer_python_tag": _installer_python_tag(),
@@ -11453,6 +11334,8 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--add-missing-triton-helper"]:
         _add_missing_triton_helper()
         sys.exit(0)
+    if sys.argv[1:] == ["--install-data-recipes"]:
+        sys.exit(_install_data_recipes())
     if sys.argv[1:] == ["--retry-security-floors"]:
         _retry_security_floors()
         sys.exit(0)

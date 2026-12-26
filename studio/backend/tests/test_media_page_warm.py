@@ -25,6 +25,7 @@ def warm(monkeypatch):
     monkeypatch.setattr(torch_warmup, "_media_import_claimed", False)
     monkeypatch.setattr(torch_warmup, "_media_page_warm_thread", None)
     monkeypatch.setattr(torch_warmup, "_media_load_started", False)
+    monkeypatch.setattr(torch_warmup, "_media_page_opened", False, raising = False)
     monkeypatch.setattr(torch_warmup, "_media_stack_installed", lambda: True)
     monkeypatch.setattr(torch_warmup, "_a_local_model_would_load_through_diffusers", lambda: True)
     monkeypatch.setattr(torch_warmup, "join_background_warm", lambda timeout = None: True)
@@ -35,7 +36,7 @@ def warm(monkeypatch):
         calls.append("dynamo")
         return True
 
-    def prewarm(*, warm_quantization = True):
+    def prewarm(*, warm_quantization = True, load_waits = False):
         calls.append(("diffusers", warm_quantization, threading.current_thread().name))
         return True
 
@@ -120,7 +121,7 @@ def test_a_load_that_took_over_does_its_own_radeon_warm_up(warm, monkeypatch):
 
     monkeypatch.setattr(miodb, "warm_ahead", lambda **_: warm.append("miopen"))
 
-    def prewarm(*, warm_quantization = True):
+    def prewarm(*, warm_quantization = True, load_waits = False):
         torch_warmup._media_load_started = True
 
     monkeypatch.setattr(torch_warmup, "prewarm_diffusers_if_image_models_exist", prewarm)
@@ -218,7 +219,7 @@ def test_a_failing_import_is_left_to_the_load(warm, monkeypatch):
 def test_a_load_waits_for_the_import_in_flight_and_stops_later_ones(warm, monkeypatch):
     importing, release = threading.Event(), threading.Event()
 
-    def prewarm(*, warm_quantization = True):
+    def prewarm(*, warm_quantization = True, load_waits = False):
         importing.set()
         release.wait(30)
         warm.append("imported")
@@ -277,3 +278,101 @@ def test_every_in_process_load_hands_over_first(module, cls):
         and getattr(n.func, "id", "") in ("hand_media_imports_to_load", "gate_torch_stack_import")
     ]
     assert min(calls)[1] == "hand_media_imports_to_load"
+
+
+def _plan(
+    kind,
+    monkeypatch,
+    total,
+    training = False,
+    files = (),
+):
+    """The real download-plan route of a dense pick with the Hub, the card and the planner replaced."""
+    from types import SimpleNamespace
+
+    from core.inference import diffusion as dmod
+    from core.inference import video as vmod
+    from core.inference.diffusion_families import detect_family
+    from core.inference.video_families import detect_video_family
+    from models.inference import DiffusionLoadRequest, VideoLoadRequest
+    from routes import inference as image_routes
+    from routes import video as video_routes
+
+    image = kind == "image"
+    repo = "Tongyi-MAI/Z-Image-Turbo" if image else "Lightricks/LTX-2.5"
+    fam = detect_family(repo) if image else detect_video_family(repo)
+    assert fam is not None
+    entries = [{"repo_id": repo, "files": list(files), "bytes": total}] if files else []
+    prepared = []
+    plan = {
+        "entries": entries,
+        "total_bytes": total,
+        "required_bytes": total,
+        "checkpoint_bytes": 0,
+    }
+    backend = SimpleNamespace(
+        validate_load_request = lambda *a, **k: fam,
+        assert_precision_available = lambda *a, **k: None,
+        download_plan = lambda *a, **k: dict(plan),
+        _target_for_ordinal = lambda *a: None,
+        prepare_beside_download = lambda fam, **k: prepared.append((fam.name, k["int8"])),
+    )
+
+    async def no_card(*a, **k):
+        return None
+
+    routes = image_routes if image else video_routes
+    monkeypatch.setattr(routes, "_selected_gpu_ordinal", no_card)
+    monkeypatch.setattr(routes, "_training_is_active", lambda: training)
+    if image:
+        from core.inference import diffusion_engine_router, diffusion_hub_evidence
+
+        monkeypatch.setattr(dmod, "get_diffusion_backend", lambda: backend)
+        monkeypatch.setattr(diffusion_hub_evidence, "prefetch_for_pick", lambda *a: None)
+        monkeypatch.setattr(diffusion_engine_router, "predict_engine", lambda *a, **k: "diffusers")
+        route = image_routes.diffusion_download_plan
+        request = DiffusionLoadRequest(model_path = repo, model_kind = "pipeline")
+    else:
+        monkeypatch.setattr(vmod, "get_video_backend", lambda: backend)
+        for name in (
+            "assert_video_precision_available",
+            "refuse_video_cpu_host_ram",
+            "refuse_without_guardrail_access",
+        ):
+            monkeypatch.setattr(vmod, name, lambda *a, **k: None)
+        route = video_routes.video_download_plan
+        request = VideoLoadRequest(model_path = repo, model_kind = "pipeline")
+    asyncio.run(route(request = request, current_subject = "unsloth"))
+    _join()
+    return prepared
+
+
+@pytest.mark.parametrize("kind", ["image", "video"])
+def test_a_pick_that_has_to_download_imports_beside_it(warm, monkeypatch, kind):
+    """The page plans, downloads through the Hub download manager and only then loads."""
+    monkeypatch.setattr(torch_warmup, "_a_local_model_would_load_through_diffusers", lambda: False)
+    _plan(kind, monkeypatch, 8 << 30)
+    assert warm == []  # no page was open: a plan alone (the Hub tab, the API) imports nothing
+    torch_warmup.warm_media_imports_on_page_open()
+    _join()
+    assert warm == []  # no local model yet
+    _plan(kind, monkeypatch, 10 << 20)
+    _plan(kind, monkeypatch, 8 << 30, training = True)
+    assert warm == []
+    _plan(kind, monkeypatch, 8 << 30)
+    assert warm == ["dynamo", ("diffusers", False, "media-page-warm")]
+
+
+@pytest.mark.parametrize(
+    "files, int8",
+    [
+        (["Z-Image-Turbo-INT8-ConvRot.safetensors"], True),
+        (["Z-Image-Turbo-text_encoder-INT8-ConvRot.safetensors"], False),
+        (["transformer/diffusion_pytorch_model.safetensors"], False),
+    ],
+)
+def test_the_kernels_wait_for_a_pick_whose_denoiser_is_int8(warm, monkeypatch, files, int8):
+    monkeypatch.setattr(torch_warmup, "_a_local_model_would_load_through_diffusers", lambda: False)
+    torch_warmup.warm_media_imports_on_page_open()
+    _join()
+    assert _plan("image", monkeypatch, 8 << 30, files = files) == [("z-image", int8)]

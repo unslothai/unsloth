@@ -56,6 +56,7 @@ import {
 } from "@/lib/api-base";
 import { openLink } from "@/lib/open-link";
 import { videoMimeForName } from "@/lib/video-utils";
+import { REPLY_REMARK_PLUGINS } from "@/lib/remark-line-breaks";
 import { safeMarkdownUrl } from "@/lib/safe-markdown-url";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
@@ -152,6 +153,8 @@ import {
 import { MARKDOWN_TABLE_ICONS, MarkdownTable } from "./markdown-table";
 import { SearchImageElement, SearchImagesContext } from "./search-image";
 import { useSandboxImage } from "./use-sandbox-image";
+import { useSideSession } from "./use-side-session";
+import { VersionNote } from "./version-note";
 import { rehypeAutoDirection } from "./rehype-auto-direction";
 import { rehypeFootnotePosition } from "./rehype-footnote-position";
 import { rehypeSandboxImages } from "./rehype-sandbox-images";
@@ -343,6 +346,7 @@ const MarkdownImage = memo(function MarkdownImage(props: ComponentProps<"img">) 
         </span>
       )}
       <span className="pointer-events-none absolute inset-0 hidden rounded-lg bg-black/10 group-hover:block" />
+      <VersionNote state={sandbox.state} url={file} />
       {!failedNow && resolved ? (
         <button
           type="button"
@@ -400,6 +404,7 @@ function SandboxVideo({ url, label }: { url: string; label: string }) {
           className="block aspect-video w-full max-w-xl rounded-lg bg-muted/20"
         />
       )}
+      <VersionNote state={state} url={url} />
     </span>
   );
 }
@@ -1072,7 +1077,7 @@ const tokenizesOffThread = (body: string, streaming: boolean): boolean =>
 const slowMainThreadRegex =
   typeof window !== "undefined"
   && typeof window.requestIdleCallback !== "function";
-// JavaScriptCore interprets lookbehind patterns, so there even a short fence goes to the worker.
+// JavaScriptCore interprets lookbehind, so there even short fences go to the worker.
 const MAIN_THREAD_TAIL_CHARS = slowMainThreadRegex ? 0 : 512;
 
 const settlesOffThread = (
@@ -1585,8 +1590,9 @@ function MarkdownTextRenderer({
     inMessage ? replySandboxSession(state.message, partIndex) : undefined,
   );
   // Streamdown's memo comparator ignores rehypePlugins.
-  const sandboxSession =
-    repliedIn ?? sandboxSessionIdFor(remoteId ?? activeThreadId ?? undefined, projectId);
+  const sandboxSession = useSideSession(
+    repliedIn ?? sandboxSessionIdFor(remoteId ?? activeThreadId ?? undefined, projectId),
+  );
   const rehypePlugins = useMemo(
     () =>
       // Streamdown caches processors by plugin name and serialized options.
@@ -1691,6 +1697,7 @@ function MarkdownTextRenderer({
             }
             components={STREAMDOWN_COMPONENTS}
             allowedTags={STREAMDOWN_ALLOWED_TAGS}
+            remarkPlugins={REPLY_REMARK_PLUGINS}
             rehypePlugins={rehypePlugins}
             urlTransform={safeMarkdownUrl}
             controls={STREAMDOWN_CONTROLS}
@@ -1732,7 +1739,7 @@ const MarkdownTextImpl = () => {
   const placedTokens = useAuiState(({ message }) =>
     placeImages ? partsImageTokens(message.parts) : "",
   );
-  // Every streamed yield carries the incomplete stamp; only a normal finish clears it.
+  // Every streamed yield is stamped incomplete; only a normal finish clears it.
   const cut = useAuiState(
     ({ message }) =>
       message.status?.type !== "running" &&

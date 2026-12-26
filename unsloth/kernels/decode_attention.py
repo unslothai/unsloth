@@ -17,7 +17,6 @@ except Exception:
 
 __all__ = ["decode_attention", "supported"]
 
-# Cache rows per step; programs that share the rows of one K / V head; warps of each.
 BLOCK = 32
 PARTS = 4
 WARPS = 2
@@ -42,8 +41,9 @@ if triton is not None:
         D: tl.constexpr,  # head dimension
         BLOCK: tl.constexpr,  # cache rows per step
         PARTS: tl.constexpr,  # programs that share the rows of one K / V head
+        PRECISION: tl.constexpr,  # of the float32 products
     ):
-        """Every PARTS-th block of one K / V head's rows: sum of exp(score - top) V, sum of exp(score - top), top."""
+        """Every PARTS-th block of one K / V head: sums of exp(score - top) V and exp(score - top), then top."""
         part, head = tl.program_id(0) % PARTS, tl.program_id(0) // PARTS
         dims, rows, heads = tl.arange(0, D), tl.arange(0, BLOCK), tl.arange(0, PAD)
         q_at = q_ptr + (head * GROUPS + heads)[:, None] * D + dims[None, :]
@@ -62,13 +62,15 @@ if triton is not None:
             cell = at.to(tl.int64)[:, None] * row_stride + dims[None, :]
             k = tl.load(kv + cell, mask = on[:, None], other = 0).to(tl.float32)
             v = tl.load(kv + v_offset + cell, mask = on[:, None], other = 0).to(tl.float32)
-            s = tl.where(on[None, :], tl.dot(q, tl.trans(k)), float("-inf"))
+            s = tl.where(
+                on[None, :], tl.dot(q, tl.trans(k), input_precision = PRECISION), float("-inf")
+            )
             now = tl.maximum(top, tl.max(s, 1))
             seen = now > float("-inf")
             base = tl.where(seen, now, 0.0)
             p = tl.where(on[None, :], tl.exp(s - base[:, None]), 0.0)
             fade = tl.where(seen, tl.exp(top - base), 0.0)
-            acc = acc * fade[:, None] + tl.dot(p, v)
+            acc = acc * fade[:, None] + tl.dot(p, v, input_precision = PRECISION)
             total = total * fade + tl.sum(p, 1)
             top = now
         row = part_ptr + (tl.program_id(0) * PAD + heads) * (D + 2)
@@ -102,8 +104,20 @@ def supported(device, n_heads, n_kv_heads, head_dim) -> bool:
     return n_heads % n_kv_heads == 0 and head_dim >= 16 and head_dim & (head_dim - 1) == 0
 
 
+def _precision(dtype):
+    """16 bit keeps TF32, Triton's faster default; float32 is exact unless torch allows TF32."""
+    if dtype != torch.float32:
+        return None
+    flags = torch.backends.cuda.matmul
+    # On torch >= 2.9, reading allow_tf32 raises once fp32_precision was set.
+    allowed = (
+        flags.fp32_precision == "tf32" if hasattr(flags, "fp32_precision") else flags.allow_tf32
+    )
+    return "tf32" if allowed else "ieee"
+
+
 def decode_attention(Q, cache, keep, slot, scale):
-    """keep: bool [bsz, rows], False for padding; slot: device tensor, the cache row this step wrote."""
+    """keep: bool [bsz, rows], False for padding; slot: device tensor, the row this step wrote."""
     _, _, bsz, n_kv_heads, head_dim = cache.shape
     n_heads = Q.shape[1]
     q = Q.reshape(bsz, n_heads, head_dim).contiguous()
@@ -114,8 +128,8 @@ def decode_attention(Q, cache, keep, slot, scale):
     parts = torch.empty((programs * pad, head_dim + 2), dtype = torch.float32, device = q.device)
     _decode_attention_kernel[(programs,)](
         q, cache, keep.view(torch.uint8), slot, parts, scale, cache.stride(0), cache.stride(1), keep.stride(0),
-        GROUPS = groups, PAD = pad, KV_HEADS = n_kv_heads, D = head_dim, BLOCK = BLOCK, PARTS = PARTS, num_warps = WARPS,
-        enable_fp_fusion = True,
+        GROUPS = groups, PAD = pad, KV_HEADS = n_kv_heads, D = head_dim, BLOCK = BLOCK, PARTS = PARTS, PRECISION = _precision(q.dtype),
+        num_warps = WARPS, enable_fp_fusion = True,
     )  # fmt: skip
     _decode_attention_join_kernel[(bsz * n_heads,)](
         parts, out, GROUPS = groups, PAD = pad, D = head_dim, PARTS = PARTS, num_warps = 1, enable_fp_fusion = True,

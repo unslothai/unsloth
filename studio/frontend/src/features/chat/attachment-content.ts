@@ -54,7 +54,7 @@ const ATTACHMENT_TAG_OPEN_RE = /^<(attachment|pasted_text) name=[^\n]*>\n/;
 const MAX_ATTACHMENT_WRAPPER_LENGTH = 4096;
 const DOCX_MIME =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-// Mirrors how mammoth's docx-reader.js resolves parts from relationships, not filenames.
+// Like mammoth's docx-reader.js, resolve parts by relationships, not filenames.
 const DOCX_CONTENT_TYPES_PART = "[Content_Types].xml";
 const DOCX_PACKAGE_RELATIONSHIPS = "_rels/.rels";
 const DOCX_RELATIONSHIP_NAMESPACE =
@@ -72,9 +72,9 @@ const DOCX_BODY_PART_NAMES = new Set(["comments", "endnotes", "footnotes"]);
 const DOCX_MAIN_DOCUMENT_FALLBACK = "word/document.xml";
 const DOCX_RELATIONSHIP_TAG_RE =
   /<(?:[^\s/>"'=]+:)?Relationship(?=[\s/>])(?:"[^"]*"|'[^']*'|[^"'>])*>/g;
-// Match whole name="value" pairs so Target= inside a value is not an attribute; mammoth ignores r:Target.
+// Match whole name="value" pairs: Target= inside a value is no attribute; mammoth ignores r:Target.
 const XML_ATTRIBUTE_RE = /([^\s/>"'=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-/** mammoth ignores a <Relationship> inside a comment, CDATA or processing instruction. */
+/** mammoth ignores <Relationship> in comments, CDATA and PIs. */
 const XML_NON_ELEMENT_RE =
   /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>/g;
 const XML_ENTITY_RE = /&(?:#(\d+)|#[xX]([\da-fA-F]+)|([a-zA-Z]+));/g;
@@ -85,7 +85,7 @@ const XML_NAMED_ENTITIES: Record<string, string> = {
   quot: '"',
   apos: "'",
 };
-/** jszip inflates parts fully (zip bombs), so mammoth gets a size-bounded fflate repack. */
+/** jszip fully inflates (zip bombs), so mammoth gets a size-bounded repack. */
 const MAX_DOCX_UNPACKED_BYTES = 2 * MAX_OPEN_DOCUMENT_ARCHIVE_BYTES;
 const MAX_DOCX_ENTRIES = 100_000;
 const AUDIO_EXTENSION_MIMES: Record<string, string> = {
@@ -394,7 +394,7 @@ const CODE_ATTACHMENT_LANGUAGES: Record<string, string> = {
   zsh: "shellscript",
 };
 const MAX_PREVIEW_TEXT_LENGTH = 200_000;
-// A slice of 5 bytes per char always exceeds the char cap, for any UTF-8, so truncation is detected.
+// A 5-bytes-per-char slice of any UTF-8 exceeds the char cap, so truncation is detected.
 const MAX_PREVIEW_TEXT_BYTES = MAX_PREVIEW_TEXT_LENGTH * 5;
 
 /** Own-property only: "constructor" must not resolve. */
@@ -470,7 +470,7 @@ export function isTextAttachment(
   });
 }
 
-// Refuses oversized documents before reading; also check in add(): composer clears before awaiting send().
+// Refuses oversized files unread; check in add() too: the composer clears before awaiting send().
 export function getDocumentAttachmentSizeError(
   file: File,
   label: "PDF" | "XLSX" | "PPTX",
@@ -558,7 +558,7 @@ type DocxArchive = {
   oversized: Set<string>;
 };
 
-/** Oversized XML entries are left out, not refused; assertDocxPartSizes refuses parsed ones. */
+/** Oversized XML entries are skipped; assertDocxPartSizes refuses parsed ones. */
 const DOCX_IMAGE_PART = /\.(png|jpe?g|gif|bmp|tiff?|emf|wmf|svg|webp)$/i;
 
 function docxPreviewImages(bytes: Uint8Array): { isImage: (name: string) => boolean; used: Set<string> } {
@@ -640,7 +640,7 @@ function unpackDocxEntries(
   return { entries, names, oversized };
 }
 
-/** Resolve parts exactly as mammoth's findPartPaths does, since mammoth takes no entry filter. */
+/** Resolve parts as mammoth's findPartPaths does; mammoth takes no entry filter. */
 function assertDocxPartSizes(filename: string, archive: DocxArchive): string {
   const { entries, names, oversized } = archive;
   const bound = (path: string) => {
@@ -692,7 +692,6 @@ function wordValue(node: Element | undefined, name: string): string | undefined 
   return (node && childElements(node, ns, name)[0]?.getAttributeNS(ns, "val")) || undefined;
 }
 
-// Labels are optional: on failure the text stays as Mammoth reads it.
 function writeDocxListNumberParts(parts: Record<string, Uint8Array>): Record<string, Uint8Array> | null {
   try {
     return injectDocxListNumbers(parts);
@@ -835,7 +834,7 @@ function injectDocxListNumbers(parts: Record<string, Uint8Array>): Record<string
     const ilvl = Math.min(8, Math.max(0, Math.trunc(Number(wordValue(direct, "ilvl") ?? styleNum(styleId, "ilvl") ?? linked ?? 0) || 0)));
     const { lvl, format, legal, text } = levels[ilvl];
     if (!lvl) return;
-    // Instances of one abstract share counters; a startOverride restarts them once.
+    // Lists of one abstract share counters; a startOverride restarts once.
     const counts = counters.get(abstractId) ?? [];
     counters.set(abstractId, counts);
     if (restartsAfterBreak.has(abstractId)) restartable.add(abstractId);
@@ -1044,7 +1043,6 @@ function addKeptDocxImages(bytes: Uint8Array, archive: DocxArchive, mainDocument
     addImages(docxRelationships(archive.entries[docxRelationshipsPath(part)], dirname(part)), relationshipIdsIn(kept.join("")));
   }
   if (wanted.size === 0) return;
-  // One budget with the parts already unpacked.
   let unpacked = Object.values(archive.entries).reduce((total, entry) => total + entry.length, 0);
   const images = unzipSync(bytes, {
     filter: (entry) => {
@@ -1089,7 +1087,7 @@ export async function extractPdfAttachmentText(
   return withNotes(unreadScans && text ? `${text}\n\n${UNREAD_SCANS_NOTE}` : text);
 }
 
-// Cells are not capped, so the total UTF-8 bytes must be.
+// Cells are uncapped, so cap total UTF-8 bytes.
 const MAX_OFFICE_TEXT_BYTES = MAX_TEXT_ATTACHMENT_BYTES;
 
 function utf8Within(text: string, limit: number): { bytes: number; end: number } {
@@ -1178,7 +1176,7 @@ export async function extractDocxAttachmentText(file: File): Promise<string> {
   const { extractServerDocumentText } = await import("./server-document");
   const named = DOCX_ATTACHMENT_RE.test(file.name) ? file : new File([file], `${file.name}.docx`, { type: file.type });
   return extractServerDocumentText(file, named).catch((cause: Error) => {
-    // A picture-only file up to this size still attaches: the python tool opens the original.
+    // Picture-only files this small still attach: the python tool opens them.
     if (cause.name === "NoDocumentTextError" && file.size <= MAX_OPEN_DOCUMENT_ARCHIVE_BYTES) return "";
     throw cause;
   });
@@ -1299,7 +1297,6 @@ export function extractHtmlAttachmentText(html: string): string {
     .join("");
 }
 
-/** Keeps the breaks textContent loses at block and <br> boundaries. */
 function collectHtmlBlockText(
   node: Node | null,
   preformatted?: string[],
@@ -1369,7 +1366,6 @@ function collectHtmlBlockText(
     for (let i = slots.length; i < covered.length; i++) {
       if (covered[i] > 0) covered[i]--;
     }
-    // preformatted code keeps its line breaks on the fallback path.
     if (slots.length > 1 && !cells.some(containsPre)) {
       const row = slots
         .map((cell) => (cell ? collectHtmlBlockText(cell).replace(/\s+/g, " ").trim() : ""))
@@ -1510,7 +1506,7 @@ async function readBoundedHtml(
   return { text: decodeHtmlAttachmentBytes(bytes, truncated), truncated };
 }
 
-// Stored payload has no size limit: match a prefix and copy only the capped body.
+// Stored payload is unbounded: copy only the capped body.
 export function parseAttachmentText(raw: string): AttachmentText {
   const { label, start, end } = attachmentBodyRange(raw);
   return { label, ...sliceAttachmentBody(raw, start, end) };
@@ -1573,7 +1569,7 @@ export function truncateAttachmentPreviewText(text: string): {
   return { text: text.slice(0, MAX_PREVIEW_TEXT_LENGTH), truncated: true };
 }
 
-/** Only the filename decides; for extracted PDF/DOCX text callers pass the label, which means prose. */
+/** Only the filename decides; a label (extracted PDF/DOCX) means prose. */
 export function attachmentTextLanguage(
   name: string | undefined,
   label: AttachmentTextLabel | null,

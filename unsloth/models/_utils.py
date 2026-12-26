@@ -226,6 +226,10 @@ try:
 except ImportError:  # unsloth_zoo predates loading any architecture straight to host
     load_layers_to_host = None
 try:
+    from unsloth_zoo.block_swap import _own_bytes as _block_swap_wrapper_bytes
+except ImportError:  # unsloth_zoo predates swapping the tensors inside torchao's FP8 weights
+    _block_swap_wrapper_bytes = None
+try:
     from unsloth_zoo.block_swap import auto_swap_indices, estimate_training_reserve_bytes
 except ImportError:  # unsloth_zoo predates offload_layers = "auto"
     auto_swap_indices = estimate_training_reserve_bytes = None
@@ -7831,8 +7835,18 @@ def _with_pad_target_masking(trainer, args, kwargs):
     return args, kwargs
 
 
+def _leave_generation_mode(trainer):
+    """Undo a callback's for_inference(): Trainer's model.train() does not turn gradient checkpointing back on."""
+    model = getattr(trainer, "model", None)
+    if getattr(model, "_flag_for_generation", False) and hasattr(model, "for_training"):
+        model.for_training(
+            use_gradient_checkpointing = getattr(trainer, "_unsloth_run_checkpointing", None)
+        )
+
+
 def _make_seq2seq_aware_get_batch_samples(original):
     def _unsloth_get_batch_samples_dispatch(self, *args, **kwargs):
+        _leave_generation_mode(self)
         # Seq2Seq labels are unshifted: counting labels[..., 1:] drops one per row and inflates the GA loss.
         if _head_counts_unshifted_labels(getattr(self, "model", None)):
             result = _unsloth_get_batch_samples(self, *args, **kwargs)
@@ -13339,6 +13353,16 @@ def refuse_block_swap_load(offload_layers, reason):
     raise ValueError(f"Unsloth: from_pretrained(offload_layers = ...) {reason}")
 
 
+TORCHAO_SWAP_NEEDS_ZOO = (
+    "needs a newer unsloth_zoo for load_in_fp8 and torchao checkpoints "
+    "(`pip install --upgrade unsloth_zoo`)."
+)
+
+
+def block_swap_takes_torchao():
+    return load_layers_to_host is not None and _block_swap_wrapper_bytes is not None
+
+
 def block_swap_load_device(device_map):
     """The one CUDA card a load puts every layer on, else None: loading to host fetches onto one card."""
     if DEVICE_TYPE_TORCH != "cuda" or not torch.cuda.is_available():
@@ -13841,6 +13865,7 @@ class _AutoCheckpointSkip:
             set()
         )  # layers with checkpointing on when the first training forward starts
         self.before = None
+        self.replay_state = None
         self.measured = set()
         self.calls = {}  # forward calls per eligible layer in the planning forward (looped models call some again)
         self.layer_bytes = None
@@ -14125,6 +14150,8 @@ class _AutoCheckpointSkip:
     def _probe_pre_hook(self, index, module, args):
         if torch.compiler.is_compiling():
             return
+        # Still set when a measured layer raised: its next call must not end that measurement.
+        self.before = self.replay_state = None
         if (
             self.started is not None
             and self.kept is None
@@ -14172,6 +14199,36 @@ class _AutoCheckpointSkip:
                 hidden.device,
                 self._recompute_kept_bytes(hidden.device),
             )
+            # Only experts: a checkpoint inside the layer must see the recompute, or it offloads over the layer's input.
+            if torch._C._current_graph_task_id() != -1 and self._has_experts(module):
+                self._measure_as_kept()
+
+    @staticmethod
+    def _has_experts(layer):
+        return any("expert" in name.lower() for name, _ in layer.named_modules())
+
+    @staticmethod
+    def _recompute_state():
+        import sys
+        return getattr(
+            sys.modules.get("unsloth_zoo.gradient_checkpointing"), "_GC_RECOMPUTE_TLS", None
+        )
+
+    def _measure_as_kept(self):
+        """A recompute holds decoded MoE experts until its backward, a kept layer decodes them again: measure that."""
+        state = self._recompute_state()
+        if state is not None and getattr(state, "active", False):
+            self.replay_state = (state, getattr(state, "as_kept", None))
+            state.active = False
+            if self.replay_state[1] is not None:
+                state.as_kept = True
+
+    def _end_measure_as_kept(self):
+        if self.replay_state is not None:
+            (state, as_kept), self.replay_state = self.replay_state, None
+            state.active = True
+            if as_kept is not None:
+                state.as_kept = as_kept
 
     @staticmethod
     def _recompute_kept_bytes(device):
@@ -14213,6 +14270,7 @@ class _AutoCheckpointSkip:
             return
         if self.before is None or self.before[0] != index or index in self.measured:
             return
+        self._end_measure_as_kept()
         device = self.before[2]
         cost = torch.cuda.memory_allocated(device) - self.before[1]
         kept = self._recompute_kept_bytes(device)
@@ -14244,6 +14302,8 @@ class _AutoCheckpointSkip:
         impl = getattr(text_config, "_attn_implementation", None) or getattr(
             config, "_attn_implementation", None
         )
+        # gpt-oss says "eager" and trains with flex attention, which keeps no tokens x tokens matrix.
+        impl = attention_used_in_training(getattr(text_config, "model_type", None), impl)
         if isinstance(impl, str) and any(k in impl for k in ("sdpa", "flash", "flex")):
             return 1
         return 2

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Kimi-K3 KDA A_log is zero-padded past num_heads; fla's backward needs it narrowed."""
+"""Kimi-K3 A_log is zero-padded past num_heads; fla's backward needs it narrowed."""
 
 import importlib.util
 import os
