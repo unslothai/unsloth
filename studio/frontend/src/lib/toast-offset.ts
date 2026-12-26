@@ -102,7 +102,7 @@ function setCornerInset(name: string, value: string | null): void {
   if (changed) notifyInsetChange();
 }
 
-/** Rail cards move without resizing, so ResizeObserver misses it. */
+/** ResizeObserver misses rail cards moving without resizing. */
 export function subscribeCornerInsets(listener: () => void): () => void {
   insetListeners.add(listener);
   return () => {
@@ -142,13 +142,13 @@ function applyComposerClearance(): void {
   cornerInsets.style.setProperty(COMPOSER_CLEARANCE_VAR, lift > 0 ? `${lift}px` : "");
 }
 
-/** Where the cards of a rail would sit without a lift; offsets, as rects move with entry animations. */
+/** Where a rail's cards would sit without a lift; offsets, as rects move with entry animations. */
 function cardStack(rail: HTMLElement): { left: number; right: number; height: number } | null {
   const cards = ([...rail.children] as HTMLElement[]).filter(
     (card) =>
       card.offsetWidth > 0 &&
       card.offsetHeight > 0 &&
-      // A card the user dragged away has left the stack.
+      // A card the user dragged away left the stack.
       getComputedStyle(card).position !== "fixed",
   );
   if (cards.length === 0) return null;
@@ -162,7 +162,7 @@ function cardStack(rail: HTMLElement): { left: number; right: number; height: nu
   };
 }
 
-/** Lifts the corner cards above the composer whenever they would lie over it. */
+/** Lifts corner cards above the composer whenever they would lie over it. */
 export function watchComposerClearance(
   composer: HTMLElement,
   uiSpaceScale = 1,
@@ -177,7 +177,7 @@ export function watchComposerClearance(
   };
   const apply = () => {
     const rails = [...insetScopes].filter((scope) => scope.dataset.overlayRail !== undefined);
-    // Cards come and go, and the desktop app mounts its rail again after an update.
+    // Cards come and go; desktop app remounts its rail after updates.
     rails.forEach(observe);
     const rect = composer.getBoundingClientRect();
     const gap = CORNER_RAIL_GAP * uiSpaceScale;
@@ -192,13 +192,13 @@ export function watchComposerClearance(
           window.innerHeight - CORNER_RAIL_INSET - stack.height - gap < rect.bottom
         );
       });
-    // Subtracting 8 leaves 8px beside the composer, given the rail's 16px gutter.
+    // Minus 8 leaves 8px beside composer, given rail's 16px gutter.
     const lift = intrudes ? Math.round(window.innerHeight - rect.top - 8) : 0;
     if (lift > 0) composerClearances.set(key, lift);
     else composerClearances.delete(key);
     applyComposerClearance();
   };
-  // Its column moves it without resizing it when the sidebar or a side panel opens.
+  // Its column moves it without resizing when the sidebar or a side panel opens.
   for (let box: Element | null = composer; box; box = box.parentElement) observe(box);
   apply();
   const unsubscribe = subscribeCornerInsets(apply);
@@ -223,7 +223,7 @@ type InsetObserver = new (
   disconnect(): void;
 };
 
-// Live width: a drag paints the panel before it commits.
+// Live width: drags paint the panel before committing.
 export function watchChatSettingsInset(
   root: { style: Pick<CSSStyleDeclaration, "setProperty" | "removeProperty"> },
   panel: InsetPanel | null,

@@ -85,7 +85,7 @@ function pdfFormFieldLines(
     if (!fieldName || !value.trim() || unchecked || hidden || password) {
       continue;
     }
-    // A radio's /TU tooltip names one option, not the value.
+    // A radio's /TU tooltip names an option, not the value.
     const tooltip = radioButton ? "" : alternativeText;
     const label = tooltip?.replace(/\s+/g, " ").trim() || fieldName;
     fields.set(fieldName, `${label}: ${value}`);
@@ -93,7 +93,7 @@ function pdfFormFieldLines(
   return [...fields.values()];
 }
 
-// Matches the server's OCR_MIN_CHARS.
+// Matches server's OCR_MIN_CHARS.
 const SCANNED_PAGE_MAX_CHARS = 16;
 
 type Matrix = [number, number, number, number, number, number];
@@ -132,7 +132,7 @@ function* withMatrix(
   }
 }
 
-// As on the server, a page with text is a scan only if an image covers half.
+// As on server, a page with text is a scan only if an image covers half.
 function paintsPageImage(
   OPS: Record<string, number>,
   fnArray: number[],
@@ -158,7 +158,7 @@ type PdfRules = { upright: PdfRule[]; flat: PdfRule[] };
 type PdfRow = { bounds: number[]; bottom: number; top: number; cells: string[]; line: number };
 
 const PDF_ROW_MARK = "\u0000";
-// Edges this close are one border; a wider filled shape is a background.
+// Edges this close are one border; wider fills are background.
 const PDF_RULE_NEAR = 3;
 
 const nearPdfRules = (a: number[], b: number[]) =>
@@ -237,7 +237,7 @@ type PdfTextItem = { str: string; font: string; x: number; y: number; width: num
 
 const RTL_TEXT = /(?=[\p{L}\p{M}])[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/gu;
 const LETTER = /\p{L}/gu;
-// Bidi classes ES, CS, ET: these stay in place beside digits in RTL text.
+// Bidi classes ES, CS, ET stay put beside digits in RTL text.
 const NUMBER = /[-+\u2212±∓#\p{Sc}]?\p{N}+(?:[-+\u2212⁺⁻₊₋±.,:/\u2044°′″\u00a0\u066b\u066c]+\p{N}+)*[%٪‰‱°′″‴\p{Sc}]*/u;
 const WHOLE_NUMBER = new RegExp(`^${NUMBER.source}$`, "u");
 const NUMBER_OR_CHAR = new RegExp(`${NUMBER.source}|[^]`, "gu");
@@ -256,11 +256,11 @@ function drawnAfter(piece: PdfPiece, next: PdfPiece, reach: number): boolean {
   const gap = next.x - piece.x - piece.width;
   const rise = Math.abs(next.y - piece.y);
   if (!next.forward || gap > em * reach) return false;
-  // A zero-width vowel mark hangs over its letter, which is drawn after it.
+  // Zero-width vowel marks hang over a letter drawn later.
   return piece.width && next.width ? next.x > piece.x && rise < em * 0.7 : gap > -em && rise < em;
 }
 
-/** `turn`: brackets are listed as they look, facing the other way. */
+/** `turn`: brackets are listed as seen, facing the other way. */
 function rightToLeft(pieces: PdfPiece[], turn: boolean): PdfPiece[] {
   const is = (index: number, ...kinds: PdfPiece["kind"][]) => index < pieces.length && kinds.includes(pieces[index]!.kind);
   const words: PdfPiece[][] = [];
@@ -303,7 +303,7 @@ function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
   const letters = all.match(RTL_TEXT)?.length ?? 0;
   if (!letters) return page;
   const rtlPage = letters * 2 > (all.match(LETTER)?.length ?? 0);
-  // Justified RTL words can gap like columns; only a column gap on a line with no RTL words marks a table.
+  // Justified RTL words can gap like columns; only column gaps on a line without RTL mark a table.
   const lines: PdfPiece[][] = [[]];
   for (const item of page) {
     if (item.str.trim()) lines.at(-1)!.push(pdfPiece(item));
@@ -371,7 +371,7 @@ function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
       }
       return pieces;
     });
-  // Files may list a bracket as seen or as typed; it faces the words it holds.
+  // Files may list brackets as seen or typed; each faces its contents.
   const facing = (pieces: PdfPiece[]) =>
     pieces
       .map(({ str, hasEOL }) => str + (hasEOL ? "\n" : ""))
@@ -402,7 +402,7 @@ const extent = (lines: Extent[]): Extent => ({
 });
 const meets = (a: Extent, b: Extent) => a.left < b.right && a.right > b.left;
 
-/** Canva-style PDFs draw names and prices apart: move prices behind names, unless in doubt. */
+/** Canva-style PDFs draw names and prices apart: put prices after names if sure. */
 function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextItem[] {
   if (page.some(({ str }) => str.search(RTL_TEXT) >= 0)) return page;
   const lines: PdfLine[] = [];
@@ -457,7 +457,7 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
     const column = names.find(({ right }) => right === nearest);
     return names.filter(({ right }) => right > column!.left).sort((a, b) => Math.abs(a.y - l.y) - Math.abs(b.y - l.y));
   };
-  // Rules over and under an amount that enclose a neighbour but not the name are those of a table the name is not in.
+  // Rules over and under an amount enclosing a neighbour but not the name: a table without the name.
   const isApart = (l: PdfLine, name: PdfLine, row: PdfLine[]) => {
     const across = flat.filter((rule) => rule.from <= l.left && rule.to >= l.right);
     const nearest = [across.filter((rule) => rule.at <= l.y).at(-1), across.find((rule) => rule.at > l.y)];
@@ -470,7 +470,7 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
   const place = (l: PdfLine) => {
     const row = rowOf(l, 0.4);
     const name = namesBefore(l, row)[0];
-    // A price between a dish and the smaller line under it could stand behind either.
+    // A price between a dish and a smaller line below may fit either.
     const isBetween = rowOf(l, 0.8).some(
       (other) =>
         name && other.y !== name.y && other.kind === "name" && other.left < name.right && other.right > name.left &&
@@ -486,7 +486,7 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
   };
   const places = new Map(words.flatMap((l) => (l.kind === "amount" ? [[l, place(l)] as const] : [])));
   const nameOf = (l: PdfLine) => places.get(l)!.name!;
-  // Amounts before names ("£5 Manicure") minus amounts after.
+  // Amounts before names ("£5 Manicure") minus those after.
   let first = 0;
   for (const { name, next } of places.values()) {
     if (!name && next?.kind === "name") first++;
@@ -504,7 +504,7 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
     const isEven = rise.every((r, i) => !i || Math.abs(r - rise[i - 1]!) < 0.2) && Math.max(...rise) - Math.min(...rise) < 0.4;
     if (!isEven && rise.some((r) => Math.abs(r) > 0.3)) return false;
     const share = (test: (l: PdfLine, index: number) => boolean) => list.filter(test).length / list.length;
-    // Chart scales and line numbers rise in even steps or powers of ten.
+    // Chart scales and line numbers rise in even steps or powers of 10.
     const value = list.map((l) => Number(l.text.replace(GROUPED, "").replace(",", ".").replace(/[\u2212\u2013]/g, "-").replace(/[^\d.-]/g, "")));
     const step = value[1]! - value[0]!;
     const isEvenScale = step && value.every((v, i) => !i || Math.abs(v - value[i - 1]! - step) < 1e-6);
@@ -525,7 +525,7 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
   };
   const kept = new Set(lists.filter(isListOfNames));
   const listed = new Set([...kept].flat());
-  // A list moves whole or not at all, else part of a row's amounts looks like all.
+  // Never move part of a list, else part of a row's amounts looks like all.
   const listsOf = new Map<PdfLine, PdfLine[][]>();
   for (const list of kept) for (const l of list) listsOf.set(nameOf(l), [...(listsOf.get(nameOf(l)) ?? []), list]);
   const unsure: PdfLine[] = [];
@@ -577,7 +577,7 @@ function pdfTableRow(line: PdfTextItem[], { upright, flat }: PdfRules): Omit<Pdf
   if (!em || words.some((item) => item.dir !== "ltr" || !item.forward)) return null;
   const y = words[0]!.y;
   const bounds: number[] = [];
-  // A rule shorter than the type is a glyph stem or tick, not a cell side.
+  // Rules shorter than type are glyph stems or ticks, not cell sides.
   for (const { at } of upright.filter((rule) => rule.from <= y && y <= rule.to && rule.to - rule.from >= em)) {
     if (!bounds.length || at - bounds.at(-1)! > PDF_RULE_NEAR) bounds.push(at);
   }
@@ -601,7 +601,7 @@ function pdfTableRow(line: PdfTextItem[], { upright, flat }: PdfRules): Omit<Pdf
   const enclosure = (i: number): [number, number] => {
     const across = (rule: PdfRule) =>
       rule.from <= bounds[i]! + PDF_RULE_NEAR && rule.to >= bounds[i + 1]! - PDF_RULE_NEAR;
-    // Walk out from the line: a whole-page scan per cell freezes a dense sheet.
+    // Walk out from the line: page-wide scans per cell freeze dense sheets.
     let down = (below < 0 ? flat.length : below) - 1;
     while (down >= 0 && !across(flat[down]!)) down--;
     let up = above < 0 ? flat.length : above;
@@ -677,7 +677,7 @@ async function pdfPageText(
       tabbed.set(row.line, row.cells.join("\t"));
     }
   }
-  // Rows must be pushed in the order their marks stand in the text.
+  // Rows must follow the order of their marks in the text.
   for (const line of [...tabbed.keys()].sort((a, b) => a - b)) rows.push(tabbed.get(line)!);
   return text.join("");
 }
@@ -689,7 +689,7 @@ const withPageNumbers = (pages: string[]): string =>
 
 export type PdfText = { text: string; notes: string; hasScannedPage: boolean };
 
-/** Runs in a worker where one can start, so it must not use the page. */
+/** Runs in a worker if possible, so must not use the page. */
 export async function readPdfText(file: Blob, password?: string): Promise<PdfText> {
   const { getDocumentProxy, getResolvedPDFJS } = await import("unpdf");
   const { cMapUrl, cMapPacked } = pdfDataOptions();
@@ -697,7 +697,7 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
     const buffer = new Uint8Array(await file.arrayBuffer());
     return getDocumentProxy(buffer, { cMapUrl, cMapPacked, ...options, ...(password ? { password } : {}) });
   };
-  // No images: listing operators for table rules would decode them. Quiet: pdf.js warns of each picture.
+  // No images: listing operators for table rules would decode them. Quiet: pdf.js warns per image.
   const pdf = await open({ maxImageSize: 0, verbosity: 0 });
   let pages: string[];
   let tabled: string[] = [];
@@ -705,7 +705,7 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
   let notes: string[] = [];
   let hasScannedPage = false;
   try {
-    // A 180° baseline still has dir="ltr", so keep the text matrix.
+    // 180° baselines keep dir="ltr", so keep the text matrix.
     const items = await Promise.all(Array.from({ length: pdf.numPages }, async (_, index) => {
       const page = await pdf.getPage(index + 1);
       const content = await page.getTextContent();
@@ -738,7 +738,7 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
     const text = items.map((page) =>
       page.map(({ str, hasEOL }) => str + (hasEOL ? "\n" : "")).join(""),
     );
-    // getAnnotations re-reads the text under each link, so only forms call it
+    // getAnnotations re-reads text under links, so only forms call it
     const hasFields = await pdf.getFieldObjects().then(Boolean, () => false);
     const fields = await Promise.all(
       text.map(async (_, index) => {
@@ -782,7 +782,7 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
                 paintsPageImage(OPS, fnArray, argsArray, page.view, text[index]!.trim() ? 0.5 : 0),
               () => false,
             );
-          // Else decoded images stay until the document closes.
+          // Else decoded images stay until document close.
           page.cleanup();
           if (hasScannedPage) break;
         }
@@ -812,7 +812,7 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
     await pdf.destroy();
   }
   const parts = rows.length ? normalizeExtractedText(withPageNumbers(tabled)).split(PDF_ROW_MARK) : [];
-  // A NUL in the file would shift rows: keep the plain join.
+  // A NUL in the file shifts rows: keep plain join.
   const text =
     parts.length === rows.length + 1
       ? parts.map((part, index) => part + (rows[index] ?? "")).join("")

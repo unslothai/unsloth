@@ -1011,11 +1011,15 @@ def _push_to_hub_gguf(
         _temporary_merge_parent,
     )
 
+    from ..disk_utils import gguf_folder_name
+
     _refuse_private_push_to_public_repo(full_repo_id, private, api = api)
 
     with tempfile.TemporaryDirectory(
         prefix = "unsloth_st_gguf_", dir = _temporary_merge_parent()
-    ) as temp_dir:
+    ) as temp_root:
+        temp_dir = os.path.join(temp_root, gguf_folder_name(full_repo_id))
+        os.mkdir(temp_dir)
         print(f"Unsloth: Converting SentenceTransformer to GGUF format...")
 
         result = _save_pretrained_gguf(

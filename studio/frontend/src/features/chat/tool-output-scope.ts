@@ -10,7 +10,7 @@ import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 
 import type { ModelType } from "./types";
 
-/** Local GGUF tool ids repeat across concurrent panes. */
+/** Concurrent panes repeat local GGUF tool ids. */
 export function toolPaneScope(modelType?: ModelType, pairId?: string): string {
   return `${modelType ?? "base"}\u0000${pairId ?? ""}`;
 }

@@ -13,7 +13,7 @@ type FireworksOpts = {
   zIndex?: number;
 };
 
-// CSP blocks canvas-confetti's blob: worker, hence useWorker: false.
+// CSP blocks canvas-confetti's blob: worker, so useWorker: false.
 const DEFAULT_FIREWORKS_Z_INDEX = 99999;
 let _sharedCanvas: HTMLCanvasElement | null = null;
 let _sharedFire: ConfettiInstance | null = null;
@@ -61,7 +61,7 @@ export async function fireConfettiFireworks(opts: FireworksOpts = {}) {
       startVelocity: 28,
       spread: 360,
       ticks: 58,
-      // Reduced motion is checked above, with the in-app "off" override.
+      // Checked above: reduced motion, with in-app "off" override.
       disableForReducedMotion: false,
     } as const;
 

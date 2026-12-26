@@ -11,7 +11,7 @@ const IDLE_POLL_MS = 5000;
 
 export function useImageQueue(active: boolean, onFinished: (jobs: ImageQueueJob[]) => void) {
   const [jobs, setJobs] = useState<ImageQueueJob[]>([]);
-  // Until the first poll ends, an empty list means unknown, not idle.
+  // Until the first poll ends, an empty list is unknown, not idle.
   const [polled, setPolled] = useState(false);
   const jobsRef = useRef<ImageQueueJob[] | null>(null);
   const finishedRef = useRef(onFinished);
@@ -34,7 +34,7 @@ export function useImageQueue(active: boolean, onFinished: (jobs: ImageQueueJob[
       applied.current = id;
       apply(jobs);
     } catch {
-      // transient; the next poll retries
+      // transient; next poll retries
     }
     setPolled(true);
   }, [apply]);

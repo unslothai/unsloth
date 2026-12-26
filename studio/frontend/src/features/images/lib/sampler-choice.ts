@@ -50,7 +50,7 @@ export function normalizeSamplerChoice(
   return { sampler: option.id, scheduleType };
 }
 
-/** Default values are omitted, so the request matches one from before the control. */
+/** Omits defaults, so the request matches one from before the control. */
 export function samplerRequestFields(
   options: SamplerOption[],
   choice: SamplerChoice,
@@ -98,7 +98,7 @@ export function withSamplerChoice(
   try {
     localStorage.setItem(KEY, JSON.stringify(next));
   } catch {
-    // storage can be unavailable in private browsing
+    // private browsing can block storage
   }
   return next;
 }

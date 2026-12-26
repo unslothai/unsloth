@@ -30,7 +30,7 @@ def invalidate_account_cache() -> None:
 
 @contextlib.contextmanager
 def account_mutation():
-    """Bypass the cache for the whole write: post-commit invalidation alone leaves a stale window."""
+    """Bypass cache for the whole write: post-commit invalidation alone leaves a stale window."""
     global _mutating, _generation, _cached
     with _lock:
         _mutating += 1

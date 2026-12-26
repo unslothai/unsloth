@@ -10,7 +10,7 @@ export function noteSavedSampling(modelId: string, saved: SavedSampling | null |
   savedByModel.set(modelId, saved);
 }
 
-/** Undefined after a failed read: what the user saved is then unknown. */
+/** Undefined after a failed read: the user's save is unknown. */
 export function knownSavedSampling(modelId: string): SavedSampling | null | undefined {
   if (savedByModel.has(modelId)) return savedByModel.get(modelId);
   const alias = [...savedByModel].find(([id]) => modelIdsMatch(id, modelId));

@@ -177,7 +177,7 @@ class ImageGenerationQueue:
             self._jobs.remove(stale)
 
     def waiting(self) -> list[ImageJob]:
-        """Queued jobs in run order; iterates over a copy because a render's thread calls this too."""
+        """Queued jobs in run order; iterates over a copy, as a render's thread calls this too."""
         queued = [job for job in list(self._jobs) if job.status == QUEUED]
         if len({job.account_id for job in queued}) < 2 or not _turns_on():
             return queued
