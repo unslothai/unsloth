@@ -393,6 +393,89 @@ def test_numeric_match_tells_tiny_scientific_answers_apart():
     assert _score({**wide, "tolerance": 5}, ["4", "4 × 10^0"], ["0.5", "0.5"]) == [1, 1]
 
 
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+@pytest.mark.parametrize(
+    "answer, value, exponent",
+    [
+        (r"15\mbox{ cm}^2", "15", "2"),
+        (r"864 \mbox{ inches}^2", "864", "2"),
+        (r"\boxed{36 \text{ cm}^2}", "36", "2"),
+        (r"36\,\mathrm{m}^{3}", "36", "3"),
+        (r"36\,\mathrm{m^{2}}", "36", "2"),
+        (r"36 \text{ sq. units}^{ 2 }", "36", "2"),
+        (r"9.8 \text{ m/s}^2", "9.8", "2"),
+        (r"9.8 \frac{\text{m}}{\text{s}^2}", "9.8", "2"),
+        (r"$36$ cm$^2$", "36", "2"),
+        (r"36 \text{ cm}$^2$", "36", "2"),
+        ("The area is 36 cm^2.", "36", "2"),
+        ("36cm^2", "36", "2"),
+        ("36 m**3", "36", "3"),
+        ("9.8 m/s^2", "9.8", "2"),
+        ("7.9 g/cm^3", "7.9", "3"),
+        ("5 kg·m^2", "5", "2"),
+        ("250 cm^-1", "250", "-1"),
+        ("-1/2 ft^2", "-0.5", "2"),
+        (r"\frac{3}{4} \text{ in}^2", "0.75", "2"),
+        (r"3 \times 10^{4} \text{ m}^2", "30000", "2"),
+        ("1,200 square units, or 1,200 units^2", "1200", "2"),
+    ],
+)
+def test_numeric_match_ignores_the_exponent_of_a_unit(mode, answer, value, exponent):
+    spec = {"type": "numeric_match"}
+    assert _score({**spec, "extract": mode}, [answer, answer], [value, exponent]) == [1, 0]
+    assert _score(spec, [value, exponent, answer], [answer] * 3) == [1, 0, 1]
+
+
+def test_numeric_match_ignores_unit_exponents_next_to_pi_and_tiny_numbers():
+    spec = {"type": "numeric_match"}
+    area = r"\boxed{9\pi \text{ cm}^2}"
+    assert _score(spec, [r"9\pi", r"16\pi \text{ cm}^2"], [area, area]) == [1, 0]
+    assert _score(spec, ["9", "28.27433388"], [area, area]) == [0, 1]
+    assert _score(spec, ["9", "28.27433388"], [r"$9\pi$ cm$^2$"] * 2) == [0, 1]
+    assert _score(spec, [r"1\pi \text{ cm}^2", "3.14159265"], [r"\pi \text{ cm}^2"] * 2) == [1, 1]
+    assert _score(spec, ["3", r"3\sec^2(x)"], ["3 sec^2(x)"] * 2) == [0, 1]
+    assert _score(spec, ["3 sec^2"], ["3"]) == [1]
+    assert _score(spec, [r"\sqrt{9} cm^2"], ["3"]) == [1]
+    tiny = r"1.6 \times 10^{-19} \text{ m}^2"
+    assert _score(spec, ["1.6e-19", "0"], [tiny, tiny]) == [1, 0]
+    exact = {"type": "exact_match", "extract": "last_number"}
+    assert _score(exact, ["The area is 36 cm^2"], ["36"]) == [1]
+
+
+@pytest.mark.parametrize(
+    "text, value",
+    [
+        ("x^2", 2),
+        ("3x^2", 2),
+        ("3m^2", 2),
+        ("3*m^2", 2),
+        ("3 / m^2", 2),
+        ("3 + s^2", 2),
+        ("3·s^2", 2),
+        ("m^2", 2),
+        (r"\text{cm}^2", 2),
+        ("2^{10}", 10),
+        ("5 + 3^2", 2),
+        (r"3\mathrm{e}^2", 2),
+        (r"3\mathrm{sin}^2", 2),
+        ("cm^2: 36", 36),
+        ("36 cm^2 or 0.0036 m^2", 0.0036),
+        (r"2 \times 10^3", 2000),
+        ("36 cm^12", 12),
+    ],
+)
+def test_parse_number_keeps_exponents_that_do_not_belong_to_a_unit(text, value):
+    assert _grpo_module().parse_number(text) == value
+
+
+def test_parse_number_reads_long_unit_text_quickly():
+    parse_number = _grpo_module().parse_number
+    start = time.perf_counter()
+    for text in (r"\text{" + "a " * 50_000, r"\text{ab" * 20_000, "7 cm" + " " * 100_000):
+        parse_number(text + "^")
+    assert time.perf_counter() - start < 5
+
+
 def test_numeric_match_preserves_math_minus():
     for mode in ("auto", "last_number"):
         spec = {"type": "numeric_match", "extract": mode}

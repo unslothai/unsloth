@@ -162,10 +162,31 @@ _NUMBER = _re.compile(r"-?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?")
 # "-$5" is negative unless it joins two numbers ("$3-$5"); a spaced "- $5" is a bullet or subtraction.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
 _LATEX_GROUP_COMMA = _re.compile(r"(?<=\d)(?:,\\!|\{,\})(?=\d{3}(?!\d))")
+_EXPONENT = r"\s?(?:\^|\*\*)\s?(?:\{\s*[+-]?\d\s*\}|[+-]?\d)(?!\.?\d)"
+_UNIT_POWER = rf"(?:\${_EXPONENT}\$|{_EXPONENT})"
+_UNIT = (
+    r"(?:[cdkmnµμ]m|in|inch(?:es)?|ft|foot|feet|yd|yards?|mi|miles?|units?"
+    r"|(?:centi|milli|micro|nano|kilo|deci)?met(?:er|re)s?|seconds?"
+    rf"|sec(?!\}}?{_UNIT_POWER}\s*(?:\\left\s*)?\())"
+)
+_UNIT_EXPONENT = _re.compile(
+    rf"\\(?:text(?:rm|bf|it)?|[mh]box|mathrm)\s*\{{\s*(?:sq\.\s*|[a-z]+/)?(?:{_UNIT}|[ms])\.?"
+    rf"(?:\s*\}}{_UNIT_POWER}|{_EXPONENT}\s*\}})"
+    rf"|(?:(?<![A-Za-z\\]){_UNIT}"
+    rf"|(?:(?<=[\d}}π)$])|(?<=\\pi))(?:\s+|~|\\[,:;!])[ms]"
+    rf"|(?<![A-Za-z])(?:kg|g|[ckm]?m|N|J|W)[/·*][ms]){_UNIT_POWER}"
+)
+
+
+def _without_unit_exponents(text: str) -> str:
+    if "^" not in text and "**" not in text:
+        return text
+    plain = _UNIT_EXPONENT.sub(" ", text)
+    return plain if _re.search(r"[\dπ]|\bpi\b", plain) else text
 
 
 def _last_number_text(text: str) -> Optional[str]:
-    found = _NUMBER.findall(text or "")
+    found = _NUMBER.findall(_without_unit_exponents(text or ""))
     return found[-1] if found else None
 
 
@@ -256,7 +277,8 @@ def _power_of_ten_value(match) -> Optional[float]:
 
 def _trailing_power_of_ten(text: str):
     """The match whose exponent is the last number, else None."""
-    text = _LATEX_GROUP_COMMA.sub(",", text.replace("\N{MINUS SIGN}", "-"))
+    text = _without_unit_exponents(text.replace("\N{MINUS SIGN}", "-"))
+    text = _LATEX_GROUP_COMMA.sub(",", text)
     text = _TEX_RELATION.sub(lambda relation: "=" * len(relation.group()), text)
     number_end = None
     for last in _NUMBER.finditer(text):
@@ -297,7 +319,7 @@ def _root_or_pi_number(text: str):
     if not any(mark in text for mark in markers):
         return parse_number(text)
     # Closing prose or a lone "\]" may follow the answer line.
-    lines = reversed(text.replace("\N{MINUS SIGN}", "-").splitlines())
+    lines = reversed(_without_unit_exponents(text.replace("\N{MINUS SIGN}", "-")).splitlines())
     answer = next((line for line in lines if _re.search(r"[\dπ]|\bpi\b", line)), "")
     answer = answer.strip().rstrip(".,").strip()
     if answer.endswith("</answer>"):
@@ -367,7 +389,8 @@ def parse_number(value: Any) -> Optional[float]:
         return None
     if isinstance(text, (int, float)):
         return float(text) if math.isfinite(float(text)) else None
-    text = _LATEX_GROUP_COMMA.sub(",", text.replace("\N{MINUS SIGN}", "-"))
+    text = _without_unit_exponents(text.replace("\N{MINUS SIGN}", "-"))
+    text = _LATEX_GROUP_COMMA.sub(",", text)
     last = None
     for last in _NUMBER.finditer(text):
         pass
