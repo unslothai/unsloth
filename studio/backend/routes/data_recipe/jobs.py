@@ -39,6 +39,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from core.data_recipe import packages
 from core.data_recipe.export import (
     ExportFormat,
     RecipeDatasetExportError,
@@ -597,6 +598,8 @@ def create_job(
         require_ui_session_for_local_commands(via_api_key)
     require_ui_session_for_host_env_credentials(recipe, via_api_key)
 
+    packages.require()
+
     run: dict[str, Any] = payload.run or {}
     run.pop("artifact_path", None)
     run.pop("dataset_name", None)
@@ -977,6 +980,7 @@ def publish_job_dataset(
             detail = "This execution does not have publishable dataset artifacts.",
         )
 
+    packages.require()
     try:
         url = publish_recipe_dataset(
             artifact_path = artifact_path,
