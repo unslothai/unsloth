@@ -333,7 +333,6 @@ def test_no_canvas_instruction_is_left_in_the_request_path():
             {"preserve_thinking": True},
             id = "preserve_thinking",
         ),
-        # Nobody touched the switch and nothing trims the prompt: the server decides what fits.
         pytest.param(
             "{ supportsPreserveThinking: true, preserveThinking: true, autoCompactEnabled: false }",
             {},
