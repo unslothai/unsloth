@@ -407,7 +407,6 @@ export function GeneralTab() {
     const saved = await previewSharing.save(() =>
       updatePreviewSharing(enabled),
     );
-    // Sharing toggles whether /api/train/runs returns preview_sig.
     if (saved) emitTrainingRunsChanged();
   };
 

@@ -27,7 +27,6 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-/** Runs one component or hook with React's dependency rules, so a changed dependency re-runs its effect. */
 function mount<P, R>(build: (load: Load) => (props: P) => R, initial: P) {
   const slots: Slot[] = [];
   let effects: (() => void)[] = [];
@@ -130,7 +129,6 @@ const ui = {
   "./settings-section": { SettingsSection: "SettingsSection" },
 };
 
-/** `useT` returns a new function for each language, as the real one does. */
 function language() {
   let translate = (key: string) => key;
   return {

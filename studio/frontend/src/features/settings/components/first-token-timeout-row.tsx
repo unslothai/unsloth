@@ -56,7 +56,7 @@ export function FirstTokenTimeoutRow() {
       minutes <= (settings?.max_minutes ?? 10080));
   const save = () => {
     if (!valid || !settings) return;
-    // The answer must not change the chosen mode or forget the custom minutes.
+    // Pin the chosen mode and minutes so the saved answer cannot change them.
     setModeEdit(mode);
     setMinutesEdit(customMinutes);
     void setting.save(() =>

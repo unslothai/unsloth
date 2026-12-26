@@ -3,7 +3,6 @@
 
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
-/** A string is the fallback for a cause without a message; a function picks the whole text. */
 type ErrorText = string | ((cause: unknown) => string);
 
 function errorText(cause: unknown, text: ErrorText): string {
@@ -13,17 +12,12 @@ function errorText(cause: unknown, text: ErrorText): string {
 
 interface ServerSettingOptions<T> {
   enabled?: boolean;
-  /** Reads again when it changes. A language change alone never does. */
   reloadKey?: unknown;
   load: () => Promise<T | null>;
   loadError: ErrorText;
   saveError: ErrorText;
 }
 
-/**
- * One stored setting: read on mount, then replaced by the answer to each save.
- * Keep unsaved typing in the caller, apart from `settings`, so a read cannot replace it.
- */
 export function useServerSetting<T>({
   enabled = true,
   reloadKey,
@@ -62,7 +56,6 @@ export function useServerSetting<T>({
     };
   }, [enabled, reloadKey]);
 
-  /** Resolves to the stored settings, or to undefined when the request failed and `error` says why. */
   const save = async (request: () => Promise<T>): Promise<T | undefined> => {
     setSaving(true);
     setReadError(null);

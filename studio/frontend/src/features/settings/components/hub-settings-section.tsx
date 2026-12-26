@@ -31,7 +31,6 @@ export function HubSettingsSection({ children }: { children?: ReactNode } = {}) 
   const t = useT();
   const pillId = useId();
   const isOwner = useIsAccountOwner();
-  // The server's own message is never shown here.
   const setting = useServerSetting({
     load: loadHubSettings,
     loadError: () => t("settings.general.hub.loadFailed"),
