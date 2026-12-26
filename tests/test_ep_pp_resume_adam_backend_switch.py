@@ -119,7 +119,7 @@ def test_rank_resume_across_adam_backends(loader, source_bnb, dest_bnb):
     for p in model.parameters():
         p.grad = torch.randn_like(p)
     before = [p.detach().clone() for p in model.parameters()]
-    dst.step()  # without the conversion: KeyError 'state1' (torch -> bnb) / 'exp_avg' (bnb -> torch)
+    dst.step()
     for p, old in zip(model.parameters(), before):
         assert float(dst.state[p]["step"]) == 3.0
         assert torch.isfinite(p).all() and not torch.equal(p.detach(), old)
@@ -127,7 +127,7 @@ def test_rank_resume_across_adam_backends(loader, source_bnb, dest_bnb):
 
 @pytest.mark.parametrize("loader", [_ep_load, _pp_load], ids = ["ep", "pp"])
 def test_torch_to_bnb_goes_through_the_state_offloader(loader):
-    # UNSLOTH_OFFLOAD_OPTIMIZER_STATE installs load_on_host: the import must run inside it to stay on the host.
+    # The import must run inside load_on_host (UNSLOTH_OFFLOAD_OPTIMIZER_STATE) to stay on the host.
     src_model, src = _trained(False)
     saved = copy.deepcopy(src.state_dict())
     model = _model()
@@ -161,7 +161,6 @@ def test_torch_ids_are_mapped_by_group_order(loader):
 
 
 def test_capturable_step_counter_stays_a_tensor():
-    # Unsloth's bitsandbytes stand-in keeps a device step tensor under capturable=True; the import fills it.
     fsdp2_bnb_optim = load_models_module("fsdp2_bnb_optim")
     model = _model()
     opt = _make(model.parameters(), True)

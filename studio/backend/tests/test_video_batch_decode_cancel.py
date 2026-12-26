@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A clip stopped mid-denoise in a shared video batch skips its decode (video_batch.per_row_decode,
-video_frames.uint8_video_frames); every other clip decodes exactly as before."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -29,8 +26,7 @@ def _make_fake_pipe(
     *,
     track_refs: list | None = None,
 ):
-    # The fake pipe borrows diffusers' real VaeImageProcessor, which Backend CI does not install;
-    # studio-vae-seam-guard.yml runs these tests with the pinned diffusers and requires it there.
+    # The fake pipe needs diffusers, absent in Backend CI; studio-vae-seam-guard.yml requires it.
     if importlib.util.find_spec("diffusers") is None:
         if os.environ.get("UNSLOTH_VIDEO_BATCH_DECODE_REQUIRE") == "1":
             pytest.fail("UNSLOTH_VIDEO_BATCH_DECODE_REQUIRE=1 but diffusers is not installed")
@@ -44,9 +40,7 @@ def _make_fake_pipe(
             row_id = int(z[0, 0, 0, 0, 0].item())
             decode_calls.append(row_id)
             if track_refs is not None:
-                # Every prior row's temporary output tensor must already have been released.
                 assert all(r() is None for r in track_refs), "prior decoded row tensor still alive!"
-            # Map row_id to distinct deterministic pixels in [-1, 1] -> [0, 1] after denormalize.
             val = -0.8 + 0.4 * row_id
             out = torch.full((1, 3, 2, 4, 4), val, dtype = torch.float32)
             if track_refs is not None:
@@ -88,7 +82,6 @@ def test_per_row_decode_skips_cancelled_rows_and_preserves_survivors():
     from core.inference import video_batch
     from core.inference.video_frames import finite_video_decode, uint8_video_frames
 
-    # Baseline: all 4 rows live.
     d_all, a_all, v_all = [], [], []
     pipe_all = _make_fake_pipe(d_all, a_all, v_all)
     z_vid = torch.arange(4, dtype = torch.float32).view(4, 1, 1, 1, 1).expand(4, 4, 2, 2, 2).clone()
@@ -108,7 +101,6 @@ def test_per_row_decode_skips_cancelled_rows_and_preserves_survivors():
     assert a_all == [0, 1, 2, 3]
     assert v_all == [0, 1, 2, 3]
 
-    # Now cancel rows 0, 2, 3 mid-denoise: only row 1 survives.
     events = [threading.Event() for _ in range(4)]
     for idx in (0, 2, 3):
         events[idx].set()
@@ -133,12 +125,10 @@ def test_per_row_decode_skips_cancelled_rows_and_preserves_survivors():
     assert aud_c.shape == aud_all.shape
     assert wav_c.shape == wav_all.shape
     assert frames_c.shape == frames_all.shape
-    # Survivor row 1 is bit-identical across video, audio, vocoder, and uint8 frames.
     assert torch.equal(vid_c[1], vid_all[1])
     assert torch.equal(aud_c[1], aud_all[1])
     assert torch.equal(wav_c[1], wav_all[1])
     assert torch.equal(frames_c[1], frames_all[1])
-    # Cancelled rows are finite zero placeholders.
     for idx in (0, 2, 3):
         assert torch.all(vid_c[idx] == 0)
         assert torch.all(frames_c[idx] == 0)
@@ -212,9 +202,6 @@ def test_a_tuple_returning_decoder_keeps_its_extra_outputs():
     assert torch.equal(out[1], torch.zeros(2))
 
 
-# ---- the real VideoBackend path: a tiny Wan batch on the CPU ---------------------------------------
-
-
 def _helpers():
     import importlib.util
     import pathlib
@@ -239,7 +226,6 @@ def _pair_with_stop(
     stop,
     kill_switch = False,
 ):
-    """lead + ride share a denoise; ``stop`` ("ride" / "lead" / None) stops after the first step."""
     import core.inference.video as video_module
     from core.inference import video_batch
 
@@ -287,7 +273,6 @@ def test_a_stopped_clip_in_a_shared_denoise_is_not_decoded_and_the_other_clip_is
     with pytest.MonkeyPatch.context() as mp:
         decodes = _pair_with_stop(mp, stop)
     keep = "lead" if stop == "ride" else "ride"
-    # Only the clip still wanted reaches the VAE; the stopped clip is never saved.
     assert decodes == [1]
     assert set(saved) == {keep}
     assert np.array_equal(np.asarray(saved[keep][0]), reference[keep])

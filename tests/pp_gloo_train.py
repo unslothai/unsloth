@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One plain Unsloth training script, run in one process or as the ranks of a layout (UNSLOTH_PARALLEL), on CPU
-gloo or GPUs, fp32, with tiny random checkpoints. Used by the test_pp_*_gloo.py and _nccl.py files, which compare losses, gradients,
-weights and logged metrics of the two."""
+"""One training script for one process or UNSLOTH_PARALLEL ranks, whose results tests compare."""
 
 import json
 import os
@@ -298,8 +296,7 @@ if torch.distributed.is_available() and torch.distributed.is_initialized():
 
 
 def two_cards():
-    """What CUDA_VISIBLE_DEVICES two pipeline ranks get, or None: two GPUs, or one that both share when
-    PP_TEST_SHARE_GPU=1 says so (NCCL_MULTI_RANK_GPU_ENABLE)."""
+    """CUDA_VISIBLE_DEVICES for two pipeline ranks; one GPU is shared only with PP_TEST_SHARE_GPU=1."""
     if not torch.cuda.is_available():
         return None
     if torch.cuda.device_count() >= 2:
@@ -312,7 +309,6 @@ def checkpoint(
     path,
     layers = 4,
 ):
-    """A tiny random checkpoint with a word tokenizer."""
     import transformers
 
     from tests.test_pp_moe_checkpoint_gloo import _checkpoint
@@ -366,7 +362,7 @@ def train(
     gpus = "",
     **cfg,
 ):
-    """The script's result of every rank. `layout` is UNSLOTH_PARALLEL (empty: one process)."""
+    """`layout` is UNSLOTH_PARALLEL (empty: one process)."""
     drop = (
         "UNSLOTH_ALLOW_CPU",
         "UNSLOTH_FORCE_CPU",
@@ -446,7 +442,6 @@ def train(
             log.seek(0)
             whole = log.read()
             first = whole.find("Traceback (most recent call last)")
-            # The first error, which others are raised from, and how the run ended.
             text.append((whole[first:][:5000] + "\n...\n" if first >= 0 else "") + whole[-6000:])
             log.close()
     written = [os.path.exists(f"{out}.{rank}") for rank in range(world)]
@@ -481,7 +476,6 @@ def merged(
     key,
     step = None,
 ):
-    """The stages' parameters as one dict."""
     out = {}
     for res in ranks:
         part = res[key] if step is None else res[key][step]
@@ -499,7 +493,7 @@ def same_training(
     limit = 2e-5,
     loss = 1e-5,
 ):
-    """`limit`: one number, or one per update (rounding moves the weights apart), the last for the weights too."""
+    """`limit`: one number, or one per update, the last for the weights too."""
     import pytest
 
     limits = limit if isinstance(limit, tuple) else (limit,)

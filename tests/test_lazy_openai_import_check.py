@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""`import unsloth` must not import the openai SDK itself (about 0.6 s), while a broken openai
-install still reads as unavailable through `transformers.utils.is_openai_available`."""
-
 import os
 import subprocess
 import sys
@@ -17,7 +14,7 @@ pytest.importorskip("torch")
 _TESTS = str(Path(__file__).resolve().parent)
 _MSG = "Unsloth: OpenAI failed to import - ignoring for now."
 
-# Records the direct importer, so trl<0.26 judges importing openai is not blamed on unsloth.
+# Records the direct importer, so trl<0.26 importing openai is not blamed on unsloth.
 _HEALTHY = """
 import sys
 _importers = []

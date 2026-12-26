@@ -560,8 +560,7 @@ def test_a_sandbox_delete_takes_only_the_file_it_was_listed_as(client, signed_in
     monkeypatch.setattr(library, "_SOURCES", (library._sandbox_items,))
     _directory, path = _sandbox_chat("a.txt", b"listed")
     listed = _items(client)[0][_SANDBOX_A]["fingerprint"]
-    # Held open so ext4 cannot hand the new file the same inode; Windows refuses to unlink an
-    # open file and never reuses a file id, so nothing is held there.
+    # Held open so ext4 cannot reuse the inode; Windows refuses to unlink open files.
     with open(path, "rb") if os.name != "nt" else contextlib.nullcontext():
         os.unlink(path)
         _sandbox_chat("a.txt", b"made since")
@@ -2548,8 +2547,6 @@ def test_listing_many_projects_reads_the_saved_locations_once(client, monkeypatc
 
 @pytest.fixture(autouse = True)
 def _temp_folders_are_ordinary(monkeypatch, tmp_path_factory):
-    # Only pytest's own temp folders are exempt (macOS keeps them under /private/var, every OS under
-    # its temp folder); every other path keeps the real verdict on every OS, C:\Windows included.
     base = os.path.realpath(str(tmp_path_factory.getbasetemp()))
     monkeypatch.setattr(
         _scan_folders,
@@ -2669,8 +2666,6 @@ def _made(folder, file = None):
 
 
 def _named_folder(tmp_path, link_to = None):
-    """A folder holding a file of the user's, whose "Unsloth Images" links to `link_to`, or with
-    none, is the videos' folder."""
     data = _made(tmp_path / "data", "notes.txt")
     if link_to is None:
         library.move_location("videos", str(data / "Unsloth Images"))
@@ -3331,8 +3326,7 @@ def test_a_folder_choice_that_cannot_be_read_fails_rather_than_saving_to_the_def
 
 
 def test_folders_on_a_disk_without_file_ids_compare_by_spelling(tmp_path, monkeypatch):
-    # FAT and some network shares report st_ino 0 for everything: equal ids must not make two
-    # different folders "the same", which would refuse every move onto such a drive.
+    # FAT and some network shares report st_ino 0; equal ids must not mean the same folder.
     a, b = tmp_path / "a", tmp_path / "b"
     a.mkdir()
     b.mkdir()
@@ -3688,8 +3682,7 @@ def test_a_video_thumbnail_reads_its_container_by_type(client, monkeypatch):
         ("clip.flv", b"x", "video/x-flv"),
     )
     assert [_thumbnail(client, item_id).status_code for item_id in (clip, playlist)] == [200, 200]
-    # A descriptor, never a name to reopen, and a demuxer forced rather than probed, so a playlist
-    # sent as mp4 is read as mp4 and never followed as HLS.
+    # The demuxer is forced, so a playlist sent as mp4 is never followed as HLS.
     assert [(is_stream, kwargs["container"]) for is_stream, kwargs in seen] == [
         (True, "webm"),
         (True, "mp4"),

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A load that cannot download (cache-only, HF offline, no network) reads a cached earlier quant of the sd.cpp text
-encoder when the BF16 default is not cached, instead of failing on the missing BF16 file. Fake HF cache under
-tmp_path; no network, no weights."""
-
 import pytest
 
 from core.inference import diffusion_families as df
@@ -35,7 +31,7 @@ def _cache_file(
 
 @pytest.fixture
 def cache(monkeypatch, tmp_path):
-    """Isolated cache; hub root is an empty dir, so the shared HF cache cannot answer lookups."""
+    """The empty hub root stops the shared HF cache from answering lookups."""
     import huggingface_hub.constants as hub_constants
     from huggingface_hub import try_to_load_from_cache
     from huggingface_hub.errors import LocalEntryNotFoundError
@@ -56,7 +52,7 @@ def cache(monkeypatch, tmp_path):
         hit = try_to_load_from_cache(repo, fn, cache_dir = str(live))
         if isinstance(hit, str):
             return hit
-        # What huggingface_hub raises both under local_files_only and when the Hub is unreachable.
+        # huggingface_hub raises this under local_files_only and when the Hub is unreachable.
         raise LocalEntryNotFoundError(f"{repo}/{fn} not cached")
 
     monkeypatch.setattr("utils.hf_xet_fallback.hf_hub_download_with_xet_fallback", fake_download)
@@ -80,7 +76,6 @@ def _seed_klein_9b(live):
 
 
 def test_cache_only_load_reads_the_cached_earlier_quant(cache):
-    """Cache-only load must resolve the cached Q4_K_M rather than fail on uncached BF16."""
     live, _fetched = cache
     old = _seed_klein_9b(live)
     b = SdCppDiffusionBackend()
@@ -95,7 +90,6 @@ def test_cache_only_load_reads_the_cached_earlier_quant(cache):
 
 
 def test_fetch_falls_back_when_the_default_cannot_be_downloaded(cache):
-    """Specs name BF16 for online loads; with the Hub down, fetch reads the cached quant only."""
     live, fetched = cache
     old = _seed_klein_9b(live)
     b = SdCppDiffusionBackend()
@@ -107,8 +101,6 @@ def test_fetch_falls_back_when_the_default_cannot_be_downloaded(cache):
 
 
 def test_hf_offline_plan_shows_the_cached_quant(cache, monkeypatch):
-    """Under HF_HUB_OFFLINE the download plan (what the UI prices and stages) names the cached file the load will
-    read, not a BF16 download that cannot happen."""
     live, _fetched = cache
     _cache_file(live, "unsloth/Qwen3-4B-GGUF", "Qwen3-4B-Q8_0.gguf")
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
@@ -132,7 +124,6 @@ def test_highest_cached_precision_wins_and_bf16_is_kept_when_cached(cache):
 
 
 def test_online_specs_and_explicit_override_are_unchanged(cache, monkeypatch):
-    """Online loads want BF16; an explicit UNSLOTH_SD_CPP_TEXT_ENCODER_QUANT is kept offline."""
     live, _fetched = cache
     _seed_klein_9b(live)
     b = SdCppDiffusionBackend()

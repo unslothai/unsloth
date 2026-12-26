@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""The FBGEMM block FP8 probe must not run at import (it allocated on bare "cuda", so every torchrun rank opened
-a CUDA context on GPU 0) and must probe each rank's own card. CPU only: a fake fbgemm_gpu 1.4.0 and a recorder
-for the probe's CUDA allocations stand in for the GPU, in a child process so the import is fresh."""
 
 import json
 import os
@@ -13,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("triton")  # unsloth.kernels needs it (absent on macOS / Windows runners)
+pytest.importorskip("triton")  # unsloth.kernels needs triton
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -114,11 +111,10 @@ def _run():
 
 def test_fbgemm_probe_is_lazy_and_runs_on_the_local_rank_card():
     out = _run()
-    # Import opens nothing on any card.
     assert out["import"] == [], out
-    # Each rank probes on its own card (allocation, and the printf guard's synchronize): GPU 0 by rank 0 only.
+    # Each rank probes its own card, including the printf guard's synchronize.
     assert out["0"]["probe"] and set(out["0"]["probe"]) == {0}, out
     assert out["1"]["probe"] and set(out["1"]["probe"]) == {1}, out
-    # The probe failed (no kernel image): the Triton / torch route, and the loader sees that.
+    # A failed probe must select the Triton / torch route, visibly to the loader.
     assert out["0"]["has_fbgemm"] == out["1"]["has_fbgemm"] == "0", out
     assert out["oom"] == {"latched": False, "bound": False}, out

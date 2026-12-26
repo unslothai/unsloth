@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""install.ps1: a new custom UNSLOTH_STUDIO_HOME gets the private ACL (current user, SYSTEM,
-Administrators), not only the desktop-chosen one, and an existing folder keeps its ACL."""
-
 from __future__ import annotations
 
 import os
@@ -29,8 +26,7 @@ def _env_root_block() -> str:
 
 
 def _run(root: Path, *, tauri_chosen: bool) -> str:
-    # Reports whether the root ended up protected (Windows) or whether the ACL write was tried
-    # (elsewhere .NET has no Windows ACLs, so the attempt lands in the warning).
+    # Off Windows .NET has no Windows ACLs, so the attempted ACL write lands in the warning.
     script = f"""
 $ErrorActionPreference = "Stop"
 $script:lines = @()
