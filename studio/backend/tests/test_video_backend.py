@@ -2120,18 +2120,19 @@ def test_load_installs_the_vae_sync_on_mps(fake_runtime, monkeypatch, device, ho
         raising = False,
     )
     monkeypatch.setattr("core.inference.diffusion_device.mps_synchronize", lambda: syncs.append(1))
-    monkeypatch.setattr(
-        "core.inference.video.resolve_diffusion_device_target",
-        lambda: DiffusionDeviceTarget(
-            device = device,
-            dtype = torch.bfloat16,
-            backend = device,
-            vendor = None,
-            supports_model_cpu_offload = False,
-            supports_default_torch_compile = False,
-            supports_pinned_transfer = False,
-        ),
+    target = DiffusionDeviceTarget(
+        device = device,
+        dtype = torch.bfloat16,
+        backend = device,
+        vendor = None,
+        supports_model_cpu_offload = False,
+        supports_default_torch_compile = False,
+        supports_pinned_transfer = False,
     )
+    for module in ("video", "diffusion_device"):
+        monkeypatch.setattr(
+            f"core.inference.{module}.resolve_diffusion_device_target", lambda: target
+        )
     # device="mps" reads host free RAM; pin a roomy pool so the result is load-independent.
     monkeypatch.setattr(
         "core.inference.video.settled_snapshot_device_memory",
@@ -2451,6 +2452,7 @@ def test_video_gguf_status_reports_selected_quant_instead_of_only_compute_dtype(
 
 
 def test_video_status_family_capabilities_are_probed_once(monkeypatch):
+    from core.inference import diffusion_device, video_families
     from utils.hardware import hardware as hw
 
     detection = threading.Event()
@@ -2463,13 +2465,13 @@ def test_video_status_family_capabilities_are_probed_once(monkeypatch):
         types.SimpleNamespace(name = "minimax-h3", modular_workflow = True),
     )
     monkeypatch.setattr(
-        video_module,
+        video_families,
         "pipeline_available_video_families",
         lambda *, device: calls.append(device) or available,
     )
     resolves = []
     monkeypatch.setattr(
-        video_module,
+        diffusion_device,
         "resolve_diffusion_device_target",
         lambda: resolves.append(1) or types.SimpleNamespace(device = "cpu"),
     )
@@ -15803,8 +15805,18 @@ def test_begin_load_refuses_an_unknown_attention_backend_before_loading(monkeypa
     # Like the image backend: inside the load an unknown name only aborted the speed layer and ran it unoptimised.
     import threading
 
-    started = []
-    monkeypatch.setattr(threading, "Thread", lambda *a, **k: started.append(1))
+    started, caller, real_thread = [], threading.get_ident(), threading.Thread
+
+    def thread(*args, **kwargs):
+        # Background work left by an earlier test may start its own threads meanwhile.
+        if threading.get_ident() != caller:
+            return real_thread(*args, **kwargs)
+        started.append(kwargs.get("name") or kwargs.get("target"))
+        return types.SimpleNamespace(start = lambda: None)
+
+    # Every begin_load ends with this; it starts a thread when an earlier test still owes an idle collection.
+    monkeypatch.setattr(video_module.diffusion_gc_settle, "schedule_settle", lambda: None)
+    monkeypatch.setattr(threading, "Thread", thread)
     with pytest.raises(ValueError, match = "Unsupported attention_backend"):
         VideoBackend().begin_load(
             "Wan-AI/Wan2.2-TI2V-5B-Diffusers", attention_backend = "_native_bogus"

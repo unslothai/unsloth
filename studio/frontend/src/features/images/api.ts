@@ -61,6 +61,8 @@ export interface DiffusionStatus {
   device: string | null;
   dtype: string | null;
   model_kind?: string | null;
+  // The size text-to-image starts at on this load when not the usual one (512x512 on the CPU).
+  default_size?: { width: number; height: number } | null;
   gguf_filename?: string | null;
   // Supplied text-encoder / VAE files: pipeline component -> basename.
   component_files?: Record<string, string> | null;
@@ -498,22 +500,6 @@ export interface ChatImageModel {
 export async function listChatImageModels(): Promise<ChatImageModel[]> {
   const response = await authFetch("/api/inference/images/chat-models");
   return (await parseJson<{ models: ChatImageModel[] }>(response)).models;
-}
-
-export interface DiffusionInferenceInfo {
-  family: string;
-  transformer_bf16_gb: number;
-  text_encoders_bf16_gb: number;
-  vae_bf16_gb: number;
-  estimated_resident_gb: Record<string, number>;
-}
-
-export interface DiffusionInferenceInfoResponse {
-  families: DiffusionInferenceInfo[];
-}
-
-export async function getDiffusionInferenceInfo(): Promise<DiffusionInferenceInfoResponse> {
-  return parseJson(await authFetch("/api/inference/images/info"));
 }
 
 export async function getDiffusionLoadProgress(

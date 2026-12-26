@@ -29,7 +29,6 @@ SIDEBAR_PRIMITIVE = FRONTEND / "components/ui/sidebar.tsx"
 NAVBAR = FRONTEND / "components/navbar.tsx"
 INDEX_CSS = FRONTEND / "index.css"
 THREAD = FRONTEND / "components/assistant-ui/thread.tsx"
-THREAD_SIDEBAR = FRONTEND / "features/chat/thread-sidebar.tsx"
 SHARED_COMPOSER = FRONTEND / "features/chat/shared-composer.tsx"
 TITLEBAR = FRONTEND / "components/tauri/window-titlebar.tsx"
 SHEET = FRONTEND / "components/ui/sheet.tsx"
@@ -327,7 +326,6 @@ def test_audio_clips_and_stems_save_natively():
 def test_chat_exports_await_native_saves_and_markdown_uses_shared_helper():
     prompt_storage = _ui_source(PROMPT_STORAGE)
     thread = _ui_source(THREAD)
-    thread_sidebar = _ui_source(THREAD_SIDEBAR)
     shared_composer = _ui_source(SHARED_COMPOSER)
 
     data_tab = _ui_source(DATA_TAB)
@@ -341,7 +339,7 @@ def test_chat_exports_await_native_saves_and_markdown_uses_shared_helper():
     # #12122 moved chat export into the Library and project menu
     chats_library = _ui_source(FRONTEND / "features/library/chats/chats-library.tsx")
     project_menu = _ui_source(FRONTEND / "features/chat/components/project-menu-items.tsx")
-    for source in (thread, thread_sidebar, shared_composer, data_tab, projects):
+    for source in (thread, shared_composer, data_tab, projects):
         assert "isDownloadCancelled(error)" in source
     assert "if (!isDownloadCancelled(err)) toast.error(" in chats_library
     assert "if (!isDownloadCancelled(error)) toast.error(" in project_menu
@@ -356,8 +354,6 @@ def test_chat_exports_await_native_saves_and_markdown_uses_shared_helper():
 
     assert "await downloadBlob(zipped," in prompt_storage
     assert "new Blob([zipped]" not in prompt_storage
-    assert "Promise.all(ids.map((id) => fn(id)))" not in thread_sidebar
-    assert "for (const id of ids)" in thread_sidebar
     assert "Promise.all(exportThreadIds.map((id) => fn(id)))" not in shared_composer
     assert "for (const id of exportThreadIds)" in shared_composer
     assert "onExport={exportMessageMarkdown}" in thread

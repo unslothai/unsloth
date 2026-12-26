@@ -314,11 +314,24 @@ _DEVICE_ROUTE_ENV = (
 _DEVICE_ROUTE_AT_START = {name: os.environ.get(name) for name in _DEVICE_ROUTE_ENV}
 
 
-def device_route_changes(before: dict, after: dict) -> list[str]:
+def device_route_changes(
+    before: dict,
+    after: dict,
+    platform = sys.platform,
+) -> list[str]:
+    def hides_on_windows(
+        name,
+    ):  # `import unsloth` turns "" into "-1" there: no GPU, before and after
+        return (
+            platform == "win32"
+            and name == "CUDA_VISIBLE_DEVICES"
+            and (before[name], after[name]) == ("", "-1")
+        )
+
     return [
         f"{name}: {before[name]!r} -> {after[name]!r}"
         for name in before
-        if before[name] != after[name]
+        if before[name] != after[name] and not hides_on_windows(name)
     ]
 
 

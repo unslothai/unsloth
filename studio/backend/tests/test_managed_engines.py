@@ -1931,6 +1931,50 @@ def test_managed_token_count_accepts_reasoning_turned_off(monkeypatch):
     assert error.value.status_code == 503
 
 
+def test_managed_token_count_declines_when_earlier_thoughts_are_kept(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from models.inference import ChatCountTokensRequest
+    from routes import inference
+
+    flags = {"supports_reasoning": True, "preserve_thinking_default": True}
+    backend = SimpleNamespace(
+        active_model_name = "model",
+        models = {"model": {"engine": "vllm", "reasoning_flags": flags}},
+        load_generation = 1,
+        count_chat_tokens = lambda messages, system_prompt, **kwargs: (17, "model"),
+    )
+    monkeypatch.setattr(inference, "get_inference_backend", lambda: backend)
+
+    def count(**answer):
+        messages = [
+            {"role": "user", "content": "Hi"},
+            {"role": "assistant", "content": "Hello", **answer},
+            {"role": "user", "content": "Go on"},
+        ]
+        payload = ChatCountTokensRequest(model = "model", messages = messages, enable_tools = False)
+        return asyncio.run(inference._mlx_count_chat_tokens(payload))
+
+    assert json.loads(count().body)["input_tokens"] == 17
+    with pytest.raises(HTTPException) as error:
+        count(reasoning_content = "thought")
+    assert error.value.status_code == 503
+
+
+@pytest.mark.parametrize("parser", [None, "qwen3"])
+def test_earlier_thoughts_default_on_only_with_a_reasoning_parser(parser):
+    from core.inference.managed_engine import served_template_options
+
+    template = (
+        "{% if enable_thinking %}<think></think>{% endif %}{% for m in messages %}"
+        "{% if preserve_thinking is not defined or preserve_thinking %}{{ m.reasoning_content }}"
+        "{% endif %}{{ m.content }}{% endfor %}"
+    )
+    flags = served_template_options({"reasoning_parser": parser}, template, "m")["reasoning_flags"]
+    assert flags["preserve_thinking_default"] is (parser is not None)
+
+
 @pytest.mark.parametrize("engine", ["vllm", "sglang"])
 @pytest.mark.parametrize("size", [1, 2, 4])
 def test_tensor_parallel_launch_stays_on_selected_local_devices(engine, size):
