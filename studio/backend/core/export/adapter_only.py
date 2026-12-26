@@ -47,6 +47,12 @@ def base_weights_unused(checkpoint_path) -> bool:
         return False
 
 
+def saves_only_lora(model) -> bool:
+    """False when PEFT also writes the base embeddings: it does for a LoRA on them, or when their size changed."""
+    from peft.utils.save_and_load import get_peft_model_state_dict
+    return all(name.endswith(_ADAPTER_TENSORS) for name in get_peft_model_state_dict(model))
+
+
 def _is_expanded(tensor) -> bool:
     return tensor.device.type != "meta" and tensor.numel() > 1 and not any(tensor.stride())
 

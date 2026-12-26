@@ -591,6 +591,19 @@ def _handle_export(backend, cmd: dict, resp_queue: Any) -> None:
 
     output_path: Any = None
     try:
+        if export_type != "lora" and getattr(backend, "adapter_only", False):
+            _send_response(
+                resp_queue,
+                {
+                    "type": response_type,
+                    "success": False,
+                    "message": "The LoRA was loaded without its base model. Load the checkpoint "
+                    "again to export it in another format.",
+                    "output_path": None,
+                    "ts": time.time(),
+                },
+            )
+            return
         from core.export.reap import current_reap_key
 
         reap = cmd.get("reap") if export_type in ("merged", "base", "gguf") else None
@@ -658,19 +671,6 @@ def _handle_export(backend, cmd: dict, resp_queue: Any) -> None:
                     "success": False,
                     "message": "This model was prepared for a QAT export. Load it again to export "
                     "it in another format.",
-                    "output_path": None,
-                    "ts": time.time(),
-                },
-            )
-            return
-        if export_type != "lora" and getattr(backend, "adapter_only", False):
-            _send_response(
-                resp_queue,
-                {
-                    "type": response_type,
-                    "success": False,
-                    "message": "The LoRA was loaded without its base model. Load the checkpoint "
-                    "again to export it in another format.",
                     "output_path": None,
                     "ts": time.time(),
                 },

@@ -1668,6 +1668,7 @@ class ExportBackend:
                     base_is_out_of_reach,
                     base_weights_unused,
                     base_without_weights,
+                    saves_only_lora,
                 )
                 if base_weights_unused(checkpoint_path):
                     logger.info(
@@ -1863,6 +1864,9 @@ class ExportBackend:
                     )
                 if _IS_MLX and adapter_config.exists():
                     tokenizer = load_mlx_adapter_tokenizer(tokenizer, checkpoint_path)
+
+            if without_weights and not saves_only_lora(model):
+                raise RuntimeError("this adapter is saved with the base model's embeddings")
 
             # Only for the multi-GPU map: a single-GPU host has no second placement to retry on.
             _offloaded = _cpu_offloaded_modules(model) if _device_map_kw else 0

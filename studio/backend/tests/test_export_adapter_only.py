@@ -78,7 +78,9 @@ def test_other_exports_are_refused_after_a_load_without_the_base(export_type):
 
     responses = queue.Queue()
     backend = types.SimpleNamespace(adapter_only = True)
-    _handle_export(backend, {"export_type": export_type, "save_directory": "/tmp/o"}, responses)
+    # Refused before the pruning, which would merge the LoRA into the missing weights.
+    cmd = {"export_type": export_type, "save_directory": "/tmp/o", "reap": {"ratio": 0.5}}
+    _handle_export(backend, cmd, responses)
     answers = [responses.get_nowait() for _ in range(responses.qsize())]
     assert answers[-1]["type"] == f"export_{export_type}_done"
     assert answers[-1]["success"] is False
@@ -171,6 +173,32 @@ def test_a_half_precision_or_unreadable_adapter_or_one_with_an_mtp_head_loads_th
     (adapter / "adapter_model.safetensors").write_bytes(b"cut")
     assert base_weights_unused(adapter) is False
     assert base_weights_unused(tmp_path / "missing") is False
+
+
+@pytest.mark.parametrize("target, alone", [("v_proj", True), ("lm_head", False)])
+def test_a_lora_that_peft_saves_with_base_embeddings_is_told_apart(
+    hf_stack, tmp_path, monkeypatch, target, alone
+):
+    from core.export.adapter_only import (
+        base_weights_unused,
+        base_without_weights,
+        saves_only_lora,
+    )
+    from peft import PeftModel
+    from safetensors.torch import load_file, save_file
+    from transformers import AutoModelForCausalLM
+
+    _stub_downloads(monkeypatch)
+    base, adapter = _tiny_adapter(tmp_path, target_modules = ["q_proj", target])
+    # As written with save_embedding_layers = False: nothing in the file hints at the embeddings.
+    weights = adapter / "adapter_model.safetensors"
+    tensors = {name: value for name, value in load_file(weights).items() if ".lora_" in name}
+    save_file(tensors, weights, metadata = {"format": "pt"})
+    assert base_weights_unused(adapter) is True
+    with base_without_weights():
+        model = AutoModelForCausalLM.from_pretrained(base)
+        model = PeftModel.from_pretrained(model, str(adapter), is_trainable = True)
+    assert saves_only_lora(model) is alone
 
 
 def _stub_downloads(monkeypatch):
@@ -281,18 +309,20 @@ def _backend(
 
 
 @pytest.mark.parametrize(
-    "adapter_only, unused, fails, loads, without_base",
+    "adapter_only, unused, alone, fails, loads, without_base",
     [
-        (True, True, None, [True], True),
-        (True, True, RuntimeError("needs its weights"), [True, False], False),
+        (True, True, True, None, [True], True),
+        # PEFT saves the base embeddings with this one.
+        (True, True, False, None, [True, False], False),
+        (True, True, True, RuntimeError("needs its weights"), [True, False], False),
         # No such base, or a gated one: the full load would only ask again and say the same.
-        (True, True, PermissionError("org/base is gated"), [True], None),
-        (True, False, None, [False], False),
-        (False, True, None, [False], False),
+        (True, True, True, PermissionError("org/base is gated"), [True], None),
+        (True, False, True, None, [False], False),
+        (False, True, True, None, [False], False),
     ],
 )
 def test_the_full_load_stays_for_every_other_case(
-    monkeypatch, tmp_path, adapter_only, unused, fails, loads, without_base
+    monkeypatch, tmp_path, adapter_only, unused, alone, fails, loads, without_base
 ):
     seen, state = [], {"inside": False}
 
@@ -307,6 +337,7 @@ def test_the_full_load_stays_for_every_other_case(
     module = types.ModuleType("core.export.adapter_only")
     module.base_weights_unused = lambda path: unused
     module.base_without_weights = base_without_weights
+    module.saves_only_lora = lambda model: alone
     module.base_is_out_of_reach = lambda error: isinstance(error, PermissionError)
 
     class Loader:
