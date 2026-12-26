@@ -33,7 +33,7 @@ test("the live stream routes tool_approved off the transcript", () => {
   const src = readSrc("features/chat/api/chat-api.ts");
   assert.match(
     src,
-    /parsed\.type === "tool_approved"\)\s*\) \{\s*yield \{ _toolEvent: parsed \}/,
+    /chunk = normalizeChatGenerationChunkPayload\(parsed\);\s*if \(chunk !== parsed\) \{\s*yield chunk as OpenAIChatChunk;\s*continue;/,
   );
 });
 
