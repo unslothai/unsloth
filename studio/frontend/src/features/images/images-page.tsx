@@ -232,6 +232,7 @@ import {
   findConnectedModel,
   lostComputer,
   pickUnconfirmed,
+  recipeForPick,
   replacedOnComputer,
 } from "./lib/connected-models";
 import { isCloudRun } from "./lib/connection-run";
@@ -2489,8 +2490,7 @@ export function ImagesPage({
   useEffect(() => {
     loadedStartSize.current = loadStartSize;
   }, [loadStartSize]);
-  const imageDefaultRecipe = useMemo<ImageGenerationPresetParams>(() => {
-    if (remote) return { negativePrompt: "", ...remote.defaults, batchSize: 1, runs: 1 };
+  const localDefaultRecipe = useMemo<ImageGenerationPresetParams>(() => {
     const recommended = pendingModelDefaults ?? { steps: residentSteps, guidance: residentGuidance };
     // Use the resident build's canvas: a constant size could exceed a 24 GB card's budget.
     const size = resolutionFor(status?.base_repo ?? status?.repo_id ?? "", {
@@ -2509,7 +2509,6 @@ export function ImagesPage({
       runs: 1,
     };
   }, [
-    remote,
     pendingModelDefaults,
     residentSteps,
     residentGuidance,
@@ -2520,6 +2519,10 @@ export function ImagesPage({
     status?.resolved?.transformer_quant?.source,
     loadStartSize,
   ]);
+  const imageDefaultRecipe = useMemo<ImageGenerationPresetParams>(
+    () => (remote ? { negativePrompt: "", ...remote.defaults, batchSize: 1, runs: 1 } : localDefaultRecipe),
+    [localDefaultRecipe, remote],
+  );
   const applyRecipe = useCallback((recipe: { steps: number; guidance: number; width: number; height: number }) => {
     setSteps(recipe.steps);
     setGuidance(recipe.guidance);
@@ -2533,16 +2536,18 @@ export function ImagesPage({
   const pickExternal = useCallback(
     (id: string | null) => {
       const defaults = findConnectedModel(connectedImageModels, id)?.remote?.defaults;
-      if (defaults) {
-        localRecipe.current ??= { steps, guidance, width, height };
-        applyRecipe(defaults);
-      } else if (localRecipe.current) {
-        applyRecipe(localRecipe.current);
-        localRecipe.current = null;
-      }
+      const { apply, kept } = recipeForPick({
+        computer: defaults,
+        leavesComputer: Boolean(remote || lost),
+        kept: localRecipe.current,
+        now: { steps, guidance, width, height },
+        local: localDefaultRecipe,
+      });
+      localRecipe.current = kept;
+      if (apply) applyRecipe(apply);
       setExternalModelId(id);
     },
-    [applyRecipe, connectedImageModels, setExternalModelId, steps, guidance, width, height],
+    [applyRecipe, connectedImageModels, localDefaultRecipe, lost, remote, setExternalModelId, steps, guidance, width, height],
   );
   useEffect(() => {
     if (externalModelId === null) localRecipe.current = null;
