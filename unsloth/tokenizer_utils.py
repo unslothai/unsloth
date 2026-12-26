@@ -602,7 +602,6 @@ def _repair_chat_template(tokenizer):
         if isinstance(template, str) and _QWEN3_INSTRUCT_2507.search(
             str(getattr(obj, "name_or_path", "") or "")
         ):
-            # These models do not think. Their template came from Qwen3 and opens every answer with an empty block.
             new = template.replace(
                 "{%- if loop.last or (not loop.last and reasoning_content) %}",
                 "{%- if reasoning_content %}",

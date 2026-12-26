@@ -2535,7 +2535,6 @@ def _mistral_system_in_last_user_turn(template):
 
 
 _LAST_IS_ANSWER = "not add_generation_prompt and messages[-1]['role'] == 'assistant'"
-# (text of the template, what it becomes): Apertus, Reka Flash 3, LLaVA 1.5, LLaVA 1.6 Mistral (it had a mistyped end).
 _ENDS_THE_LAST_ANSWER = (
     (
         "{%- if add_generation_prompt -%}\n    {{ assistant_token }}",
@@ -2549,7 +2548,6 @@ _ENDS_THE_LAST_ANSWER = (
         "{% elif " + _LAST_IS_ANSWER + " %}{{ ' <sep>' + eos_token }}{% endif %}",
     ),
     (
-        # Up to the generation block: Vicuna ends in the same way but already writes the end token.
         "{% endgeneration %}{% endfor %}{% endif %}{% endfor %}"
         "{% if add_generation_prompt %}{{ 'ASSISTANT:' }}{% endif %}",
         "{% endgeneration %}{% endfor %}{% endif %}{% endfor %}"
@@ -2563,7 +2561,6 @@ _ENDS_THE_LAST_ANSWER = (
 
 @functools.lru_cache(maxsize = 64)
 def _repaired_chat_template(template):
-    """The template without the known faults that drop text, or the end of the last answer, from a training row."""
     template = _mistral_system_in_last_user_turn(template)
     for text, repaired in _ENDS_THE_LAST_ANSWER:
         if repaired not in template:
