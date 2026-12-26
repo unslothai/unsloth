@@ -11318,6 +11318,36 @@ def fix_accelerate_dtensor_check_without_torch_distributed():
     return True
 
 
+def fix_accelerate_compiled_region_walks():
+    if importlib.util.find_spec("accelerate") is None:
+        return False
+    try:
+        import accelerate.utils.other as acc_other
+        import torch
+        from ._module_walk import walk_modules
+    except Exception:
+        return False
+    original = getattr(acc_other, "has_compiled_regions", None)
+    if original is None:
+        return False
+    if getattr(original, "__unsloth_patched__", False):
+        return True
+
+    @functools.wraps(original)
+    def has_compiled_regions(module):
+        if not getattr(module, "_modules", None):
+            return original(module)
+        compiled = torch._dynamo.eval_frame.OptimizedModule
+        return any(isinstance(m, compiled) for m in walk_modules(module))
+
+    has_compiled_regions.__unsloth_patched__ = True
+    acc_other.has_compiled_regions = has_compiled_regions
+    utils = sys.modules.get("accelerate.utils")
+    if getattr(utils, "has_compiled_regions", None) is original:
+        utils.has_compiled_regions = has_compiled_regions
+    return True
+
+
 def disable_broken_wandb():
     """trl uses both the transformers and the accelerate is_wandb_available, so both must be patched."""
     if importlib.util.find_spec("wandb") is None:
