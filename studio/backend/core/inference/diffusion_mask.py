@@ -7,6 +7,8 @@ import inspect
 from typing import Any, Optional
 
 DEFAULT_INPAINT_PADDING = 32
+# 0.6 often draws nothing new; near 1 the thing outgrows the mask and is cut off at its edge.
+DEFAULT_INPAINT_STRENGTH = 0.8
 
 ONLY_MASKED_UNSUPPORTED_MSG = (
     "Inpaint area 'Only masked' is not supported by this model's inpaint pipeline."
