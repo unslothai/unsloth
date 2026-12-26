@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { sanitizeHubErrorMessage } from "../lib/network";
 
 interface HfPaginatedState<T> {
@@ -25,19 +25,16 @@ const INITIAL: HfPaginatedState<never> = {
   hasMore: false,
   error: null,
 };
-// listModels returns up to 500 per fetch, so a larger batch just walks the in-memory page.
 const BATCH = 48;
-const MAX_RAW_ITEMS_PER_BATCH = BATCH * 4;
+export const MAX_RAW_ITEMS_PER_BATCH = BATCH * 4;
 type BusyKind = "initial" | "more";
 
-/**
- * Min gap between fetchMore() calls, since sibling observers can fire in one tick. A blocked
- * call queues a trailing-edge fire so starved filters keep paginating.
- */
+/** Calls blocked by this gap queue a trailing fire so starved filters keep paginating. */
 const MIN_FETCH_INTERVAL_MS = 350;
 
 // Mirrors the modelInfo TTL in hf-cache.ts.
 const STALE_AFTER_MS = 5 * 60 * 1000;
+const nextRetry = (n: number) => n + 1;
 
 export async function pullBatch<T>(
   iter: AsyncGenerator<unknown>,
@@ -52,7 +49,7 @@ export async function pullBatch<T>(
       return { items, done: true, scanned };
     }
     scanned += 1;
-    // A throw from mapItem means skip; letting it out kills the generator on the same row every restart.
+    // A throw from mapItem must not escape: it kills the generator on every restart.
     let mapped: T | null = null;
     try {
       mapped = mapItem(result.value);
@@ -70,7 +67,7 @@ function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === "AbortError";
 }
 
-// The SDK message includes the request URL, which carries the user's search query.
+// SDK error messages include the request URL with the user's search query.
 function hubErrorText(err: unknown, fallback: string): string {
   return err instanceof Error
     ? sanitizeHubErrorMessage(err.message)
@@ -91,8 +88,12 @@ export function useHubPaginatedSearch<T>(
   needsRestart: () => boolean;
 } {
   const enabled = options?.enabled ?? true;
-  const [retryNonce, setRetryNonce] = useState(0);
-  // A thrown async generator is closed, so a failed page can only be restarted.
+  const [retryNonce, retry] = useReducer(nextRetry, 0);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const staleFailedRef = useRef(false);
+  const revalidatingRef = useRef(false);
+  const pageAfterRefreshRef = useRef(false);
+  const fetchMoreRef = useRef<() => boolean>(() => false);
   const iterDeadRef = useRef(false);
   const queryKey = useMemo(
     () => ({ createIter, mapItem, retryNonce }),
@@ -111,18 +112,17 @@ export function useHubPaginatedSearch<T>(
   const versionRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
 
-  // Restart only when the query identity changes, never on `enabled`, so tab switches stay instant.
+  // Never restart on `enabled`, so tab switches stay instant.
   const loadedFactoryRef = useRef<typeof createIter | null>(null);
   const loadedMapItemRef = useRef<typeof mapItem | null>(null);
   const loadedNonceRef = useRef(-1);
   const loadedAtRef = useRef(0);
 
-  // Synchronous guard set before any setState so back-to-back calls cannot both pass.
+  // Set before any setState so back-to-back calls cannot both pass.
   const busyRef = useRef(false);
   const busyKindRef = useRef<BusyKind | null>(null);
   const busyTokenRef = useRef(0);
   const lastFireAtRef = useRef(0);
-  // Trailing-edge fire so a time-gated request is not lost when no later event re-triggers.
   const trailingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const queuedAfterBusyRef = useRef(false);
   const queuedWhileHiddenRef = useRef(false);
@@ -148,6 +148,7 @@ export function useHubPaginatedSearch<T>(
     [clearDeferredFetch],
   );
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refreshTick only reruns a failed stale refresh.
   useEffect(() => {
     if (!enabled) {
       clearDeferredFetch();
@@ -161,7 +162,6 @@ export function useHubPaginatedSearch<T>(
         busyRef.current = false;
         busyKindRef.current = null;
       }
-      // Keep `error` so disabling the feed does not erase why the last attempt failed.
       setState((prev) =>
         prev.isLoading || prev.isLoadingMore
           ? {
@@ -183,6 +183,11 @@ export function useHubPaginatedSearch<T>(
     if (sameQuery && fresh && iterRef.current !== null) {
       return;
     }
+    const revalidate =
+      sameQuery &&
+      stateRef.current.queryKey === queryKey &&
+      stateRef.current.results.length > 0 &&
+      stateRef.current.error === null;
     loadedFactoryRef.current = createIter;
     loadedMapItemRef.current = mapItem;
     loadedNonceRef.current = retryNonce;
@@ -192,16 +197,21 @@ export function useHubPaginatedSearch<T>(
     const busyToken = ++busyTokenRef.current;
     busyRef.current = true;
     busyKindRef.current = "initial";
+    revalidatingRef.current = revalidate;
+    if (!revalidate) pageAfterRefreshRef.current = false;
+    let refreshed = false;
     clearDeferredFetch();
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     lastFireAtRef.current = Date.now();
-    setState({
-      ...(INITIAL as HfPaginatedState<T>),
-      isLoading: true,
-      queryKey,
-    });
+    if (!revalidate) {
+      setState({
+        ...(INITIAL as HfPaginatedState<T>),
+        isLoading: true,
+        queryKey,
+      });
+    }
 
     const iter = createIter(controller.signal);
     iterRef.current = iter;
@@ -211,6 +221,7 @@ export function useHubPaginatedSearch<T>(
       .then(({ items, done, scanned }) => {
         if (versionRef.current !== v) return;
         loadedAtRef.current = Date.now();
+        refreshed = true;
         setState({
           results: items,
           scannedCount: scanned,
@@ -223,6 +234,11 @@ export function useHubPaginatedSearch<T>(
       })
       .catch((err) => {
         if (versionRef.current !== v || isAbortError(err)) return;
+        if (revalidate) {
+          iterDeadRef.current = true;
+          staleFailedRef.current = true;
+          return;
+        }
         setState({
           results: [],
           scannedCount: 0,
@@ -237,6 +253,14 @@ export function useHubPaginatedSearch<T>(
         if (busyTokenRef.current === busyToken) {
           busyRef.current = false;
           busyKindRef.current = null;
+          revalidatingRef.current = false;
+          // A refresh changes no loading flag, so a sentinel in view would not ask again.
+          const owed = refreshed && pageAfterRefreshRef.current;
+          if (revalidate && (queuedAfterBusyRef.current || owed)) {
+            queuedAfterBusyRef.current = false;
+            if (refreshed) pageAfterRefreshRef.current = false;
+            fetchMoreRef.current();
+          }
         }
       });
 
@@ -248,15 +272,12 @@ export function useHubPaginatedSearch<T>(
     mapItem,
     enabled,
     retryNonce,
+    refreshTick,
     queryKey,
     clearDeferredFetch,
   ]);
 
   const needsRestart = useCallback(() => iterDeadRef.current, []);
-
-  const retry = useCallback(() => {
-    setRetryNonce((n) => n + 1);
-  }, []);
 
   const fetchMore = useCallback(function fetchMoreInner(): boolean {
     if (!enabled) {
@@ -265,6 +286,10 @@ export function useHubPaginatedSearch<T>(
       return false;
     }
     if (busyRef.current) {
+      if (busyKindRef.current === "initial" && revalidatingRef.current) {
+        queuedAfterBusyRef.current = true;
+        return true;
+      }
       if (busyKindRef.current === "more" && stateRef.current.isLoadingMore) {
         if (queuedAfterBusyRef.current) return false;
         queuedAfterBusyRef.current = true;
@@ -273,10 +298,15 @@ export function useHubPaginatedSearch<T>(
       return false;
     }
 
-    // A thrown generator would return done and clear hasMore, swallowing the error; only restart resumes.
+    // A thrown generator returns done, clearing hasMore and hiding the error; restart it.
     if (iterDeadRef.current) {
       queuedAfterBusyRef.current = false;
       queuedWhileHiddenRef.current = false;
+      if (staleFailedRef.current) {
+        staleFailedRef.current = false;
+        pageAfterRefreshRef.current = true;
+        setRefreshTick((n) => n + 1);
+      }
       return false;
     }
 
@@ -341,7 +371,6 @@ export function useHubPaginatedSearch<T>(
       .catch((err) => {
         if (versionRef.current !== v || isAbortError(err)) return;
         shouldScheduleFollowUp = false;
-        // Keep rows and hasMore so the footer survives; continuing needs a restart.
         iterDeadRef.current = true;
         setState((prev) => ({
           ...prev,
@@ -371,6 +400,7 @@ export function useHubPaginatedSearch<T>(
       });
     return true;
   }, [enabled, mapItem, cancelTrailing]);
+  fetchMoreRef.current = fetchMore;
 
   useEffect(() => {
     if (!enabled || typeof document === "undefined") return;

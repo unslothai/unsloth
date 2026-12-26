@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO compute_loss buckets metrics by model.training like TRL: control.should_evaluate is
-False under eval_on_start and a standalone evaluate(), which filed eval kl into "train"."""
+"""control.should_evaluate is False under eval_on_start and a standalone evaluate()."""
 
 from __future__ import annotations
 
@@ -30,11 +29,12 @@ HELPERS = {
     "_unsloth_grpo_flush_metrics",
     "_unsloth_grpo_defer_metric",
     "_unsloth_grpo_refuse_boundary_blind_packing",
+    "_unsloth_grpo_refuse_rank_local_forwards",
 }
 BATCH, PROMPT, COMPLETION = 2, 3, 4
 
 
-def _compute_loss(completion_length):
+def _compute_loss(completion_length, coef_1 = None):
     tree = ast.parse(SOURCE_PATH.read_text(encoding = "utf-8"), filename = str(SOURCE_PATH))
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in HELPERS]
     namespace = {"torch": torch, "inspect": inspect}
@@ -43,7 +43,6 @@ def _compute_loss(completion_length):
     source = namespace["grpo_trainer_compute_loss"]("compute_loss", "")
 
     def grpo_compute_loss_slow(*args, **kwargs):
-        # Stands in for unsloth_zoo's loss; returns the tuple compute_loss unpacks.
         ones = torch.ones(BATCH, COMPLETION)
         return (
             torch.tensor(1.0),
@@ -51,7 +50,7 @@ def _compute_loss(completion_length):
             torch.tensor(0.25),
             None,
             None,
-            ones,
+            ones if coef_1 is None else coef_1,
             ones,
         )
 
@@ -109,7 +108,6 @@ def _inputs():
     ("training", "should_evaluate", "bucket"),
     [
         (True, False, "train"),
-        # eval_on_start=True or a standalone trainer.evaluate(): flag still False.
         (False, False, "eval"),
         (False, True, "eval"),
     ],

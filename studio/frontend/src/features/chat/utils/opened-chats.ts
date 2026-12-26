@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** How many recently opened chats keep their sidebar rows loaded. */
 export const OPENED_CHATS_LIMIT = 20;
 
-/** Most recently opened first. */
 export function touchOpenedChat(opened: readonly string[], id: string): string[] {
   return [id, ...opened.filter((other) => other !== id)];
 }
 
-/** Evicts the least recently opened chats past `limit`, skipping running ones and the open one: a
- *  running chat is never evicted, so the list passes `limit` when more than `limit` are running. */
+/** Running and open chats are spared. */
 export function keepOpenedChats(
   opened: readonly string[],
   running: ReadonlySet<string>,

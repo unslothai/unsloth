@@ -5,27 +5,33 @@ import { reportDownloadsActive } from "@/lib/downloads-activity";
 import { toast } from "@/lib/toast";
 import { create } from "zustand";
 import {
+  NpuDownloadCancelled,
   NpuDownloadError,
+  type NpuDownloadPhase,
   type NpuModel,
+  cancelNpuModelDownload,
   downloadNpuModel,
   followNpuModelDownload,
   listNpuDownloads,
   listNpuModels,
 } from "./api";
+import { npuDisplayNameOf } from "./display-name";
 
 interface NpuCatalogState {
   models: NpuModel[] | null;
   listError: string | null;
   progress: Record<string, number | null>;
   reconnecting: Record<string, true>;
+  phases: Record<string, NpuDownloadPhase>;
 }
 
-// Outside the picker, which unmounts on close, so a pull's progress outlives it.
+// Lives outside the picker so pull progress survives its close.
 export const useNpuCatalogStore = create<NpuCatalogState>(() => ({
   models: null,
   listError: null,
   progress: {},
   reconnecting: {},
+  phases: {},
 }));
 
 useNpuCatalogStore.subscribe((state) =>
@@ -34,9 +40,8 @@ useNpuCatalogStore.subscribe((state) =>
 
 let latestListing = 0;
 
-/** Whether the listing succeeded. */
 export async function refreshNpuModels(): Promise<boolean> {
-  // Only the newest answer lands: an older one could still list a finished pull as missing.
+  // Only the newest listing may land.
   const listing = ++latestListing;
   try {
     const models = await listNpuModels();
@@ -75,8 +80,34 @@ function setProgress(id: string, percent: number | null): void {
   );
 }
 
+function setPhase(id: string, phase: NpuDownloadPhase | undefined): void {
+  useNpuCatalogStore.setState((state) => {
+    if (state.phases[id] === phase) return state;
+    const phases = { ...state.phases };
+    if (phase) {
+      phases[id] = phase;
+    } else {
+      delete phases[id];
+    }
+    return { phases };
+  });
+}
+
+function nameOf(id: string): string {
+  return npuDisplayNameOf(useNpuCatalogStore.getState().models, id) ?? id;
+}
+
+export async function cancelNpuDownload(id: string): Promise<void> {
+  try {
+    await cancelNpuModelDownload(id);
+  } catch (error) {
+    toast.error(`Could not cancel ${nameOf(id)}`, {
+      description: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 const following = new Map<string, Promise<boolean>>();
-// Delay = RECONNECT_DELAY_MS x (1 + consecutive stalled reconnects), capped at MAX_BACKOFF.
 const RECONNECT_DELAY_MS = 1000;
 const MAX_BACKOFF = 5;
 
@@ -113,7 +144,7 @@ export function followNpuDownload(
   const run = async (): Promise<boolean> => {
     let joined = follow;
     let completed = false;
-    // A followed stream replays earlier events, so only a higher percent is progress.
+    // Followed streams replay events, so only a higher percent is progress.
     let best = percent ?? -1;
     const advance = (next: number | null | undefined): boolean => {
       if (next == null || next <= best) return false;
@@ -124,11 +155,17 @@ export function followNpuDownload(
     let streamed = false;
     const onProgress = (event: { event: string; percent?: number }) => {
       setReconnecting(id, false);
+      setPhase(
+        id,
+        event.event === "verifying" || event.event === "finishing"
+          ? event.event
+          : undefined,
+      );
       completed ||= event.event === "complete";
       if (advance(event.percent)) streamed = true;
     };
     const fail = (description: string): false => {
-      toast.error(`Could not download ${id}`, { description });
+      toast.error(`Could not download ${nameOf(id)}`, { description });
       return false;
     };
     let stalledReconnects = 0;
@@ -142,7 +179,6 @@ export function followNpuDownload(
           onProgress,
         );
         await refreshNpuModels();
-        // A followed pull can end before its stream opens; the list says how.
         if (completed || listedDownloaded(id)) return true;
         if (reconnected) fail("The download ended without finishing.");
         return false;
@@ -168,6 +204,8 @@ export function followNpuDownload(
           }
         }
         await refreshNpuModels();
+        // A cancel while finishing may leave the model listed; still return false.
+        if (error instanceof NpuDownloadCancelled) return false;
         if (listedDownloaded(id)) return true;
         return fail(error instanceof Error ? error.message : String(error));
       }
@@ -179,9 +217,11 @@ export function followNpuDownload(
     useNpuCatalogStore.setState((state) => {
       const progress = { ...state.progress };
       const reconnecting = { ...state.reconnecting };
+      const phases = { ...state.phases };
       delete progress[id];
       delete reconnecting[id];
-      return { progress, reconnecting };
+      delete phases[id];
+      return { progress, reconnecting, phases };
     });
   });
   following.set(id, job);

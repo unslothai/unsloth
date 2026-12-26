@@ -1,19 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Lets the model drive the chat tab browser panel, its web pages and the files it shows (user can
-watch, stop, take over; tab gates risky actions). Enforces argument shapes, http(s) only, public or
-this-machine hosts off Studio ports, website policy before and after navigation, and fenced
-untrusted page text."""
+"""Lets the model drive the chat browser panel; enforces argument shapes, http(s) only, public or
+this-machine hosts off Studio ports, website policy before and after navigation, fenced untrusted
+text."""
 
 from __future__ import annotations
 
+import base64
+import functools
 import ipaddress
 import json
+import mimetypes
+import os
 import re
+import stat
+import sys
 import unicodedata
 from typing import Any, Callable, Optional
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from loggers import get_logger
 
@@ -29,16 +34,20 @@ BROWSER_NAVIGATE_TOOL = {
     "function": {
         "name": "browser_navigate",
         "description": (
-            "Open a web page in the browser panel beside the chat, where the user watches. "
-            "Returns the page's text and its interactive elements, each with a ref such as r12 "
-            "that the other browser tools take. " + _UNTRUSTED_NOTE
+            "Open a web page in the browser panel beside the chat, where the user watches, or a "
+            "file from the workspace python and terminal write to, such as an HTML page made "
+            "there. Returns the page's text and its interactive elements, each with a ref such "
+            "as r12 that the other browser tools take. " + _UNTRUSTED_NOTE
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "url": {
                     "type": "string",
-                    "description": 'A full http(s) address, or "back", "forward" or "reload".',
+                    "description": (
+                        'A full http(s) address; a workspace file by its path, such as "page.html" '
+                        '(a file:// URL of it works too); or "back", "forward" or "reload".'
+                    ),
                 }
             },
             "required": ["url"],
@@ -89,6 +98,12 @@ BROWSER_FIND_TOOL = {
 _POINT_NOTE = (
     "x and y are pixels in the latest browser_screenshot, from its top-left corner; without one, "
     "CSS pixels of the visible page."
+)
+
+_GRID = 1000
+_GRID_POINT_NOTE = (
+    "x and y run from 0 to 1000 across the latest browser_screenshot: x from its left edge to its "
+    "right, y from its top to its bottom."
 )
 
 BROWSER_CLICK_TOOL = {
@@ -216,8 +231,8 @@ BROWSER_SCROLL_TOOL = {
     "function": {
         "name": "browser_scroll",
         "description": (
-            "Scroll the page up or down by about a screen, or bring an element (ref) into view. "
-            "Returns what is then on screen."
+            "Scroll the page up or down by about a screen, or bring an element (ref) into view; "
+            "with both, scroll the panel around that element. Returns what is then on screen."
         ),
         "parameters": {
             "type": "object",
@@ -383,11 +398,22 @@ BROWSER_TOOLS = [
     BROWSER_EDIT_FILE_TOOL,
 ]
 
+
+@functools.lru_cache(maxsize = 1)
+def _grid_tools() -> list[dict]:
+    pixels, grid = (json.dumps(note)[1:-1] for note in (_POINT_NOTE, _GRID_POINT_NOTE))
+    return json.loads(json.dumps(BROWSER_TOOLS).replace(pixels, grid))
+
+
+def browser_tools(grid: bool = False) -> list[dict]:
+    """`grid`: the model names points on a 0-1000 grid rather than in the screenshot's pixels."""
+    return _grid_tools() if grid else BROWSER_TOOLS
+
+
 BROWSER_TOOL_NAMES = frozenset(tool["function"]["name"] for tool in BROWSER_TOOLS)
 BROWSER_SCREENSHOT = "browser_screenshot"
 
-# Upper bound on one action, prompts included: a navigation is a fetch of up to 25 s plus settling,
-# and a risky click waits on the user.
+# Upper bound on one action, including the wait for the user to approve a risky click.
 _ACTION_TIMEOUT_S = 600.0
 _MIN_ACTION_TIMEOUT_S = 30.0
 _MAX_URL_CHARS = 4096
@@ -396,6 +422,8 @@ _MAX_SCRIPT_CHARS = 8000
 _MAX_FILE_EDIT_CHARS = 500_000
 _MAX_TAB = 1000
 _HIDDEN_TAIL_RE = re.compile(r"(?:[ \t]*\r?\n){4,}|[ \t]{200,}")
+# JavaScript ends a line at these too; the approval prompt does not reliably break there.
+_UNSHOWN_LINE_END_RE = re.compile(r"\r(?!\n)|[\u2028\u2029]")
 # Past any real screen: a point there is a mistake, not a far corner.
 _MAX_POINT = 100_000
 _MAX_MODEL_CHARS = 24000
@@ -414,6 +442,8 @@ _LOCAL_SUFFIXES = (
 _STUDIO_PORTS = range(8888, 8909)
 _ASSIGNED_PORTS = 32768
 _FENCE = "untrusted_web_content"
+BROWSER_CONTENT_OPEN = f"<{_FENCE}>\n"
+BROWSER_CONTENT_CLOSE = f"\n</{_FENCE}>\n"
 # Google's country domains, not google.com.evil.example; mirrored in features/browser/address.ts.
 _GOOGLE_HOST = r"google\.(?:[a-z]{2,3}|co\.[a-z]{2}|com\.[a-z]{2})"
 
@@ -462,8 +492,7 @@ def _target(arguments: dict, prefix: str = "") -> dict:
 
 
 def _host_problem(hostname: str) -> Optional[str]:
-    """Why the browser must not open this host, or None. Literal and naming checks only; the
-    resolver check runs after (``_validate_and_resolve_host``)."""
+    """Literal and naming checks only; _validate_and_resolve_host must run after."""
     host = hostname.strip("[]").rstrip(".").lower()
     if not host:
         return "the address has no host"
@@ -489,20 +518,40 @@ def _is_loopback(hostname: str) -> bool:
     return ip == ipaddress.IPv6Address("::1") or (ip.version == 4 and ip.is_loopback)
 
 
+_LAN_NETWORKS = tuple(
+    ipaddress.ip_network(prefix)
+    for prefix in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+)
+
+
+def _is_private_lan_literal(host: str) -> bool:
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return any(address in network for network in _LAN_NETWORKS)
+
+
+def _own_ports() -> set[int]:
+    """The ports this server listens on (`-p 8000`), which the fixed range can miss; empty before it binds."""
+    state = getattr(getattr(sys.modules.get("main"), "app", None), "state", None)
+    ports = (getattr(state, name, None) for name in ("server_port", "loopback_http_port"))
+    return {port for port in ports if isinstance(port, int) and port > 0}
+
+
 def _studio_port_problem(url: str) -> Optional[str]:
     parsed = urlsplit(url)
     try:
         port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
     except ValueError:
         return "the address has a bad port"
-    if port in _STUDIO_PORTS or port >= _ASSIGNED_PORTS:
+    if port in _STUDIO_PORTS or port >= _ASSIGNED_PORTS or port in _own_ports():
         return f"{parsed.hostname}:{port} is Unsloth's own address"
     return None
 
 
 def _whatwg_path(path: str) -> str:
-    """The path as the tab's URL parser leaves it: `\\` is `/`, and `.` / `..` (also as %2e)
-    segments are resolved, with no network-path meaning for a leading `//`."""
+    """Must resolve paths as the tab's URL parser does."""
     segments: list[str] = []
     parts = path.replace("\\", "/").split("/")[1:]
     for index, part in enumerate(parts):
@@ -541,7 +590,173 @@ def _redirect_target(url: str) -> Optional[str]:
     return target if target and re.match(r"^https?://", target, re.IGNORECASE) else None
 
 
-def normalize_navigation_url(raw: Any, website_policy: Optional[dict]) -> str:
+_MAX_WORKSPACE_FILE_BYTES = 2 * 1024 * 1024
+# A bare first segment ending in one of these is a file name, not a host: none is a top-level domain.
+_FILE_SUFFIXES = (
+    ".html",
+    ".htm",
+    ".svg",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".pdf",
+    ".txt",
+    ".json",
+    ".csv",
+    ".js",
+    ".jsx",
+    ".tsx",
+    ".css",
+    ".xml",
+    ".ts",
+    ".mjs",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".log",
+    ".jsonl",
+    ".tsv",
+)
+
+
+_WINDOWS = os.name == "nt"
+
+
+def workspace_path_of(raw: Any) -> Optional[str]:
+    target = str(raw or "").strip()
+    if re.match(r"^file:", target, re.IGNORECASE):
+        try:
+            parsed = urlsplit(target)
+            host = parsed.hostname
+        except ValueError:
+            return None
+        if (host or "localhost").lower() != "localhost":
+            return None
+        path = unquote(parsed.path)
+        # file:///C:/x.html carries the drive after a slash; Windows reads `/C:/x` as relative to the current drive.
+        if _WINDOWS and re.match(r"^/[a-zA-Z]:[/\\]", path):
+            path = path[1:]
+        return path or None
+    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", target) or target.startswith("//"):
+        return None
+    path = re.split(r"[?#]", target, maxsplit = 1)[0]
+    if re.match(r"^(?:\.{1,2}[/\\]|[/\\~]|[a-zA-Z]:[/\\])", path):
+        return path
+    parts = re.split(r"[/\\]", path, maxsplit = 1)
+    first = parts[0].lower()
+    # A dotless first segment is never a site the browser opens, so `out/page.html` is a folder.
+    folder = len(parts) == 2 and parts[1] and not re.search(r"[.:]", first) and first != "localhost"
+    return path if folder or first.endswith(_FILE_SUFFIXES) else None
+
+
+def _workspace_file_named(target: str, session_id: Optional[str]) -> Optional[str]:
+    """Many suffixes are also top-level domains, so the file has to exist."""
+    # Read-only: probing every bare host must not create a sandbox for a chat that only browses.
+    from .tools import resolve_sandbox_workdir
+
+    path = re.split(r"[?#]", target, maxsplit = 1)[0]
+    # A bare name only: `example.com/../run.py` is a web address that would resolve onto the file.
+    if not path or ":" in path or re.search(r"[/\\]", path):
+        return None
+    try:
+        workdir = os.path.realpath(resolve_sandbox_workdir(session_id))
+    except Exception:
+        return None
+    return path if os.path.isfile(os.path.join(workdir, path)) else None
+
+
+def _read_inside(full: str, workdir: str) -> Optional[bytes]:
+    """Follows no links: a racing writer can swap the file or a parent for a link."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags |= getattr(os, "O_BINARY", 0)
+    if os.open in os.supports_dir_fd:
+        directory = os.open(workdir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            parts = os.path.relpath(full, workdir).split(os.sep)
+            for part in parts[:-1]:
+                child = os.open(
+                    part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd = directory
+                )
+                os.close(directory)
+                directory = child
+            handle = os.open(parts[-1], flags, dir_fd = directory)
+        finally:
+            os.close(directory)
+    else:
+        handle = os.open(full, flags)
+    with os.fdopen(handle, "rb") as source:
+        info = os.fstat(source.fileno())
+        checked_path = os.path.realpath(full)
+        checked = os.stat(checked_path)
+        if (
+            os.path.commonpath([workdir, checked_path]) != workdir
+            or not stat.S_ISREG(info.st_mode)
+            or (info.st_dev, info.st_ino) != (checked.st_dev, checked.st_ino)
+        ):
+            raise OSError("not a regular file inside the workspace")
+        if info.st_size > _MAX_WORKSPACE_FILE_BYTES:
+            return None
+        data = source.read(_MAX_WORKSPACE_FILE_BYTES + 1)
+    return None if len(data) > _MAX_WORKSPACE_FILE_BYTES else data
+
+
+def _workspace_file_request(path: str, session_id: Optional[str]) -> dict:
+    from utils.paths.path_utils import is_share_outside
+
+    from .tools import resolve_sandbox_workdir
+
+    named = resolve_sandbox_workdir(session_id)
+    workdir = os.path.realpath(named)
+    expanded = os.path.expanduser(path)
+    inside = not is_share_outside(expanded, named, workdir, pathmod = os.path)
+    if inside:
+        full = os.path.realpath(
+            expanded if os.path.isabs(expanded) else os.path.join(workdir, expanded)
+        )
+        try:
+            inside = os.path.commonpath([workdir, full]) == workdir
+        except ValueError:
+            inside = False
+    if not inside:
+        raise ValueError(
+            f"{path} is outside the workspace, and the browser opens only files in it "
+            f"({workdir}, where python and terminal run). Write or copy the file there first, "
+            "then open it by its name, or give a full http(s) address."
+        )
+    # Forward slashes on every OS: the panel keys the tab on it.
+    shown = os.path.relpath(full, workdir).replace(os.sep, "/")
+    if not os.path.isfile(full):
+        raise ValueError(
+            f"there is no file {shown} in the workspace ({workdir}). Write it there with python "
+            "or terminal first, then open it by that name."
+        )
+    try:
+        data = _read_inside(full, workdir)
+    except OSError:
+        raise ValueError(f"{shown} could not be read inside the workspace ({workdir}).") from None
+    if data is None:
+        raise ValueError(
+            f"{shown} is over {_MAX_WORKSPACE_FILE_BYTES // (1024 * 1024)} MB, the most the "
+            "browser opens from the workspace."
+        )
+    content_type = mimetypes.guess_type(full)[0] or "text/plain"
+    return {
+        "op": "open_file",
+        "name": os.path.basename(full),
+        "path": shown,
+        "content_type": content_type,
+        "data": base64.b64encode(data).decode("ascii"),
+    }
+
+
+def normalize_navigation_url(
+    raw: Any,
+    website_policy: Optional[dict],
+    *,
+    redirect: bool = False,
+) -> str:
     """The http(s) URL to open, or ValueError saying why it may not be opened."""
     from .tools import _validate_and_resolve_host
     from .web_access_policy import check_url_access
@@ -560,12 +775,13 @@ def normalize_navigation_url(raw: Any, website_policy: Optional[dict]) -> str:
     if not allowed:
         raise ValueError(reason.removeprefix("Blocked: "))
     # The desktop panel decides: it opens only the local origins the user typed there.
-    if _is_loopback(urlsplit(url).hostname or ""):
+    host = urlsplit(url).hostname or ""
+    if _is_loopback(host) or (not redirect and _is_private_lan_literal(host)):
         problem = _studio_port_problem(url)
         if problem:
             raise ValueError(f"{problem}, so the browser can't open it.")
         return url
-    problem = _host_problem(urlsplit(url).hostname or "")
+    problem = _host_problem(host)
     if problem:
         raise ValueError(f"{problem}, and the browser only opens public sites.")
     parsed = urlsplit(url)
@@ -576,16 +792,32 @@ def normalize_navigation_url(raw: Any, website_policy: Optional[dict]) -> str:
     # The tab opens a redirect link's target, so the target has to pass the same checks.
     target = _redirect_target(url)
     if target is not None:
-        normalize_navigation_url(target, website_policy)
+        normalize_navigation_url(target, website_policy, redirect = True)
     return url
 
 
-def _validated_request(name: str, arguments: dict, website_policy: Optional[dict]) -> dict:
+def _validated_request(
+    name: str,
+    arguments: dict,
+    website_policy: Optional[dict],
+    session_id: Optional[str] = None,
+) -> dict:
     op = name.removeprefix("browser_")
     if name == "browser_navigate":
         target = str(arguments.get("url") or "").strip()
         if target.lower() in ("back", "forward", "reload"):
             return {"op": target.lower()}
+        if len(target) <= _MAX_URL_CHARS:
+            # Syntax only, so tools._browser_opens_workspace_file asks for exactly these.
+            path = workspace_path_of(target)
+            if path is not None:
+                return _workspace_file_request(path, session_id)
+            named = _workspace_file_named(target, session_id)
+            if named is not None:
+                raise ValueError(
+                    f"{named} is a file in the workspace, not a site. Open it as ./{named}, or give "
+                    "the site's full https:// address."
+                )
         return {"op": "navigate", "url": normalize_navigation_url(target, website_policy)}
     if name == "browser_snapshot":
         request: dict = {"op": op, "full_page": arguments.get("full_page") is True}
@@ -610,13 +842,17 @@ def _validated_request(name: str, arguments: dict, website_policy: Optional[dict
             raise ValueError("script must be the JavaScript to run.")
         if len(script) > _MAX_SCRIPT_CHARS:
             raise ValueError(f"script is longer than {_MAX_SCRIPT_CHARS} characters.")
-        # Approved as shown: no bidi overrides, invisible marks, or blank runs hiding a tail.
+        # The user approves the script as shown, so nothing in it may be hidden.
         if any(unicodedata.category(char) == "Cf" for char in script):
             raise ValueError(
                 "script has invisible or direction-changing characters; write them as \\u escapes."
             )
         if _HIDDEN_TAIL_RE.search(script):
             raise ValueError("script has a long run of blank space; remove it.")
+        if _UNSHOWN_LINE_END_RE.search(script):
+            raise ValueError(
+                "script has a carriage return or Unicode line separator; end lines with \\n."
+            )
         return {"op": op, "script": script}
     if name in ("browser_type", "browser_select"):
         ref = _ref(arguments)
@@ -651,6 +887,7 @@ def _validated_request(name: str, arguments: dict, website_policy: Optional[dict
         ref = _ref(arguments)
         if ref:
             request["ref"] = ref
+            request["within"] = bool(arguments.get("direction"))
         return request
     if name == "browser_press_key":
         wanted = str(arguments.get("key") or "").strip()
@@ -740,9 +977,27 @@ def _fenced(text: str) -> str:
     return re.sub(_FENCE, "untrusted-web-content", text, flags = re.IGNORECASE)
 
 
-def format_result(name: str, result: dict, website_policy: Optional[dict]) -> str:
-    """The model's view of a result the tab posted. The tab is ours but echoes page content, so
-    every field is bounded and the page's words stay inside the fence."""
+def _off_the_grid(request: dict, shot: Optional[tuple[int, int]]) -> dict:
+    """A request whose points are on the 0-1000 grid, in the pixels of the last screenshot."""
+    placed = dict(request)
+    for key in ("x", "y", "to_x", "to_y"):
+        if key not in request:
+            continue
+        if shot is None:
+            raise ValueError("take a browser_screenshot first: x and y are read off it.")
+        if request[key] > _GRID:
+            raise ValueError("x and y run from 0 to 1000 across the screenshot.")
+        edge = shot[0] if key.endswith("x") else shot[1]
+        placed[key] = round(min(request[key] / _GRID * edge, edge - 1), 1)
+    return placed
+
+
+def format_result(
+    name: str,
+    result: dict,
+    website_policy: Optional[dict],
+    grid: bool = False,
+) -> str:
     from .web_access_policy import check_url_access
 
     if result.get("ok") is not True:
@@ -752,10 +1007,17 @@ def format_result(name: str, result: dict, website_policy: Optional[dict]) -> st
     if url.lower().startswith(("http://", "https://")):
         # A followed link or a redirect can land where browser_navigate would refuse to go.
         try:
-            host = urlsplit(url).hostname or ""
+            parsed = urlsplit(url)
+            host = parsed.hostname or ""
         except ValueError:
             return "Error: the page's address could not be read, so its content is withheld."
-        problem = _studio_port_problem(url) if _is_loopback(host) else _host_problem(host)
+        approved_lan = (
+            _is_private_lan_literal(host)
+            and result.get("approved_lan_origin") == f"{parsed.scheme}://{parsed.netloc}"
+        )
+        problem = (
+            _studio_port_problem(url) if _is_loopback(host) or approved_lan else _host_problem(host)
+        )
         if problem:
             return (
                 f"Error: the page went to {problem}, so its content is withheld. "
@@ -779,8 +1041,7 @@ def format_result(name: str, result: dict, website_policy: Optional[dict]) -> st
             else "browser_find, browser_scroll or a snapshot ref"
         )
         text = text[:_MAX_MODEL_CHARS] + f"\n... (cut here: use {more} to see more)"
-    # The title and note come from the page too (a selected option's words), so everything but
-    # this tool's own framing goes inside the fence.
+    # The title and note come from the page too, so they go inside the fence.
     page = []
     if url:
         page.append(f"Page: {title + ' ' if title else ''}<{url}>")
@@ -791,13 +1052,21 @@ def format_result(name: str, result: dict, website_policy: Optional[dict]) -> st
     if text:
         page.append(text)
     joined = "\n".join(page)
-    body = f"<{_FENCE}>\n{_fenced(joined)}\n</{_FENCE}>\n{_UNTRUSTED_NOTE}" if page else "Done."
+    body = (
+        f"{BROWSER_CONTENT_OPEN}{_fenced(joined)}{BROWSER_CONTENT_CLOSE}{_UNTRUSTED_NOTE}"
+        if page
+        else "Done."
+    )
     if name == BROWSER_SCREENSHOT:
-        return _with_screenshot(body, result.get("image"))
+        return _with_screenshot(body, result.get("image"), grid)
     return body
 
 
-def _with_screenshot(body: str, image: Any) -> str:
+def _with_screenshot(
+    body: str,
+    image: Any,
+    grid: bool = False,
+) -> str:
     from .mcp_images import SENTINEL, _png_data_url
 
     if not isinstance(image, str) or not image.startswith("data:image/"):
@@ -807,7 +1076,12 @@ def _with_screenshot(body: str, image: Any) -> str:
     if url is None:
         return "Error: the screenshot was not a readable image."
     size = _png_size(url)
-    if size:
+    if grid:
+        body += (
+            "\nx and y of browser_click, browser_move_mouse and browser_drag run from 0 to 1000 "
+            "across the picture, from its top-left corner."
+        )
+    elif size:
         body += (
             f"\nThe picture is {size[0]}x{size[1]} pixels; browser_click, browser_move_mouse and "
             "browser_drag take x and y in these pixels."
@@ -818,6 +1092,12 @@ def _with_screenshot(body: str, image: Any) -> str:
         + SENTINEL
         + json.dumps([{"data": url.split(",", 1)[1], "mimeType": "image/png"}])
     )
+
+
+def _image_size(image: Any) -> Optional[tuple[int, int]]:
+    from .mcp_images import _png_data_url
+    url = _png_data_url(str(image).split(",", 1)[-1])
+    return _png_size(url) if url else None
 
 
 def _png_size(url: str) -> Optional[tuple[int, int]]:
@@ -837,6 +1117,7 @@ def execute_browser_tool(
     cancel_event = None,
     output_callback: Optional[Callable[[Any], None]] = None,
     session_id: Optional[str] = None,
+    chat_id: Optional[str] = None,
     website_policy: Optional[dict] = None,
     timeout: Optional[float] = None,
 ) -> str:
@@ -844,6 +1125,8 @@ def execute_browser_tool(
         begin_browser_action,
         discard_browser_action,
         new_action_id,
+        note_screenshot,
+        points_of,
         wait_browser_action,
     )
     from utils.account_context import current_account_id
@@ -855,8 +1138,13 @@ def execute_browser_tool(
         )
     if not isinstance(arguments, dict):
         arguments = {}
+    account_id = current_account_id()
+    chat_id = chat_id or session_id
+    grid, shot = points_of(account_id, chat_id)
     try:
-        request = _validated_request(name, arguments, website_policy)
+        request = _validated_request(name, arguments, website_policy, session_id)
+        if grid:
+            request = _off_the_grid(request, shot)
     except ValueError as exc:
         return f"Error: {exc}"
     from .web_access_policy import normalize_website_policy
@@ -866,7 +1154,7 @@ def execute_browser_tool(
     except ValueError:
         return "Error: the website access policy could not be read, so the browser stays closed."
     action_id = new_action_id()
-    slot = begin_browser_action(action_id, session_id, current_account_id())
+    slot = begin_browser_action(action_id, session_id, account_id)
     wait = (
         _ACTION_TIMEOUT_S
         if timeout is None
@@ -897,4 +1185,9 @@ def execute_browser_tool(
             "Error: the browser panel did not answer. The chat tab may be closed or the panel "
             "hidden; ask the user to keep the chat open."
         )
-    return format_result(name, result, website_policy)
+    text = format_result(name, result, website_policy, grid)
+    if name == BROWSER_SCREENSHOT:
+        # For pixel models too: a grid model later in this chat maps its points onto this shot.
+        shown = not text.startswith("Error:")
+        note_screenshot(account_id, chat_id, _image_size(result.get("image")) if shown else None)
+    return text

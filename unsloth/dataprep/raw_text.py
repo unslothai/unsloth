@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 import os
 import re
@@ -43,6 +35,7 @@ class RawTextDataLoader:
         chunk_size = 2048,
         stride = 512,
         return_tokenized = True,
+        join_records = False,
     ):
         if chunk_size <= 0:
             raise ValueError(f"chunk_size must be positive, got {chunk_size}")
@@ -54,25 +47,27 @@ class RawTextDataLoader:
         self.chunk_size = chunk_size
         self.stride = stride
         self.return_tokenized = return_tokenized
+        # True: chunk JSON/JSONL/CSV records as one text joined by blank lines (" ").
+        self.join_records = join_records
 
     def detect_format(self, file_path):
-        """Auto-detect file format and parse accordingly"""
         extension = Path(file_path).suffix.lower()
         return SUPPORTED_FORMATS.get(extension, "plain_text")
+
+    @staticmethod
+    def supports_file(file_path):
+        return Path(file_path).suffix.lower() in SUPPORTED_FORMATS
 
     def load_from_file(
         self,
         file_path,
         return_tokenized = None,
     ):
-        """Load raw text and convert to dataset"""
         if return_tokenized is None:
             return_tokenized = self.return_tokenized
-        file_format = self.detect_format(file_path)
-        text_content = self._read_file_by_format(file_path, file_format)
-        if not text_content or not text_content.strip():
+        chunks = self._chunk_documents(self._read_documents(file_path), return_tokenized)
+        if not chunks:
             raise ValueError(f"File '{file_path}' is empty or contains only whitespace")
-        chunks = self.smart_chunk_text(text_content, self.chunk_size, self.stride, return_tokenized)
         return self.create_causal_dataset(chunks)
 
     def load_from_files(
@@ -80,38 +75,44 @@ class RawTextDataLoader:
         file_paths,
         return_tokenized = None,
     ):
-        """Load multiple text files"""
         if return_tokenized is None:
             return_tokenized = self.return_tokenized
         all_chunks = []
         for file_path in file_paths:
-            file_format = self.detect_format(file_path)
-            text_content = self._read_file_by_format(file_path, file_format)
-            chunks = self.smart_chunk_text(
-                text_content, self.chunk_size, self.stride, return_tokenized
+            all_chunks.extend(
+                self._chunk_documents(self._read_documents(file_path), return_tokenized)
             )
-            all_chunks.extend(chunks)
         if not all_chunks:
-            # Raise like load_from_file instead of returning a 0-row dataset.
             raise ValueError("All files are empty or contain only whitespace")
         return self.create_causal_dataset(all_chunks)
+
+    def _read_documents(self, file_path):
+        file_format = self.detect_format(file_path)
+        if self.join_records or file_format in ("plain_text", "markdown"):
+            return [self._read_file_by_format(file_path, file_format)]
+        return self._read_records(file_path, file_format)
+
+    def _chunk_documents(self, documents, return_tokenized):
+        chunks = []
+        for document in documents:
+            chunks.extend(
+                self.smart_chunk_text(document, self.chunk_size, self.stride, return_tokenized)
+            )
+        return chunks
 
     def chunk_text(
         self,
         text,
         return_tokenized = None,
     ):
-        """Split text into overlapping chunks"""
         if return_tokenized is None:
             return_tokenized = self.return_tokenized
         return self.smart_chunk_text(text, self.chunk_size, self.stride, return_tokenized)
 
     def create_causal_dataset(self, chunks):
-        """Create dataset for causal language modeling"""
         if chunks and isinstance(chunks[0], dict):
             input_ids = [chunk["input_ids"] for chunk in chunks]
             attention_mask = [chunk["attention_mask"] for chunk in chunks]
-            # Labels == input_ids for causal LM
             labels = [list(ids) for ids in input_ids]
             return Dataset.from_dict(
                 {
@@ -123,6 +124,21 @@ class RawTextDataLoader:
         else:
             return Dataset.from_dict({"text": chunks})
 
+    def _bos_prefix(self):
+        cached = getattr(self, "_bos_cache", None)
+        if cached is not None and cached[0] is self.tokenizer:
+            return cached[1]
+        bos_id = getattr(self.tokenizer, "bos_token_id", None)
+        prefix = []
+        if bos_id is not None:
+            probe = self.tokenizer("a")["input_ids"]
+            if len(probe) and hasattr(probe[0], "__len__"):
+                probe = probe[0]
+            if list(probe[:1]) == [bos_id]:
+                prefix = [bos_id]
+        self._bos_cache = (self.tokenizer, prefix)
+        return prefix
+
     def smart_chunk_text(
         self,
         text,
@@ -130,8 +146,7 @@ class RawTextDataLoader:
         stride,
         return_tokenized = True,
     ):
-        """Chunks text at sentence or paragraph boundaries with stride overlap, returning tokenized
-        chunks (more efficient) or text chunks; handles .txt, .md, .json and other text formats."""
+        """Chunk at sentence/paragraph boundaries with stride overlap; tokens or text chunks."""
         if chunk_size <= 0:
             raise ValueError(f"chunk_size must be positive, got {chunk_size}")
         if stride < 0:
@@ -144,21 +159,29 @@ class RawTextDataLoader:
                 f"stride ({stride}) must be smaller than chunk_size ({chunk_size}) to progress the chunking loop"
             )
 
-        # BPE/SentencePiece emit tokens for whitespace, so check text, not len(tokens), to avoid lone-EOS rows.
+        # BPE/SentencePiece emit tokens for whitespace, so check the text to avoid lone-EOS rows.
         if not text or not text.strip():
             return []
 
-        # Tokenize the whole text once for accurate token counts
+        # Tokenized rows are never re-tokenized, so BOS is added here and takes a chunk_size slot.
+        bos = self._bos_prefix() if return_tokenized and chunk_size > 2 else []
+        bos_id = bos[0] if bos else None
+        if bos:
+            chunk_size -= 1
+            stride = min(stride, chunk_size - 1)
+
         tokenized = self.tokenizer(text, return_tensors = "pt", add_special_tokens = False)
         tokens = tokenized["input_ids"]
 
-        # Normalise tokenizer return formats
         if hasattr(tokens, "__len__") and len(tokens) > 0:
             if hasattr(tokens[0], "__len__"):
                 tokens = tokens[0]
         elif isinstance(tokens, int):
-            # Tokenizer returned a count; build a range
             tokens = list(range(tokens))
+
+        # A literal leading BOS is re-added below; keeping it would spend a second slot.
+        if bos and len(tokens) and int(tokens[0]) == bos_id:
+            tokens = tokens[1:]
 
         eos_token_id = getattr(self.tokenizer, "eos_token_id", None)
         eos_token = getattr(self.tokenizer, "eos_token", None) or ""
@@ -168,29 +191,56 @@ class RawTextDataLoader:
         num_tokens = len(tokens) + int(reserve_eos)
 
         if num_tokens <= chunk_size:
-            # Fits in a single chunk
             if return_tokenized:
                 tokens = tokens.tolist() if hasattr(tokens, "tolist") else list(tokens)
                 if eos_token_id is not None:
                     tokens.append(eos_token_id)
+                if tokens[:1] != bos:
+                    tokens = bos + tokens
 
                 attention_mask = [1] * len(tokens)
                 return [{"input_ids": tokens, "attention_mask": attention_mask}]
             else:
                 return [text + eos_token]
 
+        def cut(idx, step = -1):
+            # Text chunks: move a cut inside a multi-token character to its edge, at most 3 tokens away.
+            if return_tokenized:
+                return idx
+            decode = self.tokenizer.decode
+            for at in range(idx, idx + 4 * step, step):
+                if not 0 < at < len(tokens):
+                    return at
+                lo = max(0, at - 4)
+                try:
+                    left, right = decode(tokens[lo:at]), decode(tokens[at : at + 4])
+                    # Literal U+FFFD in the corpus decodes the same split or joined.
+                    if not (left.endswith("\ufffd") and right.startswith("\ufffd")) or (
+                        left + right == decode(tokens[lo : at + 4])
+                    ):
+                        return at
+                except UnicodeDecodeError:  # errors="strict" tokenizers: keep the plain cut.
+                    return at
+            return idx
+
         bounds = []
         start_idx = 0
         while True:
             end_idx = min(start_idx + chunk_size, num_tokens)
+            end_idx = max(cut(end_idx), start_idx + 1)
             bounds.append([start_idx, end_idx])
             if end_idx == num_tokens:
                 break
-            start_idx += chunk_size - stride
+            next_idx = cut(end_idx - stride)
+            if next_idx <= start_idx:
+                next_idx = min(cut(end_idx - stride, 1), end_idx)
+            start_idx = next_idx if next_idx > start_idx else end_idx
 
-        # Stride 0 with an exact multiple leaves a lone-EOS chunk; end a full window at EOS so EOS keeps context and no token loses its label.
+        # With stride 0, a lone-EOS last chunk is widened to a full window so EOS keeps context.
         if reserve_eos and len(bounds) > 1 and bounds[-1][0] == len(tokens):
-            bounds[-1][0] = num_tokens - chunk_size
+            # Forward keeps the window within chunk_size.
+            first = cut(num_tokens - chunk_size, 1)
+            bounds[-1][0] = first if first < len(tokens) else num_tokens - chunk_size
 
         chunks = []
         for i, (start_idx, end_idx) in enumerate(bounds):
@@ -204,12 +254,18 @@ class RawTextDataLoader:
                 )
                 if is_last and eos_token_id is not None:
                     chunk_tokens_list.append(eos_token_id)
+                if chunk_tokens_list[:1] != bos:
+                    chunk_tokens_list = bos + chunk_tokens_list
 
                 attention_mask = [1] * len(chunk_tokens_list)
 
                 chunks.append({"input_ids": chunk_tokens_list, "attention_mask": attention_mask})
             else:
-                chunk_text = self.tokenizer.decode(chunk_tokens, skip_special_tokens = True)
+                # Literal special tokens are corpus text; clean-up would rewrite spacing (Llama 3 enables it).
+                decode_kwargs = {"skip_special_tokens": False}
+                if getattr(self.tokenizer, "clean_up_tokenization_spaces", False):
+                    decode_kwargs["clean_up_tokenization_spaces"] = False
+                chunk_text = self.tokenizer.decode(chunk_tokens, **decode_kwargs)
                 if is_last:
                     chunk_text += eos_token
 
@@ -218,14 +274,17 @@ class RawTextDataLoader:
         return chunks
 
     def _read_file_by_format(self, file_path, file_format):
-        """Read file content based on detected format."""
-        # utf-8-sig strips the BOM Windows tools prepend; otherwise identical to utf-8.
-        with open(file_path, "r", encoding = "utf-8-sig") as f:
-            if file_format == "plain_text" or file_format == "markdown":
+        if file_format == "plain_text" or file_format == "markdown":
+            # utf-8-sig strips the BOM Windows tools prepend; otherwise identical to utf-8.
+            with open(file_path, "r", encoding = "utf-8-sig") as f:
                 return f.read()
-            elif file_format == "json_lines":
+        return "\n\n".join(self._read_records(file_path, file_format))
+
+    def _read_records(self, file_path, file_format):
+        with open(file_path, "r", encoding = "utf-8-sig") as f:
+            if file_format == "json_lines":
                 if Path(file_path).suffix.lower() == ".json":
-                    # A .json file is one JSON document, not JSON lines, so per-line parsing would drop the whole file.
+                    # A .json file is one JSON document, so per-line parsing would drop the whole file.
                     try:
                         parsed = json.load(f)
                         records = parsed if isinstance(parsed, list) else [parsed]
@@ -234,14 +293,13 @@ class RawTextDataLoader:
                         f.seek(0)
                         records = self._iter_json_lines(f)
                 else:
-                    # Stream .jsonl so large files are never held in memory.
                     records = self._iter_json_lines(f)
                 lines = []
                 for data in records:
                     text = self._extract_text_from_json(data)
                     if text:
                         lines.append(text)
-                return "\n\n".join(lines)
+                return lines
             elif file_format == "csv_text_column":
                 # Default 128 KB cell limit rejects whole documents; sys.maxsize overflows a C long on Windows.
                 with _CSV_FIELD_LIMIT_LOCK:
@@ -255,14 +313,13 @@ class RawTextDataLoader:
                                 texts.append(text)
                     finally:
                         csv.field_size_limit(previous_limit)
-                return "\n\n".join(texts)
-        return ""
+                return texts
+        return []
 
     _TEXT_FIELDS = ("text", "content", "message", "body", "description", "prompt")
     _TEXT_COLUMNS = _TEXT_FIELDS
 
     def _iter_json_lines(self, handle):
-        """Yield one parsed JSON value per line, skipping blank and malformed lines."""
         for line in handle:
             line = line.strip()
             if not line:
@@ -273,17 +330,15 @@ class RawTextDataLoader:
                 continue
 
     def _extract_text_from_json(self, data):
-        """Extract text from JSON object using common field names."""
         # Skip non-dict lines: `field in data` would be a substring test, and `data[field]` raises.
         if not isinstance(data, dict):
             return ""
         for field in self._TEXT_FIELDS:
-            if field in data and isinstance(data[field], str):
+            if field in data and isinstance(data[field], str) and data[field]:
                 return data[field]
         return ""
 
     def _extract_text_from_csv_row(self, row):
-        """Extract text from CSV row using common column names."""
         for column in self._TEXT_COLUMNS:
             if column in row and row[column]:
                 return row[column]
@@ -291,13 +346,7 @@ class RawTextDataLoader:
 
 
 def _iter_column(dataset, column):
-    """Yield one column value at a time.
-
-    `dataset[column]` copies the whole column into Python objects, which for token
-    ids dominates validate_dataset's peak memory on datasets<4 (4.x returns a lazy
-    Column). Dataset.iter() streams Arrow batches instead; anything without it
-    (DataFrames, dicts, custom __getitem__) falls back to plain indexing.
-    """
+    """dataset[column] copies the whole column into Python objects on datasets<4; iter() streams batches."""
     batched = getattr(dataset, "iter", None)
     if callable(batched):
         for batch in batched(batch_size = 256):
@@ -307,9 +356,7 @@ def _iter_column(dataset, column):
 
 
 class _TextCharTable(dict):
-    """str.translate table for clean_text, filled in the first time each character is seen."""
-
-    # Drop only invisible characters; other format chars (ZWJ, emoji tags) are text, and Cn may be newer Unicode.
+    # Drop only invisible characters: format chars like ZWJ and emoji tags are text, and Cn may be newer Unicode.
     _DROP_CATEGORIES = frozenset(("Cc", "Co", "Cs"))
     _JUNK_CHARS = frozenset(
         chr(codepoint)
@@ -355,15 +402,14 @@ class TextPreprocessor:
     _MULTIPLE_SPACES_PATTERN = re.compile(r"[ ]{2,}")
     _NEWLINE_SPACES_PATTERN = re.compile(r" *\n *")
     _MULTIPLE_NEWLINES_PATTERN = re.compile(r"\n\n\n+")
-    # One pass, so a "# comment" inside a fenced block stays code instead of becoming a heading.
+    # A fence fills its line (an inline ```span``` is none); info string = backtick-free, word 1 = language.
     _STRUCTURE_PATTERN = re.compile(
-        r"```(\w*)\n((?s:.*?))\n```|^(#{1,3}) (.+)$",
+        r"^([^\S\n]*)(```+)[^\S\n]*([^\s`]*)([^\n]*)$|^(#{1,3}) (.+)$",
         re.MULTILINE,
     )
     _HEADING_TAGS = {1: "chapter", 2: "section", 3: "subsection"}
 
     def clean_text(self, text):
-        """Remove unwanted characters, normalize whitespace"""
         text = text.replace("\r\n", "\n").replace("\r", "\n")
         text = self._WHITESPACE_PATTERN.sub(" ", text)
         text = text.translate(self._TEXT_CHARS)
@@ -373,34 +419,50 @@ class TextPreprocessor:
         return text.strip()
 
     def extract_sections(self, text, patterns):
-        """Extract specific sections (e.g., code blocks, quotes)"""
         sections = []
         for pattern in patterns:
-            # Patterns are user-provided, so just use re.findall with compiled flags rather than a compile cache.
             matches = re.findall(pattern, text, re.MULTILINE | re.DOTALL)
             sections.extend(matches)
         return sections
 
     def add_structure_tokens(self, text):
-        """Add special tokens for structure (chapters, sections)"""
-
-        def tag(match):
-            if match[3] is None:
-                return f"<|code|{match[1]}|>{match[2]}<|/code|>"
-            name = self._HEADING_TAGS[len(match[3])]
-            return f"<|{name}|>{match[4]}<|/{name}|>"
-
-        return self._STRUCTURE_PATTERN.sub(tag, text)
+        found = [(m.start(), m.end(), *m.groups()) for m in self._STRUCTURE_PATTERN.finditer(text)]
+        # Closers (CommonMark): >= as many backticks, no info string; a stack keeps it linear.
+        stop = [None] * len(found)
+        stack = []
+        for k in range(len(found) - 1, -1, -1):
+            _, end, _, ticks, word, rest, _, _ = found[k]
+            if ticks is None or ("`" in rest if word else rest):
+                continue
+            n = len(ticks)
+            while stack and stack[-1][0] < n:
+                stack.pop()
+            if stack and end < len(text):
+                stop[k] = stack[-1][1]
+            stack.append((n, k))
+        out, last, k = [], 0, 0
+        while k < len(found):
+            start, end, indent, _, word, _, hashes, title = found[k]
+            j = stop[k]
+            if hashes is not None:
+                name = self._HEADING_TAGS[len(hashes)]
+                out += (text[last:start], f"<|{name}|>{title}<|/{name}|>")
+                last = end
+            elif j is not None and not found[j][4]:
+                body = text[end + 1 : found[j][0] - 1]
+                out += (text[last:start], f"{indent}<|code|{word}|>{body}<|/code|>")
+                last, k = found[j][1], j
+            k += 1
+        out.append(text[last:])
+        return "".join(out)
 
     def validate_dataset(
         self,
         dataset,
         tokenizer = None,
     ):
-        """Checks a dataset for min and max sequence lengths, character encoding issues, repeated
-        content and empty chunks."""
         stats = {
-            "total_samples": len(dataset),
+            "total_samples": 0,
             "empty_samples": 0,
             "min_length": float("inf"),
             "max_length": 0,
@@ -421,7 +483,6 @@ class TextPreprocessor:
                     "Dataset has 'input_ids' but no 'text' column; "
                     "pass `tokenizer=` to validate_dataset() to decode it for validation."
                 )
-            # Generator, not a list: decoded text is consumed once by the loop below.
             texts = (
                 tokenizer.decode(ids, skip_special_tokens = True)
                 for ids in _iter_column(dataset, "input_ids")
@@ -434,6 +495,7 @@ class TextPreprocessor:
         seen_texts = set()
 
         for i, text in enumerate(texts):
+            stats["total_samples"] += 1
             if not text or len(text.strip()) == 0:
                 stats["empty_samples"] += 1
                 continue
@@ -457,7 +519,6 @@ class TextPreprocessor:
         if text_lengths:
             stats["avg_length"] = sum(text_lengths) / len(text_lengths)
 
-        # min_length keeps its float("inf") seed when no sample had content; report 0 like max_length and avg_length.
         if stats["min_length"] == float("inf"):
             stats["min_length"] = 0
 
@@ -470,7 +531,7 @@ class TextPreprocessor:
         if stats["encoding_issues"] > 0:
             stats["warnings"].append(f"Found {stats['encoding_issues']} encoding issues")
 
-        # Guard on text_lengths, not min_length: with nothing measured min_length is 0, which must not warn as very short.
+        # With nothing measured min_length is 0, which must not warn as very short.
         if text_lengths and stats["min_length"] < 10:
             stats["warnings"].append("Some samples are very short (< 10 characters)")
 

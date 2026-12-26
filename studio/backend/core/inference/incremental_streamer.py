@@ -1,19 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``TextIteratorStreamer`` that decodes long lines incrementally instead of re-decoding the whole
-line per token; chunks equal upstream ``put``, which short lines and non-splitting tokenizers keep."""
+"""``TextIteratorStreamer`` decoding long lines incrementally; ``put`` is transformers 5.24's on every version."""
 
 from __future__ import annotations
 
+import functools
+import unicodedata
+
 from transformers import TextIteratorStreamer
 
-from core.inference.incremental_decode import IncrementalDecode, split_profile
+from core.inference.incremental_decode import IncrementalDecode, id_before, split_profile
 from core.inference.native_tool_tokens import NativeToolTokenDecoder
 
 __all__ = ["IncrementalTextIteratorStreamer"]
 
-# Below this many ids upstream's whole-line decode is cheaper than feeding a decoder.
+# Below this many ids, upstream's whole-line decode is cheaper.
 _MIN_LINE_IDS = 64
 
 
@@ -24,8 +26,17 @@ def _line_decoder(tokenizer, decode_kwargs):
 
 
 class IncrementalTextIteratorStreamer(TextIteratorStreamer):
+    continued = False
     _decoder = False  # False = unresolved, None = never splits
     _line_ids = None  # token_cache list _decoder consumed; upstream rebinds it on every flush
+
+    @functools.cached_property
+    def ids_before(self) -> list:
+        tokenizer = self.tokenizer
+        if isinstance(tokenizer, NativeToolTokenDecoder):
+            tokenizer = tokenizer._tokenizer
+        before = id_before(tokenizer) if self.continued else None
+        return [] if before is None else [before]
 
     def _attach(self) -> bool:
         if len(self.token_cache) < _MIN_LINE_IDS:
@@ -41,9 +52,6 @@ class IncrementalTextIteratorStreamer(TextIteratorStreamer):
         return True
 
     def put(self, value):
-        if self._line_ids is not self.token_cache and not self._attach():
-            return super().put(value)
-
         if len(value.shape) > 1 and value.shape[0] > 1:
             raise ValueError("TextStreamer only supports batch size 1")
         elif len(value.shape) > 1:
@@ -51,23 +59,33 @@ class IncrementalTextIteratorStreamer(TextIteratorStreamer):
 
         if self.skip_prompt and self.next_tokens_are_prompt:
             self.next_tokens_are_prompt = False
+            if self.ids_before:
+                self.token_cache = list(self.ids_before)
+                self.print_len = len(self.tokenizer.decode(self.token_cache, **self.decode_kwargs))
             return
 
         new_ids = value.tolist()
+        incremental = self._line_ids is self.token_cache or self._attach()
         self.token_cache.extend(new_ids)
-        for token_id in new_ids:
-            self._decoder.feed(token_id)
-        text = self._decoder.text
+        if incremental:
+            for token_id in new_ids:
+                self._decoder.feed(token_id)
+            text = self._decoder.text
+        else:
+            text = self.tokenizer.decode(self.token_cache, **self.decode_kwargs)
 
+        unprinted = text[self.print_len :]
         if text.endswith("\n"):
-            printable_text = text[self.print_len :]
-            self.token_cache = []
-            self.print_len = 0
-        elif len(text) > 0 and self._is_chinese_char(ord(text[-1])):
-            printable_text = text[self.print_len :]
+            printable_text = unprinted
+            # The next line decodes after this id, so its first piece keeps its leading space.
+            self.token_cache = self.token_cache[-1:]
+            self.print_len = len(self.tokenizer.decode(self.token_cache, **self.decode_kwargs))
+        elif (len(text) > 0 and self._is_chinese_char(ord(text[-1]))) or all(
+            char.isspace() or unicodedata.category(char)[0] in "LMN" for char in unprinted
+        ):
+            printable_text = unprinted
             self.print_len += len(printable_text)
         else:
-            # rfind from print_len slices the same text as upstream's whole-line rfind.
             printable_text = text[self.print_len : text.rfind(" ", self.print_len) + 1]
             self.print_len += len(printable_text)
 

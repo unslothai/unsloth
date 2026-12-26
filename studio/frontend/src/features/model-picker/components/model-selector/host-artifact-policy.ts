@@ -2,10 +2,9 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { normalizeDenseQuantSchemes } from "../../../../lib/dense-quant-schemes.ts";
+import type { SlowMediaRows } from "../../../../lib/slow-media-rows.ts";
 
-/** Media-picker runtime capability. The backend reports dense quant, since its name alone cannot
- *  distinguish unsupported accelerators. */
-export type HostClass = "unknown" | "gguf-only" | "accelerated" | "dense-quant";
+export type HostClass = "unknown" | "gguf-only" | "cpu-only" | "accelerated" | "dense-quant";
 
 const ACCELERATED_BACKENDS = new Set(["cuda", "rocm", "xpu"]);
 
@@ -16,23 +15,29 @@ export function classifyHost({
   deviceBackend,
   budgetKnown,
   denseQuantSupported,
+  appleSilicon,
 }: {
   deviceType?: string | null;
   deviceBackend?: string | null;
   budgetKnown?: boolean;
   denseQuantSupported?: boolean;
+  appleSilicon?: boolean;
 }): HostClass {
   const backend = (deviceBackend ?? "").trim().toLowerCase();
-  // Backend outranks the OS: deviceType can be the browser's platform (config/env.ts).
+  // Backend outranks the OS: deviceType may be the browser's.
   if (backend && budgetKnown && ACCELERATED_BACKENDS.has(backend)) {
     return denseQuantSupported ? "dense-quant" : "accelerated";
   }
-  // Modular Diffusers needs mem_get_info, which torch.mps lacks.
+  // Apple Silicon may report cpu yet run dense rows on MPS.
+  if (backend === "cpu" && budgetKnown && !appleSilicon) return "cpu-only";
   if (deviceType === "mac") return "gguf-only";
   if (!(backend && budgetKnown)) return "unknown";
   if (GGUF_ONLY_BACKENDS.has(backend)) return "gguf-only";
-  // An unrecognised backend is a new accelerator, not a CPU.
   return "unknown";
+}
+
+export function hostIsGgufOnly(host: HostClass): boolean {
+  return host === "gguf-only" || host === "cpu-only";
 }
 
 export function hostIsAccelerated(host: HostClass): boolean {
@@ -43,25 +48,33 @@ export function hostRunsDenseQuant(host: HostClass): boolean {
   return host === "dense-quant";
 }
 
-/** The two H3 rows differ by roughly 10x in throughput. */
 const H3_PIPELINE_ID = "minimaxai/minimax-h3";
 
-/** Refused without an accelerator, keyed by id: only MiniMax-H3's Modular workflow is
-  *  unplaceable (enable_auto_cpu_offload needs mem_get_info). */
-const UNPLACEABLE_WITHOUT_ACCELERATOR = new Set([H3_PIPELINE_ID]);
+const UNPLACEABLE_WITHOUT_ACCELERATOR = new Set([H3_PIPELINE_ID, "minimaxai/minimax-h3-image"]);
 
-/** Only browse rows are filtered; a model already on disk keeps its row. */
+export interface OfferableGroup {
+  scope: string;
+  artifacts: ReadonlyArray<{ repoId: string; format: string }>;
+  nativeGgufRoute?: boolean;
+}
+
+/** Filters browse rows only; models on disk keep theirs. */
 export function curatedArtifactIsOfferable(
   repoId: string,
   host: HostClass,
+  group?: OfferableGroup | null,
 ): boolean {
-  if (host !== "gguf-only") return true;
-  return !UNPLACEABLE_WITHOUT_ACCELERATOR.has(repoId.trim().toLowerCase());
+  if (!hostIsGgufOnly(host)) return true;
+  if (UNPLACEABLE_WITHOUT_ACCELERATOR.has(repoId.trim().toLowerCase())) return false;
+  if (host !== "cpu-only" || !group || (group.scope !== "image" && group.scope !== "video")) return true;
+  const id = repoId.trim().toLowerCase();
+  const artifact = group.artifacts.find((a) => a.repoId.trim().toLowerCase() === id);
+  if (!artifact || artifact.format === "gguf") return true;
+  return !(group.nativeGgufRoute || group.artifacts.some((a) => a.format === "gguf"));
 }
 
 const H3_GGUF_ID = "unsloth/minimax-h3-gguf";
 
-/** Dense 8-bit schemes that share the one user-facing label; see ``densePerfSuffix``. */
 const DENSE_EIGHT_BIT = new Set(["int8", "fp8", "mxfp8"]);
 
 export function densePerfSuffix(
@@ -69,18 +82,23 @@ export function densePerfSuffix(
 ): string {
   const scheme = normalizeDenseQuantSchemes(denseQuantSchemes)[0];
   if (!scheme) return "Fast";
-  // Names the fast tier, not the scheme: 8-bit schemes all render as FP8 so reordering does not rename.
   return DENSE_EIGHT_BIT.has(scheme) ? "Fast FP8" : `Fast ${scheme.toUpperCase()}`;
 }
 
-/** A GGUF runs the native engine and is the slow row beside a dense one; null off an accelerator. */
-export function ggufPerfSuffix(host: HostClass): string | null {
-  return hostIsAccelerated(host) ? "Slow" : null;
+export function slowRowSuffix(
+  artifact: { repoId: string; format: string },
+  host: HostClass,
+  hasOtherRows: boolean,
+  slowRows?: SlowMediaRows | null,
+): string | null {
+  if (!hostIsAccelerated(host) || !hasOtherRows) return null;
+  const slow = slowRows?.[artifact.repoId.trim().toLowerCase()] ?? artifact.format === "gguf";
+  return slow ? "Slow" : null;
 }
 
-/** An "unknown" host keeps the full list so an older backend does not lose controls. */
+/** "unknown" keeps the full list for older backends. */
 export function hostOffersDensePrecision(host: HostClass): boolean {
-  return host !== "gguf-only";
+  return !hostIsGgufOnly(host);
 }
 
 export function h3PerfSuffix(
@@ -95,11 +113,8 @@ export function h3PerfSuffix(
   return null;
 }
 
-/** Video pipelines whose fp8 / int8 load runs a quantized DiT (a hosted pre-quantized checkpoint, else quantized at
- *  load). Other video rows stay bare: the dense-quant row rule is image-only. */
 const DENSE_QUANT_VIDEO_PIPELINES = new Set(["lightricks/ltx-2.5-diffusers"]);
 
-/** Speed qualifier for those video rows, from the same host scheme list as the image rows. */
 export function videoDensePerfSuffix(
   repoId: string,
   host: HostClass,

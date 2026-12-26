@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 const MARKDOWN_TEXT_PATH = new URL(
   "../src/components/assistant-ui/markdown-text.tsx",
@@ -172,11 +172,13 @@ test("streaming reparses only the active Markdown tail", () => {
   assert.equal(
     jsxAttribute(streamdown, "remend")?.initializer?.getText(source),
     "{\n" +
-      "              !cut\n" +
-      "                ? FINISHED_TEXT_REMEND\n" +
-      "                : hasIncompleteLinkRepair(processedText)\n" +
-      "                  ? LITERAL_LINK_REMEND\n" +
-      "                  : undefined\n" +
+      "              settledFragment\n" +
+      "                ? SETTLED_FRAGMENT_REMEND\n" +
+      "                : !cut\n" +
+      "                  ? FINISHED_TEXT_STREAMDOWN_REMEND\n" +
+      "                  : hasIncompleteLinkRepair(processedText)\n" +
+      "                    ? LITERAL_LINK_STREAMDOWN_REMEND\n" +
+      "                    : DEFAULT_STREAMDOWN_REMEND\n" +
       "            }",
   );
   assert.equal(
@@ -196,10 +198,10 @@ test("retained block and sandbox changes move Streamdown's render identity", () 
   assert.ok(streamdown, "chat <Streamdown> is missing");
   assert.equal(
     jsxAttribute(streamdown, "key")?.initializer?.getText(source),
-    "{`${messageId}:${incrementalCache.renderGeneration}:${renderKey}:${sandboxScopeKey}:${cut}`}",
+    "{`${messageId}:${incrementalCache.renderGeneration}:${renderKey}:${sandboxSession}:${cut}`}",
   );
   assert.match(
     source.getText(),
-    /const sandboxScopeKey = JSON.stringify\(\[threadId, projectId\]\)/,
+    /const sandboxSession = useSideSession\(\s*repliedIn \?\? sandboxSessionIdFor\(remoteId \?\? activeThreadId \?\? undefined, projectId\),\s*\);/,
   );
 });

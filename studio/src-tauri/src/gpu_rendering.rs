@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! The "GPU rendering" desktop setting (Auto / On / Off). It is read before the webview starts,
-//! so a change applies on the next launch.
-//!
-//! Linux also keeps a crash flag: when a GPU launch dies with Wayland Error 71 before the window
-//! is ready (WebKit bug 280210), the supervisor writes it and Auto/On take the CPU path until the
-//! host changes or the user picks a setting again.
+//! The "GPU rendering" setting is read before the webview starts, so changes apply on next launch.
 
 use log::warn;
 use serde::{Deserialize, Serialize};
@@ -21,14 +16,13 @@ const SETTING_FILE: &str = "gpu-rendering-v1";
 const UNSAFE_FLAG_FILE: &str = "gpu-rendering-unsafe-v1";
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const UNSAFE_REASON: &str = "error71";
-/// Below this WebKitGTK the GPU path gave no measured speedup and can crash on NVIDIA Wayland
-/// (Error 71 under explicit sync until 2.54.2).
+/// Below this the GPU path gave no speedup and can crash on NVIDIA Wayland (Error 71).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const RECOMMENDED_WEBKIT: (u32, u32, u32) = (2, 54, 2);
-/// wry's default WebView2 arguments, which any explicit value replaces wholesale.
+/// wry's default WebView2 args (any explicit value replaces them), plus no hidden-page timer throttling.
 #[cfg_attr(not(windows), allow(dead_code))]
-const WEBVIEW2_DEFAULT_ARGS: &str =
-    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+pub const WEBVIEW2_DEFAULT_ARGS: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,IntensiveWakeUpThrottling";
 #[cfg_attr(not(windows), allow(dead_code))]
 const WEBVIEW2_DISABLE_GPU: &str = "--disable-gpu";
 
@@ -60,14 +54,13 @@ impl GpuRendering {
     }
 }
 
-/// Only Windows and Linux can change it: WKWebView has no public switch for GPU compositing.
+/// WKWebView has no public switch for GPU compositing.
 pub const CONFIGURABLE: bool = cfg!(any(target_os = "windows", target_os = "linux"));
 
 fn setting_path(config_dir: &Path) -> PathBuf {
     config_dir.join(SETTING_FILE)
 }
 
-/// Missing, unreadable or invalid reads as Auto.
 pub fn read_setting(config_dir: &Path) -> GpuRendering {
     let path = setting_path(config_dir);
     match fs::read_to_string(&path) {
@@ -86,7 +79,6 @@ pub fn read_setting(config_dir: &Path) -> GpuRendering {
     }
 }
 
-/// The setting the next launch applies; macOS has nothing to apply.
 pub fn launch_setting(config_dir: Option<&Path>) -> GpuRendering {
     match config_dir {
         Some(dir) if CONFIGURABLE => read_setting(dir),
@@ -94,8 +86,7 @@ pub fn launch_setting(config_dir: Option<&Path>) -> GpuRendering {
     }
 }
 
-/// Written to a temp file and renamed, so a crash never leaves half a file.
-fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| std::io::Error::other("no parent folder"))?;
@@ -118,7 +109,7 @@ pub fn write_setting(config_dir: &Path, setting: GpuRendering) -> Result<(), Str
     })
 }
 
-/// What the crash flag is keyed by: a change to any of these may have fixed the crash.
+/// The crash flag's key: a change to any of these may have fixed the crash.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub struct HostKey {
@@ -149,7 +140,7 @@ impl HostKey {
 pub enum FlagState {
     Absent,
     Honoured,
-    /// Deleted because it no longer describes this host; holds a log line.
+    /// Holds a log line.
     Cleared(String),
 }
 
@@ -157,8 +148,6 @@ fn unsafe_flag_path(config_dir: &Path) -> PathBuf {
     config_dir.join(UNSAFE_FLAG_FILE)
 }
 
-/// Honours a flag written for this exact host and deletes any other, so it never outlives a
-/// WebKit, driver or session change.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn check_unsafe_flag(config_dir: &Path, key: &HostKey) -> FlagState {
     let path = unsafe_flag_path(config_dir);
@@ -189,12 +178,10 @@ pub fn write_unsafe_flag(config_dir: &Path, key: &HostKey) -> std::io::Result<()
     write_atomically(&unsafe_flag_path(config_dir), key.render().as_bytes())
 }
 
-/// True when a flag was there to remove.
 pub fn clear_unsafe_flag(config_dir: &Path) -> bool {
     fs::remove_file(unsafe_flag_path(config_dir)).is_ok()
 }
 
-/// Shown next to On: the GPU path did not help on older WebKitGTK and can crash on NVIDIA.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn old_webkit_warning(
     webkit_version: (u32, u32, u32),
@@ -205,16 +192,16 @@ pub fn old_webkit_warning(
         .then(|| format!("{major}.{minor}.{micro}"))
 }
 
-/// WebView2 arguments for the main window: None keeps today's (wry's defaults).
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn windows_main_browser_args(setting: GpuRendering) -> Option<String> {
-    (setting == GpuRendering::Off)
-        .then(|| format!("{WEBVIEW2_DEFAULT_ARGS} {WEBVIEW2_DISABLE_GPU}"))
+pub fn windows_main_browser_args(setting: GpuRendering) -> String {
+    match setting {
+        GpuRendering::Off => format!("{WEBVIEW2_DEFAULT_ARGS} {WEBVIEW2_DISABLE_GPU}"),
+        _ => WEBVIEW2_DEFAULT_ARGS.to_string(),
+    }
 }
 
 static PAGES_DISABLE_GPU: AtomicBool = AtomicBool::new(false);
 
-/// Whether browser-panel pages should also start WebView2 without the GPU (Windows Off).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn pages_disable_gpu() -> bool {
     PAGES_DISABLE_GPU.load(Ordering::SeqCst)
@@ -225,13 +212,18 @@ pub fn set_pages_disable_gpu(disabled: bool) {
     PAGES_DISABLE_GPU.store(disabled, Ordering::SeqCst);
 }
 
-/// What this launch applied, so the UI can tell a pending change from the running one.
 pub struct LaunchState {
     pub setting: GpuRendering,
     pub fallback_active: bool,
     pub env_override: Option<&'static str>,
     pub old_webkit_warning: Option<String>,
     pub old_driver_warning: Option<String>,
+    /// Linux only; "Try GPU again" only takes effect after a restart.
+    cpu_painting: AtomicBool,
+    /// WebKitGTK before 2.54, which composites with TextureMapper (Linux only).
+    pub legacy_compositor: bool,
+    /// Acceleration Never (Linux only); Skia's CPU path can set `cpu_painting` while still compositing.
+    compositing_off: AtomicBool,
     flag_cleared: AtomicBool,
 }
 
@@ -242,6 +234,8 @@ impl LaunchState {
         env_override: Option<&'static str>,
         old_webkit_warning: Option<String>,
         old_driver_warning: Option<String>,
+        cpu_painting: bool,
+        legacy_compositor: bool,
     ) -> Self {
         Self {
             setting,
@@ -249,8 +243,21 @@ impl LaunchState {
             env_override,
             old_webkit_warning,
             old_driver_warning,
+            cpu_painting: AtomicBool::new(cpu_painting),
+            legacy_compositor,
+            compositing_off: AtomicBool::new(false),
             flag_cleared: AtomicBool::new(false),
         }
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn note_cpu_painting(&self) -> bool {
+        !self.cpu_painting.swap(true, Ordering::SeqCst)
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn note_compositing_off(&self) {
+        self.compositing_off.store(true, Ordering::SeqCst);
     }
 }
 
@@ -264,6 +271,9 @@ pub struct GpuRenderingStatus {
     pub env_override: Option<String>,
     pub old_webkit_warning: Option<String>,
     pub old_driver_warning: Option<String>,
+    pub cpu_painting: bool,
+    pub legacy_compositor: bool,
+    pub compositing_off: bool,
 }
 
 fn status(launch: &LaunchState, stored: GpuRendering) -> GpuRenderingStatus {
@@ -276,6 +286,9 @@ fn status(launch: &LaunchState, stored: GpuRendering) -> GpuRenderingStatus {
             env_override: None,
             old_webkit_warning: None,
             old_driver_warning: None,
+            cpu_painting: false,
+            legacy_compositor: false,
+            compositing_off: false,
         };
     }
     let flag_cleared = launch.flag_cleared.load(Ordering::SeqCst);
@@ -287,6 +300,9 @@ fn status(launch: &LaunchState, stored: GpuRendering) -> GpuRenderingStatus {
         env_override: launch.env_override.map(str::to_string),
         old_webkit_warning: launch.old_webkit_warning.clone(),
         old_driver_warning: launch.old_driver_warning.clone(),
+        cpu_painting: launch.cpu_painting.load(Ordering::SeqCst),
+        legacy_compositor: launch.legacy_compositor,
+        compositing_off: launch.compositing_off.load(Ordering::SeqCst),
     }
 }
 
@@ -449,32 +465,53 @@ mod tests {
     }
 
     #[test]
-    fn only_off_changes_the_windows_arguments_and_keeps_wrys_defaults() {
-        assert_eq!(windows_main_browser_args(GpuRendering::Auto), None);
-        assert_eq!(windows_main_browser_args(GpuRendering::On), None);
-        let off = windows_main_browser_args(GpuRendering::Off).unwrap();
-        assert!(off.contains("--disable-gpu"), "{off}");
-        assert!(off.starts_with(WEBVIEW2_DEFAULT_ARGS), "{off}");
+    fn only_off_drops_the_gpu_and_every_setting_keeps_the_windows_defaults() {
+        for setting in [GpuRendering::Auto, GpuRendering::On] {
+            assert_eq!(windows_main_browser_args(setting), WEBVIEW2_DEFAULT_ARGS);
+        }
+        let off = windows_main_browser_args(GpuRendering::Off);
+        assert_eq!(off, format!("{WEBVIEW2_DEFAULT_ARGS} --disable-gpu"));
+        // One list: a second --disable-features replaces the first.
+        assert_eq!(off.matches("--disable-features").count(), 1);
     }
 
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     #[test]
     fn status_reports_a_pending_change_and_a_retried_fallback() {
-        let launch = LaunchState::new(GpuRendering::Auto, true, None, Some("2.50.4".into()), None);
+        let launch = LaunchState::new(
+            GpuRendering::Auto,
+            true,
+            None,
+            Some("2.50.4".into()),
+            None,
+            true,
+            true,
+        );
         let before = status(&launch, GpuRendering::Auto);
         assert!(before.fallback_active && !before.restart_required);
-        // "Try GPU again" re-selects Auto and clears the flag.
         launch.flag_cleared.store(true, Ordering::SeqCst);
         let after = status(&launch, GpuRendering::Auto);
         assert!(!after.fallback_active && after.restart_required);
+        assert!(after.cpu_painting);
+        assert_eq!(
+            serde_json::to_value(&after).unwrap()["cpuPainting"],
+            serde_json::Value::Bool(true)
+        );
+        assert_eq!(
+            serde_json::to_value(&after).unwrap()["legacyCompositor"],
+            serde_json::Value::Bool(true)
+        );
         let quiet = LaunchState::new(
             GpuRendering::Auto,
             false,
             Some("WEBKIT_DISABLE_DMABUF_RENDERER"),
             None,
             Some("580".into()),
+            false,
+            false,
         );
         let changed = status(&quiet, GpuRendering::Off);
+        assert!(!changed.cpu_painting && !changed.legacy_compositor);
         assert!(changed.restart_required && changed.configurable);
         assert_eq!(
             changed.env_override.as_deref(),
@@ -488,6 +525,16 @@ mod tests {
             serde_json::to_value(&changed).unwrap()["oldDriverWarning"],
             serde_json::Value::from("580")
         );
+        assert!(quiet.note_cpu_painting());
+        assert!(!quiet.note_cpu_painting());
+        assert!(status(&quiet, GpuRendering::Auto).cpu_painting);
+        assert!(!status(&launch, GpuRendering::Auto).compositing_off);
+        assert_eq!(
+            serde_json::to_value(status(&launch, GpuRendering::Auto)).unwrap()["compositingOff"],
+            serde_json::Value::Bool(false)
+        );
+        launch.note_compositing_off();
+        assert!(status(&launch, GpuRendering::Auto).compositing_off);
     }
 
     #[cfg(target_os = "macos")]
@@ -496,9 +543,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_setting(dir.path(), GpuRendering::Off).unwrap();
         assert_eq!(launch_setting(Some(dir.path())), GpuRendering::Auto);
-        let launch = LaunchState::new(GpuRendering::Auto, false, None, None, None);
+        let launch = LaunchState::new(GpuRendering::Auto, false, None, None, None, false, false);
         let reported = status(&launch, GpuRendering::Off);
         assert_eq!(reported.setting, GpuRendering::On);
-        assert!(!reported.configurable && !reported.restart_required);
+        assert!(!reported.configurable && !reported.restart_required && !reported.cpu_painting);
+        assert!(!reported.legacy_compositor);
     }
 }

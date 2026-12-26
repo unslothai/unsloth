@@ -17,8 +17,7 @@ export function exportRemoteCodeConsent({
   trustByDefault: boolean;
 } {
   if (sourceMode === "checkpoint") {
-    // Scan the checkpoint folder itself: the scan adds its LoRA base, so the fingerprint covers the
-    // same targets the export worker gates. A base-only scan misses a full fine-tune's copied code.
+    // Base-only scans miss copied code.
     return {
       scanTarget: checkpointPath ?? source,
       requiresTrustRemoteCode: false,
@@ -27,7 +26,6 @@ export function exportRemoteCodeConsent({
   }
   return {
     scanTarget: source,
-    // An HF source can need trust_remote_code via its YAML default with no auto_map to review.
     requiresTrustRemoteCode: modelSource === "hf",
     trustByDefault: modelSource !== "hf",
   };

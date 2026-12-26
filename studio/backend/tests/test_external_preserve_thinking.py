@@ -63,14 +63,14 @@ def test_other_providers_keep_existing_reasoning_policy(provider):
     assert "reasoning_content" not in result[0]
 
 
-@pytest.mark.parametrize("provider", ["llama_cpp", "custom", "vllm"])
+@pytest.mark.parametrize("provider", ["llama_cpp", "custom", "vllm", "unsloth_studio"])
 @pytest.mark.parametrize("value", [True, False, None])
 def test_tool_transport_reasoning_policy(provider, value):
     client = ExternalProviderClient(
         provider_type = provider, base_url = "http://localhost:8080/v1", api_key = ""
     )
     transport = OAICompatTransport(client, model = "test", preserve_thinking = value)
-    assert transport.preserves_reasoning is (provider in ("llama_cpp", "vllm"))
+    assert transport.preserves_reasoning is (provider in ("llama_cpp", "vllm", "unsloth_studio"))
 
 
 def _sse(delta = None, finish = None) -> bytes:
@@ -80,7 +80,7 @@ def _sse(delta = None, finish = None) -> bytes:
     return f"data: {json.dumps({'choices': [choice]})}\n\n".encode()
 
 
-@pytest.mark.parametrize("provider", ["llama_cpp", "vllm", "custom"])
+@pytest.mark.parametrize("provider", ["llama_cpp", "vllm", "deepseek", "custom"])
 @pytest.mark.parametrize("preserve", [True, False, None])
 def test_tool_round_thinking_reaches_the_next_request(monkeypatch, provider, preserve):
     call = {
@@ -166,3 +166,20 @@ def test_deepseek_history_keeps_reasoning_for_tool_continuations():
     result = _build_external_messages([message], False, provider_type = "deepseek")
     assert result[0]["reasoning_content"] == "prior thought"
     assert result[0]["tool_calls"][0]["function"]["name"] == "lookup"
+
+
+@pytest.mark.parametrize(
+    "base_url, replays",
+    [
+        ("https://api.deepseek.com", True),
+        ("https://API.deepseek.com/v1", True),
+        ("https://api.deepseek.com.example.com/v1", False),
+        ("https://gateway.example.com/api.deepseek.com/v1", False),
+    ],
+)
+def test_custom_connection_to_deepseek_replays_reasoning(base_url, replays):
+    message = ChatMessage(role = "assistant", content = "answer", reasoning_content = "prior thought")
+    [sent] = _build_external_messages([message], False, provider_type = "custom", base_url = base_url)
+    assert sent.get("reasoning_content") == ("prior thought" if replays else None)
+    client = ExternalProviderClient(provider_type = "custom", base_url = base_url, api_key = "")
+    assert OAICompatTransport(client, model = "deepseek-flash").preserves_reasoning is replays

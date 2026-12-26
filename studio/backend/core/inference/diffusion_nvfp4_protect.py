@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Denoise steps that run W4A16 instead of W4A4; NVFP4 models default to ``auto`` on sm_100-class cards, else off."""
+"""Denoise steps that run W4A16, not W4A4."""
 
 from __future__ import annotations
 
@@ -15,9 +15,9 @@ PROTECT_STEPS_ENV = "UNSLOTH_NVFP4_PROTECT_STEPS"
 
 AUTO = "auto"
 AUTO_HEAD_FRACTION = 0.08
-# Only per-model controllers get it: the global one stays unarmed so non-NVFP4 graph keys and logs are unchanged.
+# The global controller stays unarmed so non-NVFP4 graph keys and logs are unchanged.
 DEFAULT_MODEL_SPEC = AUTO
-# B200 measured auto accuracy-positive for +0.7-2.6% time; sm_120 cost +2.5-17% with no LPIPS interval clear of zero.
+# Auto improved accuracy on sm_100; sm_120 cost time without a clear gain.
 DEFAULT_CAPABILITY_MAJOR = 10
 
 ALL = "all"
@@ -37,7 +37,10 @@ def protect_steps_explicit() -> bool:
 def default_model_spec(device: Any = None) -> str:
     try:
         import torch
-        if not torch.cuda.is_available():
+
+        from .rocm_bf16 import is_rocm_torch
+
+        if not torch.cuda.is_available() or is_rocm_torch(torch):
             return ""
         major = int(torch.cuda.get_device_capability(device)[0])
     except Exception:  # noqa: BLE001 - an unreadable card keeps the old default, off
@@ -66,7 +69,7 @@ def model_protect_spec(module: Any = None) -> str:
 
 
 def parse_protect_steps(spec: Any, total_steps: int) -> tuple:
-    """``spec`` resolved against ``total_steps``, sorted; out-of-range drops, a non-integer token raises."""
+    """Out-of-range steps are dropped; a non-integer token raises."""
     total = int(total_steps)
     if total <= 0:
         return ()
@@ -102,7 +105,7 @@ def parse_protect_steps(spec: Any, total_steps: int) -> tuple:
 
 
 class NVFP4StepController:
-    """Current step and whether it is protected; ``protected`` is a plain bool (a property recompiles per STEP)."""
+    """protected is a plain bool: a property recompiles per step."""
 
     def __init__(self, spec: Any = None) -> None:
         self.spec: str = ""
@@ -126,7 +129,7 @@ class NVFP4StepController:
         return len(self._layers)
 
     def configure(self, spec: Any) -> "NVFP4StepController":
-        """Set the schedule before the first forward: ``armed`` is a compile guard."""
+        """Call before the first forward: armed is a compile guard."""
         raw = "" if spec is None else str(spec).strip().lower()
         self.spec = "" if raw in _OFF_TOKENS else raw
         self.armed = bool(self.spec)
@@ -174,7 +177,7 @@ class NVFP4StepController:
         return self.steps
 
     def compile_key(self) -> tuple:
-        """What a compiled ``NVFP4Linear.forward`` guards on (``armed and protected``): a change recompiles."""
+        """A compiled NVFP4Linear.forward guards on these: a change recompiles."""
         return (bool(self.armed), bool(self.armed and self.protected))
 
     def advance(self) -> int:
@@ -183,6 +186,13 @@ class NVFP4StepController:
         if self.protected:
             self.protected_steps_seen += 1
         return self.index
+
+    def restart(self) -> None:
+        if not self.total:
+            return
+        self.index = 0
+        self.protected = 0 in self.steps
+        self.protected_steps_seen = 1 if self.protected else 0
 
     def reset(self) -> "NVFP4StepController":
         self.total = 0
@@ -211,7 +221,7 @@ def protect_generation(
     controller: Optional[NVFP4StepController] = None,
     logger: Any = None,
 ):
-    """Drive ``controller`` across one generation, then restore; no scheduler protects NOTHING."""
+    """Without a scheduler no step is protected."""
     ctls = [controller] if controller is not None else pipeline_controllers(pipe)
     ctl = ctls[0]
     if not ctl.armed:
@@ -291,7 +301,7 @@ def protect_graph_key(
     *,
     controller: Optional[NVFP4StepController] = None,
 ) -> tuple:
-    """CUDA-graph key suffix for the branch in flight (a graph records ONE branch), or ``()`` when off."""
+    """A CUDA graph records one branch, so its key needs this suffix."""
     ctl = controller if controller is not None else module_controller(module)
     if not ctl.armed:
         return ()
@@ -324,7 +334,7 @@ def attach_controller(module: Any, controller: NVFP4StepController) -> int:
 
 
 def attach_own_controller(module: Any) -> Optional[NVFP4StepController]:
-    """Per-model controller, so concurrent image and video renders never move each other's steps."""
+    """Per model, so concurrent image and video renders never move each other's steps."""
     ctl = NVFP4StepController(model_protect_spec(module))
     return ctl if attach_controller(module, ctl) else None
 
@@ -337,6 +347,11 @@ def module_controller(module: Any) -> NVFP4StepController:
 
 
 _DENOISER_ATTRS = ("transformer", "transformer_2", "unet")
+
+
+def restart_protect_generation(pipe: Any) -> None:
+    for c in pipeline_controllers(pipe):
+        c.restart()
 
 
 def pipeline_controllers(pipe: Any) -> list:

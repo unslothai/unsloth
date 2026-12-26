@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 
 use crate::gpu_rendering::GpuRendering;
 
@@ -17,25 +19,50 @@ const DEFAULT_WAYLAND_SOCKET: &str = "wayland-0";
 const GDK_BACKEND: &str = "GDK_BACKEND";
 const FORCE_SHARED_MEMORY: &str = "WEBKIT_DMABUF_RENDERER_FORCE_SHM";
 const DISABLE_DMABUF: &str = "WEBKIT_DISABLE_DMABUF_RENDERER";
-// disable-nvidia-dmabuf.patch's opt-out, read in isNVIDIA(). WebKit returns on DISABLE_DMABUF
-// first, so we must honour it ourselves.
+// disable-nvidia-dmabuf.patch's opt-out; WebKit returns on DISABLE_DMABUF first, so we must honour it.
 const FORCE_DMABUF: &str = "WEBKIT_FORCE_DMABUF_RENDERER";
-// Turns accelerated compositing off outright, a level above the transport switches above.
-// Presence alone is an operator override; compositing_disabled_by says which values turn it off.
+// Turns accelerated compositing off outright; compositing_disabled_by says which values do.
 const DISABLE_COMPOSITING: &str = "WEBKIT_DISABLE_COMPOSITING_MODE";
-// Composited video goes through GStreamer GL, which cannot create a context on NVIDIA with the
-// AppImage's bundled GStreamer: frames stay black. Without it WebKit uses the sink main already uses.
+// Skia rasterizes on the CPU even with GPU compositing on.
+const SKIA_CPU_RENDERING: &str = "WEBKIT_SKIA_ENABLE_CPU_RENDERING";
+// From 2.46, Skia paints on the GPU whenever compositing is on.
+const SKIA_MIN_VERSION: (u32, u32) = (2, 46);
+// Below this the GPU look also needs hardware_gl_available.
+const GPU_PAINTING_ASSUMED_FROM: (u32, u32) = (2, 54);
+const DEV_DIR: &str = "/dev";
+const DRM_CLASS_DIR: &str = "/sys/class/drm";
+// glvnd's default vendor search path.
+const EGL_VENDOR_DIRS: [&str; 2] = ["/etc/glvnd/egl_vendor.d", "/usr/share/glvnd/egl_vendor.d"];
+// Virtual GPU drivers are omitted: without host 3D, Mesa falls back to llvmpipe on their render node.
+const MESA_GPU_DRIVERS: &[&str] = &[
+    "amdgpu", "asahi", "etnaviv", "i915", "lima", "msm", "nouveau", "panfrost", "panthor",
+    "radeon", "v3d", "xe",
+];
+// Each can put WebKit on llvmpipe on a host with a GPU, so they void the evidence.
+const GL_SELECTION_OVERRIDES: &[&str] = &[
+    "LIBGL_ALWAYS_SOFTWARE",
+    "GALLIUM_DRIVER",
+    "MESA_LOADER_DRIVER_OVERRIDE",
+    "__EGL_VENDOR_LIBRARY_FILENAMES",
+    "__EGL_VENDOR_LIBRARY_DIRS",
+];
+// With the AppImage's GStreamer, the GL video sink cannot make a context on NVIDIA: frames stay black.
 const GST_DISABLE_GL_SINK: &str = "WEBKIT_GST_DISABLE_GL_SINK";
-// Ours, not WebKit's; compositing_setting parses it.
+// Our variable, not WebKit's.
 const DISABLE_COMPOSITING_SETTING: &str = "UNSLOTH_WEBKIT_DISABLE_COMPOSITING";
-// The variables we set, so a relaunch (process::restart keeps env) tells ours from an operator's.
+// Lists variables we set, so a relaunch (env is kept) can tell ours from an operator's.
 const APPLIED_WORKAROUND: &str = "UNSLOTH_WEBKIT_RENDERER_WORKAROUND";
 const FORCE_SHARED_MEMORY_MIN_VERSION: (u32, u32) = (2, 44);
-// Proprietary and open nvidia modules publish this; nouveau does not and is unaffected.
+// WebKit reads only the value "1".
+const DISABLE_MEMORY_PRESSURE_MONITOR: &str = "WEBKIT_DISABLE_MEMORY_PRESSURE_MONITOR";
+// Marks DISABLE_MEMORY_PRESSURE_MONITOR as ours.
+const APPLIED_MEMORY_PRESSURE_WORKAROUND: &str = "UNSLOTH_WEBKIT_MEMORY_PRESSURE_WORKAROUND";
+// 2.54.0's microtask call cache outlives code deleted under memory pressure; fixed in 2.55.1.
+const STALE_MICROTASK_CACHE_VERSIONS: std::ops::Range<(u32, u32, u32)> = (2, 54, 0)..(2, 55, 1);
+// Both proprietary and open nvidia modules publish this; nouveau does not.
 const NVIDIA_DRIVER_VERSION_PATH: &str = "/proc/driver/nvidia/version";
-// Composited WebKit leaked a sync_file per frame on 580.173.02 and 580.178.04 (#10214, #10795),
-// not on 610.43.02 or 615.71.09. Older or unreadable branches keep compositing off.
-const NVIDIA_COMPOSITING_MIN_BRANCH: u32 = 610;
+// Composited WebKit leaks a sync_file per frame on 580 drivers (#10214, #10795); older/unreadable stay off.
+const NVIDIA_COMPOSITING_MIN_BRANCH: u32 = 590;
 
 const NVIDIA_REASON: &str = "NVIDIA driver loaded (no Wayland session)";
 const NVIDIA_APPIMAGE_X11_REASON: &str = "NVIDIA driver loaded (AppImage on X11)";
@@ -50,18 +77,15 @@ const COMPOSITING_FORCED_REASON: &str = "compositing workaround requested by the
 const GPU_OFF_REASON: &str = "GPU rendering off (setting)";
 const GPU_ON_REASON: &str = "GPU rendering on (setting)";
 const GPU_ON_OLD_NVIDIA_REASON: &str =
-    "GPU rendering on (setting), held off: NVIDIA drivers before 610 leak with compositing on X11";
+    "GPU rendering on (setting), held off: NVIDIA drivers before 590 leak with compositing on X11";
 const GPU_UNSAFE_REASON: &str = "GPU rendering crashed at launch on this host before";
 const NVIDIA_WAYLAND_GPU_REASON: &str = "NVIDIA driver loaded (Wayland session, WebKitGTK 2.54.2+)";
 const FORCE_DMABUF_REASON: &str = "DMA-BUF renderer requested by the environment (Wayland session)";
-// 2.54.0 and 2.54.1 die with Error 71 under explicit sync (WebKit bug 280210); the fix (bug 324551)
-// first shipped in 2.54.2. Other hosts can still crash at launch, so this path is supervised.
+// 2.54.0/1 hit Error 71 under explicit sync (bug 280210); 2.54.2 has the fix (324551). Others may still crash.
 const NVIDIA_WAYLAND_GPU_MIN_VERSION: (u32, u32, u32) = (2, 54, 2);
-// Compositing off leaves an NVIDIA X11 window blank or flickering on 2.54+ (#16318);
-// DISABLE_DMABUF keeps it drawn, still unaccelerated, clear of the 580 driver's fence leak.
+// Compositing off leaves NVIDIA X11 windows blank or flickering on 2.54+ (#16318).
 const NVIDIA_X11_BLANK_WITHOUT_COMPOSITING: (u32, u32, u32) = (2, 54, 0);
 
-/// The user's "GPU rendering" choice plus whether an earlier launch fell back on this host.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GpuInputs {
     pub setting: GpuRendering,
@@ -71,19 +95,16 @@ pub struct GpuInputs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RenderingWorkaround {
     ForceSharedMemory,
-    /// Only for a confirmed NVIDIA host: FORCE_DMABUF stands down the patched isNVIDIA() check so
-    /// selection reaches FORCE_SHM. Unpatched libraries ignore it.
+    /// NVIDIA only: FORCE_DMABUF stands down the patched isNVIDIA() check so FORCE_SHM is reached.
     ForceSharedMemoryOnNvidia,
-    /// The same, plus the non-GL video sink the bundled GStreamer needs.
+    /// Also sets the non-GL video sink the bundled GStreamer needs.
     ForceSharedMemoryOnNvidiaAppImage,
     DisableCompositingOnNvidiaX11,
-    /// The CPU path on X11 off NVIDIA: SHM keeps a transport, unlike DISABLE_DMABUF.
+    /// CPU path on X11 off NVIDIA: SHM keeps a transport, unlike DISABLE_DMABUF.
     DisableCompositingOnX11,
-    /// Compositing off on top of the NVIDIA Wayland transport, not instead of it: since
-    /// WebKitGTK 2.53 non-composited mode still renders over DMA-BUF (#13875).
+    /// Added to the Wayland transport: WebKitGTK 2.53+ non-composited mode still uses DMA-BUF (#13875).
     DisableCompositingOnNvidiaWayland,
     DisableDmabuf,
-    /// Not a transport: stops WebKit compositing on the GPU at all.
     DisableCompositing,
 }
 
@@ -117,7 +138,6 @@ enum RenderingPlan {
     },
 }
 
-/// Names of the variables an earlier launch of this tree set (see APPLIED_WORKAROUND).
 fn claimed_by_this_app(env: &impl Fn(&str) -> Option<OsString>, variable: &str) -> bool {
     env(APPLIED_WORKAROUND)
         .unwrap_or_default()
@@ -126,7 +146,6 @@ fn claimed_by_this_app(env: &impl Fn(&str) -> Option<OsString>, variable: &str) 
         .any(|claimed| claimed == variable)
 }
 
-/// The operator variable that takes the decision away from the GPU rendering setting, if any.
 fn env_override(env: &impl Fn(&str) -> Option<OsString>) -> Option<&'static str> {
     let operator = |variable: &str| env(variable).is_some() && !claimed_by_this_app(env, variable);
     for variable in [DISABLE_DMABUF, FORCE_SHARED_MEMORY, DISABLE_COMPOSITING] {
@@ -156,8 +175,7 @@ fn session_is_wayland(
     wayland_socket: bool,
     x11_open: bool,
 ) -> bool {
-    // Decide by which backend opens: WAYLAND_DISPLAY and DISPLAY are inherited and outlive
-    // their servers. Unset GDK_BACKEND is GDK's "*" (wayland before x11).
+    // Decide by which backend opens: WAYLAND_DISPLAY and DISPLAY can outlive their servers.
     selected_backend_is_wayland(
         env(GDK_BACKEND).as_deref().unwrap_or(OsStr::new("*")),
         wayland_socket,
@@ -165,8 +183,7 @@ fn session_is_wayland(
     )
 }
 
-/// Resolve GDK_BACKEND as gdk_display_manager_open_display does: exact comma entries in order,
-/// first that opens wins, '*' is wayland then x11. `wayland_open` stands in for GDK's opener.
+/// Mirrors gdk_display_manager_open_display: entries in order, first that opens wins, '*' is wayland, x11.
 fn selected_backend_is_wayland(backends: &OsStr, wayland_open: bool, x11_display: bool) -> bool {
     let mut named_wayland = false;
     for backend in backends.to_string_lossy().split(',') {
@@ -179,7 +196,7 @@ fn selected_backend_is_wayland(backends: &OsStr, wayland_open: bool, x11_display
             _ => continue,
         }
     }
-    // Wayland asked and nothing else opened: keep Wayland so an unseen socket is not read as X11.
+    // Keep Wayland when nothing else opened, so an unseen socket is not read as X11.
     named_wayland
 }
 
@@ -187,20 +204,119 @@ fn supports_force_shared_memory((major, minor, _micro): (u32, u32, u32)) -> bool
     (major, minor) >= FORCE_SHARED_MEMORY_MIN_VERSION
 }
 
-/// `forceDMABuf && *forceDMABuf != '0'`: first byte only, so an empty value is a request.
+/// WebKit checks only the first byte against '0', so an empty value is a request.
 fn force_dmabuf_requested(value: &OsStr) -> bool {
     value.as_encoded_bytes().first() != Some(&b'0')
 }
 
-/// HardwareAccelerationManager.cpp: a non-empty value turns compositing off unless it is
-/// exactly `"0"`. Byte for byte, so `00`, ` 0` and `false` still turn it off.
+/// As HardwareAccelerationManager.cpp: any non-empty value except exactly "0" turns compositing off.
 fn compositing_disabled_by(value: &OsStr) -> bool {
     let value = value.as_encoded_bytes();
     !value.is_empty() && value != b"0"
 }
 
-/// Lenient: matching `"0"` byte for byte would strand someone who wrote `false` on the
-/// fallback they were opting out of.
+/// True when unsure: the frontend then flattens large blurred shadows, which costs little on a GPU.
+fn paints_on_cpu(
+    env: impl Fn(&str) -> Option<OsString>,
+    webkit_version: (u32, u32, u32),
+    gpu: GpuInputs,
+    hardware_gl: impl FnOnce() -> bool,
+) -> bool {
+    let version = (webkit_version.0, webkit_version.1);
+    if gpu.unsafe_flag || gpu.setting == GpuRendering::Off || version < SKIA_MIN_VERSION {
+        return true;
+    }
+    // No NVIDIA case: distro patches only force SHM, Skia stays on GPU. An empty DISABLE_DMABUF still counts.
+    let set_unless_zero =
+        |name: &str| env(name).is_some_and(|value| value.as_encoded_bytes() != b"0");
+    set_unless_zero(DISABLE_DMABUF)
+        || set_unless_zero(SKIA_CPU_RENDERING)
+        || env(DISABLE_COMPOSITING)
+            .as_deref()
+            .is_some_and(compositing_disabled_by)
+        || (version < GPU_PAINTING_ASSUMED_FROM && !hardware_gl())
+}
+
+/// Reads only files and permissions: opening a device or NVIDIA's per-GPU procfs can wake the GPU.
+fn hardware_gl_available(
+    env: impl Fn(&str) -> Option<OsString>,
+    dev_dir: &Path,
+    drm_class_dir: &Path,
+    egl_vendor_dirs: &[&Path],
+) -> bool {
+    if GL_SELECTION_OVERRIDES
+        .iter()
+        .any(|name| env(name).is_some())
+    {
+        return false;
+    }
+    let vendors = egl_vendor_libraries(egl_vendor_dirs);
+    let installed = |prefix: &str| vendors.iter().any(|library| library.starts_with(prefix));
+    (installed("libEGL_nvidia") && nvidia_devices_accessible(dev_dir))
+        || (installed("libEGL_mesa") && mesa_render_node_accessible(dev_dir, drm_class_dir))
+}
+
+fn nvidia_devices_accessible(dev_dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dev_dir) else {
+        return false;
+    };
+    node_accessible(&dev_dir.join("nvidiactl"))
+        && entries.flatten().any(|entry| {
+            let name = entry.file_name();
+            let gpu = name
+                .as_bytes()
+                .strip_prefix(b"nvidia")
+                .is_some_and(|minor| !minor.is_empty() && minor.iter().all(u8::is_ascii_digit));
+            gpu && node_accessible(&entry.path())
+        })
+}
+
+fn mesa_render_node_accessible(dev_dir: &Path, drm_class_dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(drm_class_dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let driver = std::fs::read_link(entry.path().join("device/driver")).ok();
+        name.as_bytes().starts_with(b"renderD")
+            && driver
+                .as_deref()
+                .and_then(Path::file_name)
+                .and_then(OsStr::to_str)
+                .is_some_and(|driver| MESA_GPU_DRIVERS.contains(&driver))
+            && node_accessible(&dev_dir.join("dri").join(&name))
+    })
+}
+
+fn egl_vendor_libraries(dirs: &[&Path]) -> Vec<String> {
+    dirs.iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().extension() == Some(OsStr::new("json")))
+        .filter_map(|entry| std::fs::read(entry.path()).ok())
+        .filter_map(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .filter_map(|vendor| {
+            let path = Path::new(vendor["ICD"]["library_path"].as_str()?);
+            Some(path.file_name()?.to_str()?.to_owned())
+        })
+        .collect()
+}
+
+/// access(2), not open(2): opening a GPU device can wake it.
+fn node_accessible(path: &Path) -> bool {
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    unsafe { libc::access(path.as_ptr(), libc::R_OK | libc::W_OK) == 0 }
+}
+
+/// TextureMapper (before 2.54) blurs later layers into a backdrop-filter; see `webkit-legacy-compositor`.
+pub fn legacy_compositor(webkit_version: (u32, u32, u32)) -> bool {
+    webkit_version < (2, 54, 0)
+}
+
+/// Lenient so that someone who wrote `false` is not stranded on the fallback they opted out of.
 fn compositing_setting(value: &OsStr) -> Option<bool> {
     match value.to_string_lossy().trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Some(true),
@@ -219,8 +335,7 @@ fn rendering_plan(
     gpu: GpuInputs,
 ) -> RenderingPlan {
     let nvidia_driver_loaded = nvidia_driver_branch.is_some();
-    // Either variable is an operator override when present (even `=0` or empty) unless the marker
-    // says we wrote it. DISABLE_DMABUF=0 is how a host gets its accelerated path back.
+    // Either variable below, even `=0` or empty, is an operator override unless our marker claims it.
     let ours = |variable: &str| claimed_by_this_app(&env, variable);
 
     if env(DISABLE_DMABUF).is_some() && !ours(DISABLE_DMABUF) {
@@ -229,8 +344,7 @@ fn rendering_plan(
     if env(FORCE_SHARED_MEMORY).is_some() && !ours(FORCE_SHARED_MEMORY) {
         return RenderingPlan::PreserveEnvironment;
     }
-    // `=0` and an empty value leave compositing on in WebKit, so they keep the operator's
-    // environment as they did before the NVIDIA Wayland branch below existed.
+    // `=0` or empty leaves compositing on, so preserve the operator's environment.
     let operator_compositing = env(DISABLE_COMPOSITING).filter(|_| !ours(DISABLE_COMPOSITING));
     if operator_compositing
         .as_deref()
@@ -240,8 +354,7 @@ fn rendering_plan(
     }
     let operator_compositing_off = operator_compositing.is_some();
 
-    // The operator asked for WebKit's DMA-BUF renderer: only a missing GLES library or a crash
-    // at an earlier launch outranks it (see the force_dmabuf branch below).
+    // Operator's DMA-BUF request: only missing GLES or an earlier launch crash outranks it.
     let force_dmabuf = !ours(FORCE_DMABUF)
         && env(FORCE_DMABUF)
             .as_deref()
@@ -255,7 +368,7 @@ fn rendering_plan(
         && gles_usable
         && supports_force_shared_memory(webkit_version);
 
-    // Compositing off alone still commits DMA-BUF on WebKitGTK 2.53+, Error 71 on NVIDIA Wayland (#12845).
+    // Compositing off alone still commits DMA-BUF on 2.53+, causing Error 71 on NVIDIA Wayland (#12845).
     if operator_compositing_off {
         if nvidia_driver_loaded && !force_dmabuf && wayland_session {
             return RenderingPlan::Apply(
@@ -266,8 +379,7 @@ fn rendering_plan(
         return RenderingPlan::PreserveEnvironment;
     }
 
-    // Opt-in only. Do not auto-apply it on Wayland NVIDIA mixed-GPU open-module hosts (#9734):
-    // #13875 has that shape and crashes with Error 71 under it, while DISABLE_DMABUF works.
+    // Compositing off is opt-in: on NVIDIA Wayland mixed-GPU open-module hosts it can hit Error 71 (#9734, #13875).
     let setting = env(DISABLE_COMPOSITING_SETTING);
     let requested = |wanted: bool| setting.as_deref().and_then(compositing_setting) == Some(wanted);
     let nvidia_x11_compositing_off = || {
@@ -290,8 +402,7 @@ fn rendering_plan(
 
     // libepoxy loads GLES at runtime; without it no setting can keep DMA-BUF.
     let missing_appimage_gles = is_appimage && !gles_usable;
-    // Composited SHM on NVIDIA; an AppImage also needs the non-GL video sink, unless the operator
-    // chose one.
+    // Composited SHM on NVIDIA; an AppImage also needs the non-GL video sink, unless the operator chose one.
     let nvidia_shared_memory = || {
         let operator_sink = env(GST_DISABLE_GL_SINK).is_some() && !ours(GST_DISABLE_GL_SINK);
         if is_appimage && !operator_sink {
@@ -300,9 +411,7 @@ fn rendering_plan(
             RenderingWorkaround::ForceSharedMemoryOnNvidia
         }
     };
-    // The operator asked for WebKit's DMA-BUF renderer; only a missing GLES library outranks it.
-    // On Wayland that is the path WebKit bug 280210 can crash at launch, so it is supervised
-    // like the setting's GPU path, and a crash recorded for this host sends it to the CPU path.
+    // Forced DMA-BUF yields only to missing GLES. On Wayland it can crash (WebKit bug 280210), so supervise it.
     if force_dmabuf {
         if missing_appimage_gles {
             return RenderingPlan::Apply(RenderingWorkaround::DisableDmabuf, APPIMAGE_GLES_REASON);
@@ -345,9 +454,7 @@ fn rendering_plan(
             GpuRendering::On if gpu.unsafe_flag && wayland_session => {
                 return RenderingPlan::Apply(RenderingWorkaround::DisableDmabuf, GPU_UNSAFE_REASON);
             }
-            // NVIDIA X11's hardware transport fails; SHM keeps GPU compositing without it.
-            // Below the minimum branch On still keeps compositing off: those drivers leak until the
-            // window stops drawing, minutes after launch, where no fallback can catch it.
+            // Old NVIDIA X11 drivers leak until the window stalls, too late for fallback, so On keeps compositing off.
             GpuRendering::On if nvidia_driver_loaded && !wayland_session && shared_memory => {
                 if nvidia_driver_branch
                     .is_some_and(|branch| branch >= NVIDIA_COMPOSITING_MIN_BRANCH)
@@ -387,8 +494,7 @@ fn rendering_plan(
         }
     }
 
-    // Wayland: DISABLE_DMABUF (FORCE_SHM hits bug 315436). X11: SHM, with compositing off below
-    // the minimum driver branch; DISABLE_DMABUF can leave no transport there before 2.54.
+    // Wayland avoids FORCE_SHM (WebKit bug 315436); on X11, DISABLE_DMABUF can leave no transport before 2.54.
     if nvidia_driver_loaded {
         let reason = if missing_appimage_gles {
             NVIDIA_APPIMAGE_GLES_REASON
@@ -427,17 +533,16 @@ fn rendering_plan(
         // FORCE_SHM still reaches the failing libepoxy path in AppImages.
         RenderingWorkaround::DisableDmabuf
     } else if supports_force_shared_memory(webkit_version) {
-        // Plain FORCE_SHM: NVIDIA is unconfirmed, so leave the library's own detection alone.
+        // NVIDIA is unconfirmed, so leave the library's own detection alone.
         RenderingWorkaround::ForceSharedMemory
     } else {
-        // FORCE_SHM needs WebKitGTK 2.44; 2.42 supports only the renderer-disable workaround.
+        // FORCE_SHM needs WebKitGTK 2.44.
         RenderingWorkaround::DisableDmabuf
     };
     RenderingPlan::Apply(workaround, WAYLAND_REASON)
 }
 
-/// Whether wl_display_connect's socket accepts connections (a dead compositor leaves the socket
-/// and the variable). Resolved as libwayland does; `WAYLAND_DISPLAY=` must not read as Wayland.
+/// A dead compositor leaves its socket and variable behind, so test connecting, as libwayland resolves it.
 fn wayland_socket_connectable(
     runtime_dir: Option<OsString>,
     display: Option<OsString>,
@@ -467,8 +572,7 @@ fn wayland_socket_present() -> bool {
     )
 }
 
-/// Fail-safe: only a local `:N` display is probed, and only both listeners refusing counts as
-/// closed, since a wrong "closed" would leave X11 with no transport.
+/// Only both listeners refusing counts as closed: a wrong "closed" leaves X11 with no transport.
 fn x11_display_open(display: Option<OsString>, socket_dir: &str) -> bool {
     let Some(display) = display.filter(|display| !display.is_empty()) else {
         return false;
@@ -505,8 +609,6 @@ fn nvidia_driver_branch() -> Option<u32> {
     Some(driver_branch(&text).unwrap_or(0))
 }
 
-/// The major of the first dotted number on the `NVRM version:` line, e.g. 615 from
-/// `NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  615.71.09  Release Build ...`.
 fn driver_branch(text: &str) -> Option<u32> {
     let line = text
         .lines()
@@ -534,7 +636,7 @@ fn gles_is_usable() -> bool {
 }
 
 fn runtime_webkit_version() -> (u32, u32, u32) {
-    // Compile-time version constants of the linked library; no GTK or web view init.
+    // Reads the linked library's version without initializing GTK or a web view.
     unsafe {
         (
             webkit2gtk_sys::webkit_get_major_version(),
@@ -544,7 +646,7 @@ fn runtime_webkit_version() -> (u32, u32, u32) {
     }
 }
 
-/// Only names an earlier launch of this tree claimed are touched, never an operator's value.
+/// Only touches names an earlier launch of this tree claimed, never an operator's value.
 fn release_claimed(drop: impl Fn(&str) -> bool) {
     let claimed = std::env::var_os(APPLIED_WORKAROUND).unwrap_or_default();
     for name in claimed.to_string_lossy().split(',') {
@@ -555,17 +657,18 @@ fn release_claimed(drop: impl Fn(&str) -> bool) {
     std::env::remove_var(APPLIED_WORKAROUND);
 }
 
-/// What `configure_renderer` decided, for the startup log and the GPU rendering setting.
 #[derive(Debug)]
 pub struct RendererDecision {
-    /// Variables set to 1 and why.
     pub applied: Option<(&'static [&'static str], &'static str)>,
-    /// Reason, when WebKit keeps its GPU path because of the setting.
     pub gpu_path: Option<&'static str>,
     pub env_override: Option<&'static str>,
     pub webkit_version: (u32, u32, u32),
     pub wayland_session: bool,
     pub nvidia_driver_branch: Option<u32>,
+    /// None when no hardware GL evidence was needed.
+    pub hardware_gl: Option<bool>,
+    /// Whether the web process paints on the CPU, from the environment this launch hands it.
+    pub cpu_painting: bool,
 }
 
 impl RendererDecision {
@@ -584,8 +687,57 @@ fn claim(variables: &'static [&'static str]) {
     std::env::set_var(APPLIED_WORKAROUND, variables.join(","));
 }
 
-/// Must run before GTK initialization. `unsafe_flag` gets the runtime WebKitGTK version and
-/// whether the session is Wayland, and says whether an earlier GPU launch crashed on this host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryPressureMonitor {
+    Disabled,
+    Operator,
+    WebKitDefault,
+}
+
+impl MemoryPressureMonitor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled (WebKitGTK 2.54 crashes after dropping compiled code)",
+            Self::Operator => "operator override",
+            Self::WebKitDefault => "WebKit default",
+        }
+    }
+}
+
+fn memory_pressure_monitor_plan(
+    operator_set: bool,
+    webkit_version: (u32, u32, u32),
+) -> MemoryPressureMonitor {
+    if operator_set {
+        MemoryPressureMonitor::Operator
+    } else if STALE_MICROTASK_CACHE_VERSIONS.contains(&webkit_version) {
+        MemoryPressureMonitor::Disabled
+    } else {
+        MemoryPressureMonitor::WebKitDefault
+    }
+}
+
+/// Must run before GTK initialization.
+pub fn configure_memory_pressure_monitor() -> MemoryPressureMonitor {
+    let ours = std::env::var_os(APPLIED_MEMORY_PRESSURE_WORKAROUND).is_some();
+    let operator_set = !ours && std::env::var_os(DISABLE_MEMORY_PRESSURE_MONITOR).is_some();
+    let plan = memory_pressure_monitor_plan(operator_set, runtime_webkit_version());
+    match plan {
+        MemoryPressureMonitor::Disabled => {
+            std::env::set_var(DISABLE_MEMORY_PRESSURE_MONITOR, "1");
+            std::env::set_var(APPLIED_MEMORY_PRESSURE_WORKAROUND, "1");
+        }
+        MemoryPressureMonitor::WebKitDefault if ours => {
+            // A relaunch onto a fixed WebKit (process::restart keeps env) drops our value.
+            std::env::remove_var(DISABLE_MEMORY_PRESSURE_MONITOR);
+            std::env::remove_var(APPLIED_MEMORY_PRESSURE_WORKAROUND);
+        }
+        MemoryPressureMonitor::WebKitDefault | MemoryPressureMonitor::Operator => {}
+    }
+    plan
+}
+
+/// Run before GTK init. `unsafe_flag(version, wayland)`: whether an earlier GPU launch crashed here.
 pub fn configure_renderer(
     setting: GpuRendering,
     unsafe_flag: impl FnOnce((u32, u32, u32), bool) -> bool,
@@ -604,6 +756,8 @@ pub fn configure_renderer(
         webkit_version,
         wayland_session: session_is_wayland(&env, wayland_socket, x11_open),
         nvidia_driver_branch: nvidia,
+        hardware_gl: None,
+        cpu_painting: true,
     };
     let gpu = GpuInputs {
         setting,
@@ -639,10 +793,28 @@ pub fn configure_renderer(
             release_claimed(|_| true);
         }
     }
+    // After claim/release_claimed: the web process inherits exactly this environment.
+    let mut hardware_gl = None;
+    decision.cpu_painting = paints_on_cpu(
+        |name| std::env::var_os(name),
+        webkit_version,
+        gpu,
+        || {
+            let vendor_dirs = EGL_VENDOR_DIRS.map(Path::new);
+            let evidence = hardware_gl_available(
+                |name| std::env::var_os(name),
+                Path::new(DEV_DIR),
+                Path::new(DRM_CLASS_DIR),
+                &vendor_dirs,
+            );
+            *hardware_gl.insert(evidence)
+        },
+    );
+    decision.hardware_gl = hardware_gl;
     decision
 }
 
-/// The NVIDIA branch to name next to On, when On keeps compositing off on X11 (unreadable is "unknown").
+/// The branch to warn about when On keeps compositing off on X11; unreadable is "unknown".
 pub fn old_nvidia_driver_warning(branch: Option<u32>, wayland_session: bool) -> Option<String> {
     let branch =
         branch.filter(|branch| !wayland_session && *branch < NVIDIA_COMPOSITING_MIN_BRANCH)?;
@@ -653,7 +825,18 @@ pub fn old_nvidia_driver_warning(branch: Option<u32>, wayland_session: bool) -> 
     })
 }
 
-/// First line of the NVIDIA kernel module banner, which names its version and flavour.
+/// No compositing, no threaded scrolling: smooth scroll jumps (#18259). 2.54+ may keep ALWAYS, so read env too.
+pub fn smooth_scrolling_enabled(policy_never: bool) -> bool {
+    smooth_scrolling_with(
+        policy_never,
+        std::env::var_os(DISABLE_COMPOSITING).as_deref(),
+    )
+}
+
+fn smooth_scrolling_with(policy_never: bool, disable_compositing: Option<&OsStr>) -> bool {
+    !policy_never && !disable_compositing.is_some_and(compositing_disabled_by)
+}
+
 pub fn nvidia_driver_version_line() -> Option<String> {
     let text = std::fs::read_to_string(NVIDIA_DRIVER_VERSION_PATH).ok()?;
     let line = text.lines().next()?.trim();
@@ -665,7 +848,6 @@ mod tests {
     use super::*;
 
     const MODERN_WEBKIT: (u32, u32, u32) = (2, 44, 0);
-    // The `bool` helpers model a loaded driver on the branch that leaked (#10795).
     const LEAKING_NVIDIA_BRANCH: u32 = 580;
 
     fn plan_on_host(
@@ -725,7 +907,6 @@ mod tests {
         )
     }
 
-    /// A host with the GPU rendering setting applied; displays follow the variables.
     fn plan_with_setting(
         vars: &[(&str, &str)],
         webkit_version: (u32, u32, u32),
@@ -802,7 +983,7 @@ mod tests {
         let composited = RenderingWorkaround::ForceSharedMemoryOnNvidia;
         let appimage: &[(&str, &str)] = &[(APPIMAGE, "/tmp/Unsloth.AppImage"), (X11_DISPLAY, ":0")];
         let native: &[(&str, &str)] = &[(X11_DISPLAY, ":0")];
-        for branch in [610, 615, 700] {
+        for branch in [590, 595, 610, 615, 700] {
             assert_eq!(
                 plan_on_nvidia_branch(appimage, branch),
                 RenderingPlan::Apply(
@@ -828,7 +1009,6 @@ mod tests {
         assert!(!RenderingWorkaround::ForceSharedMemoryOnNvidia
             .variables()
             .contains(&GST_DISABLE_GL_SINK));
-        // The opt-out composites too, so it needs the same sink.
         let opted_out = [appimage, &[(DISABLE_COMPOSITING_SETTING, "0")]].concat();
         assert_eq!(
             plan_on_nvidia_branch(&opted_out, 580),
@@ -837,7 +1017,6 @@ mod tests {
                 NVIDIA_APPIMAGE_X11_REASON
             )
         );
-        // An operator's sink choice, either way, is left alone.
         for value in ["0", "1"] {
             let operator = [appimage, &[(GST_DISABLE_GL_SINK, value)]].concat();
             assert_eq!(
@@ -849,7 +1028,6 @@ mod tests {
                 "{value}"
             );
         }
-        // Our own value from an earlier launch is not an operator's.
         let relaunched = [
             appimage,
             &[
@@ -875,7 +1053,7 @@ mod tests {
     #[test]
     fn older_or_unreadable_nvidia_branches_keep_compositing_off_everywhere() {
         let native: &[(&str, &str)] = &[(X11_DISPLAY, ":0")];
-        for branch in [0, 470, 580, 595, 609] {
+        for branch in [0, 470, 580, 589] {
             assert_eq!(
                 plan_on_nvidia_branch(native, branch),
                 RenderingPlan::Apply(
@@ -915,12 +1093,12 @@ mod tests {
             };
             for vars in [X11_HOST, appimage_x11] {
                 assert_eq!(
-                    plan(vars, 595, GpuRendering::Auto),
+                    plan(vars, 580, GpuRendering::Auto),
                     expected,
                     "Auto {version:?}"
                 );
                 assert_eq!(
-                    plan(vars, 595, GpuRendering::On),
+                    plan(vars, 580, GpuRendering::On),
                     expected,
                     "On {version:?}"
                 );
@@ -1111,8 +1289,6 @@ mod tests {
 
     #[test]
     fn force_dmabuf_on_wayland_keeps_the_gpu_path_under_supervision() {
-        // Vendor, packaging and setting do not matter: the operator asked for the DMA-BUF
-        // renderer. It stays unclaimed (the operator's value), and a recorded crash wins.
         for nvidia in [true, false] {
             for appimage in [false, true] {
                 let mut vars = vec![(FORCE_DMABUF, "1"), (WAYLAND_DISPLAY, "wayland-0")];
@@ -1137,7 +1313,6 @@ mod tests {
                 }
             }
         }
-        // X11 keeps the operator's environment as before.
         let x11 = [(FORCE_DMABUF, "1"), (X11_DISPLAY, ":0")];
         assert_eq!(
             plan_with_setting(
@@ -1552,7 +1727,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // A crashed compositor leaves the socket file and WAYLAND_DISPLAY behind.
     #[test]
     fn a_stale_wayland_socket_is_not_a_wayland_session() {
         let dir = socket_dir("stale");
@@ -1612,7 +1786,6 @@ mod tests {
         let _listener = std::os::unix::net::UnixListener::bind(dir.join("X0")).unwrap();
         assert!(probe(":0"));
         assert!(probe(":0.1"), "the screen suffix is not part of the socket");
-        // Abstract only, which is all some hosts publish.
         use std::os::linux::net::SocketAddrExt;
         let abstract_name =
             std::os::unix::net::SocketAddr::from_abstract_name(format!("{sockets}/X1")).unwrap();
@@ -1661,8 +1834,7 @@ mod tests {
 
     #[test]
     fn wayland_nvidia_hosts_get_the_dmabuf_workaround_whatever_the_gpu_mix() {
-        // #13875 (Arrow Lake iGPU + RTX 5080, open module) crashed with Error 71 under
-        // compositing off alone, and the planner no longer sees vendors or modules.
+        // 13875 crashed with Error 71 under compositing off alone.
         assert_eq!(
             plan_on_graphics(WAYLAND, true),
             RenderingPlan::Apply(RenderingWorkaround::DisableDmabuf, NVIDIA_WAYLAND_REASON)
@@ -1671,8 +1843,7 @@ mod tests {
 
     #[test]
     fn forcing_compositing_off_on_nvidia_wayland_keeps_dmabuf_off() {
-        // On WebKitGTK 2.54 compositing off alone still renders over DMA-BUF and hits the
-        // same explicit-sync Error 71 as #13875.
+        // On 2.54, compositing off alone still renders over DMA-BUF and hits Error 71 (#13875).
         let forced: &[(&str, &str)] = &[
             (WAYLAND_DISPLAY, "wayland-0"),
             (DISABLE_COMPOSITING_SETTING, "1"),
@@ -1688,7 +1859,6 @@ mod tests {
             RenderingWorkaround::DisableCompositingOnNvidiaWayland.variables(),
             &[DISABLE_DMABUF, DISABLE_COMPOSITING]
         );
-        // FORCE_DMABUF stands the NVIDIA branch down here too.
         let standing_down: &[(&str, &str)] = &[
             (WAYLAND_DISPLAY, "wayland-0"),
             (DISABLE_COMPOSITING_SETTING, "1"),
@@ -1903,7 +2073,6 @@ mod tests {
 
     #[test]
     fn our_own_compositing_zero_is_not_read_back_as_an_operator_override() {
-        // A claimed value is ours whatever it is, so the planner decides afresh.
         let vars: &[(&str, &str)] = &[
             (WAYLAND_DISPLAY, "wayland-0"),
             (DISABLE_COMPOSITING, "0"),
@@ -1977,7 +2146,6 @@ mod tests {
 
     #[test]
     fn auto_off_nvidia_or_off_wayland_matches_the_plan_without_a_setting() {
-        // Every Auto path except NVIDIA Wayland 2.54.2+ is today's plan, flag or not.
         let hosts: &[&[(&str, &str)]] = &[
             WAYLAND_HOST,
             X11_HOST,
@@ -2075,7 +2243,7 @@ mod tests {
         let appimage_x11: &[(&str, &str)] =
             &[(APPIMAGE, "/tmp/Unsloth.AppImage"), (X11_DISPLAY, ":0")];
         for vars in [X11_HOST, appimage_x11] {
-            for branch in [0, 580, 609] {
+            for branch in [0, 580, 589] {
                 assert_eq!(
                     plan_with_setting_on_branch(
                         vars,
@@ -2100,7 +2268,7 @@ mod tests {
             old_nvidia_driver_warning(Some(0), false).as_deref(),
             Some("unknown")
         );
-        assert_eq!(old_nvidia_driver_warning(Some(610), false), None);
+        assert_eq!(old_nvidia_driver_warning(Some(590), false), None);
         assert_eq!(old_nvidia_driver_warning(Some(580), true), None);
         assert_eq!(old_nvidia_driver_warning(None, false), None);
     }
@@ -2243,7 +2411,7 @@ mod tests {
         for &(name, value) in overrides {
             let vars = [(WAYLAND_DISPLAY, "wayland-0"), (name, value)];
             let expected = plan_on_host(&vars, WEBKIT_BUNDLED, true, true);
-            // A recorded crash does count for FORCE_DMABUF on Wayland (tested above).
+            // A recorded crash does count for FORCE_DMABUF on Wayland.
             let flag = name != FORCE_DMABUF;
             for setting in [GpuRendering::Auto, GpuRendering::On, GpuRendering::Off] {
                 assert_eq!(
@@ -2282,7 +2450,6 @@ mod tests {
                     .map(|(_, v)| OsString::from(v))
             };
             assert_eq!(env_override(&env), None, "{name}");
-            // An earlier Off launch relaunched under Auto re-decides as Auto.
             assert_eq!(
                 plan_with_setting(&vars, WEBKIT_2_54, true, true, GpuInputs::default()),
                 RenderingPlan::Gpu {
@@ -2325,6 +2492,308 @@ mod tests {
         }
     }
 
+    fn env_after(vars: &[(&str, &str)], plan: &RenderingPlan) -> Vec<(String, String)> {
+        let claimed = vars
+            .iter()
+            .find(|(key, _)| *key == APPLIED_WORKAROUND)
+            .map(|(_, value)| value.split(',').collect::<Vec<_>>())
+            .unwrap_or_default();
+        let mut env: Vec<(String, String)> = vars
+            .iter()
+            .filter(|(key, _)| *key != APPLIED_WORKAROUND && !claimed.contains(key))
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+        let set: &[&str] = match plan {
+            RenderingPlan::Apply(workaround, _) => workaround.variables(),
+            RenderingPlan::Gpu {
+                force_dmabuf: true, ..
+            } => &[FORCE_DMABUF],
+            _ => &[],
+        };
+        for name in set {
+            env.retain(|(key, _)| key != name);
+            env.push((name.to_string(), "1".to_string()));
+        }
+        env
+    }
+
+    fn cpu_painting_on(
+        vars: &[(&str, &str)],
+        webkit_version: (u32, u32, u32),
+        nvidia: bool,
+        inputs: GpuInputs,
+    ) -> bool {
+        let plan = plan_with_setting(vars, webkit_version, true, nvidia, inputs);
+        let env = env_after(vars, &plan);
+        paints_on_cpu(
+            |name| {
+                env.iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| OsString::from(value))
+            },
+            webkit_version,
+            inputs,
+            || true,
+        )
+    }
+
+    #[test]
+    fn the_legacy_compositor_is_every_webkitgtk_before_2_54_whatever_paints() {
+        // 2.54 forced onto the CPU still composites with Skia, so cpu_painting is not the test.
+        assert!(legacy_compositor((2, 52, 6)));
+        assert!(legacy_compositor((2, 53, 92)));
+        assert!(!legacy_compositor((2, 54, 0)));
+        assert!(!legacy_compositor((2, 54, 2)));
+        assert!(!legacy_compositor((3, 0, 0)));
+    }
+
+    #[test]
+    fn cpu_painting_is_false_only_with_skia_on_the_gpu_path_kept() {
+        let hosts = [
+            ("wayland", WAYLAND_HOST),
+            ("x11", X11_HOST),
+            ("appimage-wayland", APPIMAGE_WAYLAND_HOST),
+        ];
+        let versions = [
+            MODERN_WEBKIT,
+            (2, 45, 90),
+            (2, 46, 0),
+            WEBKIT_BUNDLED,
+            (2, 52, 3),
+            WEBKIT_2_53,
+            WEBKIT_2_54,
+        ];
+        for version in versions {
+            for (name, vars) in hosts {
+                for nvidia in [false, true] {
+                    for setting in [GpuRendering::Auto, GpuRendering::On, GpuRendering::Off] {
+                        for flag in [false, true] {
+                            // Cairo, before 2.46, rasterizes on the CPU whatever composites.
+                            let cairo = version < (2, 46, 0);
+                            let expected = if cairo || flag || setting == GpuRendering::Off {
+                                true
+                            } else {
+                                match (setting, nvidia, name) {
+                                    // These helpers model driver 580, where On keeps the X11 compositing fallback.
+                                    (GpuRendering::On, true, "x11") => true,
+                                    (GpuRendering::Auto, true, "x11") => true,
+                                    (GpuRendering::Auto, false, "appimage-wayland") => true,
+                                    (GpuRendering::Auto, true, _) => {
+                                        version < NVIDIA_WAYLAND_GPU_MIN_VERSION
+                                    }
+                                    _ => false,
+                                }
+                            };
+                            assert_eq!(
+                                cpu_painting_on(vars, version, nvidia, gpu(setting, flag)),
+                                expected,
+                                "{version:?} {name} nvidia={nvidia} {setting:?} flag={flag}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cpu_shadows_follow_the_nvidia_x11_driver_gate() {
+        for version in [
+            WEBKIT_BUNDLED,
+            (2, 52, 6),
+            (2, 54, 0),
+            (2, 54, 1),
+            WEBKIT_2_54,
+        ] {
+            for branch in [0, 580, 589, 590, 595, 615] {
+                for setting in [GpuRendering::Auto, GpuRendering::On, GpuRendering::Off] {
+                    let inputs = gpu(setting, false);
+                    let plan =
+                        plan_with_setting_on_branch(X11_HOST, version, true, Some(branch), inputs);
+                    let env = env_after(X11_HOST, &plan);
+                    let cpu_painting = paints_on_cpu(
+                        |name| {
+                            env.iter()
+                                .find(|(key, _)| key == name)
+                                .map(|(_, value)| OsString::from(value))
+                        },
+                        version,
+                        inputs,
+                        || true,
+                    );
+                    assert_eq!(
+                        cpu_painting,
+                        branch < 590 || setting == GpuRendering::Off,
+                        "WebKit {version:?}, NVIDIA {branch}, {setting:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cpu_painting_follows_an_operators_variables() {
+        let auto = GpuInputs::default();
+        let on_wayland = |extra: &[(&'static str, &'static str)]| {
+            let mut vars = WAYLAND_HOST.to_vec();
+            vars.extend_from_slice(extra);
+            vars
+        };
+        for (extra, nvidia, expected) in [
+            (vec![(DISABLE_DMABUF, "1")], false, true),
+            (vec![(DISABLE_DMABUF, "")], false, true),
+            (vec![(DISABLE_DMABUF, "0")], false, false),
+            (vec![(DISABLE_COMPOSITING, "1")], false, true),
+            (vec![(DISABLE_COMPOSITING, "")], false, false),
+            (vec![(DISABLE_COMPOSITING, "0")], false, false),
+            // SHM is still GPU painting from 2.54.
+            (vec![(FORCE_SHARED_MEMORY, "1")], false, false),
+            (vec![(SKIA_CPU_RENDERING, "1")], false, true),
+            (vec![(SKIA_CPU_RENDERING, "0")], false, false),
+            (vec![(FORCE_DMABUF, "1")], true, false),
+            (vec![(FORCE_DMABUF, "0")], true, false),
+            (vec![], true, false),
+        ] {
+            assert_eq!(
+                cpu_painting_on(&on_wayland(&extra), WEBKIT_2_54, nvidia, auto),
+                expected,
+                "{extra:?} nvidia={nvidia}"
+            );
+        }
+        assert!(cpu_painting_on(
+            &on_wayland(&[(FORCE_DMABUF, "1")]),
+            WEBKIT_2_54,
+            true,
+            gpu(GpuRendering::Auto, true)
+        ));
+        let relaunch = on_wayland(&[(DISABLE_DMABUF, "1"), (APPLIED_WORKAROUND, DISABLE_DMABUF)]);
+        assert!(!cpu_painting_on(&relaunch, WEBKIT_2_54, false, auto));
+    }
+
+    #[test]
+    fn below_2_54_the_gpu_look_needs_hardware_gl_evidence() {
+        let env = |_: &str| None;
+        for (version, without_evidence) in [
+            (WEBKIT_BUNDLED, true),
+            ((2, 52, 6), true),
+            (WEBKIT_2_53, true),
+            ((2, 54, 0), false),
+            (WEBKIT_2_54, false),
+        ] {
+            assert!(!paints_on_cpu(env, version, GpuInputs::default(), || true));
+            assert_eq!(
+                paints_on_cpu(env, version, GpuInputs::default(), || false),
+                without_evidence,
+                "{version:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_hardware_check_runs_only_when_it_decides() {
+        let unused = || -> bool { panic!("hardware_gl ran without deciding anything") };
+        let none = |_: &str| None;
+        let skia_cpu = |name: &str| (name == SKIA_CPU_RENDERING).then(|| OsString::from("1"));
+        let off = gpu(GpuRendering::Off, false);
+        assert!(paints_on_cpu(none, WEBKIT_BUNDLED, off, unused));
+        assert!(paints_on_cpu(
+            none,
+            WEBKIT_BUNDLED,
+            gpu(GpuRendering::Auto, true),
+            unused
+        ));
+        assert!(paints_on_cpu(
+            none,
+            MODERN_WEBKIT,
+            GpuInputs::default(),
+            unused
+        ));
+        assert!(paints_on_cpu(
+            skia_cpu,
+            WEBKIT_BUNDLED,
+            GpuInputs::default(),
+            unused
+        ));
+        assert!(!paints_on_cpu(
+            none,
+            WEBKIT_2_54,
+            GpuInputs::default(),
+            unused
+        ));
+    }
+
+    #[test]
+    fn hardware_gl_needs_a_loadable_vendor_with_its_devices() {
+        let root = tempfile::tempdir().unwrap();
+        let path = |rel: &str| root.path().join(rel);
+        let (dev, class, vendors) = (path("dev"), path("class"), path("vendors"));
+        for dir in [&dev.join("dri"), &class, &vendors] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let touch = |rel: &str| std::fs::write(dev.join(rel), "").unwrap();
+        let remove = |rel: &str| std::fs::remove_file(dev.join(rel)).unwrap();
+        let node = |name: &str, driver: &str| {
+            let device = class.join(name).join("device");
+            std::fs::create_dir_all(&device).unwrap();
+            let target = format!("../../../bus/pci/drivers/{driver}");
+            std::os::unix::fs::symlink(target, device.join("driver")).unwrap();
+        };
+        let vendor = |file: &str, library: &str| {
+            let json = format!(
+                r#"{{"file_format_version": "1.0.0", "ICD": {{"library_path": "{library}"}}}}"#
+            );
+            std::fs::write(vendors.join(file), json).unwrap();
+        };
+        let available = || hardware_gl_available(|_| None, &dev, &class, &[&vendors]);
+
+        // NVIDIA needs nvidiactl, an nvidiaN and its vendor, but no render node.
+        vendor("10_nvidia.json", "libEGL_nvidia.so.0");
+        node("renderD128", "nvidia");
+        touch("dri/renderD128");
+        assert!(!available(), "a render node alone: llvmpipe");
+        touch("nvidia1");
+        assert!(!available(), "nvidiaN without nvidiactl: llvmpipe");
+        touch("nvidiactl");
+        assert!(available());
+        remove("dri/renderD128");
+        assert!(available(), "NVIDIA's EGL renders with /dev/dri hidden");
+        remove("nvidia1");
+        touch("nvidia-modeset");
+        assert!(!available(), "nvidia-modeset is not a GPU");
+        touch("nvidia0");
+        assert!(available());
+        for name in GL_SELECTION_OVERRIDES {
+            let env = |key: &str| (key == *name).then(|| OsString::from("1"));
+            assert!(
+                !hardware_gl_available(env, &dev, &class, &[&vendors]),
+                "{name}"
+            );
+        }
+        // Without NVIDIA's vendor, glvnd falls back to Mesa's llvmpipe.
+        std::fs::remove_file(vendors.join("10_nvidia.json")).unwrap();
+        vendor("50_mesa.json", "libEGL_mesa.so.0");
+        assert!(!available());
+
+        node("card0", "i915");
+        touch("dri/card0");
+        assert!(!available(), "a primary node is not a render node");
+        node("renderD129", "virtio_gpu");
+        touch("dri/renderD129");
+        assert!(
+            !available(),
+            "a virtual GPU may be llvmpipe behind its render node"
+        );
+        node("renderD130", "amdgpu");
+        assert!(!available(), "/dev/dri lacks the node");
+        touch("dri/renderD130");
+        assert!(available());
+        std::fs::remove_file(vendors.join("50_mesa.json")).unwrap();
+        std::fs::write(vendors.join("broken.json"), "{").unwrap();
+        assert!(!available(), "Mesa's GPU without Mesa's vendor");
+        vendor("50_mesa.json", "/usr/lib/x86_64-linux-gnu/libEGL_mesa.so.0");
+        assert!(available());
+    }
+
     #[test]
     fn only_a_gpu_path_on_wayland_asks_for_supervision() {
         let decision = |gpu_path: Option<&'static str>, wayland_session: bool| RendererDecision {
@@ -2334,6 +2803,8 @@ mod tests {
             webkit_version: WEBKIT_2_54,
             wayland_session,
             nvidia_driver_branch: None,
+            hardware_gl: None,
+            cpu_painting: false,
         };
         assert!(decision(Some(GPU_ON_REASON), true).wants_supervision());
         assert!(!decision(Some(GPU_ON_REASON), false).wants_supervision());
@@ -2353,7 +2824,6 @@ mod tests {
             plan(&vars),
             RenderingPlan::Apply(RenderingWorkaround::ForceSharedMemory, WAYLAND_REASON)
         );
-        // Bundled keeps the AppImage switch.
         assert_eq!(
             plan(&vars[..2]),
             RenderingPlan::Apply(RenderingWorkaround::DisableDmabuf, WAYLAND_REASON)
@@ -2385,5 +2855,52 @@ mod tests {
             ),
             RenderingPlan::PreserveEnvironment
         );
+    }
+
+    #[test]
+    fn smooth_scrolling_is_off_only_without_compositing() {
+        let off = |value: &str| Some(OsString::from(value));
+        assert!(smooth_scrolling_with(false, None));
+        assert!(smooth_scrolling_with(false, off("0").as_deref()));
+        assert!(smooth_scrolling_with(false, off("").as_deref()));
+        assert!(!smooth_scrolling_with(true, None));
+        for value in ["1", "00", "false"] {
+            assert!(
+                !smooth_scrolling_with(false, off(value).as_deref()),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_memory_pressure_monitor_is_off_only_on_the_affected_webkit() {
+        for (version, expected) in [
+            (WEBKIT_BUNDLED, MemoryPressureMonitor::WebKitDefault),
+            ((2, 52, 3), MemoryPressureMonitor::WebKitDefault),
+            (WEBKIT_2_53, MemoryPressureMonitor::WebKitDefault),
+            ((2, 54, 0), MemoryPressureMonitor::Disabled),
+            (WEBKIT_2_54, MemoryPressureMonitor::Disabled),
+            ((2, 54, 4), MemoryPressureMonitor::Disabled),
+            ((2, 55, 0), MemoryPressureMonitor::Disabled),
+            ((2, 55, 1), MemoryPressureMonitor::WebKitDefault),
+            ((2, 56, 0), MemoryPressureMonitor::WebKitDefault),
+        ] {
+            assert_eq!(
+                memory_pressure_monitor_plan(false, version),
+                expected,
+                "{version:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_operators_memory_pressure_value_stands_on_every_webkit() {
+        for version in [WEBKIT_BUNDLED, WEBKIT_2_54, (2, 56, 0)] {
+            assert_eq!(
+                memory_pressure_monitor_plan(true, version),
+                MemoryPressureMonitor::Operator,
+                "{version:?}"
+            );
+        }
     }
 }

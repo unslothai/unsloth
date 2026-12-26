@@ -5,10 +5,6 @@ export type ModelLoadRunToken = {
   attemptId: number;
 };
 
-/**
- * Async load callbacks may finish after a replacement run has started. Only
- * the run that still owns the slot may update or clear shared loading state.
- */
 export function ownsModelLoadRun(
   active: ModelLoadRunToken | null,
   candidate: ModelLoadRunToken,

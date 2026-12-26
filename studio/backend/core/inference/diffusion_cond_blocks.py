@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 Klein Base conditioning blocks run once per render, bit-identical; cache cleared at start
-and end of each pipeline call; installed only on matching diffusers forward hash, else stock;
-UNSLOTH_DIFFUSION_COND_BLOCKS=0 disables. Offloaded (CUDA): computed inside the hooked forward,
-UNSLOTH_DIFFUSION_OFFLOAD_COND_CACHE=0 keeps stock. Modulation heads project one row per sample,
-not per token (any FLUX.3), UNSLOTH_DIFFUSION_FLUX3_COMPACT_MOD=0 restores per-token rows. With reference
-images the joint blocks take one row per span (image, references) instead of a per-token copy, bit-identical;
-UNSLOTH_DIFFUSION_FLUX3_SPAN_MOD=0 restores the per-token rows"""
+"""FLUX.3 Klein Base: conditioning blocks may run once per render, and guided steps may share the image prefix."""
 
 from __future__ import annotations
 
@@ -18,11 +12,18 @@ import weakref
 from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 COND_BLOCKS_ENV = "UNSLOTH_DIFFUSION_COND_BLOCKS"
 OFFLOAD_COND_ENV = "UNSLOTH_DIFFUSION_OFFLOAD_COND_CACHE"
 COMPACT_MOD_ENV = "UNSLOTH_DIFFUSION_FLUX3_COMPACT_MOD"
 SPAN_MOD_ENV = "UNSLOTH_DIFFUSION_FLUX3_SPAN_MOD"
+TEXT_COND_ENV = "UNSLOTH_DIFFUSION_FLUX3_TEXT_COND_CACHE"
+IMAGE_PREFIX_ENV = "UNSLOTH_DIFFUSION_FLUX3_IMAGE_PREFIX"
+COND_RESIDENT_LAST_ENV = "UNSLOTH_DIFFUSION_FLUX3_COND_RESIDENT_LAST"
+PREFIX_KWARG = "unsloth_prefix"
+_PREFIX_ATTR = "_unsloth_prefix_entry"
+_GUIDED_ATTR = "_unsloth_prefix_guided"
 SPAN_KWARG = "unsloth_cond_mod"
 SPAN_LEN_KWARG = "unsloth_cond_span"
 COND_KWARG = "unsloth_cond"
@@ -30,15 +31,14 @@ _COMPACT_ATTR = "_unsloth_compact_mod"
 _SPAN_ATTR = "_unsloth_span_mod"
 _OFFLOADED_ATTR = "_unsloth_cond_offloaded"
 
-# sha256[:16] of inspect.getsource(Flux3Transformer2DModel.forward) the replacement mirrors (d42ebf9c and 0.42.1).
+# sha256[:16] of the Flux3Transformer2DModel.forward source mirrored here (diffusers d42ebf9c, 0.42.1).
 _FLUX3_FORWARD_SHA = frozenset({"f2f7c836416cfd58"})
 # Same, for Flux3SingleTransformerBlock.forward (the span-modulated joint block mirrors it).
 _FLUX3_SINGLE_SHA = frozenset({"92269bb072da8335"})
 
 _PATCHED: dict[type, Any] = {}
 _PATCHED_SINGLE: dict[type, Any] = {}
-# (attention output, MLP output) of a joint block on its combined input, bit-identical to ``self.attn`` / ``self.ff``,
-# or None for the modules: set by diffusion_flux_convrot_fused (one shared int8 ConvRot quant) while installed.
+# Returns a joint block's (attention, MLP) output or None; diffusion_flux_convrot_fused sets it.
 JOINT_ATTN_FF: Any = None
 
 
@@ -56,6 +56,26 @@ def offload_cache_enabled() -> bool:
 
 def compact_enabled() -> bool:
     return _switch(COMPACT_MOD_ENV)
+
+
+def text_cond_enabled() -> bool:
+    return _switch(TEXT_COND_ENV)
+
+
+def image_prefix_enabled() -> bool:
+    return _switch(IMAGE_PREFIX_ENV)
+
+
+def _text_only(module: Any, offloaded: Optional[bool] = None) -> bool:
+    """Whether to cache the text stream (no reference images); env switches, incl. the offload one, can disable it."""
+    flag = module.__dict__.get("_unsloth_cond_text_only")
+    if flag is not None:
+        return bool(flag)
+    if not text_cond_enabled():
+        return False
+    if offloaded is None:
+        offloaded = _offloaded_now(module)
+    return not offloaded or offload_cache_enabled()
 
 
 def span_enabled() -> bool:
@@ -92,7 +112,7 @@ class _Entry:
 
 
 def _offloaded(module: Any) -> Optional[str]:
-    """Why ``module`` is offloaded (None: resident); its conditioning then runs only inside the hooked forward."""
+    """Returns why module is offloaded, or None when resident."""
     for name, sub in module.named_modules():
         if getattr(sub, "_hf_hook", None) is not None:
             return f"{name or '<root>'} carries an accelerate hook"
@@ -101,6 +121,38 @@ def _offloaded(module: Any) -> Optional[str]:
         if any("offload" in str(k).lower() for k in hooks):
             return f"{name or '<root>'} is group offloaded"
     return None
+
+
+_RESIDENT_ATTR = "_unsloth_cond_all_resident"
+
+
+def _offloaded_now(module: Any) -> bool:
+    """A block-offloaded denoiser whose every group is resident runs the resident path."""
+    return bool(module.__dict__.get(_OFFLOADED_ATTR)) and not _groups_all_resident(module)
+
+
+def _groups_all_resident(module: Any) -> bool:
+    """A block-offloaded denoiser with all groups on device acts as resident; cached per epoch, as groups can move."""
+    try:
+        from .diffusion_offload_prefetch import placement_epoch
+        epoch = placement_epoch()
+    except Exception:  # noqa: BLE001 - no epoch to key on: read it now
+        epoch = None
+    held = module.__dict__.get(_RESIDENT_ATTR)
+    if epoch is not None and held is not None and held[0] == epoch:
+        return held[1]
+    ok = False
+    try:
+        from .diffusion_memory import _offload_groups
+
+        groups = _offload_groups(module)
+        ok = bool(groups) and all(getattr(g, "_unsloth_resident", False) for g in groups)
+        if ok:
+            ok = not any(getattr(sub, "_hf_hook", None) is not None for sub in module.modules())
+    except Exception:  # noqa: BLE001 - unknown layout: keep the per-call prefix
+        ok = False
+    module.__dict__[_RESIDENT_ATTR] = (epoch, ok)
+    return ok
 
 
 def _fixed_prefetch_chain(module: Any) -> Optional[str]:
@@ -136,8 +188,7 @@ def flux3_conditioning(
     compact: bool = False,
     target_temb: Any = None,
 ) -> dict:
-    """The conditioning part of ``Flux3Transformer2DModel.forward``, op for op. ``compact``: one modulation row per
-    sample (every token of a mode shares its timestep), broadcast by the blocks."""
+    """Mirrors the conditioning part of Flux3Transformer2DModel.forward; compact: one modulation row per sample."""
     import torch
     import torch.nn.functional as F
 
@@ -186,6 +237,39 @@ def flux3_conditioning(
     return out
 
 
+def flux3_image_prefix(
+    module: Any, *, hidden_states: Any, timestep: Any, img_ids: Any, compact: bool
+) -> dict:
+    """Mirrors the stock image half before the joint blocks; depends only on latents, timestep and img_ids."""
+    import torch.nn.functional as F
+
+    batch_size, image_seq_len = hidden_states.shape[:2]
+    dtype = hidden_states.dtype
+    image_temb = module.time_proj(timestep.to(dtype) * 1000)
+    image_temb = module.timestep_embedder(image_temb.to(dtype))[:, None, :]
+    if not compact:
+        image_temb = image_temb.expand(batch_size, image_seq_len, -1)
+    image_temb_act = F.silu(image_temb)
+    image_early_mod = module.early_stream_modulations["image"](image_temb_act)
+    image_single_mod = module.single_stream_modulations["image"](image_temb_act)
+    image_states = module.x_embedders["image"](hidden_states)
+    image_cos, image_sin = module.pos_embed(img_ids)
+    for block in module.mode_blocks["image"]:
+        image_states = block(image_states, image_early_mod, (image_cos, image_sin))
+    return {
+        "image_temb": image_temb,
+        "image_single_mod": image_single_mod,
+        "image_states": image_states,
+        "image_cos": image_cos,
+        "image_sin": image_sin,
+    }
+
+
+def _prefix_fits(prefix: Any, hidden_states: Any) -> bool:
+    states = prefix.get("image_states") if isinstance(prefix, dict) else None
+    return states is not None and tuple(states.shape[:2]) == tuple(hidden_states.shape[:2])
+
+
 def _compact_call(module: Any, attention_kwargs: Any) -> bool:
     """Inference without a per-call LoRA scale (stock ``apply_lora_scale`` handles it)."""
     import torch
@@ -196,8 +280,7 @@ def _compact_call(module: Any, attention_kwargs: Any) -> bool:
 
 
 class Pending:
-    """An offloaded miss passed as ``unsloth_cond``: a non-tensor, so a CUDA graph runs this call eager and a CFG
-    router records no template from it (``pending``)."""
+    """Offloaded cache miss; a non-tensor, so a CUDA graph runs it eager and a CFG router records no template."""
 
     __slots__ = ("key", "sources")
     pending = True
@@ -210,7 +293,7 @@ class Pending:
 def _claim_pending(
     module: Any, hidden_states: Any, pending: Pending, sources: tuple
 ) -> Optional[dict]:
-    """Offloaded miss: compute and cache inside the hooked forward, only for the exact call it was recorded for."""
+    """Computes inside the hooked forward, only for the exact call it was recorded for."""
     import torch
 
     key, recorded = pending.key, pending.sources
@@ -250,8 +333,9 @@ def _flux3_cached_forward(
     attention_kwargs: Optional[dict] = None,
     return_dict: bool = True,
     unsloth_cond: Optional[dict] = None,
+    unsloth_prefix: Optional[dict] = None,
 ) -> Any:
-    """Stock forward op for op, with precomputed ``unsloth_cond`` and / or compact modulation; else stock."""
+    """Mirrors the stock forward op for op."""
     if isinstance(unsloth_cond, Pending):
         unsloth_cond = _claim_pending(
             self,
@@ -281,8 +365,16 @@ def _flux3_cached_forward(
     dtype = hidden_states.dtype
     compact = bool(self.__dict__.get(_COMPACT_ATTR))
 
-    image_temb = self.time_proj(timestep.to(dtype) * 1000)
-    image_temb = self.timestep_embedder(image_temb.to(dtype))[:, None, :]
+    if (
+        unsloth_cond is not None
+        and unsloth_prefix is not None
+        and _prefix_fits(unsloth_prefix, hidden_states)
+    ):
+        prefix = unsloth_prefix
+    else:
+        prefix = None
+        image_temb = self.time_proj(timestep.to(dtype) * 1000)
+        image_temb = self.timestep_embedder(image_temb.to(dtype))[:, None, :]
     if unsloth_cond is not None:
         if target_timestep is not None or bool(self.config.flow_map):
             raise ValueError(
@@ -314,26 +406,29 @@ def _flux3_cached_forward(
             compact = True,
             target_temb = target_temb,
         )
-        if (
-            not torch.compiler.is_compiling()
-        ):  # a module int Dynamo would guard on: one recompile per call
+        if not _thread_compiling():  # a module int Dynamo would guard on: one recompile per call
             _stats(self)["compact"] = _stats(self).get("compact", 0) + 1
-    if not compact:
-        image_temb = image_temb.expand(batch_size, image_seq_len, -1)
-
     encoder_hidden_states = unsloth_cond["txt_states"]
     txt_single_mod = unsloth_cond["txt_single_mod"]
     txt_rotary_emb = (unsloth_cond["txt_cos"], unsloth_cond["txt_sin"])
 
-    image_temb_act = F.silu(image_temb)
-    image_early_mod = self.early_stream_modulations["image"](image_temb_act)
-    image_single_mod = self.single_stream_modulations["image"](image_temb_act)
-    hidden_states = self.x_embedders["image"](hidden_states)
-    image_rotary_emb = self.pos_embed(img_ids)
+    if prefix is not None:
+        image_temb = prefix["image_temb"]
+        image_single_mod = prefix["image_single_mod"]
+        hidden_states = prefix["image_states"]
+        image_rotary_emb = (prefix["image_cos"], prefix["image_sin"])
+    else:
+        if not compact:
+            image_temb = image_temb.expand(batch_size, image_seq_len, -1)
+        image_temb_act = F.silu(image_temb)
+        image_early_mod = self.early_stream_modulations["image"](image_temb_act)
+        image_single_mod = self.single_stream_modulations["image"](image_temb_act)
+        hidden_states = self.x_embedders["image"](hidden_states)
+        image_rotary_emb = self.pos_embed(img_ids)
+        for block in self.mode_blocks["image"]:
+            hidden_states = block(hidden_states, image_early_mod, image_rotary_emb)
 
     has_cond = "cond_states" in unsloth_cond
-    for block in self.mode_blocks["image"]:
-        hidden_states = block(hidden_states, image_early_mod, image_rotary_emb)
 
     block_kwargs: dict = {}
     if has_cond:
@@ -346,7 +441,7 @@ def _flux3_cached_forward(
             and image_single_mod.shape[1] == 1
             and cond_single_mod.shape[1] == 1
         ):
-            # one row per span; the span length rides on a storage-free tensor so block graphs can copy every input
+            # The span length rides on a storage-free tensor so block graphs can copy every input.
             content_mod = image_single_mod
             block_kwargs[SPAN_KWARG] = cond_single_mod
             block_kwargs[SPAN_LEN_KWARG] = cond_states.new_empty((cond_states.shape[1], 0))
@@ -400,8 +495,7 @@ def _flux3_span_single_forward(
     unsloth_cond_mod: Any = None,
     unsloth_cond_span: Any = None,
 ) -> Any:
-    """Stock joint block, op for op, with one ``[B, 1, 3D]`` modulation row per span: ``temb_mod`` (image),
-    ``unsloth_cond_mod`` (reference, length = ``unsloth_cond_span``'s ``[reference_tokens, 0]`` shape)."""
+    """Stock joint block op for op, with one [B, 1, 3D] modulation row per span (image, reference)."""
     if unsloth_cond_mod is None or unsloth_cond_span is None:
         return _stock_single_forward(self)(
             self,
@@ -459,7 +553,7 @@ def _stock_single_forward(module: Any) -> Any:
 
 
 def patch_single_class(cls: type) -> Optional[str]:
-    """Install the span-aware joint block forward on ``cls`` (at load, before compile or a hook binds it)."""
+    """Call at load, before compile or a hook binds the forward."""
     if any(c in _PATCHED_SINGLE for c in cls.__mro__):
         return None
     sha = _forward_sha(cls)
@@ -471,7 +565,7 @@ def patch_single_class(cls: type) -> Optional[str]:
 
 
 def _span_ready(transformer: Any) -> Optional[str]:
-    """None when every joint block runs the span-aware forward; else why the per-token rows stay."""
+    """Returns None when every joint block is span-aware, else the reason."""
     blocks = list(getattr(transformer, "single_transformer_blocks", None) or ())
     if not blocks:
         return "no joint blocks"
@@ -493,14 +587,13 @@ def _stock_forward(module: Any) -> Any:
 
 
 def patch_class(cls: type) -> Optional[str]:
-    """Install the cached forward on ``cls`` (safe before a CUDA graph or compile binds it). None, else why."""
+    """Call before a CUDA graph or compile binds the forward; returns None or the reason."""
     if any(c in _PATCHED for c in cls.__mro__):
         return None
     sha = _forward_sha(cls)
     if sha not in _FLUX3_FORWARD_SHA:
         return f"diffusers forward changed (source {sha})"
-    # The stock forward carries apply_lora_scale; the replacement declines a per-call scale (the pre-hook passes no
-    # states then), so it needs no wrapper of its own and the scale is never applied twice.
+    # The replacement declines a per-call LoRA scale, so it needs no apply_lora_scale wrapper.
     _PATCHED[cls] = cls.forward
     cls.forward = _flux3_cached_forward
     return None
@@ -521,6 +614,82 @@ def _conditioning_blocks(module: Any, has_cond: bool) -> list:
     return blocks
 
 
+def resident_last_test(module: Any, device: Any) -> Optional[Any]:
+    if not _switch(COND_RESIDENT_LAST_ENV):
+        return None
+    flow = type(module).__name__ == "Flux3Transformer2DModel" and bool(
+        getattr(getattr(module, "config", None), "flow_map", False)
+    )
+    if flow:
+        from .diffusion_offload_prefetch import module_prefetcher, seed_group_order_enabled
+        if module_prefetcher(module) is None or not seed_group_order_enabled():
+            return None
+    elif _applies(module) is not None or not (
+        enabled() and text_cond_enabled() and offload_cache_enabled()
+    ):
+        return None
+    if (
+        type(module).forward is not _flux3_cached_forward
+        and _forward_sha(type(module)) not in _FLUX3_FORWARD_SHA
+    ):
+        return None
+    try:
+        import torch
+
+        if torch.device(device).type != "cuda" or is_rocm_torch(torch):
+            return None
+        blocks = module.mode_blocks["image_cond"] if flow else _conditioning_blocks(module, True)
+        inside = {id(m) for block in blocks for m in block.modules()}
+    except Exception:  # noqa: BLE001 - unknown layout: block order stands
+        return None
+    if not inside:
+        return None
+
+    def _test(group: Any) -> bool:
+        members = list(getattr(group, "modules", None) or ())
+        return bool(members) and all(id(m) in inside for m in members)
+
+    return _test
+
+
+def seed_klein_prefetch(module: Any, has_cond: bool) -> None:
+    if getattr(module, "_unsloth_resident_last", None) is None:
+        return
+    try:
+        from .diffusion_offload_prefetch import module_prefetcher, seed_group_order_enabled
+
+        pf = module_prefetcher(module)
+        if pf is None or pf.active or pf.ready or not seed_group_order_enabled():
+            return
+        live = {}
+        for group in pf.groups:
+            if not pf.owns(group):
+                continue
+            if len(group.modules) != 1 or id(group.modules[0]) in live:
+                return
+            live[id(group.modules[0])] = id(group)
+        if not live:
+            return
+        image = module.mode_blocks["image"]
+        refs = module.mode_blocks["image_cond"]
+        if not any(id(b) in live for b in refs):
+            return
+        # Compact modulation evaluates the reference stack before the image stack, stock after it.
+        middle = (refs, image) if module.__dict__.get(_COMPACT_ATTR) else (image, refs)
+        order = []
+        for blocks in (module.txt_mode_blocks, *middle, module.single_transformer_blocks):
+            for block in blocks:
+                gid = live.pop(id(block), None)
+                if gid is not None and (blocks is not refs or has_cond):
+                    order.append(gid)
+        if not live:
+            # Empty is significant: end() cannot learn an order from a fully resident text path.
+            pf.order = order
+            pf.seeded = True
+    except Exception:  # noqa: BLE001
+        return
+
+
 def _match_prefetch_order(module: Any, has_cond: bool, *, skipping: bool) -> None:
     """Keep the streamed prefetch on order when a hit skips (or a miss runs) the conditioning blocks."""
     from .diffusion_offload_prefetch import match_skipped_order
@@ -536,7 +705,7 @@ def _pre_hook(module: Any, args: tuple, kwargs: dict) -> Any:
     if args or kwargs.get(COND_KWARG) is not None or not module.__dict__.get("_unsloth_cond_live"):
         return None
     if (
-        torch.compiler.is_compiling()
+        _thread_compiling()
     ):  # a whole-model compile: identity cache and counters stay out of the graph
         return None
     if torch.is_grad_enabled() or kwargs.get("target_timestep") is not None:
@@ -554,12 +723,11 @@ def _pre_hook(module: Any, args: tuple, kwargs: dict) -> Any:
     iid = kwargs.get("image_cond_ids")
     if hidden_states is None or ehs is None or txt_ids is None or (ich is None) != (iid is None):
         return None
-    if ich is None and not module.__dict__.get("_unsloth_cond_text_only"):
-        # Text alone is ~0.6% of a 1024^2 step (noise on B200); the saving is the ~4k-token reference stream.
-        return None
     if hidden_states.is_cuda and torch.cuda.is_current_stream_capturing():
         return None
-    offloaded = bool(module.__dict__.get(_OFFLOADED_ATTR))
+    offloaded = _offloaded_now(module)
+    if ich is None and not _text_only(module, offloaded):
+        return None
     if offloaded and not _offload_device_ok(hidden_states):
         stats["skipped"] += 1
         stats["reason"] = (
@@ -601,7 +769,55 @@ def _pre_hook(module: Any, args: tuple, kwargs: dict) -> Any:
             _match_prefetch_order(module, ich is not None, skipping = True)
     new_kwargs = dict(kwargs)
     new_kwargs[COND_KWARG] = states
+    if not offloaded:
+        prefix = _step_prefix(module, kwargs, hidden_states, stats)
+        if prefix is not None:
+            new_kwargs[PREFIX_KWARG] = prefix
     return args, new_kwargs
+
+
+def _guided(module: Any) -> bool:
+    probe = module.__dict__.get(_GUIDED_ATTR)
+    if probe is None:
+        return False
+    try:
+        return bool(probe())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _version(t: Any) -> Optional[int]:
+    """None for inference tensors (no counter): then object identity alone ties the branches."""
+    try:
+        return int(t._version)
+    except RuntimeError:
+        return None
+
+
+def _step_prefix(module: Any, kwargs: dict, hidden_states: Any, stats: dict) -> Optional[dict]:
+    """The second branch reuses the prefix only if its inputs are the same unmodified objects."""
+    if not image_prefix_enabled() or not _guided(module):
+        return None
+    timestep = kwargs.get("timestep")
+    img_ids = kwargs.get("img_ids")
+    if timestep is None or img_ids is None:
+        return None
+    sources = (hidden_states, timestep, img_ids)
+    versions = tuple(_version(t) for t in sources)
+    held = module.__dict__.get(_PREFIX_ATTR)
+    if held is not None and held[1] == versions and held[0].matches(sources):
+        stats["prefix_hits"] = stats.get("prefix_hits", 0) + 1
+        return held[0].states
+    prefix = flux3_image_prefix(
+        module,
+        hidden_states = hidden_states,
+        timestep = timestep,
+        img_ids = img_ids,
+        compact = bool(module.__dict__.get(_COMPACT_ATTR)),
+    )
+    module.__dict__[_PREFIX_ATTR] = (_Entry(sources, prefix), versions)
+    stats["prefix_misses"] = stats.get("prefix_misses", 0) + 1
+    return prefix
 
 
 def _applies(transformer: Any) -> Optional[str]:
@@ -613,7 +829,7 @@ def _applies(transformer: Any) -> Optional[str]:
 
 
 def prepare(transformer: Any, logger: Any = None) -> bool:
-    """Call at load, before the speed layer binds the class forward. True when the conditioning cache can arm."""
+    """Call at load, before the speed layer binds the class forward."""
     cond_on = enabled()
     compact = compact_enabled()
     if transformer is None or not (cond_on or compact):
@@ -651,13 +867,17 @@ def prepare(transformer: Any, logger: Any = None) -> bool:
     return True
 
 
-def begin_render(transformer: Any, logger: Any = None) -> bool:
-    """Arm for one pipeline call. The pre-hook must stay LAST so it runs inside earlier hooks' scope (dynamic text
-    dims marks the text length dynamic for the compiled blocks)."""
+def begin_render(
+    transformer: Any,
+    logger: Any = None,
+    guided: Any = None,
+) -> bool:
+    """The pre-hook must stay last so it runs inside earlier hooks' scope."""
     if transformer is None:
         return False
     clear(transformer)
     transformer.__dict__["_unsloth_cond_live"] = False
+    transformer.__dict__[_GUIDED_ATTR] = guided
     if not enabled() or _applies(transformer) is not None:
         return False
     if (
@@ -698,6 +918,7 @@ def end_render(transformer: Any) -> None:
     if transformer is not None:
         clear(transformer)
         transformer.__dict__["_unsloth_cond_live"] = False
+        transformer.__dict__.pop(_GUIDED_ATTR, None)
 
 
 def clear(transformer: Any) -> None:
@@ -705,6 +926,7 @@ def clear(transformer: Any) -> None:
         cache = transformer.__dict__.get("_unsloth_cond_cache")
         if cache:
             cache.clear()
+        transformer.__dict__.pop(_PREFIX_ATTR, None)
 
 
 def status(transformer: Any) -> Optional[dict]:

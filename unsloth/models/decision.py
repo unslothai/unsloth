@@ -6,6 +6,7 @@ __all__ = [
     "DecisionTrainer",
 ]
 
+from .._lora_init_seed import seed_default_lora_init
 import contextlib
 import copy
 import dataclasses
@@ -24,13 +25,16 @@ from transformers import Trainer, TrainingArguments
 from transformers.training_args import ParallelMode
 
 from ._utils import (
+    _gpu_lacks_bf16,
     _mark_full_finetuning,
     apply_unsloth_gradient_checkpointing,
     is_bfloat16_supported,
 )
+from ._compute_device import compute_device
 from .loader_utils import is_distributed
 from ..device_type import xpu_keeps_explicit_bf16
 from ._decision_fast import compiled_encoder, pad_length
+from ._lean_lora import apply_lean_lora as _lean_lora, lean_lora_forward as _lean_lora_forward
 from ._decision_common import *  # noqa: F401,F403
 
 HEAD_LEARNING_RATE = 1e-4
@@ -38,9 +42,7 @@ HEAD_LEARNING_RATE = 1e-4
 CLEF_RECIPE = {}
 _PIXEL_KEYS = ("pixel_values", "pixel_values_videos")
 _DECISION_CONFIG = "unsloth_decision_config.json"
-# Copied byte for byte from the checkpoint a Clef fine-tune started from: Cloudflare's loader and
-# license, and the tokenizer / processor files, which transformers would otherwise rewrite (a
-# re-saved tokenizer_config.json trips transformers' "incorrect regex pattern" warning).
+# Copied byte for byte: transformers would rewrite the tokenizer / processor files.
 _CLEF_EXTRA_FILES = (
     "joint_schema_model.py",
     "LICENSE",
@@ -78,7 +80,7 @@ def _device():
 
 
 def _pin_device_map(kwargs) -> None:
-    """Without a caller's device_map, FastModel's planner may split the backbone over every visible GPU, but the decision head reads its embedding rows on one device. Pin the load to this process's device, its LOCAL_RANK under torchrun."""
+    """Without a caller's device_map, pin the load to one device: the decision head reads its embedding rows there."""
     if kwargs.get("device_map") is not None:
         return
     from .loader_utils import prepare_device_map
@@ -94,7 +96,11 @@ def _pin_device_map(kwargs) -> None:
 
 def _amp_dtype(device):
     if device.type in ("cuda", "xpu"):
-        return torch.bfloat16 if is_bfloat16_supported() else torch.float16
+        return (
+            torch.bfloat16
+            if is_bfloat16_supported() and not _gpu_lacks_bf16(device)
+            else torch.float16
+        )
     return None
 
 
@@ -107,7 +113,7 @@ def _no_cudnn_attention():
 
 
 def _gradient_checkpointing(model, use_gradient_checkpointing) -> None:
-    device = next(model.parameters()).device
+    device = compute_device(model)
     # Unsloth's offloaded checkpointing needs an accelerator, and its re-entrant backward breaks DDP (#3713).
     if use_gradient_checkpointing == "unsloth" and (device.type == "cpu" or is_distributed()):
         use_gradient_checkpointing = True
@@ -124,44 +130,6 @@ def _gradient_checkpointing(model, use_gradient_checkpointing) -> None:
         model.encoder.gradient_checkpointing_disable()
 
 
-def _lean_lora_forward(self, x, *args, **kwargs):
-    adapter = self._unsloth_adapter
-    if (
-        self.disable_adapters
-        or self.merged
-        or args
-        or kwargs
-        or (
-            not torch.is_autocast_enabled(x.device.type)
-            and x.dtype != self.lora_A[adapter].weight.dtype
-        )
-    ):
-        return self._unsloth_peft_forward(x, *args, **kwargs)
-    # PEFT math without per-call checks, the fp32 round trip of x, and the scale-1 multiply.
-    lora = self.lora_B[adapter](self.lora_A[adapter](x))
-    scaling = self.scaling[adapter]
-    return self.base_layer(x) + (lora if scaling == 1 else lora * scaling)
-
-
-def _lean_lora(encoder) -> None:
-    # Plain LoRA (one adapter, no dropout, DoRA or other variant) skips PEFT's per-call checks and casts.
-    from peft.tuners.lora.layer import Linear
-
-    # Unsloth's compiler (a FastModel load earlier in this process) already gave PEFT a compiled forward.
-    if Linear.forward.__name__ == "unsloth_forward":
-        return
-    for module in encoder.modules():
-        if type(module) is not Linear or len(module.lora_A) != 1 or module.lora_variant:
-            continue
-        adapter = next(iter(module.lora_A))
-        if not isinstance(module.lora_dropout[adapter], torch.nn.Identity):
-            continue
-        # Bound methods, so the deepcopy that merges for saving rebinds them to the copy.
-        module._unsloth_adapter = adapter
-        module._unsloth_peft_forward = module.forward
-        module.forward = types.MethodType(_lean_lora_forward, module)
-
-
 def _soft_cross_entropy(logits, target, mask):
     logits = logits.float().masked_fill(~mask, -1e4)
     return -(target * torch.log_softmax(logits, -1)).sum(-1).mean()
@@ -175,9 +143,9 @@ def _decision_loss(
     label_smoothing = 0.0,
     brier_weight = 0.0,
     ordinal_weight = 0.0,
+    ordinal_normalizer = None,
 ):
-    # Cloudflare's Clef recipe: label-smoothed cross entropy, a Brier term for calibration, and
-    # partial credit on score questions (expected distance from the gold level).
+    # Cloudflare's Clef recipe: label smoothing, Brier term, ordinal partial credit.
     if not (label_smoothing or brier_weight or ordinal_weight):
         return _soft_cross_entropy(logits, target, mask)
     log_p = torch.log_softmax(logits.float().masked_fill(~mask, -1e4), -1)
@@ -194,7 +162,9 @@ def _decision_loss(
         distance = (levels[:, None] - levels[None, :]).abs()
         span = (mask.sum(-1) - 1).clamp(min = 1).to(p.dtype)
         expected = torch.einsum("ri,ij,rj->r", p, distance, target) / span
-        loss = loss + ordinal_weight * (expected * ordinal).sum() / ordinal.sum()
+        if ordinal_normalizer is None:
+            ordinal_normalizer = ordinal.sum()
+        loss = loss + ordinal_weight * (expected * ordinal).sum() / ordinal_normalizer
     return loss
 
 
@@ -224,9 +194,6 @@ class DecisionDataCollator:
 
 
 class ClefDataCollator:
-    # One row per record: every question of the record is scored jointly, as Clef serves them.
-    # permute_fields re-encodes each training record with its fields shuffled, as Cloudflare's
-    # training data permutes field order; evaluation always keeps the dataset's order.
     def __init__(
         self,
         pad_token_id: int,
@@ -364,53 +331,15 @@ class ClefDecisionModel(torch.nn.Module):
         return padded, None
 
 
-class _TokenIds:
-    __slots__ = ("input_ids",)
-
-    def __init__(self, input_ids):
-        self.input_ids = input_ids
-
-
-class _MemoTokenizer:
-    """encode_record tokenizes ~70 short, mostly repeated strings per row one call at a time.
-    Shared token ints stop every stored id from holding its own int object."""
-
-    MAX_CACHED_CHARS = 512
-    MAX_ENTRIES = 16384
-
-    def __init__(self, tokenizer):
-        self.tokenizer = tokenizer
-        self.cache, self.ints = {}, {}
-
-    def __call__(
-        self,
-        text,
-        add_special_tokens = True,
-        **kwargs,
-    ):
-        if add_special_tokens or kwargs or not isinstance(text, str):
-            return self.tokenizer(text, add_special_tokens = add_special_tokens, **kwargs)
-        ids = self.cache.get(text)
-        if ids is None:
-            raw = self.tokenizer(text, add_special_tokens = False).input_ids
-            ids = tuple(map(self.ints.setdefault, raw, raw))
-            if len(text) <= self.MAX_CACHED_CHARS:
-                if len(self.cache) >= self.MAX_ENTRIES:
-                    self.cache.clear()
-                self.cache[text] = ids
-        # A fresh list every call: encode_record extends the first one it gets.
-        return _TokenIds(list(ids))
-
-
 def _clef_items(rows, tokenizer, max_len, validate, report, skip) -> list:
     from .clef import QUESTION_TYPES as CLEF_TYPES, encode_record, question_options
 
     processor = tokenizer if hasattr(tokenizer, "tokenizer") else None
     tokenizer = _MemoTokenizer(getattr(tokenizer, "tokenizer", tokenizer))
-    items = []
+    items, read, json_text = [], 0, 0
     for index, row in enumerate(rows):
         row = row if isinstance(row, dict) else {}
-        state = _parsed(row.get("state"))
+        state = row.get("state")
         questions = _parsed(row.get("questions"))
         gold = _parsed(row["gold"] if row.get("gold") is not None else row.get("answers"))
         if state is None or not isinstance(questions, dict) or not isinstance(gold, dict):
@@ -435,6 +364,7 @@ def _clef_items(rows, tokenizer, max_len, validate, report, skip) -> list:
             kept[str(name)], targets, labels = clef_question, targets + [target], labels + [label]
         if not kept:
             continue
+        read, json_text = read + 1, json_text + _reads_apart_from_its_object(state)
         source = {"state": state, "questions": kept}
         try:
             images = _row_images(row)
@@ -460,6 +390,7 @@ def _clef_items(rows, tokenizer, max_len, validate, report, skip) -> list:
                 "source": source,
             }
         )
+    _report_json_text_states(json_text, read, report)
     return items
 
 
@@ -474,7 +405,7 @@ def _clef_logits(
     # Per question logits plus one Laya-shaped item per question for the shared metrics.
     from .clef import QUESTION_TYPES as CLEF_TYPES
 
-    device = next(model.parameters()).device
+    device = compute_device(model)
     amp_dtype = _clef_amp_dtype(model, device)
     if not hasattr(processor, "tokenizer"):
         processor = getattr(model, "_saved_temp_tokenizer", None)
@@ -541,7 +472,7 @@ def _clef_decide(
         max_length = max_length,
         processor = processor,
     )
-    device = next(model.parameters()).device
+    device = compute_device(model)
     amp_dtype = _clef_amp_dtype(model, device)
     batch = collate_records([encoded], tokenizer.pad_token_id, device)
     was_training = model.training
@@ -622,11 +553,12 @@ def _laya_decide(
     common = _laya().common
     config = model.decision_config
     max_len = int(config.get("max_len", 512))
+    texts = _MemoTokenizer(tokenizer)
     items, keys = [], []
     for name, question in questions.items():
         internal = _internal(question, name)
         ids, markers = common.build_sequence(
-            tokenizer, _parsed(state), internal, max_len, int(config.get("head_max_len", 192))
+            texts, _parsed(state), internal, max_len, int(config.get("head_max_len", 192))
         )
         if len(markers) != len(_option_keys(internal)):
             raise DecisionDataError(f'"{name}" has more options than fit in {max_len} tokens')
@@ -653,8 +585,7 @@ def _laya_decide(
     }
 
 
-# Kept in 16-bit like unsloth/Qwen3.8-27B-unsloth-bnb-4bit: Clef's backbone is a merged
-# fine-tune, not stock Qwen, so it is quantized on load with the same dynamic list.
+# The modules unsloth/Qwen3.8-27B-unsloth-bnb-4bit keeps in 16-bit.
 CLEF_4BIT_SKIP_MODULES = (
     "model.visual",
     r".*\.visual\..*",
@@ -685,9 +616,7 @@ def _clef_forced_float32(model) -> bool:
 
 
 def _clef_amp_dtype(model, device):
-    # As _clef_mixed_precision trains (serving uses it too): the float32 path runs as loaded (Qwen3.5's
-    # gated delta net overflows in fp16); anything else autocasts, fp16 on a T4. XPU keeps an
-    # explicit bf16 load in bf16, so its autocast follows the weights.
+    # The float32 path never autocasts: Qwen3.5's gated delta net overflows in fp16.
     if _clef_forced_float32(model):
         return None
     if device.type == "xpu":
@@ -725,11 +654,19 @@ def _load_clef(
     adapter = _is_clef_adapter(folder)
     if adapter:
         # LoRA adapters over the base LLM: the base comes from where it was trained from.
-        base = config.get("base_model") or json.loads(
-            (folder / _ADAPTER_CONFIG).read_text(encoding = "utf-8")
-        ).get("base_model_name_or_path")
+        adapter_base = json.loads((folder / _ADAPTER_CONFIG).read_text(encoding = "utf-8")).get(
+            "base_model_name_or_path"
+        )
+        base = config.get("base_model") or adapter_base
         if not base:
             raise ValueError(f"Unsloth: {folder} has adapters but does not name their base model.")
+        # A Hub repo resolves to a local snapshot, so the loader's own check would see a folder.
+        from .loader import _refuse_network_share_adapter_base
+
+        for named in {str(base), str(adapter_base or base)}:
+            _refuse_network_share_adapter_base(
+                str(model_name or folder), types.SimpleNamespace(base_model_name_or_path = named)
+            )
         if full_finetuning:
             # PEFT would freeze the base and the adapters, leaving only the head to train.
             raise ValueError(
@@ -751,8 +688,6 @@ def _load_clef(
         if load_in_4bit and not full_finetuning and kwargs.get("quantization_config") is None:
             kwargs["quantization_config"] = _clef_bnb_config(dtype)
         _pin_device_map(kwargs)
-        # float16 or no bfloat16 sends Qwen3.5 to a float32 path (float16 linear weights, float32
-        # activations, no autocast): pure float16 NaNs in its gated delta net
         backbone, processor = FastModel.from_pretrained(
             str(folder),
             max_seq_length = max_len,
@@ -792,7 +727,7 @@ def _load_clef(
     head_config = json.loads((folder / _CLEF_HEAD_FILES[1]).read_text(encoding = "utf-8"))
     head = JointSchemaHead(**head_config)
     head.load_state_dict(load_file(str(folder / _CLEF_HEAD_FILES[0])), strict = True)
-    device = next(backbone.parameters()).device
+    device = compute_device(backbone)
     # The head trains in fp32 over the 16-bit backbone, as the Laya head does.
     model = ClefDecisionModel(backbone, head.to(device = device, dtype = torch.float32))
     config["load_in_4bit"] = bool(load_in_4bit)
@@ -831,7 +766,8 @@ def _clef_peft_model(model, target_modules, use_gradient_checkpointing, random_s
         from peft import LoraConfig, get_peft_model
         from transformers import set_seed
 
-        set_seed(random_state)
+        if random_state is not None:
+            set_seed(random_state)
         kwargs.pop("max_seq_length", None)
         model.encoder = get_peft_model(
             backbone,
@@ -850,8 +786,7 @@ def _commit_staged(
     marker: str,
     stale = (),
 ) -> None:
-    # Old files stay until the new ones are complete; the marker that makes a folder a
-    # checkpoint moves in last, so a failed save leaves the previous checkpoint loadable.
+    # The marker moves in last, so a failed save leaves the previous checkpoint loadable.
     import shutil
 
     staged = sorted(staging.iterdir(), key = lambda path: path.name == marker)
@@ -903,8 +838,7 @@ def _fold_temperature(state: dict, temperature: float) -> bool:
 
 
 def _stamp_transformers_version(config_file: Path) -> None:
-    # Unsloth's merged save writes config.json without transformers_version; transformers then
-    # cannot rule out an old Mistral tokenizer and warns of an "incorrect regex pattern" on load.
+    # Without transformers_version, transformers warns of an incorrect regex pattern on load.
     import transformers
 
     if not config_file.is_file():
@@ -921,8 +855,7 @@ def _clef_head_weights(self, exact = False) -> tuple:
     state = {k: v.detach().to("cpu", torch.float32) for k, v in self.head.state_dict().items()}
     if exact:
         return config, {k: v.contiguous() for k, v in state.items()}
-    # Folded in, so Cloudflare's loader serves calibrated confidences too; the per-type
-    # temperatures Unsloth applies are already relative to it.
+    # Folded in, so Cloudflare's loader serves calibrated confidences too.
     temperature = config.pop("head_temperature", None)
     if temperature and temperature != 1.0:
         if _fold_temperature(state, temperature):
@@ -1095,9 +1028,16 @@ def push_to_hub_clef(
 
     api = HfApi(token = token)
     repo_id = api.create_repo(repo_id, private = private, exist_ok = True).repo_id
+    from ..save import _keep_hub_model_card, _refuse_private_push_to_public_repo
+
+    _refuse_private_push_to_public_repo(repo_id, private, api = api)
     with tempfile.TemporaryDirectory() as folder:
         self.save_pretrained(folder, tokenizer)
-        api.upload_folder(folder_path = folder, repo_id = repo_id)
+        api.upload_folder(
+            folder_path = folder,
+            repo_id = repo_id,
+            ignore_patterns = ["README.md"] if _keep_hub_model_card(api, repo_id) else None,
+        )
     print(f"Unsloth: Saved the decision model to https://huggingface.co/{repo_id}")
 
 
@@ -1117,8 +1057,7 @@ def _attach_gguf_saving(model) -> None:
 
 def _install_clef_loss_scaler(accelerator, scaler, get_optimizer):
     accelerator.scaler = scaler
-    # Accelerate unscales before clipping only when it runs native fp16 itself (a prior fp16 Trainer in
-    # this process can leave that state); unscaling twice raises in GradScaler.
+    # Accelerate unscales itself under native fp16; unscaling twice raises in GradScaler.
     if getattr(accelerator, "native_amp", False) and accelerator.mixed_precision == "fp16":
         return
     clip = accelerator.clip_grad_norm_
@@ -1135,11 +1074,10 @@ def _install_clef_loss_scaler(accelerator, scaler, get_optimizer):
 
 
 def _clef_loss_scaler(model, args):
-    """A GradScaler for the float32 path, whose float16 backward loses Gemma 3's gradients unscaled
-    (#14439); not fp16 = True, which also means autocast, Apex and DeepSpeed / FSDP fp16 engines."""
+    """GradScaler for the float32 path, whose float16 backward loses Gemma 3's gradients unscaled (#14439)."""
     from .loader_utils import deepspeed_zero_stage, fsdp_version_requested
 
-    device = next(model.parameters()).device
+    device = compute_device(model)
     if (
         not _clef_forced_float32(model)
         or device.type not in ("cuda", "xpu")
@@ -1156,8 +1094,6 @@ def _clef_loss_scaler(model, args):
 
 
 def _clef_mixed_precision(model, args) -> None:
-    # Unsloth's rule for Qwen3.5 (rl.py): on its float32 path a model never autocasts, since
-    # float16 NaNs the gated delta net; bfloat16 weights pair with bf16 only; an fp16 load (T4) keeps fp16.
     if _clef_forced_float32(model):
         if args.fp16 or args.bf16:
             print(
@@ -1169,7 +1105,7 @@ def _clef_mixed_precision(model, args) -> None:
         args.fp16, args.bf16 = False, True
     elif not args.fp16 and not args.bf16:
         # float32 norms (UNSLOTH_HIGH_PRECISION_LAYERNORM) beside 16-bit projections only run under autocast.
-        amp = _clef_amp_dtype(model, next(model.parameters()).device)
+        amp = _clef_amp_dtype(model, compute_device(model))
         args.bf16 = amp == torch.bfloat16
         args.fp16 = amp == torch.float16
     precision = "bf16" if args.bf16 else "fp16" if args.fp16 else "no"
@@ -1219,8 +1155,7 @@ class DecisionTrainer(Trainer):
         permute_fields: Optional[bool] = None,
         **kwargs,
     ):
-        # Laya never loads through FastLanguageModel / FastModel, which apply this patch: without it
-        # transformers 5.0 - 5.5 divides accumulated gradients by gradient_accumulation_steps twice.
+        # transformers 5.0 - 5.5 divides accumulated gradients twice without this patch.
         from ._utils import patch_gradient_accumulation_fix
 
         patch_gradient_accumulation_fix(Trainer)
@@ -1238,8 +1173,7 @@ class DecisionTrainer(Trainer):
         self.kl_weight = float(kl_weight)
         if permute_fields is None:
             permute_fields = recipe.get("permute_fields", False)
-        # Opt in: a KL penalty to the starting model (adapters off, the head as loaded), against
-        # forgetting what the base model knew outside the fine-tuning data.
+        # KL penalty to the starting model, against forgetting.
         self._reference_head = None
         if self.kl_weight:
             if not getattr(model, "is_clef", False):
@@ -1261,11 +1195,14 @@ class DecisionTrainer(Trainer):
             _clef_mixed_precision(model, args)
         if args.gradient_checkpointing:
             # Trainer would call model.gradient_checkpointing_enable, which only the encoder has.
-            # Clef's backbone already got Unsloth's checkpointing when it loaded.
             args.gradient_checkpointing = False
             if hasattr(args, "activation_checkpointing"):
                 args.activation_checkpointing = False
-            if not clef and not model.encoder.is_gradient_checkpointing:
+            from unsloth.models._gc_config_default import (
+                is_activation_checkpointing as _is_activation_checkpointing,
+            )
+
+            if not clef and not _is_activation_checkpointing(model.encoder):
                 _gradient_checkpointing(model, True)
         if kwargs.get("processing_class") is None:
             kwargs["processing_class"] = tokenizer
@@ -1382,6 +1319,25 @@ class DecisionTrainer(Trainer):
             [len(item["input_ids"]) for item in dataset], self.args.train_batch_size, self.args.seed
         )
 
+    def get_batch_samples(self, epoch_iterator, num_batches, device):
+        batches, num_items = super().get_batch_samples(epoch_iterator, num_batches, device)
+        world = self.accelerator.num_processes
+        if not getattr(self.args, "average_tokens_across_devices", True):
+            world = 1
+        if not (self.ordinal_weight and batches and (len(batches) > 1 or world > 1)):
+            return batches, num_items
+        # Mean over the step's score rows: Trainer and DDP each average, so cancel both (#21279).
+        count = torch.zeros((), dtype = torch.long, device = device)
+        for batch in batches:
+            if batch.get("ordinal") is not None:
+                count = count + batch["ordinal"].to(device).sum()
+        if world > 1:
+            count = self.accelerator.gather(count.reshape(1)).sum()
+        normalizer = count.clamp_min(1) / (len(batches) * world)
+        return [
+            {**batch, "_unsloth_ordinal_normalizer": normalizer} for batch in batches
+        ], num_items
+
     def compute_loss(
         self,
         model,
@@ -1391,6 +1347,7 @@ class DecisionTrainer(Trainer):
     ):
         target = inputs.pop("target")
         ordinal = inputs.pop("ordinal", None)
+        ordinal_normalizer = inputs.pop("_unsloth_ordinal_normalizer", None)
         inputs = pad_length(model, inputs)
         with _no_cudnn_attention():
             logits, _ = model(**inputs)
@@ -1403,6 +1360,7 @@ class DecisionTrainer(Trainer):
             self.label_smoothing,
             self.brier_weight,
             self.ordinal_weight,
+            ordinal_normalizer,
         )
         if self._reference_head is not None:
             unwrapped = self.accelerator.unwrap_model(model)
@@ -1448,7 +1406,7 @@ def _logits(
     pad_token_id: int,
     batch_size: int = 16,
 ) -> list:
-    device = next(model.parameters()).device
+    device = compute_device(model)
     amp_dtype = _amp_dtype(device)
     collate = DecisionDataCollator(pad_token_id)
     was_training = model.training
@@ -1538,6 +1496,9 @@ def push_to_hub_merged(
 
     api = HfApi(token = token)
     repo_id = api.create_repo(repo_id, private = private, exist_ok = True).repo_id
+    from ..save import _refuse_private_push_to_public_repo
+
+    _refuse_private_push_to_public_repo(repo_id, private, api = api)
     with tempfile.TemporaryDirectory() as folder:
         self.save_pretrained_merged(folder, tokenizer, save_method)
         api.upload_folder(folder_path = folder, repo_id = repo_id)
@@ -1648,6 +1609,7 @@ class FastDecisionModel:
         return model, tokenizer
 
     @staticmethod
+    @seed_default_lora_init
     def get_peft_model(
         model,
         r = 64,
@@ -1658,7 +1620,8 @@ class FastDecisionModel:
         layers_to_transform = None,
         layers_pattern = None,
         use_gradient_checkpointing = "unsloth",
-        random_state = 3407,
+        # None keeps the caller's RNG (#14327); pass an int for a fixed LoRA init.
+        random_state = None,
         max_seq_length = None,
         use_rslora = False,
         use_dora = False,
@@ -1701,7 +1664,8 @@ class FastDecisionModel:
         from peft import LoraConfig, get_peft_model
         from transformers import set_seed
 
-        set_seed(random_state)
+        if random_state is not None:
+            set_seed(random_state)
         model.encoder = get_peft_model(
             model.encoder,
             LoraConfig(
@@ -1745,9 +1709,13 @@ class FastDecisionModel:
         model.train()
         if getattr(model, "is_clef", False):
             return model
+        from unsloth.models._gc_config_default import (
+            is_activation_checkpointing as _is_activation_checkpointing,
+        )
+
         if not use_gradient_checkpointing:
             model.encoder.gradient_checkpointing_disable()
-        elif not model.encoder.is_gradient_checkpointing:
+        elif not _is_activation_checkpointing(model.encoder):
             _gradient_checkpointing(model, use_gradient_checkpointing)
         return model
 
@@ -1760,7 +1728,11 @@ class FastDecisionModel:
     ) -> tuple:
         max_len = int(model.decision_config.get("max_len", 512))
         head_max_len = int(model.decision_config.get("head_max_len", 192))
-        items, report, skips = [], {"total": 0, "skipped": 0, "reason": None, "truncated": 0}, {}
+        items, report, skips = (
+            [],
+            {"total": 0, "skipped": 0, "reason": None, "truncated": 0, "json_text_states": 0},
+            {},
+        )
 
         def skip(
             index,
@@ -1775,7 +1747,7 @@ class FastDecisionModel:
             items = _clef_items(rows, tokenizer, max_len, validate, report, skip)
             rows = ()
         else:
-            common = _laya().common
+            common, tokenizer = _laya().common, _MemoTokenizer(tokenizer)
         for index, row in enumerate(rows):
             row = row if isinstance(row, dict) else {}
             state = _parsed(row.get("state"))
@@ -1866,14 +1838,9 @@ class FastDecisionModel:
         *,
         images = None,
     ) -> dict:
-        """Answers one Decision API request: {name: answer} at the calibrated temperatures.
-        Each answer is the Decision API's (choice / confidence, score / legend, or noul) plus
-        "answer" (the option, True / False for noul, the level number for score) and
-        "probabilities" over every option. Works for Laya, Clef and converted language models.
-        A Clef also reads ordered `images` when tokenizer is the processor from from_pretrained."""
+        """Answers one Decision API request; a Clef reads `images` when tokenizer is the processor."""
         if not isinstance(questions, dict) or not questions:
             raise DecisionDataError("questions must be a non-empty dict of name to question")
-        state = _parsed(state)
         if getattr(model, "is_clef", False):
             questions = {str(name): _clef_question(q) for name, q in questions.items()}
             # Read up to CLEF_SERVE_MAX_LEN tokens, like serving, even past the training cut.
@@ -1892,7 +1859,8 @@ class FastDecisionModel:
         tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
         if images:
             raise DecisionDataError("images require a Clef multimodal model and processor")
-        return _laya_decide(model, tokenizer, state, questions, predicted = True)["answers"]
+        decided = _laya_decide(model, tokenizer, _parsed(state), questions, predicted = True)
+        return decided["answers"]
 
     @staticmethod
     def evaluate(

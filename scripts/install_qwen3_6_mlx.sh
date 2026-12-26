@@ -3,8 +3,6 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 set -euo pipefail
 
-# Uv installer pinned by SHA-256; rotate the digest only after verifying the new payload.
-# ── Output style (inspired by unsloth/install.sh) ─────────────
 RULE=""
 _rule_i=0
 while [ "$_rule_i" -lt 52 ]; do
@@ -30,7 +28,6 @@ step()    { printf "  ${C_DIM}%-18.18s${C_RST}${3:-$C_OK}%s${C_RST}\n" "$1" "$2"
 substep() { printf "  ${C_DIM}%-18s${2:-$C_DIM}%s${C_RST}\n" "" "$1"; }
 fail()    { step "error" "$1" "$C_ERR"; exit 1; }
 
-# ── Parse flags ───────────────────────────────────────────────
 VENV_DIR=""
 _next_is_venv=false
 
@@ -49,13 +46,11 @@ if [ -z "$VENV_DIR" ]; then
     VENV_DIR="$HOME/.unsloth/unsloth_qwen3_6_mlx"
 fi
 
-# ── Banner ────────────────────────────────────────────────────
 echo ""
 printf "  ${C_TITLE}%s${C_RST}\n" "Qwen3.6 MLX Installer"
 printf "  ${C_DIM}%s${C_RST}\n" "$RULE"
 echo ""
 
-# ── Platform check ────────────────────────────────────────────
 if [ "$(uname)" != "Darwin" ]; then
     fail "MLX requires macOS with Apple Silicon. Detected: $(uname)"
 fi
@@ -67,7 +62,6 @@ fi
 
 step "platform" "macOS ($_ARCH)"
 
-# ── Detect Python ─────────────────────────────────────────────
 PYTHON=""
 for _candidate in python3.12 python3.11 python3.13 python3; do
     if command -v "$_candidate" >/dev/null 2>&1; then
@@ -83,7 +77,6 @@ fi
 _PY_VERSION=$("$PYTHON" -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}')")
 step "python" "$PYTHON ($_PY_VERSION)"
 
-# ── Create virtual environment ────────────────────────────────
 if [ -x "$VENV_DIR/bin/python" ]; then
     step "venv" "using existing environment"
     substep "$VENV_DIR"
@@ -94,15 +87,14 @@ else
     "$PYTHON" -m venv "$VENV_DIR"
 fi
 
-# ── Install uv ───────────────────────────────────────────────
-# Fetch to a temp file, verify the digest, and only then execute.
-# ── Install uv ───────────────────────────────────────────────
-_UV_INSTALLER_SHA256="48cd5aca5d5671a3b3d5f61538cc8622e4434af63319115159990d8b0dd02416"
+# Keep the installer release and its SHA-256 together, as in install.sh.
+_UV_PINNED_VERSION="0.13.5"
+_UV_INSTALLER_SHA256="1c6e7f025499664633ac2dce43a210800510e9ef0625c52e034a8afdf8bf177a"
 
 if ! command -v uv >/dev/null 2>&1; then
     step "uv" "installing uv package manager..."
     _uv_tmp=$(mktemp)
-    curl -LsSf "https://astral.sh/uv/install.sh" -o "$_uv_tmp"
+    curl -LsSf "https://astral.sh/uv/$_UV_PINNED_VERSION/install.sh" -o "$_uv_tmp"
     _uv_actual=$(shasum -a 256 "$_uv_tmp" | awk '{print $1}')
     if [ "$_uv_actual" != "$_UV_INSTALLER_SHA256" ]; then
         rm -f "$_uv_tmp"
@@ -121,7 +113,6 @@ fi
 
 _VENV_PY="$VENV_DIR/bin/python"
 
-# ── Install dependencies ──────────────────────────────────────
 step "install" "installing current mlx-vlm..."
 # Reinstall even if satisfied: older copies of this installer modified mlx-vlm in place.
 uv pip install --python "$_VENV_PY" -q \
@@ -154,7 +145,6 @@ step "install" "installing torch + torchvision (needed for Qwen3 VL processor)..
 uv pip install --python "$_VENV_PY" -q torch torchvision
 substep "done"
 
-# ── Verify installation ──────────────────────────────────────
 if "$_VENV_PY" -c "import mlx_vlm; import torch; import torchvision; import transformers"; then
     substep "mlx-vlm + torch + transformers verified"
 else
@@ -182,7 +172,6 @@ else
     fail "Installed mlx-vlm does not provide a coherent Qwen3.5/3.6 runtime. Please retry with a current mlx-vlm release."
 fi
 
-# ── Done ──────────────────────────────────────────────────────
 echo ""
 printf "  ${C_TITLE}%s${C_RST}\n" "Qwen3.6 MLX installed!"
 printf "  ${C_DIM}%s${C_RST}\n" "$RULE"

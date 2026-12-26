@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// No app imports: the node test runner loads this directly.
+// No app imports: node tests load this.
 
 import type { AudioSourceSelection } from "./audio-run-request";
 import type { AudioModelContext, AudioRunPatch } from "./tools/types";
@@ -35,12 +35,6 @@ export const QWEN3_LANGUAGE_NAMES = [
   "Portuguese",
   "Spanish",
   "Italian",
-] as const;
-
-export const CLONE_TEXT_EXAMPLES = [
-  "Thanks for calling. How can I help you today?",
-  "The quick brown fox jumps over the lazy dog near the river bank.",
-  "Welcome back. Here is a short summary of what changed this week.",
 ] as const;
 
 const SPEAKER_LINE = /^\s*Speaker\s*\d+\s*:/im;
@@ -109,7 +103,6 @@ export function cloneBlocker(
       reason: "Waiting for the reference to finish uploading.",
     };
   }
-  // A failed replacement hides the kept clip, so Generate waits until it is dismissed.
   if (input.referenceError) {
     return { kind: "reference-error", reason: input.referenceError };
   }
@@ -132,8 +125,6 @@ export function cloneBlocker(
   return null;
 }
 
-/** Transcribe the reference by itself: only for a model that needs its words, a blank field,
- *  a usable clip, an STT model on disk, and once per reference. */
 export function shouldAutoTranscribeReference(input: {
   mode: ReferenceTextField;
   referenceText: string;
@@ -157,7 +148,6 @@ export function shouldAutoTranscribeReference(input: {
 const seconds = (value: number) =>
   `${Number(value.toFixed(1)).toLocaleString("en-US")} s`;
 
-/** The line under a reference clip within the length cap; null when its length is fine. */
 export function referenceLengthHint(
   durationS: number | null,
   ideal: readonly [number, number],

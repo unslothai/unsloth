@@ -119,6 +119,83 @@ def test_frames_from_images_sorted_and_filtered():
     assert [f.getpixel((0, 0)) for f in frames] == [(255, 0, 0), (0, 0, 255)]
 
 
+@pytest.mark.parametrize("ink", [0, 255])
+def test_folder_canny_uses_visible_silhouette(monkeypatch, ink):
+    monkeypatch.delenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", raising = False)
+    items, visible = [], []
+    for i in range(vr.MIN_FRAMES):
+        box = (20 + i * 8, 20, 80 + i * 8, 90)
+        image = Image.new("RGBA", (208, 120), (ink, ink, ink, 0))
+        image.paste((ink, ink, ink, 255), box)
+        if i == 2:
+            image.paste((255 - ink,) * 3 + (0,), (150, 25, 180, 95))
+        buf = io.BytesIO()
+        image.save(buf, "PNG")
+        items.append((f"{i}.png", buf.getvalue()))
+        expected = Image.new("L", image.size, 255 - ink)
+        expected.paste(ink, box)
+        visible.append(vr.fit_frame(expected))
+    frames = vr.frames_from_images(items)
+    assert vr.preview(frames) == vr.preview(visible)
+    assert vr.control_frames_b64(frames) == vr.control_frames_b64(visible)
+    monkeypatch.setenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", "0")
+    assert not vr.control_frames(vr.frames_from_images(items[:1]))[0].any()
+
+
+def test_folder_keeps_one_backdrop_while_tone_drifts(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", raising = False)
+    items = []
+    for i in range(vr.MIN_FRAMES):
+        g = 124 + i * 2
+        image = Image.new("RGBA", (208, 120), (0, 0, 0, 0))
+        image.paste((g, g, g, 255), (20 + i * 8, 20, 80 + i * 8, 90))
+        buf = io.BytesIO()
+        image.save(buf, "PNG")
+        items.append((f"{i}.png", buf.getvalue()))
+    assert {f.getpixel((0, 0)) for f in vr.frames_from_images(items)} == {(255, 255, 255)}
+
+
+def test_folder_fade_in_does_not_pick_the_backdrop(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", raising = False)
+    items = []
+    for i in range(vr.MIN_FRAMES):
+        image = Image.new("RGBA", (208, 120), (255, 255, 255, 0))
+        if i:  # Frame 0 is fully transparent; the white subject appears from frame 1.
+            image.paste((255, 255, 255, 255), (20 + i * 8, 20, 80 + i * 8, 90))
+        buf = io.BytesIO()
+        image.save(buf, "PNG")
+        items.append((f"{i}.png", buf.getvalue()))
+    frames = vr.frames_from_images(items)
+    assert {f.getpixel((0, 0)) for f in frames} == {(0, 0, 0)}
+    assert [bool(c.any()) for c in vr.control_frames(frames)] == [False] + [True] * (
+        vr.MIN_FRAMES - 1
+    )
+
+
+def test_folder_scales_16bit_before_fit(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", raising = False)
+    gray = np.full((120, 208), 32, dtype = np.uint8)
+    gray[20:90, 30:80] = 220
+    buf = io.BytesIO()
+    Image.fromarray(gray.astype(np.uint16) * 257).save(buf, "PNG")
+    (frame,) = vr.frames_from_images([("frame.png", buf.getvalue())])
+    np.testing.assert_array_equal(frame, vr.fit_frame(Image.fromarray(gray)))
+
+
+def test_folder_orients_before_crop(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", raising = False)
+    image = Image.new("RGB", (120, 208), "white")
+    image.paste("black", (20, 10, 90, 55))
+    exif = Image.Exif()
+    exif[274] = 6
+    buf = io.BytesIO()
+    image.save(buf, "JPEG", exif = exif)
+    (frame,) = vr.frames_from_images([("frame.jpg", buf.getvalue())])
+    with Image.open(buf) as decoded:
+        expected = vr.fit_frame(decoded.transpose(Image.Transpose.ROTATE_270))
+    np.testing.assert_array_equal(frame, expected)
+
+
 def _clip(fps, count):
     import av
 
@@ -165,8 +242,13 @@ class _FakeServer:
     def is_alive(self):
         return True
 
-    def start(self, files):
+    def start(
+        self,
+        files,
+        extra_args = None,
+    ):
         self.started += 1
+        self.extra_args = extra_args
 
     def stop(self):
         pass
@@ -191,8 +273,35 @@ def _frames(n):
     return [Image.new("RGB", (64, 48), (i * 20 % 256, 0, 0)) for i in range(n)]
 
 
+@pytest.mark.parametrize(
+    "platform, paravirtual, marker, args",
+    [
+        ("darwin", False, None, ["--backend", "vae=cpu"]),
+        ("darwin", False, b"cosmos3: latent frame", ["--backend", "vae=cpu"]),
+        ("darwin", False, vr._METAL_IM2COL_3D_MARKER, []),
+        ("darwin", True, None, []),
+        ("linux", False, None, []),
+        ("win32", False, None, []),
+    ],
+)
+def test_server_args_put_the_vae_on_the_cpu_only_without_metal_im2col_3d(
+    tmp_path, monkeypatch, platform, paravirtual, marker, args
+):
+    monkeypatch.setattr("core.inference.sd_cpp_args.metal_is_paravirtual", lambda: paravirtual)
+    binary = tmp_path / "sd-server"
+    binary.write_bytes(b"sd-server")
+    if marker is not None:
+        # The Metal kernels are embedded in the library next to sd-server, not in the binary itself.
+        (tmp_path / "libstable-diffusion.dylib").write_bytes(b"\0" * 64 + marker + b"\0")
+    # A cached answer for one marker must not answer the other.
+    vr.binary_supports_cosmos3(str(binary))
+    assert vr.server_args(str(binary), platform) == args
+
+
 def test_runner_end_to_end_with_fake_server(weights, monkeypatch):
     server = _FakeServer(b"AVI")
+    server.binary = "/opt/sd/sd-server"
+    monkeypatch.setattr(vr, "server_args", lambda binary: ["--host-flag", binary])
     runner = vr.RestyleRunner(server_factory = lambda _model: server)
     monkeypatch.setattr(
         "core.inference.video_minimax_h3.transcode_video_to_mp4",
@@ -210,6 +319,7 @@ def test_runner_end_to_end_with_fake_server(weights, monkeypatch):
     assert (state["step"], state["total"]) == (2, 2)
     assert state["eta_seconds"] is None  # cleared once decoding starts
     assert state["video"] == {"id": "v1"}
+    assert server.extra_args == ["--host-flag", "/opt/sd/sd-server"]
     payload = server.payloads[0]
     assert payload["video_frames"] == 5 and len(payload["control_frames"]) == 5
     control = Image.open(io.BytesIO(base64.b64decode(payload["control_frames"][0])))
@@ -296,7 +406,7 @@ def test_cancel_aborts_a_loading_server(weights):
     released = threading.Event()
 
     class _SlowServer(_FakeServer):
-        def start(self, files):
+        def start(self, files, **_):
             started.set()
             assert released.wait(5)
             raise vr_cancelled("startup cancelled")
@@ -496,6 +606,7 @@ def test_preview_reports_frames_used_and_edges():
 
 
 def test_availability_names_what_is_missing(weights, monkeypatch, tmp_path):
+    monkeypatch.setenv("UNSLOTH_COSMOS3_TRANSFER_DIR", str(tmp_path / "setup"))
     monkeypatch.setattr("core.inference.sd_cpp_engine.find_sd_server_binary", lambda: None)
     out = vr.availability()
     assert not out["available"] and "stable-diffusion.cpp" in out["reason"]
@@ -505,7 +616,8 @@ def test_availability_names_what_is_missing(weights, monkeypatch, tmp_path):
     monkeypatch.setattr("core.inference.sd_cpp_engine.find_sd_server_binary", lambda: str(plain))
     assert not vr.availability()["available"]
     (plain.parent / "libstable-diffusion.so").write_bytes(b"..." + vr._COSMOS3_MARKER + b" %d/%d")
-    assert vr.availability() == {"available": True, "reason": None}
+    ready = vr.availability()
+    assert ready["available"] is True and ready["reason"] is None and ready["missing"] == []
     assert not vr.availability({})["available"]
 
 
@@ -1078,7 +1190,7 @@ def test_a_new_server_waits_for_the_previous_one_to_stop(weights):
             stopping.set()
             assert release.wait(5)
 
-        def start(self, files):
+        def start(self, files, **_):
             started.append(release.is_set())
 
     runner = vr.RestyleRunner(server_factory = lambda _model: _Slow(b"AVI"))
@@ -1252,3 +1364,32 @@ def test_the_video_claim_idle_check_runs_under_the_arbiter_lock(weights, monkeyp
     monkeypatch.setattr(arb, "_drop_resident", lambda owner: None)
     vr.RestyleRunner()._release_video_claim()
     assert held == [True]
+
+
+def test_upload_is_received_before_the_gpu_is_reserved(weights, monkeypatch):
+    # A reservation refuses every model load and training start, so a slow or stalled upload must not hold one.
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from auth.authentication import get_current_subject
+    from routes import video_restyle as route
+
+    runner = vr.RestyleRunner(server_factory = lambda _model: _FakeServer(b"AVI"))
+    monkeypatch.setattr(vr, "runner", runner)
+    held_while_reading = []
+    real_read = route._read_upload
+
+    async def watching_read(request):
+        held_while_reading.append(runner.holds_gpu())
+        return await real_read(request)
+
+    monkeypatch.setattr(route, "_read_upload", watching_read)
+    monkeypatch.setattr(vr, "frames_from_video", lambda data: _frames(5))
+    app = FastAPI()
+    app.include_router(route.router, prefix = "/api/inference")
+    app.dependency_overrides[get_current_subject] = lambda: "owner"
+    files = [("video", ("a.mp4", b"x", "video/mp4"))]
+    res = TestClient(app).post("/api/inference/video/restyle", data = {"prompt": ""}, files = files)
+    assert res.status_code == 400
+    assert held_while_reading == [False]
+    runner.release(runner.reserve())

@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Prompt encodes that read a few hidden states keep only those (UNSLOTH_DIFFUSION_TE_SELECT_HIDDEN=0 disables).
-
-The encoder runs with ``output_hidden_states=False`` and hooks record only the requested layers; reading any other
-index raises ``SelectionError`` so the caller re-runs stock."""
+"""Records only the hidden states a prompt encode reads; UNSLOTH_DIFFUSION_TE_SELECT_HIDDEN=0 disables."""
 
 from __future__ import annotations
 
@@ -29,8 +26,7 @@ def call_count() -> int:
 
 
 class SelectedHiddenStates:
-    """The requested entries of the stock ``hidden_states`` tuple (length ``n + 1``: embeddings, then one per
-    decoder layer, the last per the caller's contract); reading any other entry raises ``SelectionError``."""
+    """Holds only requested hidden_states entries (embeddings, then one per layer); others raise SelectionError."""
 
     __slots__ = ("_length", "_states")
 
@@ -84,10 +80,7 @@ def plan(
     *,
     last_pre_norm: bool = False,
 ) -> Optional[dict]:
-    """``{"length", "layers": {k: stack slot}, "norm"}`` for the requested indices, or None (run stock).
-
-    Entry ``k`` (1 <= k < n) is decoder layer ``k - 1``'s output; entry ``n`` (or -1) only with ``last_pre_norm``,
-    the caller's guarantee that its stock reading is the final norm's input. Entry 0 (embeddings) is not handled."""
+    """Entry k is the output of decoder layer k-1; entry n needs last_pre_norm, where the final norm's input is read."""
     import torch
 
     if not enabled() or not isinstance(encoder, torch.nn.Module):
@@ -123,6 +116,20 @@ def plan(
     return {"length": n + 1, "layers": layers, "norm": norm, "stack": stack, "n": n}
 
 
+def _output_device(output: Any) -> Any:
+    import torch
+
+    values = (
+        output.values()
+        if hasattr(output, "values")
+        else (output if isinstance(output, (list, tuple)) else ())
+    )
+    for value in values:
+        if isinstance(value, torch.Tensor):
+            return value.device
+    return None
+
+
 @contextlib.contextmanager
 def selected_hidden_states(
     encoder: Any,
@@ -130,8 +137,7 @@ def selected_hidden_states(
     *,
     last_pre_norm: bool = False,
 ) -> Iterator[bool]:
-    """Yields True when armed (the next ``output_hidden_states=True`` forward of ``encoder`` records only
-    ``indices``), False when the caller runs stock. Hooks are removed on exit."""
+    """Yields False when the caller must run stock."""
     p = plan(encoder, indices, last_pre_norm = last_pre_norm)
     if p is None:
         yield False
@@ -166,8 +172,22 @@ def selected_hidden_states(
         states, state["states"] = state["states"], {}
         want = set(p["layers"]) | ({p["n"]} if p["norm"] is not None else set())
         if set(states) != want or getattr(output, "hidden_states", None) is not None:
-            # a recorder that did not fire, or a forward that still built the full tuple: refuse the result
+            # A recorder did not fire, or the forward still built the full tuple.
             raise SelectionError("the selective encode did not record exactly the requested states")
+        # install_boundary already moved the output home; the recorded states are still on the encoder's card
+        home = _output_device(output)
+        if home is not None:
+            states = {
+                k: v.to(home) if getattr(v, "device", home) != home else v
+                for k, v in states.items()
+            }
+        # diffusion_te_fp32 records fp32 states; Qwen-Image-2.1 takes its latent dtype from them.
+        out_dtype = getattr(encoder, "_unsloth_te_fp32_output_dtype", None)
+        if out_dtype is not None:
+            states = {
+                k: v.to(out_dtype) if str(getattr(v, "dtype", "")) == "torch.float32" else v
+                for k, v in states.items()
+            }
         selected = SelectedHiddenStates(p["length"], states)
         try:
             output["hidden_states"] = selected
@@ -203,7 +223,6 @@ def run_selected(
     *,
     last_pre_norm: bool = False,
 ) -> Any:
-    """``call()`` under ``selected_hidden_states``; a ``SelectionError`` re-runs ``call()`` stock."""
     try:
         with selected_hidden_states(encoder, indices, last_pre_norm = last_pre_norm) as armed:
             if armed:

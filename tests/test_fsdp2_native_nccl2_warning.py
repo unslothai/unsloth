@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 warns once when the process group runs torch 2.14's nccl2 on small GPUs (CPU only:
-the process group and the CUDA device queries are faked)."""
-
 import os
 import sys
 import types
@@ -48,6 +45,7 @@ def gpus(monkeypatch):
         lambda device: types.SimpleNamespace(total_memory = state["total"]),
     )
     monkeypatch.setattr(native, "_NCCL2_WARNED", False)
+    monkeypatch.setattr(torch, "__version__", "2.14.1+cu130")
     return state
 
 
@@ -61,7 +59,7 @@ def test_warns_once_for_nccl2_on_a_small_gpu(gpus, capsys):
 
 
 def test_env_redirect_is_detected_from_the_backend_object(gpus, capsys):
-    # TORCH_DIST_USE_NCCL2=1: get_backend() still says "nccl"; the backend object is nccl2.
+    # TORCH_DIST_USE_NCCL2=1 leaves get_backend() reporting "nccl".
     native._warn_nccl2_memory(_dist(ProcessGroupNCCL2, name = "nccl"), DEV)
     assert "nccl2 backend" in capsys.readouterr().out
 
@@ -100,3 +98,41 @@ def test_name_fallback_when_backend_object_is_unavailable(gpus, capsys, monkeypa
     assert native._uses_nccl2(dist, DEV) is True
     dist.get_backend = lambda: "gloo"
     assert native._uses_nccl2(dist, DEV) is False
+
+
+@pytest.mark.parametrize("version", ["2.15.0+cu132", "2.16.0.dev20261101+cu132", "3.0.0"])
+def test_no_warning_where_nccl2_is_the_default(gpus, capsys, monkeypatch, version):
+    monkeypatch.setattr(torch, "__version__", version)
+    native._warn_nccl2_memory(_dist(ProcessGroupNCCL2), DEV)
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    "version, env, expected",
+    [
+        ("2.14.1", None, False),
+        ("2.14.1", "1", True),
+        ("2.14.1", "0", False),
+        ("2.15.0", None, True),
+        ("2.15.0", "1", True),
+        ("2.15.0", "0", False),
+        # torch 2.16 OSS has no legacy ProcessGroupNCCL, so =0 cannot select it.
+        ("2.16.0.dev20261126+cu132", None, True),
+        ("2.16.0", "0", True),
+    ],
+)
+def test_name_fallback_follows_the_torch_default(monkeypatch, version, env, expected):
+    # torch 2.15 "nccl" is nccl2 unless TORCH_DIST_USE_NCCL2=0; 2.14 only with =1.
+    def broken(device):
+        raise RuntimeError("no backend for device")
+
+    dist = _dist(ProcessGroupNCCL)
+    dist.distributed_c10d = types.SimpleNamespace(
+        _get_default_group = lambda: types.SimpleNamespace(_get_backend = broken)
+    )
+    monkeypatch.setattr(torch, "__version__", version)
+    if env is None:
+        monkeypatch.delenv("TORCH_DIST_USE_NCCL2", raising = False)
+    else:
+        monkeypatch.setenv("TORCH_DIST_USE_NCCL2", env)
+    assert native._uses_nccl2(dist, DEV) is expected

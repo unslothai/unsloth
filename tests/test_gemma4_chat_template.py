@@ -1,5 +1,7 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+import ast
+import functools
 import os
-import re
 
 import pytest
 from jinja2 import Environment, StrictUndefined
@@ -13,12 +15,18 @@ CHAT_TEMPLATES_PATH = os.path.join(
 )
 
 
+@functools.lru_cache(maxsize = None)
 def _extract_template(name):
-    src = open(CHAT_TEMPLATES_PATH, encoding = "utf-8").read()
-    pattern = rf'{re.escape(name)}\s*=\s*\\\n"""(.*?)"""'
-    m = re.search(pattern, src, flags = re.DOTALL)
-    assert m, f"Could not extract {name} from chat_templates.py"
-    return m.group(1)
+    with open(CHAT_TEMPLATES_PATH, encoding = "utf-8") as f:
+        tree = ast.parse(f.read())
+    namespace = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) in (
+            "gemma4_template",
+            name,
+        ):
+            exec(compile(ast.Module([node], []), CHAT_TEMPLATES_PATH, "exec"), namespace)
+    return namespace[name]
 
 
 def _env():
@@ -53,6 +61,16 @@ def test_developer_role_treated_as_system():
     ]
     out = _render("gemma4_template", msgs)
     assert "<|turn>system\nInternal instructions<turn|>" in out
+
+
+@pytest.mark.parametrize("name", ["gemma4_template", "gemma4_thinking_template"])
+def test_list_system_content_renders_its_text_like_gemma4(name):
+    # google/gemma-4-E4B-it: each text part trimmed, then a space; not the list's Python repr.
+    parts = [{"type": "text", "text": "Be brief. "}, {"type": "text", "text": "Use English."}]
+    msgs = [{"role": "system", "content": parts}, {"role": "user", "content": "Hi"}]
+    out = _render(name, msgs)
+    assert "<|turn>system\nBe brief. Use English. <turn|>" in out
+    assert "'type'" not in out
 
 
 def test_no_system_no_thinking_unchanged():

@@ -8,9 +8,10 @@ import {
   gpuTelemetryRows,
   selectedDetailMetrics,
 } from "@/components/monitor-details";
+import { useTemperatureUnit } from "@/lib/temperature-unit";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Progress } from "@/components/ui/progress";
+import { UsageProgress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { formatBytes } from "@/features/hub";
 import { FolderBrowser } from "@/features/model-picker";
@@ -22,8 +23,10 @@ import {
   gpuMemoryDisplay,
   hasSharedMemoryHeadroom,
   sharedMemoryAvailableGb,
+  sharedMemoryDetail,
 } from "@/hooks/gpu-memory-display";
 import {
+  carveOutVramGb,
   deviceSharedMemorySplitGb,
   gpuMemoryTotalsGb,
   gpuVramUsedIsPerDevice,
@@ -57,8 +60,14 @@ import {
 } from "../components/cache-storage-rows";
 import { DeveloperModeSection } from "../components/developer-mode-section";
 import { EngineVersionsSection } from "../components/engine-versions-section";
+import { IgpuCarveoutTipRow } from "../components/igpu-carveout-tip-row";
 import { LlamaBackendSection } from "../components/llama-backend-section";
 import { ModelMemorySection } from "../components/model-memory-section";
+import {
+  MonitorRefreshSetting,
+  MonitorWindowSetting,
+} from "../components/monitor-window-setting";
+import { ProjectsHomeSetting } from "../components/projects-home-setting";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
 import {
@@ -75,9 +84,15 @@ import {
 } from "@/components/monitor-refresh";
 import { useMonitorOverlayStore } from "../stores/monitor-overlay-store";
 import { MemoryShareBar } from "@/components/monitor-memory";
-import { inferenceGpuDisjoint, poolSplit } from "@/components/monitor-share";
+import { displayedInferenceCards, poolSplit } from "@/components/monitor-share";
 import { useLoadedModels } from "@/features/loaded-models/use-loaded-models";
-import { holdsModelsInVram, vramCards } from "@/components/monitor-cards";
+import {
+  holdsModelsInVram,
+  npuActive,
+  npuCard,
+  vramCards,
+} from "@/components/monitor-cards";
+import { useNpuStatus } from "@/features/npu";
 import {
   Select,
   SelectContent,
@@ -86,7 +101,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useSettingsPanelPrefsStore } from "../stores/settings-panel-prefs-store";
-import { ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
+import { ActivityIcon, ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
+import { useNavigate } from "@tanstack/react-router";
+import { ArrowRightIcon } from "lucide-react";
 import { HugeiconsIcon } from "@hugeicons/react";
 
 const POLL_MS = 3000;
@@ -98,12 +115,6 @@ function isFiniteNumber(value: number | null | undefined): value is number {
 function clampPercent(value: number | null | undefined): number {
   if (!isFiniteNumber(value)) return 0;
   return Math.max(0, Math.min(100, value));
-}
-
-function usageIndicatorClass(percent: number): string {
-  if (percent >= 90) return "bg-[#df4530] dark:bg-[#ef5b40]";
-  if (percent >= 70) return "bg-amber-500";
-  return "bg-control-accent";
 }
 
 function usagePillClass(percent: number | null): string {
@@ -218,11 +229,10 @@ function MetricTile({
         ) : null}
       </div>
       {showUsage && (
-        <Progress
+        <UsageProgress
           value={percentKnown ? safePercent : 0}
           aria-label={label}
-          className="mt-auto h-1.5 rounded-full bg-muted dark:bg-[rgb(0_0_0_/_calc(0.4*var(--contrast-wash-gain,1)))]"
-          indicatorClassName={usageIndicatorClass(safePercent)}
+          className="mt-auto"
         />
       )}
       {children ? <div className="mt-auto">{children}</div> : null}
@@ -258,8 +268,7 @@ function deviceOrdinal(device: GpuDevice): number | undefined {
   return device.visible_ordinal ?? device.index;
 }
 
-/** OS-enumerated GPU this PyTorch cannot open; `index` is vendor-local, NOT a pin. Kept off
- * SystemGpuInfo so fit budgets and the device picker never see an unusable card. */
+/** GPU this PyTorch cannot open; `index` is vendor-local, NOT a pin. */
 interface PhysicalGpuDevice {
   vendor?: string;
   index?: number;
@@ -273,14 +282,11 @@ interface GpuTorchMismatch {
   reason?: string;
   torch_version?: string | null;
   physical_count?: number;
-  /** An AMD device node this account cannot open, and the command that opens it. */
   permission_hint?: string | null;
-  /** The closed node fully explains a ROCm wheel, so the reinstall advice is wrong. */
   permission_hint_only?: boolean;
 }
 
-/** /api/system's `gpu.driver_warning`: a Windows AMD driver with the idle-eviction bug
- * (ROCm/TheRock#7221). "critical" when the host has more than one GPU. */
+/** Windows AMD driver idle-eviction bug (ROCm/TheRock#7221). */
 interface GpuDriverWarning {
   driver_version?: string;
   severity?: "warning" | "critical";
@@ -295,6 +301,8 @@ type GpuPhysicalInventory = SystemGpuInfo & {
 
 export function ResourcesTab() {
   const t = useT();
+  const temperatureUnit = useTemperatureUnit();
+  const navigate = useNavigate();
   const isOwner = useIsAccountOwner();
   const liveUpdates = useSettingsPanelPrefsStore((s) => s.resourcesLiveUpdates);
   const setLiveUpdates = useSettingsPanelPrefsStore(
@@ -321,18 +329,19 @@ export function ResourcesTab() {
     setShowModelBreakdown,
   } = useMonitorOverlayStore();
   const wantsModels = showUnslothShare || showModelBreakdown;
+  const [npuStatus] = useNpuStatus();
+  const wantsModelRows = wantsModels || npuActive(npuStatus);
   const { polledEntries: loadedModels } = useLoadedModels(
-    wantsModels,
-    wantsModels,
+    wantsModelRows,
+    wantsModelRows,
   );
   const detailMetrics = selectedDetailMetrics(storedDetailMetrics);
-  // always fetch once: the switch is persisted now, so gating the hook on it
-  // would leave a session that opens with it off reading zeros forever.
   const systemInfo = useSystemInfo({
     pollMs: liveUpdates ? POLL_MS : undefined,
   });
   const storageSectionRef = useRef<HTMLElement | null>(null);
   const modelMemoryRef = useRef<HTMLElement | null>(null);
+  const enginesRef = useRef<HTMLElement | null>(null);
   const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
   const consumeScrollTarget = useSettingsDialogStore(
     (s) => s.consumeScrollTarget,
@@ -390,7 +399,9 @@ export function ResourcesTab() {
         ? storageSectionRef
         : target === "resources-model-memory"
           ? modelMemoryRef
-          : null;
+          : target === "resources-engines"
+            ? enginesRef
+            : null;
     if (!target || !sectionRef) return;
     const frame = window.requestAnimationFrame(() => {
       sectionRef.current?.scrollIntoView({
@@ -427,23 +438,31 @@ export function ResourcesTab() {
     const perDeviceKnown = gpuVramUsedIsPerDevice(usageDevices);
     const vramUsed = resolveGpuVramUsedGb(display.usageGpu);
     const vramUsageKnown = vramUsed !== null;
-    const vramFree = perDeviceKnown
-      ? usageDevices.reduce(
-          (sum, device) =>
-            sum +
-            (device.vram_free_gb ??
-              Math.max(
-                0,
-                (device.memory_total_gb ?? 0) - (device.vram_used_gb ?? 0),
-              )),
-          0,
-        )
-      : vramUsed !== null
-        ? Math.max(0, vramTotal - vramUsed)
-        : null;
+    const vramCarveOut = carveOutVramGb(
+      usageDevices,
+      vramUsed,
+      systemInfo.memory?.available_gb ?? null,
+    );
+    const vramFree = vramCarveOut
+      ? vramCarveOut.freeGb
+      : perDeviceKnown
+        ? usageDevices.reduce(
+            (sum, device) =>
+              sum +
+              (device.vram_free_gb ??
+                Math.max(
+                  0,
+                  (device.memory_total_gb ?? 0) - (device.vram_used_gb ?? 0),
+                )),
+            0,
+          )
+        : vramUsed !== null
+          ? Math.max(0, vramTotal - vramUsed)
+          : null;
+    const vramCapacity = vramCarveOut?.totalGb ?? vramTotal;
     const vramPercent =
-      vramUsageKnown && isFiniteNumber(vramUsed) && vramTotal > 0
-        ? (vramUsed / vramTotal) * 100
+      vramUsageKnown && isFiniteNumber(vramUsed) && vramCapacity > 0
+        ? (vramUsed / vramCapacity) * 100
         : 0;
 
     return {
@@ -460,6 +479,7 @@ export function ResourcesTab() {
       vramTotal,
       vramDedicated: gpuMemoryTotals.dedicated,
       vramShared: gpuMemoryTotals.shared,
+      vramCarveOut,
       vramUsed,
       vramFree,
       vramPercent,
@@ -564,8 +584,7 @@ export function ResourcesTab() {
           .join(" · ")
     : null;
   const unknownLabel = t("settings.resources.environment.unknown");
-  // Disk readings are decimal GB, as are cache sizes once divided by 1e9.
-  // A models folder on another drive takes the Hugging Face caches under it (hub, Xet, ...) off the system disk.
+  // Disk readings are decimal GB, as are cache sizes divided by 1e9.
   const modelsRoot = hfCache?.cacheHome.replace(/[\\/]+$/, "");
   const onSystemDisk = (paths: string[]) =>
     !(
@@ -586,13 +605,15 @@ export function ResourcesTab() {
   const diskBytes = (entry: (typeof cache.entries)[number]) =>
     entry.systemDiskBytes ??
     (systemEntries.includes(entry) ? entry.sizeBytes : 0);
+  const isModels = (entry: (typeof cache.entries)[number]) =>
+    entry.key === "hf_hub" || entry.key === "npu_models";
   const modelsDiskGb =
     cache.entries
-      .filter((entry) => entry.key === "hf_hub")
+      .filter(isModels)
       .reduce((sum, entry) => sum + diskBytes(entry), 0) / 1e9;
   const cachesDiskGb =
     cache.entries
-      .filter((entry) => entry.key !== "hf_hub")
+      .filter((entry) => !isModels(entry))
       .reduce((sum, entry) => sum + diskBytes(entry), 0) / 1e9;
   const otherDiskGb = Math.max(
     0,
@@ -636,12 +657,16 @@ export function ResourcesTab() {
   ];
   const unifiedPool = metrics.vramShared > 0 && metrics.vramDedicated === 0;
   const vramCapacityLabel =
-    metrics.vramShared > 0 && !unifiedPool
+    !metrics.vramCarveOut && metrics.vramShared > 0 && !unifiedPool
       ? t("settings.resources.environment.vramWithShared", {
           vram: formatGiB(metrics.vramDedicated),
           shared: formatGiB(metrics.vramShared),
         })
-      : formatGiB(unifiedPool ? metrics.vramShared : metrics.vramTotal);
+      : formatGiB(
+          unifiedPool
+            ? metrics.vramShared
+            : (metrics.vramCarveOut?.totalGb ?? metrics.vramTotal),
+        );
   const vram = vramCards(memoryDisplay.usageDevices, memoryDisplay.usageGpu);
   const discreteVram =
     hasGpu &&
@@ -655,10 +680,7 @@ export function ResourcesTab() {
     showShare: showUnslothShare,
     showBreakdown: showModelBreakdown,
     modelsInVram: discreteVram,
-    inferenceGpuElsewhere: inferenceGpuDisjoint(
-      systemInfo.gpu?.backend,
-      separateInferenceGpu?.backend,
-    ),
+    inferenceCards: displayedInferenceCards(systemInfo.gpu, systemInfo.inference_gpu),
     processGb: !hostUnread && processMb !== undefined ? processMb / 1024 : null,
     ramUsedGb: metrics.ramUsed,
     ramTotalGb: metrics.ramTotal,
@@ -667,10 +689,12 @@ export function ResourcesTab() {
   });
   const ramSegments = split.ram;
   const vramSegments = split.vram;
+  const npu = hostUnread
+    ? null
+    : npuCard(npuStatus, loadedModels, systemInfo.npu_load_percent);
   // The placeholder's cpu backend and empty package list are not facts about the host either.
   const hostReading = (value: string) => (hostUnread ? unknownLabel : value);
-  // systemInfo.gpu, not displayedGpu: a Vulkan llama.cpp makes displayedGpu use the inference
-  // inventory, hiding the training problem.
+  // Not displayedGpu: a Vulkan llama.cpp makes it use inference inventory, hiding training issues.
   const gpuInventory = hostUnread
     ? null
     : ((systemInfo.gpu ?? null) as GpuPhysicalInventory | null);
@@ -698,7 +722,7 @@ export function ResourcesTab() {
 
   return (
     <div className="settings-page">
-      <header className="flex flex-wrap items-start justify-between gap-3 pe-10">
+      <header className="flex flex-wrap items-start justify-between gap-3 pe-10 group-data-stacked/settings:pe-0">
         <div className="flex min-w-0 flex-col gap-1">
           <h1 className="text-xl font-semibold font-heading">
             {t("settings.resources.title")}
@@ -709,7 +733,21 @@ export function ResourcesTab() {
         </div>
         {/* Top edge on the h1's cap top (text-xl at leading 1.4; Hellix: 0.322em). */}
         <div className="mt-[calc(var(--text-xl)*0.322)] flex min-w-0 flex-wrap items-center gap-2">
-          <label className="flex h-9 shrink-0 items-center gap-2 rounded-full border border-border/60 px-3.5 text-xs font-medium text-foreground">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="shrink-0"
+            onClick={() => {
+              useSettingsDialogStore.getState().closeDialog();
+              void navigate({ to: "/monitor" });
+            }}
+          >
+            <HugeiconsIcon icon={ActivityIcon} data-icon="inline-start" strokeWidth={1.75} />
+            {t("shell.navigation.monitor")}
+            <ArrowRightIcon data-icon="inline-end" strokeWidth={1.75} />
+          </Button>
+          <label className="flex h-9 shrink-0 items-center gap-4 rounded-full border border-border/60 px-3.5 text-xs font-medium text-foreground">
             <span>{t("settings.resources.liveUpdates")}</span>
             <Switch
               className="scale-[0.88]"
@@ -813,7 +851,7 @@ export function ResourcesTab() {
                       ? t("settings.resources.gpu.estimatedAvailable", {
                           value: formatGiB(memoryDisplay.unifiedAvailableGb),
                         })
-                      : metrics.vramUsageKnown
+                      : metrics.vramUsageKnown && metrics.vramFree !== null
                         ? t("settings.resources.liveMonitor.free", {
                             value: formatGiB(metrics.vramFree),
                           })
@@ -826,13 +864,49 @@ export function ResourcesTab() {
             extraDetail={
               !memoryDisplay.sharedOnly &&
               memoryDisplay.sharedDevices.length > 0
-                ? `${t("settings.resources.gpu.sharedWithSystemRam")}\n${t("settings.resources.gpu.estimatedAvailable", { value: memoryDisplay.sharedAvailableGb === null ? unknownLabel : formatGiB(memoryDisplay.sharedAvailableGb) })}`
-                : unifiedPool && !memoryDisplay.sharedOnly
-                  ? t("settings.resources.gpu.sharedWithSystemRam")
-                  : undefined
+                ? sharedMemoryDetail(
+                    memoryDisplay.sharedAvailableGb,
+                    t("settings.resources.gpu.sharedWithSystemRam"),
+                    (gb) =>
+                      t("settings.resources.gpu.estimatedAvailable", {
+                        value: formatGiB(gb),
+                      }),
+                  )
+                : metrics.vramCarveOut
+                  ? t("settings.resources.gpu.alsoSystemRam", {
+                      value: formatGiB(metrics.vramCarveOut.borrowableGb),
+                    })
+                  : unifiedPool && !memoryDisplay.sharedOnly
+                    ? t("settings.resources.gpu.sharedWithSystemRam")
+                    : undefined
             }
             percent={metrics.vramUsageKnown ? metrics.vramPercent : null}
           />
+          {npu && (
+            <MetricTile
+              label={t("settings.resources.liveMonitor.npu")}
+              value={npu.name}
+              detail={
+                npu.driver
+                  ? t("settings.resources.liveMonitor.npuDriver", {
+                      version: npu.driver,
+                    })
+                  : undefined
+              }
+              extraDetail={
+                npu.model
+                  ? npu.residentGb !== null
+                    ? t("settings.resources.liveMonitor.npuModelInRam", {
+                        model: npu.model,
+                        size: formatGiB(npu.residentGb),
+                      })
+                    : npu.model
+                  : t("settings.resources.liveMonitor.noModelLoaded")
+              }
+              showUsage={npu.loadPercent !== null}
+              percent={npu.loadPercent}
+            />
+          )}
         </div>
         {(ramSegments || vramSegments) && (
           <div
@@ -936,9 +1010,7 @@ export function ResourcesTab() {
             </Button>
           </div>
         ) : null}
-        {/* Physically present, torch-unusable cards. Their own block, above the
-            device rows and visually separate from them, because nothing here is
-            selectable: the rows below are what a model can be loaded onto. */}
+        <IgpuCarveoutTipRow />
         {gpuMismatch ? (
           <div className="flex flex-col gap-2 border-b border-border/60 py-3">
             {gpuMismatchMessage && (
@@ -976,7 +1048,9 @@ export function ResourcesTab() {
               {t("settings.resources.gpu.ggufInference")}
             </span>
             <span className="text-right font-mono text-xs text-foreground">
-              {separateInferenceGpu.backend?.toUpperCase() ?? "GPU"}
+              {t("settings.resources.gpu.llamaCppBuild", {
+                backend: separateInferenceGpu.backend?.toUpperCase() ?? "GPU",
+              })}
               {separateInferenceGpu.available ? (
                 inferenceVramTotal ? (
                   <span className="block">
@@ -1010,12 +1084,11 @@ export function ResourcesTab() {
               {separateInferenceGpu.available &&
                 inferenceDisplay.sharedDevices.length > 0 && (
                   <span className="block normal-case">
-                    {t("settings.resources.gpu.sharedEstimatedAvailable", {
-                      value:
-                        inferenceDisplay.sharedAvailableGb === null
-                          ? unknownLabel
-                          : formatGiB(inferenceDisplay.sharedAvailableGb),
-                    })}
+                    {inferenceDisplay.sharedAvailableGb === null
+                      ? t("settings.resources.gpu.sharedWithSystemRam")
+                      : t("settings.resources.gpu.estimatedAvailable", {
+                          value: formatGiB(inferenceDisplay.sharedAvailableGb),
+                        })}
                   </span>
                 )}
             </span>
@@ -1025,15 +1098,21 @@ export function ResourcesTab() {
           metrics.devices.map((device, index) => {
             const ordinal = deviceOrdinal(device);
             // Preserve null (unknown); 0 would render a fabricated reading.
-            const total = device.memory_total_gb ?? null;
             const used = device.vram_used_gb ?? null;
-            const free =
-              device.vram_free_gb ??
-              (isFiniteNumber(total) && isFiniteNumber(used)
-                ? Math.max(0, total - used)
-                : null);
+            // Its total is mostly system RAM, so "VRAM" beside it overstates the card (#8942).
+            const sharedSplit = deviceSharedMemorySplitGb(device);
+            const carveOut = sharedSplit
+              ? carveOutVramGb([device], used, null)
+              : null;
+            const total = carveOut?.totalGb ?? device.memory_total_gb ?? null;
+            const free = carveOut
+              ? carveOut.freeGb
+              : (device.vram_free_gb ??
+                (isFiniteNumber(total) && isFiniteNumber(used)
+                  ? Math.max(0, total - used)
+                  : null));
             const percent =
-              device.vram_utilization_pct ??
+              (carveOut ? null : device.vram_utilization_pct) ??
               (isFiniteNumber(total) && total > 0 && isFiniteNumber(used)
                 ? (used / total) * 100
                 : null);
@@ -1050,11 +1129,9 @@ export function ResourcesTab() {
             const percentText = isFiniteNumber(percent)
               ? formatPercent(safePercent)
               : unknownLabel;
-            // Its total is mostly system RAM, so "VRAM" beside it overstates the card (#8942).
-            const sharedSplit = deviceSharedMemorySplitGb(device);
             const telemetry = telemetryByOrdinal.get(`${ordinal ?? index}`);
             // Shared pool: used is every app's GPU allocation (AGX), free an available-RAM floor.
-            const shared = device.shared_memory === true;
+            const shared = device.shared_memory === true && !carveOut;
             const usedBySystem =
               shared &&
               isFiniteNumber(total) &&
@@ -1104,7 +1181,7 @@ export function ResourcesTab() {
                 ? `${t("settings.resources.liveMonitor.gpuLoad")} ${formatPercent(telemetry.loadPct)}`
                 : null,
               telemetry?.temperatureC != null
-                ? formatTemperature(telemetry.temperatureC)
+                ? formatTemperature(telemetry.temperatureC, temperatureUnit)
                 : null,
               telemetry?.powerDrawW != null
                 ? formatPower(telemetry.powerDrawW, telemetry.powerLimitW)
@@ -1290,7 +1367,7 @@ export function ResourcesTab() {
 
       <LlamaBackendSection />
       <EngineVersionsSection />
-      <InferenceEnginesSection />
+      <InferenceEnginesSection ref={enginesRef} />
 
       <SettingsSection
         ref={storageSectionRef}
@@ -1371,6 +1448,7 @@ export function ResourcesTab() {
               {t("settings.resources.storage.changeAction")}
             </Button>
           </SettingsCardRow>
+          {isOwner ? <ProjectsHomeSetting /> : null}
           <CacheStorageRows cache={cache} />
         </SettingsCard>
       </SettingsSection>
@@ -1384,6 +1462,11 @@ export function ResourcesTab() {
         confirmLabel={t("settings.resources.storage.chooseAction")}
         showModelHints={false}
       />
+
+      <SettingsSection title={t("settings.resources.monitorPage")}>
+        <MonitorRefreshSetting />
+        <MonitorWindowSetting />
+      </SettingsSection>
 
       {isOwner ? <DeveloperModeSection /> : null}
 

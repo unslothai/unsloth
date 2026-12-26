@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Per-expert dW tile over the card's shared memory with no smaller tile known (ROCm: no shared memory model
-here, so _card_smem is None). The heuristic 64x64x256 4-stage tile needs ~80 KiB of LDS on gfx1151 (64 KiB):
-it must fall back to the legacy kernel (which fit it before the per-expert kernel) instead of raising
-OutOfResources, give the legacy result bit for bit, and not retry the per-expert launch on the next call.
-Simulated on NVIDIA: _card_smem -> None and a per-expert launch that raises OutOfResources."""
+"""Simulates ROCm on NVIDIA: the per-expert dW tile overflows LDS and must fall back to legacy."""
 
 import importlib
 import sys
@@ -44,10 +40,8 @@ def gg(monkeypatch):
     for name in list(sys.modules):
         if name.startswith("unsloth.kernels.moe."):
             monkeypatch.delitem(sys.modules, name)
-    try:
-        module = importlib.import_module("unsloth.kernels.moe.grouped_gemm.interface")
-    except Exception as e:  # pragma: no cover - depends on the installed Triton
-        pytest.skip(f"grouped_gemm interface is unimportable here: {type(e).__name__}: {e}")
+    # An import error is a regression, not a skip.
+    module = importlib.import_module("unsloth.kernels.moe.grouped_gemm.interface")
     getattr(module, "_PER_EXPERT_DW_FITS", {}).clear()
     yield module
     for name in list(sys.modules):
@@ -66,8 +60,6 @@ def _ref(X, dY, m_sizes, E, N, K):
 
 
 class _OverLds:
-    """Stands in for the per-expert kernel on a card whose LDS it overflows."""
-
     def __init__(self, error):
         self.calls = 0
         self.error = error
@@ -108,7 +100,7 @@ def test_lds_overflow_falls_back_to_legacy(monkeypatch, gg, accumulate):
 
     over = _OverLds(gg.OutOfResources)
     monkeypatch.setattr(gg, "_grouped_gemm_dW_per_expert_kernel", over)
-    monkeypatch.setattr(gg, "_card_smem", lambda index: None)  # as on ROCm
+    monkeypatch.setattr(gg, "_card_smem", lambda index: None)
     gg._PER_EXPERT_DW_FITS.clear()
     gg._DW_CARD_FITS.clear()
     for _ in range(2):
@@ -122,6 +114,6 @@ def test_lds_overflow_falls_back_to_legacy(monkeypatch, gg, accumulate):
             torch.cuda.synchronize()
             assert torch.equal(got, legacy)
             assert bool((got[1] == 0).all())
-    assert over.calls == 1, over.calls  # the second call goes straight to the legacy kernel
+    assert over.calls == 1, over.calls
     rel = (legacy.double() - _ref(X[gather.long() // topk], dY, m_sizes, E, N, K)).norm()
     assert rel / _ref(X[gather.long() // topk], dY, m_sizes, E, N, K).norm() < 5e-3

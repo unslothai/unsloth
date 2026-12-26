@@ -13,12 +13,14 @@ import {
 } from "@/components/update/update-notes-layout";
 import { useReleaseNotes } from "@/hooks/use-release-notes";
 import { useT } from "@/i18n";
+import { openLink } from "@/lib/open-link";
 import { resolveReleaseBodyLinks } from "@/lib/release-body-links";
 import {
   type ReleaseNotesLink,
   releaseNotesPreview,
 } from "@/lib/release-notes-preview";
 import {
+  type MouseEvent,
   type ReactElement,
   type ReactNode,
   useCallback,
@@ -99,6 +101,13 @@ function NotesMessage({
   );
 }
 
+// target="_blank" does nothing in the Tauri webview.
+function handleExternalClick(event: MouseEvent<HTMLAnchorElement>): void {
+  if (openLink(event.currentTarget.href)) {
+    event.preventDefault();
+  }
+}
+
 function NotesLink({
   href,
   isRelease,
@@ -112,6 +121,7 @@ function NotesLink({
       href={href}
       target="_blank"
       rel="noopener noreferrer"
+      onClick={handleExternalClick}
       className={UPDATE_NOTES_LINK_CLASS}
       data-testid="update-release-notes-link"
     >
@@ -126,26 +136,23 @@ export function ReleaseNotesPanel({
   releaseNotesUrl = null,
 }: ReleaseNotesPanelProps): ReactElement | null {
   const t = useT();
-  // Fetched with the popup: the collapsed preview needs the notes too.
+  // The collapsed preview needs the notes too.
   const { state, notes, retry } = useReleaseNotes({ version, enabled: true });
   const renderer = useMarkdownPreview();
   const scrollRef = useRef<HTMLElement | null>(null);
 
-  // No fallback body: the updater's `notes` is install boilerplate the backend strips.
+  // The updater's `notes` is install boilerplate: no fallback.
   const source = notes?.matched ? notes.markdown : null;
-  // Notes target the repository, so relative links must point back at it.
   const markdown = useMemo(
     () => (source === null ? null : resolveReleaseBodyLinks(source)),
     [source],
   );
 
-  // Notes that are only a code block or a table preview as nothing.
   const preview = useMemo(
     () => (markdown === null ? null : releaseNotesPreview(markdown)),
     [markdown],
   );
 
-  // Start at the top on expand, and again once async notes land.
   const Preview = renderer.Preview;
   useEffect(() => {
     if (open && markdown && Preview && scrollRef.current) {
@@ -153,7 +160,6 @@ export function ReleaseNotesPanel({
     }
   }, [open, markdown, Preview]);
 
-  // The page the notes are on wins, then the caller's URL, then the API's.
   const notesUrl = notes?.htmlUrl ?? releaseNotesUrl ?? notes?.releaseNotesUrl;
   const link = notesUrl ? (
     <NotesLink href={notesUrl} isRelease={notesUrl === notes?.htmlUrl} />
@@ -171,9 +177,7 @@ export function ReleaseNotesPanel({
 
   return (
     <div
-      // Clipped: the only part allowed to shrink, so it must not paint over the buttons.
       className={UPDATE_NOTES_ROOT_CLASS}
-      // Lets the parent apply its floor only when this panel renders.
       data-slot="update-release-notes"
       data-testid="update-release-notes-panel"
       data-notes-state={state}
@@ -193,14 +197,12 @@ export function ReleaseNotesPanel({
                   ? t("updateNotes.notesFor", { release: notes.tag })
                   : t("updateNotes.notesForVersion", { version })
               }
-              // Long notes scroll here instead of pushing the buttons off screen.
               className={UPDATE_NOTES_EXPANDED_SCROLL_CLASS}
               data-testid="update-release-notes-scroll"
             >
               {Preview ? (
                 <Preview
                   markdown={markdown}
-                  // Rescale Streamdown's headings, code and max-width; `anywhere` splits words.
                   className="max-h-none overflow-visible border-0 bg-transparent p-0 text-ui-11 [&_[data-streamdown=link-safety-modal]>*]:max-w-md [&_img]:h-auto [&_img]:max-w-full [&>*:first-child]:mt-0 [&>*>*:first-child]:mt-0 [&_code]:text-[0.92em] [&_h1]:mt-4 [&_h1]:font-heading [&_h1]:text-ui-13 [&_h2]:mt-4 [&_h2]:font-heading [&_h2]:text-ui-13 [&_h3]:mt-4 [&_h3]:font-heading [&_h3]:text-ui-11 [&_pre]:text-[0.92em] [&_td]:break-words [&_th]:break-words"
                 />
               ) : (
@@ -255,6 +257,7 @@ function linked(
         href={link.href}
         target="_blank"
         rel="noopener noreferrer"
+        onClick={handleExternalClick}
         className="underline decoration-foreground/40 underline-offset-2 transition-colors hover:decoration-foreground"
       >
         {text.slice(link.start, link.end)}
@@ -279,7 +282,7 @@ function ReleaseNotesSummary({
 
   return (
     <ul
-      // Scrollable: in short windows the list overflows its slot and would cover the buttons.
+      // Scrollable, or in short windows the list overflows its slot and covers the buttons.
       // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard-scrollable region
       tabIndex={0}
       // Unversioned: the notes are the release's, not the offered version's.
@@ -289,7 +292,7 @@ function ReleaseNotesSummary({
     >
       {items.map((item, index) => (
         <li
-          // Two releases can carry the same bullet text, so index is the key.
+          // Bullet text can repeat across releases.
           key={`${index}-${item.lead}`}
           className={UPDATE_NOTES_ITEM_CLASS}
         >
@@ -337,7 +340,6 @@ function NotesStatus({
     return (
       <NotesMessage
         action={
-          // The release page may be reachable when the lookup is not.
           <span className="flex shrink-0 items-center gap-3">
             <button
               type="button"
@@ -356,7 +358,6 @@ function NotesStatus({
     );
   }
 
-  // The release published no notes: link out rather than show the generated list.
   return (
     <NotesMessage action={link}>
       {release

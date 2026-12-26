@@ -7,7 +7,7 @@ import {
   ZoomInAreaIcon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
-// Relative with .ts: the node tests import this file and cannot resolve @/.
+// Relative .ts imports: the node tests cannot resolve @/.
 import { ExpandArrowsIcon } from "../../lib/expand-icons.ts";
 import { AiImageIcon } from "../../lib/hugeicons-derived.ts";
 import { ImagesIcon } from "../../lib/hugeicons-derived.ts";
@@ -22,7 +22,7 @@ export type WorkflowId =
   | "reference"
   | "edit";
 
-/** `requires` is the backend workflow id the loaded model must support; null = always. */
+/** `requires` is the backend workflow id the model must support; null = always. */
 export const WORKFLOW_TABS: Array<{
   id: WorkflowId;
   label: string;
@@ -36,9 +36,9 @@ export const WORKFLOW_TABS: Array<{
     label: "Create",
     heading: "Create images",
     requires: null,
-    // Not the pencil: that is the sidebar's New chat icon.
+    // The pencil is New chat's icon.
     icon: AiImageIcon,
-    hint: "Generate a new image from a prompt",
+    hint: "Generate images from prompts",
   },
   {
     id: "edit",
@@ -84,6 +84,8 @@ export const WORKFLOW_TABS: Array<{
   },
 ];
 
+export const CONNECTION_WORKFLOWS: readonly WorkflowId[] = ["create", "edit"];
+
 export const BACKEND_WORKFLOW_RECIPE_LABELS: Record<string, string> = {
   txt2img: "Create",
   img2img: "Transform",
@@ -98,6 +100,10 @@ export const BACKEND_WORKFLOW_RECIPE_LABELS: Record<string, string> = {
 export function recipeWorkflowLabel(workflow: string | null | undefined): string {
   if (!workflow || workflow === "txt2img") return "Create";
   return BACKEND_WORKFLOW_RECIPE_LABELS[workflow] ?? workflow;
+}
+
+export function recipeWorkflowTab(workflow: string | null | undefined): WorkflowId {
+  return WORKFLOW_TABS.find((t) => t.requires === workflow)?.id ?? "create";
 }
 
 export const WORKFLOW_EXAMPLE_PROMPTS: Record<WorkflowId, string> = {

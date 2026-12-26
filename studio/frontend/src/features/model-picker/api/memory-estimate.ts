@@ -4,7 +4,6 @@
 import { authFetch } from "@/features/auth";
 import { consumeNativePathToken } from "@/features/native-intents/api";
 
-/** Lives in the import-free memory-fit module so the node test runner can reach it. */
 export { formatMemoryGb } from "../model-config/memory-fit";
 
 export type MemoryEstimateReason =
@@ -13,26 +12,32 @@ export type MemoryEstimateReason =
   | "unsupported_source"
   | "unsizable";
 
+export interface GpuMemoryEstimate {
+  gpuId: number;
+  layerCount: number;
+  outputLayer: boolean;
+  weightsBytes: number;
+  cacheBytes: number | null;
+}
+
 export interface MemoryEstimate {
   available: boolean;
   reason: MemoryEstimateReason | null;
   weightsBytes: number;
-  /** Meaningless unless `kvEstimable`. */
+  /** Meaningless unless kvEstimable. */
   kvBytes: number;
   kvCheckpointBytes: number;
   computeBytes: number;
   drafterRuntimeBytes: number;
-  /** Under MTP the target and draft halves can be placed differently. */
   drafterRuntimeGpuBytes: number;
-  /** About 0.4x the projector file on top of it. */
   projectorRuntimeBytes: number;
-  /** `--spec-draft-hf` names a remote repo, so its cache is unsized; the total is a floor. */
   drafterKvUnsized: boolean;
-  /** The total is a floor. */
   adaptersUnsized: boolean;
   totalBytes: number;
   gpuBytes: number;
-  /** False when the GGUF header lacks attention dims; the numbers are then a lower bound. */
+  perGpu: GpuMemoryEstimate[];
+  perGpuBasis: "free_memory" | "tensor_split" | null;
+  /** False without GGUF attention dims; the numbers are then a lower bound. */
   kvEstimable: boolean;
   kvOnGpu: boolean;
   nCtx: number;
@@ -44,12 +49,12 @@ export interface MemoryEstimate {
   nParallel: number;
   layerCount: number | null;
   gpuLayers: number | null;
-  /** `--n-cpu-moe` is set, so the GPU figure ignores it and reads high. */
+  /** Set when the GPU figure ignores `--n-cpu-moe`, so it reads high. */
   moeOffloadUnmodelled: boolean;
   lookupTableBytes?: number;
-  /** Tables streamed from disk, so excluded from `weightsBytes` and `totalBytes`. */
+  /** Streamed from disk, so not in weightsBytes or totalBytes. */
   lookupTableOnDisk?: boolean;
-  /** MLX: share of the PLE tables / routed experts read from disk, priced in `weightsBytes`. */
+  /** MLX share read from disk, priced in weightsBytes. */
   mlxPleOffload: number | null;
   mlxExpertOffload: number | null;
   mlxOffloadable: MlxOffloadablePart[];
@@ -57,13 +62,14 @@ export interface MemoryEstimate {
 
 export type MlxOffloadablePart = "ple" | "experts";
 
-/** The load settings that move the estimate. Mirrors the fields /load takes. */
 export interface MemoryEstimateRequest {
   modelPath: string;
   ggufVariant?: string | null;
+  engramPrecision?: string | null;
   hfToken?: string | null;
   nativePathToken?: string | null;
   nCtx?: number | null;
+  loadIn4bit?: boolean;
   cacheTypeKv?: string | null;
   maxSeqLength?: number | null;
   mlxKvQuant?: string | null;
@@ -73,6 +79,7 @@ export interface MemoryEstimateRequest {
   nBatch?: number | null;
   nUbatch?: number | null;
   ctxCheckpoints?: number | null;
+  cacheRam?: number | null;
   speculativeType?: string | null;
   specDraftNMax?: number | null;
   specDraftModel?: string | null;
@@ -83,7 +90,9 @@ export interface MemoryEstimateRequest {
   gpuLayers?: number | null;
   nCpuMoe?: number | null;
   selectedGpuIds?: number[] | null;
+  tensorSplit?: number[] | null;
   llamaExtraArgs?: string[] | null;
+  loadMode?: string | null;
 }
 
 const UNAVAILABLE: MemoryEstimate = {
@@ -100,6 +109,8 @@ const UNAVAILABLE: MemoryEstimate = {
   adaptersUnsized: false,
   totalBytes: 0,
   gpuBytes: 0,
+  perGpu: [],
+  perGpuBasis: null,
   kvEstimable: false,
   kvOnGpu: true,
   nCtx: 0,
@@ -131,6 +142,8 @@ interface ApiEstimateResponse {
   adapters_unsized?: boolean;
   total_bytes: number;
   gpu_bytes: number;
+  per_gpu?: unknown;
+  per_gpu_basis?: unknown;
   kv_estimable: boolean;
   kv_on_gpu: boolean;
   n_ctx: number;
@@ -155,9 +168,11 @@ function estimateRequestBody(
   return JSON.stringify({
     model_path: payload.modelPath,
     gguf_variant: payload.ggufVariant ?? null,
+    engram_precision: payload.engramPrecision ?? null,
     hf_token: payload.hfToken ?? null,
     native_path_lease: nativePathLease,
     n_ctx: payload.nCtx ?? null,
+    load_in_4bit: payload.loadIn4bit,
     cache_type_kv: payload.cacheTypeKv ?? null,
     max_seq_length: payload.maxSeqLength ?? null,
     mlx_kv_quant: payload.mlxKvQuant ?? null,
@@ -167,6 +182,7 @@ function estimateRequestBody(
     n_batch: payload.nBatch ?? null,
     n_ubatch: payload.nUbatch ?? null,
     ctx_checkpoints: payload.ctxCheckpoints ?? null,
+    cache_ram: payload.cacheRam ?? null,
     speculative_type: payload.speculativeType ?? null,
     spec_draft_n_max: payload.specDraftNMax ?? null,
     spec_draft_model: payload.specDraftModel ?? null,
@@ -177,11 +193,12 @@ function estimateRequestBody(
     gpu_layers: payload.gpuLayers ?? null,
     n_cpu_moe: payload.nCpuMoe ?? null,
     selected_gpu_ids: payload.selectedGpuIds ?? null,
+    tensor_split: payload.tensorSplit ?? null,
     llama_extra_args: payload.llamaExtraArgs ?? null,
+    load_mode: payload.loadMode ?? null,
   });
 }
 
-/** Guards Infinity, stringified and negative values; absent falls back, explicit 0 is real. */
 function finiteBytes(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
     ? value
@@ -217,6 +234,36 @@ function offloadableParts(value: unknown): MlxOffloadablePart[] {
     : [];
 }
 
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function perGpuEstimates(value: unknown): GpuMemoryEstimate[] {
+  if (!Array.isArray(value)) return [];
+  const rows: GpuMemoryEstimate[] = [];
+  for (const row of value) {
+    if (
+      !row ||
+      !isCount(row.gpu_id) ||
+      !isCount(row.layer_count) ||
+      typeof row.output_layer !== "boolean" ||
+      !isCount(row.weights_bytes) ||
+      (row.cache_bytes !== null && !isCount(row.cache_bytes)) ||
+      rows.some((gpu) => gpu.gpuId === row.gpu_id)
+    ) {
+      return [];
+    }
+    rows.push({
+      gpuId: row.gpu_id,
+      layerCount: row.layer_count,
+      outputLayer: row.output_layer,
+      weightsBytes: row.weights_bytes,
+      cacheBytes: row.cache_bytes,
+    });
+  }
+  return rows;
+}
+
 const ESTIMATE_REASONS: readonly MemoryEstimateReason[] = [
   "not_gguf",
   "not_downloaded",
@@ -229,7 +276,6 @@ function toMemoryEstimate(body: ApiEstimateResponse): MemoryEstimate {
   const kvBytes = finiteBytes(body.kv_bytes, 0);
   return {
     available: flag(body.available, false),
-    // An unknown reason would render nothing.
     reason: ESTIMATE_REASONS.includes(body.reason as MemoryEstimateReason)
       ? (body.reason as MemoryEstimateReason)
       : null,
@@ -241,7 +287,7 @@ function toMemoryEstimate(body: ApiEstimateResponse): MemoryEstimate {
     ),
     computeBytes: finiteBytes(body.compute_bytes, 0),
     drafterRuntimeBytes,
-    // Absent on an older backend: charge the whole term to the GPU rather than inventing a zero.
+    // An older backend omits it: charge the whole term to the GPU.
     drafterRuntimeGpuBytes: finiteBytes(
       body.drafter_runtime_gpu_bytes,
       drafterRuntimeBytes,
@@ -251,7 +297,11 @@ function toMemoryEstimate(body: ApiEstimateResponse): MemoryEstimate {
     adaptersUnsized: flag(body.adapters_unsized, false),
     totalBytes: finiteBytes(body.total_bytes, 0),
     gpuBytes: finiteBytes(body.gpu_bytes, 0),
-    // Absent on an older backend: treat KV as unverified, the safe direction.
+    perGpu: perGpuEstimates(body.per_gpu),
+    perGpuBasis: body.per_gpu_basis === "free_memory" || body.per_gpu_basis === "tensor_split"
+      ? body.per_gpu_basis
+      : null,
+    // Absent on an older backend: treat KV as unverified.
     kvEstimable: flag(body.kv_estimable, false),
     kvOnGpu: flag(body.kv_on_gpu, true),
     nCtx: finiteCount(body.n_ctx, 0),
@@ -273,13 +323,11 @@ function toMemoryEstimate(body: ApiEstimateResponse): MemoryEstimate {
   };
 }
 
-/** 404/405/501 mean the route is absent; anything else is about this request. */
 function routeAbsentStatus(status: number): boolean {
   return status === 404 || status === 405 || status === 501;
 }
 
-/** POSTed after every settings change; a TTL avoids a 404 per slider release yet re-probes
-    after Studio replaces its backend in place. */
+/** The TTL re-probes after Studio replaces its backend. */
 const ROUTE_ABSENT_TTL_MS = 5 * 60 * 1000;
 let routeAbsentAt: number | null = null;
 
@@ -314,7 +362,7 @@ export async function fetchMemoryEstimate(
     body: estimateRequestBody(payload, nativePathLease),
   });
   if (!response.ok) {
-    // Only a structural miss latches; a transient 500 clears the memo.
+    // Only a missing route latches; other errors clear the memo.
     routeAbsentAt = routeAbsentStatus(response.status) ? Date.now() : null;
     return UNAVAILABLE;
   }
@@ -323,7 +371,6 @@ export async function fetchMemoryEstimate(
   try {
     body = await response.json();
   } catch {
-    // A non-JSON 200 (captive portal, proxy HTML, truncated body) measured nothing.
     return UNAVAILABLE;
   }
   if (typeof body !== "object" || body === null) {

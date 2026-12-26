@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Visible capture sees partly visible rows, accumulates over the action, and never reads geometry."""
-
 from __future__ import annotations
 
 import sys
@@ -18,7 +16,7 @@ if str(_STUDIO_TESTS) not in sys.path:
 _DOM_JS = _STUDIO_TESTS / "studiobench" / "scene" / "dom.js"
 _PARITY_JS = _STUDIO_TESTS / "studiobench" / "scene" / "parity.js"
 
-#: Tall messages in a short viewport; capture keys on `aria-posinset` so windows compare.
+# Capture keys on aria-posinset so that windows compare.
 FIXTURE = """
 <!doctype html><meta charset="utf-8">
 <style>
@@ -110,7 +108,6 @@ def test_it_reports_only_what_the_viewport_showed(page):
 
 
 def test_a_partly_visible_message_counts_as_visible(page):
-    """One pixel of message 2 counts; rounding away would exempt top and bottom differences."""
     _watch(page)
     page.evaluate("() => { document.getElementById('vp').scrollTop = 101; }")
     got = _capture(page)
@@ -118,7 +115,6 @@ def test_a_partly_visible_message_counts_as_visible(page):
 
 
 def test_the_compared_set_is_the_union_across_the_whole_action(page):
-    """A scroll over messages 1 to 8 must count all eight, not the two visible at the close."""
     _watch(page)
     for top in (0, 700, 1400, 2100, 2800, 3200):
         page.evaluate(f"() => {{ document.getElementById('vp').scrollTop = {top}; }}")
@@ -130,8 +126,6 @@ def test_the_compared_set_is_the_union_across_the_whole_action(page):
 
 
 def test_a_message_mounted_mid_action_is_observed_too(page):
-    """A windowed list mounts rows as it scrolls; rows appearing after the observer is installed
-    must be picked up, or the comparison silently shrinks to the start-time rows."""
     page.evaluate("() => window.__build(2)")
     _watch(page)
     page.evaluate("() => window.__build(20)")
@@ -142,8 +136,6 @@ def test_a_message_mounted_mid_action_is_observed_too(page):
 
 
 def test_an_unmounted_message_is_still_reported_as_having_been_visible(page):
-    """The honest residue. It was on screen, so it belongs in `ever_visible`; it is gone, so it
-    cannot be digested, and the gap is reported rather than quietly closed."""
     _watch(page)
     page.evaluate("() => { document.getElementById('vp').scrollTop = 2100; }")
     page.wait_for_timeout(120)
@@ -155,7 +147,7 @@ def test_an_unmounted_message_is_still_reported_as_having_been_visible(page):
 
 
 def test_the_capture_never_reads_geometry(page):
-    """Reading rects in a content-visibility subtree renders it, so the capture must never read geometry."""
+    """Reading rects in a content-visibility subtree renders it."""
     page.evaluate(
         """() => {
              window.__geom = 0;
@@ -192,7 +184,6 @@ def test_a_page_with_no_thread_viewport_is_refused(page):
 
 
 def test_the_top_up_is_proportional_to_the_mutation_not_to_the_document(page):
-    """The top-up walks only addedNodes, so the measured action is not charged for a whole-document scan."""
     page.evaluate(
         """() => {
              window.__docQsa = 0;
@@ -223,7 +214,6 @@ def test_the_top_up_is_proportional_to_the_mutation_not_to_the_document(page):
 
 
 def test_a_row_mounted_during_the_action_is_still_picked_up_cheaply(page):
-    """The top-up has to actually work, or the previous test passes by doing nothing."""
     page.evaluate("() => window.__build(2)")
     _watch(page)
     page.evaluate(
@@ -244,12 +234,10 @@ def test_a_row_mounted_during_the_action_is_still_picked_up_cheaply(page):
     assert 3 in got["ever_visible"], got["ever_visible"]
 
 
-# Digest must ignore where ordinals sit, on the message or an ancestor, or all rows differ.
+# The digest must ignore ordinals on the message or an ancestor, or all rows differ.
 
 
 def _arm_html(ordinals: str, suffix: str = "") -> str:
-    """One thread of twenty messages, with the virtualization ordinals published `on_the_message`,
-    `on_the_row` wrapper, or `nowhere` -- which is what the shipped build does."""
     return """
 <!doctype html><meta charset="utf-8">
 <style>
@@ -298,7 +286,6 @@ def _capture_arm(
 
 
 def _thread_digests(browser, ordinals: str) -> dict:
-    """The WHOLE-DOCUMENT structural digest of the same page, per message."""
     pg = browser.new_page(viewport = {"width": 800, "height": 600})
     pg.set_content(_arm_html(ordinals))
     pg.add_script_tag(content = _DOM_JS.read_text(encoding = "utf-8"))
@@ -311,8 +298,6 @@ def _thread_digests(browser, ordinals: str) -> dict:
 
 
 def test_ordinals_on_the_message_do_not_make_every_message_differ(browser):
-    """THE DEFECT. Same twenty messages, same text, same everything a user can see -- one arm
-    publishing the ordinals the gate requires of it, the other publishing none."""
     from studiobench.analysis import parity as P
 
     windowed = _capture_arm(browser, "on_the_message")
@@ -328,7 +313,6 @@ def test_ordinals_on_the_message_do_not_make_every_message_differ(browser):
 
 
 def test_ordinals_on_the_row_wrapper_are_unaffected_as_they_always_were(browser):
-    """Ordinals on the row wrapper were never part of the defect and must stay comparable."""
     from studiobench.analysis import parity as P
     assert (
         P.compare_visible(_capture_arm(browser, "nowhere"), _capture_arm(browser, "on_the_row"))[
@@ -339,20 +323,17 @@ def test_ordinals_on_the_row_wrapper_are_unaffected_as_they_always_were(browser)
 
 
 def test_a_real_rendering_difference_is_still_caught(browser):
-    """THE POSITIVE CONTROL, without which the test above passes on a digest that stopped looking
-    at anything. One arm renders different text; that is a visible difference and must still be."""
     from studiobench.analysis import parity as P
-
     verdict = P.compare_visible(
         _capture_arm(browser, "nowhere"), _capture_arm(browser, "on_the_message", suffix = " (v2)")
     )
     assert verdict["verdict"] == P.DIFFER, verdict
 
 
-# Rebuilt rows without `aria-posinset` must get their own position, not a lifetime counter value.
+# Rebuilt rows without aria-posinset must get their thread position, not a lifetime count.
 
 
-#: Shipped shape: all messages mounted, no virtualization ordinal; `__rebuild()` mimics thread_reopen.
+# Shipped shape: all messages mounted, no ordinals; __rebuild() mimics thread_reopen.
 REBUILD_FIXTURE = """
 <!doctype html><meta charset="utf-8">
 <style>
@@ -402,8 +383,6 @@ def _capture_after_rebuild(browser) -> dict:
 
 
 def test_a_rebuilt_row_carries_its_thread_position_not_a_lifetime_count(browser):
-    """THE DEFECT. Twenty messages are observed, then all twenty rows are replaced. The viewport
-    still shows message 1 and nothing else, so that is the only ordinal the capture may report."""
     got = _capture_after_rebuild(browser)
     assert got["ever_visible"] == [1], got["ever_visible"]
     assert set(got["messages"]) == {"1"}, got["messages"]
@@ -411,9 +390,7 @@ def test_a_rebuilt_row_carries_its_thread_position_not_a_lifetime_count(browser)
 
 
 def test_a_rebuilt_full_mount_still_matches_a_windowed_arm(browser):
-    """A rebuilt full mount and a windowed arm showing the same messages must still compare as a match."""
     from studiobench.analysis import parity as P
-
     verdict = P.compare_visible(
         _capture_after_rebuild(browser), _capture_arm(browser, "on_the_row")
     )
@@ -421,10 +398,7 @@ def test_a_rebuilt_full_mount_still_matches_a_windowed_arm(browser):
 
 
 def test_a_real_difference_after_a_rebuild_is_still_caught(browser):
-    """THE POSITIVE CONTROL for the two above, without which they pass on an instrument that
-    stopped distinguishing anything. Same rebuild, different rendered text on the other arm."""
     from studiobench.analysis import parity as P
-
     verdict = P.compare_visible(
         _capture_after_rebuild(browser), _capture_arm(browser, "on_the_row", suffix = " (v2)")
     )
@@ -445,7 +419,6 @@ def _count_document_queries(pg) -> None:
 
 
 def test_placing_a_batch_of_rebuilt_rows_costs_ONE_document_read_for_the_batch(browser):
-    """Placing a batch of rebuilt rows reads the document once per batch, not once per row."""
     pg = _rebuild_page(browser)
     try:
         _count_document_queries(pg)
@@ -460,8 +433,6 @@ def test_placing_a_batch_of_rebuilt_rows_costs_ONE_document_read_for_the_batch(b
 
 
 def test_a_row_that_publishes_its_ordinal_costs_no_document_read_at_all(browser):
-    """A windowed arm mounts rows continuously and would pay most for a document read per batch;
-    rows publishing `aria-posinset` are read first and never reach the position index."""
     pg = browser.new_page(viewport = {"width": 800, "height": 600})
     pg.set_content(FIXTURE)
     pg.add_script_tag(content = _DOM_JS.read_text(encoding = "utf-8"))
@@ -493,7 +464,6 @@ def test_a_row_that_publishes_its_ordinal_costs_no_document_read_at_all(browser)
 
 
 def test_the_structural_digest_still_sees_the_ordinals(browser):
-    """Ordinal exclusion is passed in by the visible caller, so structural digests still see ordinals."""
     numbered = _thread_digests(browser, "on_the_message")
     plain = _thread_digests(browser, "nowhere")
     assert set(numbered) == set(plain)
@@ -531,8 +501,6 @@ RECYCLE_FIXTURE = """
 
 
 def test_a_recycled_row_is_placed_when_it_finally_mounts(browser):
-    """A row unplaceable on first sight must still be stamped when it later mounts, not blacklisted."""
-
     pg = browser.new_page(viewport = {"width": 800, "height": 600})
     try:
         pg.set_content(RECYCLE_FIXTURE)
@@ -574,8 +542,6 @@ RENUMBER_FIXTURE = """
 
 
 def test_a_row_renumbered_in_place_is_restamped_and_reported(browser):
-    """A recycled row renumbered in place must be restamped and reported at its new thread position."""
-
     pg = browser.new_page(viewport = {"width": 800, "height": 600})
     try:
         pg.set_content(RENUMBER_FIXTURE)
@@ -590,7 +556,6 @@ def test_a_row_renumbered_in_place_is_restamped_and_reported(browser):
     assert 42 in got["ever_visible"], got["ever_visible"]
     assert "42" in got["messages"], got["messages"]
     assert got["unplaced_rows"] == 0, got
-    # A legitimate renumber is not a collision.
     assert got["ordinal_collisions"] == 0, got
 
 
@@ -638,7 +603,6 @@ def _capture_with_ghost(browser, *, before: bool) -> dict:
 
 
 def test_two_rows_sharing_a_thread_position_are_counted_rather_than_overwritten(browser):
-    """Rows sharing a thread position are counted as a collision, not overwritten by the last one."""
     for before in (True, False):
         got = _capture_with_ghost(browser, before = before)
         assert got["ordinal_collisions"] == 1, (before, got)
@@ -647,7 +611,6 @@ def test_two_rows_sharing_a_thread_position_are_counted_rather_than_overwritten(
 
 
 def test_a_collision_refuses_the_pair_instead_of_reporting_agreement(browser):
-    """A position collision drops a row invisibly, so the pair is refused rather than compared."""
     from studiobench.analysis import parity as P
 
     clean = _capture_with_ghost(browser, before = False)
@@ -660,7 +623,6 @@ def test_a_collision_refuses_the_pair_instead_of_reporting_agreement(browser):
 
 
 def test_losing_the_thread_outranks_the_collision_refusal(browser):
-    """A collision cannot empty a map, so the severe empty-viewport finding must not be refused with it."""
     from studiobench.analysis import parity as P
 
     ghosted = _capture_with_ghost(browser, before = True)
@@ -677,8 +639,6 @@ def test_losing_the_thread_outranks_the_collision_refusal(browser):
 
 
 def test_a_collision_with_both_viewports_alive_is_still_refused(browser):
-    """THE CONTROL for the one above. The severe finding is the only thing that outranks the
-    refusal, so a collision on an arm whose viewport is perfectly healthy must still refuse."""
     from studiobench.analysis import parity as P
 
     clean = _capture_with_ghost(browser, before = False)

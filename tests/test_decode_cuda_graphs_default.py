@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""When CUDA-graph decode runs (decided per call): UNSLOTH_DECODE_CUDA_GRAPHS unset = on inside
-Unsloth's generate() (generate_scope()) and an RL trainer's generation (rl_generation(), entered by
-rl.py's unwrap_model_for_generation), off for a hand-written decode loop outside both; =1 on
-everywhere, =0 off everywhere. Returning to training (or for_training) releases the graphs and every
-decode buffer."""
-
 import pytest
 
 import unsloth  # noqa: F401  (must precede transformers)
@@ -14,10 +8,13 @@ from unsloth import FastLanguageModel
 import torch
 
 import unsloth.models._decode_graphs as G
+from tests.test_decode_cuda_graphs import same_length
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA only")
-# The unset default only turns graphs on for NVIDIA CUDA; ROCm keeps them off unless the flag is 1.
-rl_default = pytest.mark.skipif(not G._DEFAULT_OK, reason = "RL default is NVIDIA CUDA only")
+# Unset means on for NVIDIA CUDA and gfx1151 ROCm; other ROCm archs need the flag at 1.
+rl_default = pytest.mark.skipif(
+    not G._DEFAULT_OK, reason = "no visible card has decode graphs on by default for RL"
+)
 MODEL = "trl-internal-testing/tiny-Qwen3ForCausalLM"
 PROMPTS = ["Once upon a time there was", "def f(x):"]
 ENV = "UNSLOTH_DECODE_CUDA_GRAPHS"
@@ -25,7 +22,6 @@ ENV = "UNSLOTH_DECODE_CUDA_GRAPHS"
 
 @pytest.fixture
 def runtime(monkeypatch):
-    # The runtime decision, not a programmatic override.
     monkeypatch.setattr(G, "ENABLED", None)
     monkeypatch.delenv(ENV, raising = False)
     return monkeypatch
@@ -56,7 +52,77 @@ def test_rl_default_is_nvidia_cuda_only(runtime):
         runtime.setenv(ENV, "1")
         assert G.enabled() is True
     runtime.setattr(torch.version, "hip", "6.4.0", raising = False)
+    runtime.setattr(G, "_rocm_default_ok", lambda: False)
     assert G._default_ok() is False
+
+
+def test_rl_default_rocm_only_gfx1151_with_skinny_linear(runtime):
+    import types
+
+    from unsloth.kernels import rocm_skinny_linear as S
+
+    runtime.delenv("UNSLOTH_ROCM_SKINNY_LINEAR", raising = False)
+    runtime.setattr(G, "_rocm_nf4_ok", lambda index: False)  # 4-bit has its own rule
+    runtime.setattr(torch.version, "hip", "7.1.0", raising = False)
+    runtime.setattr(torch.cuda, "is_available", lambda: True)
+    runtime.setattr(torch.cuda, "current_device", lambda: 0)
+    runtime.setattr(torch.cuda, "device_count", lambda: 1)
+    runtime.setattr(S, "triton", types.SimpleNamespace())
+    runtime.setattr(S, "_HIP", True)
+    for arch, want in (
+        ("gfx1151", True),
+        ("gfx1100", False),
+        ("gfx942", False),
+        ("gfx1200", True),
+        ("gfx1201", True),
+        ("gfx1030", False),
+    ):
+        runtime.setattr(
+            torch.cuda,
+            "get_device_properties",
+            lambda i, a = arch: types.SimpleNamespace(gcnArchName = a + ":xnack-"),
+        )
+        runtime.setattr(S, "_SUPPORTED", {})
+        assert G._default_ok() is want, arch
+        runtime.setenv("UNSLOTH_ROCM_SKINNY_LINEAR", "0")
+        assert G._default_ok() is False
+        runtime.delenv("UNSLOTH_ROCM_SKINNY_LINEAR")
+    runtime.setattr(S, "triton", None)
+    runtime.setattr(S, "_SUPPORTED", {})
+    runtime.setattr(
+        torch.cuda, "get_device_properties", lambda i: types.SimpleNamespace(gcnArchName = "gfx1151")
+    )
+    assert G._default_ok() is False
+    runtime.setattr(torch.version, "hip", None, raising = False)
+    assert G._default_ok() is True
+
+
+def test_rl_default_rocm_needs_one_measured_gpu(runtime):
+    import types
+
+    from unsloth.kernels import rocm_skinny_linear as S
+
+    runtime.delenv("UNSLOTH_ROCM_SKINNY_LINEAR", raising = False)
+    runtime.setattr(G, "_rocm_nf4_ok", lambda index: False)  # 4-bit has its own rule
+    runtime.setattr(torch.version, "hip", "7.1.0", raising = False)
+    runtime.setattr(torch.cuda, "is_available", lambda: True)
+    runtime.setattr(torch.cuda, "current_device", lambda: 0)
+    runtime.setattr(torch.cuda, "device_count", lambda: 2)
+    runtime.setattr(S, "triton", types.SimpleNamespace())
+    runtime.setattr(S, "_HIP", True)
+    for archs, want in (
+        (("gfx1151", "gfx1151"), True),
+        (("gfx1151", "gfx1100"), True),
+        (("gfx1100", "gfx1151"), True),
+        (("gfx1100", "gfx1100"), False),
+    ):
+        runtime.setattr(
+            torch.cuda,
+            "get_device_properties",
+            lambda i, a = archs: types.SimpleNamespace(gcnArchName = a[i] + ":xnack-"),
+        )
+        runtime.setattr(S, "_SUPPORTED", {})
+        assert G._default_ok() is want, archs
 
 
 def test_rl_scope_is_per_thread(runtime):
@@ -116,12 +182,38 @@ def _decode_buffers(model):
     return sum("paged_attention" in m.__dict__ for m in model.modules())
 
 
+def _resident_graph_buffers(model):
+    """A VMM cache asleep through training holds no mapped pages."""
+    from unsloth.models import _decode_vmm as V
+    return sum(
+        V.buffer_of(bufs[0]) is None or V.buffer_of(bufs[0]).awake
+        for m in model.modules()
+        for bufs in (m.__dict__.get("_unsloth_graph_buffers") or {}).values()
+    )
+
+
+def _vmm(runtime, vmm):
+    from unsloth.models import _decode_vmm as V
+    runtime.setenv("UNSLOTH_DECODE_GRAPHS_VMM", vmm)
+    if vmm == "1" and not V.available(torch.device("cuda", torch.cuda.current_device())):
+        pytest.skip("CUDA virtual memory management")
+
+
+def _assert_training_got_the_memory(model, vmm):
+    # VMM: the caches sleep (pages freed, addresses and graphs kept); else everything is released.
+    assert _resident_graph_buffers(model) == 0 and _decode_buffers(model) == 0
+    if vmm == "1":
+        assert _graph_buffers(model) > 0 and _Stats(model)()["graphs"] > 0
+    else:
+        assert _graph_buffers(model) == 0 and _Stats(model)()["graphs"] == 0
+
+
 def _gen(
     model,
     tok,
     new = 24,
 ):
-    enc = tok(PROMPTS, return_tensors = "pt", padding = True).to("cuda")
+    enc = same_length(tok(PROMPTS, return_tensors = "pt", padding = True).to("cuda"))
     out = model.generate(
         **enc, max_new_tokens = new, min_new_tokens = new, do_sample = False,
         pad_token_id = tok.pad_token_id, output_logits = True, return_dict_in_generate = True,
@@ -130,9 +222,11 @@ def _gen(
 
 
 @rl_default
-def test_plain_generate_on_by_default_bitwise_and_released(runtime):
+@pytest.mark.parametrize("vmm", ["0", "1"])
+def test_plain_generate_on_by_default_bitwise_and_released(runtime, vmm):
     if not G._STUDIO_DEFAULT_OK:
         pytest.skip("the plain generate() default stays eager on native Windows")
+    _vmm(runtime, vmm)
     model, tok = _load()
     FastLanguageModel.for_inference(model)
     runtime.setenv(ENV, "0")
@@ -154,20 +248,28 @@ def test_plain_generate_on_by_default_bitwise_and_released(runtime):
         assert torch.equal(_gen(model, tok)[1], eager[1])
     assert _Stats(model)()["replays"] == replays
 
-    # for_training frees what an inference-mode generate() kept (a returned cache would release them).
+    # An inference-mode generate() keeps these; a returned cache would release them.
     runtime.delenv(ENV)
     enc = tok(PROMPTS, return_tensors = "pt", padding = True).to("cuda")
     model.generate(**enc, max_new_tokens = 8, do_sample = False, pad_token_id = tok.pad_token_id)
     assert _graph_buffers(model) > 0
     FastLanguageModel.for_training(model)
-    assert _graph_buffers(model) == 0 and _decode_buffers(model) == 0
-    assert _Stats(model)()["graphs"] == 0
+    _assert_training_got_the_memory(model, vmm)
 
-    # generate() called on a model in training mode returns to training: everything released.
+    # The returned cache views the decode buffers, so all is released, VMM or not.
     _gen(model, tok)
     assert model.training
     assert _graph_buffers(model) == 0 and _decode_buffers(model) == 0
     assert _Stats(model)()["graphs"] == 0
+
+
+def test_release_rearms_a_disabled_model():
+    model = torch.nn.Linear(2, 2)
+    state = G._state(model)
+    for drop in (G.release, G.invalidate):
+        state.disabled = "capture failed: OutOfMemoryError"
+        drop(model)
+        assert state.disabled is None
 
 
 def test_generate_scope_turns_graphs_on(runtime):
@@ -186,15 +288,15 @@ def test_generate_scope_turns_graphs_on(runtime):
 
 
 @rl_default
-def test_grpo_generation_uses_graphs_and_releases(runtime, tmp_path):
-    """A real GRPOTrainer step: its generate() runs graphed with the variable unset, completions
-    match the eager rollout, and the decode buffers are gone before the loss is computed."""
+@pytest.mark.parametrize("keep", ["0", "1"])
+def test_grpo_generation_uses_graphs_and_releases(runtime, tmp_path, keep):
     from datasets import Dataset
     from trl import GRPOConfig, GRPOTrainer
 
+    runtime.setenv("UNSLOTH_DECODE_GRAPHS_KEEP_FOR_TRAINING", keep)
     model, tok = _load()
     rows = [{"prompt": p} for p in PROMPTS * 4]
-    seen = {"replays": [], "buffers_at_loss": []}
+    seen = {"replays": [], "buffers_at_loss": [], "captures": []}
 
     def reward(completions, **kw):
         return [float(len(c)) for c in completions]
@@ -215,24 +317,28 @@ def test_grpo_generation_uses_graphs_and_releases(runtime, tmp_path):
     gen = getattr(trainer, hook)
 
     def recorded(*a, **k):
-        before = _Stats(model)().get("replays", 0)
+        before = _Stats(model)()
         out = gen(*a, **k)
-        seen["replays"].append(_Stats(model)().get("replays", 0) - before)
-        seen["buffers_at_loss"].append((_graph_buffers(model), _decode_buffers(model)))
+        after = _Stats(model)()
+        seen["replays"].append(after.get("replays", 0) - before.get("replays", 0))
+        seen["captures"].append(after.get("captures", 0) - before.get("captures", 0))
+        seen["buffers_at_loss"].append((_graph_buffers(model) > 0, _decode_buffers(model)))
         return out
 
     setattr(trainer, hook, recorded)
     trainer.train()
     assert len(seen["replays"]) == 2 and all(r > 0 for r in seen["replays"]), seen
-    assert seen["buffers_at_loss"] == [(0, 0), (0, 0)], seen
+    if keep == "0":
+        assert seen["buffers_at_loss"] == [(False, 0), (False, 0)], seen
+        assert seen["captures"] == [1, 1], seen
+    else:
+        assert seen["buffers_at_loss"] == [(True, 0), (True, 0)], seen
+        assert seen["captures"] == [1, 0], seen
     assert _Stats(model)()["disabled"] is None
 
 
 @rl_default
 def test_out_of_memory_in_the_graph_path_redoes_the_call_eagerly(runtime):
-    """A real CUDA allocator OOM raised only while graphs are on (the first graph-mode buffer
-    allocation asks for 1 PiB): generate() frees the graphs, redoes the call eagerly once, counts it,
-    warns once, and returns the eager tokens and logits."""
     if not G._STUDIO_DEFAULT_OK:
         pytest.skip("the plain generate() default stays eager on native Windows")
     model, tok = _load()
@@ -255,7 +361,6 @@ def test_out_of_memory_in_the_graph_path_redoes_the_call_eagerly(runtime):
     assert G.EAGER_REDOS == redos + 1
     assert torch.equal(eager[0], redone[0]) and torch.equal(eager[1], redone[1])
     assert _graph_buffers(model) == 0
-    # Without the forced OOM the next call is graphed again.
     runtime.setattr(G, "alloc_decode_buffers", original)
     replays = _Stats(model)().get("replays", 0)
     assert torch.equal(_gen(model, tok)[1], eager[1])
@@ -263,25 +368,32 @@ def test_out_of_memory_in_the_graph_path_redoes_the_call_eagerly(runtime):
 
 
 @rl_default
-def test_training_forward_without_for_training_frees_generate_memory(runtime):
-    """Sampling in a trainer callback: generate() on an inference-mode model, then training resumes
-    with model.train() only. The first training forward frees the graphs and decode caches."""
+@pytest.mark.parametrize("vmm", ["0", "1"])
+def test_training_forward_without_for_training_frees_generate_memory(runtime, vmm):
     if not G._STUDIO_DEFAULT_OK:
         pytest.skip("the plain generate() default stays eager on native Windows")
+    _vmm(runtime, vmm)
     model, tok = _load()
     FastLanguageModel.for_inference(model)
-    enc = tok(PROMPTS, return_tensors = "pt", padding = True).to("cuda")
+    enc = same_length(tok(PROMPTS, return_tensors = "pt", padding = True).to("cuda"))
     model.generate(**enc, max_new_tokens = 8, do_sample = False, pad_token_id = tok.pad_token_id)
     assert _graph_buffers(model) > 0
     model.train()
-    out = model(**enc, labels = enc.input_ids)
+    out = model(**enc, labels = enc["input_ids"])
     out.loss.backward()
-    assert _graph_buffers(model) == 0 and _decode_buffers(model) == 0
-    assert _Stats(model)()["graphs"] == 0
+    _assert_training_got_the_memory(model, vmm)
+    model.zero_grad(set_to_none = True)
+    FastLanguageModel.for_inference(model)
+    captures = _Stats(model)()["captures"]
+    graphed = _gen_tokens(model, tok, PROMPTS, 8)
+    if vmm == "1":
+        assert _Stats(model)()["captures"] == captures  # woken caches, same addresses: replayed
+    runtime.setenv(ENV, "0")
+    assert torch.equal(graphed, _gen_tokens(model, tok, PROMPTS, 8))
 
 
 def _gen_tokens(model, tok, prompts, new):
-    enc = tok(prompts, return_tensors = "pt", padding = True).to("cuda")
+    enc = same_length(tok(prompts, return_tensors = "pt", padding = True).to("cuda"))
     out = model.generate(
         **enc, max_new_tokens = new, min_new_tokens = new, do_sample = False,
         pad_token_id = tok.pad_token_id,
@@ -291,7 +403,6 @@ def _gen_tokens(model, tok, prompts, new):
 
 @rl_default
 def test_short_calls_decode_eagerly_and_keep_the_kept_graph(runtime):
-    """Short calls decode eagerly unless their batch is kept; tokens equal eager."""
     if not G._STUDIO_DEFAULT_OK:
         pytest.skip("the plain generate() default stays eager on native Windows")
     model, tok = _load()
@@ -329,3 +440,140 @@ def test_short_calls_decode_eagerly_and_keep_the_kept_graph(runtime):
     )
     check("two", two, 24)
     assert _Stats(model)()["captures"] == before["captures"], (before, _Stats(model)())
+
+
+def test_rocm_default_follows_the_one_launch_kernels(runtime):
+    class Params4bit(torch.nn.Parameter):
+        pass
+
+    def model(quantized, lora = True):
+        m = torch.nn.Module()
+        base = torch.nn.Linear(8, 8, bias = False).to(torch.bfloat16)
+        if quantized:
+            w = Params4bit(torch.zeros(32, 1, dtype = torch.uint8), requires_grad = False)
+            w.quant_state = type("Q", (), {"quant_type": quantized})()
+            base.weight = w
+        if lora:
+            wrapper = torch.nn.Module()
+            wrapper.base_layer = base
+            base = wrapper
+        m.layers = torch.nn.ModuleList([torch.nn.Module()])
+        m.layers[0].q_proj = base
+        m.layers[0].o_proj = torch.nn.Linear(8, 8, bias = False).to(torch.float16)
+        return m
+
+    runtime.setattr(torch.version, "hip", "7.1.0", raising = False)
+    runtime.setattr(torch.cuda, "device_count", lambda: 1)
+    runtime.setattr(G, "_card", lambda proj: 0)
+    for skinny, nf4 in ((True, True), (True, False), (False, True), (False, False)):
+        runtime.setattr(G, "_rocm_16bit_ok", lambda index, on = skinny: on)
+        runtime.setattr(G, "_rocm_nf4_ok", lambda index, on = nf4: on)
+        assert G._rocm_default_ok() is (skinny or nf4)
+        assert G.default_covers(model(None)) is skinny
+        assert G.default_covers(model("nf4")) is nf4
+        assert G.default_covers(model("nf4", lora = False)) is False
+        assert G.default_covers(model("fp4")) is False
+    runtime.setenv(ENV, "1")
+    assert G.default_covers(model("fp4")) is True
+    runtime.delenv(ENV)
+    runtime.setattr(G, "ENABLED", True)
+    assert G.default_covers(model("fp4")) is True
+    runtime.setattr(G, "ENABLED", None)
+    runtime.setattr(torch.version, "hip", None, raising = False)
+    assert G.default_covers(model("fp4")) is True
+
+
+def test_rocm_default_takes_fp8_models(runtime):
+    from unsloth.kernels import hip_runtime
+
+    def model(*dtypes):
+        m = torch.nn.Module()
+        for name, dtype in zip(("q_proj", "o_proj"), dtypes):
+            layer = torch.nn.Linear(8, 8, bias = False)
+            layer.weight = torch.nn.Parameter(torch.zeros(8, 8, dtype = dtype), requires_grad = False)
+            setattr(m, name, layer)
+        return m
+
+    fp8 = torch.float8_e4m3fn
+    runtime.setattr(torch.version, "hip", "7.1.0", raising = False)
+    runtime.setattr(G, "_card", lambda proj: 0)
+    for arch, want in (
+        ("gfx1201", True),
+        ("gfx1151", True),
+        ("gfx1100", False),
+        ("gfx1036", False),
+    ):
+        runtime.setattr(hip_runtime, "arch", lambda index, name = arch: name)
+        assert G.default_covers(model(fp8, fp8)) is want
+    runtime.setattr(hip_runtime, "arch", lambda index: "gfx1201")
+    experts = model(fp8, fp8)
+    experts.experts = torch.nn.Parameter(torch.zeros(2, 8, 8, dtype = fp8), requires_grad = False)
+    assert G.default_covers(experts) is False
+    assert G.default_covers(model(fp8, torch.bfloat16)) is False  # not measured
+
+
+def test_the_default_asks_the_cards_the_model_is_on(runtime):
+    from unsloth.kernels import nf4_lora_rows_hip as L
+
+    archs = ("gfx1201", "gfx1036", "gfx1151")
+    runtime.setattr(L, "_ENV", "1")
+    runtime.setattr(L, "_FAILED", {})
+    runtime.setattr(L, "is_rocm_torch", lambda torch: True)
+    runtime.setattr(L.H, "arch", lambda index: archs[index])
+    runtime.setattr(torch.version, "hip", "7.1.0", raising = False)
+    runtime.setattr(G, "_rocm_16bit_ok", lambda index: False)
+    runtime.setattr(G, "_card", lambda proj: proj.card)
+    runtime.setattr(G, "_projection_kind", lambda model: "nf4")
+
+    def model(*cards):
+        m = torch.nn.Module()
+        m.layers = torch.nn.ModuleList(torch.nn.Module() for _ in cards)
+        for layer, card in zip(m.layers, cards):
+            layer.q_proj = torch.nn.Module()
+            layer.q_proj.base_layer, layer.q_proj.card = torch.nn.Module(), card
+        return m
+
+    for visible, want in ((0, False), (1, True), (2, True), (3, True)):
+        runtime.setattr(torch.cuda, "device_count", lambda n = visible: n)
+        assert G._rocm_default_ok() is want, visible
+    runtime.setattr(torch.cuda, "device_count", lambda: 2)
+    for cards, want in (
+        ((0, 0), True),
+        ((0, 2), True),
+        ((1, 1), False),
+        ((0, 1), False),
+        ((None, 0), True),  # one layer kept in RAM
+        ((None, None), False),
+    ):
+        assert G.default_covers(model(*cards)) is want, cards
+    moved = model(0)
+    assert G.default_covers(moved) is True
+    moved.layers[0].q_proj.card = 1
+    assert G.default_covers(moved) is False
+    runtime.setattr(L, "_FAILED", {0: "no compiler"})
+    assert G._rocm_default_ok() is False and G.default_covers(model(0)) is False
+    assert G.default_covers(model(2)) is True
+    runtime.setattr(L, "_FAILED", {})
+    runtime.setattr(L, "_ENV", "0")
+    assert G._rocm_default_ok() is False and G.default_covers(model(0)) is False
+
+
+def test_generate_applies_the_rocm_default_coverage_before_planning():
+    import ast
+    import inspect
+
+    import unsloth.models.llama as L
+
+    body = ast.unparse(ast.parse(textwrap_dedent(inspect.getsource(L.unsloth_fast_generate))))
+    gate = body.index("if graphs and (not _decode_graphs.default_covers(self)):")
+    assert (
+        body.index("graphs = _decode_graphs.enabled()")
+        < gate
+        < body.index("_decode_graphs.plan_call(")
+    )
+    assert "graphs, plan = (False, 'eager')" in body
+
+
+def textwrap_dedent(src):
+    import textwrap
+    return textwrap.dedent(src)

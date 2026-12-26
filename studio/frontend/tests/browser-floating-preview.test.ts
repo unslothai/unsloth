@@ -47,8 +47,9 @@ const composerForm = {
   closest: () => null,
   getBoundingClientRect: () => composer ?? rect(0, 0, 0, 0),
 };
+let chat = rect(300, 0, 1000, 900);
 const split = {
-  getBoundingClientRect: () => rect(300, 0, 1000, 900),
+  getBoundingClientRect: () => chat,
   closest: () => root,
   querySelector: () => composerForm,
   querySelectorAll: () => (composer ? [composerForm] : []),
@@ -70,9 +71,9 @@ const surface = {
 };
 const placed = () => ["left", "top", "width", "height"].map((key) => Number.parseFloat(style[key] ?? "NaN"));
 
-const { floatSurface, startFloatingGesture } = await import("../src/features/browser/floating-preview.ts");
+const { floatSurface, lastPressDragged, nudgeFloating, startFloatingGesture } = await import("../src/features/browser/floating-preview.ts");
 
-function drag(edge: Parameters<typeof startFloatingGesture>[1], from: [number, number], to: [number, number]) {
+function drag(edge: Parameters<typeof startFloatingGesture>[1], from: [number, number], to: [number, number], beforeDrop?: () => void) {
   const target = { closest: () => null };
   startFloatingGesture(
     {
@@ -87,6 +88,7 @@ function drag(edge: Parameters<typeof startFloatingGesture>[1], from: [number, n
   );
   for (const listener of windowListeners.get("pointermove") ?? []) listener({ clientX: to[0], clientY: to[1], buttons: 1 });
   while (frames.length) frames.shift()?.();
+  beforeDrop?.();
   for (const listener of [...(windowListeners.get("pointerup") ?? [])]) listener({ clientX: to[0], clientY: to[1], buttons: 0 });
 }
 
@@ -109,6 +111,31 @@ test("a press without a drag leaves the preview where it is, so a double-click o
   drag("move", [before[0] + 20, before[1] + 10], [before[0] + 21, before[1] + 11]);
   assert.deepEqual(placed(), before);
   assert.equal(storage.has("unsloth_browser_floating_preview"), false);
+  assert.equal(lastPressDragged(), false);
+  release();
+});
+
+test("Escape puts a dragged or resized window back and saves nothing", () => {
+  const release = floatSurface(surface as never);
+  const before = placed();
+  const escape = () => {
+    for (const listener of [...(windowListeners.get("keydown") ?? [])]) listener({ key: "Escape", preventDefault() {}, stopPropagation() {} } as never);
+  };
+  for (const edge of ["move", "sw"] as const) {
+    drag(edge, [950, 70], [600, 400], escape);
+    assert.deepEqual([placed(), attributes.has("data-floating-gesture"), lastPressDragged()], [before, false, true], edge);
+  }
+  assert.deepEqual([storage.has("unsloth_browser_floating_preview"), windowListeners.get("keydown")?.size], [false, 0]);
+  release();
+});
+
+test("a window dropped after the chat shrank lands inside it", () => {
+  const release = floatSurface(surface as never);
+  drag("move", [950, 70], [900, 500], () => (chat = rect(300, 0, 600, 500)));
+  const [left, top, width, height] = placed();
+  assert.ok(left >= 312 && left + width <= 888 && top >= 12 && top + height <= 488, String(placed()));
+  chat = rect(300, 0, 1000, 900);
+  storage.delete("unsloth_browser_floating_preview");
   release();
 });
 
@@ -139,6 +166,19 @@ test("a move stays in the chat, and one dropped at the right edge stays anchored
   drag("move", [400, 700], [2400, 700]);
   assert.equal(JSON.parse(storage.get("unsloth_browser_floating_preview") ?? "{}").left, null);
   assert.equal(placed()[0] + placed()[2], 1300 - 12);
+  release();
+});
+
+test("arrow keys move a window anchored at the right edge off it", () => {
+  const release = floatSurface(surface as never);
+  drag("move", [400, 700], [2400, 700]);
+  const right = placed()[0];
+  const press = () => nudgeFloating({ key: "ArrowLeft", shiftKey: false, currentTarget: surface, preventDefault() {} } as never);
+  press();
+  press();
+  assert.equal(placed()[0], right - 32);
+  assert.equal(JSON.parse(storage.get("unsloth_browser_floating_preview") ?? "{}").left, right - 32 - 312);
+  drag("move", [400, 700], [2400, 700]);
   release();
 });
 

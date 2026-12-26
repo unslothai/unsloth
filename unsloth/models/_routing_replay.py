@@ -1,40 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
-"""GRPO trainer side of unsloth_zoo's MoE routing replay (UNSLOTH_GRPO_ROUTING_REPLAY=1).
-
-Only used when routing replay is requested. Two things the zoo hooks need from the trainer:
-- their routing weight formula is picked from the first replayed router call, which reads tensor
-  values; done inside a compiled region that is a graph break (fullgraph fails), so it is picked
-  here once, eagerly, right after the hooks are installed;
-- PEFT reference scoring (`disable_adapter()`, or a named reference adapter made active with
-  `set_adapter()`) must see the reference's own routing, as a separate reference model does, so the
-  hooks are detached while it scores.
-"""
+"""GRPO trainer side of unsloth_zoo's MoE routing replay (UNSLOTH_GRPO_ROUTING_REPLAY=1)."""
 
 import contextlib
 import inspect
+import os
 import warnings
 
 import torch
 
-__all__ = ["routing_replay_hook_snapshot", "prepare_routing_replay"]
+__all__ = [
+    "routing_replay_hook_snapshot",
+    "prepare_routing_replay",
+    "warn_routing_replay_inert",
+]
 
 _HOOK_DICTS = (
     ("_forward_hooks", ("_forward_hooks_with_kwargs", "_forward_hooks_always_called")),
     ("_forward_pre_hooks", ("_forward_pre_hooks_with_kwargs",)),
 )
+
+
+_REPLAY_ENVS = ("UNSLOTH_GRPO_ROUTING_REPLAY", "UNSLOTH_GRPO_ROUTING_REPLAY_R2")
+
+
+def warn_routing_replay_inert(trainer_name):
+    """Only GRPOTrainer installs routing replay, yet the request still makes vLLM capture routes."""
+    requested = [name for name in _REPLAY_ENVS if os.environ.get(name, "0") == "1"]
+    if requested:
+        warnings.warn(
+            f"Unsloth: {' and '.join(f'{name}=1' for name in requested)} only replays MoE routes in "
+            f"GRPOTrainer; {trainer_name} trains without routing replay. Unset it there, so a vLLM engine "
+            "does not capture routes (with async scheduling off) that nothing replays.",
+            stacklevel = 2,
+        )
+    return requested
 
 
 def routing_replay_hook_snapshot(model):
@@ -118,8 +119,7 @@ def _active_adapters(model):
 
 
 def _router_extra_args(module, parent):
-    # Routers taking e_score_correction_bias or expert_bias get the same-named tensor from the
-    # parent MoE block; None when a required argument has none
+    # Routers with e_score_correction_bias or expert_bias take it from the parent; else None.
     try:
         params = list(inspect.signature(module.forward).parameters.values())[1:]
     except (TypeError, ValueError):
@@ -143,18 +143,23 @@ def _prime_formula(
     layers,
     parent = None,
 ):
-    """Eagerly primes module._unsloth_replay_formula on a synthetic natural-routing call; None if primed."""
+    """Eagerly picks the router's weight formula; returns None when primed, else why not."""
     weight = getattr(module, "weight", None)
+    if weight is None:
+        # Gemma 4's router projects through a child Linear (router.proj).
+        weight = getattr(getattr(module, "proj", None), "weight", None)
     hidden = getattr(module, "hidden_dim", None) or getattr(module, "in_features", None)
     if hidden is None and torch.is_tensor(weight) and weight.dim() == 2:
         hidden = weight.shape[-1]
+    if hidden is None:
+        hidden = getattr(module, "hidden_size", None)
     if not isinstance(hidden, int) or not torch.is_tensor(weight) or not weight.is_floating_point():
         return "its hidden size or weight is unknown"
     extra = _router_extra_args(module, parent)
     if extra is None:
         return "its forward needs an argument the parent MoE block does not hold"
     generator = torch.Generator().manual_seed(0)
-    x = torch.randn(8, hidden, generator = generator).to(weight.device, weight.dtype)
+    x = torch.randn(8, hidden, generator = generator, device = "cpu").to(weight.device, weight.dtype)
     state = rr._STATE
     fields = ("current", "in_forward", "record", "pending", "recomputed", "changed")
     old = {f: getattr(state, f) for f in fields}
@@ -188,15 +193,15 @@ _CHECK_LOGIT_STDS = (1.0, 4.0)
 
 
 def _check_formula(rr, module, x, extra):
-    """None when the cached zoo formula reproduces this router's own top-k weights, else why not.
-    The zoo stores False when it found none (sigmoid / correction bias routers, MiniMax-M2, HY-V3,
-    LFM2-MoE): replay would silently keep natural routing there, so it counts as a failure too."""
+    """None when the cached zoo formula reproduces this router's own top-k weights, else why not."""
     formula = getattr(module, "_unsloth_replay_formula", None)
     if formula is False or formula is None:
-        return "routing replay has no weight formula for this router (e.g. sigmoid routing)"
+        return "routing replay has no weight formula for this router"
     fn = rr._formulas().get(formula) if hasattr(rr, "_formulas") else None
     if fn is None:
         return f"unknown routing replay weight formula {formula!r}"
+    # Sigmoid routers scale top-k weights by routed_scaling_factor; an older zoo records none, so 1.0.
+    weight_scale = float(getattr(module, "_unsloth_replay_scale", 1.0))
     with torch.no_grad():
         output = module.forward(x, **extra)
         positions = rr._split_router_output(output)
@@ -217,10 +222,39 @@ def _check_formula(rr, module, x, extra):
                 if dense
                 else output[wi].reshape(ids.shape)
             )
-            candidate = fn(logits, ids).to(weights.dtype).float()
+            candidate = fn(logits, ids).float() * weight_scale
+            # Gemma 4: per_expert_scale[ids] on each top-k weight.
+            expert_scale = (
+                rr._expert_scale(module, logits.shape[-1]) if hasattr(rr, "_expert_scale") else None
+            )
+            if expert_scale is not None:
+                candidate = candidate * expert_scale.float()[ids]
+            candidate = candidate.to(weights.dtype).float()
             if not torch.allclose(candidate, weights.float(), rtol = 2e-2, atol = 2e-3):
                 return f"the {formula} weight formula does not reproduce its routing weights"
     return None
+
+
+@contextlib.contextmanager
+def _full_router_params(module):
+    """full_tensor() is a collective, so ranks must prime in the same order."""
+    try:
+        from torch.distributed.tensor import DTensor
+    except Exception:
+        DTensor = None
+    swapped = []
+    try:
+        # Child modules too: Gemma 4's router projects through router.proj.
+        for owner in module.modules() if DTensor is not None else ():
+            for name, param in list(owner._parameters.items()):
+                if isinstance(param, DTensor):
+                    full = torch.nn.Parameter(param.full_tensor().detach(), requires_grad = False)
+                    swapped.append((owner, name, param))
+                    owner._parameters[name] = full
+        yield
+    finally:
+        for owner, name, param in swapped:
+            owner._parameters[name] = param
 
 
 def _remove_hook(module, name, extras, hook_id):
@@ -230,9 +264,7 @@ def _remove_hook(module, name, extras, hook_id):
 
 
 def prepare_routing_replay(model, before):
-    """Primes router formulas outside compilation; detaches replay hooks during disable_adapter and
-    non-policy set_adapter (PEFT reference scoring); a router that cannot be primed keeps natural
-    routing and loses its replay hook with a warning"""
+    """Primes router formulas outside compilation, where reading tensor values would be a graph break."""
     hooks = _new_hooks(model, before)
     if not hooks:
         return 0
@@ -260,9 +292,10 @@ def prepare_routing_replay(model, before):
         failed = []
         for entry in routers:
             module, name, extras, hook_id = entry
-            why = _prime_formula(
-                rr, module, module._forward_hooks[hook_id], layers, parent_of.get(id(module))
-            )
+            with _full_router_params(module):
+                why = _prime_formula(
+                    rr, module, module._forward_hooks[hook_id], layers, parent_of.get(id(module))
+                )
             if why is not None:
                 _remove_hook(*entry)
                 failed.append((type(module).__name__, why))

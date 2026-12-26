@@ -7,6 +7,9 @@ export interface KnowledgeBase {
   description?: string | null;
   createdAt?: string | null;
   documentCount?: number;
+  /** Older servers omit both counts. */
+  indexedCount?: number;
+  indexingCount?: number;
 }
 
 export type DocumentStatus = "pending" | "running" | "completed" | "failed";
@@ -127,7 +130,7 @@ export function linkedFolderSourcesChanged(
     return (
       prior !== undefined &&
       (prior.documentCount !== folder.documentCount ||
-        // lastSyncedAt moves every pass; older backends without lastChangedAt fall back to it.
+        // lastSyncedAt moves every pass; older backends lack lastChangedAt.
         (prior.lastChangedAt ?? prior.lastSyncedAt) !==
           (folder.lastChangedAt ?? folder.lastSyncedAt))
     );
@@ -149,6 +152,8 @@ export interface FolderSyncJob {
   removedFiles?: number;
   renamedFiles?: number;
   failedFiles?: number;
+  /** Already indexed plus this pass's checked files. */
+  syncedFiles?: number;
   error?: string | null;
 }
 
@@ -184,9 +189,8 @@ export function jobChangedSources(job: FolderSyncJob): boolean {
   );
 }
 
-/** One SSE frame from /linked-folder-jobs/{jobId}/events. */
 export interface FolderSyncJobEvent extends Partial<FolderSyncJob> {
-  type: "progress" | "complete" | "error";
+  type: "progress" | "complete" | "error" | "cancelled";
 }
 
 export function retainActiveFolderJobs(
@@ -201,7 +205,6 @@ export function retainActiveFolderJobs(
   return retained;
 }
 
-/** Coords 0..1, top-left origin. */
 export const RAG_UPLOAD_ACCEPT = ".pdf,.txt,.md,.markdown,.docx,.html,.htm";
 
 /** Mirrors backend `DOCUMENT_UPLOAD_EXTS`. */

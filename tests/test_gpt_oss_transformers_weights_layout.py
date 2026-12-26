@@ -1,18 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """`config.transformers_weights` wins over standard filenames, as in transformers' `_get_resolved_checkpoint_files`."""
 
@@ -123,7 +110,6 @@ def test_hub_probe_reads_the_explicit_file(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("subfolder", [None, "sub"])
 def test_absolute_explicit_name_inside_the_model_dir_decides_the_layout(tmp_path, subfolder):
-    # transformers accepts an absolute name inside the real model dir (+ subfolder).
     path = _repo(tmp_path, SPLIT, SPLIT)
     root = tmp_path / "ckpt" / subfolder if subfolder else tmp_path / "ckpt"
     root.mkdir(exist_ok = True)

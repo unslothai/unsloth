@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests for the chunked MiniMax-H3 reference-video condition on a tiny random H3 VAE."""
-
 from __future__ import annotations
 
 import pytest
@@ -43,12 +41,29 @@ def _pixels(
     return torch.randint(0, 256, (1, 3, frames, height, width), generator = g, dtype = torch.uint8)
 
 
+def _stock_encode():
+    # Unwrap any shim that another test file's render left installed.
+    current = encoders.encode_vae_condition
+    while getattr(current, "_unsloth_chunked_ref_encode", False):
+        current = current.__wrapped__
+    return current
+
+
+def _drifted(original):
+    # Fail, never skip: a drift turns the chunked encode off for every H3 reference.
+    pytest.fail(
+        f"diffusers H3 encode_vae_condition differs from the one this shim mirrors ({ref_encode._sha(original)})"
+    )
+
+
 @pytest.fixture
 def shim(monkeypatch):
+    # These compare with Diffusers' encode, so they run its sampled posterior.
     monkeypatch.delenv(ref_encode.H3_CHUNKED_REF_ENCODE_ENV, raising = False)
-    original = encoders.encode_vae_condition
+    monkeypatch.setenv(ref_encode.H3_REFERENCE_LATENT_ENV, ref_encode.H3_REFERENCE_LATENT_SAMPLE)
+    original = _stock_encode()
     if ref_encode._sha(original) not in ref_encode._KNOWN_SOURCES["encode_vae_condition"]:
-        pytest.skip("diffusers H3 encoder source this shim does not mirror")
+        _drifted(original)
     monkeypatch.setattr(encoders, "encode_vae_condition", original)
     assert ref_encode.install_h3_chunked_reference_encode()
     assert ref_encode.install_h3_chunked_reference_encode()
@@ -110,13 +125,65 @@ def test_single_frames_short_clips_and_the_switch_keep_stock(shim, monkeypatch):
         monkeypatch.setenv(ref_encode.H3_CHUNKED_REF_ENCODE_ENV, "0")
         assert torch.equal(installed(vae, p, _MEAN, _STD, 42), original(vae, p, _MEAN, _STD, 42))
         monkeypatch.delenv(ref_encode.H3_CHUNKED_REF_ENCODE_ENV)
-        # float pixels or an instance-level encode wrapper are not what the mirror covers
         assert torch.equal(
             installed(vae, p.float(), _MEAN, _STD, 42), original(vae, p.float(), _MEAN, _STD, 42)
         )
         vae.encode = vae.encode
         assert torch.equal(installed(vae, p, _MEAN, _STD, 42), original(vae, p, _MEAN, _STD, 42))
     assert seen == []
+
+
+def _ref_mean_latents(vae, pixels):
+    # The reference encode takes the moments' mean and normalises it, with no draw and no fp16.
+    x = (
+        pixels.to(torch.float32).div(255.0) - torch.tensor(_MEAN).view(1, -1, 1, 1, 1)
+    ) / torch.tensor(_STD).view(1, -1, 1, 1, 1)
+    moments = vae.encode(x, return_dict = False)[0].parameters
+    mean = torch.chunk(moments.float(), 2, dim = 1)[0]
+    lm = torch.tensor(vae.config.latents_mean).view(1, -1, 1, 1, 1)
+    ls = torch.tensor(vae.config.latents_std).view(1, -1, 1, 1, 1)
+    return (mean - lm) / ls
+
+
+@pytest.mark.parametrize("frames", [1, 17, 22, 39])
+def test_conditions_take_the_posterior_mean_by_default(monkeypatch, frames):
+    monkeypatch.delenv(ref_encode.H3_CHUNKED_REF_ENCODE_ENV, raising = False)
+    monkeypatch.delenv(ref_encode.H3_REFERENCE_LATENT_ENV, raising = False)
+    original = _stock_encode()
+    if ref_encode._sha(original) not in ref_encode._KNOWN_SOURCES["encode_vae_condition"]:
+        _drifted(original)
+    monkeypatch.setattr(encoders, "encode_vae_condition", original)
+    assert ref_encode.install_h3_chunked_reference_encode()
+    installed = encoders.encode_vae_condition
+    vae = _vae()
+    pixels = _pixels(frames, seed = frames)
+    with torch.no_grad():
+        got = installed(vae, pixels, _MEAN, _STD, 42)
+        expect = _ref_mean_latents(vae, pixels)
+        sampled = original(vae, pixels, _MEAN, _STD, 42)
+    assert got.dtype == torch.float32 and torch.equal(got, expect)
+    assert not torch.equal(got, sampled)
+    monkeypatch.setenv(ref_encode.H3_REFERENCE_LATENT_ENV, "sample")
+    with torch.no_grad():
+        assert torch.equal(installed(vae, pixels, _MEAN, _STD, 42), sampled)
+
+
+def test_the_mean_installs_even_with_chunking_off(monkeypatch):
+    monkeypatch.setenv(ref_encode.H3_CHUNKED_REF_ENCODE_ENV, "0")
+    monkeypatch.delenv(ref_encode.H3_REFERENCE_LATENT_ENV, raising = False)
+    original = _stock_encode()
+    if ref_encode._sha(original) not in ref_encode._KNOWN_SOURCES["encode_vae_condition"]:
+        _drifted(original)
+    monkeypatch.setattr(encoders, "encode_vae_condition", original)
+    assert ref_encode.install_h3_chunked_reference_encode()
+    monkeypatch.setattr(encoders, "encode_vae_condition", original)
+    monkeypatch.setenv(ref_encode.H3_REFERENCE_LATENT_ENV, "sample")
+    # the condition latent cache alone still needs the shim
+    assert ref_encode.install_h3_chunked_reference_encode()
+    monkeypatch.setattr(encoders, "encode_vae_condition", original)
+    monkeypatch.setenv(ref_encode.ref_cache.H3_REF_LATENT_CACHE_ENV, "0")
+    assert not ref_encode.install_h3_chunked_reference_encode()
+    assert encoders.encode_vae_condition is original
 
 
 def test_unknown_source_is_not_shimmed(monkeypatch):

@@ -60,6 +60,7 @@ test("with the memory off, the saved shared settings still reach a new model", a
       response: STATUS,
       modelId: B,
       presetSource: s.activePresetSource,
+      presetEditedKeys: s.presetEditedKeys,
       loadedContextLength: STATUS_CONTEXT_LENGTH,
     }),
     { fromModelDefaults: true },
@@ -116,6 +117,7 @@ test("a pre-hydration edit survives on an install that has no model map", async 
       response: STATUS,
       modelId: A,
       presetSource: s2.activePresetSource,
+      presetEditedKeys: s2.presetEditedKeys,
       loadedContextLength: STATUS_CONTEXT_LENGTH,
     }),
     { fromModelDefaults: true },
@@ -143,7 +145,6 @@ test("setCheckpoint clamps a replayed budget to the context it is given", () => 
 });
 
 test("the loaded context caps the budget even with nothing remembered", () => {
-  // The cap describes the load, so it cannot depend on a replay happening.
   reset(
     { checkpoint: "small", maxTokens: 32768 },
     { settingsHydrated: true, paramsByModel: {} },
@@ -194,8 +195,7 @@ test("a model left before hydration keeps the globals it was running with", asyn
   assert.equal(params.systemPrompt, "A's prompt");
 });
 
-// #10671: the global set A inherits records its Max as Max, as every other
-// snapshot of a model on Max does.
+// #10671: the global set A inherits records its Max as Max.
 test("a model left before hydration on Max inherits Max, not its window", async () => {
   const { REMEMBERED_MAX_TOKENS_MAX } = await import(
     "../src/features/chat/lib/per-model-params.ts"

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""GRPO old / ref logps must use the policy pass scorer, else the importance ratio starts away from 1."""
 
 from __future__ import annotations
 
@@ -49,15 +48,18 @@ def test_recompute_mode_matches_policy_scorer(monkeypatch):
     assert (
         _resolve_scorer(_trainer()) is zoo_rl.chunked_hidden_states_selective_log_softmax_recompute
     )
-    # zoo's policy pass falls back to the plain helper for truncated support under recompute.
     monkeypatch.setattr(
         zoo_rl, "grpo_truncated_support_kwargs", lambda trainer: {"support_top_k": 4}
     )
-    assert _resolve_scorer(_trainer()) is zoo_rl.chunked_hidden_states_selective_log_softmax
+    expected = getattr(
+        zoo_rl,
+        "grpo_chunked_hidden_states_logprobs",
+        zoo_rl.chunked_hidden_states_selective_log_softmax,
+    )
+    assert _resolve_scorer(_trainer()) is expected
 
 
 def test_no_grad_scores_equal_policy_scores(monkeypatch):
-    """The ratio of identical policies is exactly 1 with the shared scorer (bf16 head)."""
     monkeypatch.delenv("UNSLOTH_GRPO_LOGPROB_RECOMPUTE", raising = False)
     scorer = _resolve_scorer(_trainer())
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -72,9 +74,9 @@ def test_no_grad_scores_equal_policy_scores(monkeypatch):
     )
     torch.testing.assert_close(policy.detach(), old, rtol = 0, atol = 1e-6)
     if device == "cuda":
-        # The legacy helper rounds logits to bf16 on CUDA, so it cannot stand in for the policy scorer.
+        # The legacy helper rounds logits to bf16 on CUDA, unlike the policy scorer.
         with torch.no_grad():
-            # A zoo with the fused public scorer needs fused_linear = False for its own chunked path.
+            # A zoo with the fused public scorer needs fused_linear=False for its own chunked path.
             kw = (
                 {"fused_linear": False}
                 if "fused_linear"

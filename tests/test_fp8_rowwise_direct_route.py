@@ -1,20 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Rowwise FP8 direct-route routing (fake CUDA tensors) and parity (sm89+ GPU)."""
-
 import pytest
 import torch
 from torch._subclasses.fake_tensor import FakeTensorMode
 
 from unsloth.kernels import fp8 as F8
+from torch_version_tag import drop_rocm_tag  # noqa: E402
 
 
 @pytest.fixture
 def spies(monkeypatch):
     calls = []
-    # NVIDIA routing; ROCm runners report a HIP version and keep the compiled path (tested below).
+    # NVIDIA routing; ROCm reports a HIP version and keeps the compiled path.
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    drop_rocm_tag(monkeypatch, torch)
     monkeypatch.setattr(F8, "_fp8_rowwise_backend", lambda device: "scaled_mm")
     monkeypatch.setattr(F8, "_FP8_ROWWISE_DIRECT", True)
     monkeypatch.setattr(
@@ -58,8 +58,7 @@ def test_autograd_fbgemm_and_kill_switch_keep_the_compiled_path(spies, monkeypat
         assert F8.fbgemm_fp8_linear(*_args(128, requires_grad = True)) == "compiled"
         with torch.no_grad():
             X, w, s = _args(128)
-            # Transposed weight (LoRA backward's W.t()) and odd scaled_mm dims stay compiled / dequant. Built with
-            # empty_strided: view ops on fake CUDA tensors raise on CPU-only torch builds.
+            # Built with empty_strided because view ops on fake CUDA tensors raise on CPU-only torch.
             Xt = torch.empty(1, 128, 256, device = "cuda", dtype = torch.bfloat16)
             wt = torch.empty_strided((512, 256), (1, 512), device = "cuda", dtype = torch.float8_e4m3fn)
             st = torch.empty(512, 1, device = "cuda", dtype = torch.float32)
@@ -92,10 +91,17 @@ _sm89 = torch.cuda.is_available() and torch.cuda.get_device_capability() >= (8, 
 
 
 @pytest.mark.skipif(not _sm89, reason = "rowwise FP8 GEMM parity needs an sm89+ GPU")
+@pytest.mark.parametrize("backend", ["scaled_mm", "tensorwise"])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
-def test_direct_path_is_bitwise_equal_to_the_compiled_path(dtype):
-    if F8._fp8_rowwise_backend(torch.device("cuda", 0)) != "scaled_mm":
-        pytest.skip("this GPU does not use the scaled_mm rowwise backend")
+def test_direct_path_is_bitwise_equal_to_the_compiled_path(dtype, backend, monkeypatch):
+    probed = F8._fp8_rowwise_backend(torch.device("cuda", 0))
+    if probed not in ("scaled_mm", "tensorwise") or (
+        backend == "scaled_mm" and probed != "scaled_mm"
+    ):
+        pytest.skip(f"this GPU does not run the {backend} rowwise backend")
+    # The tensorwise size gate is lifted for the small test weights.
+    monkeypatch.setattr(F8, "_fp8_rowwise_backend", lambda device: backend)
+    monkeypatch.setattr(F8, "_FP8_TENSORWISE_ANY_ROWS_NUMEL", 0)
     torch.manual_seed(0)
     with torch.no_grad():
         for N, K in ((256, 512), (768, 2048), (512, 5120), (208, 4112), (256, 16400)):
@@ -119,11 +125,14 @@ def test_direct_path_is_bitwise_equal_to_the_compiled_path(dtype):
                                 del w.input_scale_ub
                             route = F8._fp8_rowwise_direct_route(X, w, s)
                             assert route == (
-                                "scaled_mm"
+                                backend
                                 if 2 * rows > F8._fp8_dequant_max_rows(X.device, N * K)
                                 and N % 16 == 0
                                 and K % 16 == 0
-                                and not F8._scaled_mm_fp16_dequant_only(X.dtype)
+                                and (
+                                    backend == "tensorwise"
+                                    or not F8._scaled_mm_fp16_dequant_only(X.dtype)
+                                )
                                 else "dequant"
                             )
                             ref = F8._fbgemm_fp8_linear_compiled(X, w, s, b)

@@ -7,20 +7,19 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { readSrc } from "./helpers/kit.ts";
 
 const NON_MODAL = [
-  ["components/assistant-ui/thread.tsx", "thinkEffortAriaLabel({"],
   ["components/app-sidebar.tsx", "aria-label={options.ariaLabel}"],
   ["components/app-sidebar.tsx", 'aria-label="Chat options"'],
   ["components/app-sidebar.tsx", 'aria-label="Project options"'],
   ["components/app-sidebar.tsx", 't("shell.aria.runOptions")'],
   ["components/app-sidebar.tsx", 't("shell.accountMenu"'],
-  ["features/chat/chat-page.tsx", 'aria-label="Project options"'],
-  ["features/chat/chat-page.tsx", 'aria-label="Chat options"'],
-  ["features/chat/shared-composer.tsx", "thinkEffortAriaLabel({"],
+  ["features/chat/chat-page.tsx", 'aria-label={t("projectsPage.projectOptions")}'],
+  ["features/chat/chat-page.tsx", 'aria-label={t("projectsPage.chatOptions")}'],
+  ["features/chat/compare-pane-thinking.tsx", "aria-label={`Thinking: ${label}`}"],
 ] as const;
 
 const MENU_ROOTS = new Set(["NonModalDropdownMenu", "DropdownMenu"]);
@@ -91,7 +90,7 @@ test("NonModalDropdownMenu is non-modal and guards its own dismissal", () => {
 });
 
 test("the dismiss guard is mounted only while the menu is open", () => {
-  // The content outlives the close by its exit animation; an ungated guard swallows the next click.
+  // The content outlives close by its exit animation; an ungated guard swallows the next click.
   const source = parse("components/ui/non-modal-dropdown-menu.tsx");
   const text = source.text;
   assert.match(

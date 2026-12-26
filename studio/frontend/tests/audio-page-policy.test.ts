@@ -12,7 +12,9 @@ import {
   audioEjectAvailable,
   audioGenerationPresentation,
   audioModelToReplace,
+  audioRestoreRequest,
   canTransitionAudioMode,
+  chatModelReadsAloud,
   describeAudioSlot,
   exactGgufLoadSelector,
   expectedGgufDownloadBytes,
@@ -584,7 +586,7 @@ test("the refresh passes the page's completeness into the merge", () => {
 test("generating waits for the transcribe release the mode switch started", () => {
   assert.match(
     audioPageSource,
-    /const handleGenerate = useCallback\(async \(\) => \{[\s\S]{0,1100}?const releaseInFlight = pendingTranscribeRelease\.current;[\s\S]{0,240}?if \(releaseInFlight && !\(await releaseInFlight\)\) \{[\s\S]{0,160}?setMode\("transcribe"\);/,
+    /if \(busyRef\.current\) return;[\s\S]{0,500}?const releaseInFlight = pendingTranscribeRelease\.current;[\s\S]{0,240}?if \(releaseInFlight && !\(await releaseInFlight\)\) \{[\s\S]{0,160}?setMode\("transcribe"\);/,
   );
 });
 
@@ -621,11 +623,11 @@ test("a gguf selection served by Transformers still reads as resident", () => {
 test("generation is claimed before the transcribe release is awaited", () => {
   assert.match(
     audioPageSource,
-    /if \(busyRef\.current\) return;\s*busyRef\.current = "generating";\s*setBusy\("generating"\);\s*updateGenerationPhase\("preparing"\);\s*const releaseInFlight = pendingTranscribeRelease\.current;\s*if \(releaseInFlight/,
+    /if \(busyRef\.current\) return;\s*busyRef\.current = "generating";\s*setBusy\("generating"\);[\s\S]{0,400}?const releaseInFlight = pendingTranscribeRelease\.current;\s*if \(releaseInFlight/,
   );
   assert.match(
     audioPageSource,
-    /if \(releaseInFlight && !\(await releaseInFlight\)\) \{\s*updateGenerationPhase\(null\);\s*busyRef\.current = null;\s*setBusy\(null\);\s*setMode\("transcribe"\);/,
+    /if \(releaseInFlight && !\(await releaseInFlight\)\) \{\s*release\(\);\s*setMode\("transcribe"\);/,
   );
 });
 
@@ -1063,7 +1065,7 @@ test("deleting the audio.cpp package forgets the folders remembered from it", ()
 });
 
 
-test("Eject is offered only for a resident Transcribe model, and never while busy", () => {
+test("Eject is offered only for a resident Transcribe model, and never while loading or unloading", () => {
   const idle = { busy: null, hasValue: true, showLastPageModel: false } as const;
   assert.equal(audioEjectAvailable({ ...idle, mode: "transcribe", sttReady: true }), true);
   // After an unload the selector still shows the last model; Eject there released nothing.
@@ -1076,6 +1078,14 @@ test("Eject is offered only for a resident Transcribe model, and never while bus
   assert.equal(
     audioEjectAvailable({ ...idle, mode: "transcribe", sttReady: true, busy: "unloading" }),
     false,
+  );
+  assert.equal(
+    audioEjectAvailable({ ...idle, mode: "speak", sttReady: false, busy: "generating" }),
+    true,
+  );
+  assert.equal(
+    audioEjectAvailable({ ...idle, mode: "transcribe", sttReady: true, busy: "transcribing" }),
+    true,
   );
   assert.equal(
     audioEjectAvailable({ ...idle, mode: "speak", sttReady: false, hasValue: false }),
@@ -1183,8 +1193,6 @@ test("reconcile keeps the same repo id when only the resident engine changed", (
   );
 });
 
-// The Audio page with a speech model loaded beside the chat model: it shows, generates with and
-// ejects the speech model, never the chat model.
 const chatPrimary = {
   active_model: "unsloth/Qwen3-1.7B-GGUF",
   model_identifier: "unsloth/Qwen3-1.7B-GGUF",
@@ -1280,8 +1288,7 @@ test("a kept local speech model is routed by its path, not its short name", asyn
 });
 
 test("a local speech model is replaced by its path, not its short name", () => {
-  // Loaded first with the chat model kept beside it, it is the active model: its status shows the
-  // file stem and model_identifier holds the path the unload needs.
+  // Loaded first, it is the active model: model_identifier holds the path unload needs.
   const local = {
     ...kokoroSlot,
     active_model: "MyVoice",
@@ -1290,6 +1297,140 @@ test("a local speech model is replaced by its path, not its short name", () => {
   assert.equal(audioModelToReplace(local, "pocket"), "/models/custom/MyVoice.gguf");
   assert.equal(audioModelToReplace(local, "/models/custom/MyVoice.gguf"), null);
   assert.equal(audioModelToReplace(local, "MyVoice"), null);
+});
+
+const restoreDefaults = {
+  hf_token: null,
+  max_seq_length: 4096,
+  audio_device: "auto" as const,
+};
+
+test("a failed speech switch reloads the replaced model with the request that loaded it", () => {
+  const loaded = {
+    model_path: "audio-cpp/audio.cpp-gguf/Kokoro-82M-GGUF",
+    load_request_id: "first",
+    force_cancel_active: true,
+    hf_token: "hf_x",
+    max_seq_length: 2048,
+    load_in_4bit: false,
+    is_lora: false,
+    gguf_variant: "kokoro-82m-q8_0.gguf",
+    trust_remote_code: true,
+    approved_remote_code_fingerprint: "abc",
+    alongside: true,
+    audio_device: "cpu" as const,
+  };
+  const request = audioRestoreRequest(
+    kokoroSlot,
+    "audio-cpp/audio.cpp-gguf/Kokoro-82M-GGUF",
+    loaded,
+    restoreDefaults,
+  );
+  assert.deepEqual(
+    { ...request, load_request_id: undefined },
+    { ...loaded, load_request_id: undefined, force_cancel_active: false },
+  );
+  assert.notEqual(request.load_request_id, "first");
+});
+
+test("a failed speech switch reloads a model loaded before the page was opened from its status", () => {
+  const status = { ...kokoroSlot, gguf_variant: "kokoro-82m-q8_0.gguf" };
+  const other = {
+    model_path: "audio-cpp/audio.cpp-gguf/KittenTTS-GGUF",
+    hf_token: null,
+    max_seq_length: 2048,
+    load_in_4bit: false,
+    is_lora: false,
+    trust_remote_code: true,
+  };
+  for (const lastLoad of [null, other]) {
+    const request = audioRestoreRequest(
+      status,
+      "audio-cpp/audio.cpp-gguf/Kokoro-82M-GGUF",
+      lastLoad,
+      restoreDefaults,
+    );
+    assert.equal(
+      request.model_path,
+      "audio-cpp/audio.cpp-gguf/Kokoro-82M-GGUF",
+    );
+    assert.equal(request.gguf_variant, "kokoro-82m-q8_0.gguf");
+    assert.equal(request.alongside, true);
+    assert.equal(request.max_seq_length, 4096);
+    assert.equal(request.audio_device, "auto");
+    assert.equal(request.trust_remote_code, false);
+    assert.equal(request.force_cancel_active, false);
+    assert.ok(request.load_request_id);
+  }
+});
+
+test("a status-only rollback keeps the resident model's custom-code trust and RAM placement", () => {
+  const status = {
+    ...kokoroSlot,
+    is_gguf: true,
+    resident_on_gpu: false,
+    inference: { trust_remote_code: true },
+  };
+  const request = audioRestoreRequest(
+    status,
+    "audio-cpp/audio.cpp-gguf/Kokoro-82M-GGUF",
+    null,
+    restoreDefaults,
+  );
+  assert.equal(request.trust_remote_code, true);
+  assert.equal(request.gpu_memory_mode, "manual");
+  assert.equal(request.gpu_layers, 0);
+  assert.equal(request.speculative_type, "off");
+  assert.equal(
+    audioRestoreRequest(
+      { ...status, requested_context_length: 2048 },
+      "audio-cpp/audio.cpp-gguf/Kokoro-82M-GGUF",
+      null,
+      restoreDefaults,
+    ).max_seq_length,
+    2048,
+  );
+  const onGpu = audioRestoreRequest(
+    { ...status, resident_on_gpu: true, inference: null },
+    "audio-cpp/audio.cpp-gguf/Kokoro-82M-GGUF",
+    null,
+    restoreDefaults,
+  );
+  assert.equal(onGpu.trust_remote_code, false);
+  assert.equal(onGpu.gpu_layers, undefined);
+});
+
+test("a failed switch from a local speech model reloads it by its path", () => {
+  const local = {
+    ...kokoroSlot,
+    active_model: "MyVoice",
+    model_identifier: "/models/custom/MyVoice.gguf",
+  };
+  const loaded = {
+    model_path: "/models/custom/MyVoice.gguf",
+    hf_token: null,
+    max_seq_length: 2048,
+    load_in_4bit: false,
+    is_lora: false,
+  };
+  assert.equal(
+    audioRestoreRequest(
+      local,
+      "/models/custom/MyVoice.gguf",
+      loaded,
+      restoreDefaults,
+    ).max_seq_length,
+    2048,
+  );
+  assert.equal(
+    audioRestoreRequest(
+      local,
+      "/models/custom/MyVoice.gguf",
+      null,
+      restoreDefaults,
+    ).model_path,
+    "/models/custom/MyVoice.gguf",
+  );
 });
 
 test("a kept speech model sharing the chat model's short name is still found", async () => {
@@ -1308,4 +1449,65 @@ test("a kept speech model sharing the chat model's short name is still found", a
   });
   assert.deepEqual(probed, ["/models/tts/Voice.gguf"]);
   assert.equal(view.slotModel, "/models/tts/Voice.gguf");
+});
+
+test("Speak can use an MLX chat decoder without replacing the chat or a dedicated voice", async () => {
+  const chat = {
+    ...chatPrimary,
+    active_model: "LiquidAI/LFM3-Audio-2B-MLX-4bit",
+    model_identifier: "LiquidAI/LFM3-Audio-2B-MLX-4bit",
+    is_mlx: true,
+    audio_type: "audio_vlm",
+    speaks: true,
+    audio_workflows: ["speak"],
+    serving: [],
+    serving_checkpoints: [],
+  };
+  assert.equal(chatModelReadsAloud(chat), true);
+  assert.equal(chatModelReadsAloud({ ...chat, audio_workflows: [] }), false);
+  assert.equal(chatModelReadsAloud({ ...chat, speaks: false }), false);
+  assert.equal(audioModelToReplace(chat, "another voice"), null);
+  const primary = await describeAudioSlot(chat, async () => assert.fail());
+  assert.equal(primary.status.active_model, chat.active_model);
+  assert.equal(primary.slotModel, null);
+  const kept = await describeAudioSlot(
+    { ...chatPrimary, serving: [chat.active_model], serving_checkpoints: [] },
+    async () => chat,
+  );
+  assert.equal(kept.slotModel, chat.active_model);
+  const dedicated = await describeAudioSlot(
+    { ...chat, serving: [kokoroSlot.active_model] },
+    async () => kokoroSlot,
+  );
+  assert.equal(dedicated.slotModel, kokoroSlot.active_model);
+  const pick = { isMac: true, isGguf: false, ggufSibling: null };
+  assert.equal(macTtsPickAction({ ...pick, mlxSpeech: true }), "allow");
+  assert.equal(macTtsPickAction(pick), "reject");
+});
+
+test("Speak routes to the selected chat decoder even when the primary also speaks", async () => {
+  const primary = {
+    ...chatPrimary,
+    active_model: "LFM3-Audio",
+    model_identifier: "LFM3-Audio",
+    audio_type: "audio_vlm",
+    speaks: true,
+    audio_workflows: ["speak"],
+    serving: ["LFM3-Audio", "LFM3-Omni"],
+    serving_checkpoints: ["LFM3-Audio", "/models/LFM3-Omni"],
+  };
+  const omni = {
+    ...primary,
+    active_model: "LFM3-Omni",
+    model_identifier: "/models/LFM3-Omni",
+  };
+  const selected = await describeAudioSlot(primary, async () => omni, omni.model_identifier);
+  assert.equal(selected.status, omni);
+  assert.equal(selected.slotModel, omni.model_identifier);
+  assert.equal(selected.slotLabel, omni.active_model);
+  const switchedBack = await describeAudioSlot(primary, async () => omni, primary.model_identifier);
+  assert.equal(switchedBack.slotModel, null);
+  assert.equal(switchedBack.status, primary);
+  const gone = await describeAudioSlot(primary, async () => primary, omni.model_identifier);
+  assert.equal(gone.slotModel, null);
 });

@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The reader has to stay cheap on a multi-GB session log (there is no rotation,
-only a startup prune of the newest 20 files) and it must not resend what the
-caller already has."""
-
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -60,7 +57,6 @@ def test_a_last_line_without_a_newline_is_still_shown(tmp_path):
 
 
 def test_a_huge_file_is_read_in_a_bounded_window(tmp_path, monkeypatch):
-    """The whole point: cost must not scale with the file."""
     path = tmp_path / "big.log"
     with open(path, "w", encoding = "utf-8") as handle:
         for i in range(200_000):
@@ -208,8 +204,6 @@ def test_the_reader_redacts_so_a_caller_cannot_forget(tmp_path):
 
 
 def test_a_burst_larger_than_one_response_is_delivered_not_dropped(tmp_path):
-    """Bursts over one response must not lose their head: the old code kept the newest 2000 lines
-    and advanced the cursor past them, reporting dropped_bytes = 0."""
     path = tmp_path / "a.log"
     path.write_text("x\n")
     cursor = read_tail(path).cursor
@@ -229,7 +223,6 @@ def test_a_burst_larger_than_one_response_is_delivered_not_dropped(tmp_path):
 
 
 def test_a_record_larger_than_the_window_shows_its_tail_not_an_empty_pane(tmp_path):
-    """A record larger than the read window must still show its tail, not an empty pane."""
     path = tmp_path / "a.log"
     body = "Z" * (MAX_TAIL_BYTES + 100_000)
     path.write_text("older line\n" + body + " END\n", encoding = "utf-8")
@@ -270,3 +263,24 @@ def test_a_colorized_credential_is_masked_before_it_reaches_the_viewer(tmp_path)
         encoding = "utf-8",
     )
     assert "hf_AbCdEfGhIjKlMnOpQrStUvWxYz012345" not in "\n".join(read_tail(path).lines)
+
+
+def test_serialized_credentials_on_initial_load_and_live_poll(tmp_path):
+    path = tmp_path / "provider.log"
+    path.touch()
+    cursor = read_tail(path).cursor
+    # Opaque values have no vendor prefix that could mask a broken field rule.
+    value = "DemoOnly' \"אב\\end"
+    fields = ("api_key", "password", "client_secret", "refresh_token", "access_token")
+    payload = {**dict.fromkeys(fields, value), "model": "example-model"}
+    masked = {**dict.fromkeys(fields, "<redacted>"), "model": "example-model"}
+
+    def event(fields):
+        return json.dumps({"event": "provider request " + json.dumps(fields), "level": "warning"})
+
+    ordinary = [event({"api_key_count": 2, "model": "example-model"}), "provider unavailable"]
+    original = [event(payload), event({"body": json.dumps(payload)}), *ordinary]
+    expected = [event(masked), event({"body": json.dumps(masked)}), *ordinary]
+    path.write_text("\n".join(original) + "\n", encoding = "utf-8")
+    assert read_tail(path).lines == expected
+    assert read_since(path, cursor).lines == expected

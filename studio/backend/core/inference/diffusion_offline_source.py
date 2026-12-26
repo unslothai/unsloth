@@ -9,7 +9,7 @@ import os
 from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 
-# Any one locates the snapshot; the loader reports a genuinely missing file by name.
+# Any one locates the snapshot.
 _PROBE_FILES = (
     "tokenizer_config.json",
     "processor_config.json",
@@ -36,8 +36,7 @@ def offline_snapshot_source(
     cache_dir: Optional[str] = None,
     revision: Optional[str] = None,
 ) -> Any:
-    """The cached snapshot folder for ``repo_id`` when this load is offline and ``subfolder`` is
-    cached there; ``repo_id`` unchanged otherwise (online, a local path, or nothing cached)."""
+    """Cached snapshot folder if offline and subfolder is cached there, else repo_id unchanged."""
     if not isinstance(repo_id, str) or not repo_id or not _offline_requested(local_files_only):
         return repo_id
     try:
@@ -66,6 +65,45 @@ def offline_snapshot_source(
     return repo_id
 
 
+def tokenizer_snapshot_source(
+    repo_id: Any,
+    subfolder: Optional[str],
+    *,
+    local_files_only: bool,
+    token: Any = None,
+    cache_dir: Optional[str] = None,
+    revision: Optional[str] = None,
+) -> Any:
+    """transformers 5.x drops token= when the subfolder has no config.json, so fetch first."""
+    if (
+        not isinstance(repo_id, str)
+        or not repo_id
+        or _offline_requested(local_files_only)
+        or not subfolder
+    ):
+        return offline_snapshot_source(
+            repo_id,
+            subfolder,
+            local_files_only = local_files_only,
+            cache_dir = cache_dir,
+            revision = revision,
+        )
+    try:
+        if Path(repo_id).expanduser().is_dir():
+            return repo_id
+    except (OSError, ValueError):
+        return repo_id
+    from huggingface_hub import snapshot_download
+
+    sub = PurePosixPath(subfolder.replace("\\", "/").strip("/")).as_posix()
+    kwargs: dict[str, Any] = {"allow_patterns": [f"{sub}/*"], "cache_dir": cache_dir}
+    if revision:
+        kwargs["revision"] = revision
+    if token:
+        kwargs["token"] = token
+    return snapshot_download(repo_id, **kwargs)
+
+
 def _is_tokenizer_or_processor(type_hint: Any) -> bool:
     if not isinstance(type_hint, type):
         return False
@@ -90,8 +128,6 @@ def offline_component_sources(
     local_files_only: bool,
     cache_dir: Optional[str] = None,
 ) -> dict[str, str]:
-    """``{component: snapshot folder}`` for the tokenizer / processor specs, as the per-component
-    ``load_components(pretrained_model_name_or_path = ...)`` dict."""
     if not _offline_requested(local_files_only):
         return {}
     specs = getattr(pipe, "_component_specs", None)

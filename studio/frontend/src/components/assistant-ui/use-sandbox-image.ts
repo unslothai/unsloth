@@ -4,29 +4,22 @@
 "use client";
 
 import { authFetch } from "@/features/auth";
+import { readLimitedBlob } from "@/lib/read-limited-blob";
 import { type RefObject, useEffect, useRef, useState } from "react";
+import { isLaterVersion } from "./sandbox-files";
 
 export type SandboxImageState =
   | { status: "idle" }
-  | { status: "loaded"; url: string; blob: Blob }
-  | { status: "failed" };
+  | { status: "loaded"; url: string; blob: Blob; later: boolean }
+  | { status: "failed"; tooLarge?: boolean };
 
 const IDLE: SandboxImageState = { status: "idle" };
 
-/**
- * Fetches one auth-protected sandbox file into an object URL.
- *
- * The route answers on the Authorization header (`_authenticate_header_or_query`), so a bare
- * `<img src>` hitting it straight gets a 401 and the renderer's "Image not available" placeholder.
- * Pass the URL from `sandboxFilePath()`/`markdownSandboxImageSrc()` and render what comes back.
- *
- * Any element can hold the ref (a `<video>` for a generated clip); it only marks where the file shows.
- *
- * Keyed by url: an element that moves to another file reads idle rather than showing the previous
- * file's blob, and a stale response can never write state for a url it was not fetched for.
- */
+/** Sandbox files need an auth header (bare src gets 401); `type` retypes video served as octet-stream. */
 export function useSandboxImage<T extends Element = HTMLImageElement>(
   url: string | null,
+  type?: string,
+  maxBytes?: number,
 ): {
   ref: RefObject<T | null>;
   state: SandboxImageState;
@@ -68,22 +61,26 @@ export function useSandboxImage<T extends Element = HTMLImageElement>(
 
     authFetch(url, { signal: controller.signal })
       .then(async (response) => {
-        // Guarded on both arms: a late write for the url this element used to hold must not land.
         if (!response.ok) {
-          if (!controller.signal.aborted)
-            setState({
-              url,
-              load: { status: "failed" },
-              signal: controller.signal,
-            });
+          throw new Error(`HTTP ${response.status}`);
+        }
+        const fetched = await readLimitedBlob(response, maxBytes);
+        if (controller.signal.aborted) {
           return;
         }
-        const blob = await response.blob();
-        if (controller.signal.aborted) return;
+        if (!fetched) {
+          setState({
+            url,
+            load: { status: "failed", tooLarge: true },
+            signal: controller.signal,
+          });
+          return;
+        }
+        const blob = type ? new Blob([fetched], { type }) : fetched;
         objectUrl = URL.createObjectURL(blob);
         setState({
           url,
-          load: { status: "loaded", url: objectUrl, blob },
+          load: { status: "loaded", url: objectUrl, blob, later: isLaterVersion(response) },
           signal: controller.signal,
         });
       })
@@ -98,12 +95,12 @@ export function useSandboxImage<T extends Element = HTMLImageElement>(
 
     return () => {
       controller.abort();
-      // Revoke even if aborted, or the bytes stay pinned for the session.
+      // Revoke even if aborted, or it leaks.
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [url, nearViewport]);
+  }, [url, nearViewport, type, maxBytes]);
 
-  // Returning to the same URL must not reuse a result whose fetch was cleaned up.
+  // Never reuse an aborted fetch's result.
   return {
     ref,
     state: state.url === url && !state.signal?.aborted ? state.load : IDLE,

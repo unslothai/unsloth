@@ -4,8 +4,10 @@
 import {
   type DragEvent,
   type ReactNode,
+  memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -32,10 +34,12 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { DiffusionRunProgress } from "./diffusion-run-progress";
+import { stepGuidanceText } from "./step-guidance";
 import { Button } from "@/components/ui/button";
 import { InfoHint } from "@/components/ui/info-hint";
 import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import {
@@ -55,6 +59,7 @@ import {
 import type { TrainingSeriesPoint } from "@/features/training";
 // eslint-disable-next-line no-restricted-imports -- matches images-page.tsx's token access
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
+import { keepSame } from "@/lib/keep-same";
 import { cn } from "@/lib/utils";
 import {
   getCachedUploadLimitLabel,
@@ -69,11 +74,9 @@ import {
   type DiffusionTrainingInfo,
   type DiffusionTrainingRunDetail,
   type DiffusionTrainingRunSummary,
-  type DiffusionTrainingStatus,
   datasetItemCount,
   getDiffusionTrainingInfo,
   getDiffusionTrainingRun,
-  getDiffusionTrainingStatus,
   listDiffusionDatasetExamples,
   listDiffusionDatasetImages,
   listDiffusionTrainingRuns,
@@ -112,11 +115,24 @@ import {
 } from "./resume-diffusion-run";
 import {
   catalogFileName,
-  resolveDiffusionDeployBase,
+  type DiffusionDeployRun,
+  diffusionDeployRequest,
+  liveDeployRun,
   resolveDiffusionTrainingBase,
 } from "./diffusion-train-deploy";
+import type { AdapterDeployRequest } from "../stores/image-workflow-store";
 import { resolveDiffusionTrainingFacts } from "./diffusion-train-family-facts";
+import {
+  type DiffusionBlockSwapMode,
+  diffusionBlockSwapApplies,
+  diffusionBlockSwapPayload,
+  diffusionBlockSwapSummary,
+} from "./diffusion-block-swap";
+import { useSystemInfo } from "@/hooks/use-system";
+import { diffusionTrainGuideUrl } from "./diffusion-train-guides";
 import { diffusionTrainingProgress } from "./diffusion-train-progress";
+import { runningTrainingSelection, trainingRunSelection } from "./diffusion-train-restore";
+import { useDiffusionTrainingStatus } from "./use-diffusion-training-status";
 import { type LrScheduler, lrSchedulePreset } from "./diffusion-train-lr-schedule";
 import {
   MediaGenerationPresetControl,
@@ -124,7 +140,6 @@ import {
   useMediaGenerationPresets,
 } from "@/features/generation-presets";
 
-// Fallback list for an older backend whose /info reports none, in popularity order.
 type FamilyPreset = {
   name: string;
   label: string;
@@ -133,6 +148,7 @@ type FamilyPreset = {
     rank: number;
     lr: number;
     resolution: number;
+    steps?: number;
     // Both or neither: a warmup count is inert under "constant".
     lrScheduler?: LrScheduler;
     lrWarmupSteps?: number;
@@ -320,6 +336,7 @@ function mergeFamilies(reported?: DiffusionTrainableFamily[]): FamilyPreset[] {
         rank: r.defaults?.lora_rank ?? p.defaults.rank,
         lr: r.defaults?.learning_rate ?? p.defaults.lr,
         resolution: r.defaults?.resolution ?? p.defaults.resolution,
+        ...(r.defaults?.train_steps ? { steps: r.defaults.train_steps } : {}),
         // No preset fallback: a reported family owns its ramp outright.
         ...lrSchedulePreset(r.defaults),
       },
@@ -345,6 +362,7 @@ function mergeFamilies(reported?: DiffusionTrainableFamily[]): FamilyPreset[] {
         rank: r.defaults?.lora_rank ?? 16,
         lr: r.defaults?.learning_rate ?? 0.0001,
         resolution: r.defaults?.resolution ?? 768,
+        ...(r.defaults?.train_steps ? { steps: r.defaults.train_steps } : {}),
         ...lrSchedulePreset(r.defaults),
       },
       vram_note: r.vram_note ?? "",
@@ -363,11 +381,13 @@ function TrainingPresetControl({
   currentParams,
   applyParams,
   readyRef,
+  onReady,
 }: {
   defaultParams: TrainingPresetParams;
   currentParams: TrainingPresetParams;
   applyParams: (params: TrainingPresetParams) => TrainingPresetParams;
   readyRef: { current: boolean };
+  onReady: () => void;
 }) {
   const presets = useMediaGenerationPresets({
     kind: "training",
@@ -378,7 +398,8 @@ function TrainingPresetControl({
   });
   useEffect(() => {
     readyRef.current = presets.presetsReady;
-  }, [presets.presetsReady, readyRef]);
+    if (presets.presetsReady) onReady();
+  }, [presets.presetsReady, readyRef, onReady]);
   return (
     <MediaGenerationPresetControl
       kind="training"
@@ -393,20 +414,23 @@ function TrainingPresetControl({
   );
 }
 
-// Kept mounted with the page so a long run survives tab switches; polling is gated on `active`.
-export function DiffusionTrainPanel({
-  active,
-  loadedFamily,
-  loadedBaseRepo,
-  onTrainingComplete,
-  onDeploy,
-  familyName,
-  onFamilyNameChange,
-  baseChoice,
-  onBaseChoiceChange,
-  onFamiliesChange,
-  savedPresets = false,
-}: {
+function SettingsScroller({ children }: { children: ReactNode }) {
+  const { attach, onScroll, className } = useScrollFades();
+  return (
+    <div
+      ref={attach}
+      onScroll={onScroll}
+      className={cn(
+        "hover-scrollbar panel-scroll-fade-action flex min-h-0 flex-1 flex-col gap-5 overflow-x-hidden pb-6 pl-0.5 pr-8 pt-[calc(42px*var(--ui-space-scale,1))] @[50rem]:overflow-y-auto",
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+interface DiffusionTrainPanelProps {
   active: boolean;
   loadedFamily?: string | null;
   loadedBaseRepo?: string | null;
@@ -415,16 +439,48 @@ export function DiffusionTrainPanel({
   baseChoice: string;
   onBaseChoiceChange: (repo: string) => void;
   onFamiliesChange?: (families: FamilyPreset[]) => void;
-  // One owner per store: Video keeps its own Train panel mounted, and two would race the saved selection.
+  // One owner per store: Video keeps its Train panel mounted, and two would race the saved selection.
   savedPresets?: boolean;
   onTrainingComplete?: () => void;
-  onDeploy?: (args: {
-    baseRepo: string;
-    family: string;
-    catalogPath: string;
-    trigger: string;
-  }) => void;
-}) {
+  onDeploy?: (args: AdapterDeployRequest) => void;
+  onDeployVideo?: (args: AdapterDeployRequest) => void;
+}
+
+/** The panel is memoized behind stable handlers because pages redraw on every prompt keystroke. */
+export function DiffusionTrainPanel(props: DiffusionTrainPanelProps) {
+  const latest = useRef(props);
+  useLayoutEffect(() => {
+    latest.current = props;
+  });
+  const [calls] = useState(() => ({
+    onTrainingComplete: () => latest.current.onTrainingComplete?.(),
+    onDeploy: (args: AdapterDeployRequest) => latest.current.onDeploy?.(args),
+    onDeployVideo: (args: AdapterDeployRequest) => latest.current.onDeployVideo?.(args),
+  }));
+  return (
+    <TrainPanel
+      {...props}
+      onTrainingComplete={props.onTrainingComplete && calls.onTrainingComplete}
+      onDeploy={props.onDeploy && calls.onDeploy}
+      onDeployVideo={props.onDeployVideo && calls.onDeployVideo}
+    />
+  );
+}
+
+const TrainPanel = memo(function TrainPanel({
+  active,
+  loadedFamily,
+  loadedBaseRepo,
+  onTrainingComplete,
+  onDeploy,
+  onDeployVideo,
+  familyName,
+  onFamilyNameChange,
+  baseChoice,
+  onBaseChoiceChange,
+  onFamiliesChange,
+  savedPresets = false,
+}: DiffusionTrainPanelProps) {
   const [info, setInfo] = useState<DiffusionTrainingInfo | null>(null);
   const [infoLoadState, setInfoLoadState] = useState<
     "idle" | "loading" | "loaded" | "failed"
@@ -432,8 +488,10 @@ export function DiffusionTrainPanel({
   const families = useMemo(() => mergeFamilies(info?.families), [info?.families]);
 
   const setFamilyName = onFamilyNameChange;
+  const sentFamilies = useRef(families);
   useEffect(() => {
-    onFamiliesChange?.(families);
+    sentFamilies.current = keepSame(sentFamilies.current, families);
+    onFamiliesChange?.(sentFamilies.current);
   }, [families, onFamiliesChange]);
   const family = useMemo(
     () => families.find((f) => f.name === familyName) ?? families[0],
@@ -443,12 +501,13 @@ export function DiffusionTrainPanel({
     () => info?.families?.find((f) => f.name === familyName),
     [info?.families, familyName],
   );
-  // sdxl trains the U-Net with mixed_precision; every other family is a DiT using base_precision.
   const isDiT = familyName !== "sdxl";
   const isH3 = familyName === "minimax-h3";
-  const supportsCfgDropout = isDiT && !isH3;
-  // H3 shifts its video and audio schedules separately and applies a number to video only: no shared control.
-  const supportsFlowShift = isDiT && !isH3;
+  // MiniMax-H3-Image trains on 6 distilled sampler steps: no shift or CFG dropout.
+  const isH3Image = familyName === "minimax-h3-image";
+  const supportsCfgDropout = isDiT && !isH3 && !isH3Image;
+  // H3 applies a shift number to video only, so it gets no shared control.
+  const supportsFlowShift = isDiT && !isH3 && !isH3Image;
   // An EMPTY precision_modes list on a DiT family means this host cannot train it at all (the reason rides in
   // vram_note); only an ABSENT field means an older backend. SDXL reports [] too but is not precision-gated,
   // hence the isDiT scope.
@@ -469,15 +528,13 @@ export function DiffusionTrainPanel({
     return ["auto", "nf4", "bf16", "int8", "fp8"];
   }, [reportedFamily?.precision_modes, familyUntrainable]);
   const supportsCompile = reportedFamily?.supports_compile ?? isDiT;
-  // MiniMax-H3 rejects nonzero save_steps, so the field is hidden for it.
+  const system = useSystemInfo();
+  // MiniMax-H3 rejects nonzero save_steps.
   const supportsCheckpoints = reportedFamily?.supports_checkpoints ?? true;
-  // Video families render no previews and REFUSE a nonzero sample_every; an older backend has none at all.
+  // Video families REFUSE a nonzero sample_every.
   const supportsSamples = reportedFamily?.supports_samples ?? false;
-  // Same for buckets: MiniMax-H3 always trains one packed canvas, and an older backend drops the field.
   const supportsBucketing = reportedFamily?.supports_bucketing ?? false;
-  // Same for the batch axis: MiniMax-H3's forward covers ONE packed sequence and its validation REFUSES a batch
-  // above 1 rather than clamping, so a value carried over from another family rejected Start with nothing saying
-  // why. Hidden when the family caps it at 1.
+  // MiniMax-H3 REFUSES a batch above 1, so hide the field when the family caps it at 1.
   const maxBatchSize = reportedFamily?.max_train_batch_size ?? null;
   const batchIsFixed = maxBatchSize != null && maxBatchSize <= 1;
 
@@ -487,7 +544,6 @@ export function DiffusionTrainPanel({
   const [dataset, setDataset] = useState<string>(UPLOAD_DATASET);
   const [uploadName, setUploadName] = useState("my-images");
   const [continuationDatasetName, setContinuationDatasetName] = useState<string | null>(null);
-  // a typed name is the user's: a taken one shows the note instead of being replaced.
   const uploadNameEdited = useRef(false);
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -519,23 +575,18 @@ export function DiffusionTrainPanel({
   const [saveSteps, setSaveSteps] = useState(0);
   const [sampleEvery, setSampleEvery] = useState(0);
   const [samplePromptsText, setSamplePromptsText] = useState("");
-  // 0 keeps every checkpoint; backend default 2.
+  // 0 keeps every checkpoint.
   const [saveTotalLimit, setSaveTotalLimit] = useState(2);
-  // LR schedule. Warmup applies only to non-constant schedules. Seeded from the family, which is
-  // where the flow-matching DiTs' short ramp comes from.
   const [lrScheduler, setLrScheduler] = useState<LrScheduler>("constant");
   const [lrWarmupSteps, setLrWarmupSteps] = useState(0);
   const [gradCheckpoint, setGradCheckpoint] = useState(true);
   const [bucketing, setBucketing] = useState(true);
   const [randomFlip, setRandomFlip] = useState(false);
-  // Only the DiT loops read it, and MiniMax-H3 refuses it: it has no unconditional branch to train.
   const [cfgDropout, setCfgDropout] = useState(0);
   const [loraDropout, setLoraDropout] = useState(0);
   // "default" sends nothing, so each family keeps its own default.
   const [flowShiftMode, setFlowShiftMode] = useState<"default" | "custom">("default");
   const [flowShift, setFlowShift] = useState(3);
-  // sdxl (U-Net) trains in a mixed-precision autocast; the DiT families quantise the frozen base
-  // weights and ignore this.
   const [precision, setPrecision] = useState<"bf16" | "fp16" | "no">("bf16");
   const [basePrecision, setBasePrecision] = useState<
     "nf4" | "bf16" | "int8" | "fp8" | "mxfp8" | "auto"
@@ -543,29 +594,33 @@ export function DiffusionTrainPanel({
   const [compileTransformer, setCompileTransformer] = useState<"off" | "on" | "auto">(
     "auto",
   );
+  const [blockSwapMode, setBlockSwapMode] = useState<DiffusionBlockSwapMode>("off");
+  const [blockSwapCount, setBlockSwapCount] = useState(8);
+  const blockSwapApplies = diffusionBlockSwapApplies({
+    supportsBlockSwap: reportedFamily?.supports_block_swap,
+    basePrecision,
+    gradientCheckpointing: gradCheckpoint,
+    system,
+  });
   const settingsDirty = useRef(false);
-  // Tracked separately: warmup's control is hidden under "constant", so a stale value is invisible.
+  // Tracked separately: warmup is hidden under "constant", so a stale value is invisible.
   const lrScheduleDirty = useRef(false);
   const precisionDirty = useRef(false);
   // `family` is a new object after every refreshInfo(), so track the base pick by name.
   const baseDirty = useRef(false);
+  // Set only by the user's family or base pick; until then a finished run's status may seed the form.
+  const modelPickedByUser = useRef(false);
   const seededBaseFamily = useRef<string | null>(null);
 
   const [starting, setStarting] = useState(false);
-  const {
-    attach: attachSettingsScroll,
-    onScroll: onSettingsScroll,
-    className: settingsFadeClass,
-  } = useScrollFades();
-  const [status, setStatus] = useState<DiffusionTrainingStatus | null>(null);
+  const { status, poll } = useDiffusionTrainingStatus(active);
   const [prevRuns, setPrevRuns] = useState<DiffusionTrainingRunSummary[]>([]);
   const [viewRun, setViewRun] = useState<DiffusionTrainingRunDetail | null>(null);
   const [stopDialogOpen, setStopDialogOpen] = useState(false);
-  // Clamped to the running state at read time so a fresh run never inherits it.
   const [stopRequestedLocal, setStopRequestedLocal] = useState(false);
   const [resumingJobId, setResumingJobId] = useState<string | null>(null);
 
-  // only the newest request may set state: an older one settling late must not undo it.
+  // Only the newest request may set state.
   const infoRequestId = useRef(0);
   const refreshInfo = useCallback(async (): Promise<DiffusionTrainingInfo | null> => {
     const requestId = ++infoRequestId.current;
@@ -583,6 +638,12 @@ export function DiffusionTrainPanel({
     }
   }, []);
 
+  const [wasActive, setWasActive] = useState(false);
+  if (active !== wasActive) {
+    setWasActive(active);
+    if (active) setInfoLoadState("loading");
+  }
+
   // On first activation, load the dataset list and preselect a trainable base.
   useEffect(() => {
     if (!active) return;
@@ -599,7 +660,7 @@ export function DiffusionTrainPanel({
     let cancelled = false;
     listDiffusionDatasetExamples()
       .then((list) => {
-        if (!cancelled) setExamples(list);
+        if (!cancelled) setExamples((prev) => keepSame(prev, list));
       })
       .catch(() => {
         if (!cancelled) setExamples([]);
@@ -655,7 +716,6 @@ export function DiffusionTrainPanel({
     family?.name !== familyName && (infoLoadState === "idle" || infoLoadState === "loading");
   useEffect(() => {
     if (!family || familyPending) return;
-    // Compare by name: an info refresh yields a new object but is not a family change.
     if (seededBaseFamily.current !== family.name) {
       seededBaseFamily.current = family.name;
       baseDirty.current = false;
@@ -674,6 +734,7 @@ export function DiffusionTrainPanel({
       setLearningRate(family.defaults.lr);
       setRank(family.defaults.rank);
       setResolution(family.defaults.resolution);
+      setSteps(family.defaults.steps ?? 500);
     }
     // Reset with the family, or a DiT's warmup leaks into SDXL.
     if (!lrScheduleDirty.current) {
@@ -695,7 +756,7 @@ export function DiffusionTrainPanel({
     if (isDiT) setPrecision("bf16");
   }, [isDiT]);
 
-  // Clamp to the current family: baseChoice can briefly hold another family's repo.
+  // baseChoice can briefly hold another family's repo.
   const effectiveBase =
     baseChoice === CUSTOM_BASE || (family?.base_repos ?? []).includes(baseChoice)
       ? baseChoice
@@ -704,7 +765,7 @@ export function DiffusionTrainPanel({
   const resolvedBase = (effectiveBase === CUSTOM_BASE ? customBase : effectiveBase).trim();
   const basePrequantized = isDiT && repoIsPrequantized(resolvedBase);
 
-  // A prequantized base cannot use dense precisions; flip to "auto" so the backend does not reject it.
+  // The backend rejects dense precisions on a prequantized base.
   useEffect(() => {
     if (basePrequantized && DENSE_PRECISIONS.has(basePrecision)) {
       precisionDirty.current = false;
@@ -719,7 +780,7 @@ export function DiffusionTrainPanel({
       baseChoice: effectiveBase,
       customBase,
       durationUnit: "steps",
-      steps: 500,
+      steps: family?.defaults.steps ?? 500,
       epochs: 10,
       learningRate: family?.defaults.lr ?? 0.0001,
       rank: family?.defaults.rank ?? 16,
@@ -812,11 +873,14 @@ export function DiffusionTrainPanel({
     ],
   );
   const presetsReadyRef = useRef(false);
-  // Not every control sets a dirty ref (family, toggles), so any edit before presets settle counts.
+  // Seed from a finished run only after the stored preset applies, else applyPresetParams sees a user edit.
+  const [presetsSettled, setPresetsSettled] = useState(!savedPresets);
+  const markPresetsSettled = useCallback(() => setPresetsSettled(true), []);
+  // Not every control sets a dirty ref, so any edit before presets settle counts.
   const editedBeforePresets = useRef(false);
   const trainRailRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    // Listens on the scroller natively: its opening tag must carry only className (rail clamp).
+    // Native listener: the scroller's opening tag must carry only className (rail clamp).
     const root = trainRailRef.current?.parentElement;
     if (!root) {
       return;
@@ -851,13 +915,14 @@ export function DiffusionTrainPanel({
       if (!presetsReadyRef.current && userEdited) {
         return params;
       }
-      // Default re-seeds from the family as a fresh page does; a named preset owns every field.
+      // Default re-seeds from the family; a named preset owns every field.
       const owned = params !== defaultPresetParams;
       settingsDirty.current = owned;
       lrScheduleDirty.current = owned;
       precisionDirty.current = owned;
       if (owned) {
-        // Neither a loaded model nor the family re-seed may replace the preset's base.
+        // Nothing may replace the preset's base: its hyperparameters were chosen for that model.
+        modelPickedByUser.current = true;
         seededFromLoaded.current = true;
         seededBaseFamily.current = params.familyName;
         baseDirty.current = true;
@@ -894,20 +959,32 @@ export function DiffusionTrainPanel({
     [defaultPresetParams, setFamilyName, setBaseChoice],
   );
 
-  const poll = useCallback(async () => {
-    try {
-      setStatus(await getDiffusionTrainingStatus());
-    } catch {
-      /* best-effort; a failed poll should not surface an error while the tab is open */
-    }
-  }, []);
+  const applyRunSelection = useCallback(
+    (run: { familyName: string; baseModel: string | null }) => {
+      seededFromLoaded.current = true;
+      seededBaseFamily.current = run.familyName;
+      setFamilyName(run.familyName);
+      if (run.baseModel) {
+        baseDirty.current = true;
+        const known = families.find((f) => f.name === run.familyName)?.base_repos.includes(run.baseModel);
+        setBaseChoice(known ? run.baseModel : CUSTOM_BASE);
+        if (!known) setCustomBase(run.baseModel);
+      }
+    },
+    [families, setFamilyName, setBaseChoice],
+  );
 
+  const seededRunJob = useRef<string | null>(null);
   useEffect(() => {
-    if (!active) return;
-    void poll();
-    const id = window.setInterval(() => void poll(), 1500);
-    return () => window.clearInterval(id);
-  }, [active, poll]);
+    const jobKey = status?.job_id ?? "";
+    if (seededRunJob.current === jobKey) return;
+    const run = runningTrainingSelection(status, families, {
+      formUntouched: presetsSettled && !modelPickedByUser.current,
+    });
+    if (!run) return;
+    seededRunJob.current = jobKey;
+    applyRunSelection(run);
+  }, [status, families, applyRunSelection, presetsSettled]);
 
   // The backend keeps the terminal status until the next start, so dismissal is local.
   const [dismissedJobId, setDismissedJobId] = useState<string | null>(null);
@@ -919,10 +996,10 @@ export function DiffusionTrainPanel({
     Boolean(status?.lora_path) &&
     status.job_id !== dismissedJobId;
   const runProgress = diffusionTrainingProgress(status);
+  const blockSwapSummary = diffusionBlockSwapSummary(status?.block_swap);
 
   const stopRequested = running && stopRequestedLocal;
 
-  // The run record lands shortly after the terminal status (delayed refetch below).
   const liveRunSummary = useMemo(
     () => prevRuns.find((r) => r.job_id === status?.job_id) ?? null,
     [prevRuns, status?.job_id],
@@ -938,17 +1015,21 @@ export function DiffusionTrainPanel({
 
   // Re-armed in onStart too, so a run notifies even if "running" is never observed.
   const notifiedComplete = useRef(false);
+  // Keyed by job too: a hidden tab skips idle polls, so another run may finish unseen.
+  const notifiedJobId = useRef<string | null>(null);
   useEffect(() => {
     const producedAdapter =
       status?.status === "completed" ||
       (status?.status === "stopped" && Boolean(status?.lora_path));
-    if (producedAdapter && !notifiedComplete.current) {
+    const jobId = status?.job_id ?? null;
+    if (producedAdapter && (!notifiedComplete.current || notifiedJobId.current !== jobId)) {
       notifiedComplete.current = true;
+      notifiedJobId.current = jobId;
       onTrainingComplete?.();
     } else if (status?.status === "running" && notifiedComplete.current) {
       notifiedComplete.current = false;
     }
-  }, [status?.status, status?.lora_path, onTrainingComplete]);
+  }, [status?.status, status?.lora_path, status?.job_id, onTrainingComplete]);
 
   const selectedDataset =
     dataset !== UPLOAD_DATASET ? info?.datasets.find((d) => d.name === dataset) : undefined;
@@ -960,8 +1041,7 @@ export function DiffusionTrainPanel({
   const continuingUploadName = isDatasetContinuation(uploadName, continuationDatasetName);
   const createsDataset = uploadMode && !continuingUploadName;
   const takenName = createsDataset ? existingDatasetName(uploadName, occupiedDatasets) : null;
-  // A captions-only folder is not in the picker, so the backend explicitly marks safe continuations.
-  // Other unlisted names include Studio's internal dataset storage and must stay blocked.
+  // Captions-only folders are unlisted; only backend-marked ones are safe (others may be Studio internal).
   const takenNameUnlisted =
     takenName !== null && (info?.continuation_dataset_names ?? []).includes(takenName);
   const takenNameMessage = takenNameUnlisted
@@ -975,8 +1055,7 @@ export function DiffusionTrainPanel({
         : current,
     );
   }, [uploadMode, continuingUploadName, occupiedDatasets]);
-  // Trainable items in the picked dataset, images and clips alike. caption_count is the folder
-  // total over both kinds, so every ratio must be against this and not image_count.
+  // caption_count covers images and clips, so compare it with this, not image_count.
   const selectedItemCount = selectedDataset ? datasetItemCount(selectedDataset) : 0;
   const fullyCaptioned = Boolean(
     selectedDataset &&
@@ -1004,12 +1083,12 @@ export function DiffusionTrainPanel({
     const refetch = () => {
       listDiffusionTrainingRuns()
         .then((r) => {
-          if (!cancelled) setPrevRuns(r.runs);
+          if (!cancelled) setPrevRuns((prev) => keepSame(prev, r.runs));
         })
         .catch(() => {});
     };
     refetch();
-    // Terminal status can precede the run JSON being written, so refetch again shortly after.
+    // Terminal status can precede the run JSON being written, so refetch shortly after.
     let delayed: ReturnType<typeof setTimeout> | undefined;
     if (status?.status === "completed" || status?.status === "stopped" || status?.status === "error") {
       delayed = setTimeout(refetch, 1500);
@@ -1018,15 +1097,20 @@ export function DiffusionTrainPanel({
       cancelled = true;
       if (delayed !== undefined) clearTimeout(delayed);
     };
-  }, [active, status?.status]);
+  }, [active, status?.status, status?.job_id]);
 
   const openPrevRun = useCallback(async (jobId: string) => {
     try {
-      setViewRun(await getDiffusionTrainingRun(jobId));
+      const detail = await getDiffusionTrainingRun(jobId);
+      setViewRun(detail);
+      if (!modelPickedByUser.current) {
+        const opened = trainingRunSelection(detail, families);
+        if (opened) applyRunSelection(opened);
+      }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Could not load that run");
     }
-  }, []);
+  }, [families, applyRunSelection]);
 
   const viewLossHistory: TrainingSeriesPoint[] = useMemo(() => {
     const h = viewRun?.metric_history;
@@ -1043,7 +1127,7 @@ export function DiffusionTrainPanel({
 
   const uploadTo = useCallback(
     async (name: string, picked: File[], createOnly = false) => {
-      if (picked.length === 0) return;  // the picker was cancelled
+      if (picked.length === 0) return;
       if (!name) {
         toast.error("Give the dataset a folder name, e.g. my-style-photos.");
         return;
@@ -1080,7 +1164,6 @@ export function DiffusionTrainPanel({
       setUploading(true);
       try {
         const misKeyed = await metadataKeyedOnSubfolders(files);
-        // The tree goes up in slices under the part/byte cap; an unreadable cap stops the upload.
         let maxBytes: number;
         try {
           maxBytes = (await loadUploadLimitSettings({ force: true })).maxUploadSizeBytes;
@@ -1110,12 +1193,11 @@ export function DiffusionTrainPanel({
             );
             return;
           }
-          // A case-insensitive dataset root maps "photos" onto "Photos", so fall back to a folded match.
+          // A case-insensitive dataset root maps "photos" onto "Photos".
           const folder =
             known.datasets.find((d) => d.name === name) ??
             known.datasets.find((d) => d.name.toLowerCase() === name.toLowerCase());
           if (folder) {
-            // Without a listing the check cannot run, so stop the upload.
             let held: Awaited<ReturnType<typeof listDiffusionDatasetImages>>;
             try {
               held = await listDiffusionDatasetImages(folder.name);
@@ -1323,11 +1405,10 @@ export function DiffusionTrainPanel({
         output_dir: outputDir.trim(),
         instance_prompt: instancePrompt.trim() || undefined,
         resolution,
-        // Epochs mode overrides train_steps on the backend.
         train_steps: durationUnit === "epochs" ? undefined : steps,
         num_epochs: durationUnit === "epochs" ? epochs : undefined,
         learning_rate: learningRate,
-        // Hidden fields are not reset, so send the family cap instead.
+        // Hidden fields are not reset, so send the family cap.
         train_batch_size: effectiveBatchSize,
         gradient_accumulation_steps: gradAccum,
         seed,
@@ -1337,7 +1418,7 @@ export function DiffusionTrainPanel({
         lr_scheduler: lrScheduler,
         lr_warmup_steps: lrScheduler === "constant" ? 0 : lrWarmupSteps,
         lora_rank: rank,
-        // Hidden fields are not reset, so send 0 when the family has no checkpoints.
+        // Hidden fields are not reset, so send 0 without checkpoint support.
         save_steps: supportsCheckpoints ? Math.max(0, Math.floor(saveSteps)) : 0,
         sample_every: supportsSamples ? Math.max(0, Math.floor(sampleEvery)) : 0,
         sample_prompts:
@@ -1349,6 +1430,7 @@ export function DiffusionTrainPanel({
         mixed_precision: precision,
         base_precision: isDiT ? basePrecision : undefined,
         compile_transformer: supportsCompile ? compileTransformer : undefined,
+        block_swap: diffusionBlockSwapPayload(blockSwapApplies, blockSwapMode, blockSwapCount),
         hf_token: hfApiToken(getHfToken()) || undefined,
       });
       toast.success("Preparing training…");
@@ -1400,20 +1482,23 @@ export function DiffusionTrainPanel({
     supportsCheckpoints,
     effectiveBatchSize,
     compileTransformer,
+    blockSwapApplies,
+    blockSwapMode,
+    blockSwapCount,
     poll,
   ]);
 
-  // Re-fetched on click so `can_resume` reflects checkpoints on disk now.
   const onResume = useCallback(
     async (jobId: string) => {
       setResumingJobId(jobId);
       try {
         const detail = await getDiffusionTrainingRun(jobId);
+        const resumed = trainingRunSelection(detail, families);
+        if (resumed) applyRunSelection(resumed);
         const payload = buildDiffusionResumePayload(detail, {
           hfToken: hfApiToken(getHfToken()) || undefined,
         });
         await startDiffusionTraining(payload);
-        // Only after the start is accepted, so a refusal leaves the history view intact.
         setStopRequestedLocal(false);
         notifiedComplete.current = false;
         setViewRun(null);
@@ -1430,7 +1515,7 @@ export function DiffusionTrainPanel({
         setResumingJobId(null);
       }
     },
-    [poll],
+    [poll, families, applyRunSelection],
   );
 
   const onStop = useCallback(
@@ -1453,65 +1538,61 @@ export function DiffusionTrainPanel({
     [poll],
   );
 
-  // Variant pairs cover FLUX.2 Klein 4B/9B; the scalar fallback serves older backends.
-  const deployBaseFor = useCallback(
-    (trainedBase: string, famName: string): string => {
-      const rec = info?.families?.find((f) => f.name === famName);
-      return resolveDiffusionDeployBase(rec, trainedBase);
-    },
-    [info?.families],
-  );
-  // The images loader refuses video bases, so their adapters get no Deploy to Create.
+  // The images loader refuses video bases.
   const isVideoFamily = useCallback(
     (famName: string) => info?.families?.find((f) => f.name === famName)?.is_video === true,
     [info?.families],
   );
+  const canDeployFamily = useCallback(
+    (famName: string) => !isVideoFamily(famName) || Boolean(onDeployVideo),
+    [isVideoFamily, onDeployVideo],
+  );
+  const deployLabel = (famName: string) =>
+    isVideoFamily(famName) ? "Deploy to Video" : "Deploy to Create";
 
   const navigate = useNavigate();
   const exportAdapter = useCallback(
     (catalogPath: string) => void navigate({ to: "/export", search: { imageLora: catalogFileName(catalogPath) } }),
     [navigate],
   );
-  const onDeployClick = useCallback(() => {
-    if (!status?.catalog_path) {
-      toast.error("The trained adapter is not available yet.");
-      return;
-    }
-    const trainedBase = status.base_model || (effectiveBase === CUSTOM_BASE ? customBase : effectiveBase);
-    if (!trainedBase) {
-      toast.error("Could not determine the base model to load for this adapter.");
-      return;
-    }
-    const famName = status.family || family?.name || "";
-    onDeploy?.({
-      baseRepo: deployBaseFor(trainedBase, famName),
-      family: famName,
-      catalogPath: status.catalog_path,
-      trigger: instancePrompt.trim(),
+  const deployRun = useCallback(
+    (run: DiffusionDeployRun) => {
+      const request = diffusionDeployRequest(info?.families, run);
+      if (!request) {
+        toast.error("Could not determine the base model to load for this adapter.");
+        return;
+      }
+      (isVideoFamily(request.family) ? onDeployVideo : onDeploy)?.(request);
+    },
+    [info?.families, isVideoFamily, onDeploy, onDeployVideo],
+  );
+  const liveDeploy =
+    status &&
+    liveDeployRun(status, liveRunSummary, {
+      baseModel: effectiveBase === CUSTOM_BASE ? customBase : effectiveBase,
+      family: family?.name || "",
+      trigger: instancePrompt,
     });
-  }, [status, effectiveBase, customBase, family, instancePrompt, onDeploy, deployBaseFor]);
 
-  // For fields no family seeds: editing one must not stop a family switch from reseeding rank / LR / resolution.
+  // Editing fields no family seeds must not stop a family switch reseeding rank/LR/resolution.
   const keepFamilyDefaults = () => {};
   const numberField = (
     label: string,
     value: number,
     set: (n: number) => void,
     fallback: number,
-    // Only Warmup steps passes markDirty, so it does not freeze rank/LR/resolution re-seeding.
     extra?: { min?: number; step?: number; hint?: ReactNode; markDirty?: () => void },
   ) => (
     <div className={fieldClass}>
       <FieldLabel hint={extra?.hint}>{label}</FieldLabel>
-      <Input
-        type="number"
+      <NumberInput
         min={extra?.min ?? 1}
         step={extra?.step}
         value={value}
         onChange={(e) => {
           if (extra?.markDirty) extra.markDirty();
           else settingsDirty.current = true;
-          // A real 0 is legal for Seed and warmup steps; only NaN falls back.
+          // A real 0 is legal for Seed and warmup steps.
           const parsed = Number(e.target.value);
           set(Number.isNaN(parsed) ? fallback : parsed);
         }}
@@ -1520,6 +1601,12 @@ export function DiffusionTrainPanel({
     </div>
   );
 
+  const familyStepGuidance = stepGuidanceText(
+    family?.label ?? familyName,
+    reportedFamily?.step_guidance,
+    selectedItemCount,
+    effectiveBatchSize * Math.max(1, gradAccum),
+  );
   const durationField = (
     <div className={fieldClass}>
       <FieldLabel
@@ -1533,8 +1620,7 @@ export function DiffusionTrainPanel({
         {durationUnit === "epochs" ? "Epochs" : "Steps"}
       </FieldLabel>
       <div className="flex gap-1.5">
-        <Input
-          type="number"
+        <NumberInput
           min={1}
           value={durationUnit === "epochs" ? epochs : steps}
           onChange={(e) => {
@@ -1564,6 +1650,11 @@ export function DiffusionTrainPanel({
           </SelectContent>
         </Select>
       </div>
+      {familyStepGuidance ? (
+        <p className="text-ui-10 leading-snug text-muted-foreground" data-testid="train-step-guidance">
+          {familyStepGuidance}
+        </p>
+      ) : null}
     </div>
   );
 
@@ -1571,14 +1662,14 @@ export function DiffusionTrainPanel({
     m: "nf4" | "bf16" | "int8" | "fp8" | "mxfp8" | "auto",
   ): string => {
     if (m === "auto") return "Auto";
-    if (m === "nf4") return "nf4 (lowest VRAM)";
+    if (m === "nf4") return "NF4 (bitsandbytes, not NVFP4)";
     if (m === "bf16") return "bf16 (fastest)";
     if (m === "int8") return "int8";
     if (m === "mxfp8") return "mxfp8 (Blackwell)";
     return "fp8 (experimental)";
   };
 
-  // Columns key off this pane's width; a cell needs 150px, so 324px for two and 498px for three.
+  // A cell needs 150px, so 324px fits two columns and 498px three.
   const trainingSettings = (
     <div className="@container flex flex-col gap-6">
       <div className="grid grid-cols-1 gap-x-6 gap-y-5 @min-[324px]:grid-cols-2 @min-[498px]:grid-cols-3">
@@ -1619,7 +1710,7 @@ export function DiffusionTrainPanel({
           numberField("Keep checkpoints", saveTotalLimit, setSaveTotalLimit, 2, {
             min: 0,
             markDirty: keepFamilyDefaults,
-            hint: "How many of those checkpoints stay on disk; older ones are deleted as new ones are saved. Raise it to compare earlier steps. 0 keeps every one.",
+            hint: "How many checkpoints to keep while training; older ones are deleted as new ones are saved. 0 keeps every checkpoint and moves them into a completed-checkpoints folder in the output directory when training finishes.",
           })}
       </div>
 
@@ -1716,7 +1807,7 @@ export function DiffusionTrainPanel({
             </Select>
           </div>
         )}
-        {!isH3 && (
+        {!isH3 && !isH3Image && (
           <div className={fieldClass}>
             <FieldLabel hint="Mirrors images left-right at random for extra variety. Leave off for text, logos or subjects with one-sided features (a side parting, a scar); try on for styles and symmetric subjects.">
               Random flip
@@ -1778,7 +1869,7 @@ export function DiffusionTrainPanel({
 
         {isDiT ? (
           <div className={fieldClass}>
-            <FieldLabel hint="How the frozen base is quantised while the LoRA trains. Auto picks the best fit for your GPU; nf4 uses the least VRAM.">
+            <FieldLabel hint="How the frozen base is quantised while the LoRA trains. Auto picks the best fit for your GPU; NF4 uses the least VRAM. NF4 is the bitsandbytes 4-bit format QLoRA uses, not NVIDIA's NVFP4, which Studio runs for image and video generation only.">
               Base precision
             </FieldLabel>
             <Select
@@ -1855,23 +1946,42 @@ export function DiffusionTrainPanel({
             </Select>
           </div>
         )}
+        {blockSwapApplies && (
+          <div className={fieldClass}>
+            <FieldLabel hint="Keeps some transformer blocks in system RAM and streams them to the GPU each step, so a bf16 base bigger than your VRAM trains at full bf16 accuracy. Slower than fitting on the card; Auto swaps only as many blocks as needed.">
+              Block swap
+            </FieldLabel>
+            <Select
+              value={blockSwapMode}
+              onValueChange={(v) => setBlockSwapMode(v as DiffusionBlockSwapMode)}
+            >
+              <SelectTrigger className={selectClass} aria-label="Block swap">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="off">Off</SelectItem>
+                <SelectItem value="auto">Auto (as few as fit)</SelectItem>
+                <SelectItem value="count">Fixed number of blocks</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+        {blockSwapApplies &&
+          blockSwapMode === "count" &&
+          numberField("Blocks to swap", blockSwapCount, setBlockSwapCount, 8, {
+            min: 1,
+            step: 1,
+            hint: "Blocks kept in system RAM. More blocks free more VRAM but each step is slower.",
+          })}
       </div>
     </div>
   );
 
-  // overflow-x-hidden: an unset overflow-x computes to auto beside overflow-y-auto, letting a wide
-  // row pan the page sideways on a phone.
+  // overflow-x-hidden: an unset overflow-x computes to auto, letting a wide row pan the page on a phone.
   return (
     <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden pr-5 sm:pr-8 @[50rem]:flex-row @[50rem]:overflow-hidden">
       <div ref={trainRailRef} className="flex w-full min-w-0 shrink-0 flex-col border-b border-border/60 pl-10 max-sm:pl-5 @[50rem]:w-[min(var(--media-rail-width,calc(408px*var(--ui-space-scale,1))),calc(100%-var(--media-header-min-width,13rem)+--spacing(8)))] @[50rem]:overflow-hidden @[50rem]:border-r @[50rem]:border-b-0">
-        <div
-          ref={attachSettingsScroll}
-          onScroll={onSettingsScroll}
-          className={cn(
-            "hover-scrollbar panel-scroll-fade-action flex min-h-0 flex-1 flex-col gap-5 overflow-x-hidden pb-6 pl-0.5 pr-8 pt-[calc(42px*var(--ui-space-scale,1))] @[50rem]:overflow-y-auto",
-            settingsFadeClass,
-          )}
-        >
+        <SettingsScroller>
           <div className="mb-1 flex items-start justify-between gap-3">
             <div className="grid min-w-0 gap-1.5">
               <h2 className="flex items-center gap-2 font-heading text-xl font-medium leading-none">
@@ -1882,7 +1992,16 @@ export function DiffusionTrainPanel({
                 Train a LoRA
               </h2>
               <p className="text-xs leading-snug text-muted-foreground">
-                Teach a model a new style or subject.
+                Teach a model a new style or subject.{" "}
+                <a
+                  href={diffusionTrainGuideUrl(familyName, info?.families)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Open the LoRA training guide in a new tab"
+                  className="text-primary underline"
+                >
+                  Guide
+                </a>
               </p>
             </div>
             {savedPresets ? (
@@ -1891,6 +2010,7 @@ export function DiffusionTrainPanel({
                 currentParams={currentPresetParams}
                 applyParams={applyPresetParams}
                 readyRef={presetsReadyRef}
+                onReady={markPresetsSettled}
               />
             ) : null}
           </div>
@@ -1899,7 +2019,13 @@ export function DiffusionTrainPanel({
             <FieldLabel hint="The architecture you are training. Each family brings its own bases, starting hyperparameters and VRAM floor.">
               Model family
             </FieldLabel>
-            <Select value={familyName} onValueChange={setFamilyName}>
+            <Select
+              value={familyName}
+              onValueChange={(v) => {
+                modelPickedByUser.current = true;
+                setFamilyName(v);
+              }}
+            >
               <SelectTrigger className={selectClass} aria-label="Model family">
                 <SelectValue />
               </SelectTrigger>
@@ -1922,6 +2048,7 @@ export function DiffusionTrainPanel({
               value={effectiveBase}
               onValueChange={(v) => {
                 baseDirty.current = true;
+                modelPickedByUser.current = true;
                 setBaseChoice(v);
               }}
             >
@@ -1942,7 +2069,10 @@ export function DiffusionTrainPanel({
                 value={customBase}
                 placeholder="Repo id or local folder"
                 spellCheck={false}
-                onChange={(e) => setCustomBase(e.target.value)}
+                onChange={(e) => {
+                  modelPickedByUser.current = true;
+                  setCustomBase(e.target.value);
+                }}
                 className="h-8 text-xs"
               />
             )}
@@ -1964,7 +2094,6 @@ export function DiffusionTrainPanel({
               setDropActive(true);
             }}
             onDragLeave={(e) => {
-              // Dragging onto a child fires leave on the parent.
               if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
                 setDropActive(false);
               }
@@ -1983,7 +2112,7 @@ export function DiffusionTrainPanel({
                     if (ex) void importExample(ex);
                     return;
                   }
-                  // any explicit pick ends a continuation; "Add to it" is the way back in.
+                  // Any explicit pick ends a continuation.
                   setContinuationDatasetName(null);
                   if (v === UPLOAD_DATASET && existingDatasetName(uploadName, occupiedDatasets)) {
                     uploadNameEdited.current = false;
@@ -2238,7 +2367,7 @@ export function DiffusionTrainPanel({
             />
           </div>
 
-        </div>
+        </SettingsScroller>
         <div
           data-tour="images-train-start"
           className="relative z-10 flex shrink-0 justify-center pt-0.5 pb-4 pl-8 pr-8"
@@ -2302,20 +2431,13 @@ export function DiffusionTrainPanel({
                   : ""}
               </p>
               <div className="flex flex-wrap items-center gap-2">
-                {viewRun.saved && viewRun.catalog_path && !isVideoFamily(viewRun.family || "") && (
+                {viewRun.saved && viewRun.catalog_path && canDeployFamily(viewRun.family || "") && (
                   <Button
                     type="button"
                     size="sm"
-                    onClick={() =>
-                      onDeploy?.({
-                        baseRepo: deployBaseFor(viewRun.base_model || "", viewRun.family || ""),
-                        family: viewRun.family || "",
-                        catalogPath: viewRun.catalog_path || "",
-                        trigger: viewRun.instance_prompt || "",
-                      })
-                    }
+                    onClick={() => deployRun(viewRun)}
                   >
-                    Deploy to Create
+                    {deployLabel(viewRun.family || "")}
                   </Button>
                 )}
                 {viewRun.saved && viewRun.catalog_path && (
@@ -2452,6 +2574,11 @@ export function DiffusionTrainPanel({
                 />
                 </div>
               )}
+              {blockSwapSummary && (
+                <p className="text-ui-11 leading-snug text-muted-foreground">
+                  Block swap: {blockSwapSummary}
+                </p>
+              )}
               {running && (
                 <Button
                   type="button"
@@ -2515,9 +2642,9 @@ export function DiffusionTrainPanel({
                   )}
                 </p>
                 <div className="mt-1 flex flex-wrap gap-2">
-                  {status?.catalog_path && !isVideoFamily(status.family || family?.name || "") && (
-                    <Button type="button" size="sm" onClick={onDeployClick}>
-                      Deploy to Create
+                  {liveDeploy?.catalog_path && canDeployFamily(liveDeploy.family || "") && (
+                    <Button type="button" size="sm" onClick={() => deployRun(liveDeploy)}>
+                      {deployLabel(liveDeploy.family || "")}
                     </Button>
                   )}
                   {status?.catalog_path && (
@@ -2530,8 +2657,6 @@ export function DiffusionTrainPanel({
                       Export
                     </Button>
                   )}
-                  {/* Only a run stopped short can be continued. Disabled until the run record lands, with the
-                      backend's reason as the tooltip. */}
                   {!completed && status?.job_id && (
                     <Button
                       type="button"
@@ -2602,7 +2727,7 @@ export function DiffusionTrainPanel({
       </AlertDialog>
     </div>
   );
-}
+});
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (

@@ -1,8 +1,6 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Tests setup.ps1's pinned-torch-index stale-venv helpers, AST-extracted and run in-process.
-# Run: pwsh -NoProfile -File tests/studio/test_setup_pin_stale.ps1
 
 $ErrorActionPreference = "Stop"
 $setupPath = [System.IO.Path]::Combine($PSScriptRoot, "..", "..", "studio", "setup.ps1")

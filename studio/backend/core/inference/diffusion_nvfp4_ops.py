@@ -1,23 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FlashInfer NVFP4 kernels as custom ops (for ``fullgraph``); fake impls must match its allocation EXACTLY."""
+"""Fake impls must match FlashInfer's allocation exactly."""
 
 from __future__ import annotations
 
 import os
 import threading
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 NVFP4_BACKEND_ENV = "UNSLOTH_NVFP4_BACKEND"
 NVFP4_BACKENDS = ("auto", "torchao", "flashinfer")
 BACKEND_TORCHAO = "torchao"
 BACKEND_FLASHINFER = "flashinfer"
 
-# Restores the full M x N memset in the GEMM op. Strictly slower and no safer; see ``_mm_impl``.
+# Restores the full GEMM output memset.
 NVFP4_ZERO_BUFFER_ENV = "UNSLOTH_NVFP4_ZERO_BUFFER"
 
-# Necessary condition only: sm_120 is listed but routinely fails the preflight on CUDA 12.8.
+# Necessary condition only: sm_120 may still fail the preflight on CUDA 12.8.
 NVFP4_FLASHINFER_CAPS = frozenset({(10, 0), (10, 3), (12, 0)})
 
 DEFAULT_MM_BACKEND = "cutlass"
@@ -31,7 +32,6 @@ _REGISTER_LOCK = threading.Lock()
 _REGISTERED = False
 _PREFLIGHT_LOCK = threading.Lock()
 _PREFLIGHT: dict[int, dict] = {}
-# Last transient preflight failure per device index: reporting only, never used to pick a backend.
 _PREFLIGHT_TRANSIENT: dict[int, dict] = {}
 _WARNED: set = set()
 
@@ -44,12 +44,12 @@ def _swizzled_sf_numel(
     cols: int,
     row_size: int = 128,
 ) -> int:
-    """Swizzled scale-factor element count; copied so fake impls never touch the FlashInfer JIT."""
+    """Copied from FlashInfer so fake impls never touch its JIT."""
     return ((rows + row_size - 1) // row_size * row_size) * ((cols + 3) // 4 * 4)
 
 
 def _device_guard(t: Any):
-    """``torch.cuda.device`` for the tensor's device; EVERY flashinfer call needs one (a foreign device bricks the card)."""
+    """Every flashinfer call needs this guard: a foreign device bricks the card."""
     import torch
     return torch.cuda.device(t.device)
 
@@ -73,7 +73,7 @@ def _is_capturing() -> bool:
 
 
 def _barrier(device: Any):
-    """Per-device 1-element bf16 barrier buffer, uncached while capturing (it would die with the graph)."""
+    """Not cached while capturing: the buffer would die with the graph."""
     import torch
 
     index = _device_index(device)
@@ -94,7 +94,7 @@ def _fire_barrier(device: Any):
 
 
 def reset_barriers() -> None:
-    """One allocated under a model's allocator state must not reach the next model's graph pool."""
+    """A barrier from one model's allocator state must not reach the next model's graph pool."""
     with _BARRIER_LOCK:
         _BARRIERS.clear()
 
@@ -104,9 +104,13 @@ def global_scale(t: Any):
 
 
 def _quantize_impl(x: Any, global_sf: Any):
+    from .flashinfer_import import import_flashinfer
+
+    import_flashinfer()
     import flashinfer
 
     from . import diffusion_nvfp4_dispatch as dispatch
+
     with _device_guard(x):
         xq, sf = dispatch._fast_quantize(x, global_sf)
         if xq is not None:
@@ -115,12 +119,15 @@ def _quantize_impl(x: Any, global_sf: Any):
 
 
 def _mm_impl(xq: Any, wq: Any, x_sf: Any, w_sf: Any, alpha: Any, n: int, backend: str):
-    """NVFP4 GEMM on a row-major ``[N, K/2]`` weight. A kernel (any, not ``torch.empty``) MUST run between
-    the quantiser and this GEMM: cutlass launches with PDL but ``griddepcontrol`` is compiled out."""
+    """A kernel must run between the quantiser and this GEMM: cutlass uses PDL with griddepcontrol compiled out."""
+    from .flashinfer_import import import_flashinfer
+
+    import_flashinfer()
     import flashinfer
     import torch
 
     from . import diffusion_nvfp4_dispatch as dispatch
+    from . import diffusion_nvfp4_tactics as tactics
 
     with _device_guard(xq):
         m = xq.shape[0]
@@ -129,8 +136,11 @@ def _mm_impl(xq: Any, wq: Any, x_sf: Any, w_sf: Any, alpha: Any, n: int, backend
         else:
             out = torch.empty(m, n, device = xq.device, dtype = torch.bfloat16)
             _fire_barrier(xq.device)
-        if _claim_first_call_tune(m, xq.shape[1] * 2, n):
-            # Before the dispatch plan, which caches whatever tactic FlashInfer holds on its first build.
+        fast = dispatch.enabled(xq.device)
+        if not (fast and tactics.bucketed_enabled()) and _claim_first_call_tune(
+            m, xq.shape[1] * 2, n
+        ):
+            # Tune before the dispatch plan, which caches FlashInfer's current tactic on first build.
             try:
                 with flashinfer.autotune(True):
                     return flashinfer.mm_fp4(
@@ -138,7 +148,7 @@ def _mm_impl(xq: Any, wq: Any, x_sf: Any, w_sf: Any, alpha: Any, n: int, backend
                     )
             except Exception:  # noqa: BLE001 - claimed, so it is not retried; run it untuned
                 pass
-        if dispatch.enabled(xq.device):
+        if fast:
             wq_t, w_sf_t = dispatch.transposed(wq), dispatch.transposed(w_sf)
             plan = dispatch.gemm_plan(xq, wq_t, x_sf, w_sf_t, alpha, out, n, backend)
             if plan is not None:
@@ -164,12 +174,31 @@ def _mm_impl(xq: Any, wq: Any, x_sf: Any, w_sf: Any, alpha: Any, n: int, backend
         )
 
 
+def _flashinfer_bucket(m: int) -> int:
+    try:
+        from .flashinfer_import import import_flashinfer
+
+        import_flashinfer()
+        from flashinfer.gemm.gemm_base import _MM_FP4_TUNING_CONFIG_128x4
+
+        return int(
+            _MM_FP4_TUNING_CONFIG_128x4.dynamic_tensor_specs[0].map_to_tuning_buckets(int(m))
+        )
+    except Exception:  # noqa: BLE001 - an unreadable mapper only costs a retune per length
+        return int(m)
+
+
+def _first_tune_key(m: int, k: int, n: int) -> tuple:
+    from .diffusion_nvfp4_tactics import bucketed_enabled
+    if bucketed_enabled():
+        return ("flashinfer_bucket", _flashinfer_bucket(m), int(k), int(n))
+    return (int(m), int(k), int(n))
+
+
 def _claim_first_call_tune(m: int, k: int, n: int) -> bool:
-    """Claims the one autotune for a shape, never inside a CUDA graph capture, where profiling is
-    illegal."""
     from .diffusion_nvfp4_linear import _TUNED_SHAPES
 
-    key = (int(m), int(k), int(n))
+    key = _first_tune_key(m, k, n)
     if key in _TUNED_SHAPES or _is_capturing():
         return False
     _TUNED_SHAPES.add(key)
@@ -181,7 +210,7 @@ def _quantize_fake(x: Any, global_sf: Any):
 
     m, k = x.shape
     cols = k // 16
-    # The leading dim is NOT m whenever the padding is non-trivial.
+    # The leading dim is not m when padding is non-trivial.
     total = _swizzled_sf_numel(m, cols, 128)
     return (
         x.new_empty((m, k // 2), dtype = torch.uint8),
@@ -231,7 +260,7 @@ def unswizzle_sf(
     k: int,
     vec: int = 16,
 ):
-    """cutlass 128x4 swizzled block scales -> the plain ``[m, k // vec]`` e4m3 matrix."""
+    """cutlass 128x4 swizzled block scales to plain [m, k // vec] e4m3."""
     import torch
 
     kb = k // vec
@@ -247,7 +276,7 @@ def unswizzle_sf(
 
 
 def swizzle_sf(sf_lin: Any, m: int, k: int):
-    """Plain ``[m, k // 16]`` e4m3 block scales -> the cutlass 128x4 swizzled flat buffer."""
+    """Plain [m, k // 16] e4m3 block scales -> cutlass 128x4 swizzled flat buffer."""
     import torch
 
     kb = k // 16
@@ -266,11 +295,10 @@ _LUT_CACHE: dict = {}
 
 
 def e2m1_lut(device: Any):
-    """The signed e2m1 decode table on ``device``, memoised so it is never first allocated during capture."""
     import torch
 
-    # Traced: a graph constant. Reading the memo would guard on it, and its first insert would recompile the caller.
-    if torch.compiler.is_compiling():
+    # Reading the memo would add a guard, and its first insert would recompile the caller.
+    if _thread_compiling():
         return torch.tensor(_E2M1_LUT, device = device, dtype = torch.float32)
     key = (str(device.type), device.index)
     table = _LUT_CACHE.get(key)
@@ -291,7 +319,7 @@ def dequantize_nvfp4_weight(
     *,
     dtype: Any = None,
 ):
-    """The packed NVFP4 operand as a TRANSIENT dense ``[N, K]`` weight, in torchao's exact arithmetic order."""
+    """Packed NVFP4 operand as a transient dense [N, K] weight, in torchao's exact arithmetic order."""
     import torch
 
     if dtype is None:
@@ -313,17 +341,14 @@ def dequantize_nvfp4_weight(
 
 
 def sf_matrix_shape(rows: int, cols: int) -> tuple[int, int]:
-    """FlashInfer's 2D view of a swizzled scale buffer (leading dim is padded, not ``rows``)."""
     padded_cols = (cols + 3) // 4 * 4
     return (_swizzled_sf_numel(rows, cols, 128) // padded_cols, padded_cols)
 
 
 def nvfp4_preflight(device: Any = None, *, refresh: bool = False) -> dict:
-    """A tiny GUARDED 128x256 quantise + GEMM on ``device``, memoised per device. Never raises."""
     from .diffusion_nvfp4_flag import nvfp4_diffusion_enabled
 
     if not nvfp4_diffusion_enabled():
-        # Not memoised: turning the switch on must not inherit a verdict nobody measured.
         return {
             "ok": False,
             "reason": "NVFP4 is disabled in this build",
@@ -337,7 +362,7 @@ def nvfp4_preflight(device: Any = None, *, refresh: bool = False) -> dict:
     if device is None:
         dev = torch.device("cuda", torch.cuda.current_device())
     elif isinstance(device, int):
-        # torch.device(int) asks the accelerator API, which raises on a host without one.
+        # torch.device(int) raises on a host without an accelerator.
         dev = torch.device("cuda", device)
     else:
         dev = torch.device(device)
@@ -380,7 +405,7 @@ def nvfp4_preflight(device: Any = None, *, refresh: bool = False) -> dict:
     except Exception as exc:  # noqa: BLE001 - every failure mode here means "use torchao"
         rec["reason"] = f"{type(exc).__name__}: {str(exc)[:200]}"
         if _transient_preflight_failure(exc):
-            # Not memoised: a model about to be evicted may own the card, so OOM means "not now".
+            # OOM is not memoised: a model about to be evicted may own the card.
             with _PREFLIGHT_LOCK:
                 _PREFLIGHT_TRANSIENT[index] = dict(rec)
             return dict(rec)
@@ -392,11 +417,14 @@ def nvfp4_preflight(device: Any = None, *, refresh: bool = False) -> dict:
 
 
 def _preflight_probe(dev: Any) -> bool:
+    from .flashinfer_import import import_flashinfer
+
+    import_flashinfer()
     import flashinfer
     import torch
+
     with torch.cuda.device(dev):
-        # An explicit CPU generator: up to torch 2.11 a default-generator draw raises while another thread
-        # records, and a CPU draw moved to the device needs no CUDA generator (absent on a spoofed / CPU-only torch).
+        # CPU generator: a default draw can raise during recording (torch <= 2.11); a CUDA generator may be absent.
         gen = torch.Generator().manual_seed(0)
         x = torch.randn(128, 256, dtype = torch.bfloat16, generator = gen).to(dev) * 0.05
         w = torch.randn(128, 256, dtype = torch.bfloat16, generator = gen).to(dev) * 0.02
@@ -421,7 +449,6 @@ def _preflight_probe(dev: Any) -> bool:
 
 
 def _transient_preflight_failure(exc: BaseException) -> bool:
-    """Allocation failures only; an import or JIT failure stays cached."""
     if isinstance(exc, MemoryError):
         return True
     try:
@@ -448,7 +475,11 @@ def nvfp4_backend_env() -> str:
 
 def _flashinfer_available() -> tuple[bool, str]:
     try:
+        from .flashinfer_import import import_flashinfer
+
+        import_flashinfer()
         import flashinfer
+
         return True, str(getattr(flashinfer, "__version__", "unknown"))
     except Exception as exc:  # noqa: BLE001 - any import failure means torchao
         return False, f"{type(exc).__name__}: {str(exc)[:120]}"
@@ -474,6 +505,19 @@ def _resolve_backend(device: Any = None) -> tuple[str, str]:
     requested = nvfp4_backend_env()
     if requested == BACKEND_TORCHAO:
         return BACKEND_TORCHAO, f"{NVFP4_BACKEND_ENV}=torchao"
+    from .rocm_bf16 import is_rocm_torch
+
+    try:
+        import torch
+        rocm = is_rocm_torch(torch)
+    except Exception:  # noqa: BLE001
+        rocm = False
+    # ROCm gfx caps can equal an NVFP4 sm (gfx1201 reads 12.0).
+    if rocm:
+        return (
+            BACKEND_TORCHAO,
+            "flashinfer NVFP4 kernels are CUDA only (this torch is a ROCm build)",
+        )
 
     available, detail = _flashinfer_available()
     if not available:
@@ -501,7 +545,6 @@ def nvfp4_backend_reason(device: Any = None) -> str:
 
 
 def select_nvfp4_backend(device: Any = None) -> str:
-    """``"torchao"`` or ``"flashinfer"`` for ``device``; a failing explicit ``flashinfer`` falls back to torchao."""
     backend, reason = _resolve_backend(device)
     if backend != BACKEND_FLASHINFER and nvfp4_backend_env() == BACKEND_FLASHINFER:
         key = (str(device), reason)

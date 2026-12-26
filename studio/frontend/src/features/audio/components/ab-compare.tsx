@@ -18,10 +18,9 @@ import {
 } from "./ab-compare-state";
 import { PlaybackTime, WaveformBarGlyphs } from "./waveform";
 import { computePeaks, formatSeconds } from "./waveform-peaks";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 const SEEK_STEP_SECONDS = 5;
-// Decoding holds every sample in memory; past this the bars stay flat.
 const DECODE_MAX_BYTES = 60 * 1024 * 1024;
 
 export interface ABClip {
@@ -58,7 +57,7 @@ async function decodeClipPeaks(
   );
 }
 
-function useClipPeaks(srcs: readonly (string | null)[]) {
+export function useClipPeaks(srcs: readonly (string | null)[]) {
   const [peaks, setPeaks] = useState<Record<string, number[] | null>>({});
   const key = srcs.join("\n");
   // biome-ignore lint/correctness/useExhaustiveDependencies: `key` is the srcs, joined.
@@ -81,7 +80,6 @@ function useClipPeaks(srcs: readonly (string | null)[]) {
   return peaks;
 }
 
-/** Original | Edited on one player; switching sides keeps the moment and the playing state. */
 export function ABCompare({
   original,
   edited,
@@ -98,7 +96,7 @@ export function ABCompare({
   const [mediaDuration, setMediaDuration] = useState<
     Partial<Record<ABSide, number>>
   >({});
-  // Set while the element loads the other side, so its pause/time events are not the user's.
+  // Media events during a side switch are not the user's.
   const pendingRef = useRef<ABState | null>(null);
   const originalBarsSrc = original.fileUrl ?? original.src;
   const editedBarsSrc = edited.fileUrl ?? edited.src;
@@ -118,7 +116,7 @@ export function ABCompare({
   const bars = barsSrc ? (peaks[barsSrc] ?? null) : null;
   const src = current.src;
 
-  // A new pair resets the player; the Original's object URL arriving late does not.
+  // A late object URL for the Original must not reset the player.
   const originalKey = original.fileUrl ?? original.src;
   const editedKey = edited.fileUrl ?? edited.src;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the clip keys are the trigger, not inputs.
@@ -159,7 +157,6 @@ export function ABCompare({
     };
     const next = switchSide(now, side, durationOf(side));
     pendingRef.current = clips[side].src ? next : null;
-    // A side still loading has nothing playing yet.
     setAb(clips[side].src ? next : { ...next, playing: false });
   };
 
@@ -184,6 +181,7 @@ export function ABCompare({
           variant="muted"
           size="icon"
           className="size-[calc(32px*var(--ui-space-scale,1))] shrink-0"
+          title={ab.playing ? "Pause" : "Play"}
           aria-label={
             ab.playing ? `Pause ${current.label}` : `Play ${current.label}`
           }

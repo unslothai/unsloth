@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Diffusion forces tensorParallel false on every update, so an ungated row flips back.
-
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -36,5 +34,5 @@ test("the Tensor Parallelism row is gated out for diffusion models", () => {
 });
 
 test("the Vision row it sits beside stays gated too", () => {
-  assert.equal(gateAbove("checked={!config.disableVision}"), "!isDiffusion");
+  assert.equal(gateAbove("hint={GGUF_VISION_HINT}"), "!isDiffusion");
 });

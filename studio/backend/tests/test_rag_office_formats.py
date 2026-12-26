@@ -7,6 +7,7 @@ import datetime as dt
 import io
 import re
 import struct
+import time
 import zipfile
 from email.message import EmailMessage
 from xml.etree import ElementTree as ET
@@ -530,6 +531,68 @@ def test_xlsx_reads_shared_inline_dates_and_gaps(tmp_path):
     )
 
 
+def _xlsx_sheet(
+    path,
+    row_xml,
+    styles_xml = None,
+):
+    members = {
+        "xl/workbook.xml": f'<workbook {S}><sheets><sheet name="Cells" sheetId="1" r:id="rId1"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": f'<Relationships {REL}><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+        "xl/worksheets/sheet1.xml": f'<worksheet {S}><sheetData><row r="1">{row_xml}</row></sheetData></worksheet>',
+    }
+    if styles_xml is not None:
+        members["xl/styles.xml"] = styles_xml
+    return _zip(path, members)
+
+
+def test_xlsx_preserves_uncached_numeric_formulas(tmp_path):
+    path = _zip(
+        tmp_path / "uncached.xlsx",
+        {
+            "xl/workbook.xml": f'<workbook {S}><sheets><sheet name="Formulas" sheetId="1" r:id="rId1"/></sheets></workbook>',
+            "xl/_rels/workbook.xml.rels": f'<Relationships {REL}><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+            "xl/worksheets/sheet1.xml": f'<worksheet {S}><sheetData><row r="1">'
+            '<c r="A1"><f>2+3</f></c><c r="C1" t="n"><f>3+4</f><v/></c></row>'
+            '<row r="2"><c r="A2"><f>10+20</f><v>30</v></c>'
+            '<c r="B2" t="str"><f>IF(TRUE,"","x")</f><v/></c><c r="C2"><v>11</v></c>'
+            "</row></sheetData></worksheet>",
+        },
+    )
+    assert _text(path) == "Sheet: Formulas\n=2+3 |  | =3+4\n30 |  | 11"
+
+
+def test_xlsx_places_out_of_order_cells_by_column_reference(tmp_path):
+    path = _xlsx_sheet(
+        tmp_path / "unordered.xlsx",
+        '<c r="B1" t="inlineStr"><is><t>second</t></is></c>'
+        '<c r="A1" t="inlineStr"><is><t>first</t></is></c>',
+    )
+    assert office_formats.xlsx(str(path)) == [("Sheet: Cells\nfirst | second", None)]
+
+
+def test_xlsx_reads_strict_boolean_values(tmp_path):
+    path = _xlsx_sheet(
+        tmp_path / "bools.xlsx",
+        '<c r="A1" t="b"><v>1</v></c>'
+        '<c r="B1" t="b"><v>true</v></c>'
+        '<c r="C1" t="b"><v>0</v></c>'
+        '<c r="D1" t="b"><v>false</v></c>'
+        '<c r="E1" t="b"/>',
+    )
+    assert office_formats.xlsx(str(path)) == [("Sheet: Cells\nTRUE | TRUE | FALSE | FALSE", None)]
+
+
+def test_xlsx_invalid_style_indexes_do_not_select_the_last_format(tmp_path):
+    path = _xlsx_sheet(
+        tmp_path / "styles.xlsx",
+        '<c r="A1" s="-1"><v>42</v></c><c r="B1" s="bad"><v>42</v></c>',
+        f'<styleSheet {S}><numFmts><numFmt numFmtId="164" formatCode="0.00"/></numFmts>'
+        '<cellXfs><xf numFmtId="164"/></cellXfs></styleSheet>',
+    )
+    assert office_formats.xlsx(str(path)) == [("Sheet: Cells\n42 | 42", None)]
+
+
 def _xlsx_strings(path, runs, cached):
     return _zip(
         path,
@@ -614,6 +677,80 @@ def test_pptx_reads_slides_in_order_with_tables_and_notes(tmp_path):
     ]
 
 
+def _equation_deck(path):
+    ns = (
+        f'{P} xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+        'xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" '
+        'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+    )
+    run = lambda text: f"<a:r><a:t>{text}</a:t></a:r>"
+    sp = lambda body: f"<p:sp><p:txBody><a:p>{body}</a:p></p:txBody></p:sp>"
+    cell = lambda body: f"<a:tc><a:txBody><a:p>{body}</a:p></a:txBody></a:tc>"
+    table = lambda body: (
+        "<p:graphicFrame><a:graphic><a:graphicData><a:tbl>"
+        f"<a:tr>{cell(run('Speed'))}{cell(body)}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
+    )
+    either = lambda choice, fallback: (
+        f'<mc:AlternateContent><mc:Choice Requires="a14">{choice}</mc:Choice>'
+        f"<mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"
+    )
+    square = (
+        "<m:sSup><m:e><m:r><a:rPr/><m:t>v</m:t></m:r></m:e>"
+        "<m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup>"
+    )
+    half = "<m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f>"
+    bracket = f'<m:d><m:dPr><m:begChr m:val="["/><m:endChr m:val="]"/></m:dPr><m:e>{half}</m:e><m:e>{square}</m:e></m:d>'
+    math = lambda body: f"<a14:m><m:oMathPara><m:oMath>{body}</m:oMath></m:oMathPara></a14:m>"
+    with zipfile.ZipFile(build_pptx(path.with_name("plain.pptx"))) as z:
+        members = {name: z.read(name) for name in z.namelist()}
+    members["ppt/slides/slide1.xml"] = (
+        f"<p:sld {ns}><p:cSld><p:spTree>"
+        + either(sp(run("Energy is ") + math(half + square) + run(" at all speeds")), sp(run(" ")))
+        + either(table(math(square)), table(run(" ")))
+        + either(sp(math(bracket)), sp(run(" ")))
+        + "</p:spTree></p:cSld></p:sld>"
+    )
+    members["ppt/notesSlides/notesSlide1.xml"] = (
+        f"<p:notes {ns}><p:cSld><p:spTree>"
+        + either(sp(run("Explain ") + math(square)), sp(run(" ")))
+        + "</p:spTree></p:cSld></p:notes>"
+    )
+    return _zip(path, members)
+
+
+def test_pptx_reads_equations_where_they_sit(tmp_path):
+    deck = _equation_deck(tmp_path / "deck.pptx")
+    expected = (
+        "Energy is \\frac{1}{2}v^{2} at all speeds\nSpeed | v^{2}\n[\\frac{1}{2}|v^{2}]"
+        "\nNotes:\nExplain v^{2}"
+    )
+    assert _text(deck) == expected
+    assert _text(_strict(deck, tmp_path / "strict.pptx")) == expected
+
+
+def test_odt_skips_inline_image_data_but_keeps_text(tmp_path):
+    path = _odf(
+        tmp_path / "image.odt",
+        "<office:text><text:p>Status: "
+        '<draw:frame text:anchor-type="as-char"><draw:image>'
+        "<office:binary-data>iVBORw0KGgo=</office:binary-data>"
+        "<text:p>Approved</text:p></draw:image></draw:frame>"
+        " until March.</text:p></office:text>",
+    )
+    assert _text(path) == "Status: Approved until March."
+
+
+def test_odt_keeps_ruby_base_and_surrounding_text(tmp_path):
+    path = _odf(
+        tmp_path / "ruby.odt",
+        "<office:text><text:p>Guide: "
+        "<text:ruby><text:ruby-base><text:span>東京</text:span></text:ruby-base>"
+        "<text:ruby-text>とうきょう</text:ruby-text></text:ruby>"
+        "都の交通</text:p></office:text>",
+    )
+    assert _text(path) == "Guide: 東京都の交通"
+
+
 def test_odt_reads_paragraphs_spaces_notes_and_tables(tmp_path):
     assert _text(build_odt(tmp_path / "memo.odt")) == (
         "Quarterly report\nRevenue  increased [see appendix].\nZebramarker | 1200"
@@ -679,11 +816,38 @@ def test_ods_reads_typed_values_without_text(tmp_path):
         (3, '"day" 0', "day 3"),
         (0.25, "0%", "25%"),
         (0.125, "0.0%", "12.5%"),
+        (0.285, "0%", "29%"),
         (123, "000000", "000123"),
+        (12345678, "000-00-0000", "012-34-5678"),
+        (21341234, "00000-0000", "02134-1234"),
+        (2134123.6, "00000-0000", "00213-4124"),
+        (2125551234, "(000) 000-0000", "(212) 555-1234"),
+        (5551234, "###-####", "555-1234"),
+        (12, "###-####", "-12"),
+        (12, "(###) ###-####", "() -12"),
+        (12, '###"left"###"right"###', "leftright12"),
+        (1, "0-##", "1"),
+        (5551234, "(000) ###-####", "5551234"),
+        (0.5, "# ?/?", "0.5"),
+        (1234.5, "0-0.00", "1234.5"),
         (-1234.5, "#,##0.00", "-1,234.50"),
         (-1234.5, "#,##0.00;(#,##0.00)", "(1,234.50)"),
+        (0, "0;-0;;@", ""),
+        (-5, "0;;", ""),
+        (-5, "0;;0", ""),
+        (5, "0;;", "5"),
+        (0, '0;-0;"a;b";@', "a;b"),
+        (-1234.5, '_(* #,##0_);_(* \\(#,##0\\);_(* "-"??_);_(@_)', " (1,235)"),
+        (-5, "0.00;[Red]", "5"),
+        (-5, "0;[Red]* ", ""),
+        (0, "0.00;;@", "0.00"),
+        (-5.5, "0.00;;@", ""),
+        (-5.5, "0.00;[h]", "-5.5"),
+        (0.5, "[$-F400];-0;0;@", "0.5"),
+        (0, "0\\;;-0;;@", ""),
         (12345.678, "0.00E+00", "1.23E+04"),
         (12345.678, "##0.0E+0", "12.3E+3"),
+        (0.000285, "0.0E+0", "2.9E-4"),
         (1234.5, '"$"#,##0', "$1,235"),
         (1234.5, "[$\u20ac-407]#,##0.00", "\u20ac1,234.50"),
         (0.5, "#.##", ".5"),
@@ -708,7 +872,7 @@ def test_xlsx_shows_numbers_as_formatted(tmp_path, serial, number_format, expect
             "xl/worksheets/sheet1.xml": f'<worksheet {S}><sheetData><row r="1"><c r="A1" s="1"><v>{serial}</v></c></row></sheetData></worksheet>',
         },
     )
-    assert _text(path) == f"Sheet: T\n{expected}"
+    assert _text(path) == (f"Sheet: T\n{expected}" if expected else "")
 
 
 def test_xlsx_reads_each_number_format_once_per_workbook(tmp_path, monkeypatch):
@@ -842,6 +1006,106 @@ def test_pptx_reads_chart_titles_and_cached_data(tmp_path, cat, val):
     assert _text(path) == "Sales zebramarker\nQ1 | Q2\nNorth | 1200 | 1300\nSouth | 900 | 950"
 
 
+@pytest.mark.parametrize(
+    "date_system, field, num_format, serials, expected",
+    [
+        pytest.param(
+            '<c:date1904 val="0"/>',
+            "cat",
+            r"yyyy\-mm\-dd",
+            ("45292", "45444"),
+            ("2024-01-01", "2024-06-01"),
+            id = "1900",
+        ),
+        pytest.param(
+            "<c:date1904/>",
+            "cat",
+            r"yyyy\-mm\-dd",
+            ("43830", "43982"),
+            ("2024-01-01", "2024-06-01"),
+            id = "1904",
+        ),
+        pytest.param(
+            '<c:date1904 val="1"/>',
+            "cat",
+            "m/d/yyyy",
+            ("43830", "43982"),
+            ("2024-01-01", "2024-06-01"),
+            id = "1904-explicit",
+        ),
+        pytest.param(
+            "",
+            "xVal",
+            "m/d/yyyy h:mm",
+            ("45292.75", "45444"),
+            ("2024-01-01 18:00:00", "2024-06-01"),
+            id = "scatter-x",
+        ),
+        pytest.param("", "cat", "h:mm", ("0.5", "0.75"), ("12:00:00", "18:00:00"), id = "time"),
+        pytest.param("", "cat", "[h]:mm", ("1.5", "1e304"), ("36:00:00", "1e+304"), id = "duration"),
+        pytest.param(
+            "", "cat", "[H]:MM", ("1.5", "2.25"), ("36:00:00", "54:00:00"), id = "duration-upper"
+        ),
+        pytest.param(
+            "", "cat", "General", ("45292", "45444"), ("45292", "45444"), id = "numeric-category"
+        ),
+        pytest.param(
+            "",
+            "cat",
+            "[" * 2000 + "d",
+            ("45292", "45444"),
+            ("45292", "45444"),
+            id = "oversized-format",
+        ),
+        pytest.param("", "cat", '0.0" [h]"', ("1.5", "12"), ("1.5", "12"), id = "quoted-duration"),
+        pytest.param(
+            "", "cat", '0.0" (h; est)"', ("1.5", "12"), ("1.5", "12"), id = "quoted-semicolon"
+        ),
+        pytest.param("", "cat", r'0.0\" "ID"', ("1.5", "12"), ("1.5", "12"), id = "escaped-quote"),
+        pytest.param(
+            "",
+            "cat",
+            r"\"[h]:mm\"",
+            ("1.5", "2.25"),
+            ("36:00:00", "54:00:00"),
+            id = "escaped-duration",
+        ),
+        pytest.param(
+            "", "val", "m/d/yyyy", ("45292", "45444"), ("45292", "45444"), id = "values-stay-raw"
+        ),
+        pytest.param("", "yVal", "[h]:mm", ("1.5", "2"), ("1.5", "2"), id = "scatter-y-stays-raw"),
+    ],
+)
+def test_chart_formats_date_marked_numeric_categories(
+    date_system, field, num_format, serials, expected
+):
+    scatter = field in ("xVal", "yVal")
+    category, value = ("xVal", "yVal") if scatter else ("cat", "val")
+    chart = "scatterChart" if scatter else "lineChart"
+    # Scatter X uses a literal cache, the others a worksheet-backed one.
+    open_, close = (
+        ("<c:numLit>", "</c:numLit>")
+        if scatter
+        else ("<c:numRef><c:numCache>", "</c:numCache></c:numRef>")
+    )
+    codes, numbers, rows = [num_format, "General"], [serials, ("7", "8")], [expected, ("7", "8")]
+    if field in ("val", "yVal"):
+        codes, numbers, rows = codes[::-1], numbers[::-1], rows[::-1]
+
+    def cache(code, items):
+        points = "".join(f'<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>' for i, v in enumerate(items))
+        return f"{open_}<c:formatCode>{code}</c:formatCode>{points}{close}"
+
+    root = ET.fromstring(
+        '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">'
+        f"{date_system}<c:chart><c:plotArea><c:{chart}><c:ser>"
+        f"<c:{category}>{cache(codes[0], numbers[0])}</c:{category}>"
+        f"<c:{value}>{cache(codes[1], numbers[1])}</c:{value}>"
+        f"</c:ser></c:{chart}></c:plotArea></c:chart></c:chartSpace>"
+    )
+    assert office_formats._chart_lines(root) == [f"{a} | {b}" for a, b in zip(*rows)]
+
+
 def test_scatter_series_keep_their_own_x_values():
     C = 'xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"'
     pt = lambda i, v: f'<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>'
@@ -856,6 +1120,44 @@ def test_scatter_series_keep_their_own_x_values():
         "</c:scatterChart></c:plotArea></c:chart></c:chartSpace>"
     )
     assert office_formats._chart_lines(root) == ["A", "1 | 10", "2 | 20", "B", "5 | 50", "6 | 60"]
+
+
+@pytest.mark.parametrize(
+    "first, second, expected",
+    [
+        pytest.param(
+            ("[ss]", (0, 1.25 / 86400)),
+            ("[ss]", (0, 1.4 / 86400)),
+            ["0:00:00 | 10", "0:00:01 | 11", "0:00:00 | 20", "0:00:01 | 21"],
+            id = "distinct-x-same-label",
+        ),
+        pytest.param(
+            ("m/d/yyyy", (45292, 45444)),
+            ("General", (45292, 45444)),
+            ["2024-01-01 | 10 | 20", "2024-06-01 | 11 | 21"],
+            id = "same-x-other-format",
+        ),
+        pytest.param(
+            ("General", (45292, 45444)),
+            ("m/d/yyyy", (45292, 45444)),
+            ["2024-01-01 | 10 | 20", "2024-06-01 | 11 | 21"],
+            id = "same-x-formatted-second",
+        ),
+    ],
+)
+def test_scatter_series_group_on_stored_x_values_not_labels(first, second, expected):
+    C = 'xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"'
+    pts = lambda vs: "".join(f'<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>' for i, v in enumerate(vs))
+    series = lambda x, y: (
+        f"<c:ser><c:xVal><c:numLit><c:formatCode>{x[0]}</c:formatCode>{pts(x[1])}</c:numLit></c:xVal>"
+        f"<c:yVal><c:numLit>{pts((y, y + 1))}</c:numLit></c:yVal></c:ser>"
+    )
+    root = ET.fromstring(
+        f"<c:chartSpace {C}><c:chart><c:plotArea><c:scatterChart>"
+        f"{series(first, 10)}{series(second, 20)}"
+        "</c:scatterChart></c:plotArea></c:chart></c:chartSpace>"
+    )
+    assert office_formats._chart_lines(root) == expected
 
 
 def test_chart_keeps_every_level_of_multi_level_categories():
@@ -890,6 +1192,55 @@ def test_epub_follows_the_spine_and_skips_navigation(tmp_path):
     text = _text(build_epub(tmp_path / "book.epub"))
     assert "navmarker" not in text
     assert text.index("Revenue increased") < text.index("Zebramarker ends the book")
+
+
+@pytest.mark.parametrize("extension", [".xhtml", ".epub"])
+def test_print_page_markers_stay_out_of_document_text(tmp_path, extension):
+    chapter = (
+        '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
+        '<body><p>The quick <span epub:type="pagebreak">12</span>brown fox.</p>'
+        '<p>inter<span role="doc-pagebreak">13</span>rupted</p></body></html>'
+    )
+    path = tmp_path / ("chapter" + extension)
+    if extension == ".epub":
+        with zipfile.ZipFile(build_epub(tmp_path / "original.epub")) as book:
+            members = {name: book.read(name) for name in book.namelist()}
+        members["OEBPS/text/c2.xhtml"] = chapter
+        _zip(path, members)
+    else:
+        path.write_text(chapter, encoding = "utf-8")
+    assert "The quick brown fox.\ninterrupted" in _text(path)
+
+
+def test_epub_uses_the_html_fallback_for_unsupported_spine_items(tmp_path):
+    with zipfile.ZipFile(build_epub(tmp_path / "plain.epub")) as z:
+        members = {name: z.read(name) for name in z.namelist()}
+    opf = members["OEBPS/content.opf"]
+    chapter = b'<itemref idref="c1"/>'
+    # The chapter twice under two ids, so the reference shares no fallback resolution.
+    reference = opf.replace(chapter, chapter + b'<itemref idref="c1b"/>').replace(
+        b"</manifest>",
+        b'<item id="c1b" href="text/Chapter%201.xhtml" media-type="application/xhtml+xml"/></manifest>',
+    )
+    # scan and diagram (already resolved through scan) both reach c1; loop never does.
+    fallback = opf.replace(
+        b"</manifest>",
+        b'<item id="scan" href="scan.gif" media-type="image/gif" fallback="diagram"/>'
+        b'<item id="diagram" href="diagram.svg" media-type="image/svg+xml" fallback="c1"/>'
+        b'<item id="loop" href="loop.gif" media-type="image/gif" fallback="loop"/>'
+        b"</manifest>",
+    ).replace(chapter, b'<itemref idref="loop"/><itemref idref="scan"/><itemref idref="diagram"/>')
+    members["OEBPS/scan.gif"] = bytes.fromhex(
+        "47494638396101000100800000ffffff00000021f90401000000002c00000000010001000002024401003b"
+    )
+    members["OEBPS/diagram.svg"] = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/></svg>'
+    )
+    book = _zip(tmp_path / "fallback.epub", {**members, "OEBPS/content.opf": fallback})
+
+    assert _text(book) == _text(
+        _zip(tmp_path / "reference.epub", {**members, "OEBPS/content.opf": reference})
+    )
 
 
 def test_epub_package_path_is_a_url(tmp_path):
@@ -963,6 +1314,44 @@ def test_mhtml_reads_the_page_and_skips_resources(tmp_path):
     assert "PNG" not in text
 
 
+def test_mhtml_saved_by_chrome_keeps_non_ascii_text(tmp_path):
+    path = tmp_path / "page.mhtml"
+    path.write_bytes(
+        b"From: <Saved by Blink>\r\n"
+        b"Subject: Cafe\r\n"
+        b"MIME-Version: 1.0\r\n"
+        b'Content-Type: multipart/related;\r\n\ttype="text/html";\r\n\tboundary="----MultipartBoundary--x----"\r\n'
+        b"\r\n------MultipartBoundary--x----\r\n"
+        b"Content-Type: text/html\r\n"
+        b"Content-ID: <frame-1@mhtml.blink>\r\n"
+        b"Content-Transfer-Encoding: quoted-printable\r\n\r\n"
+        b"<html><body><p>Caf=C3=A9 =E6=9D=B1=E4=BA=AC =E2=80=9Cquoted=E2=80=9D</p></body></html>\r\n"
+        b"------MultipartBoundary--x------\r\n"
+    )
+    assert "Café 東京 “quoted”" in _text(path)
+
+
+@pytest.mark.parametrize(
+    "content_type, body, expected",
+    [
+        (b"text/plain", "Café 東京".encode(), "Café 東京"),
+        (b"text/plain", "Café résumé naïve".encode("cp1252"), "Café résumé naïve"),
+        (b"text/plain; charset=x-bogus", "Café 東京".encode(), "Café 東京"),
+        (b"text/html; charset=x-bogus", "<p>Café 東京</p>".encode(), "Café 東京"),
+    ],
+)
+def test_eml_without_a_usable_charset_sniffs_the_bytes(tmp_path, content_type, body, expected):
+    path = tmp_path / "mail.eml"
+    path.write_bytes(
+        b"Subject: Hi\r\nMIME-Version: 1.0\r\nContent-Type: "
+        + content_type
+        + b"\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"
+        + body
+        + b"\r\n"
+    )
+    assert expected in _text(path)
+
+
 def test_xhtml_reads_visible_text(tmp_path):
     text = _text(build_xhtml(tmp_path / "page.xhtml"))
     assert "Zebramarker résumé" in text and "p{}" not in text
@@ -979,6 +1368,45 @@ def test_doc_reads_compressed_and_unicode_pieces_and_note_stories(tmp_path):
         "Quarterly report\nCafé 東京 link Zebramarker | 1200\n\nBoxed text"
         "\n\nFootnotes:\nFootnote detail\n\nEndnotes:\nEndnote source"
     )
+
+
+def test_doc_repairs_a_surrogate_pair_split_across_pieces(tmp_path):
+    word = bytearray(0x1800)
+    struct.pack_into("<HH", word, 0, 0xA5EC, 0xC1)
+    struct.pack_into("<H", word, 0x0A, 0x0200)
+    struct.pack_into("<H", word, 32, 14)  # csw
+    struct.pack_into("<H", word, 62, 22)  # cslw
+    struct.pack_into("<i", word, 64 + 3 * 4, 4)  # ccpText
+    struct.pack_into("<H", word, 152, 93)  # cbRgFcLcb
+    word[0x1400:0x1404] = "A\ud83d".encode("utf-16-le", "surrogatepass")
+    word[0x1410:0x1414] = "\ude00B".encode("utf-16-le", "surrogatepass")
+    cps = [0, 2, 4]
+    pcds = [0x1400, 0x1410]
+    plc = struct.pack("<3I", *cps) + b"".join(struct.pack("<HIH", 0, fc, 0) for fc in pcds)
+    clx = b"\x02" + struct.pack("<I", len(plc)) + plc
+    struct.pack_into("<II", word, 154 + 33 * 8, 0, len(clx))  # fcClx, lcbClx
+    path = tmp_path / "split.doc"
+    path.write_bytes(compound_file({("WordDocument",): bytes(word), ("1Table",): clx}))
+    assert _text(path) == "A\U0001f600B"
+
+
+def test_doc_leaves_one_replacement_char_when_a_piece_ends_mid_character(tmp_path):
+    word = bytearray(0x1800)
+    struct.pack_into("<HH", word, 0, 0xA5EC, 0xC1)
+    struct.pack_into("<H", word, 0x0A, 0x0200)
+    struct.pack_into("<H", word, 32, 14)  # csw
+    struct.pack_into("<H", word, 62, 22)  # cslw
+    struct.pack_into("<i", word, 64 + 3 * 4, 2)  # ccpText
+    struct.pack_into("<H", word, 152, 93)  # cbRgFcLcb
+    word[0x17FD:0x1800] = b"A\x00B"
+    cps = [0, 2]
+    pcds = [0x17FD]
+    plc = struct.pack("<2I", *cps) + b"".join(struct.pack("<HIH", 0, fc, 0) for fc in pcds)
+    clx = b"\x02" + struct.pack("<I", len(plc)) + plc
+    struct.pack_into("<II", word, 154 + 33 * 8, 0, len(clx))  # fcClx, lcbClx
+    path = tmp_path / "clipped.doc"
+    path.write_bytes(compound_file({("WordDocument",): bytes(word), ("1Table",): clx}))
+    assert _text(path) == "A\ufffd"
 
 
 def test_xls_reads_errors_and_continued_formula_strings(tmp_path):
@@ -1133,6 +1561,13 @@ def test_xls_refuses_a_workbook_past_the_cell_ceiling(tmp_path, monkeypatch):
         parsers.parse(str(build_xls(tmp_path / "book.xls")))
 
 
+def test_xls_refuses_wide_rows_of_empty_cells(tmp_path, monkeypatch):
+    source = str(build_xls(tmp_path / "book.xls"))
+    monkeypatch.setattr(office_formats, "_MAX_REPEATED_CHARS", 3)
+    with pytest.raises(ValueError, match = "too many empty cells"):
+        parsers.parse(source)
+
+
 # A .msg looks up properties per attachment; rebuilding the root map each time was quadratic.
 def test_compound_file_walks_each_storage_once(tmp_path):
     reader = cfb.CompoundFile(build_msg(tmp_path / "mail.msg").read_bytes())
@@ -1219,6 +1654,74 @@ def test_msg_reads_a_string_html_body(tmp_path, plain):
         streams[("__substg1.0_1000001F",)] = plain.encode("utf-16-le")
     path.write_bytes(compound_file(streams))
     assert _text(path).strip() == "Café zebramarker"
+
+
+def test_pptx_lists_keep_their_numbers_and_letters(tmp_path):
+    def p(
+        text,
+        bullet = "",
+        level = 0,
+    ):
+        run = f"<a:r><a:t>{text}</a:t></a:r>" if text else ""
+        return f'<a:p><a:pPr lvl="{level}">{bullet}</a:pPr>{run}</a:p>'
+
+    def auto(kind = "arabicPeriod", start = None):
+        return f'<a:buAutoNum type="{kind}"' + (f' startAt="{start}"/>' if start else "/>")
+
+    box = lambda *paragraphs: f"<p:sp><p:txBody>{''.join(paragraphs)}</p:txBody></p:sp>"
+    cell = lambda *paragraphs: f"<a:tc><a:txBody>{''.join(paragraphs)}</a:txBody></a:tc>"
+    dash = '<a:buChar char="-"/>'
+    slide = (
+        box(p("Goals"), p("five", auto(start = 5)), p("six", auto(start = 5)))
+        + box(p("yes", auto("alphaUcParenR")), p("no", auto("alphaUcParenR")))
+        + box(
+            p("one", auto()),
+            p("deeper", dash, 1),
+            p("inner", auto("alphaLcPeriod"), 1),
+            p(""),
+            p("two", auto()),
+            p("inner again", auto("alphaLcPeriod"), 1),
+            p("a plain line"),
+            p("one again", auto()),
+        )
+        + box(
+            *(p(text, auto("romanLcParenBoth")) for text in ("x", "y")), p("z", auto("arabicPlain"))
+        )
+        + "<p:graphicFrame><a:graphic><a:graphicData><a:tbl><a:tr>"
+        + cell(p("first", auto()), p("second", auto()))
+        + cell(p("other", auto()))
+        + "</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
+    )
+    with zipfile.ZipFile(build_pptx(tmp_path / "plain.pptx")) as z:
+        members = {name: z.read(name) for name in z.namelist()}
+    members["ppt/slides/slide1.xml"] = (
+        f"<p:sld {P}><p:cSld><p:spTree>{slide}</p:spTree></p:cSld></p:sld>"
+    )
+    notes = box(p("say", auto("arabicParenR", 3)), p("then", auto("arabicParenR", 3)))
+    members["ppt/notesSlides/notesSlide1.xml"] = (
+        f"<p:notes {P}><p:cSld><p:spTree>{notes}</p:spTree></p:cSld></p:notes>"
+    )
+    assert _text(_zip(tmp_path / "lists.pptx", members)).split("\n") == [
+        "Goals",
+        "5. five",
+        "6. six",
+        "A) yes",
+        "B) no",
+        "1. one",
+        "deeper",
+        "a. inner",
+        "2. two",
+        "a. inner again",
+        "a plain line",
+        "1. one again",
+        "(i) x",
+        "(ii) y",
+        "1 z",
+        "1. first 2. second | 1. other",
+        "Notes:",
+        "3) say",
+        "4) then",
+    ]
 
 
 def test_pptx_reads_smartart_labels(tmp_path):
@@ -1317,6 +1820,10 @@ def _strict(source, target):
             b"http://schemas.openxmlformats.org/officeDocument/2006/relationships",
             b"http://purl.oclc.org/ooxml/officeDocument/relationships",
         ),
+        (
+            b"http://schemas.openxmlformats.org/officeDocument/2006/math",
+            b"http://purl.oclc.org/ooxml/officeDocument/math",
+        ),
     ]
     with zipfile.ZipFile(source) as z:
         members = {name: z.read(name) for name in z.namelist()}
@@ -1334,6 +1841,226 @@ def test_strict_ooxml_reads_like_transitional(tmp_path, builder, extension):
     with zipfile.ZipFile(strict) as z:
         assert all(b"2006/main" not in z.read(name) for name in z.namelist())
     assert _text(strict) == _text(transitional) != ""
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_namespace_urls_are_preserved_in_spreadsheet_text(tmp_path, strict):
+    value = (
+        "http://purl.oclc.org/ooxml/spreadsheetml/main "
+        "http://purl.oclc.org/ooxml/presentationml/main "
+        "http://purl.oclc.org/ooxml/drawingml/main "
+        "http://purl.oclc.org/ooxml/drawingml/chart "
+        "http://purl.oclc.org/ooxml/drawingml/diagram "
+        'xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships"'
+    )
+    source = _xlsx_strings(tmp_path / "urls.xlsx", f"<t>{escape(value)}</t>", escape(value))
+    if strict:
+        source = _strict(source, tmp_path / "strict-urls.xlsx")
+    assert office_formats.xlsx(str(source)) == [
+        (f"Sheet: Text\n{value} | {value} | {value} | 42 | #VALUE!", None)
+    ]
+
+
+def test_namespace_url_in_an_odt_paragraph_is_not_rewritten(tmp_path):
+    value = "http://purl.oclc.org/ooxml/spreadsheetml/main"
+    source = _odf(
+        tmp_path / "namespace.odt", f"<office:text><text:p>{value}</text:p></office:text>"
+    )
+    assert _text(source) == value
+
+
+def _utf16_xml_package(source, target, codec):
+    import codecs
+
+    bom = codecs.BOM_UTF16_LE if codec == "utf-16-le" else codecs.BOM_UTF16_BE
+    with zipfile.ZipFile(source) as archive:
+        members = {name: archive.read(name) for name in archive.namelist()}
+    for name, data in members.items():
+        if name.endswith((".xml", ".rels")):
+            xml = ET.tostring(ET.fromstring(data), encoding = "unicode")
+            members[name] = bom + ('<?xml version="1.0" encoding="utf-16"?>' + xml).encode(codec)
+    return _zip(target, members)
+
+
+@pytest.mark.parametrize("builder, extension", [(build_xlsx, ".xlsx"), (build_pptx, ".pptx")])
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize("strict", [False, True])
+def test_ooxml_namespace_handling_is_independent_of_xml_encoding(
+    tmp_path, builder, extension, codec, strict
+):
+    source = builder(tmp_path / f"source{extension}")
+    expected = _text(source)
+    if strict:
+        source = _strict(source, tmp_path / f"strict{extension}")
+    wide = _utf16_xml_package(source, tmp_path / f"wide{extension}", codec)
+    assert _text(wide) == expected != ""
+
+
+def test_strict_namespace_declaration_can_use_an_xml_character_reference(tmp_path):
+    source = _strict(build_xlsx(tmp_path / "plain.xlsx"), tmp_path / "strict.xlsx")
+    with zipfile.ZipFile(source) as archive:
+        members = {
+            name: archive.read(name).replace(b"spreadsheetml/main", b"spreadsheetml/m&#x61;in")
+            for name in archive.namelist()
+        }
+    escaped = _zip(tmp_path / "escaped.xlsx", members)
+    assert _text(escaped) == _text(source) != ""
+
+
+@pytest.mark.parametrize("codec", ["utf-8", "utf-16-le"])
+def test_strict_xml_names_survive_incremental_parser_feeds(tmp_path, codec):
+    value = "zebramarker " + "x" * (1 << 20) + " end"
+    source = _xlsx_strings(tmp_path / "large.xlsx", f"<t>{value}</t>", value)
+    source = _strict(source, tmp_path / "strict-large.xlsx")
+    if codec != "utf-8":
+        source = _utf16_xml_package(source, tmp_path / "wide-large.xlsx", codec)
+    sections = office_formats.xlsx(str(source))
+    assert len(sections) == 1
+    assert sections[0] == (f"Sheet: Text\n{value} | {value} | {value} | 42 | #VALUE!", None)
+
+
+def test_utf16_strict_workbook_is_searchable_after_upload(rag_home, stub_embeddings, tmp_path):
+    if not rag_db.rag_available():
+        pytest.skip("sqlite-vec unavailable here")
+    source = _strict(build_xlsx(tmp_path / "plain.xlsx"), tmp_path / "strict.xlsx")
+    source = _utf16_xml_package(source, tmp_path / "upload.xlsx", "utf-16-be")
+    stored, filename, _ = _save_upload(
+        UploadFile(file = io.BytesIO(source.read_bytes()), filename = source.name)
+    )
+    scope = store.thread_scope("strict-namespace")
+    _, job = ingestion.start_ingestion(
+        scope, None, "strict-namespace", filename, stored, background = False
+    )
+    assert ingestion.get_job_status(job)["status"] == "completed"
+    conn = rag_db.get_connection()
+    try:
+        assert store.search_lexical(conn, scope, "zebramarker", 5)
+    finally:
+        conn.close()
+
+
+def test_odt_drops_only_the_sections_and_paragraphs_that_are_hidden(tmp_path):
+    # As LibreOffice saves them: is-hidden is written only while the condition hides the content.
+    condition = 'text:condition="ooow:draft==1"'
+    path = _odf(
+        tmp_path / "policy.odt",
+        '<office:text><text:section text:display="none"><text:p>Old limit</text:p></text:section>'
+        f'<text:section text:display="condition" {condition} text:is-hidden="true">'
+        "<text:p>Draft limit</text:p></text:section>"
+        f'<text:section text:display="condition" {condition}><text:p>Limit: $120</text:p></text:section>'
+        f'<text:p><text:hidden-paragraph {condition} text:is-hidden="true"/>Internal</text:p>'
+        f"<text:p><text:hidden-paragraph {condition}/>Travel</text:p>"
+        f'<text:p><text:hidden-paragraph {condition} text:is-hidden="true"/>'
+        f"<text:hidden-paragraph {condition}/>Meals</text:p></office:text>",
+    )
+    assert _text(path) == "Limit: $120\nTravel\nMeals"
+
+
+@pytest.mark.parametrize(
+    "nested, expected",
+    [
+        (
+            "<text:note><text:note-citation>1</text:note-citation>"
+            "<text:note-body>{hidden}</text:note-body></text:note>",
+            "Total is 500 due",
+        ),
+        (
+            "<text:note><text:note-citation>1</text:note-citation>"
+            "<text:note-body>{hidden}<text:p>net</text:p></text:note-body></text:note>",
+            "Total is 500 [net] due",
+        ),
+        ("<draw:frame><draw:text-box>{hidden}</draw:text-box></draw:frame>", "Total is 500 due"),
+        (
+            '<draw:frame><draw:text-box><text:section text:display="none"><text:p>draft</text:p>'
+            "</text:section></draw:text-box></draw:frame>",
+            "Total is 500 due",
+        ),
+        ("<text:span>{field}</text:span>", ""),
+    ],
+    ids = ["footnote", "footnote-part", "text-frame", "section-in-frame", "own-field-in-span"],
+)
+def test_odt_nested_hidden_content_does_not_hide_the_paragraph_around_it(
+    tmp_path, nested, expected
+):
+    field = '<text:hidden-paragraph text:condition="ooow:draft==1" text:is-hidden="true"/>'
+    nested = nested.format(field = field, hidden = f"<text:p>{field}draft</text:p>")
+    path = _odf(
+        tmp_path / "nested.odt",
+        f"<office:text><text:p>Total is 500{nested} due</text:p></office:text>",
+    )
+    assert _text(path) == expected
+
+
+def test_odt_reads_hidden_text_fields_only_while_they_are_shown(tmp_path):
+    # LibreOffice keeps the text in a hidden field, and may save a shown one with only its string-value.
+    path = _odf(
+        tmp_path / "fields.odt",
+        '<office:text><text:p>Limit<text:hidden-text text:condition="ooow:1==1" text:is-hidden="true"'
+        ' text:string-value=" $90">$90</text:hidden-text> applies</text:p>'
+        '<text:p>Approved<text:hidden-text text:condition="ooow:1==2" text:string-value=" $120"/></text:p>'
+        "<text:p>Paid<text:hidden-text> $70</text:hidden-text></text:p></office:text>",
+    )
+    assert _text(path) == "Limit applies\nApproved $120\nPaid $70"
+
+
+def test_ods_keeps_filtered_rows_hidden_columns_and_hidden_sheets(tmp_path):
+    def row(attributes, *cells):
+        cells = "".join(
+            f'<table:table-cell office:value-type="string"><text:p>{cell}</text:p></table:table-cell>'
+            for cell in cells
+        )
+        return f"<table:table-row {attributes}>{cells}</table:table-row>"
+
+    path = _odf(
+        tmp_path / "sales.ods",
+        '<office:spreadsheet><table:table table:name="Sales">'
+        '<table:table-column/><table:table-column/><table:table-column table:visibility="collapse"/>'
+        + row("", "Region", "Q3", "Margin")
+        + row("", "North", "100", "0.2")
+        + row('table:visibility="filter"', "West", "300", "0.3")
+        + row('table:visibility="collapse"', "East", "50", "0.1")
+        + '<table:table-row-group table:display="false">'
+        + row("", "South", "75", "0.4")
+        + "</table:table-row-group></table:table>"
+        + '<table:table table:name="Old" table:display="false">'
+        + row("", "Archived")
+        + "</table:table></office:spreadsheet>",
+    )
+    assert _text(path) == (
+        "Sheet: Sales\nRegion | Q3 | Margin\nNorth | 100 | 0.2\nWest | 300 | 0.3\n"
+        "East | 50 | 0.1\nSouth | 75 | 0.4\nSheet: Old\nArchived"
+    )
+
+
+@pytest.mark.parametrize("unit", [b'full-path="content.xml" ', b"<", b"<a", b"<x:encryption-data "])
+def test_odf_encryption_check_takes_linear_time(unit):
+    started = time.perf_counter()
+    assert not office_formats._odf_encrypted(b"<!-- " + unit * (4_000_000 // len(unit)) + b" -->")
+    assert time.perf_counter() - started < 5
+
+
+def test_ods_leaves_out_what_a_merged_cell_covers(tmp_path):
+    path = _odf(
+        tmp_path / "merged.ods",
+        '<office:spreadsheet><table:table table:name="S"><table:table-row>'
+        '<table:table-cell table:number-columns-spanned="2"><text:p>Total 100</text:p></table:table-cell>'
+        "<table:covered-table-cell><text:p>Old total 900</text:p></table:covered-table-cell>"
+        "<table:table-cell><text:p>2026</text:p></table:table-cell>"
+        "</table:table-row></table:table></office:spreadsheet>",
+    )
+    assert _text(path) == "Sheet: S\nTotal 100 |  | 2026"
+
+
+def test_ods_cell_skips_inline_image_data_but_keeps_its_caption(tmp_path):
+    path = _odf(
+        tmp_path / "status.ods",
+        '<office:spreadsheet><table:table table:name="Sales"><table:table-row><table:table-cell>'
+        '<text:p>Status: <draw:frame text:anchor-type="as-char"><draw:image>'
+        "<office:binary-data>iVBORw0KGgo=</office:binary-data><text:p>Approved</text:p>"
+        "</draw:image></draw:frame> until March.</text:p>"
+        "</table:table-cell></table:table-row></table:table></office:spreadsheet>",
+    )
+    assert _text(path) == "Sheet: Sales\nStatus: Approved until March."
 
 
 def test_odt_skips_tracked_deletions_and_reads_nested_tables_once(tmp_path):
@@ -1452,6 +2179,85 @@ def test_rtf_decodes_bytes_with_the_font_charset(tmp_path):
     assert _text(path) == "Hello Привет back α é"
 
 
+def test_rtf_font_table_may_follow_a_line_break(tmp_path):
+    path = tmp_path / "wrapped.rtf"
+    path.write_bytes(
+        b"{\\rtf1\\ansi\\ansicpg1252{\r\n\\fonttbl{\\f0\\fcharset204 Arial;}}\\f0 \\'cf\\'f0\\'e8}"
+    )
+    assert _text(path) == "При"
+
+
+def test_rtf_ansi_font_is_cp1252_under_another_document_code_page(tmp_path):
+    """As TextEdit saves on a Chinese system."""
+    path = tmp_path / "textedit.rtf"
+    path.write_bytes(
+        b"{\\rtf1\\ansi\\ansicpg936\\cocoartf2870\n{\\fonttbl\\f0\\fswiss\\fcharset0 Helvetica;}\n"
+        b"{\\colortbl;\\red255\\green255\\blue255;}\n{\\*\\expandedcolortbl;;}\n"
+        b"\\f0\\fs24 \\cf0 H\\'e9llo \\'93world\\'94\\\n\\\n"
+        b"Tab\there \\uc0\\u26085 \\u26412 \\\n}"
+    )
+    assert _text(path) == "Héllo “world”\n\nTab\there 日本"
+
+
+def test_rtf_reads_word_fields_tables_and_double_byte_fonts(tmp_path):
+    path = tmp_path / "word.rtf"
+    path.write_bytes(
+        rb"{\rtf1\ansi\ansicpg1252\deff0\uc1{\fonttbl{\f0\fnil\fcharset134 SimSun;}"
+        rb"{\f1\fcharset0 Arial;}{\f2\fcharset128 MS Mincho;}{\f3\fcharset204 Arial;}}"
+        rb"{\header Page header\par}{\info{\title Secret title}}"
+        rb"\pard \'c4\'e3\'ba\'c3 \f1 caf\'e9\emdash\u8364?\u-10179?\u-8704?\{x\}\par"
+        rb'{\field{\*\fldinst{HYPERLINK "https://x.test"}}{\fldrslt link}}\par{\pict\bin4 }{\}}'
+        rb"\trowd\cellx100\cellx200\pard\intbl first\par second\par\cell b\cell\row"
+        # The second byte of the last character is an escaped backslash.
+        rb"\pard after\par more \f2\'83e\'83X\'83g\'83\\ \f3\'cf\plain\'c4\'e3\par}"
+    )
+    assert _text(path) == (
+        "你好 café\u2014€\U0001f600{x}\nlink\nfirst second | b\nafter\nmore テストソ П你"
+    )
+
+
+def test_rtf_lists_footnotes_after_the_text(tmp_path):
+    path = tmp_path / "brief.rtf"
+    path.write_bytes(
+        rb"{\rtf1\ansi\deff0{\fonttbl{\f0 Times;}}\pard The court held the clause void."
+        rb"{\cs15\super\chftn}{\footnote\pard\plain{\cs15\super\chftn} See Smith v. Jones, 512 U.S. 1 (1994).}\par"
+        rb" Second paragraph.{\super\chftn{\footnote{\super\chftn} Another note.}}\par"
+        # Starred, as LibreOffice and Pandoc write it.
+        rb" Third.{\super\chftn}{\*\footnote\chftn\~\plain\pard Starred note.}{\header{\footnote Header note.}}\par"
+        rb" Empty.{\super\chftn}{\footnote{\super\chftn}}\par}"
+    )
+    assert _text(path) == (
+        "The court held the clause void.[1]\nSecond paragraph.[2]\nThird.[3]\nEmpty.\n\n"
+        "Footnotes\n[1] See Smith v. Jones, 512 U.S. 1 (1994).\n[2] Another note.\n[3] Starred note."
+    )
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        (rb"2024\u8211\endash 2026", "2024\u20132026"),
+        (rb"\u8364{\b 5000}", "\u20ac5000"),
+        (rb"Index{\xe apple}{\tc Chapter 1}", "Index"),
+        (rb"{\pard\intbl a\nestcell b\nestcell}", "a | b |"),
+        (
+            rb"Kept{\deleted{\super\chftn}{\*\footnote\pard\plain Secret}}{\chftn}{\footnote\plain Note}",
+            "Kept[1]\n\nFootnotes\n[1] Note",
+        ),
+    ],
+    ids = [
+        "control-word-fallback",
+        "fallback-ends-at-group",
+        "index-entries",
+        "nested-cells",
+        "deleted-footnote",
+    ],
+)
+def test_rtf_control_words_leave_the_text_intact(tmp_path, body, expected):
+    path = tmp_path / "words.rtf"
+    path.write_bytes(rb"{\rtf1\ansi\uc1 " + body + b"}")
+    assert _text(path) == expected
+
+
 def test_rtf_prefers_the_unicode_branch_of_upr(tmp_path):
     path = tmp_path / "upr.rtf"
     path.write_bytes(rb"{\rtf1\ansi \upr{?}{\*\ud{\u1040?}} end}")
@@ -1462,6 +2268,28 @@ def test_rtf_refuses_runaway_nesting(tmp_path):
     path = tmp_path / "deep.rtf"
     path.write_bytes(b"{\\rtf1 " + b"{" * 5000)
     with pytest.raises(ValueError, match = "nested too deeply"):
+        parsers.parse(str(path))
+
+
+@pytest.mark.parametrize(
+    ("run", "kept"),
+    [(b" " * 200_000, " " * 200_000), (rb"\cell" * 40_000 + b" ", " | " * 40_000)],
+    ids = ["spaces", "cells"],
+)
+def test_rtf_cleans_up_a_long_run_in_linear_time(tmp_path, run, kept):
+    """Every position of the run used to scan to its end: minutes with the whole server waiting."""
+    path = tmp_path / "run.rtf"
+    path.write_bytes(rb"{\rtf1\ansi a" + run + rb"b\par c" + run + rb"\par d}")
+    started = time.perf_counter()
+    text = _text(path)
+    assert time.perf_counter() - started < 10
+    assert text == f"a{kept}b\nc\nd"
+
+
+def test_text_named_rtf_is_refused(tmp_path):
+    path = tmp_path / "plain.rtf"
+    path.write_bytes(b"plain text")
+    with pytest.raises(ValueError, match = "not RTF"):
         parsers.parse(str(path))
 
 
@@ -1484,11 +2312,45 @@ def test_ods_refuses_runaway_repeats(tmp_path):
         parsers.parse(str(path))
 
 
-def test_xml_entities_are_refused(tmp_path):
-    path = _zip(
-        tmp_path / "bomb.odt", {"content.xml": '<!DOCTYPE x [<!ENTITY a "aaaa">]><x>&a;</x>'}
+def test_ods_keeps_values_past_the_last_expanded_column(tmp_path):
+    cells = "".join(
+        f'<table:table-cell table:number-columns-repeated="{repeat}">{text}</table:table-cell>'
+        for repeat, text in [(1999, ""), (1, "<text:p>1</text:p>"), (9, "<text:p>2</text:p>")]
     )
-    with pytest.raises(ValueError):
+    path = _odf(
+        tmp_path / "wide.ods",
+        f'<office:spreadsheet><table:table table:name="S"><table:table-row>{cells}</table:table-row></table:table></office:spreadsheet>',
+    )
+    assert _text(path).split(" | ")[-2:] == ["1", "2"]
+
+
+@pytest.mark.parametrize(
+    "entry, encrypted",
+    [("Basic/Lib/Module1.xml", False), ("content.xml", True), ("encrypted-package", True)],
+)
+def test_ods_with_a_password_on_its_macros_only_is_read(tmp_path, entry, encrypted):
+    path = build_ods(tmp_path / "macros.ods")
+    with zipfile.ZipFile(path, "a") as zf:
+        zf.writestr(
+            "META-INF/manifest.xml",
+            f'<manifest:manifest><manifest:file-entry manifest:full-path="{entry}" manifest:size="9">\n'
+            "  <manifest:encryption-data/></manifest:file-entry></manifest:manifest>",
+        )
+    if encrypted:
+        with pytest.raises(ValueError, match = "password protected"):
+            parsers.parse(str(path))
+    else:
+        assert "Zebramarker" in _text(path)
+
+
+@pytest.mark.parametrize("codec", ["utf-8", "utf-16-le", "utf-16-be"])
+def test_xml_entities_are_refused(tmp_path, codec):
+    xml = '<!DOCTYPE x [<!ENTITY a "aaaa">]><x>&a;</x>'
+    if codec != "utf-8":
+        bom = "\ufeff".encode(codec)
+        xml = bom + ('<?xml version="1.0" encoding="utf-16"?>' + xml).encode(codec)
+    path = _zip(tmp_path / "bomb.odt", {"content.xml": xml})
+    with pytest.raises(ValueError, match = "entity declarations"):
         parsers.parse(str(path))
 
 

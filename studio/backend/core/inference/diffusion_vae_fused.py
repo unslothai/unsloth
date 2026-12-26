@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Triton GroupNorm/RMS norm for eager VAE decode (NVIDIA CUDA, Triton>=3.3); patches instances
-never classes; falls back to stock on new exception; UNSLOTH_VAE_FUSED=0 off"""
+"""Triton norm passes for eager VAE decode on NVIDIA CUDA (ROCm: RMS norm only); patches instances, not classes."""
 
 from __future__ import annotations
 
@@ -15,6 +14,8 @@ from functools import lru_cache
 from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
+from .stop_pacing import StopRequested
 
 VAE_FUSED_ENV = "UNSLOTH_VAE_FUSED"
 DEVICE_SCOPE_ENV = "UNSLOTH_DIFFUSION_TRITON_DEVICE_SCOPE"
@@ -53,7 +54,7 @@ def _toolchain_ok() -> bool:
 
 # Loop-bound args not specialized (avoids ~70 JIT variants); strides and C stay specialized so channel-contiguous loads vectorize.
 _SHAPE_ARGS = {
-    "_rms_act": ("T", "H", "W", "Ho", "Wo", "ph", "pw", "To", "front", "n_cache"),
+    "_rms_act": ("T", "H", "W", "Ho", "Wo", "ph", "pw", "To", "front", "n_cache", "n_tail"),
     "_bias_residual": ("P", "T", "HW", "W"),
     "_dup_up_add": ("T_o", "H_o", "W_o", "t_off"),
     "_up_nearest2x": ("T_o", "H", "W"),
@@ -62,6 +63,7 @@ _SHAPE_ARGS = {
     "_gn_apply": ("T", "HW", "W"),
     "_softmax_rows": ("S",),
     "_dcae_up_add": ("F", "H", "W", "Fo"),
+    "_rms_nchw": ("C", "S"),
 }
 
 
@@ -191,11 +193,12 @@ def _kernels() -> Optional[types.SimpleNamespace]:
 
     @triton.jit(do_not_specialize = _SHAPE_ARGS["_rms_act"])
     def _rms_act(
-        x_ptr, out_ptr, w_ptr, b_ptr, ib_ptr, cache_ptr,
-        C, T, H, W, Ho, Wo, ph, pw, To, front, n_cache, scale, eps,
+        x_ptr, out_ptr, w_ptr, b_ptr, ib_ptr, cache_ptr, tail_ptr,
+        C, T, H, W, Ho, Wo, ph, pw, To, front, n_cache, n_tail, scale, eps,
         sb, sc, st, sh, sw, cb, cc, ct, ch, cw,
         NORM: tl.constexpr, ACT: tl.constexpr, HAS_BIAS: tl.constexpr, HAS_IN_BIAS: tl.constexpr,  # NORM apply rms norm, ACT apply silu, HAS_BIAS bias present, HAS_IN_BIAS input bias present
-        REPLICATE: tl.constexpr, MEAN_SQ: tl.constexpr, BLOCK_P: tl.constexpr, BLOCK_C: tl.constexpr  # REPLICATE replicate temporal padding, MEAN_SQ mean-square rms form, BLOCK_P pixels per program, BLOCK_C channels per program
+        REPLICATE: tl.constexpr, MEAN_SQ: tl.constexpr, BLOCK_P: tl.constexpr, BLOCK_C: tl.constexpr,  # REPLICATE replicate temporal padding, MEAN_SQ mean-square rms form, BLOCK_P pixels per program, BLOCK_C channels per program
+        SPAD: tl.constexpr  # SPAD spatial halo 0 none / 1 replicate / 2 zeros / 3 reflect; n_tail > 0 also stores the last n_tail frames' interior compactly
     ):  # fmt: skip
         pid_p = tl.program_id(0)
         bt = tl.program_id(1)
@@ -205,18 +208,42 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         pmask = p < Ho * Wo
         ho = p // Wo
         wo = p - ho * Wo
-        if REPLICATE:
+        inside = pmask
+        if SPAD == 1:
             hh = tl.minimum(tl.maximum(ho - ph, 0), H - 1)
             ww = tl.minimum(tl.maximum(wo - pw, 0), W - 1)
+        elif SPAD == 2:
+            hh = ho - ph
+            ww = wo - pw
+            inside = pmask & (hh >= 0) & (hh < H) & (ww >= 0) & (ww < W)
+            hh = tl.minimum(tl.maximum(hh, 0), H - 1)
+            ww = tl.minimum(tl.maximum(ww, 0), W - 1)
+        elif SPAD == 3:
+            hh = ho - ph
+            hh = tl.where(hh < 0, -hh, hh)
+            hh = tl.where(hh >= H, 2 * (H - 1) - hh, hh)
+            ww = wo - pw
+            ww = tl.where(ww < 0, -ww, ww)
+            ww = tl.where(ww >= W, 2 * (W - 1) - ww, ww)
         else:
             hh = ho
             ww = wo
         c = tl.arange(0, BLOCK_C)
         cmask = c < C
         m = pmask[:, None] & cmask[None, :]
+        mi = inside[:, None] & cmask[None, :]
         out_off = ((b.to(tl.int64) * To + t_o) * (Ho * Wo) + p.to(tl.int64))[:, None] * C + c[
             None, :
         ]
+        # runtime tail count (0 = all stores masked): one compiled kernel
+        if not REPLICATE:
+            t_tail = t_o - (To - n_tail)
+            tail_off = ((b.to(tl.int64) * n_tail + t_tail) * (H * W) + (hh * W + ww).to(tl.int64))[
+                :, None
+            ] * C + c[None, :]
+            tail_m = mi & (
+                t_tail >= 0
+            )  # SPAD 0 / 2 only (the causal path): ``mi`` is then the interior
         if (not REPLICATE) and t_o < front:
             tc = t_o - (front - n_cache)
             if tc >= 0:
@@ -227,13 +254,19 @@ def _kernels() -> Optional[types.SimpleNamespace]:
                     + ww.to(tl.int64)[:, None] * cw
                     + c.to(tl.int64)[None, :] * cc
                 )
-                v = tl.load(cache_ptr + coff, mask = m, other = 0.0)
+                v = tl.load(cache_ptr + coff, mask = mi, other = 0.0)
                 tl.store(out_ptr + out_off, v.to(out_ptr.dtype.element_ty), mask = m)
+                tl.store(tail_ptr + tail_off, v.to(tail_ptr.dtype.element_ty), mask = tail_m)
             else:
                 tl.store(
                     out_ptr + out_off,
                     tl.zeros([BLOCK_P, BLOCK_C], out_ptr.dtype.element_ty),
                     mask = m,
+                )
+                tl.store(
+                    tail_ptr + tail_off,
+                    tl.zeros([BLOCK_P, BLOCK_C], tail_ptr.dtype.element_ty),
+                    mask = tail_m,
                 )
         else:
             t = tl.minimum(tl.maximum(t_o - front, 0), T - 1)
@@ -244,10 +277,10 @@ def _kernels() -> Optional[types.SimpleNamespace]:
                 + ww.to(tl.int64)[:, None] * sw
                 + c.to(tl.int64)[None, :] * sc
             )
-            v = tl.load(x_ptr + off, mask = m, other = 0.0).to(tl.float32)
+            v = tl.load(x_ptr + off, mask = mi, other = 0.0).to(tl.float32)
             if HAS_IN_BIAS:
                 v = v + tl.load(ib_ptr + c, mask = cmask, other = 0.0).to(tl.float32)[None, :]
-                v = tl.where(m, v, 0.0)
+                v = tl.where(mi, v, 0.0)
             if NORM:
                 ss = tl.sum(v * v, axis = 1)
                 if MEAN_SQ:
@@ -262,7 +295,11 @@ def _kernels() -> Optional[types.SimpleNamespace]:
                         v = v + tl.load(b_ptr + c, mask = cmask, other = 0.0).to(tl.float32)[None, :]
             if ACT:
                 v = v / (1.0 + tl.exp(-v))
+            if SPAD == 2:
+                v = tl.where(mi, v, 0.0)
             tl.store(out_ptr + out_off, v.to(out_ptr.dtype.element_ty), mask = m)
+            if not REPLICATE:
+                tl.store(tail_ptr + tail_off, v.to(tail_ptr.dtype.element_ty), mask = tail_m)
 
     @triton.jit(do_not_specialize = _SHAPE_ARGS["_bias_residual"])
     def _bias_residual(
@@ -413,8 +450,8 @@ def _kernels() -> Optional[types.SimpleNamespace]:
 
     @triton.jit(do_not_specialize = _SHAPE_ARGS["_up_nearest2x"])
     def _up_nearest2x(
-        x_ptr, out_ptr, C, T_o, H, W, xsb, xsc, xst, xsh, xsw,
-        INTERLEAVE: tl.constexpr, BLOCK_P: tl.constexpr, BLOCK_C: tl.constexpr  # INTERLEAVE wan time_conv channel interleave, BLOCK_P pixels per program, BLOCK_C channels per program
+        x_ptr, out_ptr, b_ptr, C, T_o, H, W, xsb, xsc, xst, xsh, xsw,
+        INTERLEAVE: tl.constexpr, BLOCK_P: tl.constexpr, BLOCK_C: tl.constexpr, HAS_BIAS: tl.constexpr  # INTERLEAVE wan time_conv channel interleave, BLOCK_P pixels per program, BLOCK_C channels per program, HAS_BIAS the producing conv's deferred bias
     ):  # fmt: skip
         # INTERLEAVE: x is Wan time_conv output (B, 2C, T_o/2, H, W); frame 2t+j takes channels [jC, (j+1)C).
         pid_p = tl.program_id(0)
@@ -438,8 +475,46 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         x_off = (b.to(tl.int64) * xsb + ti.to(tl.int64) * xst
                  + ((ho // 2).to(tl.int64) * xsh + (wo // 2).to(tl.int64) * xsw)[:, None] + ch.to(tl.int64)[None, :] * xsc)  # fmt: skip
         v = tl.load(x_ptr + x_off, mask = m, other = 0.0)
+        if HAS_BIAS:
+            v = (
+                v.to(tl.float32) + tl.load(b_ptr + ch, mask = cm, other = 0.0).to(tl.float32)[None, :]
+            ).to(out_ptr.dtype.element_ty)
         o_off = (bt.to(tl.int64) * (4 * H * W) + p.to(tl.int64))[:, None] * C + c[None, :]
         tl.store(out_ptr + o_off, v, mask = m)
+
+    @triton.jit(do_not_specialize = _SHAPE_ARGS["_rms_nchw"])
+    def _rms_nchw(
+        x_ptr, out_ptr, g_ptr, b_ptr, C, S, scale,
+        HAS_BIAS: tl.constexpr, ACT: tl.constexpr, BLOCK_S: tl.constexpr, BLOCK_C: tl.constexpr  # HAS_BIAS bias present, ACT apply silu, BLOCK_S pixels per program, BLOCK_C channels per loop step
+    ):  # fmt: skip
+        # Channel-first RMS norm on a contiguous (N, C, S) tensor, output in the same layout: two passes over C
+        # (sum of squares, then scale + SiLU), every load coalesced along the contiguous pixel axis; fp32 math.
+        s = tl.program_id(0) * BLOCK_S + tl.arange(0, BLOCK_S)
+        smask = s < S
+        base = tl.program_id(1).to(tl.int64) * C * S
+        acc = tl.zeros([BLOCK_S], dtype = tl.float32)
+        for c0 in range(0, C, BLOCK_C):
+            c = c0 + tl.arange(0, BLOCK_C)
+            off = base + c.to(tl.int64)[:, None] * S + s[None, :]
+            v = tl.load(x_ptr + off, mask = (c < C)[:, None] & smask[None, :], other = 0.0).to(
+                tl.float32
+            )
+            acc += tl.sum(v * v, axis = 0)
+        inv = scale / tl.maximum(
+            tl.sqrt(acc), 1e-12, propagate_nan = tl.PropagateNan.ALL
+        )  # F.normalize's clamp
+        for c0 in range(0, C, BLOCK_C):
+            c = c0 + tl.arange(0, BLOCK_C)
+            cm = c < C
+            m = cm[:, None] & smask[None, :]
+            off = base + c.to(tl.int64)[:, None] * S + s[None, :]
+            v = tl.load(x_ptr + off, mask = m, other = 0.0).to(tl.float32)
+            y = v * inv[None, :] * tl.load(g_ptr + c, mask = cm, other = 0.0).to(tl.float32)[:, None]
+            if HAS_BIAS:
+                y += tl.load(b_ptr + c, mask = cm, other = 0.0).to(tl.float32)[:, None]
+            if ACT:
+                y = y / (1.0 + tl.exp(-y))
+            tl.store(out_ptr + off, y.to(out_ptr.dtype.element_ty), mask = m)
 
     return types.SimpleNamespace(
         gn_partials = _gn_partials,
@@ -451,6 +526,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         softmax_rows = _softmax_rows,
         dup_up_add = _dup_up_add,
         up_nearest2x = _up_nearest2x,
+        rms_nchw = _rms_nchw,
     )
 
 
@@ -469,6 +545,247 @@ def runtime_ok() -> bool:
     if not torch.cuda.is_available() or is_rocm_torch(torch):
         return False
     return _triton_version_ok() and _toolchain_ok() and _kernels() is not None
+
+
+# ROCm runs only the layout-preserving RMS norm: MIOpen convs are slower on channels-last output.
+ROCM_ENV = "UNSLOTH_VAE_FUSED_ROCM"
+_ROCM_ARCHS = frozenset({"gfx1151"})
+_ROCM_VAES = frozenset({"AutoencoderKLQwenImage21", "AutoencoderKLQwenImage"})
+_ROCM_BLOCK_S = 128
+_ROCM_BLOCK_C = 16
+
+
+# Triton 3.7 miscompiles runtime-bounded loops on gfx1151 (triton#11378, fixed in 3.8).
+_ROCM_TRITON_MEASURED = ((3, 6), (3, 8))
+
+
+def _gfx_arch(torch: Any, index: Optional[int] = None) -> str:
+    try:
+        props = torch.cuda.get_device_properties(
+            torch.cuda.current_device() if index is None else index
+        )
+        return str(getattr(props, "gcnArchName", "") or "").split(":", 1)[0].strip().lower()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+@lru_cache(maxsize = 16)
+def _rocm_device_ok(index: int) -> bool:
+    """The operand's own card is a measured arch (a mixed-GPU host may hold others)."""
+    return _gfx_arch(_torch(), index) in _ROCM_ARCHS
+
+
+@lru_cache(maxsize = 1)
+def _rocm_triton_ok() -> bool:
+    try:
+        import re
+
+        import triton
+
+        m = re.match(r"(\d+)\.(\d+)", str(triton.__version__))
+        v = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+        return v == _ROCM_TRITON_MEASURED[0] or v >= _ROCM_TRITON_MEASURED[1]
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _diffusers_offload_hooked(module: Any) -> bool:
+    hooks = getattr(getattr(module, "_diffusers_hook", None), "hooks", None) or {}
+    return any("offload" in str(name) for name in hooks)
+
+
+def _has_offload_hook(module: Any) -> bool:
+    """Offload hooks own a forward slot or the weights' placement, so such a module stays stock."""
+    return any(
+        getattr(m, "_hf_hook", None) is not None or _diffusers_offload_hooked(m)
+        for m in module.modules()
+    )
+
+
+def _module_card(module: Any) -> Optional[int]:
+    """The CUDA / HIP card holding the module's first on-card parameter, or None (not placed yet)."""
+    try:
+        for p in module.parameters():
+            if p.is_cuda:
+                return p.device.index
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def rocm_runtime_ok(index: Optional[int] = None) -> bool:
+    if fused_vae_disabled() or os.environ.get(ROCM_ENV, "").strip().lower() in _FALSE:
+        return False
+    try:
+        import torch
+    except Exception:  # noqa: BLE001
+        return False
+    if (
+        not torch.cuda.is_available()
+        or not is_rocm_torch(torch)
+        or _gfx_arch(torch, index) not in _ROCM_ARCHS
+    ):
+        return False
+    return _rocm_triton_ok() and _toolchain_ok() and _kernels() is not None
+
+
+def _rms_nchw_fusable(x: Any, norm: Any) -> bool:
+    torch = _torch()
+    return (
+        x.is_cuda
+        and _rocm_device_ok(
+            x.device.index if x.device.index is not None else torch.cuda.current_device()
+        )
+        and _rms_nchw_shape_ok(x, norm)
+        # stock returns a differentiable result there; this kernel does not
+        and not (
+            torch.is_grad_enabled()
+            and (
+                x.requires_grad
+                or norm.gamma.requires_grad
+                or (isinstance(norm.bias, torch.Tensor) and norm.bias.requires_grad)
+            )
+        )
+    )
+
+
+def _channel_affine(t: Any, x: Any) -> bool:
+    return (
+        t.dim() == x.dim() - 1
+        and t.shape[0] == x.shape[1]
+        and t.numel() == x.shape[1]
+        and t.is_contiguous()  # the kernel reads gamma / bias at unit stride
+    )
+
+
+def _rms_nchw_shape_ok(x: Any, norm: Any) -> bool:
+    torch = _torch()
+    return (
+        x.dim() in (4, 5)
+        and x.is_contiguous()
+        and x.dtype in (torch.float16, torch.bfloat16, torch.float32)
+        and x.numel() > 0
+        and x.shape[1] <= _MAX_C
+        and norm is not None
+        and getattr(norm, "channel_first", False)
+        and not _is_pixel_norm(norm)
+        and _rms_params(norm) is not None
+        # same dtype and card as x: stock promotes mixed dtypes (bf16 x, fp32 gamma -> fp32 out)
+        and norm.gamma.dtype == x.dtype
+        and norm.gamma.device == x.device
+        # The kernel indexes by channel, so affine needs one element per channel; stock broadcasts other shapes.
+        and _channel_affine(norm.gamma, x)
+        and (
+            not isinstance(norm.bias, torch.Tensor)
+            or (
+                norm.bias.dtype == x.dtype
+                and norm.bias.device == x.device
+                and _channel_affine(norm.bias, x)
+            )
+        )
+    )
+
+
+def rms_norm_act_nchw(
+    x: Any,
+    norm: Any,
+    act: bool = True,
+) -> Any:
+    """Output keeps x's own contiguous layout; unsupported inputs run the stock module."""
+    if not _rms_nchw_fusable(x, norm):
+        _count("rocm_rms_stock")
+        y = type(norm).forward(norm, x)  # the class forward: this module's own is the patched one
+        return _torch().nn.functional.silu(y) if act else y
+    torch = _torch()
+    gamma, bias, has_bias, scale = _rms_params(norm)
+    n, c = x.shape[0], x.shape[1]
+    s = x.numel() // (n * c)
+    out = torch.empty_like(x)
+    grid = ((s + _ROCM_BLOCK_S - 1) // _ROCM_BLOCK_S, n)
+    with _on_card(x):
+        _kernels().rms_nchw[grid](
+            x, out, gamma, bias, c, s, scale,
+            HAS_BIAS = has_bias, ACT = bool(act), BLOCK_S = _ROCM_BLOCK_S, BLOCK_C = _ROCM_BLOCK_C, num_warps = 4,
+        )  # fmt: skip
+    _count("rocm_rms_act" if act else "rocm_rms")
+    return out
+
+
+def rocm_will_install(vae: Any) -> bool:
+    """The decoder's own card when it is placed (a mixed-GPU host may have another card current), else the current one."""
+    if vae is None or type(vae).__name__ not in _ROCM_VAES:
+        return False
+    dec = getattr(vae, "decoder", None) or vae
+    # whole-model CPU offload hooks the VAE root: its weights sit off-card until a call, so the card is unknown here
+    root_hooked = getattr(vae, "_hf_hook", None) is not None or _diffusers_offload_hooked(vae)
+    return not root_hooked and not _has_offload_hook(dec) and rocm_runtime_ok(_module_card(dec))
+
+
+def install_rocm(vae: Any, logger: Any = None) -> int:
+    """Decoder only; a block's SiLU is fused into its norms and becomes a pass-through."""
+    torch = _torch()
+    if not rocm_will_install(vae):
+        return 0
+    done = getattr(vae, "_unsloth_vae_fused_rocm", 0)
+    if done:
+        return done
+    dec = getattr(vae, "decoder", None)
+    if dec is None or _has_offload_hook(dec):
+        if dec is not None and logger is not None:
+            logger.info(
+                "diffusion.vae_fused: ROCm RMS norm pass skipped: the decoder is offload-hooked"
+            )
+        return 0
+    owners: dict = {}
+    for m in dec.modules():
+        a = getattr(m, "nonlinearity", None)
+        if isinstance(a, torch.nn.Module):
+            owners[id(a)] = owners.get(id(a), 0) + 1
+    fused = set()
+    n = 0
+
+    def patch(norm: Any, act: bool, label: str) -> None:
+        nonlocal n
+        stock = _stock_forward(norm)
+        _guard(
+            norm,
+            lambda x, _n = norm, _a = act: rms_norm_act_nchw(x, _n, _a),
+            (lambda x, _s = stock: torch.nn.functional.silu(_s(x))) if act else stock,
+            label,
+            logger,
+        )
+        fused.add(id(norm))
+        n += 1
+
+    for owner in [dec, *dec.modules()]:
+        names = (
+            ("norm1", "norm2") if hasattr(owner, "norm1") else ("norm_out",) if owner is dec else ()
+        )
+        norms = [getattr(owner, k, None) for k in names]
+        act = getattr(owner, "nonlinearity", None)
+        if (
+            not names
+            or not all(_is_rms(m) and id(m) not in fused for m in norms)
+            or type(act) is not torch.nn.SiLU
+            or owners.get(id(act)) != 1
+        ):
+            continue
+        for m in norms:
+            patch(m, True, "rocm RMS norm + SiLU")
+        act.forward = lambda x: x
+        act._unsloth_vae_fused = True
+    for m in dec.modules():
+        if _is_rms(m) and id(m) not in fused and getattr(m, "channel_first", False):
+            patch(m, False, "rocm RMS norm")
+    if n:
+        vae._unsloth_vae_fused_rocm = n
+        if logger is not None:
+            logger.info(
+                "diffusion.vae_fused: ROCm RMS norm pass on %d decoder norms of %s",
+                n,
+                type(vae).__name__,
+            )
+    return n
 
 
 def _as5d(x: Any) -> tuple:
@@ -523,7 +840,7 @@ _NO_SCOPE = contextlib.nullcontext()
 def _on_card(t: Any) -> Any:
     """Triton launches on the current device: a tensor on another card fails the launch."""
     torch = _torch()
-    if not t.is_cuda or torch.compiler.is_compiling():
+    if not t.is_cuda or _thread_compiling():
         return _NO_SCOPE
     index = t.device.index
     # same card (every single-card render): no device switch, ~1 us instead of ~4 us per launch
@@ -584,8 +901,7 @@ def group_norm_act(
     in_bias: Any = None,
     on_kernel: Any = None,
 ) -> Any:
-    """``silu?(group_norm(x + in_bias))`` for 3/4/5-D ``x``; channels-last output; 5-D stats span T like nn.GroupNorm.
-    ``on_kernel``: called once the Triton kernels completed for this call (not on a stock fallback)."""
+    """Channels-last output; on_kernel is called once the Triton kernels completed, not on a stock fallback."""
     torch = _torch()
     x, in_bias = _stock_in(x), _stock_in(in_bias)
     if not _gn_fusable(x, norm):
@@ -620,7 +936,7 @@ def group_norm_act(
             CPG = cpg, ACT = bool(act), HAS_IN_BIAS = in_bias is not None, BLOCK_P = block_p2, BLOCK_C = block_c,
             num_warps = 4,
         )  # fmt: skip
-    if on_kernel is not None and not torch.compiler.is_compiling():
+    if on_kernel is not None and not _thread_compiling():
         on_kernel()  # read by the structural calibration: only a completed Triton launch counts
     out = out.permute(0, 4, 1, 2, 3)  # B, C, T', H', W'
     shape = x.shape
@@ -698,35 +1014,48 @@ def rms_norm_act(
     in_bias: Any = None,
     replicate_pad: Optional[tuple] = None,
     back: int = 0,
+    zero_pad: Optional[tuple] = None,
+    reflect_pad: Optional[tuple] = None,
+    tail: int = 0,
 ) -> Any:
-    """``cat([cache or zeros] -> front frames, silu?(rms_norm(x + in_bias)))`` along T, one channels-last_3d tensor.
-
-    ``replicate_pad=(ph, pw)``: HunyuanVideo-1.5 replicate padding instead (``cache`` must be None); ``back`` repeats the
-    last frame (LTX-2)."""
+    """zero_pad writes the conv's halo here, so the conv must run unpadded; tail also returns the last n frames."""
     x, in_bias = _stock_in(x), _stock_in(in_bias)
     torch = _torch()
-    if replicate_pad is not None and cache is not None:
+    temporal_rep = replicate_pad is not None or reflect_pad is not None
+    if sum(p is not None for p in (replicate_pad, zero_pad, reflect_pad)) > 1:
+        raise ValueError("one spatial padding mode at a time")
+    if temporal_rep and cache is not None:
         raise ValueError("replicate padding takes no cache")
-    if back and replicate_pad is None:
+    if back and not temporal_rep:
         raise ValueError("back frames need replicate padding")
-    if not _rms_fusable(x, norm, cache):
-        y = rms_norm_reference(x, norm, act, in_bias)
-        if replicate_pad is not None:
-            import torch.nn.functional as F
+    if tail and temporal_rep:
+        raise ValueError("a compact tail is for the causal cache path")
+    b, c, t, h, w = x.shape if x.dim() == 5 else (0, 0, 0, 0, 0)
+    if not _rms_fusable(x, norm, cache) or (
+        reflect_pad is not None and (h <= reflect_pad[0] or w <= reflect_pad[1])
+    ):
+        import torch.nn.functional as F
 
-            ph, pw = replicate_pad
+        y = rms_norm_reference(x, norm, act, in_bias)
+        if temporal_rep:
+            ph, pw = replicate_pad if replicate_pad is not None else (0, 0)
             y = F.pad(y.float(), (pw, pw, ph, ph, front, back), mode = "replicate").to(y.dtype)
+            if reflect_pad is not None:
+                rh, rw = reflect_pad
+                y = F.pad(y, (rw, rw, rh, rh, 0, 0), mode = "reflect")
             return y.contiguous(memory_format = torch.channels_last_3d)
         if front:
-            import torch.nn.functional as F
-
             n_cache = 0
             if cache is not None:
                 cache = cache[:, :, -front:].to(y.dtype)
                 n_cache = cache.shape[2]
                 y = torch.cat([cache, y], dim = 2)
             y = F.pad(y, (0, 0, 0, 0, front - n_cache, 0))
-        return y.contiguous(memory_format = torch.channels_last_3d)
+        tail_t = y[:, :, -tail:].clone(memory_format = torch.channels_last_3d) if tail else None
+        if zero_pad is not None:
+            y = F.pad(y, (zero_pad[1], zero_pad[1], zero_pad[0], zero_pad[0], 0, 0))
+        y = y.contiguous(memory_format = torch.channels_last_3d)
+        return (y, tail_t) if tail else y
     k = _kernels()
     mean_sq = norm is not None and _is_pixel_norm(norm)
     if norm is not None and not mean_sq:
@@ -734,26 +1063,37 @@ def rms_norm_act(
     else:
         gamma, bias, has_bias, scale = x, x, False, 1.0
     eps = float(getattr(norm, "eps", 0.0) or 0.0) if mean_sq else 0.0
-    b, c, t, h, w = x.shape
-    ph, pw = replicate_pad if replicate_pad is not None else (0, 0)
+    if replicate_pad is not None:
+        (ph, pw), spad = replicate_pad, 1
+    elif zero_pad is not None:
+        (ph, pw), spad = zero_pad, 2
+    elif reflect_pad is not None:
+        (ph, pw), spad = reflect_pad, 3
+    else:
+        (ph, pw), spad = (0, 0), 0
     ho, wo = h + 2 * ph, w + 2 * pw
     to = t + front + back
     n_cache = 0 if cache is None else min(front, cache.shape[2])
     cache_t = x if cache is None else cache[:, :, cache.shape[2] - n_cache :]
     out = torch.empty((b, to, ho, wo, c), dtype = x.dtype, device = x.device)
+    n_tail = min(int(tail), to) if tail else 0
+    tail_buf = torch.empty((b, n_tail, h, w, c), dtype = x.dtype, device = x.device) if n_tail else out
     block_c = _next_pow2(c)
     block_p = max(1, min(128, 8192 // block_c))
     grid = ((ho * wo + block_p - 1) // block_p, b * to)
     with _on_card(x):
         k.rms_act[grid](
-            x, out, gamma, bias, in_bias if in_bias is not None else x, cache_t,
-            c, t, h, w, ho, wo, ph, pw, to, front, n_cache, scale, eps,
+            x, out, gamma, bias, in_bias if in_bias is not None else x, cache_t, tail_buf,
+            c, t, h, w, ho, wo, ph, pw, to, front, n_cache, n_tail, scale, eps,
             *x.stride(), *cache_t.stride(),
             NORM = norm is not None, ACT = bool(act), HAS_BIAS = has_bias, HAS_IN_BIAS = in_bias is not None,
-            REPLICATE = replicate_pad is not None, MEAN_SQ = mean_sq, BLOCK_P = block_p, BLOCK_C = block_c,
-            num_warps = 4 if block_c * block_p <= 4096 else 8,
+            REPLICATE = temporal_rep, MEAN_SQ = mean_sq, BLOCK_P = block_p, BLOCK_C = block_c,
+            SPAD = spad, num_warps = 4 if block_c * block_p <= 4096 else 8,
         )  # fmt: skip
-    return out.permute(0, 4, 1, 2, 3)
+    out = out.permute(0, 4, 1, 2, 3)
+    if tail:
+        return out, tail_buf.permute(0, 4, 1, 2, 3)
+    return out
 
 
 def _conv_kind(conv: Any) -> Optional[str]:
@@ -779,6 +1119,95 @@ def _conv_kind(conv: Any) -> Optional[str]:
     return None
 
 
+# Video causal-conv kill switches, read per call.
+CAUSAL_TAIL_ENV = "UNSLOTH_VAE_FUSED_CAUSAL_TAIL"
+PREPAD_ENV = "UNSLOTH_VAE_FUSED_PREPAD"
+T1_CONV2D_ENV = "UNSLOTH_VAE_FUSED_T1_CONV2D"
+LTX2_REFLECT_ENV = "UNSLOTH_VAE_FUSED_LTX2_REFLECT"
+BIAS_FOLD_ENV = "UNSLOTH_VAE_FUSED_BIAS_FOLD"
+LTX2_FRAME_CHUNK_ENV = "UNSLOTH_VAE_FUSED_LTX2_FRAME_CHUNK"
+# Memory-only levers (same math, shorter tensor lifetimes): on by default, "0" restores the old order.
+LTX2_EARLY_WRITEBACK_ENV = "UNSLOTH_VAE_FUSED_LTX2_EARLY_WRITEBACK"
+CLEAR_FAILED_FRAMES_ENV = "UNSLOTH_VAE_FUSED_CLEAR_FAILED_FRAMES"
+# Decode A/B (RTX PRO 6000 / A100): PREPAD and T1_CONV2D measured inside the A/A spread, so opt-in.
+_LEVER_DEFAULTS = {
+    CAUSAL_TAIL_ENV: True,
+    PREPAD_ENV: False,
+    T1_CONV2D_ENV: False,
+    LTX2_REFLECT_ENV: True,
+    BIAS_FOLD_ENV: True,
+    LTX2_FRAME_CHUNK_ENV: True,
+    LTX2_EARLY_WRITEBACK_ENV: True,
+    CLEAR_FAILED_FRAMES_ENV: True,
+}
+# Per-lever engagement counts (a silent fallback shows as 0).
+ENGAGED: dict = {}
+
+
+def lever_on(env: str) -> bool:
+    raw = os.environ.get(env, "").strip().lower()
+    if not raw:
+        return _LEVER_DEFAULTS.get(env, False)
+    return raw not in _FALSE
+
+
+def _count(name: str) -> None:
+    if not _thread_compiling():
+        ENGAGED[name] = ENGAGED.get(name, 0) + 1
+
+
+def conv_frames(
+    y: Any, weight: Any, bias: Any, stride: tuple, padding: tuple, dilation: tuple
+) -> Any:
+    """A temporal-kernel-1 conv3d as one conv2d over B*T channels-last frames, or None."""
+    import torch.nn.functional as F
+
+    if (
+        y.dim() != 5
+        or weight.dim() != 5
+        or weight.shape[2] != 1
+        or stride[0] != 1
+        or not _cl_contig(y)
+        or not lever_on(T1_CONV2D_ENV)
+    ):
+        return None
+    w4 = weight[:, :, 0]
+    if not w4.is_contiguous(memory_format = _torch().channels_last):
+        return None  # a strided weight view is re-laid-out by cuDNN on every call
+    b, c, t, h, w = y.shape
+    y4 = y.permute(0, 2, 1, 3, 4).reshape(b * t, c, h, w)
+    out = F.conv2d(y4, w4, bias, tuple(stride[1:]), tuple(padding[1:]), tuple(dilation[1:]))
+    _count("t1_conv2d")
+    return out.reshape(b, t, *out.shape[1:]).permute(0, 2, 1, 3, 4)
+
+
+def conv3d_t1(
+    conv: Any,
+    x: Any,
+    bias: Any = None,
+) -> Any:
+    """``F.conv3d(x, conv.weight, bias, conv.stride, conv.padding)``, as a frame-batched conv2d where it is one."""
+    import torch.nn.functional as F
+
+    out = conv_frames(x, conv.weight, bias, conv.stride, conv.padding, conv.dilation)
+    if out is None:
+        out = F.conv3d(x, conv.weight, bias, conv.stride, conv.padding, conv.dilation)
+    return out
+
+
+_WINO_ATTR = "_unsloth_wino_cuda"
+
+
+def _winograd_conv(conv: Any, p: Any, bias: Any) -> Any:
+    """``diffusion_vae_winograd.maybe_conv`` (None: run cuDNN); counted ``winograd`` when it ran."""
+    from . import diffusion_vae_winograd as wino
+
+    out = wino.maybe_conv(conv, p, bias)
+    if out is not None:
+        _count("winograd")
+    return out
+
+
 def causal_conv(
     conv: Any,
     x: Any,
@@ -789,21 +1218,16 @@ def causal_conv(
     in_bias: Any = None,
     with_bias: bool = True,
 ) -> tuple:
-    """Wan-lineage causal conv of ``silu?(rms?(x + in_bias))``; returns (out, new_cache).
-
-    ``new_cache`` is a compact copy so the cache never pins the whole input."""
+    """new_cache is a compact copy, so the cache never pins the whole input."""
     import torch.nn.functional as F
 
     kind = _conv_kind(conv)
     bias = conv.bias if with_bias else None
+    plain = norm is None and not act and in_bias is None
     if kind == "2d":  # Qwen-Image-2.1: the one-frame specialisation, never cached
         if cache is not None:
             raise ValueError("2D causal conv takes no cache")
-        y = (
-            x
-            if (norm is None and not act and in_bias is None)
-            else rms_norm_act(x, norm, act, in_bias = in_bias)
-        )
+        y = x if plain else rms_norm_act(x, norm, act, in_bias = in_bias)
         pw, _, ph, _ = conv._padding
         out = F.conv2d(y[:, :, 0], conv.weight, bias, conv.stride, (ph, pw), conv.dilation)
         return out.unsqueeze(2), None
@@ -813,13 +1237,22 @@ def causal_conv(
     kt = conv.kernel_size[0]
     spatial = (0, ph, pw)
     t = x.shape[2]
+    prepad = bool(ph or pw) and lever_on(PREPAD_ENV)
+    zero_pad = (ph, pw) if prepad else None
+    conv_pad = (0, 0, 0) if prepad else spatial
     if front == 0:
-        y = (
-            x
-            if (norm is None and not act and in_bias is None)
-            else rms_norm_act(x, norm, act, in_bias = in_bias)
+        if plain and not prepad:
+            y = x
+        else:
+            y = rms_norm_act(x, norm, act, in_bias = in_bias, zero_pad = zero_pad)
+        out = (
+            conv_frames(y, conv.weight, bias, conv.stride, conv_pad, conv.dilation)
+            if kt == 1
+            else None
         )
-        return F.conv3d(y, conv.weight, bias, conv.stride, spatial, conv.dilation), None
+        if out is None:
+            out = F.conv3d(y, conv.weight, bias, conv.stride, conv_pad, conv.dilation)
+        return out, None
     if (
         cache is None
         and t == 1
@@ -827,13 +1260,35 @@ def causal_conv(
         and conv.stride[0] == 1
         and conv.dilation[0] == 1
     ):
-        y = rms_norm_act(x, norm, act, in_bias = in_bias)
-        weight = conv.weight[:, :, -1:]
-        return F.conv3d(y, weight, bias, conv.stride, spatial, conv.dilation), y
-    p = rms_norm_act(x, norm, act, front = front, cache = cache, in_bias = in_bias)
-    out = F.conv3d(p, conv.weight, bias, conv.stride, spatial, conv.dilation)
+        # not conv2d: the strided last-tap slice measured 2.3x slower on Qwen-Image
+        y = rms_norm_act(x, norm, act, in_bias = in_bias)  # also the cache: stays unpadded
+        return F.conv3d(y, conv.weight[:, :, -1:], bias, conv.stride, spatial, conv.dilation), y
+    # Wan residual-block convs: the spatial Winograd conv where this card's race chose it (diffusion_vae_winograd)
+    wino = (
+        not _thread_compiling()
+        and norm is not None
+        and act
+        and not prepad
+        and getattr(conv, _WINO_ATTR, None) is not None
+        and conv_pad == (0, 1, 1)
+    )
+    if lever_on(CAUSAL_TAIL_ENV):
+        p, new_cache = rms_norm_act(
+            x, norm, act, front = front, cache = cache, in_bias = in_bias, zero_pad = zero_pad, tail = 2
+        )
+        _count("causal_tail")
+        out = _winograd_conv(conv, p, bias) if wino else None
+        if out is None:
+            out = F.conv3d(p, conv.weight, bias, conv.stride, conv_pad, conv.dilation)
+        return out, new_cache
+    p = rms_norm_act(x, norm, act, front = front, cache = cache, in_bias = in_bias, zero_pad = zero_pad)
+    out = _winograd_conv(conv, p, bias) if wino else None
+    if out is None:
+        out = F.conv3d(p, conv.weight, bias, conv.stride, conv_pad, conv.dilation)
     new_cache = p[:, :, -2:]
-    return out, (new_cache if p.shape[2] <= 2 else new_cache.clone())
+    if prepad:
+        new_cache = new_cache[:, :, :, ph : p.shape[3] - ph, pw : p.shape[4] - pw]
+    return out, (new_cache if (p.shape[2] <= 2 and not prepad) else new_cache.clone())
 
 
 # Single-head VAE attention: head_dim > 256 has no flash / cuDNN kernel, so two GEMMs + fp32 softmax beat SDPA.
@@ -859,14 +1314,20 @@ def single_head_attention(q: Any, k: Any, v: Any) -> Any:
     kt = k.transpose(1, 2)
     out = torch.empty((b, length, v.shape[-1]), dtype = v.dtype, device = v.device)
     kern = _kernels()
-    for i in range(0, length, rows):
-        scores = torch.bmm(q[:, i : i + rows], kt, out_dtype = torch.float32)
-        r = scores.shape[1]
-        probs = torch.empty((b, r, s_pad), dtype = v.dtype, device = v.device)
-        with _on_card(scores):
-            kern.softmax_rows[(b * r,)](scores, probs, s_len, s_pad, scale, BLOCK = 2048, num_warps = 8)
-        del scores
-        torch.bmm(probs, v, out = out[:, i : i + rows])
+    from .diffusion_speed import fp32_out_gemm_scope
+
+    # cuBLAS refuses the fp32-output QK^T under fp16 accumulation, so it is held off here.
+    with fp32_out_gemm_scope(q.dtype):
+        for i in range(0, length, rows):
+            scores = torch.bmm(q[:, i : i + rows], kt, out_dtype = torch.float32)
+            r = scores.shape[1]
+            probs = torch.empty((b, r, s_pad), dtype = v.dtype, device = v.device)
+            with _on_card(scores):
+                kern.softmax_rows[(b * r,)](
+                    scores, probs, s_len, s_pad, scale, BLOCK = 2048, num_warps = 8
+                )
+            del scores
+            torch.bmm(probs, v, out = out[:, i : i + rows])
     return out
 
 
@@ -1035,6 +1496,60 @@ def _is_oom(exc: BaseException) -> bool:
     return "out of memory" in str(exc).lower()
 
 
+# Fused passes read conv weights directly, skipping layerwise-cast hooks, so we cast around the call.
+STORAGE_CAST_ENV = "UNSLOTH_VAE_FUSED_STORAGE_CAST"
+
+
+def cast_hook_dtypes(module: Any) -> Optional[tuple]:
+    """(storage, compute) dtypes of a layerwise-cast hook on ``module`` itself, else None."""
+    registry = getattr(module, "_diffusers_hook", None)
+    for hook in (getattr(registry, "hooks", None) or {}).values():
+        storage = getattr(hook, "storage_dtype", None)
+        compute = getattr(hook, "compute_dtype", None)
+        if storage is not None and compute is not None and storage != compute:
+            return storage, compute
+    return None
+
+
+def _storage_cast_params(module: Any) -> list:
+    """(param, storage, compute) for each own parameter of a cast-hooked module under ``module``."""
+    out = []
+    for sub in module.modules():
+        dtypes = cast_hook_dtypes(sub)
+        if dtypes is not None:
+            out.extend((p, *dtypes) for p in sub.parameters(recurse = False))
+    return out
+
+
+def _with_storage_cast(module: Any, fast: Any) -> Any:
+    """``fast`` with every hooked parameter under ``module`` at its compute dtype for the call, restored after."""
+    found: list = []
+
+    def run(*args, **kwargs):
+        if found:
+            params = found[0]
+        elif _thread_compiling():
+            # Read, never cached, inside a trace: filling ``found`` fails the trace's guard, and the next call recompiles.
+            params = _storage_cast_params(module)
+        else:
+            found.append(_storage_cast_params(module))
+            params = found[0]
+        if not params or os.environ.get(STORAGE_CAST_ENV, "").strip().lower() in _FALSE:
+            return fast(*args, **kwargs)
+        stored = [(p, p.data, compute) for p, storage, compute in params if p.dtype == storage]
+        try:
+            for p, data, compute in stored:
+                p.data = data.to(compute)
+            if stored:
+                _count("storage_cast")
+            return fast(*args, **kwargs)
+        finally:
+            for p, data, _ in stored:
+                p.data = data
+
+    return run
+
+
 def _guard(
     module: Any,
     fast: Any,
@@ -1044,6 +1559,7 @@ def _guard(
     oom_stock: bool = False,
 ) -> None:
     """Falls back to stock for good once fast raises what stock does not; causal-cache state is restored before the stock retry; OOM retries stock once."""
+    fast = _with_storage_cast(module, fast)
 
     def forward(*args, **kwargs):
         if getattr(module, "_unsloth_vae_fused_failed", False):
@@ -1053,11 +1569,15 @@ def _guard(
         try:
             return fast(*args, **kwargs)
         except Exception as exc:  # noqa: BLE001
-            if isinstance(exc, FusedActivationRead):
+            if isinstance(exc, (FusedActivationRead, StopRequested)):
                 raise
             for a, saved in zip(lists, snap):
                 a[:] = saved
             if not _is_oom(exc):
+                if not _thread_compiling() and lever_on(CLEAR_FAILED_FRAMES_ENV):
+                    # free the failed call's exited-frame scratch before stock allocates
+                    import traceback
+                    traceback.clear_frames(exc.__traceback__)
                 out = stock(*args, **kwargs)
                 module._unsloth_vae_fused_failed = True
                 if logger is not None:
@@ -1118,6 +1638,53 @@ def _fast_resnet2d(block: Any) -> Any:
     return fast
 
 
+FUSED_UPSAMPLE_ENV = "UNSLOTH_VAE_FUSED_UPSAMPLE"
+
+
+def fused_upsample_disabled() -> bool:
+    return os.environ.get(FUSED_UPSAMPLE_ENV, "").strip().lower() in _FALSE
+
+
+def _upsample2d_fusable(up: Any) -> bool:
+    torch = _torch()
+    return (
+        type(up).__name__ == "Upsample2D"
+        and getattr(up, "use_conv", False)
+        and not getattr(up, "use_conv_transpose", False)
+        and getattr(up, "interpolate", True)
+        and getattr(up, "norm", None) is None
+        and getattr(up, "name", "conv") == "conv"
+        and isinstance(getattr(up, "conv", None), torch.nn.Conv2d)
+    )
+
+
+def _fast_upsample2d(up: Any) -> Any:
+    def fast(
+        hidden_states: Any,
+        output_size: Any = None,
+        *args: Any,
+        **kwargs: Any,
+    ) -> Any:
+        x = hidden_states
+        if (
+            output_size is not None
+            or args
+            or kwargs
+            or fused_upsample_disabled()
+            or not getattr(x, "is_cuda", False)
+            or x.dim() != 4
+            or x.dtype not in (_torch().float16, _torch().bfloat16, _torch().float32)
+            or x.shape[1] != up.channels
+            # interpolate keeps a contiguous map contiguous (fp32 VAEs): only a channels-last one takes the copy
+            or not x.is_contiguous(memory_format = _torch().channels_last)
+        ):
+            return _stock_forward(up)(hidden_states, output_size, *args, **kwargs)
+        y, _ = up_nearest2x(x.unsqueeze(2), False)
+        return up.conv(y)
+
+    return fast
+
+
 def _fast_norm(norm: Any, act: bool) -> Any:
     def fast(x: Any) -> Any:
         return group_norm_act(x, norm, act = act)
@@ -1163,6 +1730,15 @@ def install_group_norm_vae(
                     module, _fast_resnet2d(module), _stock_forward(module), "ResnetBlock2D", logger
                 )
                 n += 1
+            elif (
+                part_name == "decoder"
+                and not fused_upsample_disabled()
+                and _upsample2d_fusable(module)
+            ):
+                _guard(
+                    module, _fast_upsample2d(module), _stock_forward(module), "Upsample2D", logger
+                )
+                n += 1
         for module in part.modules():
             if (
                 isinstance(module, torch.nn.GroupNorm)
@@ -1180,8 +1756,7 @@ _STRUCTURAL_LAYER = "vae_fused_structural"
 
 
 def _restore_structural_decode(vae: Any) -> None:
-    """Remove the structural calibrator's ``_decode`` layer: exactly what it replaced comes back when it is outermost
-    (an instance-bound override included); under a later layer (the OOM retry) it becomes a pass-through."""
+    """Under a later layer (the OOM retry), the structural layer becomes a pass-through."""
     from . import decode_layers  # noqa: PLC0415
     decode_layers.unwrap(decode_layers.find(vae, "_decode", _STRUCTURAL_LAYER))
 
@@ -1192,6 +1767,7 @@ def uninstall(vae: Any) -> None:
     vae.__dict__.pop("_unsloth_vae_structural", None)
     vae.__dict__.pop("_unsloth_vae_fused_structural", None)
     vae.__dict__.pop("_unsloth_vae_fused_installed", None)
+    vae.__dict__.pop("_unsloth_vae_fused_rocm", None)
     vae.__dict__.pop("_unsloth_vae_fused_cl_weights", None)
     vae.__dict__.pop("_unsloth_vae_strips", None)
     for m in vae.modules():
@@ -1215,6 +1791,8 @@ def uninstall(vae: Any) -> None:
 
 
 _WAN_VAES = frozenset({"AutoencoderKLWan", "AutoencoderKLQwenImage", "AutoencoderKLQwenImage21"})
+# Edits and I2V follow their input latents, so fusing the encoder shifts their renders.
+_STOCK_ENCODER_VAES = frozenset({"AutoencoderKLQwenImage", "AutoencoderKLWan"})
 
 
 def _is_rms(norm: Any) -> bool:
@@ -1250,12 +1828,19 @@ def _fast_wan_resblock(block: Any) -> Any:
                 x, feat_cache, feat_idx if feat_idx is not None else [0], *args, **kwargs
             )
         sc = block.conv_shortcut
+        h_bias = None
         if isinstance(sc, _torch().nn.Identity):
             h = x
-        elif _conv_kind(sc) == "2d":
-            h = F.conv2d(x[:, :, 0], sc.weight, sc.bias, sc.stride, 0).unsqueeze(2)
         else:
-            h = F.conv3d(x, sc.weight, sc.bias, sc.stride)
+            # shortcut bias rides the residual add below, as in Wan's causal 3D shortcut
+            if sc.bias is not None and lever_on(BIAS_FOLD_ENV):
+                h_bias = sc.bias
+                _count("bias_fold")
+            b_sc = None if h_bias is not None else sc.bias
+            if _conv_kind(sc) == "2d":
+                h = F.conv2d(x[:, :, 0], sc.weight, b_sc, sc.stride, 0).unsqueeze(2)
+            else:
+                h = conv3d_t1(sc, x, b_sc)
         if feat_cache is not None:
             idx = feat_idx[0]
             out, new = causal_conv(
@@ -1281,7 +1866,7 @@ def _fast_wan_resblock(block: Any) -> Any:
                 in_bias = block.conv1.bias,
                 with_bias = False,
             )
-        return add_bias_residual(out, block.conv2.bias, h)
+        return add_bias_residual(out, block.conv2.bias, h, h_bias)
 
     return fast
 
@@ -1325,8 +1910,12 @@ def dup_up_add(out: Any, x: Any, dup: Any, first_chunk: bool) -> Any:
     return out
 
 
-def up_nearest2x(x: Any, interleave: bool) -> Any:
-    """Channels-last nearest 2x upsample; ``interleave`` also does Wan's time_conv frame interleave."""
+def up_nearest2x(
+    x: Any,
+    interleave: bool,
+    bias: Any = None,
+) -> Any:
+    """interleave also does Wan's time_conv frame interleave; bias is the producing conv's deferred bias."""
     torch = _torch()
     k = _kernels()
     b, c2, t, h, w = x.shape
@@ -1340,6 +1929,7 @@ def up_nearest2x(x: Any, interleave: bool) -> Any:
         k.up_nearest2x[grid](
             x,
             out,
+            bias if bias is not None else x,
             c,
             t_o,
             h,
@@ -1348,15 +1938,94 @@ def up_nearest2x(x: Any, interleave: bool) -> Any:
             INTERLEAVE = interleave,
             BLOCK_P = block_p,
             BLOCK_C = block_c,
+            HAS_BIAS = bias is not None,
             num_warps = 4,
         )
     return out.permute(0, 3, 1, 2), t_o
 
 
-def _fast_wan_resample(mod: Any) -> Any:
+def _wan_interleave_frames(y: Any, bias: Any = None) -> Any:
+    """Frame 2t+j = channels [jC, (j+1)C) of y[:, :, t]; bias is rounded once, as in up_nearest2x."""
+    torch = _torch()
+    b, c2, t, h, w = y.shape
+    c = c2 // 2
+    out = torch.empty((b, t, 2, h, w, c), dtype = y.dtype, device = y.device)
+    src = y.permute(0, 2, 3, 4, 1).unflatten(-1, (2, c)).permute(0, 1, 4, 2, 3, 5)
+    if bias is None:
+        out.copy_(src)
+    else:
+        torch.add(src, bias.view(2, 1, 1, c).to(y.dtype), out = out)
+    return out.view(b * t * 2, h, w, c).permute(0, 3, 1, 2)
+
+
+def _wan_folded_upsample(
+    conv: Any,
+    x: Any,
+    interleave: bool = False,
+    bias: Any = None,
+) -> Any:
+    """None means use the 2x path; the mutable fold cache would add guards under torch.compile."""
+    torch = _torch()
+    if _thread_compiling():
+        return None
+    if torch.is_grad_enabled() and (conv.weight.requires_grad or x.requires_grad):
+        return None
+    from . import diffusion_vae_strips as strips
+
+    b, c, t, h, w = x.shape
+    if interleave:
+        c, t = c // 2, 2 * t
+        probe = x[:, :c, 0]  # gates read only rank, dtype and device
+    else:
+        probe = frames = x.permute(0, 2, 1, 3, 4).reshape(b * t, c, h, w)
+    if not (
+        strips._fold_allowed()
+        and strips._fold_on(probe, conv)
+        and strips._fold_ok(conv, probe)
+        and strips.fold_finite(conv)
+    ):
+        return None
+    elems = conv.out_channels * 4 * h * w
+    full_max = strips._fold_full_max(probe)
+    full_max = strips.FOLD_FULL_MAX_ELEMS if full_max is None else full_max
+    if interleave:
+        frames = _wan_interleave_frames(x, bias)
+    _count("upsample_fold")
+    n = b * t
+    if n == 1 or n * elems <= full_max:
+        return strips._fold_upsample(conv, frames, conv.bias, full_max = full_max)
+    out = torch.empty(
+        (n, 2 * h, 2 * w, conv.out_channels), dtype = frames.dtype, device = frames.device
+    )
+    out = out.permute(0, 3, 1, 2)
+    for i in range(n):
+        out[i : i + 1].copy_(
+            strips._fold_upsample(conv, frames[i : i + 1], conv.bias, full_max = full_max)
+        )
+    return out
+
+
+def _wan_upsample_conv(
+    conv: Any,
+    y: Any,
+    interleave: bool = False,
+    t_bias: Any = None,
+) -> tuple:
+    """``conv(nearest_2x(frames of y))`` as (B*T', C', 2H, 2W), T'; shared by the decode and the fold race."""
     import torch.nn.functional as F
 
+    out = _wan_folded_upsample(conv, y, interleave, t_bias)
+    if out is not None:
+        return out, (2 if interleave else 1) * y.shape[2]
+    up, t_o = up_nearest2x(y, interleave, t_bias)
+    return F.conv2d(up, conv.weight, conv.bias, conv.stride, conv.padding), t_o
+
+
+def _fast_wan_resample(mod: Any) -> Any:
     conv = mod.resample[1]
+    # Qwen-Image-2.1's Conv2d time_conv: only the first chunk (which never runs it) is fast; later chunks stay stock.
+    time_2d = mod.mode == "upsample3d" and _conv_kind(getattr(mod, "time_conv", None)) == "2d"
+    stock = _stock_forward(mod)
 
     def fast(
         x: Any,
@@ -1365,8 +2034,11 @@ def _fast_wan_resample(mod: Any) -> Any:
     ) -> Any:
         if feat_idx is None:
             feat_idx = [0]
+        if time_2d and feat_cache is not None and feat_cache[feat_idx[0]] is not None:
+            return stock(x, feat_cache = feat_cache, feat_idx = feat_idx)
         b = x.shape[0]
         interleave = False
+        t_bias = None
         y = x
         if mod.mode == "upsample3d" and feat_cache is not None:
             idx = feat_idx[0]
@@ -1374,12 +2046,15 @@ def _fast_wan_resample(mod: Any) -> Any:
                 feat_cache[idx] = "Rep"
             else:
                 prev = None if isinstance(feat_cache[idx], str) else feat_cache[idx]
-                y, new = causal_conv(mod.time_conv, x, prev)
+                fold = lever_on(BIAS_FOLD_ENV) and mod.time_conv.bias is not None
+                y, new = causal_conv(mod.time_conv, x, prev, with_bias = not fold)
+                if fold:
+                    t_bias = mod.time_conv.bias
+                    _count("bias_fold")
                 feat_cache[idx] = new
                 interleave = True
             feat_idx[0] += 1
-        up, t_o = up_nearest2x(y, interleave)
-        out = F.conv2d(up, conv.weight, conv.bias, conv.stride, conv.padding)
+        out, t_o = _wan_upsample_conv(conv, y, interleave, t_bias)
         return out.view(b, t_o, out.shape[1], out.shape[2], out.shape[3]).permute(0, 2, 1, 3, 4)
 
     return fast
@@ -1396,7 +2071,9 @@ def _wan_resample_ok(mod: Any) -> bool:
         and seq[0].mode in ("nearest", "nearest-exact")
         and tuple(float(f) for f in (seq[0].scale_factor or ())) == (2.0, 2.0)
         and isinstance(seq[1], torch.nn.Conv2d)
-        and (mod.mode == "upsample2d" or _conv_kind(getattr(mod, "time_conv", None)) == "3d")
+        and (
+            mod.mode == "upsample2d" or _conv_kind(getattr(mod, "time_conv", None)) in ("3d", "2d")
+        )
     )
 
 
@@ -1458,8 +2135,8 @@ def install_wan_vae(
             act._unsloth_vae_fused = True
             n += 1
         for module in part.modules():
-            if "forward" in module.__dict__:
-                continue  # already patched (by us or another speed path)
+            if "forward" in module.__dict__ and not getattr(module, "_unsloth_vae_noclone", False):
+                continue  # already patched (by us or another speed path); the clone-free block is replaced
             name = type(module).__name__
             if name.endswith("ResidualBlock") and _wan_resblock_fusable(module):
                 _guard(
@@ -1550,7 +2227,9 @@ def _tile_batch_cap(vae: Any, z: Any) -> int:
     try:
         from .diffusion_memory import user_budget_reserve_bytes
 
-        free, total = _torch().cuda.mem_get_info(z.device)
+        from .rocm_card_room import mem_get_info
+
+        free, total = mem_get_info(z.device)
         free = max(0, int(free) - user_budget_reserve_bytes(z.device, total))
         norm_out = getattr(getattr(vae, "decoder", None), "norm_out", None)
         c_last = int(norm_out.gamma.numel()) if norm_out is not None else 128
@@ -1599,6 +2278,138 @@ def _accepts_first_chunk(decoder: Any) -> bool:
         return False
 
 
+def _cat_format(t: Any) -> Any:
+    """The memory format ``torch.cat`` gives a result built from tensors laid out like ``t``."""
+    torch = _torch()
+    if (
+        t.dim() == 5
+        and not t.is_contiguous()
+        and t.is_contiguous(memory_format = torch.channels_last_3d)
+    ):
+        return torch.channels_last_3d
+    return torch.contiguous_format
+
+
+class _FrameSink:
+    """Avoids holding every frame and the result at once; a chunk of another size falls back to torch.cat."""
+
+    def __init__(self, chunks: int) -> None:
+        self.chunks = chunks
+        self.parts: list = []
+        self.buf = None
+        self.filled = 0
+        self.step = 0
+
+    def add(self, frame: Any) -> None:
+        torch = _torch()
+        if self.buf is None and len(self.parts) == 1 and self.chunks > 2:
+            first = self.parts[0]
+            shape = list(first.shape)
+            if (
+                frame.dim() == first.dim() == 5
+                and frame.dtype == first.dtype
+                and frame.device == first.device
+                and list(frame.shape[:2]) == shape[:2]
+                and list(frame.shape[3:]) == shape[3:]
+            ):
+                self.step = frame.shape[2]
+                shape[2] = first.shape[2] + self.step * (self.chunks - 1)
+                self.buf = torch.empty(
+                    shape, dtype = first.dtype, device = first.device, memory_format = _cat_format(first)
+                )
+                self.buf[:, :, : first.shape[2]].copy_(first)
+                self.filled = first.shape[2]
+                self.parts = []
+        if self.buf is not None and not self.parts:
+            end = self.filled + frame.shape[2]
+            if (
+                frame.shape[2] == self.step
+                and end <= self.buf.shape[2]
+                and frame.dtype == self.buf.dtype
+                and frame.shape[:2] == self.buf.shape[:2]
+                and frame.shape[3:] == self.buf.shape[3:]
+            ):
+                self.buf[:, :, self.filled : end].copy_(frame)
+                self.filled = end
+                return
+            # an unexpected chunk size: the written prefix and the rest are concatenated as before
+            self.parts = [self.buf[:, :, : self.filled]]
+        self.parts.append(frame)
+
+    def result(self) -> Any:
+        torch = _torch()
+        if self.buf is not None and not self.parts:
+            return self.buf if self.filled == self.buf.shape[2] else self.buf[:, :, : self.filled]
+        out = torch.cat(self.parts, dim = 2)
+        self.parts = []
+        self.buf = None
+        return out
+
+
+def _assemble_tiles(
+    rows: list,
+    blend_h: int,
+    blend_w: int,
+    out_sh: int,
+    out_sw: int,
+    sample_height: int,
+    sample_width: int,
+    patch: Optional[int],
+    stock_blend: Any = None,
+) -> Any:
+    """Must match stock tiled_decode bit for bit: blend against the already blended upper and left tiles."""
+    torch = _torch()
+    p = int(patch) if patch is not None else 1
+    first = rows[0][0]
+    # crop extents, as stock's tile[:, :, :, :out_sh, :out_sw]
+    hs = [min(r[0].shape[-2], out_sh) for r in rows]
+    ws = [min(t.shape[-1], out_sw) for t in rows[0]]
+    full_h, full_w = min(sum(hs), sample_height), min(sum(ws), sample_width)
+    b, c, f = first.shape[0], first.shape[1], first.shape[2]
+    if p > 1:
+        shape = (b, c // (p * p), f, full_h * p, full_w * p)
+    else:
+        shape = (b, c, f, full_h, full_w)
+    # stock's unpatchify ends in .contiguous(); without a patch the layout is the cat's
+    fmt = torch.contiguous_format if p > 1 else _cat_format(first)
+    out = torch.empty(shape, dtype = first.dtype, device = first.device, memory_format = fmt)
+    y = 0
+    for ri, row in enumerate(rows):
+        x = 0
+        for ci, tile in enumerate(row):
+            if ri > 0:
+                tile = (
+                    stock_blend.blend_v(rows[ri - 1][ci], tile, blend_h)
+                    if stock_blend is not None
+                    else blend_seam(rows[ri - 1][ci], tile, blend_h, -2)
+                )
+            if ci > 0:
+                tile = (
+                    stock_blend.blend_h(row[ci - 1], tile, blend_w)
+                    if stock_blend is not None
+                    else blend_seam(row[ci - 1], tile, blend_w, -1)
+                )
+            row[ci] = tile
+            th = min(hs[ri], full_h - y)
+            tw = min(min(tile.shape[-1], out_sw), full_w - x)
+            if th > 0 and tw > 0:
+                crop = tile[:, :, :, :th, :tw]
+                if p > 1:
+                    from diffusers.models.autoencoders.autoencoder_kl_wan import unpatchify
+                    out[:, :, :, y * p : (y + th) * p, x * p : (x + tw) * p].copy_(
+                        unpatchify(crop, patch_size = p)
+                    )
+                else:
+                    out[:, :, :, y : y + th, x : x + tw].copy_(crop)
+            x += min(tile.shape[-1], out_sw)
+        if ri > 0:
+            rows[ri - 1] = (
+                None  # its bottom band is no longer read: free it (and its batch, once all views go)
+            )
+        y += hs[ri]
+    return out
+
+
 def _wan_batched_tiled_decode(
     self: Any,
     z: Any,
@@ -1637,50 +2448,141 @@ def _wan_batched_tiled_decode(
     def decode_tiles(chunk: list) -> Any:
         zt = torch.cat([z[:, :, :, i : i + tmh, j : j + tmw] for i, j in chunk], 0)
         self.clear_cache()
-        frames = []
+        frames = _FrameSink(num_frames)
         for k in range(num_frames):
             self._conv_idx = [0]
             tile = self.post_quant_conv(zt[:, :, k : k + 1])
             kw = {"first_chunk": k == 0} if first_chunk else {}
-            frames.append(
-                self.decoder(tile, feat_cache = self._feat_map, feat_idx = self._conv_idx, **kw)
-            )
-        return torch.cat(frames, dim = 2)
+            frames.add(self.decoder(tile, feat_cache = self._feat_map, feat_idx = self._conv_idx, **kw))
+            del tile
+        return frames.result()
 
-    for members in groups.values():
-        s = 0
-        while s < len(members):
-            chunk = members[s : s + cap]
-            try:
-                out = decode_tiles(chunk)
-            except Exception as exc:  # noqa: BLE001
-                if len(chunk) == 1 or not _is_oom(exc):
-                    raise
-                self.clear_cache()
-                torch.cuda.empty_cache()
-                cap = 1
-                continue
-            for n, key in enumerate(chunk):
-                tiles[key] = out[n : n + 1]
-            s += len(chunk)
-    self.clear_cache()
-    rows = [[tiles[(i, j)] for j in cols_j] for i in rows_i]
-    result_rows = []
-    for ri, row in enumerate(rows):
-        result_row = []
-        for ci, tile in enumerate(row):
-            if ri > 0:
-                tile = blend_seam(rows[ri - 1][ci], tile, blend_h, -2)
-            if ci > 0:
-                tile = blend_seam(row[ci - 1], tile, blend_w, -1)
-            result_row.append(tile[:, :, :, :out_sh, :out_sw])
-        result_rows.append(torch.cat(result_row, dim = -1))
-    dec = torch.cat(result_rows, dim = 3)[:, :, :, :sample_height, :sample_width]
+    try:
+        for members in groups.values():
+            s = 0
+            while s < len(members):
+                chunk = members[s : s + cap]
+                try:
+                    out = decode_tiles(chunk)
+                except Exception as exc:  # noqa: BLE001
+                    if len(chunk) == 1 or not _is_oom(exc):
+                        raise
+                    self.clear_cache()
+                    torch.cuda.empty_cache()
+                    cap = 1
+                    continue
+                for n, key in enumerate(chunk):
+                    tiles[key] = out[n : n + 1]
+                del out
+                s += len(chunk)
+    finally:
+        # also on an error: the resident VAE would hold the causal cache until the next decode
+        self.clear_cache()
+    rows = [[tiles.pop((i, j)) for j in cols_j] for i in rows_i]
+    dec = _assemble_tiles(
+        rows, blend_h, blend_w, out_sh, out_sw, sample_height, sample_width, patch
+    )
+    if clamp:  # as stock tiled_decode: Wan and Qwen-Image-2.1 clamp, Qwen-Image does not
+        dec.clamp_(min = -1.0, max = 1.0)  # dec is this decode's own buffer: in place, one copy less
+    if not return_dict:
+        return (dec,)
+    return DecoderOutput(sample = dec)
+
+
+def wan_pair_decode_ok(vae: Any) -> bool:
+    try:
+        from diffusers.models.autoencoders.autoencoder_kl_wan import AutoencoderKLWan
+    except Exception:  # noqa: BLE001
+        return False
+    return (
+        isinstance(vae, AutoencoderKLWan)
+        and getattr(type(vae), "_decode", None) is AutoencoderKLWan._decode
+        and callable(getattr(vae, "clear_cache", None))
+        and getattr(vae, "decoder", None) is not None
+        and _accepts_first_chunk(vae.decoder)
+    )
+
+
+def wan_paired_decode(
+    vae: Any,
+    z: Any,
+    return_dict: bool = True,
+    frames_per_call: int = 2,
+) -> Any:
+    """:func:`_wan_paired_decode`; any error drops the causal cache, which the resident VAE would hold (GiBs) otherwise."""
+    try:
+        return _wan_paired_decode(vae, z, return_dict, frames_per_call)
+    except BaseException:
+        _clear_decoder_cache(vae)
+        raise
+
+
+def _wan_paired_decode(vae: Any, z: Any, return_dict: bool, frames_per_call: int) -> Any:
+    """The first call stays one frame: the temporal upsamplers mark their first call and skip its time conv."""
+    torch = _torch()
+    from diffusers.models.autoencoders.vae import DecoderOutput
+
+    num_frame = int(z.shape[2])
+    step = max(1, int(frames_per_call))
+    vae.clear_cache()
+    x = vae.post_quant_conv(z)
+    buf = None
+    parts: list = []
+    filled = 0
+    rate = 0
+    start = 0
+    while start < num_frame:
+        end = 1 if start == 0 else min(num_frame, start + step)
+        vae._conv_idx = [0]
+        kw = {"first_chunk": True} if start == 0 else {}
+        out = vae.decoder(
+            x[:, :, start:end], feat_cache = vae._feat_map, feat_idx = vae._conv_idx, **kw
+        )
+        n = end - start
+        if buf is None and parts and start == 1 and out.shape[2] % n == 0:
+            first = parts[0]
+            rate = out.shape[2] // n
+            shape = list(first.shape)
+            shape[2] = first.shape[2] + rate * (num_frame - 1)
+            if (
+                out.dim() == first.dim() == 5
+                and out.dtype == first.dtype
+                and list(out.shape[:2]) == shape[:2]
+                and list(out.shape[3:]) == shape[3:]
+            ):
+                buf = torch.empty(
+                    shape, dtype = first.dtype, device = first.device, memory_format = _cat_format(first)
+                )
+                buf[:, :, : first.shape[2]].copy_(first)
+                filled = first.shape[2]
+                parts = []
+        if (
+            buf is not None
+            and not parts
+            and out.shape[2] == rate * n
+            and filled + out.shape[2] <= buf.shape[2]
+        ):
+            buf[:, :, filled : filled + out.shape[2]].copy_(out)
+            filled += out.shape[2]
+        else:
+            if buf is not None and not parts:
+                parts = [
+                    buf[:, :, :filled]
+                ]  # an unexpected chunk: concatenate as stock from here on
+            parts.append(out)
+        del out
+        start = end
+    if parts:
+        dec = torch.cat(parts, dim = 2)
+    else:
+        dec = buf if filled == buf.shape[2] else buf[:, :, :filled]
+    del parts, buf, x
+    patch = getattr(vae.config, "patch_size", None)
     if patch is not None:
         from diffusers.models.autoencoders.autoencoder_kl_wan import unpatchify
         dec = unpatchify(dec, patch_size = patch)
-    if clamp:  # as stock tiled_decode: Wan and Qwen-Image-2.1 clamp, Qwen-Image does not
-        dec = torch.clamp(dec, min = -1.0, max = 1.0)
+    dec.clamp_(min = -1.0, max = 1.0)
+    vae.clear_cache()
     if not return_dict:
         return (dec,)
     return DecoderOutput(sample = dec)
@@ -1718,6 +2620,8 @@ def install_wan_tile_batch(vae: Any, logger: Any = None) -> bool:
             return stock(z, return_dict = return_dict)
         try:
             return _wan_batched_tiled_decode(vae, z, return_dict, clamp)
+        except StopRequested:
+            raise
         except Exception as exc:  # noqa: BLE001
             if _is_oom(exc):
                 raise
@@ -1803,8 +2707,9 @@ def _fast_hv_resnet(block: Any) -> Any:
             with_bias = False,
         )
         sc = block.conv_shortcut
-        res = x if sc is None else F.conv3d(x, sc.weight, sc.bias, sc.stride, sc.padding)
-        return add_bias_residual(h, block.conv2.conv.bias, res)
+        fold = sc is not None and sc.bias is not None and lever_on(BIAS_FOLD_ENV)
+        res = x if sc is None else conv3d_t1(sc, x, None if fold else sc.bias)
+        return add_bias_residual(h, block.conv2.conv.bias, res, sc.bias if fold else None)
 
     return fast
 
@@ -1943,12 +2848,122 @@ def _ltx_conv_ok(conv: Any) -> bool:
     inner = getattr(conv, "conv", None)
     return (
         isinstance(inner, torch.nn.Conv3d)
-        and inner.padding_mode == "zeros"
+        and (
+            inner.padding_mode == "zeros"
+            or (inner.padding_mode == "reflect" and lever_on(LTX2_REFLECT_ENV))
+        )
         and inner.padding[0] == 0
         and inner.stride[0] == 1
         and inner.dilation[0] == 1
         and len(getattr(conv, "kernel_size", ())) == 3
         and conv.kernel_size[0] % 2 == 1
+    )
+
+
+def _ltx_conv_frames(
+    conv: Any,
+    x: Any,
+    causal: bool,
+    start: int,
+    stop: int,
+    norm: Any,
+    act: bool,
+    in_bias: Any,
+    bias: Any,
+    pending: Any = None,
+) -> Any:
+    import torch.nn.functional as F
+
+    dest = x
+    kt = conv.kernel_size[0]
+    front, back = (kt - 1, 0) if causal else ((kt - 1) // 2, (kt - 1) // 2)
+    t = int(x.shape[2])
+    lo, hi = start - front, stop + back
+    if lo > 0 or hi < t:
+        x = x[:, :, max(lo, 0) : min(hi, t)]
+    front, back = max(0, -lo), max(0, hi - t)
+    inner = conv.conv
+    conv_pad = inner.padding
+    if inner.padding_mode == "reflect":
+        y = rms_norm_act(
+            x, norm, act, front = front, back = back, in_bias = in_bias,
+            reflect_pad = (inner.padding[1], inner.padding[2]),
+        )  # fmt: skip
+        conv_pad = (0, 0, 0)
+        _count("ltx2_reflect")
+    elif kt == 1 and norm is None and not act and in_bias is None:
+        y = x
+    else:
+        y = rms_norm_act(
+            x, norm, act, front = front, back = back, in_bias = in_bias, replicate_pad = (0, 0)
+        )
+    if pending:
+        # safe: the halo was already read into the fresh norm/act buffer y on this stream
+        dest[:, :, pending[0] : start].copy_(pending[1])
+        pending.clear()
+        _count("ltx2_early_writeback")
+    out = (
+        conv_frames(y, inner.weight, bias, inner.stride, conv_pad, inner.dilation)
+        if kt == 1
+        else None
+    )
+    if out is None and kt == 3:
+        from .diffusion_vae_winograd import ltx2_conv
+        out = ltx2_conv(inner, y, bias, conv_pad, norm is not None and act)
+        if out is not None:
+            _count("ltx2_winograd")
+    if out is None:
+        out = F.conv3d(y, inner.weight, bias, inner.stride, conv_pad, inner.dilation)
+    return out
+
+
+LTX2_CHUNK_MIB_ENV = "UNSLOTH_VAE_FUSED_LTX2_CHUNK_MIB"
+_LTX2_CHUNK_MIB = 128
+
+
+def ltx_chunk_budget_mib() -> float:
+    try:
+        return float(os.environ.get(LTX2_CHUNK_MIB_ENV) or _LTX2_CHUNK_MIB)
+    except ValueError:
+        return float(_LTX2_CHUNK_MIB)
+
+
+_LTX_RETRY = threading.local()
+
+
+@contextlib.contextmanager
+def ltx_minimum_chunks():
+    """One eager retry on this thread only. Leave the configured budget and admission prices alone."""
+    prior = getattr(_LTX_RETRY, "minimum", False)
+    _LTX_RETRY.minimum = True
+    try:
+        yield
+    finally:
+        _LTX_RETRY.minimum = prior
+
+
+def ltx_chunk_frames(x: Any, kt: int) -> int:
+    t = int(x.shape[2])
+    if kt < 2 or not lever_on(LTX2_FRAME_CHUNK_ENV) or _torch().is_grad_enabled():
+        return t
+    if not _thread_compiling() and getattr(_LTX_RETRY, "minimum", False):
+        return kt
+    budget = ltx_chunk_budget_mib()
+    per_frame = (
+        int(x.shape[0]) * int(x.shape[1]) * int(x.shape[3]) * int(x.shape[4]) * x.element_size()
+    )
+    # never below kt: the in-place resnet needs a chunk's halo to stay within the previous chunk
+    return max(kt, int(budget * 2**20) // max(1, per_frame))
+
+
+def _frames_like(chunk: Any, frames: int) -> Any:
+    torch = _torch()
+    fmt = torch.channels_last_3d if _cl_contig(chunk) else torch.contiguous_format
+    return torch.empty(
+        (chunk.shape[0], chunk.shape[1], frames, *chunk.shape[3:]),
+        dtype = chunk.dtype,
+        device = chunk.device,
+        memory_format = fmt,
     )
 
 
@@ -1962,26 +2977,50 @@ def ltx_conv(
     in_bias: Any = None,
     with_bias: bool = True,
 ) -> Any:
-    """``LTX2VideoCausalConv3d.forward`` over ``silu?(pixel_norm?(x + in_bias))``, pad + norm + act in one pass."""
-    import torch.nn.functional as F
+    bias = conv.conv.bias if with_bias else None
+    t = int(x.shape[2])
+    step = ltx_chunk_frames(x, conv.kernel_size[0])
+    if step >= t:
+        return _ltx_conv_frames(conv, x, causal, 0, t, norm, act, in_bias, bias)
+    out = None
+    for start in range(0, t, step):
+        stop = min(t, start + step)
+        chunk = _ltx_conv_frames(conv, x, causal, start, stop, norm, act, in_bias, bias)
+        if out is None:
+            out = _frames_like(chunk, t)
+        out[:, :, start:stop].copy_(chunk)
+        del chunk
+    _count("ltx2_frame_chunk")
+    return out
 
-    kt = conv.kernel_size[0]
-    front, back = (kt - 1, 0) if causal else ((kt - 1) // 2, (kt - 1) // 2)
-    inner = conv.conv
-    if kt == 1 and norm is None and not act and in_bias is None:
-        y = x
-    else:
-        y = rms_norm_act(
-            x, norm, act, front = front, back = back, in_bias = in_bias, replicate_pad = (0, 0)
+
+def _ltx_conv2_residual_into(block: Any, h: Any, inputs: Any, causal: bool, step: int) -> Any:
+    """Writes ``h`` back one chunk late, after the next chunk has read its halo (needs ``step >= kt``)."""
+    conv = block.conv2
+    t = int(h.shape[2])
+    early = not _thread_compiling() and lever_on(LTX2_EARLY_WRITEBACK_ENV)
+    pending = None
+    for start in range(0, t, step):
+        stop = min(t, start + step)
+        chunk = _ltx_conv_frames(
+            conv,
+            h,
+            causal,
+            start,
+            stop,
+            block.norm2,
+            True,
+            block.conv1.conv.bias,
+            None,
+            pending = pending if early else None,
         )
-    return F.conv3d(
-        y,
-        inner.weight,
-        inner.bias if with_bias else None,
-        inner.stride,
-        inner.padding,
-        inner.dilation,
-    )
+        if pending:
+            h[:, :, pending[0] : start].copy_(pending[1])
+        pending = [start, add_bias_residual(chunk, conv.conv.bias, inputs[:, :, start:stop])]
+        del chunk
+    h[:, :, pending[0] :].copy_(pending[1])
+    _count("ltx2_resnet_in_place")
+    return h
 
 
 def _ltx_resnet_ok(block: Any) -> bool:
@@ -2009,6 +3048,14 @@ def _fast_ltx_resnet(block: Any) -> Any:
         if block.training and block.dropout.p:
             return _stock_forward(block)(inputs, temb, generator, causal = causal)
         h = ltx_conv(block.conv1, inputs, causal, norm = block.norm1, act = True, with_bias = False)
+        step = ltx_chunk_frames(h, block.conv2.kernel_size[0])
+        if (
+            step < h.shape[2]
+            and block.norm3 is None
+            and block.conv_shortcut is None
+            and h.shape == inputs.shape
+        ):
+            return _ltx_conv2_residual_into(block, h, inputs, causal, step)
         h = ltx_conv(
             block.conv2,
             h,
@@ -2021,10 +3068,13 @@ def _fast_ltx_resnet(block: Any) -> Any:
         res = inputs
         if block.norm3 is not None:
             res = block.norm3(res.movedim(1, -1)).movedim(-1, 1)
+        res_bias = None
         if block.conv_shortcut is not None:
             sc = block.conv_shortcut
-            res = F.conv3d(res, sc.weight, sc.bias, sc.stride, sc.padding)
-        return add_bias_residual(h, block.conv2.conv.bias, res)
+            fold = sc.bias is not None and lever_on(BIAS_FOLD_ENV)
+            res = conv3d_t1(sc, res, None if fold else sc.bias)
+            res_bias = sc.bias if fold else None
+        return add_bias_residual(h, block.conv2.conv.bias, res, res_bias)
 
     return fast
 
@@ -2032,6 +3082,62 @@ def _fast_ltx_resnet(block: Any) -> Any:
 def _fast_ltx_conv(conv: Any) -> Any:
     def fast(hidden_states: Any, causal: bool = True) -> Any:
         return ltx_conv(conv, hidden_states, causal)
+
+    return fast
+
+
+def _ltx_upsampler_ok(up: Any) -> bool:
+    return (
+        type(up).__name__ == "LTX2VideoUpsampler3d"
+        and not getattr(up, "residual", True)
+        and len(getattr(up, "stride", ())) == 3
+        and _ltx_conv_ok(getattr(up, "conv", None))
+    )
+
+
+def _fast_ltx_upsampler(up: Any) -> Any:
+    """Depth-to-space each chunk into the result; stock holds the conv output and its copy at once."""
+
+    def fast(hidden_states: Any, causal: bool = True) -> Any:
+        x = hidden_states
+        b, _, t, height, width = (int(v) for v in x.shape)
+        step = ltx_chunk_frames(x, up.conv.kernel_size[0])
+        # The chunks read the child conv's weights directly, so a hooked child needs the stock call.
+        if (
+            step >= t
+            or _global_module_hooks()
+            or _has_user_hooks(up.conv)
+            or _has_user_hooks(up.conv.conv)
+        ):
+            return _stock_forward(up)(x, causal = causal)
+        s0, s1, s2 = up.stride
+        out = None
+        for start in range(0, t, step):
+            stop = min(t, start + step)
+            n = stop - start
+            chunk = _ltx_conv_frames(
+                up.conv, x, causal, start, stop, None, False, None, up.conv.conv.bias
+            )
+            if out is None:
+                torch = _torch()
+                out = torch.empty(
+                    (b, chunk.shape[1] // (s0 * s1 * s2), t * s0, height * s1, width * s2),
+                    dtype = chunk.dtype,
+                    device = chunk.device,
+                    memory_format = torch.channels_last_3d
+                    if _cl_contig(chunk)
+                    else torch.contiguous_format,
+                )
+            src = chunk.reshape(b, -1, s0, s1, s2, n, height, width).permute(0, 1, 5, 2, 6, 3, 7, 4)
+            dst = (
+                out[:, :, start * s0 : stop * s0]
+                .unflatten(4, (width, s2))
+                .unflatten(3, (height, s1))
+            )
+            dst.unflatten(2, (n, s0)).copy_(src)
+            del chunk, src, dst
+        _count("ltx2_upsample_chunk")
+        return out[:, :, s0 - 1 :]
 
     return fast
 
@@ -2046,11 +3152,83 @@ def _fast_pixel_norm_act(norm: Any) -> Any:
 
 
 def _ltx2_convs_fusable(vae: Any) -> bool:
-    """LTX-2's reflect-padded decoder fuses no conv: norm_out alone decoded 0.97-0.98x (L4 / A100 / RTX PRO 6000)."""
+    """Reflect-padded LTX-2 fuses only with the reflect halo pass: norm_out alone decoded 0.97-0.98x."""
     decoder = getattr(vae, "decoder", None)
     return decoder is not None and any(
         type(m).__name__ == "LTX2VideoCausalConv3d" and _ltx_conv_ok(m) for m in decoder.modules()
     )
+
+
+def _install_ltx_up_stages(decoder: Any) -> int:
+    """Let each upsample input die before its block's resnets. Keep every child call and its hooks."""
+    import hashlib
+    import inspect
+
+    torch = _torch()
+    if "forward" in decoder.__dict__ or not getattr(decoder, "up_blocks", None):
+        return 0
+    # Only the non-timestep Diffusers decoder and block bodies reviewed here.
+    block_type = type(decoder.up_blocks[0])
+    try:
+        if (
+            hashlib.sha256(inspect.getsource(type(decoder).forward).encode()).hexdigest()
+            != "301b01e3d752c05235eb4ab01cf946a96175ff85947b76a35d0a16929f46813e"
+            or hashlib.sha256(inspect.getsource(block_type.forward).encode()).hexdigest()
+            != "9ff1969ec464aa6b236597a606b0c6e39d8986c4a28dd436fb07708c2129007a"
+        ):
+            return 0
+    except (OSError, TypeError):
+        return 0
+    stock = _stock_forward(decoder)
+
+    def forward(
+        hidden_states,
+        temb = None,
+        causal = None,
+    ):
+        hooks = torch.nn.modules.module
+        if (
+            _thread_compiling()
+            or torch.is_grad_enabled()
+            or decoder.training
+            or decoder.time_embedder is not None
+            or decoder.timestep_scale_multiplier is not None
+            or hooks._global_forward_hooks
+            or hooks._global_forward_pre_hooks
+        ):
+            return stock(hidden_states, temb, causal = causal)
+        causal = causal or decoder.is_causal
+        x = decoder.conv_in(hidden_states, causal = causal)
+        x = decoder.mid_block(x, temb, causal = causal)
+        for block in decoder.up_blocks:
+            if (
+                type(block) is not block_type
+                or "forward" in block.__dict__
+                or block._forward_hooks
+                or block._forward_pre_hooks
+                or block.time_embedder is not None
+                or not block.upsamplers
+            ):
+                x = block(x, temb, causal = causal)
+                continue
+            if block.conv_in is not None:
+                x = block.conv_in(x, temb, None, causal = causal)
+            for up in block.upsamplers:
+                x = up(x, causal = causal)
+            for resnet in block.resnets:
+                x = resnet(x, temb, None, causal = causal)
+            _count("ltx2_up_stages")
+        x = decoder.norm_out(x)
+        x = decoder.conv_act(x)
+        x = decoder.conv_out(x, causal = causal)
+        b, _, t, h, w = x.shape
+        p = decoder.patch_size
+        x = x.reshape(b, -1, decoder.patch_size_t, p, p, t, h, w)
+        return x.permute(0, 1, 5, 2, 6, 4, 7, 3).flatten(6, 7).flatten(4, 5).flatten(2, 3)
+
+    forward._unsloth_vae_fused = True
+    decoder.forward = forward
+    return 1
 
 
 def install_ltx2_vae(vae: Any, logger: Any = None) -> int:
@@ -2091,11 +3269,20 @@ def install_ltx2_vae(vae: Any, logger: Any = None) -> int:
         for module in part.modules():
             if "forward" in module.__dict__:
                 continue
+            if _ltx_upsampler_ok(module):
+                _guard(
+                    module, _fast_ltx_upsampler(module), _stock_forward(module), "upsampler", logger
+                )
+                n += 1
+        for module in part.modules():
+            if "forward" in module.__dict__:
+                continue
             if type(module).__name__ == "LTX2VideoCausalConv3d" and _ltx_conv_ok(module):
                 _guard(
                     module, _fast_ltx_conv(module), _stock_forward(module), "causal conv", logger
                 )
                 n += 1
+        n += _install_ltx_up_stages(part)
     return n
 
 
@@ -2160,8 +3347,6 @@ SUPPORTED_VAES = frozenset(
 
 
 def will_install(vae: Any) -> bool:
-    """Whether :func:`install` would engage on ``vae`` here (class covered or matched by structure, NVIDIA CUDA,
-    usable Triton, not disabled)."""
     return (
         vae is not None
         and (
@@ -2181,10 +3366,9 @@ def install(
     level: str = "fused",
     encoder: bool = True,
 ) -> int:
-    """Install every fused path that applies to ``vae``'s class. Returns the number of patched modules.
-
-    ``encoder=False`` patches the decoder only, for a family whose denoising attends to the encoded conditioning clip at
-    every step, which amplifies the fused passes' rounding into a different sample (video_families.vae_fused_encoder)."""
+    """encoder=False is for families whose denoising amplifies the fused encoder's rounding."""
+    if rocm_will_install(vae):
+        return install_rocm(vae, logger)
     if vae is None or not will_install(vae):
         return 0
     done = getattr(vae, "_unsloth_vae_fused_installed", 0)
@@ -2224,7 +3408,7 @@ def _install(
             n += int(diffusion_vae_strips.install(vae, logger))
         return n + (install_vectorised_blend(vae) if n else 0)
     if name in _WAN_VAES:
-        n = install_wan_vae(vae, logger, encoder)
+        n = install_wan_vae(vae, logger, encoder and name not in _STOCK_ENCODER_VAES)
         return n + (install_vectorised_blend(vae) if n else 0)
     if name == "AutoencoderKLHunyuanVideo15":
         n = install_hv15_vae(vae, logger, encoder)
@@ -2237,17 +3421,11 @@ def _install(
     return 0
 
 
-# Structural path for unmeasured VAEs: a GroupNorm pairs with SiLU only if every output fed an nn.SiLU (hook trace of
-# one tiny decode); the fused decode must match stock within tolerance or the patch is removed.
-# Kill switch ``UNSLOTH_VAE_FUSED_STRUCTURAL=0``.
+# GroupNorm fuses with SiLU only if every output fed an nn.SiLU in a traced decode.
 STRUCTURAL_ENV = "UNSLOTH_VAE_FUSED_STRUCTURAL"
-# Calibration crop sized for the kernels: 16 latents keeps every spatial extent a multiple of 16,
-# the same Triton specialisations a full decode uses; an 8-latent crop added Triton compiles that a
-# full decode would not.
+# 16 latents reuse the full decode's Triton specialisations; 8 latents would add compiles.
 _PROBE_LATENTS = 16
 _PROBE_FRAMES = 2
-# Calibration verdicts are kept on disk per (class, config, decoder layout, torch, triton, device capability), so a
-# later process skips the trace and the checks. Off: UNSLOTH_VAE_FUSED_STRUCTURAL_CACHE=0.
 STRUCTURAL_CACHE_ENV = "UNSLOTH_VAE_FUSED_STRUCTURAL_CACHE"
 _STRUCTURAL_CACHE_VERSION = 3
 _PROBE_MAX_ABS = 0.125
@@ -2347,9 +3525,7 @@ _FINGERPRINT_ELEMS = 64
 
 
 def _decoder_fingerprint(decoder: Any) -> Optional[str]:
-    """The checkpoint's identity, cheaply: every decoder tensor's name, shape and dtype, plus its first
-    ``_FINGERPRINT_ELEMS`` values (one device-to-host copy). Another checkpoint of the same config (a fine-tune, a
-    different dtype) is another fingerprint. None when the values cannot be read (meta / offloaded weights)."""
+    """Hashes leading values too, so a fine-tune of the same config gets its own fingerprint."""
     import hashlib
 
     torch = _torch()
@@ -2376,9 +3552,7 @@ def _decoder_fingerprint(decoder: Any) -> Optional[str]:
 
 
 def structural_cache_key(vae: Any, norms: list, silus: list, device: Any) -> Optional[str]:
-    """Key of a calibration verdict: everything the pairing and the kernels' numerics depend on. Any change (another
-    class, config, decoder layout, checkpoint weights or dtype, hooks, torch, triton or device capability) is a new
-    key, so it is traced and checked again. None (no cache) when the weights' identity cannot be read."""
+    """Must cover everything the pairing and kernel numerics depend on; None disables the cache."""
     import hashlib
 
     torch = _torch()
@@ -2484,16 +3658,13 @@ _META_FUNCS = frozenset((
 ))  # fmt: skip
 
 
-# The reader callback of the structural trace is per thread, and traces run one at a time (once per VAE per process):
-# two first decodes on two threads can neither clear nor overwrite each other's callback.
+# Per-thread callback and one trace at a time, so concurrent first decodes cannot clobber each other.
 _TRACE_LOCAL = threading.local()
 _TRACE_LOCK = threading.RLock()
 
 
 def _tracked_tensor_class() -> Any:
-    """A tensor subclass marking a norm's output: every torch function that touches it reports in, and its results
-    come back as plain tensors, so only the direct readers of a norm output are seen (cheap: no per-op hook on the
-    rest of the decoder)."""
+    """Marks a norm's output so every direct reader is seen; results come back as plain tensors."""
     torch = _torch()
     cls = globals().get("_TrackedCls")
     if cls is not None:
@@ -2524,13 +3695,7 @@ def _tracked_tensor_class() -> Any:
 
 
 def _trace_group_norm_silu(norms: list, silus: list, run: Any) -> tuple:
-    """(calls per norm, outputs of each norm consumed ONLY by an nn.SiLU, run output, info) over one ``run()``.
-
-    A norm's output counts as consumed by the SiLU only when the trace proves the SiLU is its sole reader: the output
-    is marked (a tensor subclass), every torch function reading it (a view, an in-place update, a residual add) is
-    recorded, and any such read outside the SiLU call marks it shared. ``info["shared"]``: per norm, reads elsewhere.
-    Norms or SiLUs carrying hooks of their own, global module hooks, or no subclass support: nothing counts as
-    exclusively consumed."""
+    """A norm output counts as consumed only when the trace proves the SiLU is its sole reader."""
     n = len(norms)
     calls, consumed, shared = [0] * n, [0] * n, [0] * n
     produced: dict = {}
@@ -2600,8 +3765,7 @@ def _trace_group_norm_silu(norms: list, silus: list, run: Any) -> tuple:
 
 
 def _site_hooks(norms: list, paired: list) -> tuple:
-    """Forward hooks comparing each fused site with stock on the input it is given, during the crop decode itself
-    (one pass: no extra kernel specialisations). Returns (handles, worst) where worst is [max abs, mean abs, sites]."""
+    """Returns (handles, worst), where worst is [max abs, mean abs, sites]."""
     torch = _torch()
     worst = [0.0, 0.0, 0]
     handles = []
@@ -2646,20 +3810,11 @@ def _is_meta_read(func: Any) -> bool:
 
 
 class FusedActivationRead(RuntimeError):
-    """A fused GroupNorm+SiLU output was read by something other than its paired SiLU. It holds only the activated
-    values: the stock GroupNorm value such a reader needs was never materialised, and recomputing it later from the
-    norm's input is not exact (the decoder may have written to that input in place since, and inference tensors,
-    which Studio renders with, keep no version counter to tell). So that decode stops here; the structural decode
-    layer turns activation fusion off for this VAE (GroupNorm stays fused), records that, and decodes again."""
+    """Stock GroupNorm values cannot be recomputed exactly later: the decoder may have overwritten the input."""
 
 
 def _fused_act_class() -> Any:
-    """The output of a fused GroupNorm+SiLU: it holds the ACTIVATED values, which only the SiLU module(s) the trace
-    paired with it may read (once: the first consumes the mark). Any other read of the values (a residual, another
-    norm, a view, an in-place write, a raw pointer, a SiLU after the mark was consumed), whatever the shape or
-    dataflow of the decode that does it, raises FusedActivationRead: the decode is redone without activation fusion,
-    so a wrong value is never returned and nothing aliases the norm's (mutable) input. After an in-place paired SiLU
-    the storage IS the stock tensor's (silu_ overwrote it), so reads then see it as a plain tensor."""
+    """Holds activated values that only the paired SiLU may read, once; other reads raise FusedActivationRead."""
     cls = globals().get("_FusedActCls")
     if cls is not None:
         return cls
@@ -2710,7 +3865,7 @@ def _plain(t: Any) -> Any:
 
 def _compiling() -> bool:
     try:
-        return bool(_torch().compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001
         return False
 
@@ -2721,17 +3876,13 @@ def _fast_gn_maybe_act(
     state: Any,
     silus: Any = None,
 ) -> Any:
-    """The fused GroupNorm(+SiLU) forward. A fused activation's output is a _FusedAct bound to exactly the SiLU
-    module(s) the trace saw consume it (``silus``; None: any one SiLU): the first of those to read it gets the
-    activated values and consumes the mark; every other reader gets the stock GroupNorm output. Under torch.compile
-    (no tensor subclass in the graph) the activation is left to the SiLU, which inductor fuses itself."""
+    """silus=None lets any one SiLU read the fused output; under torch.compile the activation is left to the SiLU."""
     token = "any" if silus is None else frozenset(id(m) for m in silus)
     fused_cls = _fused_act_class() if act else None
     torch = _torch()
 
     def fast(x: Any) -> Any:
-        # any patched norm (fused activation or GroupNorm only) reading a fused output reads its stock value: the
-        # kernel reads raw memory
+        # The kernel reads raw memory, bypassing the tensor subclass, so _stock_in must run first.
         x = _stock_in(x)
         fuse = act and not _compiling()
         ran: list = []
@@ -2779,8 +3930,7 @@ def _structural_patch(
     logger: Any,
     consumers: Optional[list] = None,
 ) -> int:
-    """``consumers``: per norm, the indices into ``silus`` of the SiLU module(s) the trace saw read its output; only
-    those SiLUs consume its fused-activation mark (None: any SiLU, once)."""
+    """consumers: per norm, the indices into silus that read its output; None means any SiLU, once."""
     n = 0
     patched_silus: list = []
     for i, (norm, act) in enumerate(zip(norms, paired)):
@@ -2818,8 +3968,7 @@ def _structural_unpatch(
 
 
 def _restore_contiguous_layout(vae: Any) -> int:
-    """Undo the channels_last(_3d) relayout the speed layer applied because fusion was planned: without the fused
-    passes that layout decodes slower. Only the conv weights it recorded are touched."""
+    """Without the fused passes, the channels_last layout decodes slower."""
     modules = vae.__dict__.pop("_unsloth_channels_last_modules", None) or ()
     n = 0
     for module in modules:
@@ -2841,8 +3990,7 @@ def _clear_decoder_cache(vae: Any) -> None:
 
 
 def install_structural(vae: Any, logger: Any = None) -> int:
-    """Arm the dataflow-matched fused GroupNorm(+SiLU) path on ``vae``'s decoder; it is calibrated (paired, checked
-    against stock) on the first CUDA decode and removed if the check fails. Returns the plain GroupNorm count."""
+    """Calibrated against stock on the first CUDA decode and removed if the check fails."""
     if not structural_candidate(vae) or not runtime_ok():
         return 0
     if getattr(vae, "_unsloth_vae_structural", None) is not None:
@@ -2976,8 +4124,7 @@ def install_structural(vae: Any, logger: Any = None) -> int:
             return inner(z, *args, **kwargs)
 
     def _activation_fusion_off() -> None:
-        """A fused activation was read out of turn at this decode's shape / dataflow: from now on (and in later
-        processes: the cached verdict is downgraded) this VAE fuses GroupNorm only and every SiLU runs stock."""
+        """Also downgrades the cached verdict, so later processes fuse GroupNorm only."""
         with _TRACE_LOCK:
             if not any(state.paired or ()):
                 return

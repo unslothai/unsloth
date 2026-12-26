@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Healing must not invent an argument: a hand-kept key map defaulted to query and went stale."""
-
 import json
 import sys
 from pathlib import Path
@@ -61,7 +59,6 @@ def test_valid_json_is_never_healed():
 
 
 def test_the_model_is_told_the_arguments_were_cut_off():
-    """Naming the real fault is what makes the retry the right one."""
     coerced = coerce_tool_arguments(_TRUNCATED, heal = True, tool_name = "edit_file")
 
     result = execute_tool("edit_file", coerced.arguments, session_id = "t")
@@ -83,7 +80,6 @@ def test_unparseable_but_complete_arguments_are_not_called_truncated():
 
 
 def test_a_healable_tool_still_reaches_the_tool_not_the_guard():
-    """The guard catches only unreadable calls; a bare string still heals into its one argument."""
     coerced = coerce_tool_arguments("print('hi')", heal = True, tool_name = "python")
 
     assert UNPARSED_ARGUMENTS_KEY not in coerced.arguments
@@ -94,7 +90,6 @@ _TRUNCATED_PYTHON = "{\"code\":\"html = open('game.html','w')\\nhtml.write('<!DO
 
 
 def test_broken_json_is_not_healed_even_for_a_single_string_tool():
-    """Truncated JSON must not heal into python's single code argument, which hid this defect."""
     coerced = coerce_tool_arguments(_TRUNCATED_PYTHON, heal = True, tool_name = "python")
 
     assert coerced.healed is False
@@ -114,7 +109,6 @@ def test_broken_json_is_not_healed_even_for_a_single_string_tool():
     ],
 )
 def test_text_that_merely_opens_with_a_brace_still_heals(raw):
-    """Guarding on the opening bracket alone refused calls that were never truncated."""
     assert _looks_like_broken_json(raw) is False
 
     coerced = coerce_tool_arguments(raw, heal = True, tool_name = "web_search")
@@ -132,9 +126,9 @@ def test_text_that_merely_opens_with_a_brace_still_heals(raw):
         '{"a": ',
         '[{"a":1},',
         # Cut inside a bare literal: these report at the token start, not end of input.
-        '{"flag":tru',  # Expecting value
+        '{"flag":tru',
         '{"a":nul',
-        '{"n":1e',  # Expecting ',' delimiter
+        '{"n":1e',
         '{"n":12.',
     ],
 )
@@ -159,7 +153,6 @@ def _decision_for(raw: str):
 
 
 def test_the_sentinel_never_reaches_the_tool_card():
-    """The unparsed-arguments sentinel is internal plumbing; it once escaped into a tool card."""
     payload = _decision_for(_TRUNCATED).tool_start_payload()
 
     assert UNPARSED_ARGUMENTS_KEY not in json.dumps(payload)
@@ -177,7 +170,7 @@ def test_the_sentinel_never_reaches_the_tool_card():
     ],
 )
 def test_replayed_arguments_always_parse_as_json(raw):
-    """llama-server parses replayed arguments while rendering, so one bad value fails the whole request."""
+    """llama-server parses replayed arguments, so one bad value fails the whole request."""
     tool_call = _decision_for(raw).as_assistant_tool_call()
 
     parsed = json.loads(tool_call["function"]["arguments"])
@@ -185,7 +178,6 @@ def test_replayed_arguments_always_parse_as_json(raw):
 
 
 def test_a_replayed_unreadable_call_stays_small():
-    """The fragment is the content that overflowed the window; resending it is backwards."""
     tool_call = _decision_for(
         '{"path":"x","edits":[{"new_string":"' + "y" * 8000
     ).as_assistant_tool_call()
@@ -194,11 +186,9 @@ def test_a_replayed_unreadable_call_stays_small():
 
 
 def test_the_sentinel_never_reaches_the_model():
-    """Replaying it taught the model a key that no tool declares."""
     tool_call = _decision_for(_TRUNCATED).as_assistant_tool_call()
 
     assert UNPARSED_ARGUMENTS_KEY not in json.dumps(tool_call)
-    # `arguments` is a string the server PARSES; replaying the fragment caused a 500.
     assert "cut off" in tool_call["function"]["arguments"]
 
 
@@ -221,7 +211,6 @@ def test_a_readable_call_is_unaffected_at_both_boundaries():
 
 
 def test_a_genuine_bare_string_still_heals():
-    """The case healing exists for: one argument sent as a string instead of an object."""
     coerced = coerce_tool_arguments("print(1 + 1)", heal = True, tool_name = "python")
 
     assert coerced.healed is True
@@ -252,7 +241,7 @@ _MCP_TOOL = {
 
 
 def test_an_mcp_tool_with_one_string_argument_is_healed_from_the_request_schemas():
-    """MCP tools are found at runtime, so healing keys must come from the request schemas, not ALL_TOOLS."""
+    """MCP tools are found at runtime, so healing keys come from the request schemas."""
     coerced = coerce_tool_arguments(
         "quarterly report",
         heal = True,
@@ -265,7 +254,6 @@ def test_an_mcp_tool_with_one_string_argument_is_healed_from_the_request_schemas
 
 
 def test_the_request_schemas_are_not_cached_across_chats():
-    """One chat's MCP server must not decide another chat's healing."""
     coerce_tool_arguments(
         "quarterly report",
         heal = True,
@@ -279,7 +267,6 @@ def test_the_request_schemas_are_not_cached_across_chats():
 
 
 def test_a_truncated_mcp_call_is_still_not_healed():
-    """Knowing the key must not resurrect the defect the guard was added for."""
     coerced = coerce_tool_arguments(
         _TRUNCATED,
         heal = True,

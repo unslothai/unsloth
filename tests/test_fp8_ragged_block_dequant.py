@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Block-FP8 weights whose last block is partial (GLM-5.3 / Ling-3.0 kv_a_proj_with_mqa: 576 rows, 5 scale rows) dequantize on 16-bit loads."""
 
 import importlib.util
 from pathlib import Path
@@ -29,19 +28,39 @@ class _Quantizer:
 
 
 def _op_cls(patched):
-    # A subclass, so patching never leaks into the real class other tests use.
+    # A subclass, so patching never leaks into the real class.
     cls = type("Fp8DequantizeUnderTest", (fp8.Fp8Dequantize,), {})
-    # An in-process fp8 load earlier in the session (test_fp8_16bit_text_loader_dequant) patches
-    # the real class; unwrap it so the unpatched case is transformers' own op.
+    # Unwrap Unsloth and zoo patches from earlier tests to get transformers' own op.
     for attr in ("_dequantize_one", "convert"):
         fn = getattr(cls, attr, None)
-        while getattr(fn, "_unsloth_ragged_blocks", False):
-            fn = fn.__wrapped__
+        while fn is not None:
+            if getattr(fn, "_unsloth_ragged_blocks", False):
+                fn = fn.__wrapped__
+            elif getattr(fn, "_unsloth_partial_block_patched", False):
+                fn = fn._unsloth_original
+            else:
+                break
         if fn is not None:
             setattr(cls, attr, fn)
     if patched:
         _import_fixes()._pad_fp8_dequantize_ragged_blocks(cls)
     return cls
+
+
+def _unsloth_markers(cls):
+    found = []
+    for attr in ("_dequantize_one", "convert"):
+        fn = getattr(cls, attr, None)
+        for _ in range(8):
+            if getattr(fn, "_unsloth_ragged_blocks", False):
+                found.append((attr, "ragged"))
+                fn = fn.__wrapped__
+            elif getattr(fn, "_unsloth_partial_block_patched", False):
+                found.append((attr, "partial_block"))
+                fn = fn._unsloth_original
+            else:
+                break
+    return found
 
 
 def _dequant(
@@ -104,4 +123,25 @@ def test_divisible_shapes_unchanged_and_idempotent():
 def test_grid_that_is_not_a_ceil_tiling_still_raises():
     q, _ = _case(576, 256)
     with pytest.raises(ValueError):
-        _dequant(q, torch.ones(7, 2))  # no block edge gives ceil(576 / b) == 7
+        _dequant(q, torch.ones(7, 2))
+
+
+def test_unpatched_op_carries_no_unsloth_wrapper():
+    assert _unsloth_markers(_op_cls(patched = False)) == []
+
+
+def test_ragged_padding_composes_over_the_zoo_partial_block_patch(monkeypatch):
+    zoo = pytest.importorskip("unsloth_zoo.temporary_patches.fp8_partial_block_dequant")
+    if not hasattr(fp8.Fp8Dequantize, "_dequantize_one"):
+        pytest.skip("this transformers has no Fp8Dequantize._dequantize_one")
+    monkeypatch.setattr(
+        fp8.Fp8Dequantize, "_dequantize_one", _op_cls(patched = False)._dequantize_one
+    )
+    zoo.patch_fp8_dequantize_partial_blocks()
+    cls = type("Fp8DequantizeStacked", (fp8.Fp8Dequantize,), {})
+    _import_fixes()._pad_fp8_dequantize_ragged_blocks(cls)
+    assert [kind for _, kind in _unsloth_markers(cls)] == ["ragged", "partial_block"]
+    for shape in [(576, 384), (576, 2560), (2, 256, 200)]:
+        q, s = _case(*shape, seed = 4)
+        out = cls(_Quantizer())._dequantize_one(q, s, output_dtype = torch.bfloat16)
+        assert torch.equal(out.to(torch.bfloat16), _reference(q, s)), shape

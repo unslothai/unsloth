@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 cuDNN attention on strided [B, S, H, D] views, skipping diffusers' contiguous Q/K/V copies. Installed only
-when a load-time probe finds it bitwise equal to the contiguous call (UNSLOTH_DIFFUSION_FLUX3_STRIDED_ATTN=0 disables)."""
+"""Strided cuDNN attention; needs a bitwise-equal probe; UNSLOTH_DIFFUSION_FLUX3_STRIDED_ATTN=0 disables."""
 
 from __future__ import annotations
 
@@ -10,14 +9,15 @@ import os
 from functools import lru_cache
 from typing import Any, Optional
 
+from . import diffusion_int8_attention as _i8
 from .rocm_bf16 import is_rocm_torch
 
 STRIDED_ATTN_ENV = "UNSLOTH_DIFFUSION_FLUX3_STRIDED_ATTN"
 _CUDNN = "_native_cudnn"
 _MODULE = "diffusers.models.transformers.transformer_flux3"
-# diffusion_autoopt.patches.source_digest of Flux3AttnProcessor.__call__ the subclass mirrors (d42ebf9c and 0.42.1).
+# source_digest of the stock __call__ the subclass mirrors (d42ebf9c and 0.42.1).
 _PROCESSOR_DIGESTS = frozenset({"e3282b2e03be05d8"})
-# (device index, dtype, heads, head_dim) -> strided cuDNN output == contiguous cuDNN output, bitwise.
+# (device index, dtype, heads, head_dim) -> strided output matches contiguous bitwise
 _PROBED: dict[tuple, bool] = {}
 
 
@@ -38,12 +38,112 @@ def _backend_value(backend: Any) -> Optional[str]:
 
 @lru_cache(maxsize = None)
 def strided_processor_class() -> Any:
-    """Built once: dynamo guards on the class. Masks, context parallelism and non-cuDNN backends use the stock call."""
+    """Built once: dynamo guards on the class."""
+    import torch
     import torch.nn.functional as F
     from diffusers.models.transformers import transformer_flux3 as tf3
-    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    from .diffusion_flux3_qk_rope import qk_norm_rope
+    from .diffusion_sdpa_pin import CUDNN, pinned_sdpa
 
     class UnslothFlux3StridedAttnProcessor(tf3.Flux3AttnProcessor):
+        # unmasked calls of at least this many tokens run the INT8 kernel
+        _unsloth_int8 = False
+        _unsloth_int8_min_tokens = 0
+        # {secondary card: its own floor}; replaced per install, never mutated in place
+        _unsloth_int8_cards: dict = {}
+        # The INT8 kernel's mode for this processor (diffusion_int8_attention.sink_mode).
+        _unsloth_int8_sinks = 0
+
+        # read by diffusion_flux_convrot_fused._f3_block_ready
+        _unsloth_projected_attention = True
+
+        def _unsloth_route(
+            self,
+            tokens: int,
+            attention_mask: Any = None,
+            device: Any = None,
+        ) -> Optional[tuple]:
+            """(cudnn, int8), or None for the stock call. Traced: plain reads only."""
+            cudnn = _backend_value(self._attention_backend) == _CUDNN
+            int8 = bool(self._unsloth_int8) and tokens >= _i8.card_floor(self, device)
+            if (
+                attention_mask is not None
+                or self._parallel_config is not None
+                or not (cudnn or int8)
+            ):
+                return None
+            return cudnn, int8
+
+        def _unsloth_attend(
+            self,
+            attn: Any,
+            query: Any,
+            key: Any,
+            value: Any,
+            image_rotary_emb: Any,
+            cudnn: bool,
+            int8: bool,
+        ) -> Any:
+            query = query.unflatten(-1, (attn.heads, -1))
+            key = key.unflatten(-1, (attn.heads, -1))
+            value = value.unflatten(-1, (attn.heads, -1))
+
+            # module attribute at call time: the fused RoPE install patches it there
+            query, key = qk_norm_rope(
+                attn, query, key, value.dtype, image_rotary_emb, tf3.apply_rotary_emb
+            )
+            if (
+                int8
+                # no backward in the kernel: gradient calls run native
+                and not (
+                    torch.is_grad_enabled()
+                    and (query.requires_grad or key.requires_grad or value.requires_grad)
+                )
+            ):
+                mode = self._unsloth_int8_sinks
+                out = (
+                    _i8.int8_attention_call(query, key, value, mode)
+                    if mode
+                    else _i8.int8_attention_call(query, key, value)
+                )
+                hidden_states = out.flatten(2, 3)
+            else:
+                if cudnn:
+                    out = pinned_sdpa(
+                        CUDNN,
+                        query.permute(0, 2, 1, 3),
+                        key.permute(0, 2, 1, 3),
+                        value.permute(0, 2, 1, 3),
+                    )
+                else:
+                    out = F.scaled_dot_product_attention(
+                        query.permute(0, 2, 1, 3),
+                        key.permute(0, 2, 1, 3),
+                        value.permute(0, 2, 1, 3),
+                    )
+                hidden_states = out.permute(0, 2, 1, 3).flatten(2, 3)
+                hidden_states = hidden_states.to(query.dtype)
+
+            hidden_states = attn.to_out[0](hidden_states)
+            hidden_states = attn.to_out[1](hidden_states)
+            return hidden_states
+
+        def unsloth_projected_attention(
+            self,
+            attn: Any,
+            query: Any,
+            key: Any,
+            value: Any,
+            tokens: int,
+            image_rotary_emb: Any = None,
+        ) -> Optional[Any]:
+            """Output for unmasked tokens with these projections; None means the stock call applies."""
+            route = self._unsloth_route(tokens, None, query.device)
+            if route is None:
+                return None
+            return self._unsloth_attend(attn, query, key, value, image_rotary_emb, *route)
+
         def __call__(
             self,
             attn: Any,
@@ -51,46 +151,74 @@ def strided_processor_class() -> Any:
             attention_mask: Any = None,
             image_rotary_emb: Any = None,
         ) -> Any:
-            if (
-                attention_mask is not None
-                or self._parallel_config is not None
-                or _backend_value(self._attention_backend) != _CUDNN
-            ):
+            route = self._unsloth_route(
+                hidden_states.shape[1], attention_mask, hidden_states.device
+            )
+            if route is None:
                 return super().__call__(attn, hidden_states, attention_mask, image_rotary_emb)
             query, key, value = tf3._get_qkv_projections(attn, hidden_states)
-
-            query = query.unflatten(-1, (attn.heads, -1))
-            key = key.unflatten(-1, (attn.heads, -1))
-            value = value.unflatten(-1, (attn.heads, -1))
-
-            query = attn.norm_q(query.float())
-            key = attn.norm_k(key.float())
-
-            if image_rotary_emb is not None:
-                # module attribute at call time: the fused RoPE install patches it there
-                query = tf3.apply_rotary_emb(query, image_rotary_emb, sequence_dim = 1)
-                key = tf3.apply_rotary_emb(key, image_rotary_emb, sequence_dim = 1)
-            query, key = query.to(value.dtype), key.to(value.dtype)
-
-            with sdpa_kernel(SDPBackend.CUDNN_ATTENTION):
-                out = F.scaled_dot_product_attention(
-                    query.permute(0, 2, 1, 3),
-                    key.permute(0, 2, 1, 3),
-                    value.permute(0, 2, 1, 3),
-                    attn_mask = None,
-                    dropout_p = 0.0,
-                    is_causal = False,
-                    scale = None,
-                    enable_gqa = False,
-                )
-            hidden_states = out.permute(0, 2, 1, 3).flatten(2, 3)
-            hidden_states = hidden_states.to(query.dtype)
-
-            hidden_states = attn.to_out[0](hidden_states)
-            hidden_states = attn.to_out[1](hidden_states)
-            return hidden_states
+            return self._unsloth_attend(attn, query, key, value, image_rotary_emb, *route)
 
     return UnslothFlux3StridedAttnProcessor
+
+
+def ensure_strided_processors(
+    pipe: Any,
+    target: Any,
+    logger: Any = None,
+) -> int:
+    """A cuDNN processor is swapped only if the strided cuDNN call passed its bitwise probe."""
+    try:
+        return _ensure_strided(pipe, target, logger)
+    except Exception as exc:  # noqa: BLE001 - the stock processors stay
+        if logger is not None:
+            logger.info("diffusion.flux3_attn: strided processors skipped (%s)", exc)
+        return 0
+
+
+def _ensure_strided(pipe: Any, target: Any, logger: Any) -> int:
+    transformer = getattr(pipe, "transformer", None)
+    if not enabled() or transformer is None or type(transformer).__module__ != _MODULE:
+        return 0
+    import torch
+
+    if is_rocm_torch(torch) or not torch.cuda.is_available():
+        return 0
+    from .diffusion_autoopt.patches import source_digest
+    from diffusers.models.transformers import transformer_flux3 as tf3
+
+    if source_digest(tf3.Flux3AttnProcessor.__call__) not in _PROCESSOR_DIGESTS or not callable(
+        getattr(tf3, "_get_qkv_projections", None)
+    ):
+        return 0
+    device = _device(target)
+    if device.type != "cuda":
+        return 0
+    cls = strided_processor_class()
+    dtype = getattr(target, "dtype", None)
+    if dtype not in (torch.bfloat16, torch.float16):
+        dtype = torch.bfloat16
+    count = 0
+    for attn in _attention_modules(transformer):
+        proc = getattr(attn, "processor", None)
+        if type(proc) is cls:
+            count += 1
+            continue
+        if type(proc) is not tf3.Flux3AttnProcessor:
+            continue
+        if _backend_value(
+            getattr(proc, "_attention_backend", None)
+        ) == _CUDNN and not strided_matches(device, dtype, int(attn.heads), int(attn.head_dim)):
+            continue
+        new = cls()
+        new._attention_backend = proc._attention_backend
+        new._parallel_config = proc._parallel_config
+        new._unsloth_probe_dtype = dtype
+        # a plan that decides torch's attention gives this back (_raise_processor_floor)
+        new._unsloth_stock = proc
+        attn.set_processor(new)
+        count += 1
+    return count
 
 
 def _attention_modules(transformer: Any) -> list:
@@ -115,10 +243,8 @@ def _device(target: Any) -> Any:
 
 
 def strided_matches(device: Any, dtype: Any, heads: int, head_dim: int) -> bool:
-    """Cached per (card, dtype, heads, head_dim); False on any error."""
     import torch
-    import torch.nn.functional as F
-    from torch.nn.attention import SDPBackend, sdpa_kernel
+    from .diffusion_sdpa_pin import CUDNN, pinned_sdpa
 
     key = (device.index, dtype, int(heads), int(head_dim))
     if key in _PROBED:
@@ -132,13 +258,13 @@ def strided_matches(device: Any, dtype: Any, heads: int, head_dim: int) -> bool:
             ).to(dtype)
             for _ in range(3)
         )
-        with torch.no_grad(), sdpa_kernel(SDPBackend.CUDNN_ATTENTION):
-            ref = F.scaled_dot_product_attention(
-                *(x.permute(0, 2, 1, 3).contiguous() for x in (q, k, v))
+        with torch.no_grad():
+            ref = pinned_sdpa(
+                CUDNN, *(x.permute(0, 2, 1, 3).contiguous() for x in (q, k, v))
             ).permute(0, 2, 1, 3)
-            got = F.scaled_dot_product_attention(
-                *(x.permute(0, 2, 1, 3) for x in (q, k, v))
-            ).permute(0, 2, 1, 3)
+            got = pinned_sdpa(CUDNN, *(x.permute(0, 2, 1, 3) for x in (q, k, v))).permute(
+                0, 2, 1, 3
+            )
         ok = bool(torch.equal(ref, got)) and bool(torch.isfinite(ref.float()).all())
     except Exception:  # noqa: BLE001 - an unprobeable card keeps diffusers' contiguous call
         ok = False
@@ -152,7 +278,6 @@ def install(
     target: Any,
     logger: Any = None,
 ) -> int:
-    """Returns the number of processors swapped. Idempotent; never raises."""
     try:
         return _install(pipe, backend, target, logger)
     except Exception as exc:  # noqa: BLE001 - the stock processors stay
@@ -172,6 +297,7 @@ def _install(pipe: Any, backend: Any, target: Any, logger: Any) -> int:
     if is_rocm_torch(torch) or not torch.cuda.is_available():
         return 0
     from .diffusion_autoopt.patches import source_digest
+    from .diffusion_flux3_qk_rope import is_qk_processor
     from diffusers.models.transformers import transformer_flux3 as tf3
 
     if source_digest(tf3.Flux3AttnProcessor.__call__) not in _PROCESSOR_DIGESTS or not callable(
@@ -195,7 +321,7 @@ def _install(pipe: Any, backend: Any, target: Any, logger: Any) -> int:
         proc = getattr(attn, "processor", None)
         if type(proc) is cls:
             continue
-        if type(proc) is not tf3.Flux3AttnProcessor:
+        if type(proc) is not tf3.Flux3AttnProcessor and not is_qk_processor(proc):
             continue
         if _backend_value(getattr(proc, "_attention_backend", None)) != _CUDNN:
             continue
@@ -220,7 +346,7 @@ def verify_cards(
     cards: Any,
     logger: Any = None,
 ) -> int:
-    """Probe each split card (install probed the primary only); any failure restores stock processors. Never raises."""
+    """Probes each split card; a failure restores stock on cuDNN-backed strided processors only, not native ones."""
     try:
         import torch
         from diffusers.models.transformers import transformer_flux3 as tf3
@@ -230,7 +356,10 @@ def verify_cards(
             return 0
         cls = strided_processor_class()
         swapped = [
-            m for m in _attention_modules(transformer) if type(getattr(m, "processor", None)) is cls
+            m
+            for m in _attention_modules(transformer)
+            if type(getattr(m, "processor", None)) is cls
+            and _backend_value(getattr(m.processor, "_attention_backend", None)) == _CUDNN
         ]
         if not swapped:
             return 0

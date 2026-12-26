@@ -7,14 +7,20 @@ switching between models needing different transformers versions (e.g. GLM-4.7-F
 Qwen needs 4.57.x), the old subprocess is killed and a new one spawned with the correct version.
 Pattern follows core/training/training.py."""
 
+from core.inference.chat_template_helpers import joined_to_partial
+from core.inference.decode_rate import summed_decode_rate
+from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 import atexit
 import contextvars
 import base64
 import contextlib
+import functools
 import os
 import signal
 from loggers import get_logger
 from core.inference.inference_gate import holds_inference
+from core.inference import pc_restart_guard
+from core.inference.engine_specs import is_managed_engine
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 import multiprocessing as mp
 import queue
@@ -53,7 +59,7 @@ def __getattr__(name: str):
 
 logger = get_logger(__name__)
 
-# Half a token a UTF-8 byte, and a byte-level token spans at least one, so half the window bounds the real count.
+# Estimate is half a token per UTF-8 byte and a byte-level token spans at least one, so half the window is safe.
 _ESTIMATED_FIT_HEADROOM = 0.5
 
 
@@ -90,13 +96,13 @@ _LOG_RECORD_RE = re.compile(
     re.VERBOSE,
 )
 
-# Only the writer can tell a logged traceback from a dying process's; the bytes are identical. See `utils.worker_stderr`.
+# Only the writer can tell a logged traceback from a dying process's; see `utils.worker_stderr`.
 _LOG_CONTINUATION_PREFIX = "    | "
 _LOG_RECORD_START_MARK = "\x1f"
 
 
 def _looks_like_a_log_record(line: str) -> bool:
-    """The mark is the reliable half; the patterns are the fallback for a producer that bypassed that handler."""
+    """The mark is reliable; the patterns are a fallback for producers that bypass the handler."""
     if line.startswith(_LOG_CONTINUATION_PREFIX) or line.startswith(_LOG_RECORD_START_MARK):
         return True
     return bool(_LOG_RECORD_RE.match(line))
@@ -131,7 +137,7 @@ def _starts_a_new_diagnostic(line: str) -> bool:
 
 
 def _diagnostic_lines_only(lines: "list[str]") -> "list[str]":
-    """Line by line is not a filter, because a log record is not always one line."""
+    """Stateful because a log record can span several lines."""
     kept: "list[str]" = []
     inside_a_diagnostic = False
     for line in lines:
@@ -153,7 +159,7 @@ def _diagnostic_lines_only(lines: "list[str]") -> "list[str]":
 
 
 def _crash_lines(lines: "list[str]") -> "list[str]":
-    """The last traceback, unless a diagnostic follows it: `logger.exception` for a RECOVERED failure leaves one too."""
+    """The last traceback, unless a diagnostic follows it: a recovered failure logs one too."""
     starts = [
         index for index, line in enumerate(lines) if line.lstrip().startswith(_TRACEBACK_HEADER)
     ]
@@ -181,12 +187,6 @@ def _redact_worker_output(text: str) -> str:
     except Exception:  # noqa: BLE001 -- a redactor that cannot run must not lose the others
         pass
     try:
-        from hub.utils.download_registry import scrub_secrets
-        redacted = scrub_secrets(redacted)
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        # `redact_log_text` is idempotent, so it runs after `scrub_secrets`.
         from utils.log_redaction import redact_log_text
         redacted = redact_log_text(redacted)
     except Exception:  # noqa: BLE001
@@ -215,7 +215,7 @@ _DISPATCH_READ_TIMEOUT = 30.0
 
 _STOP_NOTICE_INTERVAL = 0.1
 _DISPATCH_POLL_INTERVAL = 0.5
-# Parent-sent reply that only wakes a dispatcher parked in its poll; no request_id, every reader skips it.
+# Parent-sent reply that only wakes a dispatcher parked in its poll; it has no request_id.
 _DISPATCHER_WAKE = "_dispatcher_wake"
 _DISPATCH_STOP_TIMEOUT = 5.0
 _DISPATCH_IDLE_TIMEOUT = 30.0
@@ -244,7 +244,7 @@ def _audio_generation_timeout(
     base: Optional[float] = None,
     max_tokens: Optional[int] = None,
 ) -> float:
-    """Base is per backend (llama_cpp.py passes its own); read at call time, since a default is bound once at import and a reassigned constant is ignored."""
+    """`base` is resolved at call time because a default argument would ignore a reassigned constant."""
     if base is None:
         base = _AUDIO_GENERATION_TIMEOUT
     if max_tokens is None:
@@ -291,6 +291,13 @@ _MLX_RUNTIME_MIRROR_FIELDS = (
     "mlx_fast_verify_requested",
     "mlx_fast_verify_reason",
     "mlx_offload",
+    "disable_vision",
+    "vision_disabled_by_user",
+    "reasoning_budget",
+    "reasoning_budget_message",
+    "n_ubatch",
+    "n_batch",
+    "cache_ram",
     "chat_template_override_requested",
     "chat_template_override_reason",
     "speculative_type",
@@ -307,10 +314,7 @@ def _mlx_runtime_mirror_fields(model_info: dict) -> dict:
 
 
 class GenStreamError(str):
-    """A stream chunk carrying a real backend/generation error, not model text. Subclasses str so
-    existing display/logging consumers are unaffected, while callers can distinguish a real error
-    from model output whose visible text starts with "Error:" by checking isinstance(chunk,
-    GenStreamError)."""
+    """A real backend error, not model text; test isinstance, since model output may also start with "Error:"."""
 
     __slots__ = ("public", "openai_param")
 
@@ -329,8 +333,6 @@ class GenStreamError(str):
 
 
 class GenStreamErrorRaised(RuntimeError):
-    """Internal exception form of ``GenStreamError`` for generator boundaries."""
-
     __slots__ = ("public", "openai_param")
 
     def __init__(
@@ -350,8 +352,30 @@ class GenStreamErrorRaised(RuntimeError):
         return cls(str(chunk), public = chunk.public, openai_param = chunk.openai_param)
 
 
+def _thought_left_open(text: str) -> bool:
+    """Unclosed, or closed with nothing after (MLX closes a thought its length stop cut)."""
+    spans = getattr(text, "thought_spans", None)
+    if spans is not None:
+        if not spans:
+            return False
+        at, length = spans[-1]
+        close = at + len("<think>") + length
+    else:
+        # First run of blocks only: a later <think> can be text inside call arguments.
+        opened = text.find("<think>")
+        if opened < 0:
+            return False
+        while (close := text.find("</think>", opened)) >= 0:
+            after = text[close + len("</think>") :]
+            if not after.lstrip().startswith("<think>"):
+                return not after.strip()
+            opened = len(text) - len(after.lstrip())
+        return True
+    return not text[close + len("</think>") :].strip()
+
+
 def _summed_tool_loop_stats(total, turn):
-    """Token counts sum across turns, else tool-call tokens vanish; the prompt count is the last turn, which holds the tool results."""
+    """Token counts sum across turns; the prompt count is the last turn's, which holds the tool results."""
     if not isinstance(turn, dict):
         return total
     if not isinstance(total, dict):
@@ -363,9 +387,7 @@ def _summed_tool_loop_stats(total, turn):
         usage["context_tokens"] = usage["prompt_tokens"] + (usage.get("completion_tokens") or 0)
     completion = (usage.get("completion_tokens") or 0) + (prior_usage.get("completion_tokens") or 0)
     usage["completion_tokens"] = completion
-    # The prompt is the loop's, not one turn's, so a turn that ended before reporting keeps the last count that
-    # arrived. Its details describe that same count and move with it, or cached tokens could outnumber prompt tokens;
-    # so does the context priced from it.
+    # A turn that ended before reporting keeps the last prompt count, its details and its context.
     if not usage.get("prompt_tokens"):
         usage["prompt_tokens"] = prior_usage.get("prompt_tokens") or 0
         usage.pop("prompt_tokens_details", None)
@@ -374,7 +396,7 @@ def _summed_tool_loop_stats(total, turn):
         if prior_usage.get("context_tokens") is not None:
             usage["context_tokens"] = prior_usage["context_tokens"]
     usage["total_tokens"] = usage["prompt_tokens"] + completion
-    # Details describe the completion, so they sum with it rather than describing one turn against every turn's tokens
+    # Details describe the completion, so they sum with it.
     details = dict(prior_usage.get("completion_tokens_details") or {})
     for field, value in (usage.get("completion_tokens_details") or {}).items():
         details[field] = (details.get(field) or 0) + (value or 0)
@@ -382,21 +404,39 @@ def _summed_tool_loop_stats(total, turn):
         usage["completion_tokens_details"] = details
     summed = dict(turn)
     summed["usage"] = usage
+    # Each turn has the caller's whole max_tokens, so only the last turn's count says it bound.
+    summed["turn_completion_tokens"] = (turn.get("usage") or {}).get("completion_tokens") or 0
     timings = dict(turn.get("timings") or {})
     prior = total.get("timings") or {}
     # Folded unconditionally as in llama.cpp, so a turn with no timings keeps the running totals.
     if timings or prior:
+        rate = summed_decode_rate((prior, timings))
         for field in ("predicted_ms", "predicted_n"):
             timings[field] = (timings.get(field) or 0) + (prior.get(field) or 0)
-        # Rates come from the summed totals, not the last turn, which would contradict the counts.
-        predicted_ms = timings.get("predicted_ms") or 0
-        predicted_n = timings.get("predicted_n") or 0
-        timings["predicted_per_token_ms"] = (predicted_ms / predicted_n) if predicted_n else 0.0
-        timings["predicted_per_second"] = (
-            (predicted_n / (predicted_ms / 1000.0)) if predicted_ms else 0.0
-        )
+        timings["predicted_per_token_ms"] = (1000.0 / rate) if rate else 0.0
+        timings["predicted_per_second"] = rate
         summed["timings"] = timings
     return summed
+
+
+# ((mode, size), png_base64) on a decoded picture; an in-place edit makes it stale undetected.
+PNG_B64_STAMP = "_studio_png_b64"
+
+
+def _audio_parts(messages) -> list:
+    return [
+        part
+        for message in messages
+        if isinstance(message, dict) and isinstance(message.get("content"), list)
+        for part in message["content"]
+        if isinstance(part, dict) and part.get("type") == "audio"
+    ]
+
+
+def _audio_clip_bytes(clips) -> list:
+    """Raw float32 bytes per clip; far cheaper to pickle than tolist()."""
+    import numpy as np
+    return [np.asarray(clip, dtype = np.float32).tobytes() for clip in clips]
 
 
 def _encoded_images(images, to_base64) -> list:
@@ -404,17 +444,28 @@ def _encoded_images(images, to_base64) -> list:
     return [one if isinstance(one, str) else to_base64(one) for one in images or ()]
 
 
+def fits_prompts(model_info: dict, *, tool_loop: bool = False) -> bool:
+    """Whether prompts are cut to the window; a transformers chat only if forward truncates, tool results always."""
+    if model_info.get("is_mlx") or is_managed_engine(model_info.get("engine")):
+        return True
+    return bool(
+        model_info.get("counts_prompts") and (tool_loop or model_info.get("truncates_past_window"))
+    )
+
+
 def _mirrored_model_entry(model_info: dict, model_name: str) -> dict:
     """Parent's view of a worker-held model: a field not copied here can never be reported by the API."""
     return {
         "is_vision": model_info.get("is_vision", False),
         "is_lora": model_info.get("is_lora", False),
+        "model_type": model_info.get("model_type"),
         "is_mlx": model_info.get("is_mlx", False),
         "loaded_auto_map": model_info.get("loaded_auto_map"),
         "display_name": model_info.get("display_name", model_name),
         "is_audio": model_info.get("is_audio", False),
         "audio_type": model_info.get("audio_type"),
         "has_audio_input": model_info.get("has_audio_input", False),
+        "chat_audio": model_info.get("chat_audio", False),
         "has_video_input": model_info.get("has_video_input", False),
         "speaks": model_info.get("speaks", False),
         "context_length": model_info.get("context_length"),
@@ -422,10 +473,11 @@ def _mirrored_model_entry(model_info: dict, model_name: str) -> dict:
         "max_context_length": model_info.get("max_context_length"),
         "requested_context_length": model_info.get("requested_context_length"),
         "context_length_enforced": model_info.get("context_length_enforced"),
+        "counts_prompts": model_info.get("counts_prompts", False),
+        "truncates_past_window": model_info.get("truncates_past_window", False),
         "context_length_fitted": model_info.get("context_length_fitted"),
         "context_unbounded_when_batched": model_info.get("context_unbounded_when_batched"),
         "mlx_context_budget": model_info.get("mlx_context_budget"),
-        # audio.cpp GGUFs: the loader family, its per-model request options and the variant loaded.
         "audio_family": model_info.get("audio_family"),
         "audio_options": model_info.get("audio_options"),
         "gguf_variant": model_info.get("gguf_variant"),
@@ -437,6 +489,7 @@ def _mirrored_model_entry(model_info: dict, model_name: str) -> dict:
         "audio_options_by_workflow": model_info.get("audio_options_by_workflow"),
         "audio_workflow_tasks": model_info.get("audio_workflow_tasks"),
         "audio_server_task": model_info.get("audio_server_task"),
+        "audio_separation": model_info.get("audio_separation"),
         "audio_convert": model_info.get("audio_convert"),
         "audio_convert_route": model_info.get("audio_convert_route"),
         "audio_convert_rules": model_info.get("audio_convert_rules"),
@@ -449,6 +502,15 @@ def _mirrored_model_entry(model_info: dict, model_name: str) -> dict:
     }
 
 
+# MLX settings the worker holding the weights applies as they are; see MLXInferenceBackend.retune.
+_RETUNABLE = {
+    "reasoning_budget": "reasoning_budget",
+    "reasoning_budget_message": "reasoning_budget_message",
+    "mlx_prefill_batch": "prefill_batch",
+    "mlx_prompt_cache_mib": "prompt_cache_mib",
+}
+
+
 def _load_settings(sub_config: dict) -> dict:
     """What decides the weights and runtime a worker holds; the rest changes with each request."""
     return {
@@ -459,9 +521,7 @@ def _load_settings(sub_config: dict) -> dict:
 
 
 class InferenceOrchestrator:
-    """Inference backend orchestrator, subprocess-based. Same API surface as InferenceBackend (so
-    routes/inference.py needs minimal changes); all heavy ML work happens in a persistent
-    subprocess."""
+    """Same API surface as InferenceBackend; all heavy ML work runs in a persistent subprocess."""
 
     _replies_read = 0
 
@@ -475,17 +535,17 @@ class InferenceOrchestrator:
         self._cmd_queue: Any = None
         self._resp_queue: Any = None
         self._subprocess_shutdown_lock = threading.RLock()
-        self._cancel_event: Any = None  # mp.Event - set to cancel generation
+        self._cancel_event: Any = None
         # Never cleared by the worker, so a generate queued behind the cancelled one is skipped.
         self._drain_event: Any = None
         self._stop_ledger: Any = None
         self._pending_teardowns: Any = None
-        self._gen_lock = threading.Lock()  # Serializes generation
+        self._gen_lock = threading.Lock()
         # Cancel event of the _gen_lock holder, so Stop can tell if it owns the run or is queued behind it.
         self._active_cancel_events: list = []
         self._executing_cancel_events: list = []
         self._active_cancel_lock = threading.Lock()
-        # Held across claim + _send_cmd so claim order matches the subprocess dequeue order, which _owns_worker relies
+        # Held across claim + _send_cmd so claim order matches the subprocess dequeue order.
         self._send_order_lock = threading.RLock()
         # Set during a switch so a _gen_lock winner bails instead of starting on the outgoing model.
         self._unload_pending = False
@@ -504,7 +564,6 @@ class InferenceOrchestrator:
         self._dispatcher_lifecycle_lock = threading.Lock()
         self._worker_released = threading.Condition(self._dispatcher_lifecycle_lock)
 
-        # Local state mirrors (updated from subprocess responses)
         self.active_model_name: Optional[str] = None
         self.models: dict = {}
         self.loading_models: set = set()
@@ -528,7 +587,6 @@ class InferenceOrchestrator:
         self._top_models_started = False
 
     def _refresh_static_models_if_stale(self) -> None:
-        """Recompute the curated defaults if hardware was re-detected since."""
         import utils.hardware.hardware as _hw_mod
 
         generation = _hw_mod.DETECTION_GENERATION
@@ -549,7 +607,7 @@ class InferenceOrchestrator:
         logger.info("hardware was re-detected; curated default models refreshed")
 
     def _start_top_models_fetch(self) -> None:
-        """Skipped when offline via hf_env_offline(), not a literal 1 test (true and on count too), since raw httpx.get ignores HF_HUB_OFFLINE."""
+        """Uses hf_env_offline() because raw httpx.get ignores HF_HUB_OFFLINE."""
         if self._top_models_started:
             return
         # Check offline before the latch, or an offline boot could never retry the fetch.
@@ -595,7 +653,7 @@ class InferenceOrchestrator:
         # A chat-only Mac never reaches the MLX loader, so its ranking is left as fetched.
         device = None if _hw_mod.CHAT_ONLY else _hw_mod.DEVICE
         fetched = suggestions_for_host(top_gguf + top_hub, device)
-        # Never wait for the Hub ranking at startup, since the first /api/models/list needs curated defaults immediately; the fetch backfills later.
+        # Never wait for the Hub ranking: the first /api/models/list needs curated defaults immediately.
         result: list[str] = []
         seen: set[str] = set()
         for m in self._static_models + fetched:
@@ -605,7 +663,6 @@ class InferenceOrchestrator:
         return result
 
     def _fetch_top_models(self) -> None:
-        """Fetch top GGUF and non-GGUF repos from unsloth by downloads."""
         try:
             import httpx
             from utils.hf_endpoint import get_hf_endpoint
@@ -622,15 +679,12 @@ class InferenceOrchestrator:
             )
             if resp.status_code == 200:
                 models = resp.json()
-                # Top 40 GGUFs (deep pool for frontend infinite scroll)
                 gguf_ids = [m["id"] for m in models if m.get("id", "").upper().endswith("-GGUF")][
                     :40
                 ]
-                # Top 40 non-GGUF hub models
                 hub_ids = [
                     m["id"] for m in models if not m.get("id", "").upper().endswith("-GGUF")
                 ][:40]
-                # Counts at info, ids at debug: full id lists on every boot only confirm the catalog fetch worked.
                 if gguf_ids:
                     self._top_gguf_cache = gguf_ids
                     logger.info("Fetched %d top GGUF models", len(gguf_ids))
@@ -682,7 +736,7 @@ class InferenceOrchestrator:
             from utils.worker_stderr import WorkerStderrCapture
             self._stderr_capture = WorkerStderrCapture(prefix = "unsloth-inference-worker-")
         except Exception as exc:
-            # No sink is the old behaviour; never a failed spawn.
+            # A missing stderr mirror must not fail the spawn.
             logger.debug("Could not open a worker stderr mirror: %s", exc)
             self._stderr_capture = None
 
@@ -719,18 +773,17 @@ class InferenceOrchestrator:
                 daemon = True,
             )
             self._proc = _spawned_proc
+            self._note_restart_guard(config)
             _spawned_proc.start()
         from utils.process_lifetime import adopt_pid
 
         adopt_pid(_spawned_proc.pid)  # bind to parent lifetime (Windows job / sweep)
 
-        # Recheck after spawn: shutdown may have swept while the child was born. adopt_pid runs first.
-        # No lock across the spawn: _shutdown_subprocess holds it for its whole teardown.
+        # Recheck after spawn: shutdown may have swept while the child was born.
         if is_process_shutting_down() or self._proc is not _spawned_proc:
             logger.info("Shutdown began during spawn; tearing the new inference worker down")
             self._shutdown_subprocess(timeout = 5)
-            # If shutdown already dropped _proc it cannot see this child; reap and escalate like
-            # _shutdown_subprocess_locked.
+            # If shutdown already dropped _proc, it cannot see this child, so reap it here.
             try:
                 if _spawned_proc.is_alive():
                     _spawned_proc.terminate()
@@ -777,7 +830,7 @@ class InferenceOrchestrator:
     def post_handoff_gpu_availability_gb(
         self,
     ) -> Optional[tuple[dict[int, float], dict[int, float], dict[int, float]]]:
-        """Worker is queried only while idle (a compare-mode reader would consume the probe reply); the send lock spans both reads so cache is not counted twice."""
+        """The worker is queried only while idle: a compare-mode reader would consume the probe reply."""
         proc = self._proc
         active = self.active_model_name
         if proc is None or not proc.is_alive() or not active:
@@ -846,8 +899,7 @@ class InferenceOrchestrator:
                 self._worker_reserved_for = None
 
     def _shutdown_before_respawn(self) -> None:
-        """Tear down before a retry respawns: a worker that survives terminate/kill is never spawned
-        over."""
+        """A worker that survives terminate/kill is never spawned over."""
         if self._shutdown_subprocess(timeout = 5) is False:
             raise RuntimeError(
                 "The inference worker did not exit and still holds GPU memory; "
@@ -866,7 +918,7 @@ class InferenceOrchestrator:
             return self._shutdown_subprocess_locked(timeout)
 
     def _shutdown_subprocess_locked(self, timeout: float) -> bool:
-        """Gracefully shut down the worker; True only once confirmed dead. A survivor handle is kept, not nulled, so the pre-swap liveness guard still sees it."""
+        """True only once the worker is confirmed dead; a survivor's handle is kept for the liveness guard."""
         self._stop_dispatcher()  # before killing subprocess
         if self._proc is None or not self._proc.is_alive():
             # Already gone: a nonzero status is an unwaited crash and keeps its replay.
@@ -874,6 +926,7 @@ class InferenceOrchestrator:
             self._worker_stopped_deliberately = exitcode == 0
             self._stop_shutdown_drainer()
             self._proc = None
+            pc_restart_guard.note_unload(self)
             return True
 
         self._teardown_going_out()
@@ -924,9 +977,10 @@ class InferenceOrchestrator:
         if self._proc is not None and self._proc.exitcode == 0:
             self._let_readers_finish()
         self._stop_shutdown_drainer()
-        # Without this flag every model switch replayed a healthy worker's stderr at ERROR.
+        # Without this flag, a model switch replays a healthy worker's stderr at ERROR.
         self._worker_stopped_deliberately = True
         self._proc = None
+        pc_restart_guard.note_unload(self)
         self._cmd_queue = None
         self._resp_queue = None
         self._cancel_event = None
@@ -1068,7 +1122,6 @@ class InferenceOrchestrator:
 
     @staticmethod
     def _free_vram_mib() -> Optional[dict[int, int]]:
-        """Free MiB per visible device from fresh live telemetry, or None when unreadable."""
         from utils.hardware import get_visible_gpu_utilization
         try:
             from utils.hardware import gpu_query
@@ -1096,7 +1149,6 @@ class InferenceOrchestrator:
         tolerance_mib: int = 256,
         before_kill_free_mib: Optional[dict[int, int]] = None,
     ) -> bool:
-        """Poll cross-platform live telemetry until dead-worker VRAM stabilises."""
         if since_kill <= 0:
             return not expected_free_gb
         deadline = time.monotonic() + max(max_wait, 0.0)
@@ -1128,8 +1180,7 @@ class InferenceOrchestrator:
 
         if _threshold_reached(previous):
             return True
-        # A release that landed before the first poll is still a release: without the pre-kill
-        # sample it read as stable-but-unreleased and the wait ran to its deadline.
+        # A release that landed before the first poll still counts.
         observed_reclaim = bool(
             before_kill_free_mib
             and before_kill_free_mib.keys() == previous.keys()
@@ -1165,7 +1216,6 @@ class InferenceOrchestrator:
 
     @staticmethod
     def _describe_vram_shortfall(expected_free_gb: dict[int, float]) -> str:
-        """Report measured free VRAM, or nothing when telemetry is unavailable."""
         try:
             from utils.hardware import get_visible_gpu_utilization, gpu_query
             with gpu_query.fresh_reads():
@@ -1199,7 +1249,6 @@ class InferenceOrchestrator:
         )
 
     def _reset_worker_scoped_state(self) -> None:
-        """Drop bookkeeping that only means anything for the worker that just died."""
         with self._active_cancel_lock:
             self._active_cancel_events.clear()
             self._executing_cancel_events.clear()
@@ -1327,7 +1376,7 @@ class InferenceOrchestrator:
         *,
         with_worker_output: bool = False,
     ) -> str:
-        """``with_worker_output`` defaults to FALSE: the opposite default discloses a traceback to a merely QUEUED request."""
+        """`with_worker_output` defaults to False so a merely queued request is not shown a traceback."""
         context_label = {
             "wait": "loading the model",
             "generation": "generating a response",
@@ -1349,7 +1398,6 @@ class InferenceOrchestrator:
             self._log_worker_stderr_once(pid, None, worker_exited = False)
             return f"{message} Details: pid={pid}."
 
-        # What the worker said before it went (#7843), narrowed to what a client may see.
         tail = self._public_worker_stderr_tail() if with_worker_output else ""
         details = f"\n\nWorker error output:\n{tail}" if tail else ""
         # The operator's unredacted copy: the worker's forwarding daemon thread can die first.
@@ -1420,7 +1468,7 @@ class InferenceOrchestrator:
         expected_request_id: Optional[str] = None,
         cancel_event: Optional[threading.Event] = None,
     ) -> dict:
-        """Timeout resets on each status message; local import, since the shim caches one class that the except in load_model must match."""
+        """Timeout resets on each status message; the imported class must match the one load_model catches."""
         from utils.hf_xet_fallback import DownloadStallError
 
         deadline = time.monotonic() + timeout
@@ -1496,8 +1544,7 @@ class InferenceOrchestrator:
         request_id: str,
         cancel_event = None,
     ):
-        """Replies are routed to per-request mailboxes, so neither reader drops a reply meant for
-        the other."""
+        """Replies are routed to per-request mailboxes, so no reader drops another request's reply."""
         mailbox = _WorkerMailbox(self._proc)
         with self._mailbox_lock:
             self._direct_mailboxes[request_id] = mailbox
@@ -1564,8 +1611,7 @@ class InferenceOrchestrator:
         return read_one, drain, release
 
     def _drain_until_gen_done(self, timeout: float = 5.0) -> None:
-        """Consume resp_queue events until gen_done/gen_error, discarding them. Called after cancel
-        so stale tokens from the cancelled generation don't leak into the next request."""
+        """Called after cancel so stale tokens from the cancelled generation don't leak into the next request."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             resp = self._read_resp(timeout = min(0.5, deadline - time.monotonic()))
@@ -1607,15 +1653,18 @@ class InferenceOrchestrator:
         stop: Optional[list] = None,
         rows: Optional[list] = None,
         videos_b64: Optional[list[str]] = None,
+        audios: Optional[list] = None,
         response_format: Optional[dict] = None,
         reasoning_is_extracted: bool = False,
         diffusion_frames: bool = False,
+        generation_progress: bool = False,
         prompt_ids: Optional[list] = None,
         penalty_window: Optional[int] = None,
         grammar: Optional[str] = None,
+        forced_tools: Optional[dict] = None,
         n_probs: int = 0,
+        thought_goes_on: bool = False,
     ) -> dict:
-        """Build the 'generate' command shared by the locked and dispatched paths."""
         cmd = {
             "type": "generate",
             "request_id": request_id,
@@ -1644,6 +1693,8 @@ class InferenceOrchestrator:
             cmd["reasoning_is_extracted"] = bool(reasoning_is_extracted)
         if videos_b64:
             cmd["videos_base64"] = videos_b64
+        if audios:
+            cmd["audio_clips"] = _audio_clip_bytes(audios)
         if use_adapter is not None:
             cmd["use_adapter"] = use_adapter
         if tools is not None:
@@ -1662,12 +1713,18 @@ class InferenceOrchestrator:
             cmd["tool_protocol_active"] = tool_protocol_active
         if diffusion_frames and not rows:
             cmd["diffusion_frames"] = True
+        if generation_progress and not rows:
+            cmd["generation_progress"] = True
         if prompt_ids is not None:
             cmd["prompt_ids"] = list(prompt_ids)
         if penalty_window is not None:
             cmd["penalty_window"] = penalty_window
         if grammar is not None:
             cmd["grammar"] = grammar
+        if forced_tools:
+            cmd["forced_tools"] = forced_tools
+        if thought_goes_on:
+            cmd["thought_goes_on"] = True
         if n_probs:
             cmd["n_probs"] = int(n_probs)
         return cmd
@@ -1685,10 +1742,10 @@ class InferenceOrchestrator:
         mark_started: bool = True,
         rows: Optional[int] = None,
         frames: bool = False,
+        perf_callback: Optional[Callable[[dict], None]] = None,
     ) -> Generator[Any, None, None]:
-        """Yield tokens until gen_done/gen_error; with ``frames``, also diffusion_frame event dicts."""
-        # Latch this stream's subprocess/queue: if a wedged worker is torn down and a later load spawns a fresh one,
-        # bail rather than re-block on the new queue under _gen_lock (deadlock).
+        """With ``frames`` also yields diffusion_frame dicts; ``perf_callback`` samples are never yielded."""
+        # If a later load replaces the worker, bail: blocking on the new queue under _gen_lock deadlocks.
         initial_proc = self._proc
         initial_resp_queue = self._resp_queue
         reading_on_until = None
@@ -1698,7 +1755,7 @@ class InferenceOrchestrator:
             if self._proc is not initial_proc or self._resp_queue is not initial_resp_queue:
                 if stop_sent:
                     return
-                # No tail here whatever the lists say: the capture is the REPLACEMENT's.
+                # No worker output here: the capture is the replacement worker's.
                 detail = self._subprocess_crash_message(crash_context)
                 yield GenStreamError(f"Error: {detail}", public = True)
                 return
@@ -1739,7 +1796,7 @@ class InferenceOrchestrator:
                 continue
             if mark_started and not stop_sent:
                 self._mark_worker_started(cancel_event)
-            # Subprocess-level error (no request_id); request-scoped failures arrive as gen_error below
+            # Subprocess-level error (no request_id); request-scoped failures arrive as gen_error.
             if rtype == "error" and not resp.get("request_id"):
                 if stop_sent:
                     return
@@ -1758,7 +1815,6 @@ class InferenceOrchestrator:
                 if rows is None:
                     drain_on_cancel()
                     return
-                # Replies read on for completions, so a post-Stop token would never have shown otherwise.
                 continue
 
             if rtype == "row_done" and rows is not None:
@@ -1781,6 +1837,12 @@ class InferenceOrchestrator:
                     yield {
                         key: value for key, value in resp.items() if key not in ("request_id", "ts")
                     }
+            elif rtype == "generation_progress":
+                if perf_callback is not None and rows is None and not stop_sent:
+                    try:
+                        perf_callback(resp.get("sample") or {})
+                    except Exception:
+                        logger.debug("Ignoring a live progress callback failure", exc_info = True)
             elif rtype == "gen_done":
                 if stats_holder is not None and rows is None:
                     stats_holder["stats"] = resp.get("stats")
@@ -1804,7 +1866,6 @@ class InferenceOrchestrator:
                 return
 
     def _start_dispatcher(self) -> Optional[threading.Thread]:
-        """Start the dispatcher thread if not already running."""
         with self._dispatcher_lifecycle_lock:
             if self._unload_pending or self._worker_reserved_for:
                 return None
@@ -1822,7 +1883,6 @@ class InferenceOrchestrator:
             return self._dispatcher_thread
 
     def _stop_dispatcher(self, thread: Optional[threading.Thread] = None) -> None:
-        """Signal the dispatcher to stop and wait for it."""
         with self._dispatcher_lifecycle_lock:
             if self._dispatcher_thread is None:
                 return
@@ -1855,7 +1915,6 @@ class InferenceOrchestrator:
             )
 
     def _dispatcher_loop(self) -> None:
-        """Background loop: read resp_queue and route to mailboxes by request_id."""
         while not self._dispatcher_stop.is_set():
             if self._resp_queue is None:
                 break
@@ -1868,9 +1927,9 @@ class InferenceOrchestrator:
             except (EOFError, OSError, ValueError):
                 break
             if _is_dispatcher_wake(resp):
-                continue  # loop condition rechecks the stop flag
+                continue
 
-            # Sole consumer of the response queue; never let routing kill it, or every in-flight stream hangs.
+            # Sole consumer of the response queue: if routing kills it, every in-flight stream hangs.
             try:
                 rid = resp.get("request_id")
                 rtype = resp.get("type", "")
@@ -1879,7 +1938,6 @@ class InferenceOrchestrator:
                     logger.info("Subprocess status: %s", resp.get("message", ""))
                     continue
 
-                # Route to mailbox if a matching request_id exists
                 delivered = False
                 if rid:
                     with self._mailbox_lock:
@@ -1938,13 +1996,17 @@ class InferenceOrchestrator:
         rows: Optional[list] = None,
         expected_model: Optional[str] = None,
         videos: Optional[list[str]] = None,
+        audios: Optional[list] = None,
         response_format: Optional[dict] = None,
         reasoning_is_extracted: bool = False,
         diffusion_frames: bool = False,
+        perf_callback: Optional[Callable[[dict], None]] = None,
         prompt_ids: Optional[list] = None,
         penalty_window: Optional[int] = None,
         grammar: Optional[str] = None,
+        forced_tools: Optional[dict] = None,
         n_probs: int = 0,
+        thought_goes_on: bool = False,
     ) -> Generator[Any, None, None]:
         """Skips _gen_lock so compare-mode requests can queue; the subprocess still serializes GPU work."""
         if not self._ensure_subprocess_alive():
@@ -1996,10 +2058,14 @@ class InferenceOrchestrator:
             seed = seed,
             rows = rows,
             videos_b64 = videos,
+            audios = audios,
             diffusion_frames = diffusion_frames,
+            generation_progress = perf_callback is not None,
             prompt_ids = prompt_ids,
             penalty_window = penalty_window,
             grammar = grammar,
+            forced_tools = forced_tools,
+            thought_goes_on = thought_goes_on,
             n_probs = n_probs,
         )
 
@@ -2074,6 +2140,7 @@ class InferenceOrchestrator:
                     mark_started = False,
                     rows = len(rows) if rows else None,
                     frames = diffusion_frames,
+                    perf_callback = perf_callback,
                 )
         finally:
             # Covers streams that end without a gen_done (never sent, cancel, disconnect, dead worker).
@@ -2089,7 +2156,6 @@ class InferenceOrchestrator:
         mailbox: _WorkerMailbox,
         timeout: float = 5.0,
     ) -> None:
-        """Drain a mailbox until gen_done/gen_error, discarding tokens."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
@@ -2105,7 +2171,6 @@ class InferenceOrchestrator:
 
     @contextlib.contextmanager
     def _reserve_worker(self, reason: str):
-        """Hold the worker for one caller, answering everything else with ``reason``."""
         with self._worker_released:
             if self._worker_reserved_for is not None:
                 raise RuntimeError(f"The worker is already held: {self._worker_reserved_for}")
@@ -2169,7 +2234,6 @@ class InferenceOrchestrator:
         obj,
         timeout: Optional[float] = 300.0,
     ):
-        """Share a small object through the worker's MLX distributed group."""
         if not self._ensure_subprocess_alive():
             raise RuntimeError("Inference subprocess is not running")
 
@@ -2221,8 +2285,14 @@ class InferenceOrchestrator:
 
                 raise RuntimeError("Timeout waiting for distributed object share")
 
+    # While a load still saves the outgoing model: cancelling it must not stop that model's worker.
+    _prior_worker_serves: bool = False
+    _prior_save_lock = threading.Lock()
+    # The last load was an in-place retune: the worker's own cache is newer than any save.
+    _worker_kept: bool = False
     # Bumped at publish, not load start, so a same-model reload mid-install is detected.
     load_generation: int = 0
+    _image_token_counts: tuple = (None, None)
     # Cleared at each publish; only an explicit UI load sets it, pinning the model against idle unload.
     _loaded_by_user_action: bool = False
 
@@ -2251,21 +2321,30 @@ class InferenceOrchestrator:
         spec_draft_model: Optional[str] = None,
         spec_drafters_allowed: Optional[list] = None,
         chat_template_override: Optional[str] = None,
+        disable_vision: bool = False,
+        reasoning_budget: int = -1,
+        reasoning_budget_message: str = "",
+        mlx_prefill_step: Optional[int] = None,
+        mlx_prefill_batch: Optional[int] = None,
+        mlx_prompt_cache_mib: Optional[int] = None,
         load_cancel_event: Optional[threading.Event] = None,
         post_handoff_expected_free_gb: Optional[dict[int, float]] = None,
         audio_device: Optional[str] = None,
         on_prior_worker_released: Optional[Callable[[], None]] = None,
+        before_prior_teardown: Optional[Callable[[Callable[[], bool]], None]] = None,
         cache_environment: Optional[Mapping[str, str]] = None,
         anonymous_hf_access: bool = False,
         audio_codec_path: Optional[str] = None,
         engine: str = "auto",
         engine_options = None,
         n_parallel: Optional[int] = None,
+        preserve_mlx_dtype: bool = False,
+        lora_base_precision: Optional[str] = None,
     ) -> bool:
-        """Load a model for inference. Spawns a fresh subprocess per load for a clean interpreter
-        (no stale unsloth patches, torch.compile caches, or getsource failures); only a smaller
-        context on the MLX load already held is applied in place."""
+        """Spawns a fresh subprocess per load, except a smaller context on the held MLX load is applied in place."""
         if engine != "auto":
+            if before_prior_teardown is not None:
+                before_prior_teardown(load_cancel_event.is_set if load_cancel_event else bool)
             return self._load_managed_engine(
                 engine,
                 config,
@@ -2286,8 +2365,6 @@ class InferenceOrchestrator:
         from core.inference.llama_server_args import clamp_parallel_slots
 
         parallel_slots = clamp_parallel_slots(n_parallel)
-        from utils.transformers_version import needs_transformers_5
-
         from utils.hf_xet_fallback import DownloadStallError
 
         model_name = config.identifier
@@ -2296,8 +2373,7 @@ class InferenceOrchestrator:
             self.loading_models.discard(model_name)
             logger.info("Load cancelled before worker start: %s", model_name)
             return False
-        # The audio.cpp update sets this before it scans loading_models, so a load registering after
-        # the scan is refused here rather than started from the tree being replaced.
+        # The audio.cpp update sets this before scanning loading_models, so a later load is refused here.
         if getattr(config, "audio_cpp", None) is not None:
             from core.inference.audio_cpp_server import UPDATE_IN_PROGRESS
             if UPDATE_IN_PROGRESS.is_set():
@@ -2305,12 +2381,11 @@ class InferenceOrchestrator:
                 raise RuntimeError("The audio runtime is being updated. Try again in a moment.")
 
         try:
-            needed_major = "5" if needs_transformers_5(model_name) else "4"
-
             sub_config = {
                 "model_name": model_name,
                 "max_seq_length": max_seq_length,
                 "load_in_4bit": load_in_4bit,
+                "preserve_mlx_dtype": preserve_mlx_dtype,
                 "hf_token": hf_token or "",
                 "gguf_variant": getattr(config, "gguf_variant", None),
                 "trust_remote_code": trust_remote_code,
@@ -2332,6 +2407,12 @@ class InferenceOrchestrator:
                 "spec_draft_model": spec_draft_model,
                 "spec_drafters_allowed": spec_drafters_allowed,
                 "chat_template_override": chat_template_override,
+                "disable_vision": bool(disable_vision),
+                "reasoning_budget": reasoning_budget,
+                "reasoning_budget_message": reasoning_budget_message,
+                "mlx_prefill_step": mlx_prefill_step,
+                "mlx_prefill_batch": mlx_prefill_batch,
+                "mlx_prompt_cache_mib": mlx_prompt_cache_mib,
                 # Read in the worker, which hides the accelerators before detection.
                 "audio_device": audio_device,
             }
@@ -2339,6 +2420,12 @@ class InferenceOrchestrator:
                 sub_config["anonymous_hf_access"] = True
             if audio_codec_path is not None:
                 sub_config["audio_codec_path"] = audio_codec_path
+            if lora_base_precision is None and getattr(config, "is_lora", False):
+                # `unsloth chat` calls this without the route, with the user's own 4-bit switch.
+                from core.training.low_precision import base_precision_for_chat
+                lora_base_precision = base_precision_for_chat(config, load_in_4bit)
+            if lora_base_precision:
+                sub_config["lora_base_precision"] = lora_base_precision
             audio_cpp_model = getattr(config, "audio_cpp", None) is not None
             if audio_cpp_model:
                 # The worker picks its backend from this: a Hub id alone does not say audio.cpp.
@@ -2346,8 +2433,7 @@ class InferenceOrchestrator:
                 if audio_load_runs_on_cpu(
                     getattr(config, "audio_type", None), audio_device, config.audio_cpp
                 ):
-                    # A CPU-only runtime or package runs Auto on the CPU too: say so, so no card
-                    # is chosen and the worker hides them.
+                    # CPU-only runtimes run Auto on the CPU too; set cpu so no card is chosen.
                     audio_device = "cpu"
                     sub_config["audio_device"] = audio_device
             if audio_device_forces_cpu(audio_device) and (
@@ -2360,19 +2446,24 @@ class InferenceOrchestrator:
                     gpu_ids,
                     model_name = model_name,
                     hf_token = hf_token,
-                    load_in_4bit = load_in_4bit,
+                    load_in_4bit = load_in_4bit and not lora_base_precision,
+                    lora_base_precision = lora_base_precision,
                 )
             sub_config["resolved_gpu_ids"] = resolved_gpu_ids
             sub_config["gpu_selection"] = gpu_selection
-            # Parent-detected backend for the worker's apply_gpu_ids().
             sub_config["device_backend"] = get_device().value
+            if sub_config["device_backend"] == "cuda":
+                import utils.hardware.hardware as _hardware
+
+                # Same build check apply_gpu_ids() makes; lets a torch-free worker skip it.
+                sub_config["device_is_rocm"] = bool(_hardware.IS_ROCM)
 
             if load_cancel_event is not None and load_cancel_event.is_set():
                 self.loading_models.discard(model_name)
                 logger.info("Load cancelled before worker teardown: %s", model_name)
                 return False
 
-            # Recheck the sidecar reservation before teardown, repairs only: an install holds the same gate and cannot swap during this load; raising keeps the model.
+            # Recheck before teardown so raising keeps the model; repairs only, as an install cannot swap during this load.
             from utils.transformers_version import (
                 SidecarSwapInProgress,
                 sidecar_swap_kind,
@@ -2384,15 +2475,31 @@ class InferenceOrchestrator:
                     "retry when it completes."
                 )
 
-            if self._narrow_context_in_place(
-                sub_config, model_name, parallel_slots, load_cancel_event
-            ):
+            held = getattr(self, "_worker_load_settings", None)
+            if self._retune_in_place(sub_config, model_name, parallel_slots, load_cancel_event):
                 self.loading_models.discard(model_name)
                 if on_prior_worker_released is not None:
                     on_prior_worker_released()
                 return True
 
-            # Otherwise spawn fresh: unsloth patches torch internals, breaking getsource on reuse.
+            # A worker that a retune given up midway may have changed is replaced, never kept.
+            unchanged = getattr(self, "_worker_load_settings", None) == held
+            if before_prior_teardown is not None and unchanged:
+                cancelled = lambda: model_name not in self.loading_models or (
+                    load_cancel_event is not None and load_cancel_event.is_set()
+                )
+                self._prior_worker_serves = True
+                try:
+                    before_prior_teardown(cancelled)
+                finally:
+                    with self._prior_save_lock:
+                        self._prior_worker_serves = False
+                        if called_off := cancelled():
+                            self.loading_models.discard(model_name)
+                if called_off:
+                    return False
+
+            # unsloth patches torch internals, which breaks getsource when a worker is reused.
             had_worker_handle = self._proc is not None
             worker_shutdown_at = 0.0
             before_kill_free_mib = None
@@ -2403,8 +2510,7 @@ class InferenceOrchestrator:
                     and isinstance(gpu_selection, dict)
                     and gpu_selection.get("required_gb") is not None
                 ):
-                    # No free-VRAM target for the settle wait below: sample the live worker's
-                    # footprint so a release already finished by the first poll is recognised.
+                    # Sample the live worker's footprint so a release finished by the first poll is recognised.
                     try:
                         before_kill_free_mib = self._free_vram_mib()
                     except Exception:  # noqa: BLE001 - an unreadable sample keeps the plain settle wait
@@ -2442,7 +2548,6 @@ class InferenceOrchestrator:
                 if expected_free_gb is not None and not settled:
                     raise RuntimeError(self._vram_wait_message(expected_free_gb))
 
-            # Previous worker gone, VRAM back: the last moment before a long download.
             if on_prior_worker_released is not None:
                 on_prior_worker_released()
 
@@ -2450,8 +2555,7 @@ class InferenceOrchestrator:
                 os.environ.get("HF_HUB_DISABLE_XET") == "1"
             )
 
-            # One spawn, plus at most one Xet-off retry after a stalled download and one respawn
-            # to bind SSM kernels the worker just installed: each is used once, in either order.
+            # One spawn, plus at most one Xet-off retry and one respawn for new SSM kernels, in either order.
             xet_retry_used = False
             ssm_restart_used = False
             for attempt in range(3):
@@ -2467,10 +2571,8 @@ class InferenceOrchestrator:
                     self.models.clear()
                     return False
                 logger.info(
-                    "Spawning fresh inference subprocess for '%s' "
-                    "(transformers %s.x, attempt %d/3%s)",
+                    "Spawning fresh inference subprocess for '%s' (attempt %d/3%s)",
                     model_name,
-                    needed_major,
                     attempt + 1,
                     ", xet disabled" if disable_xet else "",
                 )
@@ -2510,7 +2612,6 @@ class InferenceOrchestrator:
                     self.models.clear()
                     return False
                 except DownloadStallError:
-                    # First stall with Xet on -> retry with Xet disabled
                     if not xet_retry_used and not disable_xet:
                         xet_retry_used = True
                         logger.warning(
@@ -2571,12 +2672,18 @@ class InferenceOrchestrator:
                             model_info, model_name
                         )
                         self._worker_load_settings = (self._proc, _load_settings(sub_config))
+                        self._worker_kept = False
                         self.models[self.active_model_name]["parallel_slots"] = parallel_slots
+                        # Who may share an adapter must also be allowed its base, which is what answers.
+                        self.models[self.active_model_name]["base_model"] = (
+                            getattr(config, "base_model", None)
+                            if getattr(config, "is_lora", False)
+                            else None
+                        )
                         self.models[self.active_model_name]["can_batch"] = model_info.get(
                             "can_batch"
                         )
-                        # Lets the loaded shortcut tell a CPU request from a GPU model. Native audio only:
-                        # marking anything else tells training a GPU model holds no VRAM.
+                        # Mark only native audio as CPU here: any other mark tells training that a GPU model holds no VRAM.
                         _audio_type = model_info.get("audio_type")
                         # An audio.cpp model that fell back to the CPU holds no VRAM either.
                         self.models[self.active_model_name]["audio_cpu"] = (
@@ -2589,7 +2696,6 @@ class InferenceOrchestrator:
                         self.models[self.active_model_name].update(
                             _mlx_runtime_mirror_fields(model_info)
                         )
-                        # Mirror chat_template_info so routes can classify caps without re-entering the subprocess
                         _tpl_info = model_info.get("chat_template_info")
                         if isinstance(_tpl_info, dict):
                             self.models[self.active_model_name]["chat_template_info"] = _tpl_info
@@ -2601,8 +2707,7 @@ class InferenceOrchestrator:
                         resp.get("error_kind") == "ssm_runtime_restart_required"
                         and not ssm_restart_used
                     ):
-                        # The worker installed an SSM kernel after its transformers had already
-                        # imported the model's modeling module; a fresh worker binds it.
+                        # The worker's transformers imported the model before the SSM kernel install; a fresh worker binds it.
                         ssm_restart_used = True
                         logger.info(
                             "Respawning the inference worker for '%s' to pick up new SSM kernels",
@@ -2617,7 +2722,9 @@ class InferenceOrchestrator:
                     failure = AudioCppFailure.from_payload(resp.get("failure"))
                     if failure is not None:
                         raise AudioCppFailureError(error, failure)
-                    raise Exception(error)
+                    load_error = Exception(error)
+                    load_error.error_kind = resp.get("error_kind")
+                    raise load_error
 
         except Exception as exc:
             self.loading_models.discard(model_name)
@@ -2637,25 +2744,40 @@ class InferenceOrchestrator:
         finally:
             self._release_load_downloads()
 
-    def _narrow_context_in_place(
+    def _note_restart_guard(self, config: dict) -> None:
+        pc_restart_guard.note_load(
+            self,
+            config.get("model_name") or "",
+            config.get("gguf_variant"),
+            config.get("max_seq_length") or 0,
+        )
+
+    def _retune_in_place(
         self,
         sub_config: dict,
         model_name: str,
         parallel_slots,
         cancel_event = None,
     ) -> bool:
-        """Whether the idle MLX worker holding this load took a smaller context in place."""
+        """Whether the idle MLX worker took a smaller context and _RETUNABLE changes in place."""
         proc = self._proc
         entry = self.models.get(model_name)
-        held = getattr(self, "_worker_load_settings", None)
+        held_proc, held = getattr(self, "_worker_load_settings", None) or (None, None)
+        wanted = _load_settings(sub_config)
+        fixed = lambda settings: {k: v for k, v in settings.items() if k not in _RETUNABLE}
+        pinned = sub_config["max_seq_length"] or 0
+        narrows = 0 < pinned < ((entry or {}).get("context_length") or 0)
+        retunes = any(wanted.get(key) != (held or {}).get(key) for key in _RETUNABLE)
         if (
             sub_config["device_backend"] != "mlx"
             or sub_config["mlx_distributed"]
             or entry is None
             or self.active_model_name != model_name
             or entry.get("parallel_slots") != parallel_slots
-            or not 0 < (sub_config["max_seq_length"] or 0) < (entry.get("context_length") or 0)
-            or held != (proc, _load_settings(sub_config))
+            or not (narrows or (retunes and pinned == (entry.get("requested_context_length") or 0)))
+            or held_proc is not proc
+            or held is None
+            or fixed(held) != fixed(wanted)
             or not proc.is_alive()
             or self._replies_in_flight()
         ):
@@ -2663,7 +2785,7 @@ class InferenceOrchestrator:
         with self._dispatcher_lifecycle_lock:
             if self._worker_reserved_for is not None:
                 return False
-            self._worker_reserved_for = "the context is being narrowed"
+            self._worker_reserved_for = "the settings are being applied in place"
         acquired = False
         try:
             # A running dispatcher would drop the reply.
@@ -2676,11 +2798,17 @@ class InferenceOrchestrator:
                 if self._active_cancel_events:
                     return False
             with self._send_order_lock:
+                self._worker_load_settings = None
                 self._send_cmd(
-                    {"type": "narrow_context", "max_seq_length": sub_config["max_seq_length"]}
+                    {
+                        "type": "retune",
+                        "max_seq_length": pinned if narrows else None,
+                        **{arg: wanted.get(key) for key, arg in _RETUNABLE.items()},
+                    }
                 )
-                fields = self._wait_response("context_narrowed", timeout = 60.0).get("fields")
+                fields = self._wait_response("retuned", timeout = 60.0).get("fields")
             if not fields:
+                self._worker_load_settings = (proc, held)
                 return False
             from utils.process_lifetime import is_process_shutting_down
 
@@ -2693,14 +2821,15 @@ class InferenceOrchestrator:
                 ):
                     return False
                 entry.update(fields)
+                self._worker_load_settings = (proc, wanted)
+                self._worker_kept = True
+                self._note_restart_guard(sub_config)
                 self.load_generation += 1
                 self._loaded_by_user_action = False
-            logger.info(
-                "Model '%s' now serves a context of %s", model_name, fields["context_length"]
-            )
+            logger.info("Model '%s' took %s in place", model_name, sorted(fields))
             return True
         except Exception as exc:
-            logger.warning("Could not narrow the context in place: %s", exc)
+            logger.warning("Could not apply the settings in place: %s", exc)
             return False
         finally:
             if acquired:
@@ -2818,6 +2947,7 @@ class InferenceOrchestrator:
             if cache_environment:
                 env.update(cache_environment)
             apply_token_to_child_env(env, False if anonymous else hf_token)
+            pc_restart_guard.note_load(self, model, None, context or 0)
             managed.start(
                 model,
                 context,
@@ -2837,6 +2967,9 @@ class InferenceOrchestrator:
                     or not managed.alive()
                 ):
                     raise RuntimeError("Model load cancelled")
+                if getattr(managed, "server", None) is not None:
+                    from core.inference.managed_engine import served_template_options
+                    options = served_template_options(options, managed.served_template, model)
                 self.models[model] = {
                     "engine": engine,
                     "engine_parallelism": (options or {}).get("parallelism", "tensor"),
@@ -2844,6 +2977,8 @@ class InferenceOrchestrator:
                     "engine_kv_cache_dtype": (options or {}).get("kv_cache_dtype", "auto"),
                     "engine_seed": (options or {}).get("seed"),
                     "engine_gpu_memory_utilization": (options or {}).get("gpu_memory_utilization"),
+                    "engine_mtp": (options or {}).get("mtp", "auto"),
+                    "engine_parallel_requests": (options or {}).get("parallel_requests"),
                     "is_vision": (options or {}).get("is_vision", config.is_vision),
                     "chat_template_info": {
                         "accepts_multiple_images": bool(
@@ -2863,7 +2998,10 @@ class InferenceOrchestrator:
                     "tensor_parallel": len(gpu_ids or [0]) > 1
                     and (options or {}).get("parallelism", "tensor") == "tensor",
                     "supports_tools": bool((options or {}).get("tool_parser")),
+                    "engine_tool_parser": (options or {}).get("tool_parser"),
                     "reasoning_flags": (options or {}).get("reasoning_flags"),
+                    "gguf_variant": getattr(config, "gguf_variant", None),
+                    "gguf_hf_repo": getattr(config, "gguf_hf_repo", None),
                 }
                 self.active_model_name = model
                 self.load_generation += 1
@@ -2876,7 +3014,7 @@ class InferenceOrchestrator:
             self.loading_models.discard(model)
 
     def cancel_load(self, model_name: str) -> bool:
-        """Safe off the lifecycle gate (sends no worker command), since a gated cancel could never preempt a multi-minute safetensors load."""
+        """Safe off the lifecycle gate: a gated cancel could never preempt a long load."""
         target = model_name
         if target not in self.loading_models:
             target = next(
@@ -2885,12 +3023,14 @@ class InferenceOrchestrator:
             )
         if target not in self.loading_models:
             return False
-        logger.info(
-            "Cancelling in-flight load for model '%s' by terminating subprocess",
-            target,
-        )
+        logger.info("Cancelling in-flight load for model '%s'", target)
         # Clear the marker BEFORE teardown, or an off-gate load_model passes its recheck and loads.
-        self.loading_models.discard(target)
+        with self._prior_save_lock:
+            if target not in self.loading_models:
+                return False
+            self.loading_models.discard(target)
+            if self._prior_worker_serves:
+                return True
         self.active_model_name = None
         self.models.clear()
         managed = getattr(self, "_managed_engine", None) is not None
@@ -2902,9 +3042,7 @@ class InferenceOrchestrator:
             raise RuntimeError("The inference engine did not stop.")
         return True
 
-    # Dictation models run in the STT sidecars (whisper-server, llama-server, and the Transformers spawn child), not
-    # the chat worker. Their lifecycle goes through here all the same, so one object knows everything that is resident
-    # and Voice settings and Model Hub cannot report different things about one model.
+    # Dictation models run in the STT sidecars, not the chat worker.
     @holds_inference
     def load_stt_model(
         self,
@@ -2914,8 +3052,7 @@ class InferenceOrchestrator:
         device: Optional[str] = None,
         **options,
     ) -> None:
-        """Make a dictation model resident on its sidecar. ``device`` is the user's audio device
-        preference (``auto``/``cpu``/``gpu``)."""
+        """``device`` is the user's audio device preference (``auto``/``cpu``/``gpu``)."""
         from core.inference import stt_registry
         stt_registry.load(model, engine, request_cancel_event, device = device, **options)
 
@@ -2925,12 +3062,11 @@ class InferenceOrchestrator:
         expected_model: Optional[str] = None,
         wait: bool = True,
     ) -> list:
-        """Releases dictation models (all engines by default) and returns refusals; wait=False spares a mid-request sidecar; expected_model scopes it."""
+        """Releases dictation models and returns refusals; wait=False spares a mid-request sidecar."""
         from core.inference import stt_registry
         return stt_registry.unload(engines, wait = wait, expected_model = expected_model)
 
     def resident_stt_model(self) -> dict:
-        """What dictation holds, alongside active_model_name for chat."""
         from core.inference import stt_registry
         return stt_registry.resident()
 
@@ -2943,7 +3079,6 @@ class InferenceOrchestrator:
             and model_name.lower() == self.active_model_name.lower()
         ):
             model_name = self.active_model_name
-        # In-flight load: tear its subprocess down (shared loading-cancel logic; no worker command sent)
         if self.cancel_load(model_name):
             return True
 
@@ -3045,15 +3180,21 @@ class InferenceOrchestrator:
         reasoning_effort: Optional[str] = None,
         preserve_thinking: Optional[bool] = None,
         timeout: float = 30.0,
+        images: Optional[list] = None,
+        audios: Optional[list] = None,
     ) -> tuple[int, Optional[str]]:
-        """Reads through an addressed mailbox: in compare mode a dispatcher owns the response queue
-        instead."""
+        """Reads through an addressed mailbox: in compare mode a dispatcher owns the response queue."""
+        from core.inference.context_window import counted_without_thoughts
+
+        if preserve_thinking and counted_without_thoughts.get():
+            preserve_thinking = False
         managed = getattr(self, "_managed_engine", None)
         if managed is not None:
+            if tools:
+                raise ValueError("Tools are unavailable for this optional engine profile.")
             return managed.count_tokens(
                 messages,
                 system_prompt,
-                tools = tools,
                 enable_thinking = enable_thinking,
                 reasoning_effort = reasoning_effort,
                 preserve_thinking = preserve_thinking,
@@ -3078,6 +3219,8 @@ class InferenceOrchestrator:
                     "enable_thinking": enable_thinking,
                     "reasoning_effort": reasoning_effort,
                     "preserve_thinking": preserve_thinking,
+                    "images_base64": _encoded_images(images, self._pil_to_base64) or None,
+                    **({"audio_clips": _audio_clip_bytes(audios)} if audios else {}),
                 }
             )
             resp = self._await_reply(
@@ -3093,6 +3236,61 @@ class InferenceOrchestrator:
             raise RuntimeError(error)
         return int(resp["input_tokens"]), resp.get("model")
 
+    @property
+    def context_length(self) -> Optional[int]:
+        return (self.models.get(self.active_model_name) or {}).get("context_length")
+
+    def image_tokens(
+        self,
+        width: int,
+        height: int,
+        timeout: float = 30.0,
+    ) -> Optional[int]:
+        """Prompt tokens a screenshot of this size costs; None while busy or when the worker cannot count it."""
+        if getattr(self, "_managed_engine", None) is not None or self.active_model_name is None:
+            return None
+        generation, counts = self._image_token_counts
+        if generation != self.load_generation:
+            counts = {}
+            self._image_token_counts = (self.load_generation, counts)
+        if (width, height) in counts:
+            return counts[(width, height)]
+        if not self._gen_lock.acquire(blocking = False):
+            return None
+        try:
+            with contextlib.ExitStack() as held:
+                # Reserved before the idle check, so a dispatched chat cannot slip in ahead of the count.
+                try:
+                    held.enter_context(self._reserve_worker("a screenshot is being sized"))
+                except RuntimeError:
+                    return None
+                with self._mailbox_lock:
+                    if self._mailboxes:
+                        return None
+                request_id = str(uuid.uuid4())
+                read_one, _drain, release_mailbox = self._direct_reader(request_id)
+                try:
+                    self._send_cmd(
+                        {
+                            "type": "image_tokens",
+                            "request_id": request_id,
+                            "width": width,
+                            "height": height,
+                        }
+                    )
+                    resp = self._await_reply(
+                        read_one, request_id, "image_tokens_response", "image tokens", timeout
+                    )
+                finally:
+                    release_mailbox()
+        finally:
+            self._gen_lock.release()
+        if resp is None or resp.get("error"):
+            return None
+        tokens = resp.get("tokens")
+        counts[(width, height)] = tokens if type(tokens) is int else None
+        return counts[(width, height)]
+
     def compact_chat_context(
         self,
         messages: list,
@@ -3102,6 +3300,7 @@ class InferenceOrchestrator:
         context_overflow: Optional[str] = None,
         context_policy: Optional[str] = None,
         compaction_headroom_ratio: Optional[float] = None,
+        compaction_percent: Optional[int] = None,
         max_tokens: Optional[int] = None,
         thread_id: Optional[str] = None,
         cancel_event = None,
@@ -3117,15 +3316,16 @@ class InferenceOrchestrator:
         request_branch: Optional[list] = None,
         live_branch: Optional[list] = None,
         force_reset: bool = False,
+        recovering_thought: Union[bool, str] = False,
         keeps_boundary: bool = False,
+        images: Optional[list] = None,
+        on_compacting: Optional[Callable[[], None]] = None,
+        audios: Optional[list] = None,
+        turn_record = None,
+        recalled_message_ids: Optional[set[int]] = None,
+        recall_limited: bool = False,
     ) -> dict:
-        """Fit one MLX or managed-engine prompt into the served window under the policy GGUF uses.
-
-        A ``tool_loop`` turn carrying tools may reset the epoch; a plain turn only when a later
-        one can search (``recall_reachable``). ``request_branch`` is the client's transcript and
-        ``live_branch`` that plus the loop's replies and tool results; both default to the prompt.
-        Never raises: a failed fit returns the request unchanged.
-        """
+        """Fit one prompt into the served window; never raises: a failed fit returns the request unchanged."""
         unchanged = {
             "messages": list(messages),
             "system_prompt": system_prompt,
@@ -3137,7 +3337,7 @@ class InferenceOrchestrator:
         context_length = int(model_info.get("context_length") or 0)
         if (
             context_overflow != "truncate_oldest"
-            or not (model_info.get("is_mlx") or model_info.get("engine") in ("vllm", "sglang"))
+            or not fits_prompts(model_info, tool_loop = tool_loop)
             or context_length <= 1
         ):
             return unchanged
@@ -3150,10 +3350,13 @@ class InferenceOrchestrator:
         try:
             from core.inference.chat_template_helpers import trailing_assistant_resume_kind
             from core.inference.context_window import (
+                estimate_message_tokens,
                 messages_without_unpriced_media,
+                prompt_budget,
                 retrieval_budget,
                 truncate_oldest_messages,
             )
+            from core.inference.mcp_images import image_marker_parts
             from core.inference.llama_cpp import (
                 _archive_and_recall,
                 _boundary_metadata,
@@ -3164,12 +3367,32 @@ class InferenceOrchestrator:
                 _keeps_compaction_boundary,
                 _memory_tool_withheld,
                 _records_boundary,
-                _sticky_compaction_manual,
-                _sticky_compaction_state,
+                _sticky_compaction_details,
             )
 
-            if messages_without_unpriced_media(conversation) is not conversation:
+            # One clip per audio part, as a picture per image marker; only MLX prices them.
+            audios = list(audios or ())
+            clip_parts = _audio_parts(conversation) if audios else []
+            priced = frozenset(("audio",)) if audios else frozenset()
+            if messages_without_unpriced_media(conversation, priced) is not conversation:
                 return unchanged
+            images = _encoded_images(images, self._pil_to_base64)
+            markers = image_marker_parts(conversation) if images else []
+            if (
+                len(markers) != len(images)
+                or len(clip_parts) != len(audios)
+                or ((images or audios) and not model_info.get("is_mlx"))
+            ):
+                return unchanged
+
+            def _marked(
+                fitted,
+                parts = None,
+                find = image_marker_parts,
+            ):
+                kept = {id(part) for part in find(fitted)}
+                return [index for index, part in enumerate(parts or markers) if id(part) in kept]
+
             if cancel_event is not None and cancel_event.is_set():
                 return unchanged
             # The count prices a new reply, not a resumed reply or thought.
@@ -3177,7 +3400,7 @@ class InferenceOrchestrator:
                 return unchanged
 
             request_branch = request_branch or conversation
-            # Final turn runs without tools, so it cannot search or reset, and its reply never returns to the prompt.
+            # The final turn runs without tools, so it cannot search or reset.
             calls_tools = tool_loop and bool(tools)
             recall_offered = tool_loop and any(
                 isinstance(tool, dict)
@@ -3212,7 +3435,13 @@ class InferenceOrchestrator:
                     raise RuntimeError("Context compaction cancelled")
                 if estimated:
                     return _utf8_half_tokens(messages_without_unpriced_media(fitted))
-                return self.count_chat_tokens(fitted, "", **count_kwargs)[0]
+                media = {}
+                if images:
+                    media["images"] = [images[index] for index in _marked(fitted)]
+                if audios:
+                    kept = _marked(fitted, clip_parts, _audio_parts)
+                    media["audios"] = [audios[index] for index in kept]
+                return self.count_chat_tokens(fitted, "", **media, **count_kwargs)[0]
 
             can_reset = _can_reset_epoch(
                 thread_id,
@@ -3220,32 +3449,24 @@ class InferenceOrchestrator:
                 # A plain turn carries no catalogue to read; the route answered for it.
                 tools_withheld = tool_loop and _memory_tool_withheld(thread_id, tools),
             )
-            sticky, sticky_is_checkpoint = (
-                _sticky_compaction_state(
+            recap = {}
+            sticky, sticky_is_checkpoint, sticky_manual = (
+                _sticky_compaction_details(
                     thread_id,
                     request_branch,
+                    recap = recap,
                     context_policy = context_policy,
                     can_reset = can_reset,
                     compaction_headroom_ratio = compaction_headroom_ratio,
                 )
                 if replay_boundary
-                else (0, False)
-            )
-            sticky_manual = (
-                sticky > 0
-                and sticky_is_checkpoint
-                and _sticky_compaction_manual(
-                    thread_id,
-                    request_branch,
-                    context_policy = context_policy,
-                    can_reset = can_reset,
-                    compaction_headroom_ratio = compaction_headroom_ratio,
-                )
+                else (0, False, False)
             )
             fit_kwargs = dict(
                 max_tokens = fit_max_tokens,
                 count_tokens = _count,
                 anchor_ids = anchor_ids,
+                thread_id = thread_id,
                 keeps_boundary = keeps_boundary or _keeps_compaction_boundary(thread_id),
                 can_reset = can_reset,
                 recall_offered = recall_offered,
@@ -3253,13 +3474,25 @@ class InferenceOrchestrator:
                 sticky_dropped = sticky,
                 sticky_is_checkpoint = sticky_is_checkpoint,
                 sticky_manual = sticky_manual,
+                **recap,
+                checkpoint_source = request_branch,
                 force_reset = force_reset,
-                **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
+                recovering_thought = recovering_thought,
+                recalled_message_ids = recalled_message_ids,
+                turn_record = turn_record,
+                estimate_message = estimate_message_tokens,
+                thoughts_first = not estimated,
+                **_compaction_fit_kwargs(
+                    context_policy, compaction_headroom_ratio, compaction_percent
+                ),
             )
             fitted, truncation = _fit_with_instruction_pins(
-                conversation, context_length = context_length, **fit_kwargs
+                conversation,
+                context_length = context_length,
+                on_compacting = on_compacting,
+                **fit_kwargs,
             )
-            # The bound overprices, so its refusal is served as a rescue: the irreducible suffix, judged by the engine.
+            # The estimate overprices, so if it refuses, keep only the irreducible suffix and let the engine judge it.
             if (
                 estimated
                 and truncation
@@ -3278,24 +3511,41 @@ class InferenceOrchestrator:
                     }
             if not truncation:
                 return {**unchanged, "boundary_applied": True}
+            thoughts_off = truncation.pop("thoughts_off", False)
+            if thoughts_off:
+                count_kwargs["preserve_thinking"] = False
 
+            released = bool(
+                truncation.get("checkpoint_started")
+                and set(recalled_message_ids or ()).difference(map(id, fitted))
+            )
+            recall_budget = retrieval_budget(
+                context_length,
+                fit_max_tokens,
+                truncation.get("prompt_tokens_after") or 0,
+                reply_returns = calls_tools,
+            )
+            if released or recall_limited:
+                from core.inference.turn_record import recall_budget as later_recall_budget
+
+                # Later recalls are budgeted, or each would bring on the next reset.
+                recall_budget = min(
+                    recall_budget,
+                    later_recall_budget(prompt_budget(context_length, fit_max_tokens)),
+                )
             recall = _archive_and_recall(
                 fitted,
                 conversation,
                 branch_messages = live_branch or conversation,
                 query_messages = request_branch,
+                turn_record = turn_record,
                 thread_id = thread_id,
                 # A forged tool exchange is only safe when the request advertises the tool.
                 style = "tool" if recall_offered else "inline",
                 force_recall = bool(truncation.get("checkpoint_started", True)),
                 # A rescued refusal may evict messages; archive them without recall.
-                recall_done = recall_done or not truncation["fits"],
-                recall_budget_tokens = retrieval_budget(
-                    context_length,
-                    fit_max_tokens,
-                    truncation.get("prompt_tokens_after") or 0,
-                    reply_returns = calls_tools,
-                ),
+                recall_done = (recall_done and not released) or not truncation["fits"],
+                recall_budget_tokens = recall_budget,
                 count_tokens = _count,
                 cancel_check = lambda: bool(cancel_event is not None and cancel_event.is_set()),
             )
@@ -3313,7 +3563,13 @@ class InferenceOrchestrator:
                 "events": [*recall["events"], {"type": "context_truncated", **truncation}],
                 "recalled": bool(recall["recalled"]),
                 "anchored": list(recall["anchored"]),
+                "released": released,
+                "thoughts_off": thoughts_off,
                 "boundary_applied": True,
+                "dropped_images": sorted(set(range(len(markers))) - set(_marked(fitted))),
+                "dropped_audio": sorted(
+                    set(range(len(clip_parts))) - set(_marked(fitted, clip_parts, _audio_parts))
+                ),
             }
         except Exception as exc:
             logger.warning("Could not preflight the context window: %s", exc)
@@ -3328,7 +3584,6 @@ class InferenceOrchestrator:
         timeout,
         cancelled = None,
     ):
-        """reply_type answer for request_id, or None on timeout or when cancelled is true."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if cancelled is not None and cancelled():
@@ -3354,8 +3609,7 @@ class InferenceOrchestrator:
         timeout: float = 30.0,
         cancel_event = None,
     ) -> dict:
-        """``ids`` and echo ``text`` for one raw completion prompt; ValueError if invalid,
-        InterruptedError once *cancel_event* is set while it waits."""
+        """Raises ValueError if the prompt is invalid, InterruptedError once *cancel_event* is set while it waits."""
 
         def cancelled():
             return cancel_event is not None and cancel_event.is_set()
@@ -3466,9 +3720,14 @@ class InferenceOrchestrator:
         manifest: dict,
         timeout: float = 120.0,
     ) -> int:
-        if not self._serves_mlx() or not self._gen_lock.acquire(timeout = timeout):
+        deadline = time.monotonic() + 5.0
+        if self._worker_kept or not self._serves_mlx() or not self._gen_lock.acquire(timeout = 5.0):
             return 0
         try:
+            while self._replies_in_flight():
+                if time.monotonic() >= deadline:
+                    return 0
+                time.sleep(0.05)
             resp = self._prompt_cache_resume_reply(
                 {"type": "restore_prompt_cache", "manifest": manifest}, timeout
             )
@@ -3504,7 +3763,6 @@ class InferenceOrchestrator:
         stats_holder: Optional[dict] = None,
         **sampling,
     ) -> Generator[Any, None, None]:
-        """Several raw-prompt rows in one command, reported as :meth:`generate_chat_batch`."""
         yield from self._generate_inner(
             messages = [],
             rows = rows,
@@ -3540,12 +3798,16 @@ class InferenceOrchestrator:
         logit_bias: Optional[dict] = None,
         stop: Optional[list] = None,
         videos: Optional[list[str]] = None,
+        audios: Optional[list] = None,
         response_format: Optional[dict] = None,
         reasoning_is_extracted: bool = False,
         diffusion_frames: bool = False,
+        perf_callback: Optional[Callable[[dict], None]] = None,
+        forced_tools: Optional[dict] = None,
+        thought_goes_on: bool = False,
     ) -> Generator[str, None, None]:
-        """stats_holder is per request so concurrent streams never read each other stats; presence_penalty 0 disables it."""
-        yield from self._generate_inner(
+        """stats_holder is per request so concurrent streams never read each other's stats."""
+        stream = self._generate_inner(
             messages = messages,
             system_prompt = system_prompt,
             image = image,
@@ -3574,8 +3836,13 @@ class InferenceOrchestrator:
             response_format = response_format,
             reasoning_is_extracted = reasoning_is_extracted,
             videos = videos,
+            audios = audios,
             diffusion_frames = diffusion_frames,
+            perf_callback = perf_callback,
+            forced_tools = forced_tools,
+            thought_goes_on = thought_goes_on,
         )
+        yield from joined_to_partial(stream, messages, continue_final_message)
 
     def generate_chat_batch(
         self,
@@ -3608,8 +3875,7 @@ class InferenceOrchestrator:
         response_format: Optional[dict] = None,
         reasoning_is_extracted: bool = False,
     ) -> Generator[Any, None, None]:
-        """Ask for several replies to one prompt in a single command."""
-        yield from self._generate_inner(
+        stream = self._generate_inner(
             messages = messages,
             system_prompt = system_prompt,
             image = image,
@@ -3640,6 +3906,7 @@ class InferenceOrchestrator:
             response_format = response_format,
             reasoning_is_extracted = reasoning_is_extracted,
         )
+        yield from joined_to_partial(stream, messages, continue_final_message)
 
     def generate_chat_completion_with_tools(
         self,
@@ -3658,7 +3925,7 @@ class InferenceOrchestrator:
         reasoning_effort: Optional[str] = None,
         preserve_thinking: Optional[bool] = None,
         continue_final_message: bool = False,
-        max_tool_iterations: int = 25,
+        max_tool_iterations: int = DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE,
         auto_heal_tool_calls: bool = True,
         nudge_tool_calls: Optional[bool] = None,
         tool_call_timeout: int = 300,
@@ -3684,15 +3951,23 @@ class InferenceOrchestrator:
         context_overflow: Optional[str] = None,
         context_policy: Optional[str] = None,
         compaction_headroom_ratio: Optional[float] = None,
+        compaction_percent: Optional[int] = None,
         compact_context: bool = False,
+        recovering_thought: Union[bool, str] = False,
         tool_choice = None,
         disable_parallel_tool_use: bool = False,
+        mcp_match_exchange: Optional[dict] = None,
+        perf_callback: Optional[Callable[[dict], None]] = None,
+        client_tool_names: frozenset = frozenset(),
+        audios: Optional[list] = None,
         **_unused,
     ):
-        """Runs the safetensors tool loop in the parent, calling the worker per turn; events match
-        GGUF's."""
+        """Runs the safetensors tool loop in the parent, calling the worker per turn; events match GGUF's."""
+        from core.inference.chat_template_helpers import trailing_assistant_resume_kind
+        from core.inference.llama_cpp import _compaction_reporter
         from core.inference.safetensors_agentic import run_safetensors_tool_loop
         from core.inference.tools import execute_tool
+        from core.inference.turn_record import TurnRecord
 
         # None lets the backend size an unset limit once it has counted the prompt.
         max_new_tokens = max_tokens if max_tokens and max_tokens > 0 else None
@@ -3703,6 +3978,7 @@ class InferenceOrchestrator:
             else None
         )
 
+        loop_audios = list(audios or ())
         # Latest turn only; cleared on entry so a failed turn cannot leak an earlier count.
         turn_stats: dict = {}
 
@@ -3711,8 +3987,13 @@ class InferenceOrchestrator:
             *,
             active_tools: Optional[list[dict]] = None,
             tool_protocol_active: Optional[bool] = None,
+            forced_tools: Optional[dict] = None,
+            notes_tokens: Optional[int] = None,
         ):
+            """``notes_tokens``: ``conv`` ends in notes for the model to write in at most as many."""
             # conv already holds any system message; active_tools drops one-shot tools like render_html later.
+            goes_on = bool(notes_tokens or cut_replies.message)
+            continues = continue_final_message or goes_on
             turn_tools = active_tools if active_tools is not None else tools
             turn_stats.clear()
             common_kwargs = dict(
@@ -3720,11 +4001,12 @@ class InferenceOrchestrator:
                 system_prompt = "",
                 image = None,
                 images = list(loop_images) if loop_images else None,
+                **({"audios": list(loop_audios)} if loop_audios else {}),
                 temperature = temperature,
                 top_p = top_p,
                 top_k = top_k,
                 min_p = min_p,
-                max_new_tokens = max_new_tokens,
+                max_new_tokens = notes_tokens or cut_replies.cap(max_new_tokens),
                 repetition_penalty = repetition_penalty,
                 cancel_event = cancel_event,
                 tools = turn_tools,
@@ -3732,7 +4014,7 @@ class InferenceOrchestrator:
                 reasoning_effort = reasoning_effort,
                 preserve_thinking = preserve_thinking,
                 # Self-limiting: a tool call leaves a tool result last, so later turns render as ordinary turns.
-                continue_final_message = continue_final_message,
+                continue_final_message = continues,
                 tool_protocol_active = tool_protocol_active,
                 # Reported per turn and summed below, since the whole loop answers one request.
                 stats_holder = turn_stats,
@@ -3741,6 +4023,16 @@ class InferenceOrchestrator:
                 frequency_penalty = frequency_penalty,
                 logit_bias = logit_bias,
                 stop = stop,
+                perf_callback = perf_callback,
+                # A grammar would begin a call that goes on once more.
+                forced_tools = None if goes_on else forced_tools,
+                # The loop does not take up the caller's own partial.
+                thought_goes_on = cut_replies.takes_up_thoughts
+                and not (
+                    continue_final_message
+                    and not cut_replies.text
+                    and trailing_assistant_resume_kind(conv) is not None
+                ),
             )
             if use_adapter is not None:
                 stream = self.generate_with_adapter_control(
@@ -3750,11 +4042,14 @@ class InferenceOrchestrator:
             else:
                 stream = self.generate_chat_response(**common_kwargs)
             close_stream = False
+            last = ""
             try:
                 for chunk in stream:
                     if isinstance(chunk, GenStreamError):
                         close_stream = True
                         raise GenStreamErrorRaised.from_chunk(chunk)
+                    if isinstance(chunk, str):
+                        last = chunk
                     yield chunk
             finally:
                 if close_stream:
@@ -3764,31 +4059,74 @@ class InferenceOrchestrator:
                             close()
                         except Exception:
                             logger.debug("failed to close errored generation stream", exc_info = True)
-                # A turn that never reported (cancelled) folds in as nothing; only reporting turns are summed.
+                # A cancelled turn never reports, so only reporting turns are summed.
                 if stats_holder is not None:
-                    stats_holder["stats"] = _summed_tool_loop_stats(
-                        stats_holder.get("stats"), turn_stats.get("stats")
-                    )
+                    turn = turn_stats.get("stats")
+                    if isinstance(turn, dict):
+                        # Read before the loop strips call markup, which hides a call the window cut.
+                        if (
+                            reasoning_prefilled
+                            and getattr(last, "thought_spans", None) is None
+                            and not (
+                                continues and trailing_assistant_resume_kind(conv) == "content"
+                            )
+                        ):
+                            last = "<think>" + last
+                        turn = {**turn, "thought_cut": _thought_left_open(last)}
+                        if notes_tokens:
+                            # The reply they are for is still a thought the window cut.
+                            turn.update(finish_reason = "length", thought_cut = True)
+                    stats_holder["stats"] = _summed_tool_loop_stats(stats_holder.get("stats"), turn)
 
         initial = list(messages)
         if system_prompt:
             initial = [{"role": "system", "content": system_prompt}] + initial
 
-        # Same profile as the renderer, so no tool is dropped over a marker this model ignores; catalog is safe under every template, native fallback differs.
+        # Same profile as the renderer, so no tool is dropped over a marker this model ignores.
         from core.inference.chat_template_helpers import (
             mapped_chat_template,
             markup_for_tokenizer,
             renderable_tool_catalog,
+            replays_reasoning_content,
         )
 
         _model_info = self.models.get(self.active_model_name) or {}
         # Resolved BEFORE the profile: the mapper installs its template during the render.
         _mapped_tpl = mapped_chat_template(_model_info, self.active_model_name)
 
+        from core.inference.context_window import (
+            goes_on_from_notes,
+            local_fit_limits,
+            prompt_budget,
+        )
+        from core.inference.cut_replies import CutReplies
+        from core.inference.cut_thought import with_newest_notes_alone
+
+        _fits = context_overflow == "truncate_oldest" and fits_prompts(_model_info, tool_loop = True)
+        cut_replies = CutReplies(
+            # An engine of its own renders prompts itself.
+            _model_info.get("context_length")
+            if _fits and getattr(self, "_managed_engine", None) is None
+            else None,
+            max_new_tokens,
+            reasoning_prefilled,
+        )
         _request_branch = list(initial)
         _request_ids = {id(message) for message in initial}
         _sticky_boundary_applied = False
-        _conversation_recall_done = False
+        _conversation_recall_done = _recall_released = False
+        _epoch_recall_ids: set[int] = set()
+        _live: list = initial
+        _current: list = initial
+
+        def _whole_turn() -> list:
+            known = {id(message) for message in _live}
+            return [
+                *_live,
+                *(m for m in _current if id(m) not in known and m.get("role") != "user"),
+            ]
+
+        _turn_record = TurnRecord(_whole_turn)
         # Later fits run on the cut history, so the cut stays put even without a saved thread.
         _loop_cut = False
         # Loop notices are user turns, so the fit stops protecting the question as the newest user turn.
@@ -3800,13 +4138,26 @@ class InferenceOrchestrator:
 
         def _fit_iteration(conversation: list, active_tools: list, live_branch: list) -> dict:
             nonlocal _sticky_boundary_applied, _conversation_recall_done, _loop_cut
-            if loop_images:
-                # The count cannot price pictures.
-                return {}
+            nonlocal _live, _current, _recall_released, preserve_thinking
+            percent = compaction_percent
+            if cut_replies.text or cut_replies.stopped:
+                percent = cut_replies.room.percent(percent)
+            short = with_newest_notes_alone(conversation) if _fits else conversation
+            if short is not conversation:
+                # Only where the fit would compact: until then a prompt grows at its end alone.
+                line = prompt_budget(
+                    *local_fit_limits(_model_info["context_length"], max_new_tokens, percent)
+                )
+                if (_count_prompt(conversation, active_tools) or 0) > line:
+                    conversation = short
+            _live, _current = live_branch, conversation
             # Pin the newest tool result and its user turn for this fit only, or results fill the window.
             pinned = _rolling_anchor_ids
             for index in range(len(conversation) - 1, -1, -1):
                 message = conversation[index]
+                if goes_on_from_notes(message):
+                    # The model has thought about the results before this, and its notes are here.
+                    break
                 if message.get("role") == "tool" and id(message) not in _request_ids | pinned:
                     asked = [id(m) for m in conversation[:index] if m.get("role") == "user"]
                     pinned = pinned | {id(message), *asked[-1:]}
@@ -3817,6 +4168,7 @@ class InferenceOrchestrator:
                 context_overflow = context_overflow,
                 context_policy = context_policy,
                 compaction_headroom_ratio = compaction_headroom_ratio,
+                compaction_percent = percent,
                 max_tokens = max_new_tokens,
                 thread_id = thread_id,
                 cancel_event = cancel_event,
@@ -3828,25 +4180,150 @@ class InferenceOrchestrator:
                 anchor_ids = pinned,
                 replay_boundary = not _sticky_boundary_applied,
                 force_reset = compact_context and not _sticky_boundary_applied,
+                recovering_thought = recovering_thought,
                 recall_done = _conversation_recall_done,
                 request_branch = _request_branch,
                 live_branch = live_branch,
                 keeps_boundary = _loop_cut,
+                turn_record = _turn_record,
+                recalled_message_ids = _epoch_recall_ids,
+                recall_limited = _recall_released,
+                images = loop_images,
+                on_compacting = _compaction_reporter(perf_callback),
+                audios = loop_audios,
             )
+            if result.get("thoughts_off"):
+                preserve_thinking = False
+            for gone in reversed(result.get("dropped_audio") or ()):
+                del loop_audios[gone]
             _loop_cut = _loop_cut or any(
                 event.get("dropped_messages") for event in result.get("events") or ()
             )
             # The saved boundary applies once, in the first fit that runs (not resumed or failed).
             if result.get("boundary_applied"):
                 _sticky_boundary_applied = True
+            if result.get("released"):
+                gone = _epoch_recall_ids.difference(map(id, result["messages"]))
+                _epoch_recall_ids.difference_update(gone)
+                _rolling_anchor_ids.difference_update(gone)
+                _conversation_recall_done, _recall_released = False, True
             if result.get("recalled"):
                 _conversation_recall_done = True
                 for message in result.get("anchored") or ():
                     _rolling_anchor_ids.add(id(message))
+                    # Inline recall rewrites the user's own turn, which no reset may drop.
+                    if message.get("role") != "user":
+                        _epoch_recall_ids.add(id(message))
+            result["stand_ins"] = [m for m in result["messages"] if _turn_record.owns(m)]
             return result
+
+        def _count_prompt(conversation: list, active_tools: list) -> Optional[int]:
+            if loop_images or loop_audios:
+                return None
+            try:
+                return self.count_chat_tokens(
+                    conversation,
+                    "",
+                    tools = active_tools,
+                    enable_thinking = enable_thinking,
+                    reasoning_effort = reasoning_effort,
+                    preserve_thinking = preserve_thinking,
+                )[0]
+            except Exception:
+                logger.debug("Counting the next prompt failed", exc_info = True)
+                return None
+
+        def _reset_preview(conversation: list, active_tools: list) -> Optional[int]:
+            nonlocal _current
+            from core.inference.checkpoint import fit_checkpoint_context
+            from core.inference.context_window import (
+                estimate_message_tokens,
+                messages_without_unpriced_media,
+            )
+            from core.inference.llama_cpp import (
+                _archive_known_degraded,
+                _can_reset_epoch,
+                _fit_without_reset,
+                _memory_tool_withheld,
+                _request_uses_checkpoint,
+                _rolling_fit,
+            )
+            from core.inference.mcp_images import image_marker_parts
+
+            # Price each picture only while its marker survives, as the real fit does.
+            pictures = _encoded_images(loop_images, self._pil_to_base64)
+            markers = image_marker_parts(conversation) if pictures else []
+            if (
+                len(markers) != len(pictures)
+                or messages_without_unpriced_media(conversation) is not conversation
+            ):
+                return None
+            _current = conversation = with_newest_notes_alone(conversation)
+
+            def _shown(fitted):
+                kept = {id(part) for part in image_marker_parts(fitted)}
+                return [picture for picture, marker in zip(pictures, markers) if id(marker) in kept]
+
+            limits = dict(
+                context_length = int(_model_info.get("context_length") or 0),
+                max_tokens = max_new_tokens,
+                count_tokens = lambda fitted: self.count_chat_tokens(
+                    fitted,
+                    "",
+                    images = _shown(fitted),
+                    tools = active_tools,
+                    enable_thinking = enable_thinking,
+                    reasoning_effort = reasoning_effort,
+                    preserve_thinking = preserve_thinking,
+                )[0],
+                protected_message_ids = _rolling_anchor_ids,
+                headroom_ratio = compaction_headroom_ratio,
+                estimate_message = estimate_message_tokens,
+            )
+            try:
+                if not _request_uses_checkpoint(context_policy) or not _can_reset_epoch(
+                    thread_id,
+                    True,
+                    tools_withheld = _memory_tool_withheld(thread_id, active_tools),
+                ):
+                    # Nothing here may reset, so the next fit drops the oldest results.
+                    fitted = _rolling_fit(_fit_without_reset, context_policy, thread_id)(
+                        conversation,
+                        turn_record = _turn_record.preview(),
+                        source = _request_branch,
+                        force = True,
+                        **limits,
+                    )
+                    return (fitted[1] or {}).get("prompt_tokens_after") if fitted else None
+                _, preview = fit_checkpoint_context(
+                    conversation,
+                    **limits,
+                    recalled_message_ids = _epoch_recall_ids,
+                    turn_record = _turn_record.preview(),
+                    checkpoint_source = _request_branch,
+                    can_reset = lambda: not _archive_known_degraded(),
+                    searchable = "search_conversation"
+                    in {(tool.get("function") or {}).get("name") for tool in active_tools or ()},
+                    force_reset = True,
+                )
+            except Exception:
+                logger.debug("Tool result checkpoint preview failed", exc_info = True)
+                return None
+            if preview and preview.get("checkpoint_started"):
+                return preview["prompt_tokens_after"]
+            return None
+
+        _counts = fits_prompts(_model_info, tool_loop = True)
+
+        @functools.lru_cache(maxsize = 64)
+        def _count_text(text: str) -> int:
+            return self.count_chat_tokens([{"role": "user", "content": text}], "")[0]
 
         yield from run_safetensors_tool_loop(
             markup = markup_for_tokenizer(_model_info.get("tokenizer"), tools, _mapped_tpl),
+            split_reasoning_content = replays_reasoning_content(
+                _model_info.get("tokenizer"), _model_info, tools, _mapped_tpl
+            ),
             renderable_tools = renderable_tool_catalog(
                 tools,
                 _model_info.get("tokenizer"),
@@ -3875,16 +4352,22 @@ class InferenceOrchestrator:
             sandbox_level = sandbox_level,
             reasoning_prefilled = reasoning_prefilled,
             continue_final_message = continue_final_message,
-            # So a conversation search can be sized against what this model can hold.
             context_length = _model_info.get("context_length"),
             max_tokens = max_new_tokens,
             generation_stats_holder = turn_stats,
             images_sink = loop_images,
-            # Sink indexes of the caller's own images, never evicted by the loop cap; empty without vision.
+            # Indexes of the caller's own images, which the loop cap never evicts.
             caller_image_indexes = tuple(caller_image_indexes) if loop_images else (),
             context_fitter = _fit_iteration,
+            cut_replies = cut_replies,
             tool_choice = tool_choice,
             disable_parallel_tool_use = disable_parallel_tool_use,
+            mcp_match_exchange = mcp_match_exchange,
+            client_tool_names = client_tool_names,
+            # Only a fit that drops old results gives a new one their room.
+            reset_preview = _reset_preview if _fits else None,
+            count_prompt = _count_prompt if _counts else None,
+            count_text = _count_text if _counts else None,
         )
 
     def generate_with_adapter_control(
@@ -3894,8 +4377,7 @@ class InferenceOrchestrator:
         stats_holder: Optional[dict] = None,
         **gen_kwargs,
     ) -> Generator[str, None, None]:
-        """Skips _gen_lock so compare requests don't block each other; backend errors raise, not
-        chat text."""
+        """Skips _gen_lock so compare requests don't block each other; backend errors raise."""
         if getattr(self, "_managed_engine", None) is not None:
             raise GenStreamErrorRaised(
                 "Adapter comparisons are unavailable for this engine.", public = True
@@ -3905,6 +4387,9 @@ class InferenceOrchestrator:
             cancel_event = cancel_event,
             stats_holder = stats_holder,
             **gen_kwargs,
+        )
+        stream = joined_to_partial(
+            stream, gen_kwargs.get("messages"), gen_kwargs.get("continue_final_message")
         )
         try:
             for chunk in stream:
@@ -3946,21 +4431,30 @@ class InferenceOrchestrator:
         stop: Optional[list] = None,
         rows: Optional[list] = None,
         videos: Optional[list[str]] = None,
+        audios: Optional[list] = None,
         response_format: Optional[dict] = None,
         reasoning_is_extracted: bool = False,
         diffusion_frames: bool = False,
+        perf_callback: Optional[Callable[[dict], None]] = None,
         prompt_ids: Optional[list] = None,
         penalty_window: Optional[int] = None,
         grammar: Optional[str] = None,
+        forced_tools: Optional[dict] = None,
         n_probs: int = 0,
+        thought_goes_on: bool = False,
     ) -> Generator[Any, None, None]:
-        """Inner generation logic: sends the command to the subprocess and yields tokens. Serialized
-        by _gen_lock (one generation at a time) so concurrent readers don't consume each other's
-        tokens off the shared resp_queue."""
+        """Serialized by _gen_lock so concurrent readers don't consume each other's tokens off resp_queue."""
         managed = getattr(self, "_managed_engine", None)
         if managed is not None:
             kwargs = dict(locals())
-            for key in ("self", "managed", "kwargs", "diffusion_frames", "n_probs"):
+            for key in (
+                "self",
+                "managed",
+                "kwargs",
+                "diffusion_frames",
+                "n_probs",
+                "thought_goes_on",
+            ):
                 kwargs.pop(key, None)
             from .engine_transport import EngineHTTPError
 
@@ -4015,12 +4509,16 @@ class InferenceOrchestrator:
                 rows = rows,
                 expected_model = expected_model,
                 videos = videos,
+                audios = audios,
                 response_format = response_format,
                 reasoning_is_extracted = reasoning_is_extracted,
                 diffusion_frames = diffusion_frames,
+                perf_callback = perf_callback,
                 prompt_ids = prompt_ids,
                 penalty_window = penalty_window,
                 grammar = grammar,
+                forced_tools = forced_tools,
+                thought_goes_on = thought_goes_on,
                 n_probs = n_probs,
             )
             return
@@ -4063,10 +4561,14 @@ class InferenceOrchestrator:
                 seed = seed,
                 rows = rows,
                 videos_b64 = videos,
+                audios = audios,
                 diffusion_frames = diffusion_frames,
+                generation_progress = perf_callback is not None,
                 prompt_ids = prompt_ids,
                 penalty_window = penalty_window,
                 grammar = grammar,
+                forced_tools = forced_tools,
+                thought_goes_on = thought_goes_on,
                 n_probs = n_probs,
             )
 
@@ -4089,13 +4591,13 @@ class InferenceOrchestrator:
                     stats_holder = stats_holder,
                     rows = len(rows) if rows else None,
                     frames = diffusion_frames,
+                    perf_callback = perf_callback,
                 )
             finally:
                 self._release_worker(cancel_event)
                 release_mailbox()
 
     def _claim_worker(self, cancel_event) -> None:
-        """Record this request as one the worker will run."""
         with self._active_cancel_lock:
             self._active_cancel_events.append(cancel_event)
 
@@ -4117,7 +4619,7 @@ class InferenceOrchestrator:
                     pass
 
     def _owns_worker(self, cancel_event) -> bool:
-        """Claimed-but-queued requests do not count, or a Stop on them ends the running one; with nothing in flight the reset still goes through."""
+        """Claimed-but-queued requests do not count, or a Stop on them would end the running one."""
         with self._active_cancel_lock:
             if not self._active_cancel_events:
                 return True
@@ -4170,7 +4672,6 @@ class InferenceOrchestrator:
         return None
 
     def reset_generation_state(self, caller_cancel_event = None):
-        """Cancel any ongoing generation and reset state."""
         if caller_cancel_event is not None:
             request_id = self._request_of(caller_cancel_event)
             if request_id is not None:
@@ -4202,8 +4703,7 @@ class InferenceOrchestrator:
         audio_options: Optional[dict] = None,
         cancel_event = None,
     ) -> list[dict]:
-        """Split a prepared 44.1 kHz WAV into stems under ``output_dir``; the full token budget
-        gives the watchdog the same hour the runtime request has."""
+        """The full token budget gives the watchdog the same hour the runtime request has."""
         outputs, _sample_rate = self.generate_audio_response(
             text = "",
             max_new_tokens = AUDIO_GENERATION_MAX_TOKENS,
@@ -4241,7 +4741,7 @@ class InferenceOrchestrator:
         output_dir: Optional[str] = None,
         stats_holder: Optional[dict] = None,
     ) -> Tuple[bytes, int]:
-        """Generates TTS audio; audio_inputs are server-local WAV paths since bytes never cross the queue; a set output_dir returns separation outputs."""
+        """audio_inputs are server-local WAV paths since bytes never cross the queue."""
         if not self._ensure_subprocess_alive():
             raise RuntimeError("Inference subprocess is not running")
         if not self.active_model_name:
@@ -4263,7 +4763,7 @@ class InferenceOrchestrator:
                 if self._unload_pending or self.active_model_name != expected_model:
                     raise AudioGenerationCancelledError("model is being unloaded")
 
-                # Bound public API integers before enqueuing work or computing the float watchdog deadline.
+                # Bound public API integers before computing the float watchdog deadline.
                 model_info = self.models.get(expected_model, {})
                 audio_type = model_info.get("audio_type")
                 max_token_ceiling = AUDIO_GENERATION_MAX_TOKENS
@@ -4462,7 +4962,6 @@ class InferenceOrchestrator:
         stats_holder: Optional[dict] = None,
         extra_audio_arrays: Optional[list] = None,
     ) -> Generator[str, None, None]:
-        """Whisper ASR: sends audio to the subprocess and yields text."""
         yield from self._generate_audio_input_inner(
             audio_array = audio_array,
             audio_type = "whisper",
@@ -4493,9 +4992,15 @@ class InferenceOrchestrator:
         extra_audio_arrays: Optional[list] = None,
         speak: bool = False,
         tools: Optional[list] = None,
+        enable_thinking: Optional[bool] = None,
+        reasoning_effort: Optional[str] = None,
+        preserve_thinking: Optional[bool] = None,
+        presence_penalty: Optional[float] = None,
+        frequency_penalty: Optional[float] = None,
+        seed: Optional[int] = None,
+        logit_bias: Optional[dict] = None,
     ) -> Generator[str, None, None]:
-        """Audio input generation (e.g. Gemma 3n): streams text tokens; with ``speak``, then one
-        ``{"speech", "sample_rate"}`` item carrying the spoken reply."""
+        """With ``speak``, the last item is a ``{"speech", "sample_rate"}`` dict carrying the spoken reply."""
         yield from self._generate_audio_input_inner(
             audio_array = audio_array,
             audio_type = None,  # worker uses generate_audio_input_response
@@ -4514,6 +5019,19 @@ class InferenceOrchestrator:
             extra_audio_arrays = extra_audio_arrays,
             speak = speak,
             tools = tools,
+            optional_kwargs = {
+                key: value
+                for key, value in (
+                    ("enable_thinking", enable_thinking),
+                    ("reasoning_effort", reasoning_effort),
+                    ("preserve_thinking", preserve_thinking),
+                    ("presence_penalty", presence_penalty),
+                    ("frequency_penalty", frequency_penalty),
+                    ("seed", seed),
+                    ("logit_bias", logit_bias),
+                )
+                if value is not None
+            },
         )
 
     def _generate_audio_input_inner(
@@ -4535,10 +5053,9 @@ class InferenceOrchestrator:
         extra_audio_arrays: Optional[list] = None,
         speak: bool = False,
         tools: Optional[list] = None,
+        optional_kwargs: Optional[dict] = None,
     ) -> Generator[str, None, None]:
-        """Shared inner logic for audio input generation (Whisper + ASR). ``stats_holder``: as in
-        generate_chat_response, caller-owned and filled on gen_done with the worker's usage /
-        budget report."""
+        """stats_holder is caller-owned and filled on gen_done with the worker's usage report."""
         if not self._ensure_subprocess_alive():
             yield GenStreamError("Error: Inference subprocess is not running", public = True)
             return
@@ -4556,11 +5073,7 @@ class InferenceOrchestrator:
                 return
             request_id = str(uuid.uuid4())
 
-            import numpy as np
-
-            # Raw float32 bytes per clip; far cheaper to pickle than tolist().
-            clips = [audio_array, *(extra_audio_arrays or [])]
-            audio_clips = [np.asarray(clip, dtype = np.float32).tobytes() for clip in clips]
+            audio_clips = _audio_clip_bytes([audio_array, *(extra_audio_arrays or [])])
 
             cmd = {
                 "type": "generate_audio_input",
@@ -4584,6 +5097,7 @@ class InferenceOrchestrator:
                 cmd["speak"] = True
             if tools is not None:
                 cmd["tools"] = tools
+            cmd.update(optional_kwargs or {})
 
             read_one, drain, release_mailbox = self._direct_reader(request_id, cancel_event)
             try:
@@ -4613,11 +5127,9 @@ class InferenceOrchestrator:
         img,
         max_size: int = 800,
     ):
-        """Resize image preserving aspect ratio (runs locally, no ML imports)."""
         if img is None:
             return None
-        entry = self.models.get(self.active_model_name) or {}
-        max_size = max(max_size, entry.get("max_image_side") or 0)
+        max_size = self.image_max_side(max_size)
         if img.size[0] > max_size or img.size[1] > max_size:
             from PIL import Image
 
@@ -4626,15 +5138,21 @@ class InferenceOrchestrator:
             return img.resize(new_size, Image.Resampling.LANCZOS)
         return img
 
+    def image_max_side(self, max_size: int = 800) -> int:
+        entry = self.models.get(self.active_model_name) or {}
+        return max(max_size, entry.get("max_image_side") or 0)
+
     @staticmethod
     def _pil_to_base64(img) -> str:
-        """Convert a PIL Image to base64 string for IPC."""
+        # A picture the route's history memo handed out carries the PNG it already encoded.
+        stamped = getattr(img, PNG_B64_STAMP, None)
+        if stamped is not None and stamped[0] == (img.mode, img.size):
+            return stamped[1]
         buf = BytesIO()
         img.save(buf, format = "PNG")
         return base64.b64encode(buf.getvalue()).decode("ascii")
 
     def get_current_model(self) -> Optional[str]:
-        """Currently active model name."""
         return self.active_model_name
 
     def is_model_loading(self) -> bool:
@@ -4644,13 +5162,11 @@ class InferenceOrchestrator:
         return next(iter(self.loading_models)) if self.loading_models else None
 
     def check_vision_model_compatibility(self) -> bool:
-        """True if the current model supports vision."""
         if self.active_model_name and self.active_model_name in self.models:
             return self.models[self.active_model_name].get("is_vision", False)
         return False
 
     def _is_gpt_oss_model(self, model_name: str = None) -> bool:
-        """Parent-side gpt-oss detection so the route avoids an IPC round-trip."""
         from utils.datasets import is_gpt_oss_model_name
         return is_gpt_oss_model_name(model_name or self.active_model_name or "")
 
@@ -4664,20 +5180,16 @@ routed_slot: contextvars.ContextVar = contextvars.ContextVar("routed_slot", defa
 
 
 def peek_inference_backend() -> Optional["InferenceOrchestrator"]:
-    """The orchestrator if one exists, else None. Never constructs one. For callers that only
-    describe what is already loaded: constructing reaches get_default_models() -> get_device(),
-    which blocks on the torch import during the warm."""
+    """Never constructs one: that would block on the torch import during the warm."""
     slot = routed_slot.get()
     return slot.orchestrator if slot is not None else _inference_backend
 
 
 def get_inference_backend() -> InferenceOrchestrator:
-    """Global inference backend instance (orchestrator)."""
     global _inference_backend
     slot = routed_slot.get()
     if slot is not None:
         return slot.orchestrator
-    # Double-checked: the cheap read keeps the hot path lock-free, the recheck picks a builder
     if _inference_backend is None:
         with _inference_backend_lock:
             if _inference_backend is None:

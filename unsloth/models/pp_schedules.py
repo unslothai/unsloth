@@ -1,19 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Pipeline schedules for apply_pipeline_parallel: one stage per rank (GPipe, 1F1B) or several (looped / V).
-
-    pp = apply_pipeline_parallel(model, mesh["pp"], n_microbatches = 8, schedule = "interleaved1f1b")
-
-Rank r keeps stages r, r + pp, ... (looped) or r and 2 pp - 1 - r (V). Every local stage runs the same model
-with only its own layers active, so parameter names and adapter keys are unchanged. The schedule is first
-built on placeholder stages to learn whether a rank runs a forward after a backward (smart checkpointing
-offload slots must then be leased per checkpoint, unsloth-zoo PR #2071) and whether it splits the backward
-(zero bubble: torch.autograd.grad, which reentrant checkpointing cannot run).
-"""
+"""Usage: apply_pipeline_parallel(model, mesh["pp"], n_microbatches = 8, schedule = "interleaved1f1b")"""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import functools
 from typing import Optional
@@ -32,10 +24,10 @@ __all__ = [
 
 @dataclasses.dataclass(frozen = True)
 class ScheduleSpec:
-    name: str  # normalized, e.g. "interleaved1f1b"
-    torch_name: str  # torch.distributed.pipelining.schedules class
+    name: str
+    torch_name: str
     multi: bool  # PipelineScheduleMulti: a list of local stages
-    style: str  # "single", "loop" or "v": which stages a rank keeps
+    style: str
     default_stages_per_rank: int
 
 
@@ -83,7 +75,6 @@ def torch_schedule_class(spec):
 
 
 def resolve_stages_per_rank(spec, stages_per_rank):
-    """stages_per_rank for `spec` (None = its default); ValueError when the schedule cannot run it."""
     v = spec.default_stages_per_rank if stages_per_rank is None else int(stages_per_rank)
     if v < 1:
         raise ValueError("Unsloth: PPConfig.stages_per_rank must be >= 1.")
@@ -106,7 +97,7 @@ def stage_indices(spec, rank, pp, stages_per_rank):
         return (rank,)
     if spec.style == "loop":
         return tuple(rank + k * pp for k in range(stages_per_rank))
-    return (rank, 2 * pp - 1 - rank)  # "v"
+    return (rank, 2 * pp - 1 - rank)
 
 
 class _NoParams(nn.Module):
@@ -115,7 +106,7 @@ class _NoParams(nn.Module):
 
 
 def v_schedules_supported():
-    """V placement needs PipelineStage._is_same_rank (torch >= 2.12); older stage setup fails."""
+    """V placement needs PipelineStage._is_same_rank (torch >= 2.12)."""
     try:
         from torch.distributed.pipelining import PipelineStage
     except ImportError:
@@ -124,8 +115,7 @@ def v_schedules_supported():
 
 
 def validate_schedule(spec, group, pp, stages_per_rank, n_microbatches, rank):
-    """Build the schedule on placeholder stages so torch's checks run before the model is cut.
-    Returns {"interleaved": bool, "split_backward": bool} over every rank's compute order."""
+    """Build the schedule on placeholder stages so torch's checks run before the model is cut."""
     from torch.distributed.pipelining import PipelineStage
 
     cls = torch_schedule_class(spec)
@@ -186,43 +176,72 @@ def non_reentrant_checkpointing_only(model) -> Optional[bool]:
     """None: no checkpointing; True: all non-reentrant torch checkpointing; False otherwise."""
     import torch.utils.checkpoint as checkpointing
 
-    # unsloth_zoo smart checkpointing patches checkpoint (original kept as _old_checkpoint).
+    # Unsloth's non_reentrant_checkpoint wrapper always calls torch's with use_reentrant = False.
     original = getattr(checkpointing, "_old_checkpoint", None) or checkpointing.checkpoint
-    patched = checkpointing.checkpoint is not original
+    original = getattr(original, "_unsloth_original", original)
+
+    def non_reentrant_wrapper(func):
+        return getattr(func, "_unsloth_original", None) is original
+
+    current = checkpointing.checkpoint
+    patched = current is not original and not non_reentrant_wrapper(current)
     found = False
     for module in model.modules():
         if getattr(module, "gradient_checkpointing", False) is not True:
             continue
         found = True
+        if patched:
+            return False
         func = getattr(module, "_gradient_checkpointing_func", None)
-        if patched or not isinstance(func, functools.partial) or func.func is not original:
+        if isinstance(func, functools.partial):
+            if non_reentrant_wrapper(func.func):
+                continue
+            if func.func is not original or func.keywords.get("use_reentrant", True) is not False:
+                return False
+        elif not non_reentrant_wrapper(func):
             return False
-        if func.keywords.get("use_reentrant", True) is not False:
-            return False
-    if not found and bool(getattr(model, "is_gradient_checkpointing", False)):
+    from unsloth.models._gc_config_default import (
+        is_activation_checkpointing as _is_activation_checkpointing,
+    )
+
+    if not found and bool(_is_activation_checkpointing(model)):
         return False
     return True if found else None
 
 
 def allow_split_backward():
-    """Disable AOTAutograd donated buffers: zero bubble backward uses retain_graph, which a compiled backward
-    with donated buffers refuses. Returns True if changed; call before the first forward (already compiled
-    blocks keep their buffers)."""
+    """True if AOTAutograd donated buffers are on, so a zero bubble step must turn them off."""
     try:
         import torch._functorch.config as functorch_config
     except ImportError:
         return False
-    if getattr(functorch_config, "donated_buffer", False):
-        functorch_config.donated_buffer = False
-        return True
-    return False
+    return bool(getattr(functorch_config, "donated_buffer", False))
+
+
+@contextlib.contextmanager
+def split_backward_scope(enabled = True):
+    """Turns AOTAutograd donated buffers off by a plain write: config.patch is thread local on torch >= 2.12."""
+    try:
+        import torch._functorch.config as functorch_config
+    except ImportError:
+        functorch_config = None
+    if (
+        not enabled
+        or functorch_config is None
+        or not getattr(functorch_config, "donated_buffer", False)
+    ):
+        yield
+        return
+    functorch_config.donated_buffer = False
+    try:
+        yield
+    finally:
+        functorch_config.donated_buffer = True
 
 
 @functools.lru_cache(maxsize = None)
 def split_backward_keeps_function_nodes() -> bool:
-    """True if an autograd.Function node (e.g. CompiledFunctionBackward) keeps `_input_metadata` after its
-    output dies; split backward's weight pass needs it. torch <= 2.12 holds the node by weak_ptr, so it fails.
-    Probed rather than version-checked."""
+    """Split backward needs _input_metadata after the output dies; torch <= 2.12 fails, so this probes."""
 
     class _Probe(torch.autograd.Function):
         @staticmethod
@@ -248,7 +267,6 @@ def split_backward_keeps_function_nodes() -> bool:
 
 
 def compiled_blocks(model):
-    """Names of submodules that run through torch.compile (backward is a CompiledFunctionBackward node)."""
     found = []
     calls = {}
     for name, module in model.named_modules():
@@ -281,8 +299,7 @@ def _is_compiled(value):
 
 
 def _calls_compiled(forward):
-    """True if `forward` calls a compiled global or closure: unsloth_zoo compiled modules keep the class
-    forward eager and call a compiled `Gemma3MLP_forward`-style function."""
+    """True if forward calls a compiled function; unsloth_zoo keeps class forward eager."""
     fn = _unwrap_callable(forward)
     code = getattr(fn, "__code__", None)
     scope = getattr(fn, "__globals__", None)
@@ -304,7 +321,7 @@ _SINGLE_BACKWARD_MODULES = ("unsloth.kernels.fast_lora",)
 
 
 def _unwrap_callable(value):
-    """Strip bound methods and functools.partial (Cohere MLP is MethodType(partial(apply_lora_mlp, ...)))."""
+    """Cohere MLP is MethodType(partial(apply_lora_mlp, ...))."""
     for _ in range(16):
         if isinstance(value, functools.partial):
             value = value.func
@@ -316,8 +333,7 @@ def _unwrap_callable(value):
 
 
 def single_backward_kernels(model):
-    """Fused LoRA kernels on `model`: their backward mutates saved tensors, so it cannot run twice as split
-    backward (zero bubble) requires."""
+    """Fused LoRA kernels: backward mutates saved tensors, so split backward cannot run."""
     found = set()
     for module in model.modules():
         candidates = list(module.__dict__.values()) + [getattr(type(module), "forward", None)]

@@ -2,11 +2,13 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { create } from "zustand";
-// Clears with the session. Relative and extensioned because the test runs under
-// `node --experimental-strip-types`, which cannot resolve `@/`.
+// Relative .ts path: the test cannot resolve `@/`.
 import { AUTH_SESSION_CLEARED_EVENT } from "../../auth/session-events.ts";
+import { normalizeRunParallel } from "../lib/parallel-plan.ts";
 import { isTrainingProgressForJob } from "../lib/training-stream-scope.ts";
+import type { RunParallelInfo } from "../types/parallel";
 import type {
+  RlMetricPoint,
   TrainingMetricsResponse,
   TrainingPhase,
   TrainingProgressPayload,
@@ -49,6 +51,18 @@ export function isTrainingStartPending(
   );
 }
 
+/** Absent key = unchanged (older backend, partial status); the same layout keeps its object. */
+function nextRunParallel(
+  current: RunParallelInfo | null,
+  payload: TrainingStatusResponse,
+): RunParallelInfo | null {
+  if (!("parallel" in payload)) return current;
+  const next = normalizeRunParallel(payload.parallel);
+  return current && next && JSON.stringify(current) === JSON.stringify(next)
+    ? current
+    : next;
+}
+
 const initialState: TrainingRuntimeState = {
   jobId: null,
   phase: "idle",
@@ -57,12 +71,14 @@ const initialState: TrainingRuntimeState = {
   message: "Ready to train",
   error: null,
   warnings: [],
+  parallel: null,
   isHydrating: false,
   hasHydrated: false,
   isStarting: false,
   startRequestId: null,
   startError: null,
   startModelName: null,
+  drafterProgress: null,
   modelDownloadRepoId: null,
   startDatasetName: null,
   startHfToken: null,
@@ -87,6 +103,7 @@ const initialState: TrainingRuntimeState = {
   lrHistory: [],
   gradNormHistory: [],
   evalLossHistory: [],
+  rlHistory: [],
   resetGeneration: 0,
   stopRequested: false,
   configureRequest: 0,
@@ -140,6 +157,60 @@ function preserveEqualStrings(current: string[], incoming: string[]): string[] {
   return incoming;
 }
 
+export function upsertRlPoint(
+  points: RlMetricPoint[],
+  point: RlMetricPoint,
+): RlMetricPoint[] {
+  // An evaluation record at a trained step adds eval_* numbers to that step's point.
+  const existing = points.find((candidate) => candidate.step === point.step);
+  const next = points.filter((candidate) => candidate.step !== point.step);
+  next.push(existing ? { ...existing, ...point } : point);
+  next.sort((a, b) => a.step - b.step);
+  return next;
+}
+
+function sameRlValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(right);
+  return (
+    keys.length === Object.keys(left).length &&
+    keys.every((key) => key in left && sameRlValue(left[key], right[key]))
+  );
+}
+
+function hasRlPoint(existing: RlMetricPoint, point: RlMetricPoint): boolean {
+  for (const key in point) {
+    const name = key as keyof RlMetricPoint;
+    if (!(key in existing && sameRlValue(existing[name], point[name]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function mergeRlHistory(
+  current: RlMetricPoint[],
+  incoming: RlMetricPoint[] | undefined,
+): RlMetricPoint[] {
+  if (!incoming?.length) return current;
+  const byStep = new Map<number, RlMetricPoint>();
+  for (const point of current) byStep.set(point.step, point);
+  let changed = false;
+  for (const point of incoming) {
+    if (typeof point?.step === "number" && Number.isFinite(point.step)) {
+      const existing = byStep.get(point.step);
+      if (existing && hasRlPoint(existing, point)) continue;
+      byStep.set(point.step, existing ? { ...existing, ...point } : point);
+      changed = true;
+    }
+  }
+  if (!changed) return current;
+  return Array.from(byStep.values()).sort((a, b) => a.step - b.step);
+}
+
 function upsertPoint(
   points: TrainingSeriesPoint[],
   step: number,
@@ -191,15 +262,14 @@ function mergeSeries(
     }
   }
 
-  if (currentIndex < current.length) {
-    merged.push(...current.slice(currentIndex));
+  if (!added && incomingIndex === incoming.length) {
+    return current;
   }
-  if (incomingIndex < incoming.length) {
-    merged.push(...incoming.slice(incomingIndex));
-    added = true;
-  }
-
-  return added ? merged : current;
+  // concat, not push(...rest): a long run has more points than a call takes.
+  return merged.concat(
+    current.slice(currentIndex),
+    incoming.slice(incomingIndex),
+  );
 }
 
 function applyMetricHistoryFromStatus(payload: TrainingStatusResponse): {
@@ -291,6 +361,7 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
         lrHistory: [],
         gradNormHistory: [],
         evalLossHistory: [],
+        rlHistory: [],
         resetGeneration: state.resetGeneration + 1,
       })),
 
@@ -309,8 +380,10 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
           message,
           error: null,
           warnings: [],
+          parallel: null,
           startError: null,
           phase: "configuring",
+          drafterProgress: null,
           modelDownloadRepoId: null,
           isStarting: false,
           startRequestId,
@@ -333,6 +406,7 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
           lrHistory: [],
           gradNormHistory: [],
           evalLossHistory: [],
+          rlHistory: [],
           resetGeneration: state.resetGeneration + 1,
         };
       }),
@@ -385,6 +459,7 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
               ...state,
               jobId: payload.job_id,
               warnings: [],
+              parallel: null,
               isStarting: state.isStarting,
               startModelName: localStartStatus ? state.startModelName : null,
               startDatasetName: localStartStatus
@@ -413,6 +488,7 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
               lrHistory: [],
               gradNormHistory: [],
               evalLossHistory: [],
+              rlHistory: [],
               resetGeneration: state.resetGeneration + 1,
               stopRequested: false,
             }
@@ -444,6 +520,7 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
           message: payload.message,
           error: payload.error,
           warnings: nextWarnings,
+          parallel: nextRunParallel(runtimeState.parallel, payload),
           currentStep:
             detailStep !== null
               ? Math.max(detailStep, runtimeState.currentStep, 0)
@@ -464,6 +541,7 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
             canApplyDetailMetrics && detailEpoch !== null
               ? Math.max(detailEpoch, runtimeState.currentEpoch)
               : runtimeState.currentEpoch,
+          drafterProgress: payload.phase === "training_drafter" ? payload.details?.drafter ?? null : null,
           modelDownloadRepoId: payload.details?.model_download_repo_id ?? null,
           outputDir:
             payload.details?.output_dir !== undefined
@@ -487,6 +565,10 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
                 metricHistory.evalLossHistory,
               )
             : runtimeState.evalLossHistory,
+          rlHistory: mergeRlHistory(
+            runtimeState.rlHistory,
+            payload.metric_history?.rl,
+          ),
         };
       }),
 
@@ -613,6 +695,10 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
             step > 0 && evalLoss !== null
               ? upsertPoint(state.evalLossHistory, step, evalLoss)
               : state.evalLossHistory,
+          rlHistory:
+            step > 0 && payload.rl_metrics
+              ? upsertRlPoint(state.rlHistory, { step, ...payload.rl_metrics })
+              : state.rlHistory,
         };
       }),
   }),

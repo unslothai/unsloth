@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { GgufRunBase } from "../lib/gguf-run";
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import { openStreamResponse } from "@/lib/open-stream-response";
+import { takeSseFrame } from "@/lib/sse-framing";
 
 const readError = (r: Response): Promise<string> => readFastApiError(r);
 
-/** Keeps the HTTP status so callers can tell a 4xx rejection from a tunnel timeout. */
 export class ExportRequestError extends Error {
   status: number | null;
   constructor(message: string, status: number | null) {
@@ -24,12 +25,11 @@ async function parseJson<T>(response: Response): Promise<T> {
   return (await response.json()) as T;
 }
 
-/** Gateway/tunnel timeouts (502+, 52x) and network drops are recoverable; real 4xx are not. */
 export function isRecoverableTransportError(err: unknown): boolean {
   if (err instanceof ExportRequestError) {
     return typeof err.status === "number" ? err.status >= 502 : true;
   }
-  // No status means a network drop: indeterminate, so recover by polling status.
+  // No status means a network drop: recover by polling status.
   return err instanceof Error;
 }
 
@@ -45,6 +45,8 @@ export interface ModelCheckpoints {
   base_model?: string | null;
   peft_type?: string | null;
   lora_rank?: number | null;
+  adapter_params?: number | null;
+  adapter_bytes?: number | null;
   is_quantized?: boolean;
   adapter_features?: {
     dora?: boolean | null;
@@ -52,6 +54,8 @@ export interface ModelCheckpoints {
     moe_target_parameters?: boolean | null;
     non_uniform?: boolean | null;
   } | null;
+  gguf_base?: GgufRunBase | null;
+  qat_scheme?: string | null;
 }
 
 export interface CheckpointListResponse {
@@ -68,36 +72,30 @@ export interface ExportSizeEstimate {
 export interface ExportOperationResponse {
   success: boolean;
   message: string;
-  /** Local saves set `details.output_path`; hub-only pushes leave it undefined. */
+  /** Hub-only pushes leave `details.output_path` undefined. */
   details?: { output_path?: string | null } & Record<string, unknown>;
 }
 
-/** The trained speculative-decoding drafter an export carried (backend `details.drafter`). */
 export interface ExportDrafterInfo {
-  strategy: "mtp" | "eagle3";
+  strategy: "mtp" | "eagle3" | "dspark";
   files?: string[];
   vllm_command?: string | null;
   llama_cpp_args?: string[] | string | null;
 }
 
-/** GGUF export options for a decision model (Clef / Laya) checkpoint folder. */
 export interface DecisionExportInfo {
   is_decision: boolean;
   layout: "clef" | "laya";
-  /** Clef folder with LoRA adapters only; merged at export time. */
   adapter_only: boolean;
-  /** false: llama.cpp cannot serve it (see reason); null: only the export can tell. */
+  /** false: llama.cpp cannot serve it; null: only the export can tell. */
   eligible: boolean | null;
   reason: string | null;
-  /** Allowed lowercase quantizations, default first. */
   quantizations: string[];
   default_quantization: string;
-  /** Where the GGUF files land: <run folder>/gguf. */
   output_dir: string;
   existing_export: ({ quantizations?: string[] } & Record<string, unknown>) | null;
 }
 
-/** Export limits of a text-diffusion LM checkpoint (LLaDA, Dream, DiffusionGemma, ...). */
 export interface DiffusionLmExportInfo {
   profile: string;
   disabled_methods: ("merged" | "lora" | "gguf")[];
@@ -109,7 +107,6 @@ export interface CheckpointExportProbe {
   diffusionLm: DiffusionLmExportInfo | null;
 }
 
-/** Decision and text-diffusion export info for a local checkpoint folder; nulls for any other model. */
 export async function fetchCheckpointExportProbe(
   checkpointPath: string,
   signal?: AbortSignal,
@@ -128,38 +125,27 @@ export async function fetchCheckpointExportProbe(
   };
 }
 
-/** Decision export info for a local checkpoint folder; null for any other model. */
-export async function fetchDecisionExportInfo(
-  checkpointPath: string,
-  signal?: AbortSignal,
-): Promise<DecisionExportInfo | null> {
-  return (await fetchCheckpointExportProbe(checkpointPath, signal)).decision;
-}
-
-/** Opt-in REAP expert pruning applied to an MoE model before it is exported. */
 export interface ReapOptions {
-  /** Fraction of the routed experts removed in every MoE layer, e.g. 0.25. */
+  /** Fraction of routed experts removed per MoE layer, e.g. 0.25. */
   sparsity: number;
   num_calibration_samples: number;
-  /** Hugging Face dataset id for calibration; the backend default when null. */
+  /** Hugging Face dataset id; null uses the backend default. */
   dataset?: string | null;
 }
 
 export interface MoeInfo {
   num_experts: number;
   top_k: number;
-  /** Group-limited routers (DeepSeek style): Core prunes the same number from every group. */
   n_group?: number | null;
   topk_group?: number | null;
 }
 
-/** Routed-expert counts for a local folder or Hub id; null for a dense model or when unknown. */
 export async function fetchMoeInfo(
   model: string,
   hfToken?: string | null,
   signal?: AbortSignal,
 ): Promise<MoeInfo | null> {
-  // Token in a header (not the query string) so it never lands in URLs/logs.
+  // Token in a header so it never lands in URLs or logs.
   const headers: Record<string, string> = {};
   if (hfToken) {
     headers["X-HF-Token"] = hfToken;
@@ -194,7 +180,7 @@ export async function fetchExportSize(
   hfToken?: string | null,
   signal?: AbortSignal,
 ): Promise<ExportSizeEstimate> {
-  // Token in a header, not the query string, so it never lands in URLs or logs.
+  // Token in a header so it never lands in URLs or logs.
   const headers: Record<string, string> = {};
   if (hfToken) {
     headers["X-HF-Token"] = hfToken;
@@ -206,29 +192,21 @@ export async function fetchExportSize(
   return parseJson<ExportSizeEstimate>(response);
 }
 
-export async function loadCheckpoint(params: {
+export interface LoadCheckpointParams {
   checkpoint_path: string;
   max_seq_length?: number;
   load_in_4bit?: boolean;
-  /** Decoder layers in host RAM for low-VRAM export; "auto" (default) or a fixed count. */
   offload_layers?: number | "auto";
-  /** Allow loading models with custom code. Only enable for checkpoints you trust. */
+  /** Only enable for checkpoints you trust. */
   trust_remote_code?: boolean;
   approved_remote_code_fingerprint?: string | null;
   hf_token?: string | null;
-}): Promise<ExportOperationResponse> {
-  const response = await authFetch("/api/export/load-checkpoint", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  });
-  return parseJson<ExportOperationResponse>(response);
 }
 
-export async function exportMerged(params: {
+export interface ExportMergedParams {
   save_directory: string;
   format_type?: string;
-  /** Compressed-tensors scheme alias (e.g. "fp8", "w4a16", "mxfp4"); overrides format_type. */
+  /** Overrides format_type. */
   compressed_method?: string | null;
   push_to_hub?: boolean;
   repo_id?: string | null;
@@ -236,33 +214,9 @@ export async function exportMerged(params: {
   private?: boolean;
   install_missing_dependencies?: boolean;
   reap?: ReapOptions | null;
-}): Promise<ExportOperationResponse> {
-  const response = await authFetch("/api/export/export/merged", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  });
-  return parseJson<ExportOperationResponse>(response);
 }
 
-export async function exportBase(params: {
-  save_directory: string;
-  push_to_hub?: boolean;
-  repo_id?: string | null;
-  hf_token?: string | null;
-  private?: boolean;
-  base_model_id?: string | null;
-  reap?: ReapOptions | null;
-}): Promise<ExportOperationResponse> {
-  const response = await authFetch("/api/export/export/base", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  });
-  return parseJson<ExportOperationResponse>(response);
-}
-
-export async function exportGGUF(params: {
+export interface ExportGGUFParams {
   save_directory: string;
   quantization_method: string | string[];
   push_to_hub?: boolean;
@@ -271,16 +225,8 @@ export async function exportGGUF(params: {
   imatrix?: boolean;
   imatrix_path?: string | null;
   private?: boolean;
-  /** Also convert a Q4_0/Q4_1/Q4_K_M GGUF to Q4NX for the AMD NPU, into <save_directory>/npu-q4nx. */
   npu_q4nx?: boolean;
   reap?: ReapOptions | null;
-}): Promise<ExportOperationResponse> {
-  const response = await authFetch("/api/export/export/gguf", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  });
-  return parseJson<ExportOperationResponse>(response);
 }
 
 export async function convertGgufToQ4nx(params: {
@@ -288,7 +234,7 @@ export async function convertGgufToQ4nx(params: {
   gguf_path?: string | null;
   repo_id?: string | null;
   filename?: string | null;
-  /** Original (non-GGUF) repo or local folder that supplies config.json and the tokenizer files. */
+  /** Non-GGUF source of config.json and tokenizer. */
   base_model: string;
   hf_token?: string | null;
 }): Promise<ExportOperationResponse> {
@@ -300,7 +246,6 @@ export async function convertGgufToQ4nx(params: {
   return parseJson<ExportOperationResponse>(response);
 }
 
-/** Copy an image-generation LoRA from the Images catalog (weights plus its .json sidecar) to a folder. */
 export async function exportDiffusionLora(params: {
   lora_id: string;
   save_directory: string;
@@ -313,7 +258,7 @@ export async function exportDiffusionLora(params: {
   return parseJson<ExportOperationResponse>(response);
 }
 
-export async function exportLoRA(params: {
+export interface ExportLoRAParams {
   save_directory: string;
   push_to_hub?: boolean;
   repo_id?: string | null;
@@ -322,23 +267,53 @@ export async function exportLoRA(params: {
   gguf?: boolean;
   gguf_outtype?: string;
   adapter_format?: "mlx" | "peft";
-}): Promise<ExportOperationResponse> {
-  const response = await authFetch("/api/export/export/lora", {
+}
+
+export interface ExportRun {
+  id: string;
+  phase: "loading" | "exporting" | "success" | "error" | "cancelled";
+  steps_done: number;
+  steps_total: number;
+  outputs: (ExportOperationResponse["details"] | null)[];
+  error?: string | null;
+  summary?: Record<string, unknown> | null;
+}
+
+/** The run continues if this page reloads or closes. */
+export async function startExportRun(params: {
+  op_id: string;
+  load: LoadCheckpointParams;
+  merged?: ExportMergedParams[];
+  gguf?: ExportGGUFParams | null;
+  lora?: ExportLoRAParams | null;
+  summary?: object | null;
+}): Promise<ExportRun> {
+  // No retry: a resent POST queues a second run; recover a lost reply by op_id.
+  const response = await authFetch(
+    "/api/export/run",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    },
+    { retryNetworkErrors: false },
+  );
+  return parseJson<ExportRun>(response);
+}
+
+/** Terminates the export worker only. */
+export async function cancelExport(
+  expectedOpId?: string | null,
+): Promise<ExportOperationResponse> {
+  const response = await authFetch("/api/export/cancel", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
+    ...(expectedOpId
+      ? {
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ expected_op_id: expectedOpId }),
+        }
+      : {}),
   });
-  return parseJson<ExportOperationResponse>(response);
-}
-
-export async function cleanupExport(): Promise<ExportOperationResponse> {
-  const response = await authFetch("/api/export/cleanup", { method: "POST" });
-  return parseJson<ExportOperationResponse>(response);
-}
-
-/** Terminates the export worker only; always resolves so callers need no guard. */
-export async function cancelExport(): Promise<ExportOperationResponse> {
-  const response = await authFetch("/api/export/cancel", { method: "POST" });
   return parseJson<ExportOperationResponse>(response);
 }
 
@@ -348,22 +323,22 @@ export interface ExportStatus {
   is_peft: boolean;
   is_export_active: boolean;
   active_op_kind?: string | null;
-  /** Monotonic counter of finished ops; baseline to detect "my op finished". */
+  /** Counts finished ops; baseline to detect that mine finished. */
   last_op_seq?: number;
+  last_op_id?: string | null;
   last_op_kind?: string | null;
   last_op_status?: "success" | "error" | "cancelled" | null;
   last_op_output_path?: string | null;
   last_op_error?: string | null;
-  /** {layout, adapter_only} when the loaded checkpoint is a decision model. */
   decision?: { layout: "clef" | "laya"; adapter_only: boolean } | null;
+  run?: ExportRun | null;
 }
 
-/** Used on mount to show an export started in another tab or before a reload. */
-export async function getExportStatus(): Promise<ExportStatus> {
-  const response = await authFetch("/api/export/status");
+export async function getExportStatus(runId?: string): Promise<ExportStatus> {
+  const query = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
+  const response = await authFetch(`/api/export/status${query}`);
   return parseJson<ExportStatus>(response);
 }
-// ───────────────────────────────────────────────────────────────────── Live export log stream
 
 export type ExportLogStream = "stdout" | "stderr" | "status";
 
@@ -379,12 +354,11 @@ export interface ExportLogPollEntry extends ExportLogEntry {
 
 export interface ExportLogsResponse {
   entries: ExportLogPollEntry[];
-  /** Pass back as `since` on the next poll. */
   cursor: number;
   active: boolean;
 }
 
-/** Polling fallback for when a proxy drops or stalls the SSE stream; dedupe by seq. */
+/** Fallback if a proxy drops or stalls SSE; dedupe by seq. */
 export async function fetchExportLogs(
   since: number | null,
 ): Promise<ExportLogsResponse> {
@@ -483,20 +457,20 @@ export async function streamExportLogs(options: {
 
       buffer += decoder.decode(value, { stream: true });
 
-      let separatorIndex = buffer.search(/\r?\n\r?\n/);
-      while (separatorIndex >= 0) {
-        const rawEvent = buffer.slice(0, separatorIndex);
-        const separatorLength = buffer[separatorIndex] === "\r" ? 4 : 2;
-        buffer = buffer.slice(separatorIndex + separatorLength);
+      for (
+        let frame = takeSseFrame(buffer);
+        frame;
+        frame = takeSseFrame(buffer)
+      ) {
+        const rawEvent = frame.event;
+        buffer = frame.remainder;
 
         if (rawEvent.startsWith("retry:") || rawEvent.startsWith(":")) {
-          separatorIndex = buffer.search(/\r?\n\r?\n/);
           continue;
         }
 
         const parsed = parseSseMessage(rawEvent);
         if (!parsed) {
-          separatorIndex = buffer.search(/\r?\n\r?\n/);
           continue;
         }
 
@@ -538,15 +512,12 @@ export async function streamExportLogs(options: {
         } catch (err) {
           if (isAbortError(err)) return;
         }
-
-        separatorIndex = buffer.search(/\r?\n\r?\n/);
       }
     }
   } catch (err) {
     if (isAbortError(err)) return;
     throw err;
   } finally {
-    // Release the stream lock now instead of leaking the reader until GC.
     try {
       await reader.cancel();
     } catch {

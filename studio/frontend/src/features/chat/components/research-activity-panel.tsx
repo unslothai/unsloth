@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
+import { visibleInterval } from "@/lib/visible-interval";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Button } from "@/components/ui/button";
 import {
@@ -63,6 +64,18 @@ import {
   updateResearchPlan,
 } from "../api/research-api";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { withChatMaxTokens } from "../stores/compare-settings-store";
+import { isExternalModelId } from "../external-providers";
+import { clampReasoningEffortToLevels, researchReasoningRequested } from "../provider-capabilities";
+import {
+  buildResearchInferenceRequest,
+  type ResearchInferenceRequest,
+} from "../research-inference-request";
+// eslint-disable-next-line no-restricted-imports -- Avoid the hub barrel's React and download-manager exports.
+import {
+  pinnedCheckpoint,
+  servedCheckpoint,
+} from "@/features/hub/lib/model-identity";
 import {
   type ResearchActivity,
   ensureResearchRunFollowed,
@@ -785,6 +798,36 @@ function PlanReview({ runId }: { runId: string }): ReactElement | null {
   );
 }
 
+function localInferenceRequest(
+  runtime: ReturnType<typeof useChatRuntimeStore.getState>,
+): ResearchInferenceRequest | undefined {
+  const checkpoint = runtime.params.checkpoint.trim();
+  if (!checkpoint || isExternalModelId(checkpoint)) return undefined;
+  return buildResearchInferenceRequest({
+    checkpoint: pinnedCheckpoint(
+      servedCheckpoint(
+        runtime.loadedModels,
+        checkpoint,
+        runtime.activeGgufVariant,
+      ),
+      runtime.activeGgufVariant,
+    ),
+    temperature: runtime.params.temperature,
+    topP: runtime.params.topP,
+    maxTokens: withChatMaxTokens(runtime, runtime.activeThreadId).params.maxTokens,
+    reasoningRequested: researchReasoningRequested(runtime),
+    reasoningStyle: runtime.reasoningStyle,
+    reasoningEffort: runtime.reasoningEffort,
+    reasoningEffortLevels: runtime.reasoningEffortLevels,
+    clampReasoningEffort: (effort, levels) =>
+      clampReasoningEffortToLevels(
+        effort,
+        levels,
+        runtime.reasoningEffortDefault,
+      ),
+  });
+}
+
 function ResearchActions({ runId }: { runId: string }): ReactElement | null {
   const run = useResearchRunStore((state) => state.sessions[runId]?.run);
   const [pending, setPending] = useState(false);
@@ -798,6 +841,7 @@ function ResearchActions({ runId }: { runId: string }): ReactElement | null {
       const retried = await retryResearchRun(run.id, {
         modelTimeoutSeconds: settings.researchModelTimeoutSeconds,
         websitePolicy: settings.researchWebsitePolicy,
+        inferenceRequest: localInferenceRequest(settings),
       });
       ingestResearchUpdate(retried);
       useResearchRunStore.getState().setConnectionError(retried.id, null);
@@ -830,8 +874,8 @@ export function ResearchActivityPanel({
   variant = "panel",
 }: {
   runId: string;
-  onClose: () => void;
-  variant?: "panel" | "sheet";
+  onClose?: () => void;
+  variant?: "panel" | "sheet" | "tab";
 }): ReactElement {
   const session = useResearchRunStore((state) => state.sessions[runId]);
   const [elapsedNow, setElapsedNow] = useState<number | null>(null);
@@ -849,8 +893,7 @@ export function ResearchActivityPanel({
 
   useEffect(() => {
     if (!session || terminalStatuses.has(session.run.status)) return;
-    const timer = window.setInterval(() => setElapsedNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    return visibleInterval(() => setElapsedNow(Date.now()), 1000);
   }, [session?.run.status]);
 
   if (!session) {
@@ -883,7 +926,7 @@ export function ResearchActivityPanel({
       aria-label="Research activity"
       className={cn(
         "relative flex min-h-0 flex-col bg-background text-foreground",
-        variant === "sheet" && "h-full",
+        variant !== "panel" && "h-full",
         variant === "panel" && "side-pane-lock-cover",
       )}
       style={
@@ -939,14 +982,16 @@ export function ResearchActivityPanel({
               )}
             </p>
           </div>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={onClose}
-            aria-label="Close research activity"
-          >
-            <HugeiconsIcon icon={Cancel01Icon} />
-          </Button>
+          {onClose ? (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={onClose}
+              aria-label="Close research activity"
+            >
+              <HugeiconsIcon icon={Cancel01Icon} />
+            </Button>
+          ) : null}
         </div>
         {session.connection === "reconnecting" ? (
           <div
@@ -978,9 +1023,7 @@ export function ResearchActivityPanel({
           </div>
         ) : null}
       </header>
-      {/* Key on runId only: keying on planRevision remounted PlanReview mid-approve
-          (updateResearchPlan bumps the revision), resetting local `pending` and
-          re-enabling "Start research" during the in-flight approve. */}
+      {/* Keying on planRevision would remount mid-approve and re-enable Start. */}
       <PlanReview key={runId} runId={runId} />
       <div
         ref={viewportRef}

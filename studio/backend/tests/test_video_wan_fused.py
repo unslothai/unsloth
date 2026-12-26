@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for ``video_wan_fused.py``: the fused Wan block forward engages only for an fp16 Wan load (bf16 / fp32 keep
-the stock forward), is bit-identical to the stock block on a real GPU, survives group-offload hooks, falls back to
-stock on a self-check mismatch, and is restored on teardown."""
-
 from __future__ import annotations
 
 import ast
@@ -18,8 +14,7 @@ from core.inference import video_wan_fused as wf
 torch = pytest.importorskip("torch")
 from torch.torch_version import TorchVersion  # noqa: E402
 
-# A CUDA build's version tag: Studio reads ROCm from the "+rocm" tag too (AMD SDK / Radeon wheels leave
-# torch.version.hip unset), so a test that fakes NVIDIA clears both.
+# A test faking NVIDIA must clear both torch.version.hip and the "+rocm" version tag.
 _CUDA_TORCH_VERSION = TorchVersion(str(torch.__version__).split("+")[0] + "+cu130")
 
 transformer_wan = pytest.importorskip("diffusers.models.transformers.transformer_wan")
@@ -32,6 +27,7 @@ needs_cuda = pytest.mark.skipif(not _CUDA, reason = "needs an NVIDIA GPU")
 @pytest.fixture(autouse = True)
 def _clean(monkeypatch):
     monkeypatch.delenv(wf.WAN_FUSED_ENV, raising = False)
+    monkeypatch.delenv(wf.WAN_FUSED_BF16_ENV, raising = False)
     wf.uninstall()
     stock = WanTransformerBlock.forward
     yield
@@ -40,7 +36,7 @@ def _clean(monkeypatch):
 
 
 def _fake_kernels(monkeypatch):
-    # install logic without a GPU; on ROCm torch wanted() refuses HIP, so pretend a CUDA build too
+    # On ROCm torch wanted() refuses HIP, so fake a CUDA build.
     monkeypatch.setattr(wf, "_kernels", lambda: {"modnorm": None})
     monkeypatch.setattr(torch.version, "hip", None)
     monkeypatch.setattr(torch, "__version__", _CUDA_TORCH_VERSION, raising = False)
@@ -51,11 +47,26 @@ def test_stock_block_matches_the_fingerprint():
     assert _digest(WanTransformerBlock.forward) in wf._FINGERPRINTS
 
 
-@pytest.mark.parametrize("dtype", ["bfloat16", "float32"])
-def test_bf16_and_fp32_loads_keep_the_stock_forward(dtype):
+def test_fp32_load_keeps_the_stock_forward():
     stock = WanTransformerBlock.forward
-    assert wf.install(getattr(torch, dtype), "cuda") is False
+    assert wf.install(torch.float32, "cuda") is False
     assert WanTransformerBlock.forward is stock and not wf.is_installed()
+
+
+def test_bf16_load_installs(monkeypatch):
+    _fake_kernels(monkeypatch)
+    assert wf.install(torch.bfloat16, "cuda") is True
+    assert wf.is_installed()
+
+
+@pytest.mark.parametrize("value", ["0", "off", "false", "no"])
+def test_bf16_kill_switch_keeps_fp16(monkeypatch, value):
+    _fake_kernels(monkeypatch)
+    monkeypatch.setenv(wf.WAN_FUSED_BF16_ENV, value)
+    stock = WanTransformerBlock.forward
+    assert wf.install(torch.bfloat16, "cuda") is False
+    assert WanTransformerBlock.forward is stock and not wf.is_installed()
+    assert wf.install(torch.float16, "cuda") is True
 
 
 def test_cpu_load_keeps_the_stock_forward():
@@ -168,19 +179,19 @@ def _inputs(
 
 
 @needs_cuda
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
 @pytest.mark.parametrize("per_token", [True, False], ids = ["temb_per_token", "temb_per_sample"])
 @pytest.mark.parametrize("cross_attn_norm", [True, False], ids = ["norm2_affine", "norm2_identity"])
 @pytest.mark.parametrize("batch", [1, 2])
-def test_fused_block_is_bit_identical_to_stock_on_gpu(per_token, cross_attn_norm, batch):
+def test_fused_block_is_bit_identical_to_stock_on_gpu(per_token, cross_attn_norm, batch, dtype):
     D = 256
-    blk = _block(
-        dim = D, ffn = 512, heads = 4, device = "cuda", dtype = torch.float16, cross_attn_norm = cross_attn_norm
-    )
-    x, enc, temb, rot = _inputs(blk, batch, 300, D, "cuda", torch.float16, per_token = per_token)
+    dt = getattr(torch, dtype)
+    blk = _block(dim = D, ffn = 512, heads = 4, device = "cuda", dtype = dt, cross_attn_norm = cross_attn_norm)
+    x, enc, temb, rot = _inputs(blk, batch, 300, D, "cuda", dt, per_token = per_token)
     x[0, :3, :5] = 300.0
     with torch.no_grad():
         want = WanTransformerBlock.forward(blk, x, enc, temb, rot)
-        assert wf.install(torch.float16, "cuda") is True
+        assert wf.install(dt, "cuda") is True
         got = blk(x, enc, temb, rot)
         direct = wf._fused_forward(blk, x, enc, temb, rot)
     assert torch.equal(want, got)
@@ -189,15 +200,16 @@ def test_fused_block_is_bit_identical_to_stock_on_gpu(per_token, cross_attn_norm
 
 
 @needs_cuda
-def test_fused_kernels_match_the_stock_op_chain_elementwise():
-    """Each kernel against the exact stock expression, on Wan2.2-TI2V-5B's width (3072)."""
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
+def test_fused_kernels_match_the_stock_op_chain_elementwise(dtype):
     import torch.nn.functional as F
 
+    dt = getattr(torch, dtype)
     B, L, D = 1, 512, 3072
     g = torch.Generator(device = "cpu").manual_seed(3)
-    x = (torch.randn(B, L, D, generator = g) * 8).half().cuda()
-    a = (torch.randn(B, L, D, generator = g) * 3).half().cuda()
-    t = (torch.randn(B, L, 6, D, generator = g) * 0.5).half().cuda()
+    x = (torch.randn(B, L, D, generator = g) * 8).to(dt).cuda()
+    a = (torch.randn(B, L, D, generator = g) * 3).to(dt).cuda()
+    t = (torch.randn(B, L, 6, D, generator = g) * 0.5).to(dt).cuda()
     tbl = (torch.randn(1, 6, D, generator = g) / D**0.5).cuda()
     k = wf._kernels()
     sh, sc, gate, csh, csc, cgate = (tbl.unsqueeze(0) + t.float()).chunk(6, dim = 2)
@@ -215,8 +227,7 @@ def test_fused_kernels_match_the_stock_op_chain_elementwise():
 
 @needs_cuda
 def test_modulation_kernels_index_past_two_gib_of_temb():
-    """A per-token temb past 2**31 elements (1280x704, 529 frames: 116,510+ tokens at D=3072) must not wrap the row
-    offset: the tail rows, beyond the int32 limit, still equal the stock expression."""
+    """Past 2**31 temb elements, the kernels' row offset must not wrap int32."""
     import torch.nn.functional as F
 
     B, L, D = 1, 116_512, 3072
@@ -241,7 +252,6 @@ def test_modulation_kernels_index_past_two_gib_of_temb():
 
 @needs_cuda
 def test_fused_forward_survives_group_offload_hooks():
-    """Installed before the offload hooks attach (as the loader does), the streamed blocks run the fused path."""
     pytest.importorskip("diffusers.hooks")
     from diffusers.hooks import apply_group_offloading
 
@@ -362,7 +372,32 @@ def test_self_check_out_of_memory_twice_keeps_stock(monkeypatch):
         got = [blk(x, enc, temb, rot) for _ in range(4)]
     assert all(torch.equal(want, g) for g in got)
     assert len(calls) == 2 and wf.counts() == {"fused": 0, "stock": 4}
-    assert list(wf._VERIFIED.values()) == [False]
+    assert wf._VERIFIED == {} and list(wf._VERIFY_OOM_NUMEL.values()) == [x.numel()]
+
+
+def test_self_check_out_of_memory_twice_rechecks_a_smaller_call(monkeypatch):
+    import types
+
+    monkeypatch.setattr(wf, "_kernels", lambda: {"modnorm": None})
+    monkeypatch.setattr(wf, "_eligible", lambda *args: True)
+    monkeypatch.setattr(wf, "_COUNTS", {"fused": 0, "stock": 0})
+    verdicts = iter([None, None, True])
+    checked = []
+
+    def _verify(block, args, stock):
+        checked.append(args[0].shape[1])
+        return next(verdicts)
+
+    monkeypatch.setattr(wf, "_verify", _verify)
+    monkeypatch.setattr(wf, "_fused_forward", lambda blk, x, *args: x + 1)
+    forward = wf._make_forward(lambda blk, x, *args: x)
+    blk = types.SimpleNamespace(norm2 = torch.nn.Identity())
+    big, small, temb = torch.zeros(1, 64, 8), torch.zeros(1, 16, 8), torch.zeros(1, 6, 8)
+    for x in (big, big, big, small, small, big):
+        forward(blk, x, None, temb, None)
+    assert checked == [64, 64, 16]
+    assert wf.counts() == {"fused": 3, "stock": 3}
+    assert list(wf._VERIFIED.values()) == [True]
 
 
 @pytest.mark.skipif(
@@ -428,7 +463,6 @@ def test_loader_installs_before_the_step_cache_and_offload_hooks():
             c for c in vars(video).values() if inspect.isclass(c) and hasattr(c, "load_pipeline")
         )
         src = inspect.getsource(cls.load_pipeline)
-    # The registered video patch stage (diffusion_autoopt) installs the fused Wan block ...
     install = src.index("autoopt.STAGE_LOAD,")
     assert install < src.index("apply_step_cache(")
     assert install < src.index("apply_memory_plan(")
@@ -436,7 +470,6 @@ def test_loader_installs_before_the_step_cache_and_offload_hooks():
     from core.inference.diffusion_autoopt import patches as ap
 
     spec = next(s for s in ap.specs(ap.STAGE_LOAD) if s.name == "wan_fused")
-    # ... held off on speed_mode=off (uninstalled there), like every other optimisation layer.
     assert spec.speed_only and spec.backends == ("video",) and spec.group == ap.GROUP_VIDEO_FUSED
     seen = []
     orig_install, orig_uninstall = wf.install_for_pipe, wf.uninstall
@@ -446,9 +479,9 @@ def test_loader_installs_before_the_step_cache_and_offload_hooks():
         ctx = ap.PatchContext(
             pipe = "pipe", dtype = "fp16", device = "cuda", backend = "video", speed_mode = "off"
         )
-        assert ap.install_stage(ap.STAGE_LOAD, ctx) == {}
+        assert "wan_fused" not in ap.install_stage(ap.STAGE_LOAD, ctx)
         ctx.speed_mode = "default"
-        assert ap.install_stage(ap.STAGE_LOAD, ctx) == {"wan_fused": True}
+        assert ap.install_stage(ap.STAGE_LOAD, ctx)["wan_fused"] is True
     finally:
         wf.install_for_pipe, wf.uninstall = orig_install, orig_uninstall
     assert seen == [("uninstall",), ("install", ("pipe", "fp16", "cuda"))]
@@ -479,7 +512,6 @@ def test_teardown_and_rollback_restore_the_stock_forward():
 
 @needs_cuda
 def test_fp16_cast_table_and_norm2_stay_bit_identical():
-    """A pipeline moved with ``.to(float16)`` casts the float32-kept table and norm2 too; both upcast exactly."""
     D = 128
     blk = _block(dim = D, ffn = 256, heads = 2, device = "cuda", dtype = torch.float16)
     blk.scale_shift_table.data = blk.scale_shift_table.data.half()
@@ -506,7 +538,7 @@ def test_self_attention_rotary_is_bit_identical_and_scoped(monkeypatch):
         want = blk.attn1(x, None, None, rot)
         got = wf._self_attention(blk.attn1, x, rot)
         assert got is not None and torch.equal(want, got) and len(calls) == 2
-        # an fp16 table rounds each product to fp16 in the stock path: not this kernel's arithmetic
+        # An fp16 rope table rounds each product to fp16 in stock, unlike this kernel.
         assert wf._self_attention(blk.attn1, x, (rot[0].half(), rot[1].half())) is None
         blk.attn1.processor = type(
             "OtherProcessor",
@@ -531,8 +563,7 @@ def test_attention_processor_matches_the_fingerprint():
 
 
 def test_regional_compile_traces_the_stock_block_without_recompiles(monkeypatch):
-    """Under torch.compile the installed forward must trace the stock block and leave module
-    counters alone; a bumped counter makes dynamo recompile every call."""
+    """A bumped module counter makes dynamo recompile every call."""
     import torch._dynamo as dynamo
 
     _fake_kernels(monkeypatch)

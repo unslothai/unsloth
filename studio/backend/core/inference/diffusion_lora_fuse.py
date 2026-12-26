@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Folds an unchanged LoRA set into a resident dense denoiser's weights, and restores them bit-exactly before a change.
-
-PEFT runs every adapted layer as ``base(x) + B(A(x)) * scale``: two extra GEMMs per layer on every step. Once the
-same set renders twice, the second render folds ``B @ A * scale`` into the base weights (fp32 add, one rounding to the
-weight dtype) and marks each layer merged, so PEFT's forward runs the base layer alone. The original weights are kept
-on the card when it has ample room (a restore is then a device copy), else in host chunks (pinned on a discrete card,
-only while the host keeps its RAM reserve), and copied back
-before any change, so the weights-only fast path (``set_adapters``) runs on exactly the weights it would have seen
-unfused. Opt out with UNSLOTH_DIFFUSION_LORA_FUSE=0."""
-
 from __future__ import annotations
 
 import os
@@ -29,12 +19,79 @@ _CHUNK = 64 << 20  # a power of two: no rounding waste in the pinned host alloca
 _PINNED_CHUNK = 512 << 20
 
 
-def enabled() -> bool:
-    return (os.environ.get(LORA_FUSE_ENV) or "").strip().lower() not in ("0", "off", "false", "no")
+LORA_FUSE_CHOICES = ("auto", "on", "off")
+SOURCE_PER_LOAD = "per_load"
+SOURCE_ENV = "env"
+SOURCE_DEFAULT = "default"
+
+
+def normalize_lora_fuse(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    text = str(value).strip().lower()
+    if text in ("", "auto"):
+        return None
+    if text in ("on", "off"):
+        return text
+    raise ValueError(f"lora_fuse must be one of {', '.join(LORA_FUSE_CHOICES)}; got {value!r}")
+
+
+def resolve(request: Any = None) -> tuple[bool, str]:
+    choice = normalize_lora_fuse(request)
+    if choice is not None:
+        return choice == "on", SOURCE_PER_LOAD
+    raw = (os.environ.get(LORA_FUSE_ENV) or "").strip().lower()
+    if raw not in ("", "auto"):
+        return raw in ("1", "on", "true", "yes"), SOURCE_ENV
+    return False, SOURCE_DEFAULT
+
+
+def enabled(request: Any = None) -> bool:
+    """Off by default: on L4 and A100-40, PEFT's unfolded path measured closer to an fp32 reference."""
+    return resolve(request)[0]
 
 
 def fused(pipe: Any) -> bool:
     return bool(getattr(pipe, _FUSED_ATTR, None))
+
+
+def _moves_with_hooks(module: Any) -> bool:
+    for sub in module.modules():
+        if getattr(sub, "_hf_hook", None) is not None:
+            return True
+        hooks = getattr(getattr(sub, "_diffusers_hook", None), "hooks", None) or {}
+        if any("offload" in str(key) for key in hooks):
+            return True
+    return False
+
+
+def _on_card(module: Any) -> bool:
+    devices = {t.device for t in (*module.parameters(), *module.buffers())}
+    return len(devices) == 1 and next(iter(devices)).type not in ("cpu", "meta")
+
+
+def group_fold_opted_in(request: Any = None) -> bool:
+    return enabled(request)
+
+
+def denoisers_resident(
+    offload_policy: Any,
+    memory_mode: Any,
+    denoisers: list,
+    request: Any = None,
+) -> bool:
+    """Folded weights must not move: group offload needs opt-in and every denoiser whole on the card, unhooked."""
+    from .diffusion_memory import OFFLOAD_GROUP, OFFLOAD_NONE, keeps_denoiser_streamed
+
+    if offload_policy == OFFLOAD_NONE:
+        return True
+    if offload_policy != OFFLOAD_GROUP or not denoisers or not group_fold_opted_in(request):
+        return False
+    if keeps_denoiser_streamed(memory_mode):
+        return False
+    return all(not _moves_with_hooks(m) and _on_card(m) for m in denoisers)
 
 
 def _lora_layers(module: Any) -> list:
@@ -48,7 +105,7 @@ def _lora_layers(module: Any) -> list:
 
 
 def _plan(denoisers: list) -> Optional[list]:
-    """(layer, active adapters, base weight) per adapted layer, or None when any layer cannot fold exactly."""
+    """None when any layer cannot fold exactly."""
     import torch
 
     plan = []
@@ -83,9 +140,7 @@ def _plan(denoisers: list) -> Optional[list]:
 
 
 def _delta_fp32(layer: Any, adapter: str) -> Any:
-    """``scale * (B @ A)`` computed in fp32. PEFT's ``get_delta_weight`` multiplies in the adapter dtype on the GPU
-    (one bf16 rounding before the add); here its own math runs on fp32 copies of A and B, which are put back as they
-    were, so the layout rules (fan_in_fan_out, conv kernels) stay PEFT's."""
+    """scale * (B @ A) in fp32 to skip PEFT's bf16 rounding; layout rules stay PEFT's."""
     import torch
 
     mods = [
@@ -109,13 +164,14 @@ def fuse(
     denoisers: list,
     logger: Any = None,
 ) -> bool:
-    """Fold the active adapters into ``denoisers``' weights; True when they are folded (now or already)."""
     if fused(pipe):
         return True
     plan = _plan(denoisers)
     if plan is None:
         return False
     import torch
+
+    from .lora_rounding import round_merged
 
     device = plan[0][2].device
     if any(w.device != device for _l, _a, w in plan):
@@ -145,6 +201,9 @@ def fuse(
         return False
     entries = []
     try:
+        names = {
+            id(m): n.replace("_orig_mod.", "") for d in denoisers for n, m in d.named_modules()
+        }
         for (layer, active, weight), (ci, off) in zip(plan, places):
             nbytes = weight.numel() * weight.element_size()
             backup = chunks[ci][off : off + nbytes].view(weight.dtype).view(weight.shape)
@@ -154,8 +213,9 @@ def fuse(
                 d = _delta_fp32(layer, adapter)
                 delta = d if delta is None else delta + d
             with torch.no_grad():
-                # W + scale * (B @ A) in fp32, rounded to the weight dtype once (as a weight-patching loader does)
-                weight.copy_((weight.float() + delta).to(weight.dtype))
+                # W + scale * (B @ A) in fp32, rounded to the weight dtype once
+                merged = weight.float() + delta
+                weight.copy_(round_merged(merged, weight, weight.dtype, names[id(layer)]))
             layer.merged_adapters = list(active)
             entries.append((layer, weight, backup))
         _sync(device)
@@ -180,7 +240,7 @@ def _pow2_pack_enabled() -> bool:
 
 
 def _layout(nbytes_list: list, pow2: bool) -> tuple:
-    """(chunk, offset) per weight and chunk sizes. ``pow2``: largest-first into power-of-two chunks (pinned memory)."""
+    """(chunk, offset) per weight and chunk sizes; pow2 packs largest-first for pinned memory."""
     places, sizes = [None] * len(nbytes_list), []
     if not pow2:
         used = _CHUNK
@@ -220,8 +280,7 @@ def _restore(entries: list) -> None:
 
 
 def _backup_on_device(device: Any, nbytes: int) -> bool:
-    """Keep the backup beside the weights (a restore is then a device copy, not a host upload) only when the card keeps
-    max(8 GiB, a quarter of it) free after it; UNSLOTH_DIFFUSION_LORA_FUSE_BACKUP=host / device forces either."""
+    """Auto mode keeps the backup on the card only if max(8 GiB, a quarter of the card) stays free after it."""
     mode = (os.environ.get(BACKUP_ENV) or "auto").strip().lower()
     if device.type != "cuda" or mode == "host":
         return False
@@ -240,7 +299,7 @@ def _host_guard_enabled() -> bool:
 
 
 def _host_backup_pinned(device: Any) -> bool:
-    """Pinned only on a discrete card: an integrated GPU's memory is this RAM (host_pinning)."""
+    """Pinned only on a discrete card: an integrated GPU's memory is this RAM."""
     if device.type != "cuda":
         return False
     if not _host_guard_enabled():
@@ -251,7 +310,6 @@ def _host_backup_pinned(device: Any) -> bool:
 
 
 def _host_backup_fits(nbytes: int) -> bool:
-    """Leaves the small-host reserve of RAM free; an unreadable host keeps the allocation."""
     if not _host_guard_enabled():
         return True
     try:
@@ -271,7 +329,6 @@ def _sync(device: Any) -> None:
 
 
 def unfuse(pipe: Any) -> bool:
-    """Copy the original weights back (bit-exact) and run the adapters unfused again; True when anything was folded."""
     state = getattr(pipe, _FUSED_ATTR, None)
     if not state:
         return False

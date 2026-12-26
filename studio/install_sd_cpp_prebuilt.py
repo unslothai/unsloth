@@ -1,14 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Installs prebuilt sd-cli (stable-diffusion.cpp) into ~/.unsloth/stable-diffusion.cpp, the
-analogue of the chat backend's llama-server; resolve_release_asset is pure, so host matching is
-tested offline. CUDA, ROCm and XPU hosts stay on diffusers."""
-
 from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -16,32 +13,59 @@ import re
 import shutil
 import stat
 import sys
+import tarfile
+import time
 import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Optional, Sequence
+from typing import Any, NamedTuple, Optional, Sequence
 
 if __package__:
+    from . import prebuilt_core as _core
     from .backend.utils.auth_safe import auth_safe_open
     from .backend.utils.subprocess_compat import windows_loader_error_boxes_suppressed
 else:
     _STUDIO_DIR = os.path.dirname(os.path.abspath(__file__))
     if _STUDIO_DIR not in sys.path:
         sys.path.insert(0, _STUDIO_DIR)
+    import prebuilt_core as _core
     from backend.utils.auth_safe import auth_safe_open
     from backend.utils.subprocess_compat import windows_loader_error_boxes_suppressed
 
-# GPU hosts run diffusers, so only CPU/Apple assets are needed.
 DEFAULT_REPO = "unslothai/stable-diffusion.cpp"
 UPSTREAM_FALLBACK_REPO = "leejet/stable-diffusion.cpp"
-# Pinned for reproducibility; UNSLOTH_SD_CPP_TAG overrides (empty tracks latest) and a missing tag falls back to latest. The -u<id> suffix is the mirror's patch set: an unpatched build aborts on the default --cfg-scale and on --vae-on-cpu, and quantizes MiniMax-H3's 1-D norms into an output uncorrelated with its own bf16 reference (leejet/stable-diffusion.cpp#1861, #1862, #1863).
-# The base must carry every family's sd_cpp_arch_marker / sd_cpp_edit_marker: hosts the mirror does
-# not build (ROCm) install it from upstream. -ud331c66, the previous pin on this base, ignores the MOSS-Image
-# moss_uncond_skip* sample args; master-968 predates MOSS-Image (master-975, split-QKV GGUF loading in the same
-# release); master-951 before it predated FLUX.3 Image Klein (master-968), and master-813 Qwen-Image-2.1 (master-883)
-# and its reference-alpha fix (master-896). CUDA bundles carry no CUDA runtime.
-DEFAULT_TAG = "master-982-0518b34-uba6ac30"
+# UNSLOTH_SD_CPP_TAG overrides. The base needs every family's sd_cpp_*_marker, as some hosts use upstream.
+DEFAULT_TAG = "master-982-0518b34-u9a9d80d"
+
+# sha256 pins let DEFAULT_TAG install without the releases API; refresh them with the tag.
+PINNED_RELEASE_ASSETS: dict[str, dict[str, str]] = {
+    DEFAULT_TAG: {
+        "sd-master-982-0518b34-u9a9d80d-bin-Darwin-macOS-arm64.zip": "32d6e17517fc94dd1d02fe44e8a962952545e612415ab6143bc30d81e0db79f7",
+        "sd-master-982-0518b34-u9a9d80d-bin-Darwin-macOS-x86_64.zip": "228a43a51c82c1ed768671cf0e3fb2465fa4f895c2f30d8422819fc7181f6830",
+        "sd-master-982-0518b34-u9a9d80d-bin-Linux-Ubuntu-22.04-x86_64-cuda12.zip": "bff831236d86d3d81e52a95015027031db297defe9e80faad05f2f89f818c295",
+        "sd-master-982-0518b34-u9a9d80d-bin-Linux-Ubuntu-22.04-x86_64-cuda13.zip": "3426e573f2237bd0b938d441b8007c17ace69a2c79931ad1ba370f048ad0a3d2",
+        "sd-master-982-0518b34-u9a9d80d-bin-Linux-Ubuntu-22.04-x86_64-vulkan.zip": "5335ff50bed67b17aefe68518aebea5c7a8dc4dab833a94408e16ce0d23ff524",
+        "sd-master-982-0518b34-u9a9d80d-bin-Linux-Ubuntu-22.04-x86_64.zip": "a9303bac8237be21de5d55a4a692076de6fd36caaac031f0aaf279e0cd11c4f5",
+        "sd-master-982-0518b34-u9a9d80d-bin-Linux-Ubuntu-24.04-aarch64.zip": "e4f49848cb67db47ccd69b561eedea18772e8ecbc36b5eeb44150f4b6bda5ffb",
+        "sd-master-982-0518b34-u9a9d80d-bin-win-cpu-arm64.zip": "771aa1004f66c8b6869badc5df6d068af7af39132c18c1e790583773443f9bb8",
+        "sd-master-982-0518b34-u9a9d80d-bin-win-cpu-x64.zip": "d99e00a0cdf4611c3d4c1e00b043338cb5682eeb8c622fdef4b55f26e260c434",
+        "sd-master-982-0518b34-u9a9d80d-bin-win-cuda12-x64.zip": "887dfd70c5402c65fa281ab61476529abd96f9b7aec022c27030e475205a4b43",
+        "sd-master-982-0518b34-u9a9d80d-bin-win-cuda13-x64.zip": "f6f58475a5bf911826bd30434270dce0b9337472ba9f61e005daf6e50ce963ae",
+        "sd-master-982-0518b34-u9a9d80d-bin-win-vulkan-arm64.zip": "cb86d8522a98899fa6ce58ddcd97f25993b9957d6e0aafd5d5301cfb830c89e9",
+        "sd-master-982-0518b34-u9a9d80d-bin-win-vulkan-x64.zip": "c938e845287e5a02d50d026eb61b774b037fb61889864cfa7965597d92383a13",
+        "sd-master-982-0518b34-u9a9d80d-linux-x64-cuda12-newer.tar.gz": "7450f2d20ea565a82a94b5c78b3131ca0c11e656c2e374a2b18415562ef2ff8d",
+        "sd-master-982-0518b34-u9a9d80d-linux-x64-cuda12-older.tar.gz": "2f4868a42461935a1c5caf7d9776b42ecab63d06a6a856225d6500627b903381",
+        "sd-master-982-0518b34-u9a9d80d-linux-x64-cuda13-newer.tar.gz": "9920ee8aac151cd71c41f8e0b8d61d96ae4b672ac52b191a24b4389eb474f19c",
+        "sd-master-982-0518b34-u9a9d80d-linux-x64-cuda13-older.tar.gz": "0bea0eee2b52fc2462aad424a4019cad54e0d28f0b492f0b2ccaf294677715cd",
+        "sd-master-982-0518b34-u9a9d80d-windows-x64-cuda12-newer.zip": "f1f143387c526b4a78ad4d1cbc00c4d3fb7af7e31fa342fc8c63c49012b48ec8",
+        "sd-master-982-0518b34-u9a9d80d-windows-x64-cuda12-older.zip": "d6bcf01e9002e74c2605c98c1001ab8b7d7622acf40faf2694d0f3d5124ceada",
+        "sd-master-982-0518b34-u9a9d80d-windows-x64-cuda13-newer.zip": "b0eb959d245bdd660f970e712f07c29f8d5737c9ec5ac13c20341805d414d135",
+        "sd-master-982-0518b34-u9a9d80d-windows-x64-cuda13-older.zip": "a14ab4c445e22f79a489aed63623b46186a12b814be93fd6257cd8feb29f29a5",
+        "sd-prebuilt-manifest.json": "7fa3e1ca883dbe4590f6b56a4faa3c0f2b3e0c1bf42c9e0adc894cfd15dd1e0a",
+        "sd-prebuilt-sha256.json": "3a107236b895cbd0db8752b3bdfb28d7df9587039c8582233f6c03bca7457cac",
+    },
+}
 
 REPO = DEFAULT_REPO
 
@@ -53,13 +77,11 @@ OWNERSHIP_MARKER = ".unsloth-studio-owned"
 
 
 def accelerator_class(accelerator: Optional[str]) -> str:
-    """The accelerator an install actually serves. ``auto`` resolves to the plain build, so it and ``cpu`` are the same install and must not look like an upgrade to one another."""
     accel = (accelerator or "auto").strip().lower()
     return "cpu" if accel in ("auto", "cpu", "") else accel
 
 
 def read_install_record(root: Path) -> dict:
-    """The install record in ``root``, or ``{}`` when there is none (an install predating the record, or a directory that is not ours). Never raises."""
     try:
         with open(root / INSTALL_RECORD, "r", encoding = "utf-8") as f:
             rec = json.load(f)
@@ -69,7 +91,7 @@ def read_install_record(root: Path) -> dict:
 
 
 def installed_accelerator(root: Path) -> Optional[str]:
-    """The accelerator class the install in ``root`` was built for, or None when unrecorded. The memo wins over the file, but only while the file is exactly the one it could not replace: it exists for a record that stayed readable and stale (still naming the PREVIOUS accelerator) after a successful install, where trusting the file re-downloads the bundle on every selection. Once anything else rewrites that file the content no longer matches the snapshot and the file is the newer answer again. Only a SUCCESSFUL read that disagrees retires the memo, since a record we cannot read right now is not a newer answer (on Windows another writer holding that file open reads as a failure) and dropping the memo on it would hand the next selection the stale accelerator, a multi-GB reinstall on every load."""
+    """The memo wins unless a successful read shows the record file changed since the failed write."""
     memo = _INSTALLED_ACCELERATOR_MEMO.get(str(root))
     val = None
     if memo is not None:
@@ -82,12 +104,12 @@ def installed_accelerator(root: Path) -> Optional[str]:
     return val if isinstance(val, str) and val else None
 
 
-# Set only when the on-disk record could not be written, else every engine pick re-downloads.
+# Set only when the record could not be written, else every engine pick re-downloads.
 _INSTALLED_ACCELERATOR_MEMO: dict[str, tuple[str, Optional[str]]] = {}
 
 
 def _raw_install_record(root: Path) -> Optional[str]:
-    """The record file's bytes as text, or None when it cannot be read. Never raises. None is "cannot tell", NOT empty content: an absent file, a directory in its place and a transient permission/sharing failure all land here, and none of them proves the record was rewritten, so callers must not treat it as a value that differs from a snapshot."""
+    """None means "cannot tell", so callers must not treat it as differing from a snapshot."""
     try:
         with open(root / INSTALL_RECORD, "r", encoding = "utf-8") as f:
             return f.read()
@@ -95,13 +117,14 @@ def _raw_install_record(root: Path) -> Optional[str]:
         return None
 
 
-# Memoised together with the accelerator or not at all, or a serverless install looks server-capable.
+# Memoised with the accelerator or not at all, or a serverless install looks server-capable.
 _INSTALLED_SHIPS_SERVER_MEMO: dict[str, bool] = {}
 _INSTALLED_PIN_MEMO: dict[str, tuple[Optional[str], Optional[str]]] = {}
+_INSTALLED_CUDA_SMS_MEMO: dict[str, tuple[Optional[list], Optional[str]]] = {}
 
 
 def installed_ships_server(root: Path) -> Optional[bool]:
-    """Whether the bundle installed in ``root`` carried an sd-server, or None when unrecorded. None is the honest answer for every install that predates this field, and callers must treat it as "unknown" rather than "serverless": a missing sd-server is otherwise indistinguishable from one a bundle never shipped, and suppressing the reinstall on a guess would strand a tree whose server was deleted on the one-shot CLI forever. The memo WINS over the file, as ``installed_accelerator``'s does, since it is only set by an install that completed in this process and the case it exists for is a record that could not be written."""
+    """None means unknown, not serverless."""
     memo = _INSTALLED_SHIPS_SERVER_MEMO.get(str(root))
     val = memo if memo is not None else read_install_record(root).get("ships_server")
     return val if isinstance(val, bool) else None
@@ -114,11 +137,15 @@ def _write_install_record(
     repo: str,
     tag: Optional[str],
     ships_server: Optional[bool] = None,
+    asset: Optional[str] = None,
+    cuda_sms: Optional[list[str]] = None,
 ) -> None:
-    """Record what this install is, so a later ensure_* can tell a CPU bundle from a GPU one. The write itself stays best-effort (a metadata failure must not throw away binaries that extracted correctly) but the answer is memoised either way, so this process never re-installs what it just installed."""
     klass = accelerator_class(accelerator)
-    # The pin this install was for; a fallback tag never equals it.
+    # The requested pin; a fallback tag never equals it.
     rec: dict = {"accelerator": klass, "repo": repo, "tag": tag, "requested_tag": _pinned_tag()}
+    if cuda_sms:
+        rec["asset"] = asset
+        rec["cuda_sms"] = list(cuda_sms)
     if ships_server is not None:
         rec["ships_server"] = ships_server
         _INSTALLED_SHIPS_SERVER_MEMO[str(root)] = ships_server
@@ -131,6 +158,7 @@ def _write_install_record(
         snapshot = _raw_install_record(root)
         _INSTALLED_ACCELERATOR_MEMO[str(root)] = (klass, snapshot)
         _INSTALLED_PIN_MEMO[str(root)] = (rec["requested_tag"], snapshot)
+        _INSTALLED_CUDA_SMS_MEMO[str(root)] = (rec.get("cuda_sms"), snapshot)
         print(
             f"sd-cli: WARNING could not write the install record in {root}: {exc}; "
             f"remembering {klass} for this process only",
@@ -139,6 +167,7 @@ def _write_install_record(
     else:
         _INSTALLED_ACCELERATOR_MEMO.pop(str(root), None)
         _INSTALLED_PIN_MEMO.pop(str(root), None)
+        _INSTALLED_CUDA_SMS_MEMO.pop(str(root), None)
 
 
 def _repo() -> str:
@@ -146,13 +175,41 @@ def _repo() -> str:
 
 
 def _pinned_tag() -> Optional[str]:
-    """The release tag to install: env override, else the pinned default; '' = latest."""
+    """An empty string from the env override means latest (returned as None)."""
     val = os.environ.get("UNSLOTH_SD_CPP_TAG", DEFAULT_TAG).strip()
     return val or None
 
 
 def install_is_stale(root: Path) -> bool:
-    """True when ``root`` was installed for another pin. Unknown (no record / tag, tracking latest) is not stale."""
+    """True for another pin or a CUDA bundle no usable GPU matches; unknown is not stale."""
+    return _pin_is_stale(root) or _cuda_coverage_is_stale(root)
+
+
+def _cuda_coverage_is_stale(root: Path) -> bool:
+    rec = read_install_record(root)
+    sms = rec.get("cuda_sms")
+    memo = _INSTALLED_CUDA_SMS_MEMO.get(str(root))
+    if memo is not None:
+        raw = _raw_install_record(root)
+        if raw is None or raw == memo[1]:
+            rec, sms = {"accelerator": "cuda", "asset": None}, memo[0]
+        else:
+            _INSTALLED_CUDA_SMS_MEMO.pop(str(root), None)
+    if rec.get("accelerator") != "cuda" or not isinstance(sms, list) or not sms:
+        return False
+    # Visible GPUs only: masked cards reinstall forever; no visible GPU is unknown, not stale.
+    _physical, visible = host_cuda_sms()
+    missing = [sm for sm in visible if sm not in {str(v) for v in sms}]
+    if missing:
+        print(
+            f"sd-cli: installed {rec.get('asset') or 'CUDA bundle'} has no kernels for sm_{',sm_'.join(missing)}; "
+            "reinstalling for this GPU",
+            flush = True,
+        )
+    return bool(missing)
+
+
+def _pin_is_stale(root: Path) -> bool:
     want = _pinned_tag()
     if not want:
         return False
@@ -174,7 +231,7 @@ def install_is_stale(root: Path) -> bool:
 
 
 def is_mirror_only_tag(tag: Optional[str]) -> bool:
-    """True for a ``<upstream tag>-u<id>`` tag, which only the Unsloth mirror can serve: the mirror publishes such a tag when it builds the upstream tree plus the patch set in its ``patches/`` directory, so by construction upstream has no release under that name."""
+    """A -u<id> tag exists only on the Unsloth mirror, never upstream."""
     return bool(tag) and bool(_MIRROR_ONLY_TAG_RE.match(tag))
 
 
@@ -182,7 +239,7 @@ _MIRROR_TAG_SUFFIX = re.compile(r"-u[0-9a-f]{7,}$")
 
 
 def upstream_tag_for(tag: Optional[str]) -> Optional[str]:
-    """The upstream release ``tag`` was built from: the same tag with the mirror's fork suffix dropped, or ``tag`` unchanged when it carries none. Without this, pinning a fork-only tag silently costs every host the mirror does not build (Linux Vulkan/ROCm, Windows GPU) its pinned install, since the exact string 404s upstream and the fallback settles for upstream *latest*."""
+    """Drops the mirror's fork suffix, so hosts the mirror does not build still get the pinned release."""
     if not tag:
         return tag
     return _MIRROR_TAG_SUFFIX.sub("", tag) or tag
@@ -196,7 +253,6 @@ _WINDOWS_ACCEL_TOKEN = {
     "cpu": "avx2",
     "auto": "avx2",
 }
-# Tokens that mark an accelerator-specific build; "auto"/"cpu" want none of them.
 _ACCEL_MARKERS = ("rocm", "vulkan", "cuda", "sycl", "musa")
 
 _ARCH_TOKENS = {
@@ -212,7 +268,7 @@ def _arch_tokens(machine: str) -> tuple[str, ...]:
 
 
 def _prefer_cuda_major(names: list[str], cuda_major: Optional[str]) -> list[str]:
-    """The mirror's CUDA bundles load the host's cudart, so the major must match; others stay as fallback for older self-contained releases."""
+    """Mirror CUDA bundles load the host's cudart, so prefer a matching major; others remain as fallback."""
     if not cuda_major:
         return names
     want = f"cuda{cuda_major}"
@@ -228,7 +284,6 @@ def resolve_release_asset(
     accelerator: str = "auto",
     cuda_major: Optional[str] = None,
 ) -> Optional[str]:
-    """Pick the best release asset for a host, or None if none matches. ``system`` / ``machine`` are ``platform.system()`` / ``platform.machine()`` values; ``accelerator`` is ``auto`` (CPU/Metal default), ``vulkan``, ``rocm``, or ``cuda``; ``cuda_major`` ("12" / "13") prefers that CUDA line. Pure: the caller passes the release's asset name list."""
     system = system.lower()
     accel = accelerator.lower()
     arch = _arch_tokens(machine)
@@ -272,6 +327,297 @@ def resolve_release_asset(
     return sel[0] if sel else None
 
 
+# MiniMax-H3-Image: leejet/stable-diffusion.cpp#2324, first released in master-1088.
+UPSTREAM_MARKER_FIRST_BUILD: dict[str, int] = {"MiniMax-H3-Image": 1088}
+
+_UPSTREAM_BUILD_RE = re.compile(r"^master-(\d+)-")
+
+
+def upstream_fallback_lacks_marker(marker: Optional[str], tag: Optional[str] = None) -> bool:
+    first = UPSTREAM_MARKER_FIRST_BUILD.get(marker or "")
+    if first is None:
+        return False
+    match = _UPSTREAM_BUILD_RE.match(upstream_tag_for(tag or DEFAULT_TAG) or "")
+    return bool(match) and int(match.group(1)) < first
+
+
+def pinned_release_ships(*, system: str, machine: str, accelerator: str) -> Optional[bool]:
+    tag = _pinned_tag()
+    if _repo() != DEFAULT_REPO or not tag or tag not in PINNED_RELEASE_ASSETS:
+        return None
+    names = list(PINNED_RELEASE_ASSETS[tag])
+    chosen = resolve_release_asset(names, system = system, machine = machine, accelerator = accelerator)
+    return chosen is not None
+
+
+# Per-GPU CUDA bundles follow linux_cuda_choice_from_release in install_llama_prebuilt.py.
+SD_MANIFEST_ASSET = "sd-prebuilt-manifest.json"
+# Overrides the detected compute capabilities, e.g. "75" or "7.5,8.9".
+_CUDA_SMS_ENV = "UNSLOTH_SD_CPP_CUDA_SMS"
+_MANIFEST_MAX_BYTES = 4 * 1024 * 1024
+_MANIFEST_OS = {"linux": "linux", "windows": "windows"}
+_MANIFEST_ARCH = {"x86_64": "x64", "amd64": "x64", "arm64": "arm64", "aarch64": "arm64"}
+
+
+class CudaBundle(NamedTuple):
+    """Field names match PublishedLlamaArtifact; not a dataclass, as spec loading would break it."""
+
+    asset_name: str
+    runtime_line: str
+    coverage_class: str
+    rank: int
+    supported_sms: list[str]
+    min_sm: Optional[int]
+    max_sm: Optional[int]
+    ptx_sms: list[str]
+
+
+def cuda_bundles_from_manifest(manifest: Any, *, system: str, machine: str) -> list[CudaBundle]:
+    os_token = _MANIFEST_OS.get(system.lower())
+    arch_token = _MANIFEST_ARCH.get(machine.lower())
+    assets = manifest.get("assets") if isinstance(manifest, dict) else None
+    if not os_token or not arch_token or not isinstance(assets, list):
+        return []
+    out: list[CudaBundle] = []
+    for raw in assets:
+        if not isinstance(raw, dict) or raw.get("backend") != "cuda":
+            continue
+        if raw.get("os") != os_token or raw.get("arch") != arch_token:
+            continue
+        name, line, klass = raw.get("name"), raw.get("runtime_line"), raw.get("coverage_class")
+        raw_sms, raw_ptx = raw.get("supported_sms"), raw.get("ptx_sms") or []
+        if not (isinstance(raw_sms, list) and isinstance(raw_ptx, list)):
+            continue
+        sms = _core.normalize_compute_caps(raw_sms)
+        min_sm, max_sm, rank = raw.get("min_sm"), raw.get("max_sm"), raw.get("rank")
+        if not (isinstance(name, str) and isinstance(line, str) and isinstance(klass, str) and sms):
+            continue
+        if not (isinstance(min_sm, int) and isinstance(max_sm, int) and isinstance(rank, int)):
+            continue
+        out.append(
+            CudaBundle(
+                asset_name = name,
+                runtime_line = line,
+                coverage_class = klass,
+                rank = rank,
+                supported_sms = sms,
+                min_sm = min_sm,
+                max_sm = max_sm,
+                ptx_sms = _core.normalize_compute_caps(raw_ptx),
+            )
+        )
+    return out
+
+
+def _jit_covers(bundle: CudaBundle, host_sms: Sequence[str]) -> bool:
+    """Host SM needs SASS or PTX at or below it; only for cards no bundle covers natively."""
+    supported = set(bundle.supported_sms)
+    return all(
+        (sm in supported and bundle.min_sm <= int(sm) <= bundle.max_sm)
+        or any(int(p) <= int(sm) for p in bundle.ptx_sms)
+        for sm in host_sms
+    )
+
+
+def select_cuda_bundles(
+    bundles: Sequence[CudaBundle],
+    asset_names: Sequence[str],
+    *,
+    cuda_major: Optional[str],
+    host_sms: Sequence[str],
+) -> tuple[list[CudaBundle], list[str]]:
+    """Unknown SMs get portable only; uncovered newer cards use PTX JIT; an empty result keeps the name pick."""
+    line = f"cuda{cuda_major or '12'}"
+    present = set(asset_names)
+    host_sms = _core.normalize_compute_caps(host_sms)
+    log = [f"sd_cuda_selection: runtime_line={line} detected_sms={','.join(host_sms) or 'unknown'}"]
+    native: list[CudaBundle] = []
+    portable: list[CudaBundle] = []
+    jit: list[CudaBundle] = []
+    for b in bundles:
+        if b.runtime_line != line:
+            continue
+        if b.asset_name not in present:
+            log.append(f"sd_cuda_selection: reject {b.asset_name} missing asset")
+            continue
+        if not host_sms:
+            if b.coverage_class == "portable":
+                portable.append(b)
+            else:
+                log.append(
+                    f"sd_cuda_selection: reject {b.asset_name} reason=unknown_compute_caps_prefer_portable"
+                )
+            continue
+        if _core.artifact_covers_sms(b, host_sms):
+            (portable if b.coverage_class == "portable" else native).append(b)
+            log.append(
+                f"sd_cuda_selection: accept {b.asset_name} coverage_class={b.coverage_class} "
+                f"coverage={b.min_sm}-{b.max_sm}"
+            )
+        elif _jit_covers(b, host_sms):
+            jit.append(b)
+            log.append(
+                f"sd_cuda_selection: jit-only {b.asset_name} ptx={','.join(b.ptx_sms)} "
+                f"coverage={b.min_sm}-{b.max_sm}"
+            )
+        else:
+            log.append(
+                f"sd_cuda_selection: reject {b.asset_name} coverage={b.min_sm}-{b.max_sm} "
+                f"supported={','.join(b.supported_sms)}"
+            )
+    by_coverage = lambda b: (_core.sm_range(b), b.rank, b.max_sm or 0)  # noqa: E731
+    attempts = sorted(native, key = by_coverage)[:1] + sorted(portable, key = lambda b: b.rank)[:1]
+    if not attempts and jit:
+        # Newest-PTX family and portable only; an older family's PTX would lose newer kernels.
+        newest_ptx = lambda b: (-max(map(int, b.ptx_sms), default = 0), by_coverage(b))  # noqa: E731
+        best = min(newest_ptx(b)[0] for b in jit)
+        attempts = sorted(
+            (b for b in jit if b.coverage_class != "portable" and newest_ptx(b)[0] == best),
+            key = newest_ptx,
+        )[:1]
+        attempts += sorted((b for b in jit if b.coverage_class == "portable"), key = newest_ptx)[:1]
+        log.append("sd_cuda_selection: no bundle lists these SMs; using PTX JIT")
+    log.append(
+        "sd_cuda_selection: attempt_order=" + (",".join(b.asset_name for b in attempts) or "none")
+    )
+    return attempts, log
+
+
+def _sms_from_env() -> Optional[tuple[list[str], list[str]]]:
+    raw = (os.environ.get(_CUDA_SMS_ENV) or "").strip()
+    if not raw:
+        return None
+    sms = _core.normalize_compute_caps(t for t in re.split(r"[ ,;]+", raw) if t)
+    return sms, sms
+
+
+_HOST_SMS_CACHE: list[tuple[list[str], list[str]]] = []
+
+
+def host_cuda_sms() -> tuple[list[str], list[str]]:
+    """Returns (all physical GPUs' SMs, visible GPUs' SMs); ([], []) when unknown."""
+    override = _sms_from_env()
+    if override is not None:
+        return override
+    if not _HOST_SMS_CACHE:
+        try:
+            if __package__:
+                from . import install_llama_prebuilt as _llama
+            else:
+                import install_llama_prebuilt as _llama  # type: ignore[no-redef]
+            host = _llama.detect_host()
+            visible = _core.normalize_compute_caps(host.compute_caps)
+            physical = _core.normalize_compute_caps(list(host.physical_compute_caps) + visible)
+            _HOST_SMS_CACHE.append((physical, visible))
+        except Exception as exc:  # noqa: BLE001 -- unknown capability -> the portable bundle
+            print(f"sd-cli: compute capability detection failed ({exc})", flush = True)
+            _HOST_SMS_CACHE.append(([], []))
+    return _HOST_SMS_CACHE[0]
+
+
+def _fetch_manifest(release: dict, *, timeout: float = 30.0) -> Optional[dict]:
+    asset = next(
+        (a for a in (release.get("assets") or []) if a.get("name") == SD_MANIFEST_ASSET), None
+    )
+    if asset is None or not asset.get("browser_download_url"):
+        return None
+    req = urllib.request.Request(
+        asset["browser_download_url"], headers = {"User-Agent": "unsloth-sd-cpp-installer"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout = timeout) as resp:  # noqa: S310
+            data = resp.read(_MANIFEST_MAX_BYTES + 1)
+        if len(data) > _MANIFEST_MAX_BYTES:
+            raise ValueError("manifest too large")
+        algo, _, want = (asset.get("digest") or "").partition(":")
+        if algo.lower() == "sha256" and want and hashlib.sha256(data).hexdigest() != want.lower():
+            raise ValueError("sha256 mismatch")
+        payload = json.loads(data.decode("utf-8"))
+        return payload if isinstance(payload, dict) else None
+    except Exception as exc:  # noqa: BLE001 -- any manifest failure -> the pre-split pick
+        print(f"sd-cli: {SD_MANIFEST_ASSET} unusable ({exc}); picking by asset name", flush = True)
+        return None
+
+
+_SELECTED_CUDA_SMS: dict[str, list[str]] = {}
+
+
+def _resolve_cuda_bundle(
+    release: dict, names: Sequence[str], *, system: str, machine: str, cuda_major: Optional[str]
+) -> Optional[str]:
+    if SD_MANIFEST_ASSET not in names:
+        return None
+    if not any(n.endswith(".tar.gz") or "-x64-cuda" in n for n in names):
+        return None
+    bundles = cuda_bundles_from_manifest(
+        _fetch_manifest(release) or {}, system = system, machine = machine
+    )
+    if not bundles:
+        return None
+    physical, visible = host_cuda_sms()
+    attempts, log = select_cuda_bundles(bundles, names, cuda_major = cuda_major, host_sms = physical)
+    if visible != physical:
+        # Try covering every card, including masked ones, first, as llama.cpp does.
+        more, more_log = select_cuda_bundles(
+            bundles, names, cuda_major = cuda_major, host_sms = visible
+        )
+        attempts += [b for b in more if b not in attempts]
+        log += more_log
+    for line in log:
+        print(line, file = sys.stderr, flush = True)
+    if not attempts:
+        return None
+    chosen = attempts[0]
+    _SELECTED_CUDA_SMS[chosen.asset_name] = _core.normalize_compute_caps(
+        list(chosen.supported_sms) + (physical if _jit_covers(chosen, physical) else visible)
+    )
+    return chosen.asset_name
+
+
+def _tar_gz_to_zip(archive: Path, dest: Path) -> None:
+    with tarfile.open(archive, "r:gz") as tf, zipfile.ZipFile(dest, "w", zipfile.ZIP_STORED) as zf:
+        for m in tf:
+            name = m.name
+            parts = PurePosixPath(name).parts
+            if name.startswith("/") or "\\" in name or ".." in parts or PureWindowsPath(name).drive:
+                raise RuntimeError(f"archive {archive.name} has an unsafe member path: {name!r}")
+            if m.isdir():
+                continue
+            if not m.isfile():
+                raise RuntimeError(f"archive {archive.name} has a non-regular member: {name!r}")
+            info = zipfile.ZipInfo(name, date_time = (1980, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            info.external_attr = (stat.S_IFREG | (m.mode & 0o777)) << 16
+            src = tf.extractfile(m)
+            if src is None:
+                raise RuntimeError(f"archive {archive.name}: cannot read {name!r}")
+            with src, zf.open(info, "w", force_zip64 = True) as out:
+                shutil.copyfileobj(src, out, 1 << 20)
+
+
+_API_BASE = "https://api.github.com"
+# Marks a PINNED_RELEASE_ASSETS release, whose direct URLs the API never confirmed.
+_SHIPPED_KEY = "_unsloth_shipped_asset_list"
+
+
+def _pinned_release_offline(repo: str, tag: Optional[str]) -> Optional[dict]:
+    assets = PINNED_RELEASE_ASSETS.get(tag or "") if repo == DEFAULT_REPO else None
+    if not assets:
+        return None
+    return {
+        "tag_name": tag,
+        _SHIPPED_KEY: True,
+        "assets": [
+            {
+                "name": name,
+                "browser_download_url": f"https://github.com/{repo}/releases/download/{tag}/{name}",
+                "digest": f"sha256:{digest}",
+            }
+            for name, digest in assets.items()
+        ],
+    }
+
+
 def _fetch_release(
     tag: Optional[str] = None,
     *,
@@ -280,7 +626,7 @@ def _fetch_release(
     timeout: float = 30.0,
     allow_latest: bool = True,
 ) -> Optional[dict]:
-    """GET a release JSON from GitHub: with ``tag`` set fetch that exact release, otherwise latest. ``token`` is optional and lifts the API rate limit. When the pinned ``tag`` is missing (404), fall back to that repo's latest if ``allow_latest``, else return ``None`` so the caller can try the SAME pin on another repo before settling for any repo's unpinned latest."""
+    """A missing tag with allow_latest=False returns None, so the same pin is tried on another repo."""
     repo = repo or _repo()
     token = token or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
 
@@ -291,7 +637,7 @@ def _fetch_release(
         with auth_safe_open(req, timeout = timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
-    base = f"https://api.github.com/repos/{repo}/releases"
+    base = f"{_API_BASE}/repos/{repo}/releases"
     if tag:
         try:
             return _get(f"{base}/tags/{tag}")
@@ -315,7 +661,7 @@ class GitHubRateLimited(RuntimeError):
 
 
 def _is_rate_limited(exc: BaseException) -> bool:
-    """Same rule as freshness_flow.rate_limit_wait, which this stdlib-only installer cannot import."""
+    """Mirrors freshness_flow.rate_limit_wait, which this stdlib-only installer cannot import."""
     code = getattr(exc, "code", None)
     if code == 429:
         return True
@@ -334,6 +680,23 @@ def _is_rate_limited(exc: BaseException) -> bool:
     return "rate limit" in body or "abuse detection" in body
 
 
+def _api_unavailable(exc: BaseException) -> bool:
+    code = getattr(exc, "code", None)
+    if isinstance(exc, urllib.error.HTTPError) or isinstance(code, int):
+        return code in (403, 429) or (isinstance(code, int) and code >= 500)
+    return isinstance(
+        exc,
+        (
+            urllib.error.URLError,
+            OSError,
+            TimeoutError,
+            ConnectionError,
+            http.client.HTTPException,
+            json.JSONDecodeError,
+        ),
+    )
+
+
 def _rate_limit_message() -> str:
     hint = (
         ""
@@ -344,7 +707,7 @@ def _rate_limit_message() -> str:
 
 
 def _verify_sha256(path: Path, expected_digest: Optional[str]) -> None:
-    """Verify ``path`` against a GitHub asset ``digest`` ('sha256:<hex>'), an integrity check against a corrupted or tampered download before we extract and execute the binary. When the release publishes no digest (older releases), warn and proceed rather than hard-fail."""
+    """If the release publishes no digest, warn and proceed."""
     if not expected_digest:
         print(f"sd-cli: WARNING no digest for {path.name}; cannot verify integrity", flush = True)
         return
@@ -364,7 +727,6 @@ def _verify_sha256(path: Path, expected_digest: Optional[str]) -> None:
 
 
 def default_install_dir() -> Path:
-    """``<UNSLOTH_STUDIO_HOME>/stable-diffusion.cpp``, else the legacy ``~/.unsloth/stable-diffusion.cpp``. The same placement ``install_llama_prebuilt.default_managed_llama_dir`` uses for llama.cpp and the whisper.cpp / node installs use for theirs: the tree goes *under* the Unsloth home, so side-by-side instances stay isolated and nothing outside the home is ever claimed. The legacy default home ``~/.unsloth/studio`` still maps to ``~/.unsloth/stable-diffusion.cpp`` so an existing install is reused. Kept byte-identical in meaning to ``sd_cpp_engine.managed_install_root``; separate because this script must run standalone, before the backend package is importable. Derived from an absolute home, so a relative ``UNSLOTH_STUDIO_HOME`` cannot leave the install dir relative to the working directory."""
     home = (os.environ.get("UNSLOTH_STUDIO_HOME") or os.environ.get("STUDIO_HOME") or "").strip()
     legacy = Path.home() / ".unsloth" / "stable-diffusion.cpp"
     if not home:
@@ -394,23 +756,22 @@ def _locate_sd_cli(root: Path) -> Optional[Path]:
 
 
 class SupersededBinaryError(RuntimeError):
-    """An install failed PART WAY through replacing the managed tree, so the tree is now a mixture of two bundles. ``ensure_*`` must not record it as a failed accelerator upgrade: that memo suppresses the mismatch for the whole process, so the mixed tree would be accepted forever instead of being retried."""
+    """The tree is half-replaced, so ensure_* must not memo this as a failed upgrade, only retry."""
 
 
 def _binary_names() -> tuple[str, ...]:
-    """The executables the managed tree may hold, in both platform spellings."""
     suffix = ".exe" if sys.platform == "win32" else ""
     return (f"sd-cli{suffix}", f"sd-server{suffix}")
 
 
 def _binary_key(path: Path) -> Path:
-    """How a binary is compared: parents resolved, final component left alone. Resolving the leaf would turn a bundle shipping ``sd-cli -> sd-cli-1.2`` into a name no member has; leaving the parents lexical would spell a member under a symlinked directory differently from ``rglob``, and the sweep would delete the binary this bundle just supplied."""
+    """Resolve parents only: a symlinked leaf or directory must still match its archive member."""
     p = Path(os.path.abspath(path))
     return Path(os.path.realpath(p.parent)) / p.name
 
 
 def _archive_binary_paths(zf: zipfile.ZipFile, target: Path) -> set[Path]:
-    """Where this archive puts its executables, as absolute LEXICAL paths under ``target``. Read from the MEMBER LIST, never from the extracted tree: a leftover binary from an earlier install looks identical on disk once extraction has run. Unresolved on purpose, since extraction can change what the parents mean and resolving here would key the binary off a layout that no longer exists by the time the sweep runs."""
+    """Lexical paths from the member list; extraction can change what resolving them would mean."""
     names = _binary_names()
     out: set[Path] = set()
     for member in zf.namelist():
@@ -420,7 +781,7 @@ def _archive_binary_paths(zf: zipfile.ZipFile, target: Path) -> set[Path]:
 
 
 def _tree_has_binaries(root: Path) -> bool:
-    """True when ``root`` already holds an sd-cli / sd-server from an earlier bundle. Asked BEFORE extraction, the only moment the answer is about the previous bundle alone."""
+    """Call before extraction; afterwards this can't tell old binaries from new."""
     for name in _binary_names():
         for found in root.rglob(name):
             if found.is_file():
@@ -429,9 +790,9 @@ def _tree_has_binaries(root: Path) -> bool:
 
 
 def _discard_superseded_binaries(root: Path, supplied: set[Path]) -> None:
-    """Remove managed sd-cli / sd-server copies this bundle did NOT write. Extraction MERGES into the tree, so a bundle whose layout differs from the previous one (or that ships no server at all) leaves the old accelerator's executables behind, and ``_layout_candidates`` prefers ``build/bin`` over the prebuilt's versioned subdirectory so the stale one keeps winning. Nothing downstream repairs that: a leftover binary is still RUNNABLE so ``_usable_or_discard_managed`` keeps it, and once the record names the new accelerator ``_accelerator_changed`` trusts the tree and serves the old build forever. Raises when a copy cannot go, which withholds the record and makes the next load retry."""
+    """Extraction merges trees, and a stale binary in build/bin would win the layout search."""
     names = _binary_names()
-    # Resolved here: extraction may have replaced a directory symlink a member path went through.
+    # Resolved after extraction, which may have replaced a directory symlink.
     keys = {_binary_key(p) for p in supplied}
     for name in names:
         for found in sorted(root.rglob(name)):
@@ -448,7 +809,6 @@ def _discard_superseded_binaries(root: Path, supplied: set[Path]) -> None:
 
 
 def _locate_sd_server(root: Path) -> Optional[Path]:
-    """The persistent ``sd-server`` binary in the extracted tree, if the archive ships one (modern stable-diffusion.cpp releases do). Best-effort: the native backend falls back to one-shot ``sd-cli`` when it is absent."""
     name = "sd-server.exe" if sys.platform == "win32" else "sd-server"
     for p in root.rglob(name):
         if p.is_file():
@@ -462,13 +822,6 @@ def _download(
     *,
     timeout: float = 300.0,
 ) -> None:
-    """Stream ``url`` to ``dest`` with an explicit timeout: ``urlretrieve`` takes no timeout and can hang forever on a stalled socket. A User-Agent is set because the GitHub asset CDN can reject header-less requests; the API fetch carries any token.
-
-    A transient failure (HTTP 5xx / 429, a reset or timed-out socket) is retried with backoff before it is raised: one
-    gateway 504 from the asset CDN otherwise fails the GPU bundle and the caller steps down the accelerator ladder, so
-    a CUDA host ends up rendering on the CPU build. A 4xx other than 429 is permanent and raised at once. Once the
-    attempts so far have used ``timeout`` in all (a stalled route), the failure is raised without another attempt, so a
-    dead route fails in about the time it did before the retries."""
     import shutil
     import time
 
@@ -498,31 +851,29 @@ def _download(
     raise last
 
 
-# Transient download failures (5xx / 429 / socket) retried this many times in all, backoff 2, 4, 8 s.
 _DOWNLOAD_ATTEMPTS = 4
 _DOWNLOAD_BACKOFF_S = 2.0
+_STALE_LEFTOVER_SECONDS = 24 * 60 * 60
 
 
 # PATH_MAX: a larger link payload is a decompression bomb.
 _MAX_LINK_TARGET_BYTES = 4096
 
-# Linux ELOOP limit.
-_MAX_LINK_DEPTH = 40
+# ELOOP limit: 40 on Linux, 32 on macOS.
+_MAX_LINK_DEPTH = 32 if sys.platform == "darwin" else 40
 
 
-# Creators whose external_attr high bits are a Unix st_mode (Info-ZIP, Apple ditto); FAT/NTFS are not.
+# create_system values with Unix st_mode in external_attr (Info-ZIP, Apple ditto).
 _UNIX_CREATORS = (3, 19)
 
 
 def _is_symlink_member(member: zipfile.ZipInfo) -> bool:
-    """``external_attr``'s high bits are a Unix mode only when a Unix host wrote the entry."""
     return member.create_system in _UNIX_CREATORS and stat.S_ISLNK(member.external_attr >> 16)
 
 
 def _checked_link_target(
     zf: zipfile.ZipFile, member: zipfile.ZipInfo, dest: Path, base: Path
 ) -> str:
-    """A symlink member's payload, refused unless it is relative and stays inside ``base``. Rejects absolute (including Windows drive-relative, which Win32 resolves against that drive's cwd), empty, NUL-bearing, self-referential and escaping targets."""
     if member.file_size > _MAX_LINK_TARGET_BYTES:
         raise RuntimeError(f"oversized symlink target in archive: {member.filename!r}")
     link_target = zf.read(member).decode("utf-8", "surrogateescape")
@@ -535,7 +886,7 @@ def _checked_link_target(
     )
     if not unsafe:
         resolved = (dest.parent / link_target).resolve()
-        # Self-check is lexical: dest may already be a correct link to this target.
+        # Lexical self-check: dest may already be a correct link to this target.
         unsafe = os.path.normpath(dest.parent / link_target) == os.path.normpath(dest) or (
             resolved != base and base not in resolved.parents
         )
@@ -551,7 +902,7 @@ def _plan_resolve(
     archive: dict,
     depth: int = 0,
 ) -> Path:
-    """``path`` with every component resolved as the tree WILL have it after extraction. Links this archive ships are followed from the archive (not on disk yet); links it replaces are not followed (gone before the first write); anything else is a previous bundle's. Two members can point through each other's directories, so a runaway recursion is that cycle."""
+    """Resolves `path` as the tree will be after extraction, not as it is on disk now."""
     if path == base or base not in path.parents:
         return path
     if depth > _MAX_LINK_DEPTH:
@@ -570,14 +921,14 @@ def _plan_resolve(
 
 
 def _plan_key(dest: Path, base: Path, replaced: set[str], archive: dict) -> Path:
-    """Where ``dest`` will really land. Only the parents are resolved: the final component is the link about to be created, and following it would compare the wrong thing."""
+    """Resolve only the parents: the final component is the link about to be created."""
     if dest == base or base not in dest.parents:
         return dest
     return _plan_resolve(dest.parent, base, replaced, archive) / dest.name
 
 
 def _safe_extractall(zf: zipfile.ZipFile, target: Path) -> None:
-    """``extractall`` with a per-member containment check, so an archive carrying an absolute path or a ``..`` entry can't write outside ``target`` (Zip-Slip). Symlink members are RECREATED rather than extracted: CPython's ``zipfile`` writes a symlink's payload as a regular file, which flattens the ``lib*.so`` links upstream sd.cpp releases ship and leaves ``sd-cli`` with ``file too short`` libraries (#9268). Everything is decided BEFORE the first write, so a refused archive leaves the install exactly as it was."""
+    """Zip-Slip guard; recreates symlinks, which zipfile would flatten into broken lib*.so files."""
     base = target.resolve()
     # A link at these would make _write_install_record overwrite its target.
     reserved = {base / INSTALL_RECORD, base / OWNERSHIP_MARKER}
@@ -585,7 +936,7 @@ def _safe_extractall(zf: zipfile.ZipFile, target: Path) -> None:
     plain: list[zipfile.ZipInfo] = []
     written: list[tuple[Path, str]] = []
     for member in zf.infolist():
-        # extractall drops '..' rather than cancelling the prior component, so do not normalise.
+        # extractall drops '..' without cancelling the prior component, so do not normalise.
         if ".." in PurePosixPath(member.filename).parts:
             raise RuntimeError(f"unsafe path in archive: {member.filename!r}")
         dest = Path(os.path.normpath(base / member.filename))
@@ -599,7 +950,6 @@ def _safe_extractall(zf: zipfile.ZipFile, target: Path) -> None:
             links.append((dest, _checked_link_target(zf, member, dest, base), member))
         else:
             plain.append(member)
-    # No member may sit under a directory this archive turns into a link.
     link_dests = {d for d, _, _ in links}
     for dest, filename in written:
         for parent in dest.parents:
@@ -625,7 +975,6 @@ def _safe_extractall(zf: zipfile.ZipFile, target: Path) -> None:
             raise RuntimeError(f"symlink onto a reserved installer path: {member.filename!r}")
         if key.is_dir() and not key.is_symlink():
             raise RuntimeError(f"symlink member collides with a directory: {member.filename!r}")
-    # Link chains must terminate; walk the final graph keyed by landing point to catch cycles.
     by_dest = {str(keys[str(d)]): t for d, t, _ in links}
     for dest, _, member in links:
         seen, cur, hops = set(), str(keys[str(dest)]), 0
@@ -694,7 +1043,6 @@ def _safe_extractall(zf: zipfile.ZipFile, target: Path) -> None:
 
 
 def _maybe_fetch_windows_cudart(release: dict, chosen: str, target: Path) -> None:
-    """On Windows + a CUDA build, also fetch the separate CUDA-runtime DLL archive. Upstream ships the runtime as ``cudart-sd-...-win-cu12-...zip`` (which ``resolve_release_asset`` filters out); without those DLLs ``sd-cli.exe`` cannot start on a machine that does not already have the CUDA runtime installed."""
     if platform.system().lower() != "windows" or "cuda" not in chosen.lower():
         return
     cudart = next(
@@ -720,8 +1068,6 @@ def _maybe_fetch_windows_cudart(release: dict, chosen: str, target: Path) -> Non
 
 
 class UnrunnableBuildError(RuntimeError):
-    """The OS loader refused the new bundle in a scratch dir; raised before the managed tree is touched."""
-
     def __init__(self, message: str, *, accelerator: str, asset: str, tag: Optional[str]) -> None:
         super().__init__(message)
         self.accelerator = accelerator
@@ -744,13 +1090,12 @@ _POSIX_LOADER_MARKERS = (
 
 
 def verify_install_enabled() -> bool:
-    """``UNSLOTH_SD_CPP_VERIFY_INSTALL=0`` skips probing the new bundle before install."""
     raw = (os.environ.get("UNSLOTH_SD_CPP_VERIFY_INSTALL", "1") or "").strip().lower()
     return raw not in ("0", "off", "false", "no")
 
 
 def loader_refusal(returncode: Optional[int], output: str = "") -> Optional[str]:
-    """Loader refusal reason, else None. Any exit after reaching ``main`` (sd-cli may exit 1 on ``--help``) counts as starting."""
+    """Any exit after reaching main counts as starting; sd-cli may exit 1 on --help."""
     if returncode is None:
         return None
     code = returncode + (1 << 32) if returncode < 0 else returncode
@@ -774,7 +1119,6 @@ def _rocm_version_key(name: str) -> tuple:
 
 
 def windows_hip_sdk_bin_dirs() -> list[str]:
-    """HIP SDK 7.x bin dirs with hipblas.dll: HIP_PATH / ROCM_PATH, then Program Files newest first (installer never adds bin to PATH)."""
     roots = [os.environ.get("HIP_PATH"), os.environ.get("ROCM_PATH")]
     base = Path(os.environ.get("ProgramFiles") or r"C:\Program Files") / "AMD" / "ROCm"
     try:
@@ -790,7 +1134,7 @@ def windows_hip_sdk_bin_dirs() -> list[str]:
         if not root:
             continue
         bindir = os.path.join(root, "bin")
-        # amdhip64_7.dll marks a 7.x SDK: a 6.x hipblas.dll binds the other HIP runtime.
+        # The 7 in amdhip64_7.dll is the HIP ABI, not the ROCm release: a 6.x hipblas.dll binds amdhip64_6.dll.
         if bindir not in dirs and all(
             os.path.isfile(os.path.join(bindir, dll)) for dll in ("hipblas.dll", "amdhip64_7.dll")
         ):
@@ -799,7 +1143,6 @@ def windows_hip_sdk_bin_dirs() -> list[str]:
 
 
 def hip_sdk_dirs_for_bundle(bindir: Path | str) -> list[str]:
-    """SDK dirs for a ROCm bundle shipping amdhip64_7.dll but importing the SDK's hipblas.dll; else []."""
     bindir = Path(bindir)
     if not (bindir / "amdhip64_7.dll").is_file() or (bindir / "hipblas.dll").is_file():
         return []
@@ -825,14 +1168,11 @@ def _probe_env(binary: Path) -> dict:
 
 
 def _windows_error_mode_suppressed():
-    """On Windows, suppress the missing-DLL dialog so a refusal returns an exit status. Shares the
-    backend's process-wide record, since the backend's own probes can run during an install."""
     # SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX
     return windows_loader_error_boxes_suppressed(0x0001 | 0x0002 | 0x8000)
 
 
 def probe_binary_starts(binary: Path, *, timeout: float = 30.0) -> Optional[str]:
-    """Run ``binary --help``; return the loader's refusal, or None (started, or no verdict)."""
     import subprocess
 
     kwargs: dict = {}
@@ -856,15 +1196,70 @@ def probe_binary_starts(binary: Path, *, timeout: float = 30.0) -> Optional[str]
     return loader_refusal(proc.returncode, (proc.stdout or "") + (proc.stderr or ""))
 
 
+# GGML_BACKEND_DL: sd-cli silently uses CPU without its Vulkan module; probe it on Vulkan builds only.
+_VULKAN_MODULES = ("libggml-vulkan.so", "ggml-vulkan.dll")
+
+
+def probe_module_loads(module: Path, *, timeout: float = 30.0) -> Optional[str]:
+    import subprocess
+
+    kwargs: dict = {}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    # Windows: winmode 8 searches PATH like ggml's LoadLibraryW; ctypes' default refuses working modules.
+    code = (
+        "import ctypes, sys\n"
+        "try:\n"
+        "    ctypes.CDLL(sys.argv[1], **({'winmode': 8} if sys.platform == 'win32' else {}))\n"
+        "except OSError as e:\n"
+        "    print(e); sys.exit(3)\n"
+    )
+    try:
+        with _windows_error_mode_suppressed():
+            proc = subprocess.run(
+                [sys.executable, "-I", "-c", code, os.path.abspath(module)],
+                capture_output = True,
+                text = True,
+                encoding = "utf-8",
+                errors = "replace",
+                timeout = timeout,
+                env = _probe_env(module),
+                stdin = subprocess.DEVNULL,
+                **kwargs,
+            )
+    except Exception:  # noqa: BLE001
+        return None
+    if proc.returncode != 3:
+        return None
+    line = ((proc.stdout or "").strip().splitlines() or ["refused"])[-1]
+    return f"the dynamic loader refused it: {line}"[:400]
+
+
 def _should_verify(chosen: str) -> bool:
     """Skip CUDA: its runtime is added at spawn, so a bare probe would refuse a working build."""
     return verify_install_enabled() and "cuda" not in chosen.lower()
 
 
+def _remove_stale_leftovers(target: Path) -> None:
+    """Removes day-old leftovers; installs share no lock file, so age is the only guard."""
+    cutoff = time.time() - _STALE_LEFTOVER_SECONDS
+    found = list(target.parent.glob(".sd-cpp-verify-*"))
+    found += [p for pattern in ("*.zip", "*.tar.gz") for p in target.glob(pattern)]
+    for path in found:
+        try:
+            if path.is_symlink() or path.stat().st_mtime > cutoff:
+                continue
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors = True)
+            else:
+                path.unlink()
+        except OSError:
+            continue
+
+
 def _verify_bundle_starts(
     archive: Path, target: Path, *, accelerator: str, chosen: str, tag: Optional[str]
 ) -> None:
-    """Start the archive's executables in a scratch dir; raise ``UnrunnableBuildError`` on a loader refusal."""
     import tempfile
 
     names = _binary_names()
@@ -894,6 +1289,12 @@ def _verify_bundle_starts(
                     break
             if refusal:
                 break
+        if refusal is None and accelerator_class(accelerator) == "vulkan":
+            for found in sorted(p for p in scratch.rglob("*") if p.name in _VULKAN_MODULES):
+                why = probe_module_loads(found) if found.is_file() else None
+                if why:
+                    refusal = (found.name, why)
+                    break
     finally:
         if scratch is not None:
             shutil.rmtree(scratch, ignore_errors = True)
@@ -902,9 +1303,11 @@ def _verify_bundle_starts(
         hint = ""
         if sys.platform == "win32" and accelerator_class(accelerator) == "rocm":
             hint = (
-                " The ROCm build needs the AMD HIP SDK 7.x runtime (hipblas.dll, rocblas.dll), found on PATH or "
+                " The ROCm build needs the AMD HIP SDK 7.x or 10.x runtime (hipblas.dll, rocblas.dll), found on PATH or "
                 f"under HIP_PATH; install it from {HIP_SDK_URL}."
             )
+        elif _core.LIBGOMP_ABSENT in why:
+            hint = f" {_core.LIBGOMP_INSTALL_HINT}"
         raise UnrunnableBuildError(
             f"{chosen}: {name} cannot start on this host: {why}. Kept the existing install.{hint}",
             accelerator = accelerator,
@@ -922,25 +1325,53 @@ def _resolve_repo_asset(
     *,
     allow_latest: bool = True,
     cuda_major: Optional[str] = None,
+    use_shipped: bool = True,
 ) -> tuple[Optional[dict], Optional[str]]:
-    """Fetch ``repo``'s release and pick the asset for this host. Returns ``(release, asset_name)`` or ``(None, None)`` when the repo has no usable release (fetch failed, or the pinned tag is missing and ``allow_latest`` is False) or no asset for this host, so the caller can fall back. A quota refusal raises ``GitHubRateLimited`` instead: every rung shares that quota."""
+    """A quota refusal raises GitHubRateLimited rather than returning (None, None)."""
     try:
         release = _fetch_release(tag, repo = repo, token = token, allow_latest = allow_latest)
     except Exception as exc:  # noqa: BLE001 - network -> fall back
-        if _is_rate_limited(exc):
+        limited = _is_rate_limited(exc)
+        release = (
+            _pinned_release_offline(repo, tag)
+            if use_shipped and (limited or _api_unavailable(exc))
+            else None
+        )
+        if release is not None:
+            # stderr: --print-asset reserves stdout for the asset name.
+            print(
+                f"sd-cli: {repo} release lookup failed ({exc}); using the shipped asset list for "
+                f"{tag} (direct download, sha256 to be verified against the shipped digest)",
+                file = sys.stderr,
+                flush = True,
+            )
+        elif limited:
             raise GitHubRateLimited(_rate_limit_message()) from exc
-        print(f"sd-cli: {repo} release fetch failed ({exc})", flush = True)
-        return None, None
+        else:
+            print(f"sd-cli: {repo} release fetch failed ({exc})", flush = True)
+            return None, None
     if release is None:
         return None, None
     names = [a["name"] for a in (release.get("assets") or [])]
-    chosen = resolve_release_asset(
-        names,
-        system = platform.system(),
-        machine = platform.machine(),
-        accelerator = accelerator,
-        cuda_major = cuda_major,
-    )
+    chosen = None
+    # Only this resolution's family pick may record SMs.
+    _SELECTED_CUDA_SMS.clear()
+    if accelerator_class(accelerator) == "cuda":
+        chosen = _resolve_cuda_bundle(
+            release,
+            names,
+            system = platform.system(),
+            machine = platform.machine(),
+            cuda_major = cuda_major,
+        )
+    if chosen is None:
+        chosen = resolve_release_asset(
+            names,
+            system = platform.system(),
+            machine = platform.machine(),
+            accelerator = accelerator,
+            cuda_major = cuda_major,
+        )
     return release, chosen
 
 
@@ -948,11 +1379,12 @@ def _resolve_with_fallback(
     accelerator: str,
     token: Optional[str],
     cuda_major: Optional[str] = None,
+    *,
+    use_shipped: bool = True,
 ) -> tuple[str, Optional[dict], Optional[str]]:
-    """Resolve ``(used_repo, release, asset_name)`` for this host across the primary repo and, only when the built-in default is in use and the user did not pin a repo, the upstream fallback. Ordering guarantees reproducibility: a pinned tag is tried EXACTLY on every candidate repo before any repo's unpinned latest, so a mirror missing the pinned release prefers the pinned upstream build over an unpinned mirror-latest. Returns ``(primary, None, None)`` when nothing serves this host. Shared by ``install`` and ``--print-asset`` so both honour the same fallback."""
     tag = _pinned_tag()
     primary = _repo()
-    # An explicit UNSLOTH_SD_CPP_REPO gets exactly that repo, no upstream fallback.
+    # An explicit UNSLOTH_SD_CPP_REPO gets no upstream fallback.
     repo_pinned = bool((os.environ.get("UNSLOTH_SD_CPP_REPO") or "").strip())
     allow_upstream = (
         not repo_pinned and primary == DEFAULT_REPO and DEFAULT_REPO != UPSTREAM_FALLBACK_REPO
@@ -974,7 +1406,13 @@ def _resolve_with_fallback(
 
     for repo, want_tag, allow_latest in attempts:
         release, chosen = _resolve_repo_asset(
-            repo, want_tag, accelerator, token, allow_latest = allow_latest, cuda_major = cuda_major
+            repo,
+            want_tag,
+            accelerator,
+            token,
+            allow_latest = allow_latest,
+            cuda_major = cuda_major,
+            use_shipped = use_shipped,
         )
         if release is not None and chosen:
             if repo != primary:
@@ -1005,7 +1443,6 @@ def install(
     token: Optional[str] = None,
     cuda_major: Optional[str] = None,
 ) -> Path:
-    """Download and extract the prebuilt for this host, returning the sd-cli path. Resolves against the Unsloth mirror (``DEFAULT_REPO``) first; if the mirror cannot serve this host AND the default repo is in use, falls back to leejet upstream so native install still works. Raises ``RuntimeError`` only when neither source has an asset for the host, or the archive has no ``sd-cli``."""
     target = install_dir or default_install_dir()
     # Own target only if created, empty or marked, else uninstall could wipe user files.
     marker = target / OWNERSHIP_MARKER
@@ -1037,20 +1474,51 @@ def install(
     asset = next(a for a in release["assets"] if a["name"] == chosen)
     url = asset["browser_download_url"]
     target.mkdir(parents = True, exist_ok = True)
-    # Claim ownership before any partial write.
     if _may_own:
         try:
             marker.touch()
         except OSError:
             pass
+    if _may_own:
+        _remove_stale_leftovers(target)
     archive = target / chosen
-    # Once set, later failures are reported as an incomplete replacement.
+    repacked = target / (chosen + ".zip") if chosen.endswith(".tar.gz") else None
     replacing = False
     print(f"downloading {chosen} -> {archive}", flush = True)
     try:
-        _download(url, archive)
+        try:
+            _download(url, archive)
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+            if not release.get(_SHIPPED_KEY):
+                raise
+            print(
+                f"sd-cli: direct download of {chosen} failed ({exc}); trying the other release sources",
+                file = sys.stderr,
+                flush = True,
+            )
+            archive.unlink(missing_ok = True)
+            used_repo, release, chosen = _resolve_with_fallback(
+                accelerator, token, cuda_major, use_shipped = False
+            )
+            if release is None or not chosen:
+                raise RuntimeError(
+                    f"No prebuilt sd-cli for {platform.system()}/{platform.machine()} "
+                    f"(accelerator={accelerator}) from {used_repo}: the API lookup failed and the "
+                    f"direct download failed ({exc}). Build from source: https://github.com/{used_repo}"
+                ) from exc
+            print(f"sd-cli: source {used_repo} release {release.get('tag_name', '?')}", flush = True)
+            asset = next(a for a in release["assets"] if a["name"] == chosen)
+            url = asset["browser_download_url"]
+            archive = target / chosen
+            repacked = target / (chosen + ".zip") if chosen.endswith(".tar.gz") else None
+            print(f"downloading {chosen} -> {archive}", flush = True)
+            _download(url, archive)
         _verify_sha256(archive, asset.get("digest"))
-        # Probe before touching the tree so a refused bundle never sweeps a working one.
+        if repacked is not None:
+            _tar_gz_to_zip(archive, repacked)
+            archive = repacked
+            (target / chosen).unlink(missing_ok = True)
+        # Probe first so a refused bundle never sweeps a working one.
         if _should_verify(chosen):
             _verify_bundle_starts(
                 archive,
@@ -1062,17 +1530,15 @@ def install(
         print("extracting ...", flush = True)
         with zipfile.ZipFile(archive) as zf:
             supplied = _archive_binary_paths(zf, target)
-            # zipfile rewrites in place, so a second copy over an existing bundle opens the replacement boundary.
+            # zipfile rewrites in place, so overwriting already counts as replacing.
             replacing = bool(supplied) and _tree_has_binaries(target)
             _safe_extractall(zf, target)
-        # Do not sweep until the bundle supplied sd-cli, or the working copy is lost.
+        # Without a new sd-cli, sweeping would lose the working copy.
         cli_name = _binary_names()[0]
         if not any(p.name == cli_name for p in supplied):
             raise RuntimeError(f"archive {chosen} contained no sd-cli binary")
-        # Before the sweep, so a cudart failure leaves the old copies standing.
         _maybe_fetch_windows_cudart(release, chosen, target)
         if _may_own:
-            # Set before the sweep: it removes copies one by one, so a failure leaves a mixed tree.
             replacing = True
             _discard_superseded_binaries(target, supplied)
     except SupersededBinaryError:
@@ -1084,9 +1550,11 @@ def install(
             f"the managed tree was left part way through a replacement: {exc}"
         ) from exc
     finally:
-        # Always drop the archive so a corrupt one cannot defeat a retry.
         try:
             archive.unlink(missing_ok = True)
+            if repacked is not None:
+                (target / chosen).unlink(missing_ok = True)
+                repacked.unlink(missing_ok = True)
         except OSError as exc:
             if replacing:
                 raise SupersededBinaryError(
@@ -1113,15 +1581,15 @@ def install(
         raise SupersededBinaryError(
             f"the managed tree was left part way through a replacement: {exc}"
         ) from exc
-    # Write the record only on a complete install in a directory we own.
     if _may_own:
         _write_install_record(
             target,
             accelerator = accelerator,
             repo = used_repo,
             tag = release.get("tag_name"),
-            # From the member list: a leftover server on disk is indistinguishable.
             ships_server = any(p.name == _binary_names()[1] for p in supplied),
+            asset = chosen,
+            cuda_sms = _SELECTED_CUDA_SMS.get(chosen),
         )
     return sd_cli
 

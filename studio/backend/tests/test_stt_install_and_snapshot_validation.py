@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""_snapshot_is_complete needs safetensors and tokenizer assets; readiness must prove whisper-server."""
-
 from __future__ import annotations
 
 import http.server
@@ -31,7 +29,7 @@ _BUILD_SCRIPT = _BACKEND_ROOT.parents[1] / "scripts" / "build_whisper_cpp.sh"
 
 
 def _stub_tools(tmp_path: Path) -> dict:
-    """PATH with git/cmake stubs so the script never reaches a real build."""
+    """git/cmake stubs keep the script from reaching a real build."""
     bin_dir = tmp_path / "stub-bin"
     bin_dir.mkdir(exist_ok = True)
     for tool in ("git", "cmake"):
@@ -153,7 +151,7 @@ def test_snapshot_without_tokenizer_assets_is_incomplete(tmp_path):
     (snap / "model.safetensors").write_bytes(b"w" * 8)
     assert stt_sidecar_module._snapshot_is_complete(snap) is True
 
-    # Weights + config but no tokenizer decodes to blank text; not complete.
+    # Without a tokenizer, decoding gives blank text.
     (snap / "tokenizer.json").unlink()
     assert stt_sidecar_module._snapshot_is_complete(snap) is False
 
@@ -297,8 +295,22 @@ def test_wait_for_server_accepts_the_whisper_server_page(monkeypatch):
     server, port = _serve(b"<html><title>Whisper.cpp Server</title></html>")
     try:
         monkeypatch.setattr(ggml_module, "_SERVER_START_TIMEOUT_SECONDS", 5.0)
-        GgmlSttSidecar._wait_for_server(_fake_alive_process(), port)
+        # This process holds the listener, so it stands in for the sidecar child.
+        GgmlSttSidecar._wait_for_server(SimpleNamespace(poll = lambda: None, pid = os.getpid()), port)
     finally:
+        server.shutdown()
+
+
+def test_wait_for_server_refuses_a_whisper_page_from_another_process(monkeypatch):
+    server, port = _serve(b"<html><title>Whisper.cpp Server</title></html>")
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        monkeypatch.setattr(ggml_module, "_SERVER_START_TIMEOUT_SECONDS", 5.0)
+        with pytest.raises(SttEngineUnavailableError):
+            GgmlSttSidecar._wait_for_server(child, port)
+    finally:
+        child.kill()
+        child.wait()
         server.shutdown()
 
 
@@ -323,7 +335,6 @@ def test_port_reservation_is_held_until_released():
             probe.close()
     finally:
         reservation.close()
-    # Released right before spawn: the port becomes bindable for the child.
     child = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     child.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:

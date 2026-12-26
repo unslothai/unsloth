@@ -8,10 +8,11 @@
 .DESCRIPTION
     This is the probe that actually exercises the failure in #10805.
 
-    PowerShell hands a script block to AMSI at COMPILE time, before the first statement runs. So the
-    thing to measure is compilation, not execution, and `[scriptblock]::Create` on the file's text
-    reproduces the exact failing path with none of the side effects of an install: no download, no
-    venv, no registry, no shortcut. A block surfaces as a ParseException whose
+    PowerShell hands a script block to AMSI when it is first invoked, before the first statement
+    runs; `[scriptblock]::Create` alone only parses and never reaches AMSI. So the probe parses the
+    text, then invokes a wrapper that only defines a function holding it: AMSI scans every byte and
+    none of the script's statements run, so there is no download, no venv, no registry and no
+    shortcut. A block surfaces as a ParseException whose
     FullyQualifiedErrorId is `ScriptContainedMaliciousContent` (or `ScriptHasAdminBlockedContent`
     where a policy rather than a signature is responsible).
 
@@ -74,11 +75,11 @@ function Submit-ToCompiler {
         reason    = ''
     }
     try {
-        # Compile only; nothing is invoked.
         $null = [scriptblock]::Create($Text)
+        $wrapper = "function __unsloth_amsi_probe {`n" + $Text + "`n}"
+        & ([scriptblock]::Create($wrapper))
     } catch {
         $result.errorType = $_.Exception.GetType().FullName
-        # The outer error id is a generic 'ParseException'; the real reason is on the inner Errors.
         $ids = New-Object System.Collections.Generic.List[string]
         $ids.Add([string]$_.FullyQualifiedErrorId)
         $inner = $_.Exception
@@ -91,7 +92,6 @@ function Submit-ToCompiler {
             $inner = $inner.InnerException
         }
         $result.errorId = ($ids | Where-Object { $_ } | Select-Object -Unique) -join '/'
-        # Truncated so we do not write echoed suspicious script text to files.
         $msg = [string]$_.Exception.Message
         if ($msg.Length -gt 400) { $msg = $msg.Substring(0, 400) + ' ...' }
         $result.message = $msg
@@ -112,7 +112,6 @@ function Submit-ToCompiler {
 $results = New-Object System.Collections.ArrayList
 
 if ($Control) {
-    # Assembled from fragments so this repo does not itself carry the AMSI test signature.
     $sample = 'AMSI Test Sample: ' + '7e72c3ce-' + '861b-4339-' + '8740-' + '0ac1484c1386'
     [void]$results.Add((Submit-ToCompiler -Label 'control (AMSI test sample)' -Text $sample))
 }
@@ -126,7 +125,6 @@ foreach ($file in @($Path) | Where-Object { $_ }) {
     }
     $text = $null
     try {
-        # Decode as UTF-8 explicitly: PS 5.1 Get-Content assumes ANSI for BOM-less files.
         $text = [System.IO.File]::ReadAllText($file, [System.Text.UTF8Encoding]::new($false))
     } catch {
         [void]$results.Add([ordered]@{
@@ -157,5 +155,4 @@ foreach ($r in $results) {
     if ($r.errorId) { Write-Host "            id: $($r.errorId)" }
 }
 
-# Always zero; the caller decides whether a block is a failure.
 exit 0

@@ -6,7 +6,6 @@ import type { MouseEvent, ReactNode } from "react";
 
 const CONTROL = "button, input, select, textarea, a[href], [role='switch']";
 
-/** `htmlFor` still names the control; a click on the title text is cancelled, one on a nested control is not. */
 export function FieldLabel({
   htmlFor,
   className,
@@ -53,7 +52,7 @@ export function Field({
   children: ReactNode;
 }) {
   return (
-    <div className="grid gap-1.5">
+    <div className="grid gap-2">
       <FieldLabel
         className="text-ui-13 font-medium text-foreground"
         htmlFor={htmlFor}
@@ -63,7 +62,7 @@ export function Field({
       </FieldLabel>
       {children}
       {hint ? (
-        <p className="text-ui-11p5 leading-snug text-muted-foreground">
+        <p className="text-ui-12 leading-normal text-muted-foreground">
           {hint}
         </p>
       ) : null}

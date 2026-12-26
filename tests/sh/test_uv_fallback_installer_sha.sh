@@ -1,10 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-#
-# Hosts without a pinned uv build fall back to astral's versioned installer script. It now runs
-# only when its sha256 matches the pinned script, so a swapped script is refused like a failed
-# download, and a host with no sha256 tool keeps the old behaviour.
 set -e
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
@@ -22,7 +18,6 @@ HELPER=$(awk '
     grab && /^}/ { grab = 0 }
 ' "$SETUP_SH")
 
-# A fake installer that leaves a marker when it runs, served by a stubbed downloader.
 printf 'touch "%s/ran"\n' "$WORK" > "$WORK/installer.sh"
 if command -v sha256sum >/dev/null 2>&1; then
     GOOD_SUM=$(sha256sum "$WORK/installer.sh" | awk '{print $1}')
@@ -42,7 +37,7 @@ _run_fallback() {
         if [ "$2" = 1 ]; then
             _setup_uv_sha256() { :; }
         elif [ "$2" = 2 ]; then
-            # sha256sum present but awk missing: the pipeline fails, under set -e as setup.sh runs.
+            # sha256sum without awk fails the pipeline, under set -e as setup.sh runs.
             set -e
             _setup_uv_sha256() { return 127; }
         fi
@@ -83,7 +78,6 @@ else
     bad "install.sh and setup.sh pin the same installer script"
 fi
 
-# install.sh checks the digest before its run_maybe_quiet sh line.
 _check=$(grep -n 'UV_INSTALLER_SH_SHA256"' "$INSTALL_SH" | grep -v '^[0-9]*:UV_INSTALLER' | head -1 | cut -d: -f1)
 _run=$(grep -n 'run_maybe_quiet sh "\$_uv_tmp"' "$INSTALL_SH" | head -1 | cut -d: -f1)
 if [ -n "$_check" ] && [ -n "$_run" ] && [ "$_check" -lt "$_run" ]; then

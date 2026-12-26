@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import "@/i18n/en/surfaces";
+import { useEffect, useId, useRef, useState } from "react";
+import { toast } from "sonner";
+import { InfoHint } from "@/components/ui/info-hint";
+import { usePlatformStore } from "@/config/env";
+import { translate, useT } from "@/i18n";
+// eslint-disable-next-line no-restricted-imports -- leaf import; the UI barrels would cycle.
+import { AdvancedGpuSlider } from "@/features/model-picker/components/advanced-gpu-slider";
+// eslint-disable-next-line no-restricted-imports -- Pure conversions; avoid the model-picker UI barrel.
+import {
+  VRAM_BUDGET_PERCENT_STEP,
+  vramFractionToPercent,
+  vramPercentToFraction,
+} from "@/features/model-picker/model-config/per-model-config";
+import {
+  type VramBudgetSettings,
+  flushVramBudgetSave,
+  hasStagedVramBudgetSave,
+  isVramBudgetLocked,
+  loadVramBudgetSettings,
+  stageVramBudgetSave,
+  subscribeVramBudgetLock,
+  subscribeVramBudgetSettings,
+  updateVramBudgetSettings,
+} from "../api/vram-budget";
+
+export function VramBudgetControl({
+  modelLoading = false,
+  image = false,
+  showMoeReserve = false,
+}: { modelLoading?: boolean; image?: boolean; showMoeReserve?: boolean }) {
+  const t = useT();
+  const isMac = usePlatformStore((s) => s.deviceType === "mac");
+  const [settings, setSettings] = useState<VramBudgetSettings | null>(null);
+  const [percent, setPercent] = useState<number | null>(null);
+  const [draftPercent, setDraftPercent] = useState<number | null>(null);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const adviceId = useId();
+  const wasModelLoading = useRef(false);
+  const [locked, setLocked] = useState(isVramBudgetLocked);
+  useEffect(() => subscribeVramBudgetLock(setLocked), []);
+
+  // A dropped staged edit must not outrank the publish.
+  useEffect(() => {
+    if (isMac) {
+      return;
+    }
+    return subscribeVramBudgetSettings((next) => {
+      if (hasStagedVramBudgetSave()) {
+        return;
+      }
+      setSettings(next);
+      setPercent(vramFractionToPercent(next.fraction));
+    });
+  }, [isMac]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (isMac) {
+      return;
+    }
+    loadVramBudgetSettings().then((loaded) => {
+      if (cancelled || !loaded) {
+        return;
+      }
+      setSettings(loaded);
+      setPercent(vramFractionToPercent(loaded.fraction));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isMac]);
+
+  useEffect(() => {
+    const finished = wasModelLoading.current && !modelLoading;
+    wasModelLoading.current = modelLoading;
+    if (isMac || !finished) {
+      return;
+    }
+    let cancelled = false;
+    loadVramBudgetSettings({ force: true }).then((loaded) => {
+      if (cancelled || !loaded) {
+        return;
+      }
+      setSettings(loaded);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isMac, modelLoading]);
+
+  // Flush, do not drop: the fraction is held nowhere else.
+  useEffect(
+    () => () => {
+      if (saveTimer.current) {
+        clearTimeout(saveTimer.current);
+        saveTimer.current = null;
+      }
+      flushVramBudgetSave()?.catch((error: unknown) => {
+        toast.error(
+          error instanceof Error ? error.message : translate("modelConfigPage.vramBudget.saveFailed"),
+        );
+      });
+    },
+    [],
+  );
+
+  if (isMac || !settings || percent === null) {
+    return null;
+  }
+
+  const defaultPercent = vramFractionToPercent(settings.defaultFraction);
+  const shownPercent = draftPercent ?? percent;
+  const windowsMoeNote =
+    showMoeReserve && settings.moeReserveMib
+      ? t("modelConfigPage.vramBudget.infoWindowsMoe", {
+          size: Math.round(settings.moeReserveMib / 102.4) / 10,
+        })
+      : null;
+  const resetBudget = () => {
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    // Drop a queued drag, or its debounce would undo this reset.
+    stageVramBudgetSave(null);
+    updateVramBudgetSettings(null)
+      .then((next) => {
+        setSettings(next);
+        setPercent(vramFractionToPercent(next.fraction));
+      })
+      .catch((error: unknown) => {
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : t("modelConfigPage.vramBudget.resetFailed"),
+        );
+      });
+  };
+  const commit = (next: number) => {
+    setPercent(next);
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+    }
+    stageVramBudgetSave(vramPercentToFraction(next));
+    saveTimer.current = setTimeout(() => {
+      saveTimer.current = null;
+      flushVramBudgetSave()
+        ?.then(setSettings)
+        .catch((error: unknown) => {
+          toast.error(
+            error instanceof Error
+              ? error.message
+              : t("modelConfigPage.vramBudget.saveFailed"),
+          );
+        });
+    }, 400);
+  };
+
+  return (
+    <div className="space-y-1">
+      <AdvancedGpuSlider
+        label={t("modelConfigPage.vramBudget.label")}
+        value={percent}
+        min={vramFractionToPercent(settings.minFraction)}
+        max={vramFractionToPercent(settings.maxFraction)}
+        step={VRAM_BUDGET_PERCENT_STEP}
+        format={(v) => `${v}%`}
+        onChange={commit}
+        onDraft={setDraftPercent}
+        disabled={locked || modelLoading}
+        info={
+          <div className="flex flex-col gap-1.5">
+            <div>{t("modelConfigPage.vramBudget.infoShared", { percent: defaultPercent })}</div>
+            <div>{t("modelConfigPage.vramBudget.infoGpu")}</div>
+            {windowsMoeNote && <div>{windowsMoeNote}</div>}
+          </div>
+        }
+      />
+      {image && (
+        <p className="text-ui-11 text-muted-foreground">
+          {t("modelConfigPage.vramBudget.imageNote")}
+        </p>
+      )}
+      {shownPercent !== defaultPercent && (
+        <p
+          id={adviceId}
+          className="flex items-center gap-1 text-ui-11 text-muted-foreground"
+        >
+          {shownPercent > defaultPercent
+            ? t("modelConfigPage.vramBudget.above")
+            : t("modelConfigPage.vramBudget.below")}
+          <InfoHint>
+            {shownPercent > defaultPercent
+              ? t("modelConfigPage.vramBudget.aboveDetail")
+              : t("modelConfigPage.vramBudget.belowDetail")}
+          </InfoHint>
+        </p>
+      )}
+      {windowsMoeNote && shownPercent > defaultPercent && (
+        <p className="text-ui-11 text-muted-foreground">{windowsMoeNote}</p>
+      )}
+      {settings.isStored && (
+        <button
+          type="button"
+          disabled={locked || modelLoading}
+          onClick={resetBudget}
+          className="text-ui-11 text-muted-foreground underline underline-offset-2 hover:text-foreground"
+        >
+          {t("modelConfigPage.vramBudget.resetToServerDefault")}
+        </button>
+      )}
+      {settings.reloadRequired && (
+        <p className="text-ui-11 text-muted-foreground">
+          {t("modelConfigPage.vramBudget.reloadRequired")}
+        </p>
+      )}
+    </div>
+  );
+}

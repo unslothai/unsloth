@@ -15,8 +15,7 @@ if [[ -x /usr/local/bin/unsloth-studio-home ]]; then
     }
 fi
 
-# CUDA 13 ptxas/NVRTC are only for sm_103/sm_121 (need >=580 drivers); everything else uses
-# cu12.8 on the 570 floor. Chosen per device at boot.
+# CUDA 13 ptxas/NVRTC are only for sm_103/sm_121 and need >=580 drivers; the rest use cu12.8.
 select_cuda_jit_tools() {
     local caps="" cc nvrtc_dir need_cu13=0
     if command -v nvidia-smi >/dev/null 2>&1; then
@@ -52,7 +51,231 @@ select_cuda_jit_tools() {
 }
 select_cuda_jit_tools || true
 
-# best-effort, gated by UNSLOTH_SKIP_NOTEBOOK_SYNC, never blocks the container
+# Pre-570 hosts: compat libcuda gives error 804 off data center GPUs, so use the host's (UNSLOTH_CUDA_COMPAT).
+select_cuda_driver() {
+    local mode="${UNSLOTH_CUDA_COMPAT:-auto}" rm_ver="" first="" probe f conf shim
+    local host_lib="" host_ver="" host_rc="" compat_ver="" compat_rc=""
+    case "${mode}" in
+        1|on|true|yes) return 0 ;;
+        0|off|false|no) mode=off ;;
+        *) mode=auto ;;
+    esac
+    case "${CUDA_VISIBLE_DEVICES-unset}" in
+        ""|-1) return 0 ;;
+    esac
+    command -v nvidia-smi >/dev/null 2>&1 || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    # The kernel module's version names the host's libcuda; any other libcuda is a compat copy.
+    rm_ver="$( { nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null || true; } | sed -n 1p | tr -d '[:space:]')"
+    if [[ ! "${rm_ver}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+        rm_ver="$(sed -n 's/.*Kernel Module[^0-9]*\([0-9][0-9.]*[0-9]\).*/\1/p' /proc/driver/nvidia/version 2>/dev/null | head -n 1 || true)"
+    fi
+    [[ "${rm_ver}" =~ ^[0-9]+(\.[0-9]+)+$ ]] || return 0
+    # When the loader's first libcuda.so.1 already is the host's, there is nothing to probe.
+    first="$( { ldconfig -p 2>/dev/null || true; } | awk '/^[[:space:]]*libcuda\.so\.1 /{print $NF; exit}')"
+    [[ -n "${first}" ]] || return 0
+    [[ "$(readlink -f "${first}" 2>/dev/null || true)" == */libcuda.so."${rm_ver}" ]] && return 0
+    probe="$(python3 -I -S - "${rm_ver}" "${NVIDIA_CTK_LIBCUDA_DIR:-}" <<'PY' 2>/dev/null || true
+import os, re, subprocess, sys
+
+def probe(lib):
+    """(driver CUDA version, cuInit rc, file loaded) for one libcuda, in a child so a failed init cannot poison the next"""
+    code = ("import ctypes, os, sys; l = ctypes.CDLL(sys.argv[1]); v = ctypes.c_int(); l.cuDriverGetVersion(ctypes.byref(v)); "
+            "rc = l.cuInit(0); f = [x.split()[-1] for x in open('/proc/self/maps') if 'libcuda.so' in x]; "
+            "print(v.value, rc, os.path.realpath(f[0]) if f else '-')")
+    try:
+        out = subprocess.run([sys.executable, "-I", "-S", "-c", code, lib], capture_output = True, text = True, timeout = 60)
+        ver, rc, path = out.stdout.split()
+        return int(ver), int(rc), path
+    except Exception:
+        return None
+
+rm_ver, hint = sys.argv[1], sys.argv[2]
+want = "libcuda.so." + rm_ver
+d = probe("libcuda.so.1")
+if not d or os.path.basename(d[2]) == want:
+    sys.exit(0)
+try:
+    cache = subprocess.run(["ldconfig", "-p"], capture_output = True, text = True, timeout = 30).stdout
+except Exception:
+    cache = ""
+dirs = [hint] if hint else []
+dirs += [os.path.dirname(m.group(2)) for m in re.finditer(r"^\s*libcuda\.so\.1 \(([^)]*)\) => (\S+)$", cache, re.M) if "64" in m.group(1)]
+dirs += ["/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/usr/lib64", "/usr/lib"]
+host = next((os.path.join(x, want) for x in dirs if os.path.isfile(os.path.join(x, want))), None)
+h = probe(host) if host else None
+if not h:
+    sys.exit(0)
+print("compat_ver=%d compat_rc=%d host_lib=%s host_ver=%d host_rc=%d" % (d[0], d[1], host, h[0], h[1]))
+PY
+)"
+    [[ -n "${probe}" ]] || return 0
+    for f in ${probe}; do
+        case "${f}" in
+            host_lib=*) host_lib="${f#*=}" ;;
+            compat_ver=*) compat_ver="${f#*=}" ;;
+            compat_rc=*) compat_rc="${f#*=}" ;;
+            host_ver=*) host_ver="${f#*=}" ;;
+            host_rc=*) host_rc="${f#*=}" ;;
+        esac
+    done
+    local host_cuda="$((host_ver / 1000)).$(((host_ver % 1000) / 10))" compat_cuda="$((compat_ver / 1000)).$(((compat_ver % 1000) / 10))"
+    if [[ "${mode}" == "auto" ]]; then
+        if [[ "${compat_rc}" == "0" ]]; then
+            echo "Unsloth: host driver ${rm_ver} supports CUDA ${host_cuda}; using the image's CUDA ${compat_cuda} forward-compat driver (this GPU supports it)." >&2
+            return 0
+        fi
+        # host_ver >= 12000: a pre-12 driver cannot run this image's CUDA 12 stack either way
+        [[ "${host_rc}" == "0" && "${host_ver}" -ge 12000 ]] || return 0
+    fi
+    # As root also the loader cache, so `docker exec` shells get the host libcuda too.
+    if [[ -w /etc/ld.so.conf.d ]] && command -v ldconfig >/dev/null 2>&1; then
+        shim=/usr/local/lib/unsloth-host-libcuda
+    else
+        shim="${TMPDIR:-/tmp}/unsloth-host-libcuda"
+    fi
+    mkdir -p "${shim}" && ln -sf "${host_lib}" "${shim}/libcuda.so.1" && ln -sf "${host_lib}" "${shim}/libcuda.so" || return 0
+    if [[ "${shim}" == /usr/local/lib/unsloth-host-libcuda ]]; then
+        for conf in /etc/ld.so.conf.d/*.conf; do
+            [[ -f "${conf}" ]] && grep -qE '^/.*/compat/?$' "${conf}" || continue
+            sed -i -E 's@^(/.*/compat/?)$@# disabled by unsloth-entrypoint (UNSLOTH_CUDA_COMPAT): \1@' "${conf}"
+        done
+        # "0-" sorts before the toolkit's 00-*.conf files, and the cache keeps the config order
+        printf '%s\n' "${shim}" > /etc/ld.so.conf.d/0-unsloth-host-libcuda.conf
+        ldconfig || true
+    fi
+    export LD_LIBRARY_PATH="${shim}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    if [[ "${mode}" == "off" ]]; then
+        echo "Unsloth: UNSLOTH_CUDA_COMPAT=0, using the host driver ${rm_ver} (CUDA ${host_cuda}) instead of the image's CUDA ${compat_cuda} forward-compat driver." >&2
+    else
+        echo "Unsloth: host driver ${rm_ver} supports CUDA ${host_cuda}, older than this image's CUDA ${compat_cuda}. The image's forward-compat driver failed on this GPU (CUDA error ${compat_rc}; it only works on data center GPUs), so using the host driver: CUDA 12 minor version compatibility runs the image's CUDA ${compat_cuda} stack on it. Set UNSLOTH_CUDA_COMPAT=1 to keep the forward-compat driver." >&2
+    fi
+    if [[ "${host_ver}" -lt 12040 ]]; then
+        echo "WARNING: host driver supports CUDA ${host_cuda}; the bundled llama.cpp needs CUDA 12.4 (driver 550) or newer, so GGUF inference and Unsloth Studio chat fail on the GPU until the driver is upgraded. Training works." >&2
+    fi
+}
+select_cuda_driver || true
+
+# Studio's tool sandbox writes this cache, hence fd-relative no-follow updates only.
+hf_cache_uid="$(stat -c '%u' "${HF_HOME:-}" 2>/dev/null || true)"
+hf_hub_uid="$(stat -c '%u' "${HF_HOME:-}/hub" 2>/dev/null || true)"
+if [[ "$(id -u):$(id -g)" == 0:0 && -n "${hf_cache_uid}" && "${hf_cache_uid}${hf_hub_uid}" == *[1-9]* ]] && command -v python3 >/dev/null 2>&1; then
+    # Start a fresh shell because /proc exposes the initial environment.
+    env -u UNSLOTH_STUDIO_PASSWORD -u JUPYTER_PASSWORD bash -c '
+        sweep="$(cat)"
+        while :; do
+            python3 -I -S - "$@" <<< "$sweep" || true
+            sleep 30
+        done' _ "${HF_HOME}" "${hf_cache_uid}" >/dev/null 2>&1 <<'PY' &
+import os, re, stat, sys
+
+top, uid = sys.argv[1], int(sys.argv[2])
+src, src_gid = (int(sys.argv[3]), int(sys.argv[4])) if len(sys.argv) > 4 else (0, 0)
+
+
+def has_acl(fd):
+    try:
+        return bool(os.getxattr(fd, "system.posix_acl_access"))
+    except OSError:
+        return False
+
+
+def still_here(name, dfd, st, is_dir):
+    """The name is still this inode, its only link: an unlinked cache name could leave it living outside the cache."""
+    try:
+        now = os.stat(name, dir_fd = dfd, follow_symlinks = False)
+    except OSError:
+        return False
+    return (now.st_dev, now.st_ino) == (st.st_dev, st.st_ino) and (is_dir or now.st_nlink == 1)
+
+
+def hand_over(name, dfd, uid):
+    st = os.stat(name, dir_fd = dfd, follow_symlinks = False)
+    # Symlinks stay root's: removing one only needs the parent directory, and a path-based lchown can be redirected.
+    if (st.st_uid, st.st_gid) != (src, src_gid) or stat.S_ISLNK(st.st_mode) or (st.st_nlink > 1 and not stat.S_ISDIR(st.st_mode)):
+        return
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd = dfd)
+    try:
+        st = os.fstat(fd)
+        is_dir = stat.S_ISDIR(st.st_mode)
+        if (st.st_uid, st.st_gid) != (src, src_gid) or not (is_dir or (stat.S_ISREG(st.st_mode) and st.st_nlink == 1)):
+            return
+        if not still_here(name, dfd, st, is_dir):
+            return
+        # Under an ACL the group bits set the mask, not group root's entry, so the grant below would not hold.
+        if has_acl(fd):
+            return
+        mode = stat.S_IMODE(st.st_mode) | (0o070 if is_dir or st.st_mode & 0o111 else 0o060)
+        os.fchmod(fd, mode if is_dir else mode & ~0o6000)
+        os.fchown(fd, uid, -1)
+        if not still_here(name, dfd, st, is_dir):
+            os.fchown(fd, src, -1)
+            os.fchmod(fd, stat.S_IMODE(st.st_mode))
+    finally:
+        os.close(fd)
+
+
+def mount_points():
+    try:
+        with open("/proc/self/mountinfo", encoding = "utf-8", errors = "surrogateescape") as f:
+            return {re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4]) for line in f}
+    except (OSError, IndexError):
+        return set()
+
+
+def open_root(fd):
+    """A hub run.sh just created gets the group root rwX a handed-over entry has, so the tool sandbox can fill it."""
+    try:
+        if not has_acl(fd):
+            os.fchown(fd, -1, 0)
+            os.fchmod(fd, stat.S_IMODE(os.fstat(fd).st_mode) | 0o070)
+    except OSError:
+        pass
+
+
+def sweep(walk, owner):
+    for _, dirs, files, dfd in walk:
+        # Studio resumes only partials it owns; they are handed over once published as blobs.
+        for name in dirs + [f for f in files if not f.endswith(".incomplete")]:
+            try:
+                hand_over(name, dfd, owner)
+            except OSError:
+                pass
+
+
+def pruned(walk, skip):
+    for step in walk:
+        if step[0] == top:
+            step[1][:] = [d for d in step[1] if d not in skip]
+        yield step
+
+
+# A mount directly in the cache (run.sh's HF_HUB_CACHE) keeps its own owner; opened no-follow from top, never via a symlink.
+nofollow_dir = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+real = os.path.realpath(top)
+nested = {os.path.basename(m) for m in mount_points() if os.path.dirname(m) == real}
+if uid != 0:
+    sweep(pruned(os.fwalk(top, follow_symlinks = False), nested), uid)
+try:
+    top_fd = os.open(top, nofollow_dir)
+except OSError:
+    nested = set()
+for name in sorted(nested):
+    try:
+        fd = os.open(name, nofollow_dir, dir_fd = top_fd)
+    except OSError:
+        continue
+    try:
+        owner = os.fstat(fd).st_uid
+        if owner != 0:
+            if name == "hub" and os.environ.get("UNSLOTH_HF_HUB_CREATED") == "1":
+                open_root(fd)
+            sweep(os.fwalk(".", dir_fd = fd, follow_symlinks = False), owner)
+    finally:
+        os.close(fd)
+PY
+fi
+
 sync_notebooks() {
     if [[ -x /usr/local/bin/unsloth-sync-notebooks ]]; then
         /usr/local/bin/unsloth-sync-notebooks || true
@@ -65,7 +288,7 @@ warn() { printf "\033[1;33mWARN:\033[0m %s\n"  "$*" >&2; }
 # nvidia-smi is injected on a GPU request, so a missing binary means "no GPU attached"
 gpu_visible() {
     local listing
-    # nvidia-smi -L ignores CUDA_VISIBLE_DEVICES but torch honours it: "" and -1 leave device_count() == 0, so they are no GPU
+    # nvidia-smi -L ignores CUDA_VISIBLE_DEVICES but torch honours it: empty and -1 mean no GPU.
     case "${CUDA_VISIBLE_DEVICES-unset}" in
         ""|-1) return 1 ;;
     esac
@@ -74,8 +297,7 @@ gpu_visible() {
     grep -q '^GPU' <<< "${listing}"
 }
 
-# The library reads UNSLOTH_ALLOW_CPU=1 as CPU-only CI and skips its TRL trainer patches, so it may only reach processes with no GPU.
-# Images opt in via UNSLOTH_IMAGE_ALLOW_CPU; `-`, not `:-`, so an explicitly empty UNSLOTH_ALLOW_CPU means off.
+# UNSLOTH_ALLOW_CPU=1 makes the library skip its TRL trainer patches, so unset it when a GPU is visible.
 allow_cpu="${UNSLOTH_ALLOW_CPU-${UNSLOTH_IMAGE_ALLOW_CPU:-0}}"
 if gpu_visible; then
     has_gpu=1
@@ -140,29 +362,25 @@ MSG
     exit 1
 fi
 
+# One interpreter: each `python -` re-imports torch (seconds per container start).
 python - >&2 <<'PY' || exit 1
 import sys
 import torch
-if torch.cuda.is_available():
-    sys.exit(0)
-print("ERROR: torch.cuda.is_available() is False despite nvidia-smi working.")
-print()
-print("This image bakes in CUDA 12.8, so the host driver MUST be:")
-print("  >= 570.26   (toolkit floor for cu128, applies to every GPU)")
-print()
-print("Two GPUs need an even newer driver because their launch driver was")
-print("released after cu128's:")
-print("  >= 580      B300 / GB300                              (sm_103)")
-print("  >= 580      GB10 / DGX Spark                          (sm_121)")
-print()
-print("Check the host (NOT the container) with:  nvidia-smi")
-print("Then upgrade the driver to match.")
-sys.exit(1)
-PY
+if not torch.cuda.is_available():
+    print("ERROR: torch.cuda.is_available() is False despite nvidia-smi working.")
+    print()
+    print("This image bakes in CUDA 12.8, so the host driver MUST be:")
+    print("  >= 550.54   (CUDA 12.4; runs the CUDA 12.8 stack through minor version compatibility)")
+    print()
+    print("Two GPUs need an even newer driver because their launch driver was")
+    print("released after cu128's:")
+    print("  >= 580      B300 / GB300                              (sm_103)")
+    print("  >= 580      GB10 / DGX Spark                          (sm_121)")
+    print()
+    print("Check the host (NOT the container) with:  nvidia-smi")
+    print("Then upgrade the driver to match.")
+    sys.exit(1)
 
-python - >&2 <<'PY' || exit 1
-import sys
-import torch
 major, minor = torch.cuda.get_device_capability(0)
 name = torch.cuda.get_device_name(0)
 n = torch.cuda.device_count()
@@ -201,8 +419,7 @@ for d in range(1, n):
         print("         exclude it with CUDA_VISIBLE_DEVICES or --gpus device=<supported>.")
 PY
 
-# Upstream ships no CUDA 12 arm64 llama.cpp, so the arm64 image bakes cu13 while torch
-# runs on 570+: below 580, GGUF export and Studio chat fail even though training works.
+# Upstream ships no CUDA 12 arm64 llama.cpp, so the arm64 image bakes cu13, which needs driver >= 580.
 if [ "$(uname -m)" = "aarch64" ]; then
     _drv="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1)"
     _drv_major="${_drv%%.*}"

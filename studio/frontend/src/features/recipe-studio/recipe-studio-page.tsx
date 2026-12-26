@@ -43,6 +43,7 @@ import {
 } from "./components/recipe-graph-aux-node";
 import { RecipeNode } from "./components/recipe-graph-node";
 import { RecipeGraphSemanticEdge } from "./components/recipe-graph-semantic-edge";
+import { RecipePackagesDialog } from "./components/recipe-packages-dialog";
 import { RecipeStudioHeader } from "./components/recipe-studio-header";
 import { DataEdge } from "./components/rf-ui/data-edge";
 import { ExecutionProgressIsland } from "./components/runtime/execution-progress-island";
@@ -130,6 +131,7 @@ export function RecipeStudioPage({
     addSamplerNode,
     addSeedNode,
     addLlmNode,
+    addImageNode,
     addModelProviderNode,
     addModelConfigNode,
     addToolProfileNode,
@@ -170,6 +172,7 @@ export function RecipeStudioPage({
       addSamplerNode: state.addSamplerNode,
       addSeedNode: state.addSeedNode,
       addLlmNode: state.addLlmNode,
+      addImageNode: state.addImageNode,
       addModelProviderNode: state.addModelProviderNode,
       addModelConfigNode: state.addModelConfigNode,
       addToolProfileNode: state.addToolProfileNode,
@@ -240,6 +243,10 @@ export function RecipeStudioPage({
   const lastProcessedFitTickRef = useRef(0);
   const previousActiveViewRef = useRef<RecipeStudioView>("editor");
   const previousActiveExecutionIdRef = useRef<string | null>(null);
+  const watchedRunRef = useRef<{
+    id: string;
+    doneSeenAt: number | null;
+  } | null>(null);
   const pendingEditorTabFitRef = useRef(false);
   const forceEditorTabFitRef = useRef(false);
   const viewportMovedSinceAutoFitRef = useRef(true);
@@ -273,6 +280,7 @@ export function RecipeStudioPage({
     addSamplerNode,
     addSeedNode,
     addLlmNode,
+    addImageNode,
     addModelProviderNode,
     addModelConfigNode,
     addToolProfileNode,
@@ -436,6 +444,7 @@ export function RecipeStudioPage({
 
   useEffect(() => {
     if (activeExecution) {
+      watchedRunRef.current = { id: activeExecution.id, doneSeenAt: null };
       setRecentCompletedExecution(null);
       return;
     }
@@ -448,7 +457,14 @@ export function RecipeStudioPage({
       setRecentCompletedExecution(null);
       return;
     }
-    const elapsedMs = Date.now() - latestCompleted.finishedAt;
+    // finishedAt is the server's finish; a run watched here counts from when this page saw it end.
+    const watched = watchedRunRef.current;
+    let doneAt = latestCompleted.finishedAt;
+    if (watched?.id === latestCompleted.id) {
+      watched.doneSeenAt ??= Date.now();
+      doneAt = watched.doneSeenAt;
+    }
+    const elapsedMs = Date.now() - doneAt;
     if (elapsedMs >= COMPLETE_ISLAND_VISIBLE_MS) {
       setRecentCompletedExecution(null);
       return;
@@ -456,6 +472,9 @@ export function RecipeStudioPage({
     setRecentCompletedExecution(latestCompleted);
     const hideTimer = window.setTimeout(() => {
       setRecentCompletedExecution(null);
+      if (previousActiveViewRef.current === "editor") {
+        setSelectedExecutionId(latestCompleted.id);
+      }
       setActiveView((currentView) =>
         currentView === "editor" ? "executions" : currentView,
       );
@@ -463,7 +482,7 @@ export function RecipeStudioPage({
     return () => {
       window.clearTimeout(hideTimer);
     };
-  }, [activeExecution, executions]);
+  }, [activeExecution, executions, setSelectedExecutionId]);
 
   const openProcessorsFromSheet = useCallback(() => {
     if (
@@ -758,7 +777,10 @@ export function RecipeStudioPage({
                 currentColumnIcon={currentColumnIcon}
                 minimized={runtimeIslandMinimized}
                 onMinimizedChange={setRuntimeIslandMinimized}
-                onViewExecutions={() => setActiveView("executions")}
+                onViewExecutions={() => {
+                  setSelectedExecutionId(islandExecution.id);
+                  setActiveView("executions");
+                }}
               />
             </Panel>
           )}
@@ -917,6 +939,7 @@ export function RecipeStudioPage({
         }}
         container={sheetContainer}
       />
+      <RecipePackagesDialog />
     </div>
   );
 }

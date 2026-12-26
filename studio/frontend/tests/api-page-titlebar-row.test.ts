@@ -26,6 +26,6 @@ test("the API page's model picker sits in the titlebar row, where Chat's does", 
   const chat = readSrc("features/chat/chat-page.tsx");
   assert.match(
     chat,
-    /"pointer-events-none relative z-40 flex h-\[calc\(48px\*var\(--ui-space-scale,1\)\)\] shrink-0 items-start/,
+    /"pointer-events-none relative z-40 flex h-\[var\(--studio-chat-header-height,48px\)\] shrink-0 items-start/,
   );
 });

@@ -6,14 +6,12 @@ set -e
 TESTS_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 echo "=== Bash tests ==="
-# Discovered, not listed: a hand-maintained list drifts.
-# tests/studio/test_ci_shell_suite_coverage.py keeps this in step with Backend CI.
 SH_SKIP=""
 for _t in "$TESTS_DIR"/sh/test_*.sh; do
     case " $SH_SKIP " in
         *" $(basename "$_t") "*) echo "skipping $(basename "$_t")"; continue ;;
     esac
-    # bash, not sh: several tests/sh files use bashisms that fail under dash (/bin/sh on Debian/Ubuntu).
+    # Some tests need bash, not dash.
     bash "$_t"
 done
 

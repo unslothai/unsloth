@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 reference-video VAE condition normalised per 17-frame chunk, not as one float32 clip; bit-identical
-(elementwise), only over the mirrored diffusers 0.42.1 sources. ``UNSLOTH_H3_CHUNKED_REF_ENCODE=0`` disables."""
+"""MiniMax-H3 VAE condition encode, mirroring diffusers 0.42.1, with chunking and a latent cache."""
 
 from __future__ import annotations
 
@@ -12,8 +11,12 @@ import os
 import threading
 from typing import Any, Optional
 
+from . import video_minimax_h3_ref_cache as ref_cache
+
 H3_CHUNKED_REF_ENCODE_ENV = "UNSLOTH_H3_CHUNKED_REF_ENCODE"
-_ENCODERS_MODULE = "diffusers.modular_pipelines.minimax_h3.encoders"
+H3_REFERENCE_LATENT_ENV = "UNSLOTH_H3_REFERENCE_LATENT"
+H3_REFERENCE_LATENT_MEAN = "mean"
+H3_REFERENCE_LATENT_SAMPLE = "sample"
 _FUNC = "encode_vae_condition"
 
 # sha256[:16] of inspect.getsource of the mirrored functions (diffusers 0.42.1).
@@ -30,6 +33,25 @@ _VERIFIED: dict = {}
 def enabled() -> bool:
     raw = (os.environ.get(H3_CHUNKED_REF_ENCODE_ENV) or "").strip().lower()
     return raw not in ("0", "off", "false", "no")
+
+
+def reference_latent_mode() -> str:
+    """mean is the reference implementation's posterior mean; sample is Diffusers' seeded draw."""
+    raw = (os.environ.get(H3_REFERENCE_LATENT_ENV) or "").strip().lower()
+    return (
+        H3_REFERENCE_LATENT_SAMPLE
+        if raw == H3_REFERENCE_LATENT_SAMPLE
+        else H3_REFERENCE_LATENT_MEAN
+    )
+
+
+def _log() -> Any:
+    try:
+        from loggers import get_logger
+        return get_logger(__name__)
+    except Exception:  # noqa: BLE001 - logging only
+        import logging
+        return logging.getLogger(__name__)
 
 
 def _sha(fn: Any) -> Optional[str]:
@@ -69,7 +91,6 @@ def _eligible(vae: Any, pixels: Any) -> bool:
 
 
 def _chunked_moments(vae: Any, pixels: Any, pixel_mean: Any, pixel_std: Any) -> Any:
-    """Moments of ``vae.encode`` on the normalised clip, one chunk of float32 at a time."""
     import torch
     from diffusers.models.modeling_utils import get_parameter_dtype
 
@@ -106,7 +127,32 @@ def _make_shim(original: Any) -> Any:
         pixel_std: tuple,
         encode_seed: int = 42,
     ) -> Any:
-        if not _eligible(vae, pixels):
+        sample = reference_latent_mode() == H3_REFERENCE_LATENT_SAMPLE
+        chunked = _eligible(vae, pixels)
+        if not ref_cache.enabled():
+            return _encode(sample, chunked, vae, pixels, pixel_mean, pixel_std, encode_seed)
+        return ref_cache.cached_encode(
+            lambda: _encode(sample, chunked, vae, pixels, pixel_mean, pixel_std, encode_seed),
+            vae,
+            pixels,
+            pixel_mean,
+            pixel_std,
+            encode_seed,
+            # id(original) keys the stock function it falls back to.
+            ("sample" if sample else "mean", chunked, id(original)),
+            logger = _log(),
+        )
+
+    def _encode(
+        sample: bool,
+        chunked: bool,
+        vae: Any,
+        pixels: Any,
+        pixel_mean: tuple,
+        pixel_std: tuple,
+        encode_seed: int,
+    ) -> Any:
+        if sample and not chunked:
             return original(vae, pixels, pixel_mean, pixel_std, encode_seed)
         import torch
         from diffusers.models.autoencoders.vae import DiagonalGaussianDistribution
@@ -116,11 +162,21 @@ def _make_shim(original: Any) -> Any:
         pixel_mean = torch.tensor(pixel_mean, device = pixels.device).view(1, -1, 1, 1, 1)
         pixel_std = torch.tensor(pixel_std, device = pixels.device).view(1, -1, 1, 1, 1)
 
-        posterior = DiagonalGaussianDistribution(
-            _chunked_moments(vae, pixels, pixel_mean, pixel_std)
-        )
-        latents = posterior.sample(generator = torch.Generator().manual_seed(encode_seed))
-        latents = latents.to(torch.float16).float().cpu()
+        if chunked:
+            posterior = DiagonalGaussianDistribution(
+                _chunked_moments(vae, pixels, pixel_mean, pixel_std)
+            )
+        else:
+            # the stock normalisation, op for op
+            normalized = (pixels.to(torch.float32).div(255.0) - pixel_mean) / pixel_std
+            posterior = vae.encode(normalized, return_dict = False)[0]
+            del normalized
+        if sample:
+            latents = posterior.sample(generator = torch.Generator().manual_seed(encode_seed))
+            latents = latents.to(torch.float16).float().cpu()
+        else:
+            # As the reference implementation: no draw and no float16 rounding.
+            latents = posterior.mean.float().cpu()
         return (latents - latents_mean) / latents_std
 
     encode_vae_condition._unsloth_chunked_ref_encode = True
@@ -134,7 +190,11 @@ def _make_shim(original: Any) -> Any:
 
 def install_h3_chunked_reference_encode(logger: Any = None) -> bool:
     """Shims the module global the modular step calls; idempotent, never raises."""
-    if not enabled():
+    if (
+        not enabled()
+        and reference_latent_mode() == H3_REFERENCE_LATENT_SAMPLE
+        and not ref_cache.enabled()
+    ):
         return False
     try:
         from diffusers.modular_pipelines.minimax_h3 import encoders as module
@@ -154,5 +214,10 @@ def install_h3_chunked_reference_encode(logger: Any = None) -> bool:
             return False
         setattr(module, _FUNC, _make_shim(current))
     if logger is not None:
-        logger.info("video.h3_ref_encode: reference videos normalise one VAE chunk at a time")
+        logger.info(
+            "video.h3_ref_encode: conditions take the posterior %s; reference videos normalise one VAE chunk at a "
+            "time; condition latent cache %s",
+            reference_latent_mode(),
+            "on" if ref_cache.enabled() else "off",
+        )
     return True

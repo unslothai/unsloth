@@ -18,10 +18,12 @@ export const CACHE_KEYS = [
   "matplotlib",
   "vllm",
   "unsloth_compiled",
+  "mlx_diffusion",
   "hf_xet",
   "hf_assets",
   "hf_datasets",
   "hf_hub",
+  "npu_models",
 ] as const;
 
 export type CacheKey = (typeof CACHE_KEYS)[number];
@@ -162,13 +164,15 @@ export function purgeOutcomeFromApi(
   };
 }
 
+export type CacheReadOptions = { refresh?: boolean; group?: CacheGroup };
+
 export async function loadCacheInventory(
-  options: { refresh?: boolean } = {},
+  options: CacheReadOptions = {},
 ): Promise<CacheInventory> {
-  // refresh re-walks instead of reusing a recent size; UI sessions only.
+  const group = options.group ? `&group=${options.group}` : "";
   const response = await authFetch(
     options.refresh
-      ? "/api/settings/caches?refresh=true"
+      ? `/api/settings/caches?refresh=true${group}`
       : "/api/settings/caches",
   );
   if (!response.ok) {
@@ -186,6 +190,7 @@ export type CacheBreakdownEntry = {
   repoId?: string;
   repoType?: "model";
   cachePath?: string;
+  checkpoint?: string;
   deleteAllowed?: boolean;
 };
 
@@ -207,6 +212,7 @@ export async function loadCacheBreakdown(
       repo_id?: string;
       repo_type?: "model";
       cache_path?: string;
+      checkpoint?: string;
       delete_allowed?: boolean;
     }[];
   };
@@ -217,6 +223,7 @@ export async function loadCacheBreakdown(
     repoId: entry.repo_id,
     repoType: entry.repo_type,
     cachePath: entry.cache_path,
+    checkpoint: entry.checkpoint,
     deleteAllowed: entry.delete_allowed === true,
   }));
 }

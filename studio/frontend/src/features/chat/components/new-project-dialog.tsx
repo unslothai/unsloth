@@ -6,7 +6,10 @@ import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import type { NativeDocumentFolderSelection } from "@/features/native-intents";
-import { WorkingFolderPicker } from "./working-folder-picker";
+import {
+  type ServerFolderSelection,
+  WorkingFolderPicker,
+} from "./working-folder-picker";
 import {
   Dialog,
   DialogContent,
@@ -24,6 +27,8 @@ import {
   type StagedSource,
   uploadStagedSources,
 } from "@/features/rag/components/project-source-dropzone";
+import { EXPIRY_GRACE_MS } from "@/features/rag/components/staged-source";
+import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
@@ -32,10 +37,13 @@ import {
   getChatProject,
   notifyChatProjectsUpdated,
   setChatProjectWorkingFolder,
+  setChatProjectWorkingFolderPath,
 } from "../api/chat-api";
 import { createChatProject } from "../hooks/use-chat-projects";
+import { updateStoredChatProject } from "../utils/chat-history-storage";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
-import type { ProjectRecord } from "../types";
+import type { ProjectMemoryMode, ProjectRecord } from "../types";
+import { NewProjectMemory } from "./project-memory";
 import {
   imeOwnsInputKeydown,
   inputImeHandlers,
@@ -50,8 +58,8 @@ function currentRoute(): string {
 export function NewProjectDialog({
   open,
   onOpenChange,
-  title = "Create project",
-  submitLabel = "Create project",
+  title,
+  submitLabel,
   onCreated,
 }: {
   open: boolean;
@@ -63,6 +71,7 @@ export function NewProjectDialog({
     context: { stayedOnRoute: boolean },
   ) => void | Promise<void>;
 }) {
+  const t = useT();
   const navigate = useNavigate();
   const [name, setName] = useState("");
   const [staged, setStaged] = useState<StagedSource[]>([]);
@@ -70,15 +79,18 @@ export function NewProjectDialog({
   const [busy, setBusy] = useState(false);
   const [workingFolder, setWorkingFolder] =
     useState<NativeDocumentFolderSelection | null>(null);
+  const [serverFolder, setServerFolder] = useState<ServerFolderSelection | null>(
+    null,
+  );
   const [pickingWorkingFolder, setPickingWorkingFolder] = useState(false);
   const [needsReselect, setNeedsReselect] = useState(false);
   const [createdProject, setCreatedProject] = useState<ProjectRecord | null>(
     null,
   );
-  // A desktop drop reaches `staged` only once its native registration settles. Creating before
-  // then would upload without the files the user just dropped.
+  // Creating before a desktop drop registers would omit its files.
   const [stagingDrop, setStagingDrop] = useState(false);
   const [pickingFolder, setPickingFolder] = useState(false);
+  const [memoryMode, setMemoryMode] = useState<ProjectMemoryMode>("default");
   const nameImeRef = useRef(newInputImeState());
   const nameImeHandlers = {
     onFocus: () => inputImeHandlers(nameImeRef.current).onFocus(),
@@ -88,12 +100,10 @@ export function NewProjectDialog({
     onCompositionEnd: (event: { timeStamp: number }) =>
       inputImeHandlers(nameImeRef.current).onCompositionEnd(event),
   };
-  // Uploads outlive this component, so a slow one must not yank the user to the new project after
-  // they have navigated away.
+  // Uploads outlive this component; a slow one must not send a user who navigated away to the new project.
   const mounted = useRef(true);
-  // One id per draft, so a retried create lands on the same project instead of a second one.
+  // One id per draft, so a retried create doesn't make a second project.
   const projectId = useRef(crypto.randomUUID());
-  // Single-use grants plus lost responses: reconcile each submit against what was sent vs confirmed.
   const sentLeases = useRef(new Set<string>());
   const appliedLease = useRef<string | null>(null);
   useEffect(() => {
@@ -104,13 +114,32 @@ export function NewProjectDialog({
     };
   }, []);
 
+  useEffect(() => {
+    const expiresAt = workingFolder?.expiresAtMs;
+    if (!workingFolder || !expiresAt) return;
+    const { token } = workingFolder;
+    const timer = setTimeout(
+      () => {
+        if (sentLeases.current.has(token)) return;
+        setWorkingFolder((current) => (current?.token === token ? null : current));
+        toast.info(t("projectDialog.create.folderExpired"), {
+          description: t("projectDialog.create.folderExpiredDescription"),
+        });
+      },
+      Math.max(0, expiresAt - EXPIRY_GRACE_MS - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [workingFolder, t]);
+
   function reset() {
     setName("");
     setStaged([]);
     setFolders([]);
     setStagingDrop(false);
     setPickingFolder(false);
+    setMemoryMode("default");
     setWorkingFolder(null);
+    setServerFolder(null);
     setPickingWorkingFolder(false);
     setNeedsReselect(false);
     setCreatedProject(null);
@@ -119,7 +148,6 @@ export function NewProjectDialog({
     appliedLease.current = null;
   }
 
-  // Every close path routes here: a leftover draft would resurface on the next project.
   function close() {
     if (busy || pickingWorkingFolder) return;
     reset();
@@ -144,11 +172,13 @@ export function NewProjectDialog({
     try {
       if (!project) {
         if (token) sentLeases.current.add(token);
-        project = await createChatProject(trimmed, token ?? undefined, projectId.current);
+        project = await createChatProject(trimmed, token ?? undefined, projectId.current, {
+          memoryMode,
+        });
         if (token && project.workingFolder) appliedLease.current = token;
         setCreatedProject(project);
       }
-      // A backend predating create-time folders ignores the lease, leaving it unspent.
+      // Older backends ignore the lease at create, leaving it unspent.
       if (token && appliedLease.current !== token) {
         sentLeases.current.add(token);
         project = await setChatProjectWorkingFolder(project.id, token);
@@ -159,8 +189,25 @@ export function NewProjectDialog({
         appliedLease.current = null;
         setCreatedProject(project);
       }
-      // Upload before closing so the Sources panel lists them on first fetch.
-      // Folders first: their leases expire in minutes, and uploads can be slow.
+      // Create sets the mode on insert only, so a retried draft keeps the first one.
+      if ((project.memoryMode ?? "default") !== memoryMode) {
+        project = await updateStoredChatProject(project.id, { memoryMode });
+        setCreatedProject(project);
+      }
+      if (serverFolder) {
+        try {
+          project = await setChatProjectWorkingFolderPath(
+            project.id,
+            serverFolder.serverPath,
+          );
+        } catch (pathError) {
+          // A retry would resend the rejected path, so unlock the picker.
+          setNeedsReselect(true);
+          throw pathError;
+        }
+        setCreatedProject(project);
+      }
+      // Folders first: their leases expire in minutes; uploads can be slow.
       await linkStagedFolders(project.id, folders);
       await uploadStagedSources(project.id, staged);
       if (!mounted.current) return;
@@ -177,21 +224,20 @@ export function NewProjectDialog({
       runtime.setActiveProjectId(project.id);
       navigate({ to: "/chat", search: { project: project.id } });
     } catch (err) {
-      // A replay 400s on a grant its lost first attempt already spent: re-read what was saved.
+      // A replay 400s on a grant the lost first attempt spent, so re-read what was saved.
       if (token && appliedLease.current !== token) {
         const saved = await getChatProject(projectId.current).catch(() => null);
         if (saved) {
           project = saved;
           setCreatedProject(saved);
           notifyChatProjectsUpdated();
-          // With one grant ever sent, a saved folder can only be this one.
           if (saved.workingFolder && sentLeases.current.size === 1) {
             appliedLease.current = token;
           }
         }
         if (appliedLease.current !== token) setNeedsReselect(true);
       }
-      toast.error("Failed to create project", {
+      toast.error(t("projectDialog.create.createFailed"), {
         description: err instanceof Error ? err.message : undefined,
       });
     } finally {
@@ -212,7 +258,9 @@ export function NewProjectDialog({
     >
       <DialogContent className="corner-squircle dialog-soft-surface grid-cols-[minmax(0,1fr)] gap-5 sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle className="text-ui-21">{title}</DialogTitle>
+          <DialogTitle className="text-ui-21">
+            {title ?? t("projectDialog.create.title")}
+          </DialogTitle>
         </DialogHeader>
         <div className="flex items-stretch overflow-hidden rounded-full border border-border bg-background transition-colors focus-within:border-ring has-[input:disabled]:opacity-50 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
           <span className="flex shrink-0 items-center pl-5 text-muted-foreground">
@@ -241,15 +289,18 @@ export function NewProjectDialog({
             autoFocus={true}
             disabled={busy || !!createdProject}
             maxLength={120}
-            placeholder="Project name"
-            aria-label="Project name"
+            placeholder={t("projectDialog.create.projectName")}
+            aria-label={t("projectDialog.create.projectName")}
             className="min-w-0 flex-1 bg-transparent py-4 pr-4 pl-3.5 text-base outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
           />
         </div>
         <WorkingFolderPicker
-          value={workingFolder?.displayName ?? null}
+          value={serverFolder?.serverPath ?? workingFolder?.displayName ?? null}
+          detail={serverFolder ? { path: serverFolder.serverPath } : undefined}
           onChange={(value) => {
-            setWorkingFolder(value);
+            const byPath = value && "serverPath" in value ? value : null;
+            setServerFolder(byPath);
+            setWorkingFolder(byPath ? null : (value as typeof workingFolder));
             setNeedsReselect(false);
           }}
           disabled={busy || (!!createdProject && !needsReselect)}
@@ -268,36 +319,43 @@ export function NewProjectDialog({
           disabled={busy}
           onPendingChange={setPickingFolder}
         />
-        <DialogFooter className="flex-wrap gap-2 sm:justify-end">
-          <Button
-            type="button"
-            variant="ghost"
-            disabled={busy || pickingWorkingFolder}
-            onClick={close}
-          >
-            Cancel
-          </Button>
-          <Button
-            variant="dark"
-            type="button"
-            onClick={() => void commitCreate()}
-            disabled={
-              !name.trim() ||
-              busy ||
-              stagingDrop ||
-              pickingFolder ||
-              pickingWorkingFolder ||
-              needsReselect
-            }
-          >
-            {busy
-              ? "Creating…"
-              : pickingWorkingFolder
-                ? "Choosing folder…"
-                : stagingDrop || pickingFolder
-                  ? "Adding sources…"
-                  : submitLabel}
-          </Button>
+        <DialogFooter className="flex-wrap items-start gap-2 max-sm:flex-col max-sm:flex-nowrap max-sm:items-stretch max-sm:gap-4 sm:justify-between">
+          <NewProjectMemory
+            value={memoryMode}
+            onChange={setMemoryMode}
+            disabled={busy || !!createdProject}
+          />
+          <span className="flex flex-wrap gap-2 max-sm:[&>*]:flex-1">
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={busy || pickingWorkingFolder}
+              onClick={close}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="dark"
+              type="button"
+              onClick={() => void commitCreate()}
+              disabled={
+                !name.trim() ||
+                busy ||
+                stagingDrop ||
+                pickingFolder ||
+                pickingWorkingFolder ||
+                needsReselect
+              }
+            >
+              {busy
+                ? t("projectDialog.create.creating")
+                : pickingWorkingFolder
+                  ? t("projectDialog.create.choosingFolder")
+                  : stagingDrop || pickingFolder
+                    ? t("projectDialog.create.addingSources")
+                    : (submitLabel ?? t("projectDialog.create.title"))}
+            </Button>
+          </span>
         </DialogFooter>
       </DialogContent>
     </Dialog>

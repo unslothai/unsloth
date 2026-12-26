@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stdlib readers for Office, OpenDocument, e-book, email and RTF; (text, page_number) per slide,
-unnumbered per sheet or chapter; table rows joined by ' | '."""
+"""Stdlib readers for Office, OpenDocument, e-book, email and RTF files."""
 
 from __future__ import annotations
 
@@ -12,6 +11,7 @@ import decimal
 import email
 import email.policy
 import math
+import os
 import posixpath
 import re
 import struct
@@ -19,12 +19,15 @@ import zipfile
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
+from . import parsers
 from .cfb import CompoundFile, CompoundFileError
+from .parsers import _docx_math_text
 
 Section = tuple[str, "int | None"]
 
 _MAX_MEMBER_BYTES = 128 * 1024 * 1024
 _MAX_TOTAL_BYTES = 512 * 1024 * 1024
+_MIN_READ_COST = 4096  # Minimum each read costs the total: opening a tiny part is not free.
 _MAX_COLUMNS = 1024
 _MAX_REPEAT = 1024
 # Parsed XML costs about 100-300 bytes per element, far more than its compressed size.
@@ -42,6 +45,9 @@ _NS = {
     "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
     "c": "http://schemas.openxmlformats.org/drawingml/2006/chart",
     "dgm": "http://schemas.openxmlformats.org/drawingml/2006/diagram",
+    "a14": "http://schemas.microsoft.com/office/drawing/2010/main",
+    "m": "http://schemas.openxmlformats.org/officeDocument/2006/math",
+    "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
     "office": "urn:oasis:names:tc:opendocument:xmlns:office:1.0",
     "text": "urn:oasis:names:tc:opendocument:xmlns:text:1.0",
     "table": "urn:oasis:names:tc:opendocument:xmlns:table:1.0",
@@ -51,8 +57,8 @@ _NS = {
     "opf": "http://www.idpf.org/2007/opf",
 }
 # ISO Strict OOXML names the same schemas with other URIs.
-_STRICT_NS = tuple(
-    (f"http://purl.oclc.org/ooxml/{strict}".encode(), _NS[prefix].encode())
+_STRICT_NS = {
+    f"http://purl.oclc.org/ooxml/{strict}": _NS[prefix]
     for strict, prefix in (
         ("spreadsheetml/main", "s"),
         ("presentationml/main", "p"),
@@ -60,17 +66,30 @@ _STRICT_NS = tuple(
         ("drawingml/chart", "c"),
         ("drawingml/diagram", "dgm"),
         ("officeDocument/relationships", "r"),
+        ("officeDocument/math", "m"),
     )
-)
+}
+
+
+# expat also reads UTF-16, where an ASCII search for the declaration finds nothing.
+_ENTITY_DECLS = tuple("<!ENTITY".encode(codec) for codec in ("utf-8", "utf-16-le", "utf-16-be"))
+
+
+def _transitional_name(name: str) -> str:
+    namespace, separator, local = name.partition("}")
+    mapped = _STRICT_NS.get(namespace[1:]) if separator else None
+    return f"{{{mapped}}}{local}" if mapped else name
 
 
 def _q(prefix: str, tag: str) -> str:
     return f"{{{_NS[prefix]}}}{tag}"
 
 
-def _row(cells: list[str]) -> str:
+def _row(cells: list[str], budget: _Budget | None = None) -> str:
     while cells and not cells[-1].strip():
         cells.pop()
+    if budget is not None:
+        budget.widen(len(cells))
     return " | ".join(cells) if any(c.strip() for c in cells) else ""
 
 
@@ -78,6 +97,34 @@ def _number(value: float) -> str:
     if math.isfinite(value) and value == int(value) and abs(value) < 1e15:
         return str(int(value))
     return repr(value)
+
+
+def read_member(archive: zipfile.ZipFile, name: str, limit: int) -> bytes:
+    """Unpacks at most ``limit`` bytes, whatever size the file states."""
+    info = archive.getinfo(name)
+    if info.flag_bits & 0x1:
+        raise ValueError("file is password protected")
+    # The bzip2 and LZMA decoders do not stop at a limit.
+    if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise ValueError("unsupported archive compression")
+    with archive.open(info) as member:
+        data = member.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("archive member is too large")
+    return data
+
+
+def spend_markup(
+    data: bytes,
+    name: str,
+    budget: _Budget | None = None,
+) -> bytes:
+    """Counts tags up front, for a parser that cannot be stopped at _MAX_XML_ELEMENTS."""
+    # A parsed attribute costs about twice an element.
+    tags = data.count(b"<") - data.count(b"</")
+    budget = budget or _Budget(_MAX_XML_ELEMENTS)
+    budget.spend(max(tags, data.count(b"=") // 2), f"{name} is too large to index")
+    return data
 
 
 class _Archive:
@@ -88,6 +135,8 @@ class _Archive:
             raise ValueError("file is not a valid archive") from exc
         self._names = {name.lower(): name for name in self._zip.namelist()}
         self._budget = _MAX_TOTAL_BYTES
+        packed_mb = os.path.getsize(path) / 2**20
+        self._markup = _Budget(int(_MAX_XML_ELEMENTS * min(max(packed_mb, 1), 2)))
 
     def __enter__(self):
         return self
@@ -102,31 +151,41 @@ class _Archive:
         real = self._names.get(name.lower())
         if real is None:
             raise ValueError(f"missing archive member: {name}")
-        if self._zip.getinfo(real).flag_bits & 0x1:
-            raise ValueError("file is password protected")
-        limit = min(_MAX_MEMBER_BYTES, self._budget)
-        with self._zip.open(real) as member:
-            data = member.read(limit + 1)
-        if len(data) > limit:
-            raise ValueError("archive member is too large")
-        self._budget -= len(data)
+        data = read_member(self._zip, real, max(min(_MAX_MEMBER_BYTES, self._budget), 0))
+        self._budget -= max(len(data), _MIN_READ_COST)
         return data
+
+    def markup(self, name: str) -> bytes:
+        return spend_markup(self.read(name), name, self._markup)
 
     def _xml_events(self, name: str, events: tuple[str, ...]):
         data = self.read(name)
         # Office XML never declares entities; refusing them rules out expansion attacks.
-        if b"<!ENTITY" in data:
+        if any(decl in data for decl in _ENTITY_DECLS):
             raise ValueError("XML entity declarations are not supported")
-        if b"purl.oclc.org/ooxml/" in data:
-            for strict, transitional in _STRICT_NS:
-                data = data.replace(strict, transitional)
-        parser = ET.XMLPullParser(events)
+        parser = ET.XMLPullParser((*events, "start-ns"))
+        strict = False
+
+        def read_events():
+            nonlocal strict
+            for event, element in parser.read_events():
+                if event == "start-ns":
+                    strict = strict or element[1] in _STRICT_NS
+                    continue
+                if strict and event == "start":
+                    element.tag = _transitional_name(element.tag)
+                    if element.attrib:
+                        element.attrib = {
+                            _transitional_name(key): value for key, value in element.attrib.items()
+                        }
+                yield event, element
+
         try:
             for start in range(0, len(data), 1 << 20):
                 parser.feed(data[start : start + (1 << 20)])
-                yield from parser.read_events()
+                yield from read_events()
             parser.close()
-            yield from parser.read_events()
+            yield from read_events()
         except ET.ParseError as exc:
             raise ValueError(f"malformed XML in {name}") from exc
 
@@ -142,10 +201,7 @@ class _Archive:
         return root
 
     def stream(self, name: str, units: frozenset[str]):
-        """("start", element) outside units and ("unit", element) once a unit is complete.
-
-        Handled elements are dropped, so memory holds one unit rather than the whole part.
-        """
+        """Yields ("start", element) outside units, ("unit", element) when complete, then drops handled ones."""
         stack: list[ET.Element] = []
         unit, count = None, 0
         for event, element in self._xml_events(name, ("start", "end")):
@@ -173,7 +229,7 @@ class _Archive:
                 stack[-1].remove(element)
 
     def relationships(self, part: str) -> list[tuple[str, str, str]]:
-        """(id, type, member name) of an OOXML part's relationships; "" for the package."""
+        """(id, type, member name) per OOXML relationship; part "" means the package."""
         folder, base = posixpath.split(part)
         rels_name = posixpath.join(folder, "_rels", base + ".rels")
         if not self.has(rels_name):
@@ -188,18 +244,16 @@ class _Archive:
         return out
 
     def rels(self, part: str) -> dict[str, str]:
-        """Relationship id -> member name for an OOXML part."""
         return {rel_id: target for rel_id, _type, target in self.relationships(part)}
 
     def related(self, part: str, kind: str, default: str) -> str | None:
-        """The part's first ``kind`` relationship target, else ``default`` if present."""
         for _id, rel_type, target in self.relationships(part):
             if rel_type.endswith("/" + kind) and self.has(target):
                 return target
         return default if self.has(default) else None
 
 
-# Built-in date and time format IDs, including the CJK (27-36, 50-58) and Thai (71-81) ones.
+# Built-in date/time format IDs, including CJK (27-36, 50-58) and Thai (71-81).
 _BUILTIN_DATE_FORMATS = {
     *range(14, 23),
     *range(27, 37),
@@ -211,28 +265,30 @@ _BUILTIN_DATE_FORMATS = {
 
 _BUILTIN_DURATION_FORMATS = {46}  # [h]:mm:ss
 _BLANK_LINE_RUN = re.compile(r"\n\n\n+")
-# Classified as openpyxl does: quoted text and locale tags aside, any date or time token.
-_FORMAT_STRIP = re.compile(r'".*?"|\[(?!hh?\]|mm?\]|ss?\])[^\]]*\]')
+# Classified as openpyxl does.
+_FORMAT_STRIP = re.compile(r'[\\_*].|".*?"|\[(?!hh?\]|mm?\]|ss?\])[^\]]*\]', re.I)
 _FORMAT_DURATION = re.compile(
     r"\[hh?\](:mm(:ss(\.0*)?)?)?|\[mm?\](:ss(\.0*)?)?|\[ss?\](\.0*)?", re.I
 )
 
 
 def _format_kind(format_id: int, code: str) -> str | None:
-    """ "date" for dates and times of day, "duration" for elapsed time, else None."""
     if not code:
         if format_id in _BUILTIN_DURATION_FORMATS:
             return "duration"
         return "date" if format_id in _BUILTIN_DATE_FORMATS else None
-    code = code.split(";")[0]
+    code = _FORMAT_STRIP.sub("", code).split(";")[0]
     if _FORMAT_DURATION.search(code):
         return "duration"
-    return "date" if re.search(r"(?<![_\\])[dmhysDMHYS]", _FORMAT_STRIP.sub("", code)) else None
+    return "date" if re.search(r"(?<![_\\])[dmhysDMHYS]", code) else None
 
 
 def _serial_text(serial: float, kind: str, date1904: bool) -> str:
     if kind == "duration":
-        seconds = round(serial * 86_400)
+        try:
+            seconds = round(serial * 86_400)
+        except OverflowError:
+            return _number(serial)
         hours, rest = divmod(abs(seconds), 3600)
         return f"{'-' if seconds < 0 else ''}{hours}:{rest // 60:02}:{rest % 60:02}"
     day, fraction = divmod(serial, 1)
@@ -249,7 +305,7 @@ def _serial_text(serial: float, kind: str, date1904: bool) -> str:
     return moment.date().isoformat() if moment.time() == dt.time() else moment.isoformat(" ")
 
 
-# Built-in numeric formats ([ECMA-376] 18.8.30); fractions and text are left as stored.
+# Built-in numeric formats (ECMA-376 18.8.30); fractions and text are left as stored.
 _BUILTIN_NUMBER_FORMATS = {
     1: "0",
     2: "0.00",
@@ -266,11 +322,12 @@ _BUILTIN_NUMBER_FORMATS = {
 }
 _MAX_FORMAT_CHARS = 1024
 _FORMAT_LITERALS = frozenset(" $-+/():!^&'~{}<>=\u20ac\u00a3\u00a5")
+_FORMAT_COLOR = re.compile(r"black|blue|cyan|green|magenta|red|white|yellow|color\d+", re.I)
+_FORMAT_SYSTEM_DATE = re.compile(r"-(f400|f800|x-sys)", re.I)  # long date and time of the OS
 
 
 def _format_tokens(code: str) -> list[tuple[str, str]] | None:
-    """("lit" | "ph" | "exp" | "sep", text) tokens of a number format, or None if unsupported."""
-    tokens, i = [], 0
+    tokens, i, separators = [], 0, 0
     while i < len(code):
         ch = code[i]
         if ch == '"':
@@ -285,14 +342,19 @@ def _format_tokens(code: str) -> list[tuple[str, str]] | None:
             end = code.find("]", i)
             inner = code[i + 1 : end] if end > 0 else ""
             if inner.startswith("$"):  # currency and locale, such as [$EUR-407]
+                if _FORMAT_SYSTEM_DATE.search(inner):
+                    return None
                 tokens.append(("lit", inner[1:].split("-")[0]))
-            elif not inner.isalnum():  # conditions such as [>100]
+            elif _FORMAT_COLOR.fullmatch(inner):
+                tokens.append(("color", inner))
+            else:  # conditions such as [>100], elapsed time
                 return None
-            i = end + 1  # colours are dropped
+            i = end + 1
         elif ch == "_":  # space the width of the next character
             tokens.append(("lit", " "))
             i += 2
         elif ch == "*":  # fill with the next character
+            tokens.append(("fill", code[i + 1 : i + 2]))
             i += 2
         elif ch in "0#?.,%":
             tokens.append(("ph", ch))
@@ -301,14 +363,27 @@ def _format_tokens(code: str) -> list[tuple[str, str]] | None:
             tokens.append(("exp", code[i + 1]))
             i += 2
         elif ch == ";":
+            separators += 1
+            if separators == 3:  # the fourth section formats text, not numbers
+                break
             tokens.append(("sep", ";"))
             i += 1
+        elif ch == "@":  # a section holding @ formats text too, wherever it sits
+            while tokens and tokens.pop()[0] != "sep":
+                pass
+            break
         elif ch in _FORMAT_LITERALS:
             tokens.append(("lit", ch))
             i += 1
         else:
             return None
     return tokens
+
+
+def _shift(value: float, places: int) -> float:
+    if not places:
+        return value
+    return float(decimal.Decimal(repr(value)).scaleb(places))
 
 
 def _round(value: float, places: int) -> str:
@@ -323,14 +398,30 @@ def _group(digits: str) -> str:
 
 
 def _section_plan(tokens: list[tuple[str, str]]):
-    """The value-independent reading of one format section: its literal text when it shows no
-    digits, None when unsupported, else the layout ``_apply_section`` fills in."""
+    """Returns literal text if no digits, None if unsupported, else the layout for ``_apply_section``."""
     if not any(kind == "ph" and ch in "0#?" for kind, ch in tokens):
         return "".join(text for kind, text in tokens if kind == "lit")
     marks = [i for i, (kind, _) in enumerate(tokens) if kind in ("ph", "exp")]
     first, last = marks[0], marks[-1]
+    inserts: list[tuple[int, str]] = []
     if any(kind == "lit" for kind, _ in tokens[first:last]):
-        return None
+        # Only 000-00-0000 style; 0-## would pad globally and show 1 as -1.
+        span = tokens[first : last + 1]
+        if any(ch not in "0#" if kind == "ph" else kind != "lit" or "/" in ch for kind, ch in span):
+            return None
+        if "".join(ch for kind, ch in span if kind == "ph").lstrip("#").strip("0"):
+            return None
+        digits = 0
+        for kind, text in reversed(span):
+            if kind == "ph":
+                digits += 1
+            elif inserts and inserts[-1][0] == digits:
+                inserts[-1] = (digits, text + inserts[-1][1])
+            else:
+                inserts.append((digits, text))
+        inserts.reverse()
+        tokens = tokens[:first] + [token for token in span if token[0] == "ph"] + tokens[last + 1 :]
+        last = first + digits - 1
     prefix = "".join(text for kind, text in tokens[:first] if kind == "lit")
     suffix = "".join(text for kind, text in tokens[last + 1 :] if kind == "lit")
     pattern = "".join(ch if kind == "ph" else "E" + ch for kind, ch in tokens[first : last + 1])
@@ -360,10 +451,16 @@ def _section_plan(tokens: list[tuple[str, str]]):
         max(len(whole), 1),
         "#" in whole,
         exponent.count("0"),
+        tuple(inserts),
     )
 
 
+_GENERAL = object()
+
+
 def _apply_section(value: float, plan) -> str | None:
+    if plan is _GENERAL:
+        return _number(value)
     if plan is None or isinstance(plan, str):
         return plan
     (
@@ -380,18 +477,17 @@ def _apply_section(value: float, plan) -> str | None:
         width,
         hashed,
         exp_digits,
+        inserts,
     ) = plan
-    value *= 100 ** len(percent)
-    for _ in range(thousands):
-        value = value / 1000
+    value = _shift(value, 2 * len(percent) - 3 * thousands)
     power = 0
     if sign_style:
         if value:
             power = math.floor(math.log10(value))
             power = power - power % width if hashed else power - (max(min_whole, 1) - 1)
-        if float(_round(value / 10**power, places)) >= 10 ** max(width, min_whole, 1):
+        if float(_round(_shift(value, -power), places)) >= 10 ** max(width, min_whole, 1):
             power += width if hashed else 1
-        value /= 10**power
+        value = _shift(value, -power)
     digits = _round(value, places)
     int_part, _, frac_part = digits.partition(".")
     while len(frac_part) > required and frac_part.endswith("0"):
@@ -399,6 +495,13 @@ def _apply_section(value: float, plan) -> str | None:
     int_part = "" if int_part == "0" and min_whole == 0 else int_part.zfill(min_whole)
     if grouped and int_part:
         int_part = _group(int_part)
+    if inserts:  # digits beyond the placeholders stay in the leftmost group
+        pieces, start = [], 0
+        for count, insert in inserts:
+            at = max(len(int_part) - count, 0)
+            pieces += [int_part[start:at], insert]
+            start = at
+        int_part = "".join(pieces) + int_part[start:]
     text = int_part + (dot + frac_part if dot else "")
     if sign_style:
         exp_sign = "-" if power < 0 else ("+" if sign_style == "+" else "")
@@ -406,12 +509,7 @@ def _apply_section(value: float, plan) -> str | None:
     return prefix + text + percent + suffix
 
 
-def _format_section(value: float, tokens: list[tuple[str, str]]) -> str | None:
-    return _apply_section(value, _section_plan(tokens))
-
-
 def _number_plan(code: str):
-    """Each section of a numeric format read once (with whether it has tokens), or None if unsupported."""
     tokens = _format_tokens(code) if code else None
     if not tokens:
         return None
@@ -421,23 +519,24 @@ def _number_plan(code: str):
             sections.append([])
         else:
             sections[-1].append(token)
-    return [(bool(section), _section_plan(section)) for section in sections]
+    # An empty section hides its values; Excel reads a colour-only one as General.
+    return [
+        _GENERAL
+        if section and all(kind == "color" for kind, _ in section)
+        else _section_plan([token for token in section if token[0] in ("lit", "ph", "exp")])
+        for section in sections
+    ]
 
 
 def _apply_number(value: float, plan) -> str | None:
     if plan is None:
         return None
-    if value < 0 and len(plan) > 1 and plan[1][0]:
-        return _apply_section(-value, plan[1][1])
-    if value == 0 and len(plan) > 2 and plan[2][0]:
-        return _apply_section(0.0, plan[2][1])
-    text = _apply_section(abs(value), plan[0][1])
+    if value < 0 and len(plan) > 1:
+        return _apply_section(-value, plan[1])
+    if value == 0 and len(plan) > 2:
+        return _apply_section(0.0, plan[2])
+    text = _apply_section(abs(value), plan[0])
     return None if text is None else ("-" + text if value < 0 else text)
-
-
-def _format_number(value: float, code: str) -> str | None:
-    """``value`` as a numeric format displays it, or None for formats left as stored."""
-    return _apply_number(value, _number_plan(code))
 
 
 _NUMBER_ERRORS = (ArithmeticError, ValueError, decimal.InvalidOperation)
@@ -456,8 +555,6 @@ def _cell_plan(format_id: int, code: str):
 
 
 class _CellNumbers:
-    """Shows numeric cells as their formats display them, reading each distinct format once per workbook."""
-
     def __init__(self, date1904: bool):
         self.date1904 = date1904
         self._plans: dict[tuple[int, str], tuple] = {}
@@ -478,7 +575,6 @@ class _CellNumbers:
 
 
 def _cell_number(value: float, format_id: int, code: str, date1904: bool) -> str:
-    """A numeric cell as its format displays it, falling back to the stored number."""
     return _CellNumbers(date1904)(value, format_id, code)
 
 
@@ -488,6 +584,9 @@ def _column_index(ref: str) -> int:
         if not ch.isalpha():
             break
         index = index * 26 + (ord(ch.upper()) - 64)
+        if index > _MAX_COLUMNS:
+            # Stop early: more letters would only grow a huge integer (quadratic).
+            return _MAX_COLUMNS
     return index - 1
 
 
@@ -508,7 +607,7 @@ def _xlsx_unicode(text: str) -> str:
 
 
 def _xlsx_text(node: ET.Element) -> str:
-    # Plain <t> or rich runs <r><t>; phonetic hints (<rPh>) are skipped.
+    # Phonetic hints (<rPh>) are skipped.
     parts = []
     for child in node:
         if child.tag == _q("s", "t"):
@@ -577,26 +676,41 @@ def xlsx(path: str) -> list[Section]:
                         inline = c.find(_q("s", "is"))
                         value = _xlsx_text(inline) if inline is not None else ""
                     elif kind == "b":
-                        value = "TRUE" if raw == "1" else "FALSE"
+                        norm = raw.strip().lower()
+                        if norm in ("1", "true"):
+                            value = "TRUE"
+                        elif norm in ("0", "false"):
+                            value = "FALSE"
+                        else:
+                            value = ""
                     elif kind == "str":
                         value = _xlsx_unicode(_decode_xstring(raw))
                     elif kind == "e":
                         value = raw
+                    elif kind == "n" and not raw:
+                        # Writers can save a formula without a computed value.
+                        formula = c.findtext(_q("s", "f"), "").strip()
+                        value = f"={formula}" if formula else ""
                     else:
                         try:
                             number = float(raw)
                         except ValueError:
                             value = raw
                         else:
-                            style = int(c.get("s", "0") or 0)
+                            try:
+                                style = int(c.get("s", "0") or 0)
+                            except ValueError:
+                                style = -1
                             fmt, code = (
-                                style_formats[style] if style < len(style_formats) else (0, "")
+                                style_formats[style] if 0 <= style < len(style_formats) else (0, "")
                             )
                             value = cell_number(number, fmt, code)
-                    cells.extend([""] * (col - len(cells)))
-                    if col == len(cells):
+                    if col >= len(cells):
+                        cells.extend([""] * (col - len(cells)))
                         cells.append(value)
-                line = _row(cells)
+                    else:
+                        cells[col] = value
+                line = _row(cells, budget)
                 if line:
                     rows.append(line)
             if rows:
@@ -605,31 +719,79 @@ def xlsx(path: str) -> list[Section]:
 
 
 def _drawing_lines(root: ET.Element) -> list[str]:
-    """Paragraphs of a DrawingML part in document order; table rows as one line each."""
     lines: list[str] = []
+    lists: dict[int, tuple[str, int, int]] = {}
     in_table: set[ET.Element] = set()
+    repeats: set[ET.Element] = set()
     for node in root.iter():
-        if node.tag == _q("a", "tbl"):
+        if node in repeats:
+            continue
+        if node.tag == _q("mc", "AlternateContent"):
+            fallback = node.find(_q("mc", "Fallback"))
+            # An equation's fallback is a picture that repeats its table with blanks.
+            if (
+                fallback is not None
+                and node.find(f"{_q('mc', 'Choice')}//{_q('a14', 'm')}") is not None
+            ):
+                repeats.update(fallback.iter())
+        elif node.tag == _q("a", "tbl"):
             for tr in node.iter(_q("a", "tr")):
                 cells = []
                 for tc in tr.findall(_q("a", "tc")):
-                    texts = (_drawing_paragraph(p) for p in tc.iter(_q("a", "p")))
+                    cell_lists = {}
+                    texts = (_numbered_paragraph(p, cell_lists) for p in tc.iter(_q("a", "p")))
                     cells.append(" ".join(t for t in texts if t.strip()))
                 line = _row(cells)
                 if line:
                     lines.append(line)
             in_table.update(node.iter(_q("a", "p")))
         elif node.tag == _q("a", "p") and node not in in_table:
-            text = _drawing_paragraph(node)
+            text = _numbered_paragraph(node, lists)
             if text.strip():
                 lines.append(text)
+        elif node.find(_q("a", "p")) is not None:
+            lists = {}
     return lines
+
+
+def _auto_number(kind: str, n: int) -> str:
+    letters = re.match(r"(alpha|roman)([LU])c", kind)
+    fmt = letters and (
+        ("lower" if letters[2] == "L" else "upper")
+        + ("Letter" if letters[1] == "alpha" else "Roman")
+    )
+    number = parsers._list_number(n, fmt)
+    if kind.endswith("ParenBoth"):
+        return f"({number})"
+    return number + (")" if kind.endswith("ParenR") else "" if kind.endswith("Plain") else ".")
+
+
+def _numbered_paragraph(p: ET.Element, lists: dict[int, tuple[str, int, int]]) -> str:
+    text = _drawing_paragraph(p)
+    # Blank and deeper paragraphs keep a list going; a plain one at its level ends it.
+    if not text.strip():
+        return text
+    pr = p.find(_q("a", "pPr"))
+    level = int(pr.get("lvl") or 0) if pr is not None else 0
+    auto = p.find(f"{_q('a', 'pPr')}/{_q('a', 'buAutoNum')}")
+    for deeper in [key for key in lists if key > level]:
+        del lists[deeper]
+    if auto is None:
+        lists.pop(level, None)
+        return text
+    kind, start = auto.get("type", "arabicPeriod"), int(auto.get("startAt") or 1)
+    seen = lists.get(level)
+    n = seen[2] + 1 if seen and seen[:2] == (kind, start) else start
+    lists[level] = (kind, start, n)
+    return f"{_auto_number(kind, n)} {text}"
 
 
 def _drawing_paragraph(p: ET.Element) -> str:
     parts = []
     for node in p.iter():
-        if node.tag == _q("a", "t"):
+        if node.tag == _q("a14", "m"):
+            parts.append(_docx_math_text(node))
+        elif node.tag == _q("a", "t"):
             parts.append(node.text or "")
         elif node.tag == _q("a", "br"):
             parts.append("\n")
@@ -637,7 +799,6 @@ def _drawing_paragraph(p: ET.Element) -> str:
 
 
 def _without_slide_number(root: ET.Element) -> ET.Element:
-    """Drops the notes page's slide number placeholder."""
     ph_path = f"{_q('p', 'nvSpPr')}/{_q('p', 'nvPr')}/{_q('p', 'ph')}"
     doomed = [
         (parent, sp)
@@ -651,26 +812,41 @@ def _without_slide_number(root: ET.Element) -> ET.Element:
 
 
 def _chart_lines(root: ET.Element) -> list[str]:
-    """Chart title and axis titles, then the cached data as rows of category and values."""
     lines = _drawing_lines(root)
-    names, series_categories, values = [], [], []
+    date_flag = root.find(_q("c", "date1904"))
+    date1904 = date_flag is not None and date_flag.get("val", "1") in ("1", "true")
+    names, series_categories, series_stored, values = [], [], [], []
     for series in root.iter(_q("c", "ser")):
         name = series.find(f"{_q('c', 'tx')}//{_q('c', 'v')}")
         names.append(name.text or "" if name is not None else "")
-        categories, points = {}, {}
+        categories, stored, points = {}, {}, {}
         # Scatter and bubble charts cache xVal/yVal instead of cat/val.
         for axes, store in ((("cat", "xVal"), categories), (("val", "yVal"), points)):
             for axis in axes:
+                kind = None
+                if store is categories:
+                    code = series.findtext(f"{_q('c', axis)}//{_q('c', 'formatCode')}", "")
+                    kind = _cell_plan(0, code)[0]
                 for point in series.iterfind(f"{_q('c', axis)}//{_q('c', 'pt')}"):
                     v = point.find(_q("c", "v"))
                     text = v.text or "" if v is not None else ""
                     idx = int(point.get("idx", "0") or 0)
-                    # Multi-level categories repeat an idx once per c:lvl, innermost level first.
+                    if store is categories:
+                        stored[idx] = " ".join(filter(None, (text, stored.get(idx))))
+                    if kind and text:
+                        try:
+                            serial = float(text)
+                        except ValueError:
+                            serial = math.nan
+                        if math.isfinite(serial):
+                            text = _serial_text(serial, kind, date1904)
+                    # Multi-level categories repeat an idx per c:lvl, innermost level first.
                     store[idx] = " ".join(filter(None, (text, store.get(idx))))
         series_categories.append(categories)
+        series_stored.append(stored)
         values.append(points)
-    if len({tuple(sorted(c.items())) for c in series_categories if c}) > 1:
-        # Each series has its own X values: one block per series.
+    # Compare as stored: formatting can map distinct X values to one label.
+    if len({tuple(sorted(c.items())) for c in series_stored if c}) > 1:
         for name, categories, points in zip(names, series_categories, values):
             lines += [name] if name else []
             for idx in sorted(set(categories) | set(points)):
@@ -678,7 +854,11 @@ def _chart_lines(root: ET.Element) -> list[str]:
                 if line:
                     lines.append(line)
         return lines
-    categories = next((c for c in series_categories if c), {})
+    # Prefer labels that a cache format rewrote, whatever the series order.
+    categories = next(
+        (c for c, s in zip(series_categories, series_stored) if c != s),
+        next((c for c in series_categories if c), {}),
+    )
     if any(names) and len(names) > 1:
         lines.append(_row(["", *names]).lstrip(" |"))
     for idx in sorted(set(categories) | {i for points in values for i in points}):
@@ -733,19 +913,28 @@ def pptx(path: str) -> list[Section]:
 
 
 class _Budget:
-    """Caps the text repeated cells and rows add, which their source size does not bound."""
+    """Caps content not bounded by source size, such as repeated cells and rows."""
 
-    def __init__(self):
-        self.left = _MAX_REPEATED_CHARS
+    def __init__(self, limit: int | None = None):
+        self.left = self.columns = limit or _MAX_REPEATED_CHARS
 
-    def spend(self, chars: int) -> None:
-        self.left -= chars
+    def spend(
+        self,
+        amount: int,
+        message: str = "document repeats too much content",
+    ) -> None:
+        self.left -= amount
         if self.left < 0:
-            raise ValueError("document repeats too much content")
+            raise ValueError(message)
+
+    def widen(self, columns: int) -> None:
+        self.columns -= columns
+        if self.columns < 0:
+            raise ValueError("document has too many empty cells")
 
 
 def _shared(strings: list[str], index: int, seen: set[int], budget: _Budget) -> str:
-    """A shared string cell; reuses are charged, as one string can fill every cell."""
+    """Reuses are charged, as one shared string can fill every cell."""
     if not 0 <= index < len(strings):
         return ""
     if index in seen:
@@ -753,6 +942,29 @@ def _shared(strings: list[str], index: int, seen: set[int], budget: _Budget) -> 
     else:
         seen.add(index)
     return strings[index]
+
+
+_ODF_HIDEABLE = frozenset(_q("text", tag) for tag in ("section", "p", "h"))
+
+
+def _odf_hidden_fields(node: ET.Element):
+    """Yields whether each hidden-paragraph field hides, skipping those in nested paragraphs."""
+    for child in node:
+        if child.tag == _q("text", "hidden-paragraph"):
+            yield child.get(_q("text", "is-hidden")) == "true"
+        elif child.tag not in _ODF_HIDEABLE:
+            yield from _odf_hidden_fields(child)
+
+
+def _odf_hidden(node: ET.Element) -> bool:
+    if node.tag not in _ODF_HIDEABLE:
+        return False
+    if node.tag == _q("text", "section"):
+        # A conditional section has is-hidden only while it is hidden.
+        display, hidden = node.get(_q("text", "display")), node.get(_q("text", "is-hidden"))
+        return display == "none" or hidden == "true"
+    fields = list(_odf_hidden_fields(node))
+    return bool(fields) and all(fields)
 
 
 def _odf_inline(node: ET.Element, budget: _Budget) -> str:
@@ -767,9 +979,18 @@ def _odf_inline(node: ET.Element, budget: _Budget) -> str:
             parts.append("\n")
         elif tag == _q("text", "note"):
             body = child.find(_q("text", "note-body"))
-            if body is not None:
-                parts.append(" [" + " ".join(_odf_blocks(body, budget)) + "]")
-        elif tag == _q("office", "annotation"):
+            lines = _odf_blocks(body, budget) if body is not None else []
+            if lines:
+                parts.append(" [" + " ".join(lines) + "]")
+        elif tag == _q("text", "hidden-text"):
+            if child.get(_q("text", "is-hidden")) != "true":
+                shown = child.get(_q("text", "string-value"))
+                parts.append(_odf_inline(child, budget) if shown is None else shown)
+        elif _odf_hidden(child) or tag in (
+            _q("office", "annotation"),
+            _q("office", "binary-data"),
+            _q("text", "ruby-text"),
+        ):
             pass
         else:
             parts.append(_odf_inline(child, budget))
@@ -783,7 +1004,6 @@ _ODF_ROW_GROUPS = frozenset(
 
 
 def _odf_rows(node: ET.Element):
-    """Rows of this table, through row groups but not into nested tables."""
     for child in node:
         if child.tag == _q("table", "table-row"):
             yield child
@@ -811,7 +1031,6 @@ _ODF_VALUE_ATTRIBUTES = {
 
 
 def _odf_cell_value(cell: ET.Element) -> str:
-    """A cell's typed value, for cells written without a text paragraph."""
     kind = cell.get(_q("office", "value-type"), "")
     attribute = _ODF_VALUE_ATTRIBUTES.get(kind)
     value = cell.get(_q("office", attribute), "") if attribute else ""
@@ -826,23 +1045,23 @@ def _odf_cell_value(cell: ET.Element) -> str:
 
 
 def _odf_row(row: ET.Element, budget: _Budget) -> list[str]:
-    """The row's lines: one, repeated as the row is."""
     cells, gap = [], 0
     for cell in row:
         if cell.tag not in (_q("table", "table-cell"), _q("table", "covered-table-cell")):
             continue
-        text = " ".join(_odf_blocks(cell, budget)) or _odf_cell_value(cell)
+        # A merged range hides what its covered cells still hold.
+        covered = cell.tag == _q("table", "covered-table-cell")
+        text = "" if covered else " ".join(_odf_blocks(cell, budget)) or _odf_cell_value(cell)
         if not text:
             # Empty runs before content keep their width; trailing ones are dropped.
             gap += max(int(cell.get(_q("table", "number-columns-repeated"), "1") or 1), 0)
             continue
-        cells += [""] * min(gap, _MAX_COLUMNS - len(cells))
+        cells += [""] * min(gap, max(_MAX_COLUMNS - len(cells), 0))
         gap = 0
-        room = _MAX_COLUMNS - len(cells)
+        # A value past the last column is kept; only its position is lost.
+        room = max(_MAX_COLUMNS - len(cells), 1)
         cells += [text] * _odf_repeat(cell, "number-columns-repeated", text, room, budget)
-        if len(cells) >= _MAX_COLUMNS:
-            break
-    line = _row(cells)
+    line = _row(cells, budget)
     if not line:
         return []
     return [line] * _odf_repeat(row, "number-rows-repeated", line, _MAX_REPEAT, budget)
@@ -853,7 +1072,6 @@ def _odf_table(table: ET.Element, budget: _Budget) -> list[str]:
 
 
 def _ods_streamed(zf: "_Archive", budget: _Budget) -> list[Section]:
-    """Spreadsheet sheets row by row, without holding content.xml as one tree."""
     sections: list[Section] = []
     name, rows = None, []
 
@@ -880,6 +1098,8 @@ _ODF_SKIP = frozenset(
 def _odf_blocks(node: ET.Element, budget: _Budget) -> list[str]:
     lines: list[str] = []
     for child in node:
+        if _odf_hidden(child):
+            continue
         if child.tag in (_q("text", "p"), _q("text", "h")):
             text = _odf_inline(child, budget)
             if text.strip():
@@ -893,10 +1113,23 @@ def _odf_blocks(node: ET.Element, budget: _Budget) -> list[str]:
     return lines
 
 
+_ODF_TEXT_ENTRY = re.compile(rb"""full-path=["'](?:content\.xml|encrypted-package)["']""")
+
+
+def _odf_encrypted(manifest: bytes) -> bool:
+    """Only encrypted text counts, not another entry such as a macro library."""
+    for mark in re.finditer(rb"<[\w:]*encryption-data", manifest):
+        # Only the tag before it: one regex over both takes quadratic time.
+        entry = manifest[manifest.rfind(b"<", 0, mark.start()) : mark.start()]
+        if _ODF_TEXT_ENTRY.search(entry):
+            return True
+    return False
+
+
 def opendocument(path: str) -> list[Section]:
     with _Archive(path) as zf:
         manifest = "META-INF/manifest.xml"
-        if zf.has(manifest) and b"encryption-data" in zf.read(manifest):
+        if zf.has(manifest) and _odf_encrypted(zf.read(manifest)):
             raise ValueError("file is password protected")
         budget = _Budget()
         if zf.has("mimetype") and zf.read("mimetype").strip().endswith(
@@ -933,17 +1166,16 @@ def opendocument(path: str) -> list[Section]:
 
 
 def epub(path: str, html_text) -> list[Section]:
-    """Chapters in spine order; ``html_text`` turns one XHTML document into text."""
     with _Archive(path) as zf:
         container = zf.xml("META-INF/container.xml")
         rootfile = next(container.iter(_q("container", "rootfile")), None)
         if rootfile is None or not rootfile.get("full-path"):
             raise ValueError("epub has no package document")
-        # A URL like the manifest hrefs (EPUB 3.3 4.2.6.3.1), so "My%20Book.opf" names "My Book.opf".
+        # full-path is a URL like manifest hrefs (EPUB 3.3 4.2.6.3.1), so unquote it.
         opf_path = posixpath.normpath(unquote(rootfile.get("full-path")).lstrip("/"))
         opf = zf.xml(opf_path)
         folder = posixpath.dirname(opf_path)
-        # DRM encrypted resources; obfuscated fonts are listed too but are never in the spine.
+        # Obfuscated fonts are listed as encrypted too, but are never in the spine.
         encrypted = set()
         if zf.has("META-INF/encryption.xml"):
             for node in zf.xml("META-INF/encryption.xml").iter():
@@ -951,9 +1183,19 @@ def epub(path: str, html_text) -> list[Section]:
                     encrypted.add(posixpath.normpath(unquote(node.get("URI")).lstrip("/")))
         manifest = {item.get("id"): item for item in opf.iter(_q("opf", "item")) if item.get("id")}
         sections: list[Section] = []
+        # Manifest id -> first HTML fallback; shared so each id is walked once.
+        resolved = {}
         for ref in opf.iter(_q("opf", "itemref")):
-            item = manifest.get(ref.get("idref"))
-            if item is None or "html" not in (item.get("media-type") or ""):
+            item_id, chain = ref.get("idref"), set()
+            while item_id in manifest and item_id not in resolved and item_id not in chain:
+                chain.add(item_id)
+                if "html" in (manifest[item_id].get("media-type") or ""):
+                    resolved[item_id] = manifest[item_id]
+                    break
+                item_id = manifest[item_id].get("fallback")
+            item = resolved.get(item_id)
+            resolved.update(dict.fromkeys(chain, item))
+            if item is None:
                 continue
             # The navigation document only repeats the chapter titles.
             if "nav" in (item.get("properties") or "").split():
@@ -964,7 +1206,7 @@ def epub(path: str, html_text) -> list[Section]:
                 raise ValueError("file is DRM protected")
             if not zf.has(member):
                 continue
-            text = html_text(zf.read(member)).strip()
+            text = html_text(zf.markup(member)).strip()
             if text:
                 sections.append((text, None))
         return sections
@@ -977,9 +1219,10 @@ def eml(path: str, html_text) -> list[Section]:
 
 
 def _email_parts(part, html_text) -> list[str]:
-    """Inline body text in order: every part of a mixed message, one choice per alternative."""
     if part.get_content_disposition() == "attachment":
         return []
+    if part.get_content_type() == "message/rfc822" and part.is_multipart():
+        return [_email_text(message, html_text) for message in part.get_payload()]
     if part.get_content_maintype() == "multipart":
         children = list(part.iter_parts())
         if part.get_content_subtype() != "alternative":
@@ -992,14 +1235,22 @@ def _email_parts(part, html_text) -> list[str]:
         return []
     if part.get_content_type() not in ("text/plain", "text/html"):
         return []
-    try:
-        content = part.get_content()
-    except (LookupError, ValueError):
-        content = part.get_payload(decode = True) or b""
-        content = content.decode("utf-8", "replace") if isinstance(content, bytes) else content
-    if part.get_content_subtype() == "html":
-        return [html_text(content.encode("utf-8") if isinstance(content, str) else content)]
-    return [content]
+    is_html = part.get_content_subtype() == "html"
+    content = None
+    # The stdlib reads an undeclared charset as ASCII (Chrome MHTML omits it), so sniff.
+    if part.get_content_charset() is not None:
+        try:
+            content = part.get_content()
+        except (LookupError, ValueError):
+            pass
+    if not isinstance(content, str):
+        raw = part.get_payload(decode = True) or b""
+        if is_html:
+            return [html_text(raw)]
+        from .parsers import _decode_text
+
+        return [_decode_text(raw)]
+    return [html_text(content.encode("utf-8")) if is_html else content]
 
 
 def _email_text(message, html_text) -> str:
@@ -1019,13 +1270,13 @@ _RTF_TOKEN = re.compile(
     r"\\([a-zA-Z]{1,32})(-?\d{1,10})? ?|\\'([0-9a-fA-F]{2})|\\(.)|([{}])|[\r\n]+|([^\\{}\r\n]+)",
     re.S,
 )
-# Destinations whose content is never body text.
 _RTF_SKIP = frozenset(
     """
     fonttbl colortbl stylesheet info pict object header headerl headerr headerf footer footerl
     footerr footerf listtable listoverridetable rsidtbl generator filetbl revtbl themedata
     colorschememapping latentstyles datastore xmlnstbl mmathpr pgdsctbl fldinst bkmkstart
-    bkmkend picprop shppict nonshppict userprops docvar xform template
+    bkmkend picprop shppict nonshppict userprops docvar xform template objdata sn sv pn annotation
+    xe tc
     """.split()
 )
 _RTF_BREAKS = {
@@ -1036,6 +1287,7 @@ _RTF_BREAKS = {
     "row": "\n",
     "tab": "\t",
     "cell": " | ",
+    "nestcell": " | ",
     "emdash": "\u2014",
     "endash": "\u2013",
     "bullet": "\u2022",
@@ -1050,8 +1302,9 @@ _RTF_BREAKS = {
 
 
 _RTF_MAX_DEPTH = 1000
-# Font \fcharset -> code page. 0 (ANSI) and 1 (default) follow the document's \ansicpg.
+# Font \fcharset -> code page. 1 (default) follows the document's \ansicpg.
 _RTF_CHARSETS = {
+    0: "cp1252",
     77: "mac_roman",
     128: "cp932",
     129: "cp949",
@@ -1086,10 +1339,10 @@ def _rtf_codec(code_page: str) -> str | None:
 
 
 def _rtf_font_codecs(data: str) -> dict[int, str]:
-    """Font number -> codec, from each font table entry's cpg or fcharset."""
-    start = data.find("{\\fonttbl")
-    if start < 0:
+    opening = re.search(r"\{[\r\n]*\\fonttbl", data)
+    if opening is None:
         return {}
+    start = opening.start()
     depth, end = 0, start
     for end in range(start, min(len(data), start + 1_000_000)):
         if data[end] in "{}" and data[end - 1] != "\\":
@@ -1122,19 +1375,22 @@ def rtf(path: str) -> list[Section]:
 def _rtf_text(data: str) -> str:
     out: list[str] = []
     pending = bytearray()
-    # Bytes decode in the active font's code page, else the document's.
     fonts = _rtf_font_codecs(data)
     document_codepage, default_font = "cp1252", None
     codepage = document_codepage
-    stack: list[tuple[bool, int, bool, str]] = []
+    stack: list[tuple[bool, int, bool, str, bool, list[str]]] = []
     skip, uc, to_skip = False, 1, 0
-    deleted = False  # tracked deletion
+    in_table = False
+    sink = out
+    notes: list[list[str]] = []
+    note_refs: list[tuple[int, int]] = []
+    deleted = False
     ignorable = False
     upr = False  # the next group is \upr's ANSI branch
 
     def flush():
         if pending:
-            out.append(pending.decode(codepage, "replace"))
+            sink.append(pending.decode(codepage, "replace"))
             pending.clear()
 
     pos = 0
@@ -1145,8 +1401,10 @@ def _rtf_text(data: str) -> str:
             continue
         pos = m.end()
         word, arg, hex_byte, symbol, brace, text = m.groups()
-        if to_skip and (hex_byte or text or symbol):
-            # Fallback characters after \uN.
+        if brace:
+            to_skip = 0
+        elif to_skip > 0 and (hex_byte or text or symbol or (word and word != "bin")):
+            # Fallback characters after \uN; a control word counts as one.
             if text and len(text) > to_skip:
                 text, to_skip = text[to_skip:], 0
             else:
@@ -1156,26 +1414,33 @@ def _rtf_text(data: str) -> str:
             flush()
             if len(stack) >= _RTF_MAX_DEPTH:
                 raise ValueError("RTF groups are nested too deeply")
-            stack.append((skip, uc, deleted, codepage))
+            stack.append((skip, uc, deleted, codepage, in_table, sink))
             ignorable = False
             if upr:
                 # \upr{ANSI}{\*\ud{Unicode}}: the Unicode branch follows.
                 skip, upr = True, False
         elif brace == "}":
             flush()
-            skip, uc, deleted, codepage = stack.pop() if stack else (False, 1, False, codepage)
-            to_skip, upr = 0, False
+            skip, uc, deleted, codepage, in_table, sink = (
+                stack.pop() if stack else (False, 1, False, codepage, False, out)
+            )
+            upr = False
         elif symbol is not None:
             if symbol == "*":
                 ignorable = True
-            elif not (skip or deleted):
+            elif skip or deleted:
+                pass
+            elif symbol in "\\{}":
+                # Kept with pending bytes: it can end a double-byte character.
+                pending.append(ord(symbol))
+            else:
                 flush()
-                out.append(
+                sink.append(
                     {"~": "\u00a0", "_": "-", "-": "", "\n": "\n", "\r": "\n"}.get(symbol, symbol)
                 )
         elif word is not None:
             if word == "bin":
-                # Raw bytes follow; a negative length would rewind and loop forever.
+                # A negative \bin length would rewind and loop forever.
                 pos = min(len(data), pos + max(int(arg or 0), 0))
                 continue
             if word == "ansicpg" and arg:
@@ -1199,6 +1464,16 @@ def _rtf_text(data: str) -> str:
                 flush()
                 deleted = False
                 codepage = fonts.get(default_font, document_codepage)
+            elif word == "footnote" and not skip:
+                # Also {\*\footnote, as LibreOffice writes it.
+                flush()
+                ignorable = False
+                if deleted:
+                    skip = True  # the \plain in a note would end the deletion
+                    continue
+                sink = []
+                notes.append(sink)
+                continue
             if ignorable or word in _RTF_SKIP:
                 skip, ignorable = True, False
                 continue
@@ -1211,11 +1486,19 @@ def _rtf_text(data: str) -> str:
                 flush()
                 code = int(arg)
                 if not deleted:
-                    out.append(chr(code + 65536 if code < 0 else code))
+                    sink.append(chr(code + 65536 if code < 0 else code))
                 to_skip = uc
+            elif word in ("intbl", "pard"):
+                in_table = word == "intbl"
+            elif word == "chftn" and sink is out and not deleted:
+                flush()
+                note_refs.append((len(out), len(notes)))
+                out.append("")
             elif word in _RTF_BREAKS:
                 flush()
-                out.append(_RTF_BREAKS[word])
+                if word in ("cell", "nestcell") and sink[-1:] == [" "]:
+                    sink.pop()  # the \par that ended the cell's last paragraph
+                sink.append(" " if word == "par" and in_table else _RTF_BREAKS[word])
         elif hex_byte is not None:
             if not (skip or deleted):
                 pending.append(int(hex_byte, 16))
@@ -1223,10 +1506,18 @@ def _rtf_text(data: str) -> str:
             # Literal 8-bit text is in the document code page, like \'hh escapes.
             pending += text.encode("latin-1")
     flush()
-    # \uN gives astral characters as two surrogates; pair them, and replace any left alone.
+    bodies = [" ".join("".join(note).split()) for note in notes]
+    for at, note in note_refs:
+        if note < len(bodies) and bodies[note]:
+            out[at] = f"[{note + 1}]"
+    listed = [f"[{number}] {body}" for number, body in enumerate(bodies, 1) if body]
+    if listed:
+        out = ["".join(out).rstrip(), "\n\nFootnotes\n" + "\n".join(listed)]
+    # \uN gives astral characters as two surrogates; pair them, replace lone ones.
     text = "".join(out).encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
-    text = re.sub(r"( \| )+\n", "\n", text)
-    return re.sub(r"[ \t]+\n", "\n", text).strip()
+    # A run is tried from its first character only: a long run would take quadratic time.
+    text = re.sub(r"(?<! \| )(?: \| )+\n", "\n", text)
+    return re.sub(r"(?<![ \t])[ \t]+\n", "\n", text).strip()
 
 
 def _compound(path: str) -> CompoundFile:
@@ -1303,10 +1594,14 @@ def doc(path: str) -> list[Section]:
                 chars.append(word[offset : offset + hi - lo].decode("cp1252", "replace"))
             else:
                 offset = fc + 2 * (lo - start)
-                chars.append(word[offset : offset + 2 * (hi - lo)].decode("utf-16-le", "replace"))
-        return _word_text("".join(chars))
+                raw = word[offset : offset + 2 * (hi - lo)]
+                if len(raw) & 1:
+                    raw = raw[:-1] + b"\xfd\xff"
+                chars.append(raw.decode("utf-16-le", "surrogatepass"))
+        text = "".join(chars).encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+        return _word_text(text)
 
-    # Stories follow the main text in this order; headers and comments are left out, as for .docx.
+    # Story order after main text; headers and comments are left out, as for .docx.
     starts = [sum(ccps[:i]) for i in range(len(ccps))]
     text, ftn, _hdd, _mcr, _atn, edn, txbx = range(7)
     parts = [story(0, ccps[text]), story(starts[txbx], ccps[txbx])]
@@ -1364,8 +1659,6 @@ class _Records:
 
 
 def _xls_string(segments: list[bytes], seg: int, pos: int) -> tuple[str, int, int]:
-    """One XLUnicodeRichExtendedString, which may continue across CONTINUE records."""
-
     def take(n):
         nonlocal seg, pos
         out = b""
@@ -1404,7 +1697,7 @@ def _xls_string(segments: list[bytes], seg: int, pos: int) -> tuple[str, int, in
             take(4 * runs + ext)
             return raw.decode("utf-16-le" if wide else "latin-1", "replace"), seg, pos
         if wide and len(raw) & 1:
-            # A corrupt record can end mid-character; one U+FFFD keeps the rest aligned.
+            # A corrupt record can end mid-character; U+FFFD keeps the rest aligned.
             raw = raw[:-1] + b"\xfd\xff"
         parts.append(raw if wide else raw.decode("latin-1").encode("utf-16-le"))
         count -= n
@@ -1492,8 +1785,7 @@ def xls(path: str) -> list[Section]:
         return cell_number(value, fmt, formats.get(fmt, ""))
 
     sections: list[Section] = []
-    # BIFF cell records are a few bytes each, so 200 MB of them would hold tens of millions of
-    # Python strings; the same ceiling the XML formats get from _MAX_XML_ELEMENTS.
+    # Tiny BIFF cell records could create tens of millions of strings, so cells are capped.
     cell_count = 0
     for name, offset in sheets:
         cells: dict[int, dict[int, str]] = {}
@@ -1576,7 +1868,7 @@ def xls(path: str) -> list[Section]:
         rows = []
         for r in sorted(cells):
             row = cells[r]
-            line = _row([row.get(c, "") for c in range(max(row) + 1)])
+            line = _row([row.get(c, "") for c in range(max(row) + 1)], budget)
             if line:
                 rows.append(line)
         if rows:
@@ -1592,7 +1884,7 @@ _PPT_USER_EDIT, _PPT_PERSIST_DIRECTORY = 0x0FF5, 0x1772
 
 
 def _ppt_records(data: bytes, start: int, end: int):
-    """(type, instance, body start, body end, is container) of the records directly in a range."""
+    """(type, instance, body start, body end, is container) per direct child record."""
     pos = start
     while pos + 8 <= end:
         ver_inst, kind, size = struct.unpack_from("<HHI", data, pos)
@@ -1607,7 +1899,6 @@ def _ppt_walk(
     end: int,
     depth: int = 0,
 ):
-    """Every record in a range, depth first, in stream order."""
     for record in _ppt_records(data, start, end):
         yield record
         if record[4] and depth < 32:
@@ -1627,8 +1918,7 @@ def _ppt_record_at(data: bytes, offset: int | None, kind: int) -> tuple[int, int
 
 
 def _ppt_current(cf: CompoundFile, data: bytes) -> tuple[dict[int, int], int] | None:
-    """Returns (persist id to offset map as of the latest save, and the document's persist id);
-    stale record copies are skipped via the Current User chain."""
+    """(persist id -> offset at latest save, document persist id); skips stale record copies."""
     if not cf.exists("Current User"):
         return None
     user = cf.read("Current User")
@@ -1643,7 +1933,7 @@ def _ppt_current(cf: CompoundFile, data: bytes) -> tuple[dict[int, int], int] | 
         if edit is None or edit[1] - edit[0] < 20 or offset in seen:
             if not seen:
                 return None
-            # A broken link (some writers point an edit at itself): go on with the next older edit.
+            # Some writers point an edit at itself: go on with the next older edit.
             if edits is None:
                 edits = [
                     b - 8
@@ -1671,7 +1961,6 @@ def _ppt_current(cf: CompoundFile, data: bytes) -> tuple[dict[int, int], int] | 
 
 
 def _ppt_sheet_lines(data: bytes, start: int, end: int, listed: list[str]) -> list[str]:
-    """Text of a slide or notes page in shape order; placeholders point into ``listed``."""
     lines, used = [], set()
     for kind, _inst, body, stop, _container in _ppt_walk(data, start, end):
         if kind == _PPT_OUTLINE_REF and stop - body >= 4:
@@ -1700,7 +1989,7 @@ def ppt(path: str) -> list[Section]:
         return _ppt_scan(data)
     persist = current[0]
 
-    # SlideListWithText instance 0 lists slides with their placeholder text; instance 2 lists notes.
+    # SlideListWithText instance 0 lists slides with placeholder text; instance 2 lists notes.
     slides: list[tuple[int, int, list[str]]] = []  # (persist id, slide id, placeholder text)
     notes_refs: list[int] = []
     for kind, inst, body, stop, _container in _ppt_records(data, *document):
@@ -1721,10 +2010,13 @@ def ppt(path: str) -> list[Section]:
                 slides[-1][2][-1] = _ppt_text(data, child, child_body, child_stop)
 
     notes: dict[int, list[str]] = {}
+    read_notes: set[int] = set()
     for ref in notes_refs:
-        page = _ppt_record_at(data, persist.get(ref), _PPT_NOTES)
-        if page is None:
+        offset = persist.get(ref)
+        page = _ppt_record_at(data, offset, _PPT_NOTES)
+        if page is None or offset in read_notes:
             continue
+        read_notes.add(offset)
         atom = next(
             (r for r in _ppt_records(data, *page) if r[0] == _PPT_NOTES_ATOM and r[3] - r[2] >= 4),
             None,
@@ -1733,11 +2025,21 @@ def ppt(path: str) -> list[Section]:
         if atom is not None and lines:
             notes[struct.unpack_from("<I", data, atom[2])[0]] = lines
 
+    # One slide or notes page can be listed many times: charge the reuses.
+    budget, drawn, noted = _Budget(), set(), set()
     sections: list[Section] = []
     for number, (ref, slide_id, listed) in enumerate(slides, 1):
-        slide = _ppt_record_at(data, persist.get(ref), _PPT_SLIDE)
+        offset = persist.get(ref)
+        slide = _ppt_record_at(data, offset, _PPT_SLIDE)
+        if slide:
+            if offset in drawn:
+                budget.spend(slide[1] - slide[0])
+            drawn.add(offset)
         lines = _ppt_sheet_lines(data, *slide, listed) if slide else [t for t in listed if t]
         if slide_id in notes:
+            if slide_id in noted:
+                budget.spend(sum(map(len, notes[slide_id])))
+            noted.add(slide_id)
             lines += ["Notes:"] + notes[slide_id]
         if lines:
             sections.append(("\n".join(lines), number))
@@ -1745,9 +2047,9 @@ def ppt(path: str) -> list[Section]:
 
 
 def _ppt_scan(data: bytes) -> list[Section]:
-    """Slide text by a linear scan, for files whose edit history cannot be followed."""
-    listed: list[list[str]] = []  # slide text from SlideListWithText (instance 0)
-    drawn: list[list[str]] = []  # slide text from Slide containers, for files without it
+    """Linear-scan fallback for files whose edit history cannot be followed."""
+    listed: list[list[str]] = []  # SlideListWithText (instance 0) text
+    drawn: list[list[str]] = []  # Slide container text, if no list
     stack: list[tuple[int, int, int]] = []  # (end, type, instance)
     pos = 0
     while pos + 8 <= len(data):
@@ -1853,7 +2155,6 @@ _RTF_PREFILL = (
 
 
 def _decompress_rtf(data: bytes) -> bytes:
-    """PidTagRtfCompressed ([MS-OXRTFCP]) to RTF bytes."""
     if len(data) < 16:
         raise ValueError("truncated compressed RTF")
     comp_size, raw_size, magic = struct.unpack_from("<III", data)
@@ -1915,7 +2216,7 @@ def msg(path: str, html_text) -> list[Section]:
         label: (_msg_prop(cf, (), prop, codec) or "").strip() for prop, label in _MSG_HEADERS
     }
     address = (_msg_prop(cf, (), "0C1F", codec) or "").strip()
-    # Exchange senders carry an X.500 path; their SMTP address is stored separately.
+    # Exchange senders carry an X.500 path; the SMTP address is stored separately.
     if not address or address.startswith("/"):
         address = (
             _msg_prop(cf, (), "5D01", codec) or _msg_prop(cf, (), "5D02", codec) or ""

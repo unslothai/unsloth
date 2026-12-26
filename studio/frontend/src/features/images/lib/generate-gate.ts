@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+
+export const SWITCHING_MODEL_NOTICE =
+  "Switching models. Generate turns back on once the new model has loaded.";
+export const RELOAD_AND_GENERATE_LABEL = "Reload and generate";
+
+export interface GenerateGateInput {
+  busy: string | null;
+  presetsHydrated: boolean;
+  loaded: boolean;
+  canRecallModel: boolean;
+  external: boolean;
+  switching: boolean;
+  loraReload: string | null;
+  queueWaiting: boolean;
+  canQueue: boolean;
+}
+
+export interface GenerateGate {
+  disabled: boolean;
+  action: "generate" | "queue" | "reload";
+  label: string;
+  notice: string | null;
+}
+
+export function generateGate(input: GenerateGateInput): GenerateGate {
+  const switching = input.switching && !input.external;
+  const reload = !input.external && input.loaded ? input.loraReload : null;
+  const action: GenerateGate["action"] = reload
+    ? "reload"
+    : input.queueWaiting && input.canQueue
+      ? "queue"
+      : "generate";
+  const disabled =
+    input.busy !== null ||
+    !input.presetsHydrated ||
+    switching ||
+    (!input.loaded && !input.canRecallModel && !input.external);
+  return {
+    disabled,
+    action,
+    label: action === "reload" ? RELOAD_AND_GENERATE_LABEL : action === "queue" ? "Queue" : "Generate",
+    notice: input.busy !== null ? null : switching ? SWITCHING_MODEL_NOTICE : reload,
+  };
+}
+
+/** Take back a pick released while newest, else Generate stays held. */
+export function pickReleasedWhileNewest(
+  guard: { holds(token: number): boolean; isLatest(token: number): boolean },
+  token: number | undefined,
+): boolean {
+  return token !== undefined && token !== 0 && !guard.holds(token) && guard.isLatest(token);
+}

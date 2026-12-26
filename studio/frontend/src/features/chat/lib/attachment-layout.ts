@@ -24,7 +24,7 @@ export function composerAttachmentsOverflow(
   gap: number,
   maxRows: number = COMPOSER_ATTACHMENT_MAX_ROWS,
 ): boolean {
-  // Wraps as flex-wrap does; the slack absorbs subpixel rounding of cards that divide the row exactly.
+  // The slack absorbs subpixel rounding.
   let rows = 1;
   let used = 0;
   for (const card of cardWidths) {

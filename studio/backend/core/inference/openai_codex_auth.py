@@ -40,9 +40,9 @@ OPENAI_CODEX_API_BASE = "https://chatgpt.com/backend-api"
 OPENAI_CODEX_RESPONSES_URL = f"{OPENAI_CODEX_API_BASE}/codex/responses"
 OPENAI_CODEX_MODELS_URL = f"{OPENAI_CODEX_API_BASE}/codex/models"
 OPENAI_CODEX_USER_AGENT = "unsloth-studio/1"
-# Model discovery is client-version dependent, even beyond minimal_client_version.
-# Live catalog checks with 0.162.1 include gpt-6.1-sol; 0.156.0 omits it.
-OPENAI_CODEX_CLIENT_VERSION = "0.162.1"
+# Catalog hides models whose minimal_client_version exceeds ours; floor for the live npm lookup.
+OPENAI_CODEX_CLIENT_VERSION = "0.172.0"
+OPENAI_CODEX_RELEASE_URL = "https://registry.npmjs.org/@openai/codex/latest"
 OPENAI_CODEX_COMPATIBILITY_INSTRUCTIONS = (
     "You are operating inside Unsloth Studio. Follow the user's instructions, "
     "use only tools supplied in this request, and return concise, accurate results."
@@ -255,6 +255,18 @@ async def remember_catalog_account(provider_id: str, account_id: str) -> None:
         if bundle.get("catalog_account_id") == account_id:
             return
         bundle["catalog_account_id"] = account_id
+        save_oauth_bundle(provider_id, bundle)
+
+
+async def remember_plan_catalog(
+    provider_id: str, account_id: str, models: list[dict[str, Any]]
+) -> None:
+    """Kept in the bundle so it leaves with the account: a new sign-in writes a bundle without it."""
+    async with provider_oauth_write_guard(provider_id):
+        bundle = load_oauth_bundle(provider_id)
+        if not bundle or bundle.get("account_id") != account_id:
+            return
+        bundle["plan_catalog"] = {"account_id": account_id, "models": models}
         save_oauth_bundle(provider_id, bundle)
 
 
@@ -902,5 +914,7 @@ async def resolve_access(
             proof = current.get("catalog_account_id")
             if proof is not None and refreshed.get("account_id") == current.get("account_id"):
                 refreshed["catalog_account_id"] = proof
+            if current.get("plan_catalog"):
+                refreshed["plan_catalog"] = current["plan_catalog"]
             save_oauth_bundle(provider_id, refreshed)
             return refreshed["access_token"], refreshed["account_id"]

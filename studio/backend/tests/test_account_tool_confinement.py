@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -20,7 +21,7 @@ BOB = AccountContext("bob-id", "bob")
 
 
 def _keep_the_interpreter_walk_out_of_the_fixtures(tmp_path, monkeypatch):
-    """Drop interpreter roots that contain tmp_path, since the walk would grant fake /etc and /run paths."""
+    """Drop interpreter roots containing tmp_path, or the walk grants fake /etc and /run."""
     original = tool_confinement._interpreter_roots
     monkeypatch.setattr(
         tool_confinement,
@@ -41,7 +42,7 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "projects"))
     monkeypatch.delenv("UNSLOTH_STUDIO_SANDBOX_HOME", raising = False)
     monkeypatch.delenv("UNSLOTH_STUDIO_ALLOW_UNCONFINED_TOOLS", raising = False)
-    # The sandbox caps the child at 10000 processes per user; a busy CI host is often already above that.
+    # The sandbox's cap of 10000 processes per user is often already exceeded on busy CI.
     monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_NPROC", "4000000")
     monkeypatch.setattr(policy, "installation_is_multi_user", lambda: True)
     monkeypatch.setattr(tools, "_workdirs", {})
@@ -165,7 +166,7 @@ def test_macos_profile_hides_other_accounts_temporary_roots(tmp_path, monkeypatc
 
     deny = profile.index(f'(deny file-read* file-write* (subpath "{base}"))')
     allow = profile.index(f'(allow file-read* file-write* (subpath "{alice_tmp}"))')
-    # The server's own bare tempfile output sits beside the Studio subtree, outside every account root.
+    # The server's own bare tempfile output in /var/folders is outside every account root.
     assert '(allow file-read* (subpath "/var/folders"))' not in profile
     assert '(subpath "/private/var/folders") (subpath "/var/folders"))' in profile
     folders = profile.index('(deny file-read* file-write* (subpath "/private/var/folders")')
@@ -347,8 +348,7 @@ def test_managed_child_cannot_plant_a_link_in_its_own_tree(tmp_path):
 
 @pytest.mark.skipif(not LANDLOCK, reason = "Landlock not available on this kernel")
 def test_managed_child_cannot_make_a_device_node_in_its_own_tree(tmp_path):
-    """Landlock refuses the mknod (EACCES) before the capability check (EPERM) is reached, so a
-    root-run Studio cannot hand a tool a raw disk through its own workspace."""
+    """Landlock refuses the mknod (EACCES) before the capability check (EPERM), even for a root-run Studio."""
     _seed(tmp_path)
     out = run_as(
         BOB,
@@ -367,7 +367,6 @@ def test_managed_child_cannot_make_a_device_node_in_its_own_tree(tmp_path):
 
 @pytest.mark.skipif(not LANDLOCK, reason = "Landlock not available on this kernel")
 def test_managed_child_cannot_signal_another_accounts_process(tmp_path):
-    """Two accounts' tools run as one Unix user; signals stay inside the child's own domain."""
     _seed(tmp_path)
     alice_job = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
@@ -490,15 +489,7 @@ def test_sandbox_home_under_a_granted_root_hides_other_accounts(tmp_path, monkey
 
 @pytest.mark.skipif(not LANDLOCK, reason = "Landlock not available on this kernel")
 def test_a_rule_path_removed_before_the_child_opens_it_does_not_kill_the_call(tmp_path):
-    """A grant whose directory went between the walk and the child is dropped, not fatal.
-
-    `_landlock_rules` walks a granted ancestor child by child, and the child opens each path
-    afterwards. Anything that removes one in between -- a cache purge, a model delete, an
-    account delete, another test sharing the interpreter prefix -- used to raise out of
-    preexec_fn, so the tool call died as "Exception occurred in preexec_fn" and named neither
-    the path nor the reason. Landlock denies by default, so a dropped grant only narrows the
-    child.
-    """
+    """A grant removed between the walk and the child is dropped, not fatal; that only narrows access."""
     gone = tmp_path / "granted-then-removed"
     gone.mkdir()
     rules = [
@@ -574,6 +565,90 @@ def test_macos_profile_hides_shared_sandbox_and_project_bases(tmp_path, monkeypa
         < allow_own
     )
     assert f'(subpath "{alice_sandbox}")' not in profile
+
+
+@pytest.mark.parametrize("present", [True, False])
+def test_saved_owner_project_homes_are_excluded_from_landlock_read_grants(
+    tmp_path, monkeypatch, present
+):
+    from utils import project_workspace_settings
+
+    prefix = tmp_path / "readable-prefix"
+    prefix.mkdir()
+    homes = (prefix / "current-projects", prefix / "previous-projects")
+    if present:
+        for root in homes:
+            root.mkdir()
+            (root / "private.txt").write_text("OWNER_PRIVATE")
+    public = prefix / "public"
+    public.mkdir()
+    monkeypatch.setattr(project_workspace_settings, "owner_project_workspaces_roots", lambda: homes)
+    monkeypatch.setattr(tool_confinement, "_interpreter_roots", lambda: [str(prefix.resolve())])
+    monkeypatch.setattr(tool_confinement, "_SYSTEM_READ_ROOTS", ())
+    monkeypatch.setattr(tool_confinement, "_device_nodes", lambda: [])
+
+    rules = run_as(BOB, tool_confinement._landlock_rules, 3, str(public))
+    for root in homes:
+        secret = str((root / "private.txt").resolve())
+        assert not any(tool_confinement._contains(path, secret) for path, _ in rules)
+    assert any(tool_confinement._contains(path, str(public.resolve())) for path, _ in rules)
+
+
+@pytest.mark.parametrize("present", [True, False])
+def test_macos_profile_hides_current_and_previous_owner_project_homes(
+    tmp_path, monkeypatch, present
+):
+    from utils import project_workspace_settings
+
+    prefix = tmp_path / "readable-prefix"
+    prefix.mkdir()
+    homes = (prefix / "current-projects", prefix / "previous-projects")
+    if present:
+        for root in homes:
+            root.mkdir()
+    monkeypatch.setattr(project_workspace_settings, "owner_project_workspaces_roots", lambda: homes)
+    monkeypatch.setattr(tool_confinement, "_interpreter_roots", lambda: [str(prefix.resolve())])
+    monkeypatch.setattr(tool_confinement.shutil, "which", lambda name: "/usr/bin/sandbox-exec")
+
+    profile = run_as(BOB, tool_confinement._macos_confinement, str(prefix)).wrap(["bash"])[2]
+    quoted_prefix = tool_confinement._sbpl(str(prefix.resolve()))
+    readable = profile.index(f"(allow file-read* (subpath {quoted_prefix}))")
+    for root in homes:
+        quoted_root = tool_confinement._sbpl(str(root.resolve()))
+        assert readable < profile.index(f"(deny file-read* file-write* (subpath {quoted_root}))")
+        assert f"(allow file-read* file-write* (subpath {quoted_root}))" not in profile
+    own = run_as(BOB, storage_roots.project_workspaces_root).resolve()
+    assert f"(allow file-read* file-write* (subpath {tool_confinement._sbpl(str(own))}))" in profile
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or not tool_confinement.shutil.which("sandbox-exec"),
+    reason = "needs macOS sandbox-exec",
+)
+def test_macos_child_cannot_read_current_or_previous_owner_project_homes(tmp_path, monkeypatch):
+    from utils import project_workspace_settings
+
+    prefix = tmp_path / "readable-prefix"
+    homes = (prefix / "current-projects", prefix / "previous-projects")
+    secrets = []
+    for root in homes:
+        root.mkdir(parents = True)
+        secret = root / "private.txt"
+        secret.write_text("OWNER_PROJECT_SECRET")
+        secrets.append(secret)
+    public = prefix / "public.txt"
+    public.write_text("PUBLIC_VISIBLE")
+    interpreter_roots = tool_confinement._interpreter_roots()
+    monkeypatch.setattr(project_workspace_settings, "owner_project_workspaces_roots", lambda: homes)
+    monkeypatch.setattr(
+        tool_confinement, "_interpreter_roots", lambda: [*interpreter_roots, str(prefix.resolve())]
+    )
+
+    command = "cat " + " ".join(shlex.quote(str(path)) for path in secrets)
+    command += "; cat " + shlex.quote(str(public))
+    output = run_as(BOB, tools._bash_exec, command, session_id = "chat")
+    assert "OWNER_PROJECT_SECRET" not in output, output
+    assert "PUBLIC_VISIBLE" in output, output
 
 
 @pytest.mark.skipif(not LANDLOCK, reason = "Landlock not available on this kernel")
@@ -662,7 +737,7 @@ def test_default_layout_denies_exactly_the_previous_macos_roots(tmp_path, monkey
 
 @pytest.mark.skipif(not LANDLOCK, reason = "Landlock not available on this kernel")
 def test_link_to_an_ancestor_of_the_install_root_stays_hidden(tmp_path, monkeypatch):
-    """A symlink inside a read root pointing at an ancestor of the install root is opened as that ancestor, so it must not become a rule of its own."""
+    """A symlink to an install-root ancestor is opened as that ancestor, so it must not get its own rule."""
     prefix = Path(os.path.realpath(sys.prefix))
     parent = prefix / f"mu-ancestor-{os.getpid()}"
     home = parent / "unsloth-studio"
@@ -720,7 +795,7 @@ def test_shared_temporary_base_under_a_granted_root_hides_other_accounts(tmp_pat
 
 
 def test_macos_profile_keeps_the_user_cache_dir_readable(tmp_path, monkeypatch):
-    """dyld reads its closure cache under the per-user cache dir, so that one subtree is allowed back after the /var/folders deny."""
+    """dyld reads its closure cache under the per-user cache dir, so it is allowed after the deny."""
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(tool_confinement.shutil, "which", lambda name: "/usr/bin/sandbox-exec")
     cache = "/var/folders/ab/cd/C"
@@ -784,7 +859,6 @@ def _make_private_roots(account):
 
 
 def test_a_tool_launch_after_deletion_refuses_instead_of_recreating_the_roots(matrix):  # noqa: F811
-    """A launch after deletion must refuse: _ensure_dirs used raw mkdir and recreated orphaned roots."""
     _, _, accounts = matrix
     alice = storage.get_account("alice")
     _make_private_roots(alice)
@@ -814,7 +888,6 @@ def test_a_tool_launch_after_deletion_refuses_instead_of_recreating_the_roots(ma
 
 
 def test_runtime_secret_mounts_are_excluded_from_the_system_grant(tmp_path, monkeypatch):
-    """A managed tool must not read /run/secrets or /run/credentials; the rest of /run stays readable."""
     if sys.platform != "linux":
         pytest.skip("Linux rule builder")
     run = tmp_path / "run"
@@ -846,7 +919,6 @@ def test_runtime_secret_mounts_are_excluded_from_the_system_grant(tmp_path, monk
 
 
 def test_privileged_etc_secrets_are_excluded_from_the_system_grant(tmp_path, monkeypatch):
-    """A root-run Studio must not hand a managed tool /etc/shadow, sudoers, host keys or private TLS keys."""
     if sys.platform != "linux":
         pytest.skip("Linux rule builder")
     etc = tmp_path / "etc"
@@ -894,8 +966,49 @@ def test_privileged_etc_secrets_are_excluded_from_the_system_grant(tmp_path, mon
         ), private
 
 
+def test_root_only_studio_and_cloud_init_secrets_are_excluded(tmp_path, monkeypatch):
+    """cloud-init user-data often holds UNSLOTH_STUDIO_PASSWORD."""
+    if sys.platform != "linux":
+        pytest.skip("Linux rule builder")
+    root = tmp_path / "host"
+    for name in (
+        "run/unsloth",
+        "run/cloud-init",
+        "run/lock",
+        "var/lib/cloud/instance",
+        "var/lib/dpkg",
+        "etc/wireguard",
+    ):
+        (root / name).mkdir(parents = True)
+    (root / "run/unsloth/studio-initial-password").write_text("pw")
+    (root / "var/lib/cloud/instance/user-data.txt").write_text("UNSLOTH_STUDIO_PASSWORD=pw")
+    (root / "etc/wireguard/wg0.conf").write_text("PrivateKey = x")
+    (root / "etc/hosts").write_text("127.0.0.1 localhost")
+    _keep_the_interpreter_walk_out_of_the_fixtures(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        tool_confinement,
+        "_SYSTEM_READ_ROOTS",
+        tuple(str(root / sub) for sub in ("run", "var/lib", "etc")),
+    )
+    for name in ("_PRIVATE_RUNTIME_ROOTS", "_PRIVATE_SYSTEM_PATHS"):
+        monkeypatch.setattr(
+            tool_confinement,
+            name,
+            tuple(str(root / p.lstrip("/")) for p in getattr(tool_confinement, name)),
+        )
+    run_as(ALICE, tools._get_workdir, "chat")
+    rules = run_as(ALICE, tool_confinement._landlock_rules, 6, tools._SANDBOX_SITE_DIR)
+    granted = [p for p, _ in rules]
+    resolved = str(root.resolve())
+    for public in ("run/lock", "var/lib/dpkg", "etc/hosts"):
+        assert f"{resolved}/{public}" in granted, public
+    for private in ("run/unsloth", "run/cloud-init", "var/lib/cloud", "etc/wireguard"):
+        assert not any(
+            p == f"{resolved}/{private}" or p.startswith(f"{resolved}/{private}/") for p in granted
+        ), private
+
+
 def test_landlock_grants_device_nodes_not_the_device_tree(tmp_path):
-    """Same-UID ptys, shm objects and a root deployment's disks live under /dev; tools get the pseudo-devices."""
     if sys.platform != "linux":
         pytest.skip("Linux rule builder")
     run_as(ALICE, tools._get_workdir, "chat")
@@ -935,3 +1048,77 @@ def test_macos_profile_grants_pseudo_devices_only():
     profile = tool_confinement.macos_profile(read_roots = [], hidden_roots = [], writable_roots = [])
     assert '(subpath "/dev")' not in profile
     assert '(literal "/dev/null")' in profile and '(literal "/dev/urandom")' in profile
+
+
+def test_a_root_run_server_hides_root_only_system_entries_from_managed_tools(tmp_path, monkeypatch):
+    """Root reads 0600 / 0700 entries that DAC hides from a non-root server."""
+    if sys.platform != "linux":
+        pytest.skip("Linux rule builder")
+    root = tmp_path / "host"
+    for name in ("etc/kubernetes", "var/lib/private/app", "var/lib/dpkg", "opt/tool"):
+        (root / name).mkdir(parents = True)
+    (root / "etc/k3s-token").write_text("secret")
+    (root / "etc/hosts").write_text("127.0.0.1 localhost")
+    (root / "var/lib/private/app/key").write_text("secret")
+    os.chmod(root / "etc/k3s-token", 0o600)
+    os.chmod(root / "var/lib/private", 0o700)
+    _keep_the_interpreter_walk_out_of_the_fixtures(tmp_path, monkeypatch)
+    roots = tuple(str(root / sub) for sub in ("etc", "opt", "var/lib"))
+    monkeypatch.setattr(tool_confinement, "_SYSTEM_READ_ROOTS", roots)
+    monkeypatch.setattr(tool_confinement, "_ROOT_ONLY_SCAN_ROOTS", roots, raising = False)
+    monkeypatch.setattr(tool_confinement, "_PRIVATE_SYSTEM_PATHS", ())
+    # Pretend this test's uid is root: the fixtures above are then root-owned.
+    monkeypatch.setattr(tool_confinement, "_ROOT_UID", os.geteuid(), raising = False)
+    run_as(ALICE, tools._get_workdir, "chat")
+    rules = run_as(ALICE, tool_confinement._landlock_rules, 6, tools._SANDBOX_SITE_DIR)
+    granted = [p for p, _ in rules]
+
+    def reachable(rel):
+        target = str(root / rel)
+        return any(tool_confinement._contains(p, target) for p in granted)
+
+    for public in ("etc/hosts", "etc/kubernetes", "var/lib/dpkg", "opt/tool"):
+        assert reachable(public), public
+    for private in ("etc/k3s-token", "var/lib/private", "var/lib/private/app/key"):
+        assert not reachable(private), private
+    monkeypatch.setattr(tool_confinement, "_ROOT_UID", os.geteuid() + 1)
+    assert tool_confinement._root_only_children() == []
+
+
+@pytest.mark.skipif(
+    not LANDLOCK
+    and not (sys.platform == "darwin" and tool_confinement.shutil.which("sandbox-exec")),
+    reason = "needs Landlock or macOS sandbox-exec",
+)
+def test_a_managed_python_tool_cannot_reach_the_blender_bridge(tmp_path):
+    import base64
+    import socket
+
+    _seed(tmp_path)
+    bridge, other = socket.socket(), socket.socket()
+    try:
+        try:
+            bridge.bind(("127.0.0.1", 9876))
+        except OSError:
+            pytest.skip("port 9876 is in use on this host")
+        other.bind(("127.0.0.1", 0))
+        bridge.listen(1)
+        other.listen(1)
+        code = (
+            "import socket\n"
+            f"for port in (9876, {other.getsockname()[1]}):\n"
+            "    s = socket.socket()\n"
+            "    try:\n"
+            "        s.connect(('127.0.0.1', port)); print('PORT', port, 'CONNECTED')\n"
+            "    except OSError:\n"
+            "        print('PORT', port, 'REFUSED')\n"
+        )
+        # base64 keeps the static code screen out of it: the OS layer is what is under test.
+        command = f"echo {base64.b64encode(code.encode()).decode()} | base64 -d | {shlex.quote(sys.executable)}"
+        out = run_as(BOB, tools._bash_exec, command, session_id = "chat")
+        assert "PORT 9876 REFUSED" in out, out
+        assert f"PORT {other.getsockname()[1]} CONNECTED" in out, out
+        assert "PORT 9876 CONNECTED" in run_as(OWNER, tools._bash_exec, command, session_id = "chat")
+    finally:
+        bridge.close()
+        other.close()

@@ -102,6 +102,7 @@ RUN python -m venv ${VENV} && ${VENV}/bin/pip install -U "pip>=26.2.2" wheel set
 # Ampere/Ada/Hopper users can `pip install flash-attn` at deploy time.
 ARG UNSLOTH_REF=main
 ARG UNSLOTH_ZOO_REF=main
+# uv pinned exactly (same as Dockerfile.rocm): a new uv value flag fails the shim selfcheck.
 RUN set -eux \
  && case "${TARGETARCH:-amd64}" in \
         amd64) UNSLOTH_EXTRA="huggingface"; XFORMERS_PIN="xformers==0.0.35" ;; \
@@ -109,7 +110,7 @@ RUN set -eux \
         *)     echo "ERROR: unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
     esac \
  && echo ">> TARGETARCH=${TARGETARCH:-amd64}, unsloth extra=[${UNSLOTH_EXTRA}], xformers=[${XFORMERS_PIN}]" \
- && ${VENV}/bin/pip install "uv>=0.13.4" \
+ && ${VENV}/bin/pip install "uv==0.13.17" \
  && ${VENV}/bin/uv pip install \
         --python ${VENV}/bin/python \
         --index-strategy unsafe-best-match \
@@ -117,6 +118,8 @@ RUN set -eux \
         "torch==2.11.0" "torchvision==0.26.0" "torchaudio==2.11.0" \
         ${XFORMERS_PIN} \
         "triton>=3.6.0" \
+        `# unsloth_zoo does not require it on arm64: PyTorch's CUDA indexes have none` \
+        "torchao>=0.13.0" \
         "bitsandbytes>=0.49.2,!=0.46.0,!=0.48.0" \
         "unsloth_zoo @ git+https://github.com/unslothai/unsloth-zoo@${UNSLOTH_ZOO_REF}" \
         "unsloth[${UNSLOTH_EXTRA}] @ git+https://github.com/unslothai/unsloth@${UNSLOTH_REF}" \
@@ -127,12 +130,14 @@ RUN set -eux \
         "timm>=1.0.11" "addict" "structlog"
 
 # vLLM: required by Unsloth's GRPO path (fast_inference=True). A SECOND uv pass so
-# torch 2.11.0 settles first; with torch held, uv picks the newest compatible vLLM
-# (0.20+ pins torch 2.11.0). PyPI ships x86_64 + aarch64 wheels since 0.17. amd64
+# torch 2.11.0 settles first. PyPI ships x86_64 + aarch64 wheels since 0.17. amd64
 # failures abort, arm64 is fail-soft (aarch64 kernels validated on Spark, not CI).
 # https://docs.vllm.ai/en/latest/getting_started/installation/gpu/
 # https://wheels.vllm.ai/nightly
+# vLLM is pinned exactly: each release moves the transformers range the sidecars
+# below are verified against. 0.26.0 is the newest pinning torch 2.11.0; bump both together.
 ARG INSTALL_VLLM=auto
+ARG VLLM_VERSION=0.26.0
 RUN set -eux \
  && WANT_VLLM=0 \
  && case "${INSTALL_VLLM}" in \
@@ -156,7 +161,7 @@ RUN set -eux \
             --extra-index-url https://wheels.vllm.ai/nightly \
             --extra-index-url https://download.pytorch.org/whl/cu128 \
             "torch==2.11.0" \
-            vllm \
+            "vllm==${VLLM_VERSION}" \
        && ${VENV}/bin/uv pip install \
             --python ${VENV}/bin/python \
             --upgrade "numpy>=2.4" \
@@ -268,39 +273,43 @@ RUN set -eux \
 # vllm.transformers_utils.config is the gate because it is the vLLM module that
 # reads the transformers API, it reproduces BOTH failures, and it imports without
 # a GPU (the build host has none, so `import unsloth` cannot be used here).
+# Each sidecar ships the `kernels` its transformers extra resolves: the base kernels
+# (>=0.15) rejects the revision-less LayerRepository that transformers <=5.12 builds at
+# import (#24582). Without vLLM, importing transformers' hub_kernels is the gate.
 # Deriving the kept set instead of hardcoding it means a later vLLM bump that
 # widens or narrows the supported range re-tunes the image by itself. The lowest
 # survivor is recorded as the selection FLOOR read by unsloth_nb_compat.
 RUN set -eux \
  && if ${VENV}/bin/python -c "import vllm" >/dev/null 2>&1; then HAVE_VLLM=1; else HAVE_VLLM=0; fi \
- && echo ">> sidecar verification: baked vLLM importable=${HAVE_VLLM}" \
+ && if [ "$HAVE_VLLM" = "1" ]; then CHECK="import vllm.transformers_utils.config"; \
+    else CHECK="import transformers.integrations.hub_kernels"; fi \
+ && echo ">> sidecar verification: baked vLLM importable=${HAVE_VLLM}, gate: ${CHECK}" \
  && KEPT="" \
  && for TFV in 4.57.6 5.3.0 5.5.0 5.10.2; do \
         SCRATCH="$(mktemp -d)"; \
         if ! ${VENV}/bin/uv pip install --python ${VENV}/bin/python \
-                --target "$SCRATCH" "transformers==${TFV}" >/dev/null 2>&1; then \
+                --target "$SCRATCH" "transformers[kernels,hub-kernels]==${TFV}" >/dev/null 2>&1; then \
             echo ">> sidecar resolve failed for ${TFV}; skipping"; rm -rf "$SCRATCH"; continue; \
         fi; \
         pin() { ls -d "$SCRATCH/$1"-*.dist-info 2>/dev/null \
             | sed -E "s@.*/$1-([0-9][0-9A-Za-z.]*)\.dist-info@\1@" | head -1; }; \
-        HFV="$(pin huggingface_hub)"; TKV="$(pin tokenizers)"; SFV="$(pin safetensors)"; \
+        HFV="$(pin huggingface_hub)"; TKV="$(pin tokenizers)"; SFV="$(pin safetensors)"; KNV="$(pin kernels)"; \
         rm -rf "$SCRATCH"; \
         DEST="${VENV}/tf-sidecars/t_$(echo "${TFV}" | tr . _)"; \
         ${VENV}/bin/uv pip install --python ${VENV}/bin/python --target "$DEST" --no-deps \
             "transformers==${TFV}" \
             ${HFV:+"huggingface_hub==${HFV}"} \
             ${TKV:+"tokenizers==${TKV}"} \
-            ${SFV:+"safetensors==${SFV}"}; \
-        if [ "$HAVE_VLLM" = "1" ] && ! PYTHONPATH="$DEST" ${VENV}/bin/python \
-                -c "import vllm.transformers_utils.config" >/dev/null 2>&1; then \
-            echo ">> sidecar transformers==${TFV} DROPPED -- the baked vLLM cannot import under it:"; \
-            PYTHONPATH="$DEST" ${VENV}/bin/python \
-                -c "import vllm.transformers_utils.config" 2>&1 | tail -2 || true; \
+            ${SFV:+"safetensors==${SFV}"} \
+            ${KNV:+"kernels==${KNV}"}; \
+        if ! PYTHONPATH="$DEST" ${VENV}/bin/python -c "${CHECK}" >/dev/null 2>&1; then \
+            echo ">> sidecar transformers==${TFV} DROPPED -- '${CHECK}' fails under it:"; \
+            PYTHONPATH="$DEST" ${VENV}/bin/python -c "${CHECK}" 2>&1 | tail -2 || true; \
             rm -rf "$DEST"; \
             continue; \
         fi; \
         KEPT="${KEPT} ${TFV}"; \
-        echo ">> sidecar transformers==${TFV} kept (hf_hub=${HFV} tokenizers=${TKV} safetensors=${SFV})"; \
+        echo ">> sidecar transformers==${TFV} kept (hf_hub=${HFV} tokenizers=${TKV} safetensors=${SFV} kernels=${KNV})"; \
     done \
  && if [ -z "$KEPT" ]; then \
         echo ">> FATAL: no transformers sidecar survived vLLM verification"; exit 1; \
@@ -339,6 +348,9 @@ RUN set -eux \
     fi \
  && find ${VENV} -name '*.a' -delete \
  && rm -f "$SP"/nvidia/nvshmem/lib/libnvshmem_device.bc \
+    # Cap workers because Python 3.12 sizes the default pool from host CPUs.
+ && { ${VENV}/bin/python -m compileall -q -j 4 --invalidation-mode checked-hash -x '/tests/' ${VENV} \
+      || echo ">> compileall: bytecode precompilation was incomplete"; } \
  && echo "venv size after prune:" && du -sh ${VENV}
 
 # Build-time verification.
@@ -419,6 +431,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
     # Keep the arch list at runtime so an in-container source build gets the same
     # SASS coverage as the builder (10.3 omitted; cu12.8 can't emit it).
     TORCH_CUDA_ARCH_LIST="7.5;8.0;8.6;8.9;9.0;10.0;12.0+PTX"
+
+# The base's cuda>=12.8 makes `--gpus` refuse GeForce / RTX hosts below driver 570; entrypoint.sh select_cuda_driver
+# runs them on the host driver. Floor 12.4: llama.cpp's compressed fatbins fail below it (#12842). Base 470/535 clauses kept.
+ENV NVIDIA_REQUIRE_CUDA="cuda>=12.4 brand=unknown,driver>=470,driver<471 brand=grid,driver>=470,driver<471 brand=tesla,driver>=470,driver<471 brand=nvidia,driver>=470,driver<471 brand=quadro,driver>=470,driver<471 brand=quadrortx,driver>=470,driver<471 brand=nvidiartx,driver>=470,driver<471 brand=vapps,driver>=470,driver<471 brand=vpc,driver>=470,driver<471 brand=vcs,driver>=470,driver<471 brand=vws,driver>=470,driver<471 brand=cloudgaming,driver>=470,driver<471 brand=unknown,driver>=535,driver<536 brand=grid,driver>=535,driver<536 brand=tesla,driver>=535,driver<536 brand=nvidia,driver>=535,driver<536 brand=quadro,driver>=535,driver<536 brand=quadrortx,driver>=535,driver<536 brand=nvidiartx,driver>=535,driver<536 brand=vapps,driver>=535,driver<536 brand=vpc,driver>=535,driver<536 brand=vcs,driver>=535,driver<536 brand=vws,driver>=535,driver<536 brand=cloudgaming,driver>=535,driver<536"
 
 # System packages needed by the notebooks:
 #   zstd    Ollama installer (`curl ollama.com/install.sh | sh`) extracts a zstd tarball

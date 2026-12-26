@@ -61,6 +61,31 @@ test("a call that parks after the tab reattaches arms its own card", async () =>
   });
 });
 
+test("a re-armed approval names the tool it is for, not the one the card was drawn with", () => {
+  // A start reusing a saved card (same backend id) is stored before the card redraws as the new tool.
+  const named: (string | undefined)[] = [];
+  const carried = [
+    {
+      at: 0,
+      part: {
+        type: "tool-call",
+        toolCallId: "call-1:run-1:1",
+        toolName: "web_search",
+        backendToolCallId: "call-1",
+        args: {},
+      },
+    },
+  ];
+  const recovery = createGenerationToolRecovery(carried, "run-1", 1, {
+    register: (_partId, _approvalId, _sessionId, toolName) => void named.push(toolName),
+    resolve: () => {},
+  });
+
+  recovery.apply(parkedStart("appr-1"), 0, 2, "sess-1");
+
+  assert.deepEqual(named, ["terminal"]);
+});
+
 test("a call that parked BEFORE the tab closed is re-raised from the seed", async () => {
   const spy = spyConfirmations();
   const carried = [
@@ -96,6 +121,24 @@ test("a call that parked BEFORE the tab closed is re-raised from the seed", asyn
       sessionId: "sess-1",
     },
   ]);
+});
+
+test("a re-raised approval keeps the app connection it was asked on", async () => {
+  const connections: (string | undefined)[] = [];
+  const hooks = {
+    register: (_part: string, _approval: string, _session: string, _tool?: string, connection?: string) =>
+      void connections.push(connection),
+    resolve: () => {},
+  };
+  const carried: { at: number; part: unknown }[] = [];
+  const start = parkedStart("appr-1");
+  Object.assign(start._toolEvent, { tool_name: "mcp__srv__whoami", mcp_connection: "conn-a" });
+  createGenerationToolRecovery(carried, "run-1", 0, hooks).apply(start, 0, 1, "sess-1");
+
+  const saved = JSON.parse(JSON.stringify(carried));
+  await createGenerationToolRecovery(saved, "run-1", 1, hooks).armSeededApprovals("sess-1");
+
+  assert.deepEqual(connections, ["conn-a", "conn-a"]);
 });
 
 test("a finished card is never re-armed from the seed", async () => {
@@ -179,8 +222,6 @@ test("the decision goes away when the call gets a result", async () => {
   assert.equal(spy.live.size, 0, "no Approve/Deny over a finished result");
 });
 
-// Answered in another tab: this one must stop offering the decision as soon as the backend says so,
-// not at tool_end, which only comes after the tool has run.
 test("the decision goes away when another tab approves the call", async () => {
   const spy = spyConfirmations();
   const carried: { at: number; part: unknown }[] = [];
@@ -414,8 +455,7 @@ test("a card finished while its status request was in flight is not armed afterw
   );
 });
 
-// The status answer was taken before another tab approved the call, so it still says pending. The
-// approval frame that arrived meanwhile is the newer fact and has to win.
+// An approval frame arriving during the status request is newer and must win.
 test("a call approved while its status request was in flight is not armed afterwards", async () => {
   const spy = spyConfirmations();
   const carried = [

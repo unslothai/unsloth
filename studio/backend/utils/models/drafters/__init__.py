@@ -17,9 +17,11 @@ from utils.models.drafters.common import (
 from utils.models.drafters.preference import (
     dflash_precision_rank,
     dflash_preference_key,
+    dflash_is_small,
     dflash_repo_preference_key,
     dspark_precision_rank,
     dspark_preference_key,
+    dspark_preferred_first,
 )
 from utils.models.drafters.budget import dflash_budget_bytes
 from utils.models.drafters.dflash import (
@@ -41,8 +43,10 @@ __all__ = [
     "dflash_budget_bytes",
     "dflash_precision_rank",
     "dflash_preference_key",
+    "dflash_is_small",
     "dflash_repo_preference_key",
     "dspark_precision_rank",
     "dspark_preference_key",
+    "dspark_preferred_first",
     "is_dflash_architecture",
 ]

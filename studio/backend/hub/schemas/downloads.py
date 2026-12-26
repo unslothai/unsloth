@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pydantic schemas for the Hub download manager (/api/hub/downloads/*)."""
-
 from pydantic import BaseModel, Field
 from typing import List, Literal, Optional
 
@@ -23,6 +21,13 @@ class DownloadModelRequest(BaseModel):
     gguf_variant: Optional[str] = Field(
         None,
         description = "Quantization label (e.g. 'Q4_K_M'). Required for GGUF repos.",
+    )
+    engram_precision: Optional[str] = Field(
+        None,
+        max_length = 32,
+        pattern = r"^[A-Za-z0-9_]*$",
+        description = "With gguf_variant: fetch the repo's standalone Engram table of this "
+        "precision in place of the quant's own table shard (see LoadRequest.engram_precision).",
     )
     use_xet: bool = Field(
         True,
@@ -51,6 +56,12 @@ class DownloadModelRequest(BaseModel):
         description = "Folder to download into instead of the Models folder. It is used like a "
         "Models folder (files land under its hub/ subfolder) and is added to Custom Folders. "
         "Omitted -> the Models folder.",
+    )
+
+    update_cache_path: Optional[str] = Field(
+        None,
+        max_length = 4096,
+        description = "An installed copy's path or cache reference (a GGUF variant, or a whole safetensors checkpoint when no variant is given). Pins updates to its known cache.",
     )
 
 
@@ -88,12 +99,12 @@ class DownloadStartResponse(BaseModel):
     job_key: str
     state: str
     accepted: bool
-    # True when this start attached to a job already running rather than starting one.
+    # True when attached to a job already running.
     attached: bool = False
     generation: int
-    # The transport the job is really on, which can differ from the one the client asked for.
+    # The job's real transport, which can differ from the requested one.
     transport: Optional[str] = None
-    # Set when a job fell back from Xet to HTTP: cancelling leaves a restart-only partial.
+    # Set on Xet-to-HTTP fallback: cancelling leaves a restart-only partial.
     cancel_transport: Optional[str] = None
 
 
@@ -125,6 +136,13 @@ class ActiveDownload(BaseModel):
         0,
         description = "Current run generation; an adopting client stores it so a later cancel is scoped to this exact run.",
     )
+    engram_precision: Optional[str] = Field(
+        None,
+        description = (
+            "The standalone Engram table this GGUF job fetches in place of the quant's own; "
+            "null when it fetches the quant's own"
+        ),
+    )
 
 
 class ActiveDownloadsResponse(BaseModel):
@@ -141,9 +159,9 @@ class TransportCapabilities(BaseModel):
     xet: TransportCapability
     auto_resolves_to: Literal["xet", "http"] = "xet"
     auto_reason: Optional[str] = None
-    # False when huggingface_hub refetches interrupted files from zero; no transport can byte-resume, so the UI must not label one.
+    # False when huggingface_hub refetches interrupted files from zero; UI must not label a transport.
     partials_resumable: bool = True
-    # A download speed limit puts every download that fits under the HTTPS ceiling on HTTP.
+    # A speed limit puts every download that fits under the HTTPS ceiling on HTTP.
     speed_limited: bool = False
 
 
@@ -233,10 +251,9 @@ class DatasetDownloadStartResponse(BaseModel):
     repo_id: str
     state: str
     accepted: bool
-    # Attached to a job already running, rather than starting one (see above).
+    # Attached to a job already running.
     attached: bool = False
     generation: int
-    # The transport the job is really on, and its cancel marker (see above).
     transport: Optional[str] = None
     cancel_transport: Optional[str] = None
 

@@ -7,11 +7,13 @@ import type { WorkflowId } from "../workflows";
 export interface AdapterDeployRequest {
   baseRepo: string;
   family: string;
+  /** Absent means `family`. */
+  families?: string[];
   catalogPath: string;
   trigger: string;
 }
 
-/** `supported` null means nothing is loaded, so every workflow stays selectable. */
+/** `supported` null = nothing loaded: all selectable. */
 interface ImageWorkflowState {
   workflow: WorkflowId;
   pageMode: "create" | "train";
@@ -21,7 +23,6 @@ interface ImageWorkflowState {
   setWorkflow: (id: WorkflowId) => void;
   setPageMode: (mode: "create" | "train") => void;
   setSupported: (ids: WorkflowId[] | null) => void;
-  /** Video's Train tab hands Images its adapters: Video loads none. */
   pendingDeploy: AdapterDeployRequest | null;
   requestDeploy: (request: AdapterDeployRequest) => void;
   takeDeploy: () => AdapterDeployRequest | null;

@@ -4,7 +4,9 @@
 import {
   SANDBOX_FILE_TOOLS,
   SANDBOX_RUN_TOOLS,
+  editedSandboxReceiptPath,
   extractCreatedFiles,
+  withRowAfterMove,
 } from "@/components/assistant-ui/sandbox-files";
 import {
   SEARCH_IMAGE_TOOL,
@@ -64,6 +66,8 @@ function recoveredToolResult(
   event: Record<string, unknown>,
   toolName: unknown,
   sessionId: string,
+  messages: readonly { content: readonly unknown[] }[],
+  unmarkedFolder?: (sessionId: string) => number | undefined,
 ): unknown {
   if (toolName === "image_generation" && typeof event.image_b64 === "string") {
     return {
@@ -80,7 +84,7 @@ function recoveredToolResult(
   }
   const sandbox =
     typeof toolName === "string" && SANDBOX_FILE_TOOLS.has(toolName);
-  const { text: withUi, files } = sandbox
+  const { text: withUi, files, ...ran } = sandbox
     ? extractCreatedFiles(event.result)
     : { text: event.result, files: [] };
   const { text, ui } = extractMcpUiEnvelope(
@@ -106,14 +110,18 @@ function recoveredToolResult(
         Array.isArray(images) &&
         images.every((image) => typeof image === "string")
       ) {
-        return { text: text.slice(0, imageAt), images, sessionId, files };
+        return { text: text.slice(0, imageAt), images, sessionId, files, ...ran };
       }
     } catch {
       // Keep malformed envelopes as text.
     }
   }
-  if (sandbox && (SANDBOX_RUN_TOOLS.has(toolName as string) || files.length > 0)) {
-    return { text, images: [], sessionId, files };
+  if (sandbox && (
+    SANDBOX_RUN_TOOLS.has(toolName as string) ||
+    editedSandboxReceiptPath(toolName, text) ||
+    files.length > 0
+  )) {
+    return withRowAfterMove(toolName, { text, images: [], sessionId, files, ...ran }, messages, unmarkedFolder);
   }
   if (toolName === SEARCH_IMAGE_TOOL) {
     const search = extractSearchImages(text);
@@ -124,11 +132,15 @@ function recoveredToolResult(
   return text;
 }
 
-/** Re-arms a tool call still waiting on approval after a tab reopens; the caller owns the store.
- *  Both calls must be idempotent: a card can be re-raised from the seed and its frame. */
+/** Both calls must be idempotent: a card can be re-raised from the seed and its frame. */
 export type RecoveredToolConfirmations = {
-  /** `partId` is the card's toolCallId; `sessionId` scopes the decision and "Always allow". */
-  register: (partId: string, approvalId: string, sessionId: string) => void;
+  register: (
+    partId: string,
+    approvalId: string,
+    sessionId: string,
+    toolName?: string,
+    mcpConnection?: string,
+  ) => void;
   resolve: (partId: string) => void;
 };
 
@@ -137,11 +149,13 @@ export function createGenerationToolRecovery(
   runId: string,
   snapshotSeq = 0,
   toolConfirmations?: RecoveredToolConfirmations,
+  history: readonly { content: readonly unknown[] }[] = [],
+  unmarkedFolder?: (sessionId: string) => number | undefined,
 ) {
   const pending = new Map<string, CarriedPart>();
-  /** The store is shared with other cards on screen, so only resolve the ones armed here. */
+  /** The store is shared: only resolve cards armed here. */
   const armed = new Set<string>();
-  /** Approvals the stream reported granted. Never armed again: a seeded check can predate the frame. */
+  /** Approved calls are never re-armed: a seeded check can predate the frame. */
   const approved = new Set<string>();
   const armApproval = (
     entry: CarriedPart,
@@ -155,10 +169,17 @@ export function createGenerationToolRecovery(
       approved.has(approvalId)
     )
       return;
-    const partId = record(entry.part)?.toolCallId;
+    const part = record(entry.part);
+    const partId = part?.toolCallId;
     if (typeof partId === "string" && partId) {
       armed.add(partId);
-      toolConfirmations.register(partId, approvalId, sessionId);
+      toolConfirmations.register(
+        partId,
+        approvalId,
+        sessionId,
+        typeof part?.toolName === "string" ? part.toolName : undefined,
+        typeof part?.mcpConnection === "string" ? part.mcpConnection : undefined,
+      );
     }
   };
   const disarmApproval = (entry: CarriedPart) => {
@@ -168,14 +189,13 @@ export function createGenerationToolRecovery(
     armed.delete(partId);
     toolConfirmations.resolve(partId);
   };
-  /** For runs ending without tool_end (backend failed or restarted), which would orphan the card. */
   const disarmAll = () => {
     if (!toolConfirmations) return;
     for (const partId of armed) toolConfirmations.resolve(partId);
     armed.clear();
   };
   const researchHandoff = newDeepResearchHandoff();
-  /** Parsed once per card; `apply` replaces cards wholesale, so identity implies same result. */
+  /** `apply` replaces cards, so object identity implies same sources. */
   const parsedSources = new WeakMap<
     object,
     { result: unknown; sources: ReturnType<typeof parseSourcesFromResult> }
@@ -195,7 +215,7 @@ export function createGenerationToolRecovery(
     parsedSources.set(card, { result: card.result, sources });
     return sources;
   };
-  // Drop rebuildable sources so withSources re-appends them at the end; citations stay in place.
+  // Drop rebuildable sources; withSources re-appends them.
   const rebuildableSourceIds = new Set(
     carried.flatMap(({ part }) => {
       const card = searchCard(part);
@@ -224,7 +244,7 @@ export function createGenerationToolRecovery(
     const part = record(entry.part);
     return part?.type === "tool-call" && part.result === undefined;
   });
-  // Id-less cards share the empty id: one slot each, else all but the last stay running forever.
+  // Id-less cards need one slot each, else all but the last stay running forever.
   let savedIdless = 0;
   for (const entry of savedPending) {
     const id = record(entry.part)?.backendToolCallId;
@@ -232,8 +252,6 @@ export function createGenerationToolRecovery(
       pending.set(id || `#idless:saved:${savedIdless++}`, entry);
     }
   }
-  /** Re-arm calls parked before the tab closed; the seed is the only place they still exist. */
-  /*  `stillPending` avoids arming a call already answered; a saved card looks the same either way. */
   const armSeededApprovals = async (
     sessionId: unknown,
     stillPending?: (approvalId: string) => Promise<boolean>,
@@ -243,7 +261,6 @@ export function createGenerationToolRecovery(
     for (const entry of savedPending) {
       const approvalId = record(entry.part)?.toolApprovalId;
       if (stillPending && typeof approvalId === "string" && approvalId) {
-        // A failed check falls back to arming, so the user keeps their buttons.
         let pending = true;
         try {
           pending = await stillPending(approvalId);
@@ -252,7 +269,7 @@ export function createGenerationToolRecovery(
         }
         if (!pending) continue;
       }
-      // Re-read after the await: tool_end can fold this card concurrently.
+      // Re-read: tool_end can fold this card during the await.
       if (record(entry.part)?.result !== undefined) continue;
       armApproval(entry, approvalId, session);
     }
@@ -279,7 +296,6 @@ export function createGenerationToolRecovery(
     if (typeof id === "string" && id) completed.set(id, entry);
     else if (id === "") lastIdless = entry;
   }
-  /** Legacy saved cards carry their backend id only inside toolCallId. */
   const findCompletedLegacy = (backendId: string) => {
     if (!backendId) return undefined;
     for (let i = carried.length - 1; i >= 0; i--) {
@@ -351,8 +367,7 @@ export function createGenerationToolRecovery(
     }
     const backendId =
       typeof event.tool_call_id === "string" ? event.tool_call_id : "";
-    // Answered, possibly in another tab: disarm now, not at tool_end. Remembered first so an in-flight
-    // seeded check cannot re-arm it; a frame at or below the snapshot names no card armed here yet.
+    // Disarm now; record first so an in-flight seeded check cannot re-arm it.
     if (event.type === "tool_approved") {
       if (typeof event.approval_id === "string" && event.approval_id) {
         approved.add(event.approval_id);
@@ -422,7 +437,7 @@ export function createGenerationToolRecovery(
     let entry =
       (backendId ? pending.get(backendId) : undefined) ??
       findSavedEntry(backendId, event.approval_id);
-    // Id-less end closes the most recent start, as the adapter does; else two calls recover as one.
+    // Id-less tool_end closes the latest start, as the adapter does.
     if (
       event.type === "tool_end" &&
       !(entry || backendId) &&
@@ -430,7 +445,7 @@ export function createGenerationToolRecovery(
     ) {
       for (const active of pending.values()) entry = active;
     }
-    // OpenAI Responses ends a web search twice (placeholder, then citations); a start clears this.
+    // OpenAI Responses ends a web search twice (placeholder, then citations).
     if (!entry && event.type === "tool_end") {
       entry = backendId
         ? (completed.get(backendId) ?? findCompletedLegacy(backendId))
@@ -485,7 +500,7 @@ export function createGenerationToolRecovery(
         backendToolCallId: backendId,
         generationToolCallId: `${runId}:${seq}`,
         ...(typeof event.approval_id === "string" && event.approval_id
-          ? { toolApprovalId: event.approval_id }
+          ? { toolApprovalId: event.approval_id, mcpConnection: event.mcp_connection }
           : {}),
         toolName,
         args,
@@ -495,7 +510,6 @@ export function createGenerationToolRecovery(
       pending.set(backendId || `#idless:${runId}:${seq}`, entry);
       if (backendId) completed.delete(backendId);
       else lastIdless = undefined;
-      // The backend parks for the returning session, and this tab is that session.
       if (event.awaiting_confirmation === true) {
         armApproval(entry, event.approval_id, sessionId);
       }
@@ -521,7 +535,14 @@ export function createGenerationToolRecovery(
         args,
         Object.keys(nextArgs ?? {}),
       ),
-      result: recoveredToolResult(event, part.toolName, sessionId),
+      result: recoveredToolResult(
+        event,
+        part.toolName,
+        sessionId,
+        // A card replayed after it was saved has its row already.
+        [...history, { content: carried.filter((card) => card !== entry).map((card) => card.part) }],
+        unmarkedFolder,
+      ),
       ...(record(event.provenance)
         ? {
             provenance: {
@@ -540,14 +561,14 @@ export function createGenerationToolRecovery(
     if (backendId) completed.set(backendId, entry);
     else lastIdless = entry;
   };
-  // Recovery never hits the live end-of-stream source yield; rebuild per occurrence, not per url.
+  // Rebuild sources per occurrence, not per url; recovery misses the live yield.
   const withSources = <TPart>(parts: TPart[]): TPart[] => {
     const out: TPart[] = [...parts];
     for (const { part } of carried) {
       const card = searchCard(part);
       if (!card) continue;
       for (const source of cardSources(card)) {
-        // Copy cached parts so callers editing them cannot alter the next rebuild.
+        // Copy so callers' edits cannot alter the next rebuild.
         out.push({
           ...source,
           ...(source.metadata ? { metadata: { ...source.metadata } } : {}),
@@ -556,5 +577,12 @@ export function createGenerationToolRecovery(
     }
     return out;
   };
-  return { replayFrom, apply, withSources, armSeededApprovals, disarmAll };
+  return {
+    replayFrom,
+    apply,
+    withSources,
+    armSeededApprovals,
+    disarmAll,
+    researchQuestion: () => researchHandoff.question,
+  };
 }

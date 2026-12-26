@@ -7,7 +7,6 @@ import type { VideoGenerationDefaults } from "./api";
 const MAX_VIDEO_SIDE = 2048;
 const MAX_ASPECT = 4;
 
-/** What validate_video_request_shape accepts for the loaded family. */
 export interface VideoSizeLimits {
   multiple: number;
   minPixels: number;
@@ -18,7 +17,7 @@ export interface VideoSizeLimits {
   presetsOnly: boolean;
 }
 
-/** Mirrors the backend's video_custom_size_bounds for the pre-load fallback presets. */
+/** Mirrors the backend's video_custom_size_bounds, for the pre-load fallback presets. */
 function boundsFromPresets(presets: Array<[number, number]>) {
   const areas = presets.map(([w, h]) => w * h);
   const smallest = Math.min(...areas);
@@ -64,6 +63,39 @@ export function isPresetSize(
   return limits.presets.some(([w, h]) => w === width && h === height);
 }
 
+// Trained sizes cut to the grid sit up to about 2.5% off their ratio.
+const PRESET_ASPECT_TOLERANCE = 0.03;
+
+export function videoSizeAspect(
+  width: number,
+  height: number,
+  limits: VideoSizeLimits,
+  ratios: Readonly<Record<string, readonly [number, number]>>,
+): { key: string; portrait: boolean } {
+  const portrait = height > width;
+  const target = Math.max(width, height) / Math.min(width, height);
+  const preset = isPresetSize(width, height, limits);
+  let best: string | null = null;
+  let bestOff = Number.POSITIVE_INFINITY;
+  for (const [key, [a, b]] of Object.entries(ratios)) {
+    const ratio = a / b;
+    const off = preset ? Math.abs(target / ratio - 1) : Math.abs(target - ratio);
+    if (off < (preset ? PRESET_ASPECT_TOLERANCE : 0.01) && off < bestOff) {
+      best = key;
+      bestOff = off;
+    }
+  }
+  return { key: best ?? "custom", portrait };
+}
+
+export function trainedSizeValue(
+  size: readonly [number, number],
+  limits: VideoSizeLimits,
+  sourceSized = false,
+): string {
+  return !sourceSized && isPresetSize(size[0], size[1], limits) ? `${size[0]}x${size[1]}` : "";
+}
+
 export function isValidVideoSize(
   width: number,
   height: number,
@@ -92,7 +124,6 @@ function closestPreset(
   );
 }
 
-/** One side on the family grid and inside the request bounds. */
 export function snapVideoDim(value: number, limits: VideoSizeLimits): number {
   const m = limits.multiple;
   if (!Number.isFinite(value) || value <= 0) return m;
@@ -102,8 +133,27 @@ export function snapVideoDim(value: number, limits: VideoSizeLimits): number {
   );
 }
 
-/** The nearest size the backend accepts: kept when valid, else rescaled into the area band at the
- *  nearest ratio (clamped to the aspect cap), else the closest trained preset. */
+/** A trained size of the locked ratio with the edited side beats the exact ratio. */
+export function lockedVideoSize(
+  side: "width" | "height",
+  value: number,
+  ratio: readonly [number, number],
+  portrait: boolean,
+  limits: VideoSizeLimits,
+): [number, number] {
+  const wh = portrait ? ratio[1] / ratio[0] : ratio[0] / ratio[1];
+  const preset = limits.presets.find(
+    ([w, h]) =>
+      (side === "width" ? w === value : h === value) &&
+      h > w === portrait &&
+      Math.abs(w / h / wh - 1) < PRESET_ASPECT_TOLERANCE,
+  );
+  if (preset) return [preset[0], preset[1]];
+  return side === "width"
+    ? [value, snapVideoDim(value / wh, limits)]
+    : [snapVideoDim(value * wh, limits), value];
+}
+
 export function fitVideoSize(
   width: number,
   height: number,
@@ -121,7 +171,6 @@ export function fitVideoSize(
     limits.maxPixels,
     Math.max(limits.minPixels, width * height),
   );
-  // Grid search, ratio weighted over area.
   let best: [number, number] | null = null;
   let bestScore = Number.POSITIVE_INFINITY;
   for (let h = m; h <= MAX_VIDEO_SIDE; h += m) {
@@ -148,7 +197,6 @@ const DIM_CANDIDATES = [
   1088, 1152, 1216, 1280, 1344, 1408, 1536, 1664, 1792, 1920, 2048,
 ];
 
-/** Sides offered in the width/height menus: common sizes on the grid that some valid frame can use. */
 export function videoDimOptions(limits: VideoSizeLimits): number[] {
   const sides = new Set(limits.presets.flat());
   if (!limits.presetsOnly) {

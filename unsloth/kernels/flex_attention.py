@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 import torch
 from functools import lru_cache
@@ -35,7 +27,7 @@ except:
 
 
 if not HAS_FLEX_ATTENTION:
-    # Logit softcapping
+
     @torch.compile(fullgraph = True, dynamic = True, options = torch_compile_options)
     def _compiled_slow_attention_softcapping(Q, K, V, causal_mask, self, bsz, kv_len):
         # This rank's heads under tensor parallelism (models/tp_native.py); the config counts otherwise.
@@ -45,14 +37,12 @@ if not HAS_FLEX_ATTENTION:
         n_groups = self.num_key_value_groups
         actual_q_len = Q.shape[-2]
 
-        # Grouped query attention
         K = K[:, :, None, :, :].expand(bsz, n_kv_heads, n_groups, kv_len, head_dim)
         V = V[:, :, None, :, :].expand(bsz, n_kv_heads, n_groups, kv_len, head_dim)
         K = K.reshape(bsz, n_heads, kv_len, head_dim)
         V = V.reshape(bsz, n_heads, kv_len, head_dim)
 
-        # Gemma 9b should use 256, not hidden_size // num_attention_heads (224); 27b uses the derived value,
-        # so default to the config. See google/gemma_pytorch commit 03e6575.
+        # Gemma 9b needs 256, not hidden_size // num_attention_heads (224).
         s = self.config.query_pre_attn_scalar
         t = self.config.attn_logit_softcapping
 
@@ -80,6 +70,12 @@ if not HAS_FLEX_ATTENTION:
             except torch.OutOfMemoryError:
                 raise
             except Exception as error:
+                # Checkpoint control flow and OOM while compiling are not compile failures: latching eager would hide them.
+                if type(error).__name__ in (
+                    "_StopRecomputationError",
+                    "CheckpointError",
+                ) or isinstance(getattr(error, "inner_exception", None), torch.OutOfMemoryError):
+                    raise
                 # ROCm torch 2.11 inductor rejects this graph (inductor::_alloc_from_pool aliasing) on gfx1151.
                 logger.warning_once(
                     f"Unsloth: compiled Gemma2 softcapping attention failed on {key}, using eager: {error}"
@@ -211,7 +207,6 @@ def slow_inference_attention_softcapping(Q, K, V, causal_mask, self, bsz, kv_len
     Q = Q * torch.tensor(s**-0.5, dtype = Q.dtype)
     A = torch_matmul(Q, K.transpose(2, 3))
 
-    # Logit softcapping
     A /= t
     torch_tanh(A, out = A)
     A *= t

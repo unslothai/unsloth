@@ -61,8 +61,6 @@ test("chat does not adopt the server's model when it only speaks", () => {
   const source = readText(
     "../src/features/chat/lib/apply-inference-status-to-store.ts",
   );
-  // In tryAdoptServerActiveModel, not the shared resolver: the loaded-models indicator and
-  // API monitor must keep naming the model.
   const adopt = source.slice(
     source.indexOf("export async function tryAdoptServerActiveModel"),
   );
@@ -84,7 +82,7 @@ test("the mount-time status sync treats a speech model as an empty slot", () => 
   );
   assert.match(
     hook,
-    /const chatActiveModel =\s*statusRes\.active_model &&\s*!isSpeechOnlyStatus\(statusRes\) &&\s*!\(statusLoading && options\?\.externalChatSlotLoad\);/,
+    /const chatActiveModel =\s*statusRes\.active_model &&\s*!isSpeechOnlyStatus\(statusRes\) &&\s*!isTranslationHeldSlot\(statusRes\.active_model, selectedCheckpoint\) &&\s*!\(statusLoading && options\?\.externalChatSlotLoad\);/,
   );
   assert.match(
     hook,
@@ -96,7 +94,7 @@ test("the mount-time status sync treats a speech model as an empty slot", () => 
   );
   assert.match(
     hook,
-    /\(wasResident \|\| isSpeechOnlyStatus\(statusRes\)\)[\s\S]*selectedCheckpoint[\s\S]*!modelLoading/,
+    /\(wasResident \|\| options\?\.previous \|\| isSpeechOnlyStatus\(statusRes\)\)[\s\S]*selectedCheckpoint[\s\S]*!modelLoading/,
     "the first speech-only status must clear a persisted Chat pick",
   );
 });
@@ -161,7 +159,7 @@ test("a queued local thread does not adopt a speech model either", () => {
   );
   assert.match(
     queued,
-    /const checkpoint = isSpeechOnlyStatus\(status\)\s*\n?\s*\? null\s*\n?\s*: resolveInferenceCheckpointId\(status\);/,
+    /const checkpoint =\s*isSpeechOnlyStatus\(status\) \|\| isTranslationHeldSlot\(status\.active_model, null\)\s*\? null\s*: resolveInferenceCheckpointId\(status\);/,
   );
 });
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU checks for diffusion_flux3_attn: cuDNN selection is a no-op, so this verifies the math, gates and trace, not cuDNN."""
-
 from __future__ import annotations
 
 import contextlib
@@ -74,6 +72,24 @@ def test_strided_processor_matches_the_cudnn_dispatch_bitwise(dtype, batch, seq)
     assert torch.equal(got, want)
 
 
+def test_strided_processor_hands_sdpa_the_projection_views(monkeypatch):
+    # a restored .contiguous() must fail this
+    attn, _stock = _attn()
+    seen = []
+    real = torch.nn.functional.scaled_dot_product_attention
+
+    def spy(q, k, v, *a, **k2):
+        seen.append(tuple(t.is_contiguous() for t in (q, k, v)))
+        return real(q, k, v, *a, **k2)
+
+    monkeypatch.setattr(torch.nn.functional, "scaled_dot_product_attention", spy)
+    new = fa.strided_processor_class()()
+    new._attention_backend = "_native_cudnn"
+    with torch.no_grad():
+        new(attn, torch.randn(2, 12, 64), None, _rope(12))
+    assert seen == [(False, False, False)]
+
+
 def test_masks_and_other_backends_take_the_stock_call(monkeypatch):
     attn, stock = _attn()
     new = fa.strided_processor_class()()
@@ -95,6 +111,30 @@ def test_masks_and_other_backends_take_the_stock_call(monkeypatch):
         new._attention_backend = "_native_cudnn"
         new(attn, x, None, _rope(12))
     assert len(calls) == 2  # the strided path did not call the stock processor
+
+
+def test_calls_below_the_int8_floor_take_the_stock_call(monkeypatch):
+    attn, stock = _attn()
+    new = fa.strided_processor_class()()
+    new._attention_backend = None
+    new._unsloth_int8 = True
+    calls, kernel = [], []
+    real = tf3.Flux3AttnProcessor.__call__
+    monkeypatch.setattr(
+        tf3.Flux3AttnProcessor,
+        "__call__",
+        lambda self, *a, **k: calls.append(1) or real(self, *a, **k),
+    )
+    monkeypatch.setattr(fa._i8, "int8_attention_call", lambda q, k, v: kernel.append(q.shape) or v)
+    x = torch.randn(1, 12, 64)
+    with torch.no_grad():
+        new._unsloth_int8_min_tokens = 13
+        stock._attention_backend = None
+        assert torch.equal(new(attn, x, None, _rope(12)), stock(attn, x, None, _rope(12)))
+        assert len(calls) == 2 and kernel == []
+        new._unsloth_int8_min_tokens = 12
+        new(attn, x, None, _rope(12))
+    assert len(calls) == 2 and len(kernel) == 1
 
 
 def _cuda_target(monkeypatch, probe = True):
@@ -119,7 +159,7 @@ def test_install_swaps_every_cudnn_processor_and_keeps_its_backend(monkeypatch):
     for attn in fa._attention_modules(pipe.transformer):
         assert type(attn.processor) is cls
         assert fa._backend_value(attn.processor._attention_backend) == "_native_cudnn"
-    assert fa.install(pipe, "_native_cudnn", target) == 0  # idempotent
+    assert fa.install(pipe, "_native_cudnn", target) == 0
 
 
 def test_install_declines(monkeypatch):
@@ -176,6 +216,51 @@ def test_layer_split_probes_every_secondary_card(monkeypatch, secondary_ok):
     want = fa.strided_processor_class() if secondary_ok else tf3.Flux3AttnProcessor
     for attn in fa._attention_modules(pipe.transformer):
         assert type(attn.processor) is want
+        assert fa._backend_value(attn.processor._attention_backend) == "_native_cudnn"
+
+
+def test_layer_split_keeps_native_int8_processors_where_cudnn_cannot_run(monkeypatch):
+    """On T4 (sm75) cuDNN never runs, so the split's probe must leave strided INT8 processors alone."""
+    from core.inference import diffusion_layer_split_plan as lsp
+
+    pipe = SimpleNamespace(transformer = _tiny())
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    seen = []
+
+    def probe(device, *a, **k):
+        seen.append(device.index)
+        return False
+
+    monkeypatch.setattr(fa, "strided_matches", probe)
+    target = SimpleNamespace(device = "cuda", torch_device = "cuda:0", dtype = torch.float16)
+    n = fa.ensure_strided_processors(pipe, target)
+    assert n == len(fa._attention_modules(pipe.transformer)) > 0
+    for attn in fa._attention_modules(pipe.transformer):
+        attn.processor._unsloth_int8 = True  # what install_int8_attention sets
+    monkeypatch.setattr(lsp, "place_layer_split", lambda *a, **k: {})
+    plan = SimpleNamespace(layer_split = _split((0, 1)))
+    assert lsp.apply_layer_split_plan(pipe, plan, placement = "cuda:0")
+    cls = fa.strided_processor_class()
+    for attn in fa._attention_modules(pipe.transformer):
+        assert type(attn.processor) is cls
+        assert attn.processor._unsloth_int8
+    assert seen == []
+
+
+def test_layer_split_reverts_only_the_cudnn_processors(monkeypatch):
+    pipe = _pipe()
+    target = _cuda_target(monkeypatch)
+    n = fa.install(pipe, "_native_cudnn", target)
+    mods = fa._attention_modules(pipe.transformer)
+    assert n == len(mods) > 1
+    native = mods[0]
+    native.processor._attention_backend = None
+    monkeypatch.setattr(fa, "strided_matches", lambda device, *a, **k: device.index == 0)
+    assert fa.verify_cards(pipe, [1]) == len(mods) - 1
+    cls = fa.strided_processor_class()
+    assert type(native.processor) is cls
+    for attn in mods[1:]:
+        assert type(attn.processor) is tf3.Flux3AttnProcessor
         assert fa._backend_value(attn.processor._attention_backend) == "_native_cudnn"
 
 

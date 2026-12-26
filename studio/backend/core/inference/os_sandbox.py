@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio tool launch contract and platform OS-isolation backends."""
-
 from __future__ import annotations
 import errno
 import functools
@@ -20,6 +18,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, BinaryIO, Callable, Literal
 from loggers import get_logger
 
@@ -32,7 +31,6 @@ PUBLIC_TOOL_EXECUTION_MODES = ("auto", "required")
 
 PROFILE_VERSION = "unsloth-sandbox-v1"
 
-# tools.py re-adds this only to an UNISOLATED launch, and only if it already exists.
 SESSION_PACKAGES_RELPATH = ".unsloth-packages"
 
 
@@ -63,21 +61,28 @@ def session_package_paths(packages: str) -> list[str]:
 
 
 def session_script_dirs(packages: str) -> list[str]:
-    # Debian's posix_local scheme puts scripts in local/bin; the bare folder serves pip --target chats.
+    # Debian's posix_local scheme puts scripts in local/bin.
     legacy = "Scripts" if os.name == "nt" else "bin"
     return list(
         dict.fromkeys(os.path.join(packages, path) for path in (_PIP_PREFIX_SCRIPTS_DIR, legacy))
     )
 
 
+def studio_pip_prefix(packages: str) -> dict:
+    return {
+        "_UNSLOTH_PIP_PREFIX": packages,
+        "_UNSLOTH_PIP_PREFIX_FOR": sys.prefix,
+        "_UNSLOTH_PIP_PREFIX_PY": "%d.%d" % sys.version_info[:2],
+    }
+
+
 def with_session_packages(env: dict, workdir: str) -> dict:
-    """Reuse existing session packages without letting their binaries shadow PATH."""
     packages = os.path.join(workdir, SESSION_PACKAGES_RELPATH)
-    if not os.path.isdir(packages):
-        return env
-    updated = dict(env)
-    # Block a planted usercustomize.py; in safe mode the trusted sitecustomize shim stays first on PYTHONPATH.
-    updated["PYTHONNOUSERSITE"] = "1"
+    # sitecustomize sets PIP_PREFIX only in Studio's own interpreter, not in a project venv.
+    updated = {**env, **studio_pip_prefix(packages)}
+    if os.path.isdir(packages):
+        # Block a planted usercustomize.py; a fresh chat keeps pip --user usable.
+        updated["PYTHONNOUSERSITE"] = "1"
     for key, value in (
         ("PYTHONPATH", os.pathsep.join(session_package_paths(packages))),
         ("PATH", os.pathsep.join(session_script_dirs(packages))),
@@ -104,8 +109,6 @@ _FULL_SAFEGUARDS = ("timeout", "cancellation", "reaping", "cleanup")
 
 
 class SandboxUnavailableError(RuntimeError):
-    """OS isolation is unavailable or the requested launch was refused."""
-
     def __init__(
         self,
         message: str = "",
@@ -117,17 +120,15 @@ class SandboxUnavailableError(RuntimeError):
 
 
 class WorkdirUnsafeError(SandboxUnavailableError):
-    """Distinguished by type: a transient probe failure must not re-open the channel the scan found."""
+    """A transient probe failure must not re-open the channel the scan found."""
 
 
 class SandboxBuildError(SandboxUnavailableError):
-    """Refused, never fallen back: the errno is reachable from inside the jail."""
+    """Never fall back: the errno is reachable from inside the jail."""
 
 
 @dataclass(frozen = True)
 class SandboxCapability:
-    """``available`` is never inferred from the binary existing: user namespaces may still be denied."""
-
     backend: str
     available: bool
     reason: str
@@ -142,8 +143,6 @@ class SandboxCapability:
 
 @dataclass(frozen = True)
 class ToolExecutionRecord:
-    """Record the requested policy and the isolation and safeguards actually applied."""
-
     requested_mode: ToolExecutionMode
     effective_mode: str
     environment: str
@@ -199,6 +198,13 @@ class ToolLaunchPlan:
     # Set by the trusted tool owner, never inferred from model args.
     execution_kind: Literal["python", "terminal"] | None = None
     cancel_event: Any = None
+    # Network only via a per-call proxy refusing metadata and local addresses; unhonoured if unsupported.
+    egress_proxy: bool = False
+    # Approved by the user for this launch only, vetted by tools.py; a backend never infers them.
+    approved_read_paths: tuple[str, ...] = ()
+    approved_write_paths: tuple[str, ...] = ()
+    # Owned by tools.py: a backend never deletes it.
+    private_temp_dir: str | None = None
 
 
 @dataclass
@@ -219,6 +225,7 @@ class PreparedSandboxLaunch:
     cleanup_diagnostics: list[str] = field(default_factory = list)
     spawn_callback: Callable | None = None
     launch_limitations: tuple[str, ...] = ()
+    egress_proxy: str | None = None
 
     def cleanup(self) -> None:
         while self.cleanup_callbacks:
@@ -258,7 +265,7 @@ def spawn_prepared_launch(prepared: PreparedSandboxLaunch, **popen_kwargs: Any) 
     return proc
 
 
-# `auto` launches on this, `required` refuses; one name so both readers agree.
+# `auto` launches on this, `required` refuses.
 WORKDIR_SCAN_INCOMPLETE = "workdir_scan_incomplete"
 WORKDIR_SCAN_ENTRIES = 50_000
 WORKDIR_SCAN_SECONDS = 5.0
@@ -274,21 +281,21 @@ TOOL_TEMP_MODE = 0o700
 
 
 class _ScanBudgetExceeded(Exception):
-    """The walk ran out of budget: not a hazard, so it must not refuse an `auto` launch."""
+    """Not a hazard, so it must not refuse an `auto` launch."""
 
 
 def _extended_path(path: str) -> str:
-    """The \\\\?\\ spelling of a Windows path, which reaches a file named nul, con or com1 instead of the device."""
+    """An extended-length path reaches a file named nul, con or com1, not the device."""
     if path.startswith(("\\\\?\\", "\\\\.\\")):
         return path
-    # Callers pass an absolute workdir. normpath is string-only; abspath would hand back \\.\nul for C:\work\nul.
+    # Callers pass an absolute path. normpath is string-only; abspath would give \\. ul for C:\work ul.
     absolute = ntpath.normpath(path)
     if absolute.startswith("\\\\"):
         return "\\\\?\\UNC\\" + absolute[2:]
     return "\\\\?\\" + absolute
 
 
-# The real filesystem API, not sys.platform: tests stand in a Windows platform over a POSIX tmp_path.
+# Not sys.platform: tests stand in a Windows platform over a POSIX tmp_path.
 _NT_PATHS = os.name == "nt"
 
 
@@ -297,7 +304,6 @@ def _entry_path(path: str) -> str:
 
 
 def directory_signature(path: str) -> tuple:
-    """Identity plus mtime for one directory, the unit a cached verdict is re-checked in."""
     try:
         info = os.stat(_entry_path(path))
     except OSError:
@@ -306,7 +312,6 @@ def directory_signature(path: str) -> tuple:
 
 
 def directory_witness_matches(witness: "list[tuple]") -> bool:
-    """Whether every directory a finished scan visited is still as it left it."""
     return all(directory_signature(entry[0]) == entry for entry in witness)
 
 
@@ -316,8 +321,7 @@ def _host_channel_hazard(
     seconds: float,
     witness: "list[tuple] | None" = None,
 ) -> str | None:
-    """Return a host-access hazard under *root*, or None."""
-    # One namespace for listing and stat, so a directory named nul is walked as the one stat judged.
+    # One namespace for listing and stat, so both see a directory named nul alike.
     top = _entry_path(root)
     hazard = _walk_for_host_channels(top, max_entries, seconds, witness)
     return hazard if hazard is None or top == root else hazard.replace(top, root)
@@ -331,8 +335,6 @@ def _walk_for_host_channels(
     # Only an unaccounted hard link leads outside; cp -al, git clone --local and pip make nlink > 1.
     links: dict[tuple[int, int], list] = {}
     unreadable: list[str] = []
-    # POSIX: each directory's stat as its parent saw it (the root via stat, as scandir follows it). While still current
-    # when walked, it stands in for the path/.. stat ismount reads; a missing or swapped one takes the ismount calls.
     listed: dict[str, os.stat_result] = {}
     if not _NT_PATHS:
         try:
@@ -346,7 +348,6 @@ def _walk_for_host_channels(
         parent = listed.pop(base, None)
         signature = directory_signature(base) if witness is not None or parent is not None else None
         if parent is not None and signature[1:3] != (parent.st_dev, parent.st_ino):
-            # Swapped since its parent listed it.
             parent = None
         if witness is not None:
             witness.append(signature)
@@ -370,10 +371,9 @@ def _walk_for_host_channels(
             if stat.S_ISLNK(info.st_mode):
                 continue
             if stat.S_ISDIR(info.st_mode):
-                # Misses a same-filesystem bind mount; Linux also asks the mount table. A Windows mounted folder is a
-                # reparse point, refused above, and ntpath.ismount calls a directory named nul the \\.\nul device root.
+                # This check misses a same-filesystem bind mount (Linux also asks the mount table); not used on Windows.
                 if not _NT_PATHS:
-                    # path/.. is this parent: same device and another inode is exactly where ismount says no.
+                    # Same device and another inode than path/.. is where ismount says no.
                     if (
                         parent is None
                         or info.st_dev != parent.st_dev
@@ -400,7 +400,7 @@ _HARD_LINKED = "contains a file hard-linked from outside it: "
 
 
 def _broke_staged_links() -> bool:
-    # An older backend on the same home can stage an "Open in default app" link after this one started.
+    # An older backend on the same home can stage links after this one started.
     try:
         from utils.paths.path_utils import prune_open_staging
         prune_open_staging()
@@ -410,7 +410,6 @@ def _broke_staged_links() -> bool:
 
 
 _scan_lock = threading.Lock()
-# root -> (worker, answer, budget, deadline) of the walk in flight, so a concurrent launch shares it.
 _scan_pending: "dict[str, tuple[threading.Thread, list, list, float]]" = {}
 
 
@@ -420,7 +419,7 @@ def _hazard_within_wall_clock(
     seconds: float,
     prepare: "Callable[[float], None] | None" = None,
 ) -> str | None:
-    """Scan on a worker so the budget is wall-clock: scandir/lstat on a stalled mount cannot be interrupted."""
+    """Scans on a worker thread: scandir/lstat on a stalled mount cannot be interrupted."""
     with _scan_lock:
         pending = _scan_pending.get(root)
         if pending is not None and not pending[0].is_alive():
@@ -446,13 +445,11 @@ def _hazard_within_wall_clock(
                     budget.append(f"could not be checked for host channels: {exc}")
 
             worker = threading.Thread(target = inspect, name = "unsloth-workdir-scan", daemon = True)
-            # Register under the lock, or a concurrent caller starts a second walk.
             pending = (worker, answer, budget, deadline)
             _scan_pending[root] = pending
             worker.start()
     worker, answer, budget, deadline = pending
 
-    # Waits only out the walk's own budget: a walk a previous launch gave up on is past it already.
     worker.join(max(0.0, deadline + _SCAN_JOIN_GRACE_SECONDS - time.monotonic()))
     with _scan_lock:
         # By identity: another caller may already have replaced the entry.
@@ -468,7 +465,6 @@ def _hazard_within_wall_clock(
 
 
 def _looks_like_our_scratch_dir(path: str) -> bool:
-    """Whether this directory was created the way tools.py creates one."""
     try:
         info = os.stat(path)
     except OSError:
@@ -481,10 +477,9 @@ def _looks_like_our_scratch_dir(path: str) -> bool:
 
 
 def _ipc_endpoint_is_dead(path: str) -> bool:
-    """Whether nothing is listening on this socket; False for anything the probe cannot settle."""
     verdict = _unix_socket_is_refused(path)
     if verdict is None:
-        # sun_path is 108 bytes: reach long paths through a temporary symlink alias.
+        # sun_path is 108 bytes: reach long paths through a symlink.
         import tempfile
         alias_dir = None
         try:
@@ -501,7 +496,6 @@ def _ipc_endpoint_is_dead(path: str) -> bool:
 
 
 def _unix_socket_is_refused(path: str) -> bool | None:
-    """True if nothing is listening, False if something is, None if undecided."""
     import socket
 
     probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -521,7 +515,7 @@ def _unix_socket_is_refused(path: str) -> bool | None:
 
 
 def clear_stale_tool_ipc(workdir: str, deadline: "float | None" = None) -> tuple[str, ...]:
-    """Remove dead sockets from Studio's own 0700 scratch dir; FIFOs are never swept (idle is their normal state)."""
+    """FIFOs are never swept: idle is their normal state."""
     scratch = os.path.join(workdir, TOOL_TEMP_DIRNAME)
     removed: list[str] = []
     try:
@@ -529,7 +523,7 @@ def clear_stale_tool_ipc(workdir: str, deadline: "float | None" = None) -> tuple
             return ()
         if not _looks_like_our_scratch_dir(scratch):
             return ()
-        # By directory fd: the jail can swap a directory for a link mid-sweep. Windows has no fwalk.
+        # By directory fd: the jail can swap a directory for a link mid-sweep.
         if hasattr(os, "fwalk"):
             walk = os.fwalk(scratch, follow_symlinks = False)
         else:
@@ -580,7 +574,6 @@ def clear_stale_tool_ipc(workdir: str, deadline: "float | None" = None) -> tuple
 
 
 def scan_workdir_for_host_channels(workdir: str) -> tuple[str, ...]:
-    """Scan the writable workdir: a hazard fails the call, an overrun budget is recorded, not refused."""
     key = os.path.realpath(workdir)
     try:
         hazard = _hazard_within_wall_clock(
@@ -595,7 +588,6 @@ def scan_workdir_for_host_channels(workdir: str) -> tuple[str, ...]:
         return (WORKDIR_SCAN_INCOMPLETE,)
     _overran_workdirs.discard(key)
     if hazard is not None and hazard.startswith(_HARD_LINKED) and _broke_staged_links():
-        # The hazard stands unless a full rescan proves it gone.
         try:
             hazard = _hazard_within_wall_clock(workdir, WORKDIR_SCAN_ENTRIES, WORKDIR_SCAN_SECONDS)
         except _ScanBudgetExceeded:
@@ -610,7 +602,6 @@ def workdir_scan_overran(workdir: str) -> bool:
 
 
 def recheck_overran_workdir(workdir: str) -> None:
-    """For a folder launched without a scan: forget the overrun once it scans clean, at most once a minute."""
     if not workdir_scan_overran(workdir):
         return
     key = os.path.realpath(workdir)
@@ -632,7 +623,6 @@ def recheck_overran_workdir(workdir: str) -> None:
 
 
 def cache_share_hazard(path: str, witness: "list[tuple] | None" = None) -> str | None:
-    """Return a reason not to share this writable cache component, or None."""
     try:
         return _host_channel_hazard(path, CACHE_SCAN_ENTRIES, CACHE_SCAN_SECONDS, witness)
     except _ScanBudgetExceeded as exc:
@@ -645,7 +635,6 @@ _FALLBACK_NOTE = "Python and Terminal still run, with software safeguards only a
 
 @functools.lru_cache(maxsize = 1)
 def _linux_userns_blocked_by_apparmor() -> bool:
-    """Whether Ubuntu's apparmor_restrict_unprivileged_userns denies bwrap's user namespace (cached)."""
     try:
         with open("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", encoding = "utf-8") as f:
             if f.read().strip() != "1":
@@ -666,9 +655,22 @@ def _linux_userns_blocked_by_apparmor() -> bool:
     return probe.returncode != 0
 
 
+def runtime_prefixes(workdir: str | None = None) -> tuple[str, ...]:
+    prefixes = (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix)
+    base = getattr(sys, "_base_executable", "") or sys.executable
+    # uv venvs run through a directory link that newer builds report as no prefix.
+    linked = os.path.dirname(os.path.dirname(base))
+    target = os.path.realpath(linked)
+    if target not in map(os.path.realpath, prefixes):
+        return prefixes
+    # A link target inside the workdir is tool-writable, so it stays out.
+    if workdir and Path(target).is_relative_to(os.path.realpath(workdir)):
+        return prefixes
+    return (*prefixes, linked)
+
+
 @functools.lru_cache(maxsize = 1)
 def editable_source_roots() -> tuple[str, ...]:
-    """Editable code outside site-packages, from PEP 610 records shared by .pth and PEP 660 installs."""
     roots: list[str] = []
     try:
         from importlib import metadata
@@ -703,7 +705,6 @@ def editable_source_roots() -> tuple[str, ...]:
 
 
 def model_library_roots() -> tuple[str, ...]:
-    """Registered model folders the approval gate reads silently; NOT the whole read-silent set, which has /etc."""
     try:
         from . import tool_path_approval
         from utils.paths.storage_roots import well_known_model_dirs
@@ -712,7 +713,131 @@ def model_library_roots() -> tuple[str, ...]:
             *well_known_model_dirs(),
         )
     except Exception:  # noqa: BLE001 - never fail a launch over the approval gate
-        return ()
+        candidates = ()
+    kept = list(_grantable_read_roots(candidates))
+    kept.extend(root for root in trusted_tool_folder_roots() if root not in kept)
+    return tuple(kept)
+
+
+def trusted_tool_folder_roots() -> tuple[str, ...]:
+    """Filtered as a model folder is; skills are read and run only."""
+    folders: list[str] = []
+    try:
+        from utils.trusted_tool_folders_settings import trusted_tool_folders_for_caller
+        folders.extend(trusted_tool_folders_for_caller())
+    except Exception:  # noqa: BLE001 - never fail a launch over a stored setting
+        pass
+    try:
+        from core.inference.skills import enabled_skill_folders
+        folders.extend(enabled_skill_folders())
+    except Exception:  # noqa: BLE001
+        pass
+    return grantable_trusted_roots(folders)
+
+
+_TRUSTED_FOLDER_SCAN_LIMIT = 5000
+
+
+def grantable_trusted_roots(candidates) -> tuple[str, ...]:
+    """Granted whole, so any sandboxed call could read a credential anywhere inside."""
+    from storage.studio_db import is_denied_system_path
+
+    # Saved as real paths: one that now resolves elsewhere was swapped for a link since.
+    stable = tuple(
+        path
+        for path in candidates
+        if path and os.path.realpath(path) == path and not is_denied_system_path(path)
+    )
+    state = studio_state_roots()
+    return tuple(
+        root
+        for root in _grantable_read_roots(stable)
+        if not overlaps_studio_state(root, state) and not _holds_a_nested_credential(root)
+    )
+
+
+def overlaps_studio_state(path: str, state = None) -> bool:
+    return any(
+        _is_within(path, root) or _is_within(root, path)
+        for root in (studio_state_roots() if state is None else state)
+    )
+
+
+_nested_credential_verdicts: dict[str, tuple[tuple, bool]] = {}
+
+
+def _tree_fingerprint(folder: str) -> "tuple | None":
+    rows = []
+    pending = [folder]
+    while pending:
+        try:
+            entries = os.scandir(pending.pop())
+        except OSError:  # an execute-only directory still opens its files by name
+            return None
+        with entries:
+            for entry in entries:
+                if len(rows) >= _TRUSTED_FOLDER_SCAN_LIMIT:
+                    return None
+                target = nlink = None
+                try:
+                    # is_symlink() misses a junction, and 3.11 has no DirEntry.is_junction.
+                    linked = entry.is_symlink() or getattr(entry, "is_junction", lambda: False)()
+                    is_dir = entry.is_dir(follow_symlinks = False)
+                    if linked or (is_dir and os.name == "nt"):
+                        target = os.path.realpath(entry.path)
+                    if is_dir:
+                        pending.append(entry.path)
+                    elif not linked:
+                        # DirEntry.stat gives st_nlink 0 on Windows.
+                        info = os.lstat(_entry_path(entry.path))
+                        # A socket, FIFO or device stays a host channel under a read-only bind.
+                        if not stat.S_ISREG(info.st_mode):
+                            return None
+                        nlink = info.st_nlink
+                except OSError:
+                    return None
+                rows.append((entry.path, entry.name, target, nlink))
+    return tuple(rows)
+
+
+def _holds_a_nested_credential(folder: str) -> bool:
+    from . import tools
+    from .tool_path_approval import _CREDENTIAL_BASENAMES as approval_names
+    from .tool_path_approval import (
+        _credential_under_silent_root,
+        _normalized_fs_text,
+        _references_sensitive_path,
+    )
+
+    rows = _tree_fingerprint(folder)
+    if rows is None:
+        return True
+    # Casefolded: a case-insensitive volume opens TOKEN as token.
+    names = frozenset(name.casefold() for name in (*_CREDENTIAL_BASENAMES, *approval_names))
+    fingerprint = (rows, names, repr(tools._studio_auth_dir_markers()))
+    cached = _nested_credential_verdicts.get(folder)
+    if cached is not None and cached[0] == fingerprint:
+        return cached[1]
+    verdict = any(
+        name.casefold() in names
+        # Separator-unified: the gate's patterns spell `.config/gh` with `/` inside.
+        or _references_sensitive_path(path.replace("\\", "/"))
+        or _credential_under_silent_root(_normalized_fs_text(path))
+        # A link or junction out of the folder reads its target unchecked.
+        or (target is not None and not _is_within(target, folder))
+        # A second name can alias a credential anywhere on the volume.
+        or (nlink is not None and nlink > 1)
+        for path, name, target, nlink in rows
+    )
+    if len(_nested_credential_verdicts) > 64:
+        _nested_credential_verdicts.clear()
+    _nested_credential_verdicts[folder] = (fingerprint, verdict)
+    return verdict
+
+
+def _grantable_read_roots(candidates) -> tuple[str, ...]:
+    from . import tool_path_approval
+
     state = studio_state_roots()
     forbidden = _never_a_model_library()
     hf_homes = _hf_home_roots()
@@ -721,7 +846,6 @@ def model_library_roots() -> tuple[str, ...]:
         if not path or not os.path.isabs(path):
             continue
         real = os.path.realpath(path)
-        # Refuse a registered folder that is a root, a home, the homes parent, or a system directory.
         if _is_filesystem_root(real) or not os.path.isdir(real):
             continue
         if os.path.normcase(real) in forbidden:
@@ -729,7 +853,6 @@ def model_library_roots() -> tuple[str, ...]:
         # The approval gate still asks for a credential inside a model folder; a whole-folder grant would not.
         if tool_path_approval._references_sensitive_path(real + os.sep):
             continue
-        # The root check can't see an HF home's token / stored_tokens at this folder's top.
         if any(_is_within(home, real) for home in hf_homes) or _holds_a_credential_file(real):
             continue
         if any(_paths_overlap(real, root) for root in state):
@@ -739,15 +862,39 @@ def model_library_roots() -> tuple[str, ...]:
     return tuple(kept)
 
 
-_CREDENTIAL_BASENAMES = (".env",)  # plus the approval gate's own list, read at call time
+_CREDENTIAL_BASENAMES = (".env",)
+
+
+def _per_launch(name: str, compute, *env_names: str):
+    try:
+        from utils.scan_memo import memoized
+    except ImportError:
+        return compute()
+    return memoized((name, *(os.environ.get(env) for env in env_names)), compute)
+
+
+_HOME_ENV = ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH")
 
 
 def _hf_home_roots() -> tuple[str, ...]:
+    return _per_launch(
+        "os_sandbox._hf_home_roots",
+        _hf_home_roots_uncached,
+        "HF_TOKEN_PATH",
+        "HF_HOME",
+        "HF_HUB_CACHE",
+        "HUGGINGFACE_HUB_CACHE",
+        "XDG_CACHE_HOME",
+        *_HOME_ENV,
+    )
+
+
+def _hf_home_roots_uncached() -> tuple[str, ...]:
     homes: list[str] = []
     try:
         from utils.hf_cache_settings import known_hf_cache_homes
 
-        # Cache history and download homes often hold only hub bytes; a home counts once it holds a token.
+        # Cache and download homes often hold only hub bytes; a home counts once it holds a token.
         for home in known_hf_cache_homes():
             home = os.path.realpath(str(home))
             if any(
@@ -782,7 +929,7 @@ def _holds_a_credential_file(folder: str) -> bool:
 
 
 def _is_filesystem_root(path: str, pathmod: Any = None) -> bool:
-    """Whether *path* is a filesystem root; not ``path == os.sep``, which misses Windows drive roots."""
+    """Whether path is a filesystem root; path == os.sep misses Windows drive roots."""
     return (pathmod or os.path).dirname(path) == path
 
 
@@ -812,7 +959,15 @@ _WINDOWS_SYSTEM_VARS = (
 
 
 def _never_a_model_library() -> frozenset[str]:
-    """Normcased real paths no registered folder may grant, root included."""
+    return _per_launch(
+        "os_sandbox._never_a_model_library",
+        _never_a_model_library_uncached,
+        *_HOME_ENV,
+        *_WINDOWS_SYSTEM_VARS,
+    )
+
+
+def _never_a_model_library_uncached() -> frozenset[str]:
     paths = list(_NEVER_A_MODEL_LIBRARY)
     try:
         home = os.path.realpath(os.path.expanduser("~"))
@@ -828,7 +983,6 @@ def _never_a_model_library() -> frozenset[str]:
 
 
 def _paths_overlap(first: str, second: str) -> bool:
-    """Whether either path is the other, or contains it."""
     try:
         common = os.path.commonpath([first, second])
     except ValueError:
@@ -837,7 +991,17 @@ def _paths_overlap(first: str, second: str) -> bool:
 
 
 def studio_state_roots() -> tuple[str, ...]:
-    """Studio's persisted-state home (auth.db); denied because it may sit under a granted root such as Docker's /opt."""
+    """Studio's state home is denied because it may sit under a granted root such as Docker's /opt."""
+    return _per_launch(
+        "os_sandbox.studio_state_roots",
+        _studio_state_roots_uncached,
+        "UNSLOTH_STUDIO_HOME",
+        "STUDIO_HOME",
+        *_HOME_ENV,
+    )
+
+
+def _studio_state_roots_uncached() -> tuple[str, ...]:
     roots: list[str] = []
     try:
         from utils.paths.storage_roots import studio_root
@@ -853,12 +1017,10 @@ def studio_state_roots() -> tuple[str, ...]:
 
 @functools.lru_cache(maxsize = 1)
 def editable_import_roots() -> tuple[str, ...]:
-    """Import roots need listing: bwrap creates empty parents, Seatbelt needs literal grants."""
     return tuple(dict.fromkeys(os.path.dirname(path) for path in editable_source_roots()))
 
 
 def _declared_names(dist) -> frozenset[str]:
-    """Declared names also identify PEP 420 namespaces, which have no __init__.py."""
     names: set[str] = set()
     try:
         raw = dist.read_text("top_level.txt") or ""
@@ -875,7 +1037,6 @@ def _declared_names(dist) -> frozenset[str]:
 
 
 def _within_root(path: str, root: str) -> bool:
-    """Whether *path* stays under *root* once resolved, by whole components."""
     resolved, base = os.path.realpath(path), os.path.realpath(root)
     return resolved == base or resolved.startswith(base.rstrip(os.sep) + os.sep)
 
@@ -893,7 +1054,6 @@ def _importable_entries(
             or os.path.abspath(entry).startswith(project_root + os.sep)
         )
     ]
-    # A PEP 660 finder puts nothing on sys.path, so fall back to the common layouts.
     guessed = [
         fallback
         for fallback in (project_root, os.path.join(project_root, "src"))
@@ -924,16 +1084,15 @@ def _importable_entries(
     return tuple(found)
 
 
-# Measured on Ubuntu 24.04: apparmor-profiles ships this profile disabled, under extra-profiles.
+# Ubuntu 24.04's apparmor-profiles ships this profile disabled, under extra-profiles.
 _BWRAP_APPARMOR_FIX = (
     "sudo apt-get install -y apparmor-profiles && sudo install -m 644 "
     "/usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ && "
     "sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict"
 )
 
-# First match wins: an apt host with dnf also on PATH is still apt-managed.
 _BWRAP_INSTALL_COMMANDS = (
-    ("apt-get", "sudo apt-get install -y bubblewrap"),
+    ("apt-get", "sudo apt-get update; sudo apt-get install -y bubblewrap"),
     ("dnf", "sudo dnf install -y bubblewrap"),
     ("pacman", "sudo pacman -S --needed bubblewrap"),
     ("zypper", "sudo zypper install -y bubblewrap"),
@@ -941,10 +1100,19 @@ _BWRAP_INSTALL_COMMANDS = (
 )
 
 
+_PACMAN_ROOT = "/var/lib/pacman"
+
+
+def pacman_lists_missing() -> bool:
+    root = Path(_PACMAN_ROOT)
+    return root.is_dir() and not any(root.glob("sync/*.db"))
+
+
 def bwrap_install_command() -> str | None:
-    """The one command that installs bubblewrap here, or None on an unknown package manager."""
     for manager, command in _BWRAP_INSTALL_COMMANDS:
         if shutil.which(manager):
+            if manager == "pacman" and pacman_lists_missing():
+                return command.replace(" -S ", " -Sy ")
             return command
     return None
 
@@ -955,7 +1123,7 @@ def linux_unavailable_remediation() -> str:
     try:
         sandbox_linux._trusted_bwrap_path()
     except sandbox_linux.BwrapUntrustedError as exc:
-        # Installing another copy would be refused the same way; say what to change instead.
+        # Installing another copy would be refused the same way.
         if exc.pinned or exc.hidden_root:
             return f"{exc}. {_FALLBACK_NOTE}"
     except SandboxUnavailableError:
@@ -968,7 +1136,7 @@ def linux_unavailable_remediation() -> str:
     )
     if missing:
         command = bwrap_install_command()
-        # Installing bwrap alone leaves it blocked on Ubuntu 23.10+; keep it one copy-paste.
+        # Installing bwrap alone leaves it blocked on Ubuntu 23.10+.
         if command and "apt-get" in command and _linux_userns_blocked_by_apparmor():
             command = f"{command} && {_BWRAP_APPARMOR_FIX}"
         how = (
@@ -981,12 +1149,17 @@ def linux_unavailable_remediation() -> str:
             f"it up within a minute, no restart needed. {_FALLBACK_NOTE}"
         )
     if _linux_userns_blocked_by_apparmor():
+        fix = (
+            "Load Ubuntu's own bwrap profile, which covers only /usr/bin/bwrap: "
+            f"`sudo apt-get update; {_BWRAP_APPARMOR_FIX}`. "
+            if shutil.which("apt-get")
+            else ""
+        )
         return (
             "This host denies unprivileged user namespaces "
             "(kernel.apparmor_restrict_unprivileged_userns=1, the default on Ubuntu 23.10 and "
-            "newer), so bubblewrap cannot build a sandbox even though it is installed. Load "
-            f"Ubuntu's own bwrap profile, which covers only /usr/bin/bwrap: `{_BWRAP_APPARMOR_FIX}`. "
-            f"{_FALLBACK_NOTE}"
+            "newer), so bubblewrap cannot build a sandbox even though it is installed. "
+            f"{fix}{_FALLBACK_NOTE}"
         )
     return f"This host cannot start an OS sandbox. {_FALLBACK_NOTE}"
 
@@ -1043,7 +1216,7 @@ def capability_snapshot(
             cancel_event = cancel_event,
         )
     if force and sys.platform == "linux":
-        # A forced re-check (Settings > Refresh) also re-decides the /proc layout, which joins the identity.
+        # A forced re-check also re-decides the /proc layout, which joins the identity.
         from .sandbox_linux import forget_proc_layout
         forget_proc_layout()
     identity = _runtime_identity()
@@ -1064,7 +1237,7 @@ def capability_snapshot(
 
     available, reason = probe(backend, force = force)
     if not available and isinstance(reason, UndecidedReason):
-        # Tool code can exhaust the host; that says nothing about the backend, so auto must not fall back on it.
+        # Resource exhaustion says nothing about the backend, so auto must not fall back on it.
         return replace(
             _unavailable(
                 reason,
@@ -1087,7 +1260,6 @@ def capability_snapshot(
         reason = reason,
         environment = sys.platform,
         protection_state = "preview",
-        # The Linux layout can vary per host (an empty /proc in containers); macOS has one profile.
         profile_id = getattr(backend, "profile_id", lambda: backend.PROFILE_ID)(),
         limitations = getattr(backend, "limitations", lambda: backend.LIMITATIONS)(),
         probe_generation = hashlib.sha256((identity + "available").encode()).hexdigest(),
@@ -1099,18 +1271,15 @@ def capability_snapshot(
     )
 
 
-# Last answer per tool, read by the "off" gate; a reset, a real launch or a new _host_key() replaces it.
 ISOLATED_TOOLS = ("python", "terminal")
 _tool_isolation_lock = threading.Lock()
 _tool_isolation: dict[str, tuple[bool, str, str, str]] = {}
 _tool_isolation_refreshing: set[str] = set()
-# A reset raises the generation floor; answers from older checks are dropped.
 _tool_isolation_generation = 0
 _tool_isolation_floor = 0
 _tool_isolation_noted: dict[str, int] = {}
 
 
-# Set to 1: no startup or background probes; only real launches update the answer.
 WARMUP_DISABLE_ENV = "UNSLOTH_DISABLE_SANDBOX_WARMUP"
 
 
@@ -1172,7 +1341,6 @@ def forget_tool_isolation() -> None:
 
 
 def refresh_tool_isolation(tool: str, *, force: bool = False) -> bool:
-    """Blocking: the capability for one tool, remembered for cached_tool_isolation."""
     generation = tool_isolation_generation()
     try:
         capability = capability_snapshot(
@@ -1206,7 +1374,6 @@ def has_tool_isolation_answer(tool: str) -> bool:
 
 
 def cached_tool_isolation(tool: str) -> bool | None:
-    """Never blocks: whether ``tool`` last qualified for OS isolation (None before the first answer)."""
     cached = cached_tool_capability(tool)
     return None if cached is None else cached[0]
 
@@ -1224,7 +1391,7 @@ def _host_key() -> str:
 
 
 def cached_tool_capability(tool: str) -> tuple[bool, str, str] | None:
-    """Never blocks: last (available, backend, reason) or None; a missing or other-key answer starts one check."""
+    """Never blocks; a missing or other-key answer starts one check."""
     key = _host_key()
     with _tool_isolation_lock:
         entry = _tool_isolation.get(tool)
@@ -1256,7 +1423,7 @@ def warm_tool_isolation() -> None:
 
 
 def start_tool_isolation_warmup() -> threading.Thread | None:
-    """warm_tool_isolation on a daemon thread. Not on Windows: the MXC check launches a container."""
+    """Not on Windows: the MXC check launches a container."""
     if _background_probes_disabled() or sys.platform == "win32":
         return None
     thread = threading.Thread(
@@ -1314,11 +1481,45 @@ def _software_launch(plan: ToolLaunchPlan, record: ToolExecutionRecord) -> Prepa
 
 
 def prepare_tool_launch(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
-    """Unavailable hosts fall back in auto; unsafe workdirs and build failures refuse."""
+    try:
+        from utils.scan_memo import scan_memo
+    except ImportError:
+        return _prepare_tool_launch(plan)
+    with scan_memo():
+        return _prepare_tool_launch(plan)
+
+
+def _never_broad_grants(paths) -> tuple[str, ...]:
+    try:
+        home = os.path.realpath(os.path.expanduser("~"))
+    except (OSError, ValueError):
+        return ()
+    kept = []
+    for path in paths:
+        if (
+            isinstance(path, str)
+            and os.path.isabs(path)
+            and not _is_filesystem_root(path)
+            and not (home and _is_within(home, path))
+            and not overlaps_studio_state(path)
+        ):
+            kept.append(path)
+        else:
+            logger.warning("Approved path %r is not granted inside the sandbox", path)
+    return tuple(kept)
+
+
+def _prepare_tool_launch(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
     if plan.cancel_event is not None and plan.cancel_event.is_set():
         raise SandboxBuildError("execution cancelled before sandbox preparation")
     if plan.requested_mode not in TOOL_EXECUTION_MODES:
         raise SandboxUnavailableError(f"unknown tool execution mode: {plan.requested_mode!r}")
+    if plan.approved_read_paths or plan.approved_write_paths:
+        plan = replace(
+            plan,
+            approved_read_paths = _never_broad_grants(plan.approved_read_paths),
+            approved_write_paths = _never_broad_grants(plan.approved_write_paths),
+        )
 
     if plan.requested_mode == "full":
         return PreparedSandboxLaunch(
@@ -1348,7 +1549,6 @@ def prepare_tool_launch(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
         )
 
     if plan.requested_mode == "software":
-        # Chosen, not a fallback: no probe, so a host with a working OS sandbox is not checked for it.
         return _software_launch(
             plan,
             ToolExecutionRecord(
@@ -1389,7 +1589,7 @@ def prepare_tool_launch(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
 
     if not capability.available:
         if capability.protection_state == "undecided":
-            # Typed as a build failure: tools.py re-raises it rather than falling back to the host.
+            # tools.py re-raises a build failure rather than falling back to the host.
             raise SandboxBuildError(
                 f"OS_ISOLATION_UNAVAILABLE: {capability.reason}",
                 remediation = capability.remediation,
@@ -1426,21 +1626,20 @@ def prepare_tool_launch(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
         if plan.requested_mode == "required" and WORKDIR_SCAN_INCOMPLETE in (
             prepared.launch_limitations
         ):
-            # `auto` degrades on an overrun scan; `required` fails closed, since the unvisited part may hold a hazard.
             prepared.cleanup()
             raise WorkdirUnsafeError(
                 "the session workdir is too large to check for host channels, "
                 "so this call needs the user's approval. Call the tool again to ask for it."
             )
     except (WorkdirUnsafeError, SandboxBuildError):
-        raise  # can be tool-induced; says nothing about the backend itself
+        raise
     except SandboxUnavailableError:
-        # Cached pass is stale: reset so "off" asks instead of failing on it until a Refresh.
+        # The cached pass is stale: reset it so "off" asks.
         from .sandbox_probe import reset_probe_cache
         reset_probe_cache()
         raise
     except OSError as exc:
-        # Must be typed: raw, tools.py's general except would fall back to software safeguards.
+        # Raw, tools.py's general except would fall back to software safeguards.
         raise SandboxBuildError(f"the sandbox could not be built on this host: {exc}") from exc
     prepared.execution_record = _record(
         plan,

@@ -4,8 +4,7 @@
 import { create } from "zustand";
 import { AUTH_SESSION_CLEARED_EVENT } from "@/features/auth";
 
-// "Edit image" from the Library: the Images page may mount on navigation or already be mounted
-// off-route, so the source image waits here until the page takes it.
+// Images page may not be mounted yet.
 interface ImageEditHandoffState {
   pending: string | null;
   offer: (dataUrl: string) => void;

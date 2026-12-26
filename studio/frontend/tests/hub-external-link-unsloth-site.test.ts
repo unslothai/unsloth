@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Links to unsloth.ai open without the external-link warning; every other site still asks.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -40,5 +38,5 @@ test("look-alikes and other schemes still get the warning", () => {
 
 test("the trusted path opens through openLink, the rest through the dialog", () => {
   const store = readSrc("features/hub/stores/external-link-confirm.ts");
-  assert.match(store, /if \(isUnslothSiteUrl\(trimmed\)\) \{\s*return openLink\(trimmed\);\s*\}\s*useExternalLinkConfirm\.getState\(\)\.request\(trimmed\);/);
+  assert.match(store, /if \(isUnslothSiteUrl\(trimmed\) \|\| isTrustedLinkHost\(trimmed\)\) \{\s*return openLink\(trimmed\);\s*\}\s*useExternalLinkConfirm\.getState\(\)\.request\(trimmed\);/);
 });

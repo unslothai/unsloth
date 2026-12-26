@@ -17,7 +17,6 @@ import type {
 } from "../execution-types";
 import {
   DATASET_PAGE_SIZE,
-  delay,
   mapJobStatus,
   normalizeAnalysis,
   normalizeDatasetRows,
@@ -89,7 +88,26 @@ function normalizeCompletedProgress(input: {
   return { progress, columnProgress };
 }
 
-export async function trackRecipeExecution({
+// One tracker per job for the life of the page: opening the recipe again must not add an event
+// stream and two polls to the ones that are still running.
+const trackedJobs = new Map<string, Promise<TrackRecipeExecutionResult>>();
+
+export function trackRecipeExecution(
+  params: TrackRecipeExecutionParams,
+): Promise<TrackRecipeExecutionResult> {
+  const { jobId } = params;
+  const running = trackedJobs.get(jobId);
+  if (running) {
+    return running;
+  }
+  const tracked = followRecipeJob(params).finally(() => {
+    trackedJobs.delete(jobId);
+  });
+  trackedJobs.set(jobId, tracked);
+  return tracked;
+}
+
+async function followRecipeJob({
   label,
   kind,
   rows,
@@ -105,6 +123,17 @@ export async function trackRecipeExecution({
   let completedEventPayload: Record<string, unknown> | null = null;
   let latestExecution: RecipeExecutionRecord = initialExecution;
   let lastDatasetPollAt = 0;
+  let wakePollSleep: (() => void) | null = null;
+  const sleepUntilNextPoll = (ms: number): Promise<void> =>
+    new Promise((resolve) => {
+      const finish = () => {
+        window.clearTimeout(timer);
+        wakePollSleep = null;
+        resolve();
+      };
+      const timer = window.setTimeout(finish, ms);
+      wakePollSleep = finish;
+    });
 
   const eventsAbortController = new AbortController();
   void streamRecipeJobEvents({
@@ -152,7 +181,7 @@ export async function trackRecipeExecution({
         latestExecution = {
           ...latestExecution,
           status: "completed",
-          finishedAt: Date.now(),
+          finishedAt: latestExecution.finishedAt ?? Date.now(),
           artifact_path:
             typeof event.payload.artifact_path === "string"
               ? event.payload.artifact_path
@@ -160,6 +189,7 @@ export async function trackRecipeExecution({
           error: null,
         };
         onUpsert(latestExecution);
+        wakePollSleep?.();
         return;
       }
 
@@ -169,13 +199,14 @@ export async function trackRecipeExecution({
         latestExecution = {
           ...latestExecution,
           status: "error",
-          finishedAt: Date.now(),
+          finishedAt: latestExecution.finishedAt ?? Date.now(),
           error:
             typeof event.payload.error === "string"
               ? event.payload.error
               : (latestExecution.error ?? `${label} failed.`),
         };
         onUpsert(latestExecution);
+        wakePollSleep?.();
         return;
       }
 
@@ -194,10 +225,11 @@ export async function trackRecipeExecution({
         latestExecution = {
           ...latestExecution,
           status: "cancelled",
-          finishedAt: Date.now(),
+          finishedAt: latestExecution.finishedAt ?? Date.now(),
           error: latestExecution.error ?? "Run cancelled.",
         };
         onUpsert(latestExecution);
+        wakePollSleep?.();
         return;
       }
 
@@ -239,7 +271,12 @@ export async function trackRecipeExecution({
           if (dataset.length > 0 || datasetTotal > 0) {
             latestExecution = {
               ...latestExecution,
-              dataset,
+              // The same rows keep their reference, or the open table is rebuilt at every poll.
+              dataset:
+                JSON.stringify(dataset) ===
+                JSON.stringify(latestExecution.dataset)
+                  ? latestExecution.dataset
+                  : dataset,
               datasetTotal,
               datasetPage,
               datasetPageSize,
@@ -251,7 +288,7 @@ export async function trackRecipeExecution({
         }
       }
       if (!done) {
-        await delay(1200);
+        await sleepUntilNextPoll(1200);
       }
     }
   } catch (error) {
@@ -273,19 +310,16 @@ export async function trackRecipeExecution({
   }
 
   if (lastStatus === "completed") {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      try {
-        const finalStatus = await getRecipeJobStatus(jobId);
-        latestExecution = applyExecutionStatusSnapshot(
-          latestExecution,
-          finalStatus,
-        );
-      } catch {
-        break;
-      }
-      if (attempt < 2) {
-        await delay(250);
-      }
+    // One read is final: the usage lines precede job.completed on the job's one queue, and the
+    // manager applies each event under the lock that this read takes.
+    try {
+      const finalStatus = await getRecipeJobStatus(jobId);
+      latestExecution = applyExecutionStatusSnapshot(
+        latestExecution,
+        finalStatus,
+      );
+    } catch {
+      // The event and the results below are enough.
     }
 
     const completedPayload = completedEventPayload as Record<

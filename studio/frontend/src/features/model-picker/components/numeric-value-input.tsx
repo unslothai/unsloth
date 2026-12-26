@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { normalizeTypedNumber } from "@/lib/typed-number";
 import { cn } from "@/lib/utils";
 import {
   forwardRef,
@@ -19,6 +20,8 @@ export function snapToStep(
   const lo = min ?? Number.NEGATIVE_INFINITY;
   const hi = max ?? Number.POSITIVE_INFINITY;
   const clamped = Math.min(Math.max(value, lo), hi);
+  // Endpoints are valid off the step grid.
+  if (clamped === hi) return hi;
   const stepStr = String(step);
   const decimals = stepStr.includes(".") ? stepStr.split(".")[1].length : 0;
   const base = Number.isFinite(lo) ? lo : 0;
@@ -27,11 +30,16 @@ export function snapToStep(
   return Number(reclamped.toFixed(decimals));
 }
 
+// Radix can't reach an off-grid max; the tolerance absorbs float error.
+export function snapSliderToStep(value: number, step: number, min: number, max: number): number {
+  return value > min && value > max - step + step * 1e-9
+    ? max
+    : snapToStep(value, step, min, max);
+}
+
 function sanitizeNumeric(raw: string, allowNegative: boolean): string {
   const sign = allowNegative && raw.startsWith("-") ? "-" : "";
-  const [head, ...rest] = raw.replace(/[^\d.]/g, "").split(".");
-  const tail = rest.length > 0 ? `.${rest.join("")}` : "";
-  return `${sign}${head}${tail}`;
+  return `${sign}${raw.replace(/[^\d.,]/g, "")}`;
 }
 
 export type NumericValueInputHandle = {
@@ -47,12 +55,15 @@ export const NumericValueInput = forwardRef<
     step: number;
     onChange: (v: number) => void;
     displayValue?: string;
+    formatValue?: (v: number) => string;
     derived?: boolean;
     className?: string;
     ariaLabel?: string;
     size?: number;
     disabled?: boolean;
     fixedWidth?: boolean;
+    emptyOnFocus?: boolean;
+    placeholder?: string;
   }
 >(function NumericValueInput(
   {
@@ -62,12 +73,15 @@ export const NumericValueInput = forwardRef<
     step,
     onChange,
     displayValue,
+    formatValue,
     derived = false,
     className,
     ariaLabel,
     size: sizeAttr,
     disabled = false,
     fixedWidth = false,
+    emptyOnFocus = false,
+    placeholder,
   },
   ref,
 ) {
@@ -76,11 +90,10 @@ export const NumericValueInput = forwardRef<
   const cancelBlurCommitRef = useRef(false);
   const draftRef = useRef("");
   const dirtyRef = useRef(false);
-  // Same-click Load: blur commits and clears dirtyRef before onClick while parent `value` is stale,
-  // so keep the blur result for one imperative commit().
+  // A same-click Load sees a stale value after blur.
   const lastBlurCommittedRef = useRef<number | null>(null);
 
-  // Valid only within the gesture that set it; clear on every render, since a Reset may not change value.
+  // Every render: Reset may keep value.
   useEffect(() => {
     lastBlurCommittedRef.current = null;
   });
@@ -88,12 +101,12 @@ export const NumericValueInput = forwardRef<
   const isEdit = (final: number) =>
     final !== value || displayValue != null || derived;
 
-  const commitDraft = (raw: string): number | null => {
+  const commitDraft = (typed: string): number | null => {
+    const raw = normalizeTypedNumber(typed, Number.isInteger(step));
     const parsed = Number.parseFloat(raw);
     if (!Number.isFinite(parsed)) {
       return null;
     }
-    // Committing the shown number means that number, even off the control's grid.
     const shown = parsed === value;
     if (shown && ((max != null && parsed > max) || (min != null && parsed < min))) {
       return null;
@@ -120,7 +133,7 @@ export const NumericValueInput = forwardRef<
           if (focused) {
             setFocused(false);
           }
-          return final;
+          return final != null && isEdit(final) ? final : null;
         }
         const blurCommitted = lastBlurCommittedRef.current;
         if (blurCommitted != null) {
@@ -139,7 +152,7 @@ export const NumericValueInput = forwardRef<
     [derived, displayValue, draft, focused, max, min, onChange, step, value],
   );
 
-  const displayed = focused ? draft : (displayValue ?? String(value));
+  const displayed = focused ? draft : (displayValue ?? formatValue?.(value) ?? String(value));
 
   return (
     <input
@@ -156,19 +169,19 @@ export const NumericValueInput = forwardRef<
             }
       }
       value={displayed}
+      placeholder={placeholder}
       aria-label={ariaLabel}
       onFocus={(e) => {
         cancelBlurCommitRef.current = false;
         dirtyRef.current = false;
         lastBlurCommittedRef.current = null;
-        const next = String(value);
+        const next = emptyOnFocus ? "" : String(value);
         draftRef.current = next;
         setDraft(next);
         setFocused(true);
         const target = e.currentTarget;
         requestAnimationFrame(() => {
-          // Only while focused: select() focuses a blurred input in Chrome, so two inputs would steal focus
-          // from each other every frame.
+          // select() on a blurred input steals focus in Chrome.
           if (document.activeElement === target) target.select();
         });
       }}
@@ -184,7 +197,7 @@ export const NumericValueInput = forwardRef<
             lastBlurCommittedRef.current = null;
           } else {
             draftRef.current = String(final);
-            // Only bridge when the blur dispatched onChange, else a stale pin survives Reset and recreates the override.
+            // Bridge only if blur called onChange, or a stale pin survives Reset.
             lastBlurCommittedRef.current = isEdit(final) ? final : null;
           }
         }
@@ -204,7 +217,7 @@ export const NumericValueInput = forwardRef<
           cancelBlurCommitRef.current = true;
           dirtyRef.current = false;
           lastBlurCommittedRef.current = null;
-          const next = String(value);
+          const next = emptyOnFocus ? "" : String(value);
           draftRef.current = next;
           setDraft(next);
           e.currentTarget.blur();

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Images and Fetch go to the provider; Search and code run locally, never on both sides."""
-
 from __future__ import annotations
 
 import asyncio
@@ -21,17 +19,34 @@ def _drive(coro):
 class _FakeExternalClient:
     last: dict = {}
 
+    async def served_context_window(self, model):
+        return None
+
+    async def served_engine(self, model):
+        return None, None
+
     def __init__(self, **kwargs):
         _FakeExternalClient.last = {"ctor": kwargs}
         self.provider_type = kwargs.get("provider_type")
 
     def stream_chat_completion(self, **kwargs):
+        _FakeExternalClient.last["request"] = kwargs
+
         async def gen():
             yield "data: [DONE]\n\n"
 
         return gen()
 
     async def served_chat_template(self, model):
+        return None
+
+    async def ask_ahead(self, model, **questions):
+        return None
+
+    async def serves_ollama(self):
+        return False
+
+    async def served_model_reads_images(self, model):
         return None
 
     async def close(self):
@@ -112,7 +127,6 @@ def _loop_transport(
     api_type: str | None = None,
     **overrides,
 ):
-    """Run the route and return the transport the loop was handed."""
     inf = _install(monkeypatch, provider_type, base_url = base_url, api_type = api_type)
 
     async def go():
@@ -155,7 +169,6 @@ def test_only_the_hosted_tools_studio_cannot_run_ride_along(selection, expected)
 
 
 def test_a_provider_without_that_tool_is_not_offered_it():
-    """openai has no web_fetch, so asking for one must not invent it."""
     assert "web_fetch" not in provider_hosted_tools("openai")
     assert hosted_only_tools("openai", ["python", "web_fetch"]) == []
     assert hosted_only_tools("anthropic", ["python", "web_fetch"]) == ["web_fetch"]
@@ -163,7 +176,7 @@ def test_a_provider_without_that_tool_is_not_offered_it():
 
 @pytest.mark.parametrize("provider_type", ["llama_cpp", "vllm", "ollama", "custom"])
 def test_a_self_hosted_server_is_sent_no_hosted_names_at_all(provider_type):
-    """These servers declare no hosted tools, and some 400 on unknown names, so send none."""
+    """Some self-hosted servers 400 on unknown tool names."""
     assert hosted_only_tools(provider_type, ["python", "image_generation"]) == []
 
 
@@ -175,9 +188,6 @@ def test_an_absent_or_malformed_selection_is_not_a_crash():
 
 @pytest.mark.parametrize("provider_type", ["openai", "gemini"])
 def test_images_plus_a_studio_tool_still_reaches_the_provider(monkeypatch, provider_type):
-    """The regression in one line: Images plus Code took the Unsloth loop, and the
-    loop used to withhold every hosted name, so image_generation vanished while
-    its toggle stayed on."""
     transport = _loop_transport(
         monkeypatch, provider_type, ["python", "terminal", "image_generation"]
     )
@@ -185,7 +195,6 @@ def test_images_plus_a_studio_tool_still_reaches_the_provider(monkeypatch, provi
 
 
 def test_automatic_rag_does_not_cost_the_user_their_image_tool(monkeypatch):
-    """Automatic RAG selects the loop silently, which can quietly drop the user's image tool."""
     transport = _loop_transport(
         monkeypatch,
         "openai",
@@ -197,7 +206,6 @@ def test_automatic_rag_does_not_cost_the_user_their_image_tool(monkeypatch):
 
 
 def test_the_loop_keeps_its_own_search(monkeypatch):
-    """Unsloth's web_search runs locally this turn, so the provider must not run its own too."""
     transport = _loop_transport(monkeypatch, "openai", ["web_search", "python"])
     assert transport._request_kwargs["enabled_tools"] is None
 
@@ -231,3 +239,37 @@ def test_custom_mixed_tools_keep_local_search_and_scope_hosted_tools(
     )
     assert "web_search" in transport._selected_local_tool_names
     assert transport._request_kwargs["enabled_tools"] == expected_hosted_tools
+
+
+@pytest.fixture
+def _memory_on(monkeypatch):
+    from core import chat_memory
+    monkeypatch.setattr(chat_memory, "thread_context", lambda thread_id: {"projectId": None})
+    monkeypatch.setattr(chat_memory, "offer", lambda thread_id: [chat_memory.TOOL])
+
+
+def _proxy(monkeypatch, **overrides):
+    inf = _install(monkeypatch, "openai")
+
+    async def go():
+        resp = await inf._proxy_to_external_provider(
+            _payload(thread_id = "saved-chat", **overrides), _request(), current_subject = "t"
+        )
+        return [chunk async for chunk in resp.body_iterator]
+
+    _drive(go())
+    return _FakeExternalClient.last["request"]
+
+
+@pytest.mark.parametrize("enable_tools", [False, None])
+def test_memory_keeps_the_client_tool_catalog(monkeypatch, _memory_on, enable_tools):
+    catalog = [{"type": "function", "function": {"name": "client_weather", "parameters": {}}}]
+    choice = {"type": "function", "function": {"name": "client_weather"}}
+    sent = _proxy(monkeypatch, enable_tools = enable_tools, tools = catalog, tool_choice = choice)
+    assert sent["tools"] == catalog
+    assert sent["tool_choice"] == choice
+
+
+def test_memory_keeps_hosted_search_with_the_provider(monkeypatch, _memory_on):
+    sent = _proxy(monkeypatch, enabled_tools = ["web_search"])
+    assert sent["enabled_tools"] == ["web_search"]

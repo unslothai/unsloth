@@ -1,7 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Unit tests for _clear_webview_caches() from studio/setup.sh: cache-only, storage stays intact.
 # shellcheck disable=SC2329  # uname stubs are invoked inside the extracted function
 set -e
 
@@ -14,11 +13,11 @@ FAIL=0
 _TMP_ROOT=$(mktemp -d)
 trap 'rm -rf "$_TMP_ROOT"' EXIT
 
-# -e is false for a dangling symlink, so also test -L like the production guard.
+# -e misses dangling symlinks.
 assert_gone()    { _l="$1"; if [ -e "$2" ] || [ -L "$2" ]; then echo "  FAIL: $_l (still present: $2)"; FAIL=$((FAIL+1)); else echo "  PASS: $_l"; PASS=$((PASS+1)); fi; }
 assert_present() { _l="$1"; if [ -e "$2" ] || [ -L "$2" ]; then echo "  PASS: $_l"; PASS=$((PASS+1)); else echo "  FAIL: $_l (missing: $2)"; FAIL=$((FAIL+1)); fi; }
 
-# Explicit template: -p is GNU-only and bare mktemp -d lands outside _TMP_ROOT on macOS.
+# -p is GNU-only, and bare mktemp -d lands outside _TMP_ROOT on macOS.
 new_home() { mktemp -d "$_TMP_ROOT/home.XXXXXX"; }
 
 FUNC_FILE=$(mktemp "$_TMP_ROOT/fn.XXXXXX")
@@ -27,7 +26,6 @@ sed -n '/^_clear_webview_caches() {/,/^}/p' "$SETUP_SH" > "$FUNC_FILE"
 . "$FUNC_FILE"
 substep() { :; }
 
-# ── 1. macOS: caches under Library/Caches/<bid>/WebKit; Library/WebKit/<bid> is storage ──
 H=$(new_home)
 mkdir -p "$H/Library/Caches/$BID/WebKit/NetworkCache/Version 17" \
          "$H/Library/Caches/$BID/WebKit/CacheStorage" \
@@ -46,7 +44,6 @@ assert_present "macOS: IndexedDB kept"                   "$H/Library/WebKit/$BID
 assert_present "macOS: Application Support kept"         "$H/Library/Application Support/$BID"
 assert_present "macOS: unrelated app cache kept"         "$H/Library/Caches/com.other.app"
 
-# ── 2. Linux: wry puts caches beside user storage under ~/.local/share/<bid> ──
 H=$(new_home)
 D="$H/.local/share/$BID"
 mkdir -p "$D/WebKitCache" "$D/CacheStorage" "$D/serviceworkers" \
@@ -65,7 +62,6 @@ assert_present "linux: ~/.config/$BID kept"            "$H/.config/$BID"
 assert_present "linux: prefix-decoy bundle id kept"    "$H/.local/share/${BID}2/WebKitCache"
 assert_present "linux: unrelated app cache kept"       "$H/.cache/other.app"
 
-# ── 3. Linux: XDG_DATA_HOME override honored ──
 H=$(new_home)
 XDG=$(mktemp -d "$_TMP_ROOT/xdg.XXXXXX")
 mkdir -p "$XDG/data/$BID/WebKitCache" "$XDG/data/$BID/localstorage" "$H/.local/share/$BID/WebKitCache"
@@ -74,7 +70,7 @@ assert_gone    "linux: XDG_DATA_HOME WebKitCache removed"    "$XDG/data/$BID/Web
 assert_present "linux: XDG_DATA_HOME localstorage kept"      "$XDG/data/$BID/localstorage"
 assert_present "linux: default data dir kept under override" "$H/.local/share/$BID/WebKitCache"
 
-# A relative XDG_DATA_HOME is ignored by Tauri; following it would rm -rf under the installer cwd.
+# Tauri ignores a relative XDG_DATA_HOME; following it would rm -rf under the cwd.
 H=$(new_home)
 W=$(mktemp -d "$_TMP_ROOT/work.XXXXXX")
 mkdir -p "$W/reldata/$BID/WebKitCache" "$H/.local/share/$BID/WebKitCache"
@@ -83,14 +79,12 @@ uname() { echo Linux; }
 assert_present "linux: relative XDG_DATA_HOME not followed under cwd" "$W/reldata/$BID/WebKitCache"
 assert_gone    "linux: relative XDG_DATA_HOME uses the default"       "$H/.local/share/$BID/WebKitCache"
 
-# ── 3b. A dangling cache symlink still occupies the path, so it must go ──
 H=$(new_home)
 mkdir -p "$H/.local/share/$BID"
 ln -s "$_TMP_ROOT/does-not-exist" "$H/.local/share/$BID/WebKitCache"
 HOME="$H" XDG_CACHE_HOME="" XDG_DATA_HOME="" _clear_webview_caches
 assert_gone    "linux: dangling cache symlink removed"       "$H/.local/share/$BID/WebKitCache"
 
-# ── 4. Nothing to clear is a clean no-op ──
 H=$(new_home)
 uname() { echo Darwin; }
 if HOME="$H" _clear_webview_caches; then
@@ -99,14 +93,13 @@ else
     echo "  FAIL: empty HOME -> nonzero exit"; FAIL=$((FAIL+1))
 fi
 
-# ── 5. Unknown OS is a no-op ──
 H=$(new_home)
 mkdir -p "$H/Library/Caches/$BID"
 uname() { echo SunOS; }
 HOME="$H" _clear_webview_caches
 assert_present "unknown OS: nothing removed" "$H/Library/Caches/$BID"
 
-# ── 6. No HOME is a no-op. Unset, not empty: `set -u` fires on unset only ──
+# Unset HOME, not empty: set -u fires on unset only.
 uname() { echo Darwin; }
 _wvc_rc=0
 _wvc_out=$( set -u; unset HOME; _clear_webview_caches 2>&1 ) || _wvc_rc=$?
@@ -116,7 +109,7 @@ else
     echo "  FAIL: unset HOME -> rc=$_wvc_rc out=$_wvc_out"; FAIL=$((FAIL+1))
 fi
 
-# ── 6b. The clear must remove the app's version stamp, or the app skips its own retry clear ──
+# The app skips its own retry clear unless the version stamp is removed.
 _st_home=$(new_home)
 _st_data="$_st_home/.local/share/$BID"
 mkdir -p "$_st_data/WebKitCache"
@@ -135,7 +128,6 @@ printf '2026.4.8' > "$_st_data/.webview-cache-cleared"
 assert_gone "linux: stamp dropped even with no cache dirs present" \
     "$_st_data/.webview-cache-cleared"
 
-# macOS keeps the stamp under Application Support, not Caches, so the two paths differ.
 _st_home=$(new_home)
 mkdir -p "$_st_home/Library/Caches/$BID" "$_st_home/Library/Application Support/$BID"
 : > "$_st_home/Library/Caches/$BID/stale.js"
@@ -147,14 +139,12 @@ assert_gone "macos: stamp under Application Support invalidated" \
 assert_gone "macos: Caches/<bid> still cleared" "$_st_home/Library/Caches/$BID/stale.js"
 unset -f uname
 
-# ── 7. setup.sh still calls it (the sed extract above cannot prove that) ──
 if grep -qE '^[[:space:]]*_clear_webview_caches[[:space:]]*$' "$SETUP_SH"; then
     echo "  PASS: setup.sh invokes _clear_webview_caches"; PASS=$((PASS+1))
 else
     echo "  FAIL: setup.sh never calls _clear_webview_caches"; FAIL=$((FAIL+1))
 fi
 
-# ── 7b. setup.ps1: the call must come after override validation ──
 SETUP_PS1="$SCRIPT_DIR/../../studio/setup.ps1"
 if [ ! -f "$SETUP_PS1" ]; then
     echo "  FAIL: setup.ps1 not found"; FAIL=$((FAIL+1))
@@ -173,7 +163,7 @@ else
     fi
 fi
 
-# ── 7c. An override with no Unsloth install aborts at the venv check, so do not clear first ──
+# An override with no install aborts at the venv check, so nothing may be cleared.
 _novenv_home=$(new_home)
 _novenv_root="$_TMP_ROOT/exists-but-empty.$$"
 mkdir -p "$_novenv_root"
@@ -208,7 +198,6 @@ esac
 assert_present "existing-but-empty override leaves the cache alone" \
     "$_novenv_home/.local/share/$BID/WebKitCache/asset.js"
 
-# ── 8. A bad override must not cost the user their cache (driven in situ) ──
 _ord_home=$(new_home)
 mkdir -p "$_ord_home/.local/share/$BID/WebKitCache" "$_ord_home/.local/share/$BID/CacheStorage"
 : > "$_ord_home/.local/share/$BID/WebKitCache/asset.js"

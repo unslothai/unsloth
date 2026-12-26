@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""MoE kernel configs follow the operands' GPU, not the current one (H100 + L4 in one process).
-
-The launcher enters X.device, so configs picked from the current card's capability, shared memory
-or disk cache entry could exceed the operand card's limit. The cache key also carries the GPU model
-(name, capability, SM count), so two models sharing a capability (L40S + RTX 4090) tune separately,
-and a pre-model-key disk entry is never reused (nothing records which model wrote it). CPU only: device properties
-are mocked."""
-
 import importlib
 import json
 import sys
@@ -17,6 +9,7 @@ import types
 from pathlib import Path
 
 import pytest
+from torch_version_tag import drop_rocm_tag
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -46,7 +39,9 @@ def ac(monkeypatch, tmp_path):
     for name in list(sys.modules):
         if name.startswith("unsloth.kernels.moe."):
             monkeypatch.delitem(sys.modules, name)
+    # expanduser reads USERPROFILE (not HOME) on Windows.
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.delenv("UNSLOTH_MOE_DISABLE_AUTOTUNE", raising = False)
     module = importlib.import_module("unsloth.kernels.moe.autotune_cache")
     module.clear_cache()
@@ -54,6 +49,16 @@ def ac(monkeypatch, tmp_path):
     for name in list(sys.modules):
         if name.startswith("unsloth.kernels.moe."):
             sys.modules.pop(name, None)
+
+
+def test_disk_cache_resolves_inside_tmp_path_on_windows(ac, monkeypatch, tmp_path):
+    import ntpath
+    import os
+
+    monkeypatch.setattr(os.path, "expanduser", ntpath.expanduser)
+    monkeypatch.setattr(os, "makedirs", lambda *a, **k: None)
+    path = ac._get_cache_file_path("key")
+    assert ntpath.normcase(path).startswith(ntpath.normcase(str(tmp_path))), path
 
 
 def _gpus(
@@ -70,6 +75,8 @@ def _gpus(
         return current if device.index is None else device.index
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.version, "hip", None)
+    drop_rocm_tag(monkeypatch, torch)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: len(cards))
     monkeypatch.setattr(torch.cuda, "current_device", lambda: current)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda d = None: cards[index(d)][0])
@@ -91,7 +98,6 @@ def _gpus(
 
 
 def _key(ac, card, index):
-    # The key get_or_autotune_moe_kernels writes for 8 x 2048 x 768 top-2 bf16 on card ``index``.
     return ac._get_cache_key(
         8, 2048, 768, 2, BF16, card[0], 8192, None, device_model = ac._device_model(index)
     )
@@ -120,7 +126,7 @@ def test_fallback_configs_fit_the_operand_card(ac, monkeypatch, which, act, weig
 
 
 def test_heuristic_env_path_uses_the_operand_card(ac, monkeypatch):
-    # Current H100, operand L4: the H100 fit left the bf16 heuristic dX at 122,880 B (> 101,376 B).
+    # Operand L4, current H100: an H100 fit exceeds the L4's 101,376 B.
     _gpus(monkeypatch, [H100, L4], current = 0)
     monkeypatch.setenv("UNSLOTH_MOE_DISABLE_AUTOTUNE", "1")
     dims = dict(num_experts = 8, hidden_dim = 2048, intermediate_dim = 768, top_k = 2)
@@ -169,13 +175,12 @@ def test_cache_lookup_and_tuning_follow_the_operand_card(ac, monkeypatch):
     monkeypatch.setattr(ac, "_run_moe_autotuning", tune)
     operand = torch.device("cuda", 1)
     configs = ac.get_or_autotune_moe_kernels(dtype = BF16, device = operand, **dims)
-    # The H100 entry is not reused for the L4 operand; tuning runs on (and is saved for) the L4.
     assert tuned_on == [operand]
     assert max(_smem(ac, configs, BF16, None, L4)) <= L4[1]
     l4_key = _key(ac, L4, 1)
     saved = json.loads(Path(ac._get_cache_file_path(l4_key)).read_text())
     assert tuple(saved["device_capability"]) == L4[0]
-    # Both entries survive: the capability check reads the operand card, not the current one.
+    # The capability check reads the operand card, not the current one.
     assert ac.load_cached_config(l4_key, device = operand) is not None
     assert ac.load_cached_config(h100_key, device = torch.device("cuda", 0)) is not None
 
@@ -202,7 +207,6 @@ def test_smem_limit_reads_the_operand_index(ac, monkeypatch):
 
 @pytest.mark.parametrize("card", [((7, 5), 65536), L4, ((8, 0), 166912), H100, ((12, 0), 101376)])
 def test_single_gpu_configs_unchanged(ac, monkeypatch, card):
-    # One card: passing its device must pick exactly what the device-less call picked.
     _gpus(monkeypatch, [card], current = 0)
     for fn in (ac._get_heuristic_configs, ac._get_default_configs):
         for act, weight in DTYPES:
@@ -301,7 +305,7 @@ def _write_legacy_entry(ac, card):
 
 
 def test_a_pre_model_key_entry_is_retuned_once_and_saved_under_the_model_key(ac, monkeypatch):
-    # Every visible card matching cannot prove which model wrote the entry (shared ~/.cache, swapped card).
+    # Matching visible cards cannot prove which model wrote the entry (shared ~/.cache, swapped card).
     _gpus(monkeypatch, [L40S, L40S], current = 0)
     real_save = ac.save_cached_config
     seen = _record_tuning(ac, monkeypatch)
@@ -311,7 +315,6 @@ def test_a_pre_model_key_entry_is_retuned_once_and_saved_under_the_model_key(ac,
     ac.get_or_autotune_moe_kernels(**DIMS, device = torch.device("cuda", 1))
     assert seen == [None]
     assert Path(ac._get_cache_file_path(_key(ac, L40S, 0))).exists()
-    # A fresh process loads the model-keyed entry instead of retuning or reading the legacy file.
     ac._kernel_config_cache.clear()
     ac._autotune_completed.clear()
     ac.get_or_autotune_moe_kernels(**DIMS, device = torch.device("cuda", 1))

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Dependency checks: studio_backend_imports() explains import failures; loads install_manifest.py."""
-
 from __future__ import annotations
 
 import contextlib
@@ -19,7 +17,6 @@ from typing import Dict, Iterable, List, Optional, Sequence
 
 import typer
 
-# One parent up is the package root: site-packages, or the repo root if editable.
 _PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 
 _MANIFEST_MODULE = None
@@ -66,16 +63,6 @@ def load_install_manifest_module(extra_roots: Sequence[Path] = ()):
 
 
 def _venv_root_for_module(module) -> Optional[Path]:
-    """Prefix owning a manifest module, which may be a venv other than ours.
-
-    A prefix only owns the module when the module actually lives in that
-    prefix's site-packages. An editable checkout (`./install.sh --local`) keeps
-    studio/install_manifest.py in the repo, so the first pyvenv.cfg above it is
-    whatever venv the clone happens to sit inside -- frequently an unrelated one
-    when the repo is cloned into a directory that is itself a virtualenv. Owning
-    it there would verify that venv's packages instead of the managed install and
-    report every managed dependency as missing.
-    """
     path = _resolved(Path(getattr(module, "__file__", "") or ""))
     for parent in path.parents:
         if (parent / "pyvenv.cfg").is_file():
@@ -90,7 +77,6 @@ def _venv_root_for_module(module) -> Optional[Path]:
 
 
 def _canonical(name: str) -> str:
-    """PEP 503 normalisation, so PyJWT / pyjwt / py_jwt compare equal."""
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
@@ -110,16 +96,6 @@ def _venv_executables(root: Path) -> tuple[Path, ...]:
 
 
 def _venv_site_packages(root: Path) -> List[Path]:
-    """The site-packages roots used by this venv's active interpreter.
-
-    A venv upgraded in place can retain lib/pythonX.Y directories from older
-    interpreters. Globbing all of them makes ordinary packages look duplicated,
-    even though only the active interpreter's directory is importable.
-    Deduplicated by real path: purelib hardcodes `lib` while platlib follows
-    sys.platlibdir, so a lib64 build (Fedora, SuSE) names one directory twice
-    through venv's lib64 -> lib symlink.
-    """
-
     def existing_inside_root(values) -> List[Path]:
         resolved_root = _resolved(root)
         out: List[Path] = []
@@ -186,18 +162,11 @@ def _venv_site_packages(root: Path) -> List[Path]:
         if versioned.is_dir():
             return [versioned]
 
-    # Fixtures and incomplete venvs may lack a runnable interpreter, so accept the site-packages dir only when exactly one exists.
     candidates = sorted(root.glob("lib/python*/site-packages"))
     return candidates if len(candidates) == 1 else []
 
 
 def _managed_root(extra_roots: Sequence[Path]) -> Optional[Path]:
-    """A requested venv that is not the one this CLI runs in.
-
-    The wheel ships studio/, so a CLI installed outside the managed venv always
-    finds its own copy of the helper first; without this it would then verify
-    its own prefix instead of the venv it was asked about.
-    """
     running = _resolved(Path(sys.prefix))
     for root in extra_roots:
         if (root / "pyvenv.cfg").is_file() and _resolved(root) != running:
@@ -205,7 +174,7 @@ def _managed_root(extra_roots: Sequence[Path]) -> Optional[Path]:
     return None
 
 
-# Mirror of studio/install_manifest.py (loaded by path, not importable here); a test pins them.
+# Mirror of studio/install_manifest.py; keep in sync.
 _METADATA_TEXT_FILES = frozenset(("METADATA", "PKG-INFO", ""))
 _SINGLE_READ_TYPE = None
 
@@ -247,13 +216,6 @@ def _single_read(dist):
 
 
 def _distributions_in(root: Path) -> Optional[tuple[Dict[str, str], set[str]]]:
-    """Installed versions and metadata conflicts inside another venv.
-
-    importlib.metadata reports the running interpreter only, so a foreign
-    site-packages has to be handed to the finder explicitly. Keep multiplicity
-    beside the single-version map: collapsing it here would let a foreign venv
-    with ambiguous core metadata pass manifest verification.
-    """
     paths = [str(path) for path in _venv_site_packages(root)]
     if not paths:
         return None
@@ -270,7 +232,7 @@ def _distributions_in(root: Path) -> Optional[tuple[Dict[str, str], set[str]]]:
             if name:
                 canonical = _canonical(name)
                 version = dist.version or ""
-                # pip renames the old record to a ~ sibling mid-install; a kill can leave only that backup, which reads as healthy but is invalid to pip.
+                # A pip backup (~ prefix) left by a killed install is invalid to pip.
                 if not version or canonical in found or stem.startswith("~"):
                     conflicts.add(canonical)
                 if canonical not in found:
@@ -278,7 +240,6 @@ def _distributions_in(root: Path) -> Optional[tuple[Dict[str, str], set[str]]]:
                 continue
         except Exception:
             pass
-        # A nameless or unreadable record must not hide a foreign conflict.
         path_name, separator, _version = stem.removesuffix(".dist-info").rpartition("-")
         if stem.endswith(".dist-info") and separator:
             conflicts.add(_canonical(path_name))
@@ -290,7 +251,6 @@ def _requirements_root_in(root: Path) -> Optional[Path]:
         reqs = path / "studio" / "backend" / "requirements"
         if reqs.is_dir():
             return reqs
-    # An editable install may keep studio/ only in its checkout: ask the interpreter to follow its .pth or finder, not call it incomplete.
     probe = (
         "import json, pathlib, studio; "
         "print(json.dumps(str(pathlib.Path(studio.__file__).resolve().parent / "
@@ -344,7 +304,6 @@ def install_state(extra_roots: Sequence[Path] = (), deep: bool = False) -> dict:
             "missing": [],
             "reason": "studio_install_manifest_missing",
         }
-    # The requested managed venv is the subject, even though the helper above came from this CLI's own tree.
     root = _managed_root(extra_roots) or _venv_root_for_module(module)
     foreign = root is not None and _resolved(root) != _resolved(Path(sys.prefix))
     foreign_distributions = _distributions_in(root) if foreign else None
@@ -352,7 +311,6 @@ def install_state(extra_roots: Sequence[Path] = (), deep: bool = False) -> dict:
     installed_conflicts = foreign_distributions[1] if foreign_distributions is not None else set()
     req_root = _requirements_root_in(root) if foreign else None
     if foreign and (foreign_distributions is None or req_root is None):
-        # Never answer for an uninspectable environment: that could report a torn venv as healthy.
         return {
             "ok": False,
             "manifest_ok": False,
@@ -366,13 +324,11 @@ def install_state(extra_roots: Sequence[Path] = (), deep: bool = False) -> dict:
             and req_root is not None
             and _verify_install_supports(module, "installed")
         ):
-            # That venv's own metadata: unreadable through this interpreter.
             kwargs = {"root": root, "req_root": req_root, "installed": installed}
             if _verify_install_supports(module, "installed_conflicts"):
                 kwargs["installed_conflicts"] = installed_conflicts
             if deep and _verify_install_supports(module, "deep"):
                 kwargs["deep"] = True
-                # Without the venv's site-packages the scan covers this interpreter's tree, so pass scan_paths; guard it separately (deep may predate it).
                 if _verify_install_supports(module, "scan_paths"):
                     paths = [str(path) for path in _venv_site_packages(root)]
                     if paths:
@@ -382,7 +338,7 @@ def install_state(extra_roots: Sequence[Path] = (), deep: bool = False) -> dict:
         deep_kwargs = {"deep": True} if (deep and _verify_install_supports(module, "deep")) else {}
         state = module.verify_install(root = root, **deep_kwargs)
         if foreign and not state["deps_ok"]:
-            # The manifest came from another venv but the dependency walk ran here, so it says nothing about that venv.
+            # The manifest is from another venv but the dependency walk ran in this one, so ignore the walk's result.
             state = dict(state, deps_ok = True, missing = [])
             state["ok"] = state["manifest_ok"]
             state["reason"] = None if state["ok"] else state["reason"]
@@ -398,15 +354,6 @@ def install_state(extra_roots: Sequence[Path] = (), deep: bool = False) -> dict:
 
 
 def _scan_paths() -> Dict[str, list]:
-    """`path=` kwarg limiting a distribution scan to this interpreter's own tree.
-
-    Empty when the interpreter's site-packages cannot be resolved, which leaves
-    the scan at its default of the whole sys.path: over-scanning is the safe
-    direction here, since the alternative is looking at nothing. Deduplicated
-    by real path, because purelib hardcodes `lib` while platlib follows
-    sys.platlibdir, so a lib64 build (Fedora, SuSE) names one directory twice
-    and scanning both reports every package as duplicated.
-    """
     import sysconfig
 
     paths = []
@@ -429,8 +376,6 @@ def _scan_paths() -> Dict[str, list]:
     return {"path": paths} if paths else {}
 
 
-# Top-level dirs several wheels write into (einx and torchao both ship test/conftest.py), so one
-# uninstall deletes another's files.
 _SHARED_NON_RUNTIME_ROOTS = frozenset(
     (
         "test",
@@ -447,41 +392,17 @@ _SHARED_NON_RUNTIME_ROOTS = frozenset(
     )
 )
 
-# setup.ps1/setup.sh run `npm install` inside the installed tree, shrinking the lockfile.
 _INSTALLER_REWRITTEN_NAMES = frozenset(("package-lock.json",))
 
 _MANAGED_LAUNCHER_NAME = "unsloth.exe"
 
 
 def _shared_non_runtime(rel: str) -> bool:
-    """A row under a top-level dir several wheels write into.
-
-    Ownership of these is unreliable: whichever wheel installed last wins, and
-    any of them uninstalling takes the others' files with it. That is a property
-    of the path, not of the distribution claiming it, so it holds for what we
-    ship too: unsloth_zoo <= 2026.8.5 packaged a top-level tests/ and scripts/,
-    nothing imports either at runtime, and a clobbered copy wedged every update
-    with `unsloth_zoo: tests/conftest.py is 8107 bytes, expected 11429`. Our
-    runtime trees are unaffected, since none of them is named for a shared root.
-    Applied while reading RECORD, not when reporting, so the row also stays out
-    of the `limit` budget. Its claim is still counted: dropping a colliding row
-    before the tally is what made a retained row look singly owned, so another
-    distribution's file got measured against unsloth_zoo's RECORD.
-    """
     parts = tuple(p for p in rel.replace("\\", "/").split("/") if p and p != ".")
     return len(parts) > 1 and parts[0] in _SHARED_NON_RUNTIME_ROOTS
 
 
 def _installer_rewritten(rel: str) -> bool:
-    """A file our own setup rewrites in place, so its recorded size drifts.
-
-    Only the size is unreliable. The file disappearing is still damage, so the
-    row is kept and only its size dropped.
-
-    So does the managed Scripts/unsloth.exe: when setup publishes none, the update
-    restores a staged copy an older uv may have written with a smaller trampoline
-    than RECORD records (#16897). validate_launcher() already runs it.
-    """
     parts = [p for p in rel.replace("\\", "/").split("/") if p and p != "."]
     if not parts:
         return False
@@ -496,16 +417,6 @@ def _installer_rewritten(rel: str) -> bool:
 
 
 def _installed_distribution_groups():
-    """Canonical name -> installed metadata records in this interpreter's tree.
-
-    Each record is (distribution, display name, readable). A nameless or
-    unreadable METADATA still belongs to the distribution its directory is
-    named after, and still makes it ambiguous, which is what
-    install_manifest.installed_versions() reports for the same directory.
-    Readable means a name AND a version, since metadata_conflict() counts an
-    empty version as inconsistent: trusting such a record would leave the two
-    checks disagreeing about one directory.
-    """
     from importlib.metadata import distributions
 
     groups: Dict[str, list] = {}
@@ -522,7 +433,6 @@ def _installed_distribution_groups():
                 version = None
             groups.setdefault(_canonical(name), []).append((dist, name, bool(version)))
             continue
-        # Wheel metadata directory names escape name separators as underscores, so splitting off the final version is unambiguous.
         path = getattr(dist, "_path", None)
         stem = os.path.basename(os.fspath(path)) if path is not None else ""
         path_name, separator, _version = stem.removesuffix(".dist-info").rpartition("-")
@@ -573,6 +483,12 @@ def installed_metadata_conflicts(
     return found
 
 
+def _in_linked_folder(target, rel: str) -> bool:
+    folder = Path(target).parent
+    folders = [folder, *folder.parents][: rel.count("/")]
+    return folder.is_dir() and any(path.is_symlink() for path in folders)
+
+
 def damaged_installed_files(limit: int = 8) -> List[str]:
     """Installed files that are gone, or shorter than pip recorded.
 
@@ -617,34 +533,29 @@ def damaged_installed_files(limit: int = 8) -> List[str]:
     entries: List[tuple] = []
     owners: Dict[str, int] = {}
     for records in _installed_distribution_groups().values():
-        # An unreadable record cannot be trusted to describe the package tree any more than a duplicated one can.
         ambiguous = len(records) > 1 or not all(readable for _dist, _name, readable in records)
         for dist, name, _readable in records:
             try:
                 record = dist.read_text("RECORD")
             except Exception:
-                # Editable installs and system packages legitimately have no RECORD.
                 continue
             if not record:
                 continue
             for row in csv.reader(io.StringIO(record)):
                 rel = row[0] if row else ""
-                # A trailing slash is a directory entry, which has nothing to check.
                 if not rel or rel.endswith("/"):
                     continue
-                # Installer-owned metadata drifts from its recorded size; .pyc is regenerated.
-                if ".dist-info/" in rel or ".egg-info/" in rel or rel.endswith(".pyc"):
+                if ".dist-info/" in rel or ".egg-info/" in rel or rel.endswith((".pyc", ".a")):
                     continue
                 try:
                     target = dist.locate_file(rel)
                 except Exception:
                     continue
                 key = os.path.normcase(str(target))
-                # Before either filter: an unverifiable row still owns its path.
+                # An unverifiable row still owns its path.
                 owners[key] = owners.get(key, 0) + 1
                 if ambiguous or _shared_non_runtime(rel):
                     continue
-                # The size field is optional; keep the row so existence is still checked.
                 recorded: Optional[int] = None
                 if len(row) >= 3 and row[2] and not _installer_rewritten(rel):
                     try:
@@ -658,11 +569,11 @@ def damaged_installed_files(limit: int = 8) -> List[str]:
         try:
             info = target.stat()
         except OSError:
-            # Shared paths too: shared ownership makes sizes ambiguous, not a missing file.
+            if _in_linked_folder(target, rel):
+                continue
             found.append(f"{name}: {rel} is missing")
         else:
             if not stat.S_ISREG(info.st_mode):
-                # A directory in place of a module imports as something else, and its st_size can pass.
                 found.append(f"{name}: {rel} is not a regular file")
             elif owners[key] == 1 and recorded is not None and info.st_size < recorded:
                 found.append(f"{name}: {rel} is {info.st_size} bytes, expected {recorded}")
@@ -672,19 +583,13 @@ def damaged_installed_files(limit: int = 8) -> List[str]:
 
 
 def running_outside_managed_venv(extra_roots: Sequence[Path] = ()) -> bool:
-    """True when this interpreter is not the managed venv the caller means.
-
-    A pip-installed CLI can drive an update into a venv it does not live in, and
-    anything answered from this interpreter would then describe the wrong tree.
-    """
+    """True outside the managed venv; a pip-installed CLI can drive updates into another venv."""
     if not (Path(sys.prefix) / "pyvenv.cfg").is_file():
-        # Not a venv: on Colab the system Python RECORDs legitimately list files the distro never installed.
         return True
     return _managed_root(extra_roots) is not None
 
 
 def _missing_studio_packages() -> List[str]:
-    """Unsloth packages studio.txt asks for and the venv does not have."""
     module = load_install_manifest_module()
     if module is None:
         return []
@@ -694,7 +599,6 @@ def _missing_studio_packages() -> List[str]:
         return []
 
 
-# Only pairs differing beyond PEP 503 normalisation; each import name is an unrelated PyPI project.
 _IMPORT_TO_DISTRIBUTION = {
     "jwt": "pyjwt",
     "docx": "python-docx",
@@ -721,9 +625,8 @@ def studio_backend_imports(feature: str = "This command", *, studio_only: bool =
         yield
     except ModuleNotFoundError as exc:
         studio_missing = _missing_studio_packages()
-        # The failed import may not be a studio dependency: only offer the extra when it helps.
         trigger = exc.name or ""
-        # Match on the owning distribution: `pip install jwt` installs the wrong thing.
+        # Match on the distribution name, not the import name: `pip install jwt` installs the wrong package.
         top = trigger.split(".", 1)[0]
         needed = _IMPORT_TO_DISTRIBUTION.get(top, top)
         wanted = _canonical(needed)

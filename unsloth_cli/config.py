@@ -12,6 +12,10 @@ def _lower_str(value):
     return value.strip().lower() if isinstance(value, str) else value
 
 
+def split_target_modules(value) -> list:
+    return [m.strip() for m in str(value or "").split(",") if m.strip()]
+
+
 class DataConfig(BaseModel):
     model_config = ConfigDict(extra = "forbid", validate_assignment = True, defer_build = True)
 
@@ -27,19 +31,20 @@ class TrainingConfig(BaseModel):
     model_config = ConfigDict(extra = "forbid", validate_assignment = True, defer_build = True)
 
     training_type: Literal["lora", "full"] = "lora"
-    max_seq_length: int = 2048
+    max_seq_length: int = Field(2048, ge = 1, le = 2_000_000)
     load_in_4bit: bool = True
     trust_remote_code: bool = False
     output_dir: Path = Path("./outputs")
-    num_epochs: int = 3
-    learning_rate: float = 2e-4
-    batch_size: int = 2
-    gradient_accumulation_steps: int = 4
-    warmup_steps: int = 5
-    max_steps: int = 0
-    save_steps: int = 0
-    weight_decay: float = 0.01
-    random_seed: int = 3407
+    num_epochs: int = Field(3, ge = 0, le = 1000)
+    learning_rate: float = Field(2e-4, gt = 0, lt = 1)
+    batch_size: int = Field(2, ge = 1, le = 4096)
+    gradient_accumulation_steps: int = Field(4, ge = 1, le = 4096)
+    warmup_steps: int = Field(5, ge = 0, le = 1_000_000)
+    # -1 is the Hugging Face "train by epochs" value that main accepted; keep it working like 0.
+    max_steps: int = Field(0, ge = -1, le = 1_000_000)
+    save_steps: int = Field(0, ge = 0, le = 1_000_000)
+    weight_decay: float = Field(0.01, ge = 0, le = 10)
+    random_seed: int = Field(3407, ge = 0, le = 2**32 - 1)
     packing: bool = False
     train_on_completions: bool = False
     gradient_checkpointing: Literal["unsloth", "true", "none"] = "unsloth"
@@ -65,9 +70,9 @@ class TrainingConfig(BaseModel):
 class LoraConfig(BaseModel):
     model_config = ConfigDict(extra = "forbid", validate_assignment = True, defer_build = True)
 
-    lora_r: int = 64
-    lora_alpha: int = 16
-    lora_dropout: float = 0.0
+    lora_r: int = Field(64, ge = 1, le = 16_384)
+    lora_alpha: int = Field(16, ge = 1, le = 32_768)
+    lora_dropout: float = Field(0.0, ge = 0, lt = 1)
     target_modules: str = "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj"
     vision_all_linear: bool = False
     use_rslora: bool = False
@@ -119,17 +124,35 @@ class Config(BaseModel):
                     errors.append(f"  - {flag}: {err.get('msg', 'invalid value')}")
         if errors:
             raise ConfigError("\n".join(["Invalid command line options:", *errors]))
+        if kwargs.get("local_dataset") is not None and kwargs.get("dataset") is None:
+            self.data.dataset = None
+        elif kwargs.get("dataset") is not None and kwargs.get("local_dataset") is None:
+            self.data.local_dataset = None
+        # --target-modules beats the config's vision_all_linear unless --vision-all-linear is passed.
+        if (
+            split_target_modules(kwargs.get("target_modules"))
+            and kwargs.get("vision_all_linear") is None
+        ):
+            self.lora.vision_all_linear = False
+
+    def ignored_target_modules(self, use_lora: bool, is_vision: bool) -> list:
+        """The non-default target_modules that vision_all_linear overrides on this run."""
+        if not (use_lora and is_vision and self.lora.vision_all_linear):
+            return []
+        listed = split_target_modules(self.lora.target_modules)
+        default = split_target_modules(LoraConfig.model_fields["target_modules"].default)
+        return [] if listed == default else listed
 
     def model_kwargs(self, use_lora: bool, is_vision: bool) -> dict:
         """Return kwargs for trainer.prepare_model_for_training()."""
-        if use_lora and is_vision:
-            # Vision models expect a string (e.g. "all-linear"); None uses trainer defaults
+        if (
+            use_lora
+            and is_vision
+            and (self.lora.vision_all_linear or "target_modules" not in self.lora.model_fields_set)
+        ):
             target_modules = "all-linear" if self.lora.vision_all_linear else None
         else:
-            parsed = [
-                m.strip() for m in str(self.lora.target_modules).split(",") if m and m.strip()
-            ]
-            target_modules = parsed or None
+            target_modules = split_target_modules(self.lora.target_modules) or None
 
         return {
             "use_lora": use_lora,
@@ -159,6 +182,8 @@ class Config(BaseModel):
             "warmup_steps": self.training.warmup_steps,
             "max_steps": self.training.max_steps,
             "save_steps": self.training.save_steps,
+            # Preserve the CLI's existing unlimited retention.
+            "save_total_limit": 0,
             "weight_decay": self.training.weight_decay,
             "random_seed": self.training.random_seed,
             "packing": self.training.packing,

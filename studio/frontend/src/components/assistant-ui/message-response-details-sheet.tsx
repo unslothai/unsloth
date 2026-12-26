@@ -21,6 +21,8 @@ import {
   formatMcpToolName,
   mcpServerFromProvenance,
   mcpToolFromProvenance,
+  connectionModelLabel,
+  useClaudeAgentModelNames,
 } from "@/features/chat";
 import { FIND_SKIP_ATTRIBUTE } from "@/features/find-in-page";
 import { cn } from "@/lib/utils";
@@ -82,13 +84,26 @@ function formatRate(value: number | undefined): string | null {
   return `${value.toFixed(1)} tok/s`;
 }
 
+function withApprox(prefix: string, value: string | null): string | null {
+  return value == null ? null : `${prefix}${value}`;
+}
+
 function formatDate(value: Date | number | string | undefined): string | null {
   if (value == null) return null;
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return null;
+  // dateStyle/timeStyle "medium" spelled out, since neither can be combined with timeZoneName.
   return new Intl.DateTimeFormat(
     undefined,
-    withTimeFormat({ dateStyle: "medium", timeStyle: "medium" }),
+    withTimeFormat({
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      second: "2-digit",
+      timeZoneName: "short",
+    }),
   ).format(date);
 }
 
@@ -114,6 +129,8 @@ const TOOL_CALL_LABELS: Record<string, string> = {
   generate_video: "Video",
   search_knowledge_base: "Docs",
   render_html: "Canvas",
+  ask_user: "Question",
+  connect_app: "Connect an app",
 };
 
 function uniqueValues(values: string[]): string[] {
@@ -267,6 +284,7 @@ function useResponseModelDisplay() {
   const message = useMessage();
   const models = useChatRuntimeStore((s) => s.models);
   const providers = useExternalProvidersStore((s) => s.providers);
+  const claudeAgentNames = useClaudeAgentModelNames((s) => s.names);
 
   const custom = (
     message.metadata as Record<string, unknown> | undefined
@@ -286,7 +304,14 @@ function useResponseModelDisplay() {
   const modelSummary = models.find(
     (candidate) => candidate.id === recordedModelId,
   );
+  const claudeAgentModel =
+    provider?.providerType === "claude_agent"
+      ? (responseDetails?.responseModelId ?? parsedExternal?.modelId)
+      : undefined;
   const modelLabel =
+    (claudeAgentModel
+      ? connectionModelLabel(provider?.providerType, claudeAgentModel, claudeAgentNames)
+      : undefined) ??
     responseDetails?.modelLabel ??
     responseDetails?.responseModelId ??
     parsedExternal?.modelId ??
@@ -392,6 +417,8 @@ const MessageResponseDetailsSheetContent: FC<{
     (asNumber(serverTimings?.prompt_n) ?? 0) > 1 && (promptRate ?? 0) > 0
       ? promptRate
       : undefined;
+  // Studio-measured provider prompt time is time to first token, network included.
+  const approx = serverTimings?.source === "studio" ? "~" : "";
   const totalTime =
     responseDetails?.durationMs ?? timing?.totalStreamTime ?? undefined;
   const summaryLabel =
@@ -494,7 +521,7 @@ const MessageResponseDetailsSheetContent: FC<{
             />
             <DetailRow
               label="Prompt eval"
-              value={formatMs(asNumber(serverTimings?.prompt_ms))}
+              value={withApprox(approx, formatMs(asNumber(serverTimings?.prompt_ms)))}
               mono
             />
             <DetailRow

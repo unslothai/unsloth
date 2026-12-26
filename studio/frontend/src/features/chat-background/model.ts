@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-// On "all" the sidebar stays solid.
 export const SCOPES = ["newChat", "chats", "all"] as const;
 export type BackgroundScope = (typeof SCOPES)[number];
 export type BackgroundRoute = "newChat" | "chat" | "page";
@@ -52,10 +51,54 @@ export const LENS_SCALE: Record<LensMode, number> = {
 export function sanitizeLens(value: unknown): LensMode {
 	return LENS_MODES.includes(value as LensMode) ? (value as LensMode) : "off";
 }
-// Off draws nothing: without GPU rendering, WebKitGTK repaints each wallpaper copy and its filter on every frame.
+/** Page cards are left out: a grid would clone the wallpaper twice per card. */
+export const LENS_HOSTS = [
+	".unsloth-composer-surface",
+	".unsloth-files-panel",
+	'[data-slot="sidebar-inner"]',
+	"[data-windows-glass-frame]",
+	'[data-slot="chat-settings-panel"]',
+	'[data-slot="sheet-content"]',
+	'[data-slot="dialog-content"]',
+	"[data-chat-model-controls] > .unsloth-model-selector-trigger",
+	'[data-wallpaper-route="page"] .unsloth-model-selector-trigger',
+	"[data-chat-model-controls] > [data-chat-model-notice]",
+	"[data-chat-header-actions] > button",
+	'[data-slot$="menu-content"]',
+	'[data-slot$="menu-sub-content"]',
+	'[data-slot="select-content"]',
+	'[data-slot="combobox-content"]',
+	'[data-slot="popover-content"]',
+	'[data-slot="hover-card-content"]',
+	".menu-soft-surface",
+	".menu-soft-surface-up",
+	".dropdown-surface",
+	".find-bar-surface",
+	".glass-float-surface",
+	'[data-sonner-toast][data-styled="true"]',
+	".toast-surface",
+	".glass-card",
+	'[data-auth-wallpaper] > [data-slot="card"]',
+	".tooltip-compact",
+	".tooltip-rich",
+	"[data-glass-float]",
+	".aui-thread-scroll-to-bottom",
+].join(", ");
+// Off draws nothing: CPU-painted WebKitGTK would repaint each wallpaper copy every frame.
 export function lensDrawn(material: WindowMaterial, lens: LensMode): boolean {
 	return material !== "solid" && lens !== "off";
 }
+/** Slider 0-100; blur fades in up to GLASS_FADE_IN, like --glass-on in index.css. */
+export const GLASS_FADE_IN = 15;
+export function glassStrengthVars(strength: number): { blur: number; opacity: number } {
+	return {
+		blur:
+			(strength <= 50 ? 0.2 + (0.8 * strength) / 50 : 1 + (strength - 50) / 50) *
+			Math.min(1, strength / GLASS_FADE_IN),
+		opacity: strength <= 50 ? 0.35 + (0.65 * strength) / 50 : 1 + (strength - 50) / 50,
+	};
+}
+export const LENS_CLEAR_HOSTS = ".unsloth-composer-surface, .wallpaper-preview-composer";
 export function sanitizeStrength(value: unknown, fallback = 50): number {
 	return typeof value === "number" && Number.isFinite(value)
 		? Math.max(0, Math.min(100, Math.round(value)))
@@ -63,6 +106,20 @@ export function sanitizeStrength(value: unknown, fallback = 50): number {
 }
 export type GlassStrengths = { light: number; dark: number };
 export const DEFAULT_GLASS_STRENGTH: GlassStrengths = { light: 40, dark: 15 };
+export type GlassSettings = {
+	material: WindowMaterial;
+	strength: GlassStrengths;
+	lens: LensMode;
+	menus: boolean;
+	scope: BackgroundScope;
+};
+export const DEFAULT_GLASS: GlassSettings = {
+	material: "solid",
+	strength: DEFAULT_GLASS_STRENGTH,
+	lens: "off",
+	menus: true,
+	scope: "all",
+};
 export function sanitizeStrengths(value: unknown): GlassStrengths {
 	const stored =
 		value && typeof value === "object" ? (value as Partial<GlassStrengths>) : {};
@@ -82,7 +139,6 @@ export function toneOf(values: number[]): ImageTone {
 const clamp = (v: number, lo: number, hi: number) =>
 	Math.max(lo, Math.min(hi, v));
 
-/** Target pane luminance: under ~0.15 in dark mode, over ~0.72 in light mode (muted ink is mid-grey). */
 export function glassReadability(
 	tone: ImageTone,
 	dark: boolean,
@@ -122,7 +178,7 @@ export const DEFAULT_ADJUSTMENTS = {
 	scope: "chats" as BackgroundScope,
 	effect: "None" as BackgroundEffect,
 	visibility: 70,
-	// 0 keeps the readable wash over open conversations; 100 shows the image almost as on a new chat.
+	// 0 keeps the readable wash over chats; 100 is nearly as on a new chat.
 	conversation: 0,
 	blur: 0,
 	fade: true,
@@ -130,7 +186,7 @@ export const DEFAULT_ADJUSTMENTS = {
 	sizing: "cover" as ImageSizing,
 	zoom: 100,
 	position: "50% 50%",
-	// Glass-only, so toggling glass never changes the non-glass look.
+	// Glass-only keys keep the non-glass look unchanged.
 	glassLightVisibility: 70,
 	glassDarkVisibility: 40,
 	glassFade: false,

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused ConvRot rotation and int8 per-row quant (rotq_i8), bit-identical to stock; each device is
-probed first and a miss keeps the stock path; H16 variant not bit-exact;
-UNSLOTH_DIFFUSION_INT8_ROTQUANT=0 disables"""
+"""Fused ConvRot rotation and int8 per-row quant, bit-identical to stock except the H16 variant."""
 
 from __future__ import annotations
 
@@ -12,6 +10,9 @@ import types
 from functools import lru_cache
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
+from .triton_closure_globals import publishes_closure_globals
+from . import diffusion_int8_lora_columns as _lora_columns
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 INT8_ROTQUANT_ENV = "UNSLOTH_DIFFUSION_INT8_ROTQUANT"
 INT8_ROTQUANT_H16_ENV = "UNSLOTH_DIFFUSION_INT8_ROTQUANT_H16"
@@ -21,8 +22,10 @@ _OP_NAMESPACE = "unsloth_studio"
 _ROTQ_OP_NAME = "convrot_act_quant_int8"
 _SWIGLU_OP_NAME = "convrot_swiglu_act_quant_int8"
 _PRODUCER_OP_NAME = "convrot_producer_act_quant_int8"
+_SITU_OP_NAME = "convrot_situ_act_quant_int8"
+_GELU_OP_NAME = "convrot_gelu_act_quant_int8"
 
-# (BLOCK_M group rows, BLOCK_K, num_warps, num_stages) per (major, minor); measured end to end. Absent = stock.
+# (BLOCK_M group rows, BLOCK_K, num_warps, num_stages) per (major, minor); absent = stock unless forced.
 _ROTQ_CONFIG = {
     (8, 0): (128, 32, 8, 3),  # A100
     (8, 9): (128, 32, 8, 3),  # L4
@@ -37,37 +40,44 @@ _ROTQ_K_TILES: dict = {
     for cap in ((8, 0), (8, 9), (12, 0))
 }
 
-# (QMIN, QMAX, DIV, EPS): v1 _int8_symm_per_token_reduced_range_quant, v2 Int8Tensor.from_hp(PerRow, SYMMETRIC).
+# (QMIN, QMAX, DIV, EPS); v1 is torchao's reduced-range quant, v2 is Int8Tensor.from_hp(PerRow).
 _ROTQ_QPARAMS = {
     "v1": (-127.0, 127.0, 127.0, 1e-5),
     "v2": (-128.0, 127.0, 127.5, 1.1920928955078125e-07),
+    # EPS is the clamp floor; DIV is fp32(1 / 127), which ATen's CUDA div_(127.0) multiplies by.
+    "native": (-127.0, 127.0, 0.007874015718698502, 1e-12),
 }
-# device index -> probed rotq tile (None = stock), and the per-K rules whose tile passed the probe there.
+# device index -> probed rotq tile (None = stock)
 _ROTQ_DEVICE: dict = {}
 _ROTQ_DEVICE_K: dict = {}
 _ROTQ_CALLS = [0]
-# Set once a device passed the probe; read by traced forwards (dynamo must not trace into the lru_cache'd registration).
+# Traced forwards read this: dynamo must not trace into the lru_cache'd registration.
 _ROTQ_HANDLE: Any = None
-# device index -> passing rotq_h16 mode ("ieee" / "tf32x3"; falsy = dense rotq_i8) / SwiGLU probe result
+# device index -> passing rotq_h16 mode ("ieee" / "tf32x3"; falsy = dense rotq_i8)
 _H16_DEVICE: dict = {}
 _SWIGLU_DEVICE: dict = {}
 _H16_CALLS = [0]
 _SWIGLU_CALLS = [0]
 _SWIGLU_HANDLE: Any = None
-# device index -> rotq_h16x (producer loads fused in front of the rotation) passed its probe
 _PRODUCER_DEVICE: dict = {}
 _PRODUCER_CALLS = [0]
 _PRODUCER_HANDLE: Any = None
 _PRODUCER_VERDICT_OFF: set = (
     set()
-)  # devices whose last load had the switch off (the probe verdict is kept)
-# 16 group rows per program: fastest (within 2%) on L4; 128 rows overflow 100 KB smem. One masked row per program at
-# K 12288 was 1.2x slower on A100 and spilled on B200.
+)  # devices whose last load had the switch off; the probe verdict is kept
+_SITU_DEVICE: dict = {}
+_SITU_CALLS = [0]
+_SITU_HANDLE: Any = None
+_SITU_OFF: set = set()
+_GELU_DEVICE: dict = {}
+_GELU_CALLS = [0]
+_GELU_HANDLE: Any = None
+_GELU_OFF: set = set()
+# 128 tile rows overflow 100 KB of shared memory.
 _H16_TILE_ROWS = 16
 _H16_WARPS = 4
 _H16_WARPS_TWO_PASS = 8
-# Second stage: tf32x3 (fp32-level error) where fp32 FMA rate is a fraction of tf32 (A100: 1.2x faster); sm89 / sm86 /
-# sm120 run fp32 FMAs at their tf32 rate, so they keep IEEE FMAs.
+# tf32x3 where the fp32 FMA rate is a fraction of tf32; sm86 / sm89 / sm120 keep IEEE FMAs.
 _H16_TF32X3_ARCHS = ((8, 0), (9, 0), (10, 0), (10, 3))
 # max chunks per row to unroll (a longer unrolled row overflows sm100 TMEM)
 _H16_UNROLL_MAX = 4
@@ -83,28 +93,23 @@ def _env_mode(name: str) -> str:
 
 
 def rotquant_enabled() -> bool:
-    """False only under ``UNSLOTH_DIFFUSION_INT8_ROTQUANT=0``."""
     return _env_mode(INT8_ROTQUANT_ENV) != "off"
 
 
 def rotquant_h16_enabled() -> bool:
-    """False only under ``UNSLOTH_DIFFUSION_INT8_ROTQUANT_H16=0`` (the dense, bit-identical ``rotq_i8``)."""
     return _env_mode(INT8_ROTQUANT_H16_ENV) != "off"
 
 
 def rotquant_swiglu_enabled() -> bool:
-    """False only under ``UNSLOTH_DIFFUSION_INT8_ROTQUANT_SWIGLU=0``."""
     return _env_mode(INT8_ROTQUANT_SWIGLU_ENV) != "off"
 
 
 def rotquant_producer_enabled() -> bool:
-    """False only under ``UNSLOTH_DIFFUSION_INT8_ROTQUANT_PRODUCER=0`` (the producer writes bf16, ``rotq_h16`` reads it)."""
     return _env_mode(INT8_ROTQUANT_PRODUCER_ENV) != "off"
 
 
 def rotquant_mode() -> str:
-    """'off', 'force' or 'auto'. The int8 GEMM switch is the master: its ``0`` turns the whole swap off and its ``1``
-    forces this lever too."""
+    """UNSLOTH_DIFFUSION_INT8_GEMM is the master switch: 0 turns this off, 1 forces it unless this is 0."""
     gemm = _env_mode("UNSLOTH_DIFFUSION_INT8_GEMM")
     own = _env_mode(INT8_ROTQUANT_ENV)
     if gemm == "off" or own == "off":
@@ -127,7 +132,6 @@ def rotquant_config(capability: Optional[tuple], mode: Optional[str] = None) -> 
 
 
 def rotq_k_tiles(capability: Optional[tuple]) -> tuple:
-    """This arch's per-K rules, or () (``UNSLOTH_DIFFUSION_INT8_GEMM_TILES=0`` keeps every K on the default tile)."""
     if capability is None or _env_mode("UNSLOTH_DIFFUSION_INT8_GEMM_TILES") == "off":
         return ()
     return tuple(_ROTQ_K_TILES.get((int(capability[0]), int(capability[1])), ()))
@@ -145,7 +149,16 @@ def _triton_ok() -> bool:
         return False
 
 
+def _hip_backend() -> bool:
+    try:
+        import torch
+        return is_rocm_torch(torch)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 @lru_cache(maxsize = 1)
+@publishes_closure_globals
 def _kernels() -> Optional[types.SimpleNamespace]:
     try:
         import triton
@@ -160,10 +173,45 @@ def _kernels() -> Optional[types.SimpleNamespace]:
 
     @triton.jit
     def _swiglu_bf16(g, v):
-        # Inductor's silu(g) * v rounding. ATen's IEEE-divide form matched eager bitwise but was 1.5-2.3x slower on B200.
+        # Matches Inductor's silu(g) * v rounding, not ATen's IEEE-divide form.
         gf = g.to(tl.float32)
         silu = _rbf16(gf * tl.sigmoid(gf))
         return (silu * v.to(tl.float32)).to(tl.bfloat16)
+
+    @triton.jit
+    def _situ_bf16(g, v):
+        # MOSS-Image SiTU-GLU: (4 tanh(g / 4) sigmoid(g)) * (25 tanh(v / 25)) in fp32, one bf16 rounding
+        gf = g.to(tl.float32)
+        vf = v.to(tl.float32)
+        gate = 4.0 * libdevice.tanh(gf / 4.0) * tl.sigmoid(gf)
+        return (gate * (25.0 * libdevice.tanh(vf / 25.0))).to(tl.bfloat16)
+
+    if _hip_backend():
+        # ROCm's libdevice has no *_rn; with fp fusion off at launch the plain ops are the same IEEE ops
+        @triton.jit
+        def _gelu_bf16(g):
+            y = g.to(tl.float32)
+            inner = 0.7978845608028654 * (y + 0.044715 * (y * y * y))
+            return (0.5 * y * (1.0 + libdevice.tanh(inner))).to(tl.bfloat16)
+
+    else:
+
+        @triton.jit
+        def _gelu_bf16(g):
+            # ATen's tanh GELU op for op; *_rn since ptxas FMA-fuses packed f32x2 on sm_100 even with fusion off
+            y = g.to(tl.float32)
+            cube = libdevice.mul_rn(libdevice.mul_rn(y, y), y)
+            inner = libdevice.mul_rn(0.7978845608028654, libdevice.fma_rn(0.044715, cube, y))
+            t = libdevice.add_rn(1.0, libdevice.tanh(inner))
+            # Plain multiplies: libdevice's mul_rn flushes subnormals, while ATen keeps 0.5 * y there.
+            return ((0.5 * y) * t).to(tl.bfloat16)
+
+    @triton.jit
+    def gelu_bf16(x_ptr, o_ptr, N, BLOCK: tl.constexpr):
+        # ``_gelu_bf16`` alone, for the exhaustive bf16 check (``gelu_matches_reference``)
+        offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+        m = offs < N
+        tl.store(o_ptr + offs, _gelu_bf16(tl.load(x_ptr + offs, mask = m, other = 0.0)), mask = m)
 
     @triton.jit(do_not_specialize = ["M"])
     def rotq_i8(
@@ -171,8 +219,13 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         h_ptr,
         q_ptr,
         s_ptr,
+        pa_ptr,
+        pb_ptr,
         M,
         NG,
+        T,
+        stride_pb,
+        stride_pt,
         G: tl.constexpr,  # rotation group width
         BLOCK_M: tl.constexpr,  # group rows per program
         BLOCK_K: tl.constexpr,  # K step inside a group
@@ -183,6 +236,10 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         DIV: tl.constexpr,  # amax divisor (127)
         EPS: tl.constexpr,  # norm epsilon, per model
         FP32_SCALE: tl.constexpr,  # scale kept in fp32 (torchao >= 0.18)
+        NATIVE: tl.constexpr = False,  # NativeWeightOnlyLinear's quant: fp32 s = max(amax, EPS) * DIV, fp32 1 / s
+        PRO: tl.constexpr = 0,  # prologue on the loaded bf16 x: 0 none, 2 RMSNorm (no affine) [+ AdaLN]
+        MOD: tl.constexpr = False,  # PRO 2: x * (1 + pa) + pb, pa / pb rows (row // T, row % T)
+        NORM_EPS: tl.constexpr = 1e-6,  # PRO 2: RMSNorm epsilon
     ):
         # one program = ROWS whole activation rows, so the per-row amax closes inside the tile
         pid = tl.program_id(0)
@@ -193,27 +250,54 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         rg = tl.where(live, row * NG + (t % NG), 0)
         offs_k = tl.arange(0, BLOCK_K)
         offs_n = tl.arange(0, G)
+        j = tl.arange(0, ROWS_P2)
+        sel = lr[:, None] == j[None, :]
         acc = tl.zeros((BLOCK_M, G), dtype = tl.float32)
         a_ptrs = x_ptr + rg[:, None] * G + offs_k[None, :]
         h_ptrs = h_ptr + offs_k[:, None] * G + offs_n[None, :]
+        if PRO == 2:
+            # whole-row sum of squares first (fp32), then rs = rsqrt(mean + eps) per row, back on every group row
+            ss = tl.zeros((BLOCK_M,), dtype = tl.float32)
+            for _k in range(0, G // BLOCK_K):
+                a = tl.load(a_ptrs, mask = live[:, None], other = 0.0).to(tl.float32)
+                ss += tl.sum(a * a, axis = 1)
+                a_ptrs += BLOCK_K
+            a_ptrs -= G
+            rss = tl.sum(tl.where(sel, ss[:, None], 0.0), axis = 0)
+            rs = libdevice.rsqrt(rss / (NG * G) + NORM_EPS)
+            rs_t = tl.max(tl.where(sel, rs[None, :], 0.0), axis = 1)
+            if MOD:
+                pbase = (row // T) * stride_pb + (row % T) * stride_pt + (t % NG) * G
+                p_off = pbase[:, None] + offs_k[None, :]
         for _k in range(0, G // BLOCK_K):
             a = tl.load(a_ptrs, mask = live[:, None], other = 0.0)
+            if PRO == 2:
+                # diffusers RMSNorm (bf16 out), then the block's AdaLN modulation in fp32, one bf16 round
+                a = _rbf16(a.to(tl.float32) * rs_t[:, None])
+                if MOD:
+                    sc = tl.load(pa_ptr + p_off, mask = live[:, None], other = 0.0).to(tl.float32)
+                    sh = tl.load(pb_ptr + p_off, mask = live[:, None], other = 0.0).to(tl.float32)
+                    a = libdevice.fma_rn(a, sc + 1.0, sh)
+                    p_off += BLOCK_K
+                a = a.to(tl.bfloat16)
             acc = tl.dot(a, tl.load(h_ptrs), acc, out_dtype = tl.float32)
             a_ptrs += BLOCK_K
             h_ptrs += BLOCK_K * G
         z = _rbf16(acc)
-        # s = bf16(max(bf16(amax / DIV), EPS)), q = clamp(rint(bf16(z * bf16(1 / s))))
         # FP32_SCALE (torchao >= 0.18 Int8Tensor) keeps the reciprocal and the product in fp32.
-        j = tl.arange(0, ROWS_P2)
-        sel = lr[:, None] == j[None, :]
         amax = tl.max(tl.where(sel, tl.max(tl.abs(z), axis = 1)[:, None], 0.0), axis = 0)
-        s = _rbf16(tl.maximum(_rbf16(libdevice.div_rn(amax, DIV)), EPS))
-        inv = libdevice.div_rn(tl.full((ROWS_P2,), 1.0, tl.float32), s)
-        if not FP32_SCALE:
-            inv = _rbf16(inv)
+        if NATIVE:
+            # As _int_mm_rows on CUDA: DIV is fp32(1 / 127), multiplied as ATen does for a scalar divisor.
+            s = libdevice.mul_rn(tl.maximum(amax, EPS), DIV)
+            inv = libdevice.div_rn(tl.full((ROWS_P2,), 1.0, tl.float32), s)
+        else:
+            s = _rbf16(tl.maximum(_rbf16(libdevice.div_rn(amax, DIV)), EPS))
+            inv = libdevice.div_rn(tl.full((ROWS_P2,), 1.0, tl.float32), s)
+            if not FP32_SCALE:
+                inv = _rbf16(inv)
         inv_t = tl.max(tl.where(sel, inv[None, :], 0.0), axis = 1)
         p = z * inv_t[:, None]
-        if not FP32_SCALE:
+        if not FP32_SCALE and not NATIVE:
             p = _rbf16(p)
         p = libdevice.rint(p)
         p = tl.minimum(tl.maximum(p, QMIN), QMAX)
@@ -255,9 +339,11 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         q_ptr,
         gidx,
         live,
+        row,
         QMIN: tl.constexpr,  # int8 clamp min
         QMAX: tl.constexpr,  # int8 clamp max
         FP32_SCALE: tl.constexpr,  # scale kept in fp32 (torchao >= 0.18)
+        TAIL: tl.constexpr,  # bytes left free after each row of codes (LoRA columns)
     ):
         offs = tl.arange(0, 256)
         p = z * inv_t[:, None]
@@ -265,7 +351,10 @@ def _kernels() -> Optional[types.SimpleNamespace]:
             p = _rbf16(p)
         p = libdevice.rint(p)
         p = tl.minimum(tl.maximum(p, QMIN), QMAX)
-        tl.store(q_ptr + gidx[:, None] * 256 + offs[None, :], p.to(tl.int8), mask = live[:, None])
+        q_ptrs = q_ptr + gidx[:, None] * 256 + offs[None, :]
+        if TAIL > 0:
+            q_ptrs = q_ptrs + tl.where(live, row, 0)[:, None] * TAIL
+        tl.store(q_ptrs, p.to(tl.int8), mask = live[:, None])
 
     @triton.jit
     def _h16_amax_chunk(
@@ -310,11 +399,12 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         QMIN: tl.constexpr,  # int8 clamp min
         QMAX: tl.constexpr,  # int8 clamp max
         FP32_SCALE: tl.constexpr,  # scale kept in fp32 (torchao >= 0.18)
+        TAIL: tl.constexpr,
     ):
         live = row < M
         gidx = tl.where(live, row * NG + c * CG + gl, 0)
         z = _h16_tile(x_ptr, v_ptr, gidx, live, h, h32, ROWS * CG, SWIGLU, TF32X3)
-        _h16_quant_store(z, inv_t, q_ptr, gidx, live, QMIN, QMAX, FP32_SCALE)
+        _h16_quant_store(z, inv_t, q_ptr, gidx, live, row, QMIN, QMAX, FP32_SCALE, TAIL)
 
     @triton.jit(do_not_specialize = ["M"])
     def rotq_h16(
@@ -338,6 +428,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         DIV: tl.constexpr,  # amax divisor (127)
         EPS: tl.constexpr,  # norm epsilon, per model
         FP32_SCALE: tl.constexpr,  # scale kept in fp32 (torchao >= 0.18)
+        TAIL: tl.constexpr = 0,
     ):
         # ONE_PASS: rotate, amax, quantize from registers. Else an amax pass, then recompute + quant (row re-read from L2).
         TM: tl.constexpr = ROWS * CG
@@ -373,7 +464,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
             inv = _rbf16(inv)
         inv_t = tl.reshape(tl.broadcast_to(inv[:, None], (ROWS, CG)), (TM,))
         if ONE_PASS:
-            _h16_quant_store(z, inv_t, q_ptr, gidx, live, QMIN, QMAX, FP32_SCALE)
+            _h16_quant_store(z, inv_t, q_ptr, gidx, live, row, QMIN, QMAX, FP32_SCALE, TAIL)
         elif UNROLL:
             for c in tl.static_range(NCH):
                 _h16_quant_chunk(
@@ -395,6 +486,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
                     QMIN,
                     QMAX,
                     FP32_SCALE,
+                    TAIL,
                 )
         else:
             for c in range(0, NCH):
@@ -417,6 +509,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
                     QMIN,
                     QMAX,
                     FP32_SCALE,
+                    TAIL,
                 )
         srow = pid.to(tl.int64) * ROWS + tl.arange(0, ROWS)
         tl.store(s_ptr + srow, s.to(s_ptr.dtype.element_ty), mask = srow < M)
@@ -438,6 +531,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         sah,
         CAT: tl.constexpr,  # groups below NA come from the attention prefix
         HD: tl.constexpr,  # prefix head width
+        ACT: tl.constexpr,  # 0 SwiGLU, 1 SiTU-GLU, 2 GELU(tanh) of the gate alone (no value load)
     ):
         # bf16 [TM, 256] of the activation the producer would have written: silu(gate) * value, after the prefix
         offs = tl.arange(0, 256)
@@ -451,13 +545,26 @@ def _kernels() -> Optional[types.SimpleNamespace]:
             mlp = live & (grp >= NA)
             mcol = tl.where(mlp, grp - NA, 0)[:, None] * 256 + offs[None, :]
             g = tl.load(g_ptr + row[:, None] * sg + mcol, mask = mlp[:, None], other = 0.0)
-            v = tl.load(v_ptr + row[:, None] * sv + mcol, mask = mlp[:, None], other = 0.0)
-            x = tl.where(pre[:, None], xa, _swiglu_bf16(g, v))
+            if ACT == 2:
+                prod = _gelu_bf16(g)
+            else:
+                v = tl.load(v_ptr + row[:, None] * sv + mcol, mask = mlp[:, None], other = 0.0)
+                if ACT == 1:
+                    prod = _situ_bf16(g, v)
+                else:
+                    prod = _swiglu_bf16(g, v)
+            x = tl.where(pre[:, None], xa, prod)
         else:
             col = grp[:, None] * 256 + offs[None, :]
             g = tl.load(g_ptr + row[:, None] * sg + col, mask = live[:, None], other = 0.0)
-            v = tl.load(v_ptr + row[:, None] * sv + col, mask = live[:, None], other = 0.0)
-            x = _swiglu_bf16(g, v)
+            if ACT == 2:
+                x = _gelu_bf16(g)
+            else:
+                v = tl.load(v_ptr + row[:, None] * sv + col, mask = live[:, None], other = 0.0)
+                if ACT == 1:
+                    x = _situ_bf16(g, v)
+                else:
+                    x = _swiglu_bf16(g, v)
         return x
 
     @triton.jit
@@ -502,11 +609,14 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         CAT: tl.constexpr,
         HD: tl.constexpr,
         TF32X3: tl.constexpr,
+        ACT: tl.constexpr,
     ):
         grp = c * CG + gl
         live = (row < M) & (grp < NG)  # padded one-pass tiles mask the groups past the row
         r = tl.where(live, row, 0)
-        x = _h16x_load(g_ptr, v_ptr, a_ptr, r, grp, live, sg, sv, NA, SEQ, sab, sas, sah, CAT, HD)
+        x = _h16x_load(
+            g_ptr, v_ptr, a_ptr, r, grp, live, sg, sv, NA, SEQ, sab, sas, sah, CAT, HD, ACT
+        )
         return _h16x_rot(x, h, h32, ROWS * CG, TF32X3)
 
     @triton.jit
@@ -534,6 +644,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         CAT: tl.constexpr,
         HD: tl.constexpr,
         TF32X3: tl.constexpr,
+        ACT: tl.constexpr,
     ):
         z = _h16x_chunk(
             c,
@@ -558,6 +669,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
             CAT,
             HD,
             TF32X3,
+            ACT,
         )
         m = tl.where(row < M, tl.max(tl.abs(z), axis = 1), 0.0)
         return tl.maximum(amax, tl.max(tl.reshape(m, (ROWS, CG)), axis = 1))
@@ -591,6 +703,8 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         QMIN: tl.constexpr,
         QMAX: tl.constexpr,
         FP32_SCALE: tl.constexpr,
+        ACT: tl.constexpr,  # 0 SwiGLU, 1 SiTU-GLU
+        TAIL: tl.constexpr,
     ):
         z = _h16x_chunk(
             c,
@@ -615,10 +729,11 @@ def _kernels() -> Optional[types.SimpleNamespace]:
             CAT,
             HD,
             TF32X3,
+            ACT,
         )
         live = (row < M) & (c * CG + gl < NG)
         gidx = tl.where(live, row * NG + c * CG + gl, 0)
-        _h16_quant_store(z, inv_t, q_ptr, gidx, live, QMIN, QMAX, FP32_SCALE)
+        _h16_quant_store(z, inv_t, q_ptr, gidx, live, row, QMIN, QMAX, FP32_SCALE, TAIL)
 
     @triton.jit(do_not_specialize = ["M", "SEQ"])
     def rotq_h16x(
@@ -651,6 +766,8 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         DIV: tl.constexpr,
         EPS: tl.constexpr,
         FP32_SCALE: tl.constexpr,
+        ACT: tl.constexpr,  # 0 SwiGLU, 1 SiTU-GLU
+        TAIL: tl.constexpr = 0,
     ):
         # rotq_h16 with the producer's loads in front: strided SwiGLU halves (and an attention prefix in any layout),
         # so the bf16 activation never reaches HBM. Same rotation, amax and rounding as rotq_h16.
@@ -686,6 +803,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
                 CAT,
                 HD,
                 TF32X3,
+                ACT,
             )
             m = tl.where(row < M, tl.max(tl.abs(z), axis = 1), 0.0)
             amax = tl.max(tl.reshape(m, (ROWS, CG)), axis = 1)
@@ -717,6 +835,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
                         CAT,
                         HD,
                         TF32X3,
+                        ACT,
                     )
             else:
                 for c in range(0, NCH):
@@ -744,6 +863,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
                         CAT,
                         HD,
                         TF32X3,
+                        ACT,
                     )
         s = _rbf16(tl.maximum(_rbf16(libdevice.div_rn(amax, DIV)), EPS))
         inv = libdevice.div_rn(tl.full((ROWS,), 1.0, tl.float32), s)
@@ -753,7 +873,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         if ONE_PASS:
             live = (row < M) & (gl < NG)
             gidx = tl.where(live, row * NG + gl, 0)
-            _h16_quant_store(z, inv_t, q_ptr, gidx, live, QMIN, QMAX, FP32_SCALE)
+            _h16_quant_store(z, inv_t, q_ptr, gidx, live, row, QMIN, QMAX, FP32_SCALE, TAIL)
         elif UNROLL:
             for c in tl.static_range(NCH):
                 _h16x_quant(
@@ -784,6 +904,8 @@ def _kernels() -> Optional[types.SimpleNamespace]:
                     QMIN,
                     QMAX,
                     FP32_SCALE,
+                    ACT,
+                    TAIL,
                 )
         else:
             for c in range(0, NCH):
@@ -815,12 +937,18 @@ def _kernels() -> Optional[types.SimpleNamespace]:
                     QMIN,
                     QMAX,
                     FP32_SCALE,
+                    ACT,
+                    TAIL,
                 )
         srow = pid.to(tl.int64) * ROWS + tl.arange(0, ROWS)
         tl.store(s_ptr + srow, s.to(s_ptr.dtype.element_ty), mask = srow < M)
 
     return types.SimpleNamespace(
-        rotq_i8 = rotq_i8, rotq_h16 = rotq_h16, rotq_h16x = rotq_h16x, triton = triton
+        rotq_i8 = rotq_i8,
+        rotq_h16 = rotq_h16,
+        rotq_h16x = rotq_h16x,
+        gelu_bf16 = gelu_bf16,
+        triton = triton,
     )
 
 
@@ -867,8 +995,22 @@ def act_quant_v1(x2d: Any) -> tuple:
     return q, scale
 
 
+def situ_reference(g2d: Any, v2d: Any) -> Any:
+    """Fp32 math with one bf16 rounding, as Inductor compiles MOSS-Image's pointwise chain."""
+    import torch
+
+    g, v = g2d.float(), v2d.float()
+    return ((4.0 * torch.tanh(g / 4.0) * torch.sigmoid(g)) * (25.0 * torch.tanh(v / 25.0))).to(
+        torch.bfloat16
+    )
+
+
+def gelu_reference(g2d: Any) -> Any:
+    import torch.nn.functional as F
+    return F.gelu(g2d, approximate = "tanh")
+
+
 def swiglu_reference(g2d: Any, v2d: Any) -> Any:
-    """The stock MLP's down-projection input: ``F.silu(gate) * value`` on bf16 (ATen, eager)."""
     import torch.nn.functional as F
     return F.silu(g2d) * v2d
 
@@ -879,8 +1021,7 @@ def rotquant_reference(
     kind: str,
     v2d: Any = None,
 ) -> tuple:
-    """The stock path: ConvRotLinear.forward's rotation (bf16 GEMM), then torchao's activation quant. (int8, scale).
-    ``v2d``: ``x2d`` is a SwiGLU gate and this the value; the rotated activation is ``swiglu_reference``'s product."""
+    """The stock path; with v2d given, x2d is the SwiGLU gate and v2d the value."""
     import torch
     from .diffusion_convrot import build_convrot_hadamard, rotate_convrot_activation
 
@@ -903,11 +1044,22 @@ def rotquant_reference(
 
 
 def _rotq_rows(k: int, group: int, cfg: tuple) -> int:
-    """Whole activation rows per program (0: this K does not fit one tile)."""
+    """0 means this K does not fit one tile."""
     return cfg[0] // (k // group)
 
 
-def _rotq_launch(x2d: Any, group: int, kind: str, cfg: tuple) -> tuple:
+def _rotq_launch(
+    x2d: Any,
+    group: int,
+    kind: str,
+    cfg: tuple,
+    prologue: int = 0,
+    scale: Any = None,
+    shift: Any = None,
+    tokens: int = 1,
+    norm_eps: float = 1e-6,
+) -> tuple:
+    """prologue 2 quantises RMSNorm(x), modulated if scale is given; shift must share scale's strides."""
     import torch
     from .diffusion_convrot import build_convrot_hadamard
 
@@ -919,18 +1071,25 @@ def _rotq_launch(x2d: Any, group: int, kind: str, cfg: tuple) -> tuple:
     qmin, qmax, div, eps = _ROTQ_QPARAMS[kind]
     h = build_convrot_hadamard(group, device = x2d.device, dtype = torch.bfloat16)
     q = torch.empty((m, k), device = x2d.device, dtype = torch.int8)
-    fp32_scale = _rotq_scale_fp32(kind)
+    native = kind == "native"
+    fp32_scale = native or _rotq_scale_fp32(kind)
     s = torch.empty((m,), device = x2d.device, dtype = torch.float32 if fp32_scale else torch.bfloat16)
     if m == 0:
         return q, s
     with torch.cuda.device(x2d.device):
+        mod = prologue == 2 and scale is not None
         kern.rotq_i8[(triton.cdiv(m, rows),)](
             x2d,
             h,
             q,
             s,
+            scale if mod else h,
+            shift if mod else h,
             m,
             k // group,
+            max(1, int(tokens)),
+            (scale.stride(0) if scale.shape[0] > 1 else 0) if mod else 0,
+            (scale.stride(1) if scale.shape[1] > 1 else 0) if mod else 0,
             G = group,
             BLOCK_M = bm,
             BLOCK_K = bk,
@@ -941,6 +1100,10 @@ def _rotq_launch(x2d: Any, group: int, kind: str, cfg: tuple) -> tuple:
             DIV = div,
             EPS = eps,
             FP32_SCALE = fp32_scale,
+            NATIVE = native,
+            PRO = int(prologue),
+            MOD = mod,
+            NORM_EPS = float(norm_eps),
             num_warps = warps,
             num_stages = stages,
             enable_fp_fusion = False,
@@ -949,9 +1112,7 @@ def _rotq_launch(x2d: Any, group: int, kind: str, cfg: tuple) -> tuple:
 
 
 def _h16_plan(ng: int, tile_rows: int = _H16_TILE_ROWS) -> tuple:
-    """(groups per chunk CG, rows per program, chunks, one pass) for a row of ``ng`` 256-wide groups: CG the largest
-    power of two dividing ng (at most tile_rows), so every chunk is full and no lane is masked off on a live row; one
-    pass when CG == ng, else two (amax, then a recompute + quant)."""
+    """CG is the largest power of two dividing ng (at most tile_rows), so live rows have no masked lanes."""
     cg = 1
     while cg * 2 <= tile_rows and ng % (cg * 2) == 0:
         cg *= 2
@@ -966,11 +1127,17 @@ def _h16_launch(
     tile_rows: int = _H16_TILE_ROWS,
     warps: Optional[int] = None,
     tf32x3: Optional[bool] = None,
+    tail: int = 0,
 ) -> tuple:
-    """``rotq_h16`` on a contiguous bf16 ``[M, K]`` (K a multiple of 256): (int8 [M, K], scale [M]). ``v2d``: the
-    SwiGLU value half (``x2d`` the gate)."""
+    """x2d must be contiguous bf16 [M, K], K a multiple of 256; v2d is the SwiGLU value half."""
     import torch
     from .diffusion_convrot import build_convrot_hadamard
+
+    if _H16_DEVICE.get(x2d.device.index) == _SM100_ROTQ:
+        from . import diffusion_int8_sm100 as sm100
+        if sm100.rotq_supported(x2d, v2d):
+            return sm100.rotq(x2d, kind, v2d)
+        return rotquant_reference(x2d, 256, kind, v2d)
 
     kern = _kernels()
     m, k = x2d.shape
@@ -984,7 +1151,7 @@ def _h16_launch(
     h = build_convrot_hadamard(16, device = x2d.device, dtype = torch.bfloat16)
     h32 = build_convrot_hadamard(16, device = x2d.device, dtype = torch.float32)
     fp32_scale = _rotq_scale_fp32(kind)
-    q = torch.empty((m, k), device = x2d.device, dtype = torch.int8)
+    q = torch.empty((m, k + tail), device = x2d.device, dtype = torch.int8)
     s = torch.empty((m,), device = x2d.device, dtype = torch.float32 if fp32_scale else torch.bfloat16)
     if m == 0:
         return q, s
@@ -1010,6 +1177,7 @@ def _h16_launch(
             DIV = div,
             EPS = eps,
             FP32_SCALE = fp32_scale,
+            TAIL = int(tail),
             num_warps = warps,
             num_stages = 1,
             enable_fp_fusion = False,
@@ -1017,7 +1185,7 @@ def _h16_launch(
     return q, s
 
 
-# Per-(major, minor) warps and padded one-pass cap from a Colab sweep (A100: 557 vs 601 us two-pass at 4608 x 12288).
+# Warps and padded one-pass cap from a Colab sweep (A100: 557 vs 601 us two-pass at 4608 x 12288).
 _H16X_WARPS = {(8, 0): (8, 4), (8, 9): (4, 4)}
 _H16X_PAD_CAT = {(8, 0): 64}
 
@@ -1046,8 +1214,7 @@ def _h16x_warps(cap: Optional[tuple], cat: bool, one: bool, tm: int) -> int:
 
 
 def _prefix_layout(prefix: Any) -> Optional[tuple]:
-    """(B, S, A, sab, sas, sah, HD) of an attention output ``[B, S, H, D]`` (any strides, unit last stride) or a 2D
-    ``[M, A]`` prefix, else None."""
+    """(B, S, A, sab, sas, sah, HD) of a [B, S, H, D] attention output or 2D [M, A] prefix, else None."""
     if prefix.stride(-1) != 1:
         return None
     if prefix.dim() == 4:
@@ -1061,8 +1228,6 @@ def _prefix_layout(prefix: Any) -> Optional[tuple]:
 
 
 def producer_layout_ok(prefix: Any, gate: Any, value: Any) -> bool:
-    """``rotq_h16x`` reads this producer as is: bf16 CUDA, gate / value ``[M, F]`` with unit last stride, F and the
-    prefix width multiples of 256, the prefix's rows matching."""
     import torch
 
     if (
@@ -1088,11 +1253,19 @@ def producer_layout_ok(prefix: Any, gate: Any, value: Any) -> bool:
     )
 
 
-def producer_reference(prefix: Any, gate: Any, value: Any) -> Any:
-    """The bf16 activation the stock producer writes: ``cat([prefix.flatten, silu(gate) * value], -1)``."""
+def producer_reference(
+    prefix: Any,
+    gate: Any,
+    value: Any,
+    act: int = 0,
+) -> Any:
+    """act 0 is SwiGLU, 1 is SiTU-GLU, 2 is GELU(tanh) of gate with value unused."""
     import torch
 
-    prod = swiglu_reference(gate, value)
+    if act == 2:
+        prod = gelu_reference(gate)
+    else:
+        prod = situ_reference(gate, value) if act == 1 else swiglu_reference(gate, value)
     if prefix is None:
         return prod
     return torch.cat([prefix.reshape(gate.shape[0], -1), prod], dim = -1)
@@ -1107,9 +1280,10 @@ def _h16x_launch(
     tf32x3: Optional[bool] = None,
     warps: Optional[int] = None,
     pad: Optional[bool] = None,
+    act: int = 0,
+    tail: int = 0,
 ) -> tuple:
-    """``rotq_h16x`` on a producer accepted by ``producer_layout_ok``: (int8 [M, K], scale [M]). Strides stay
-    specialized (multiple-of-16 hints keep the loads vectorized); only M and the sequence length are not."""
+    """Needs producer_layout_ok; strides stay specialized, as multiple-of-16 hints keep the loads vectorized."""
     import torch
     from .diffusion_convrot import build_convrot_hadamard
 
@@ -1138,7 +1312,7 @@ def _h16x_launch(
     h = build_convrot_hadamard(16, device = gate.device, dtype = torch.bfloat16)
     h32 = build_convrot_hadamard(16, device = gate.device, dtype = torch.float32)
     fp32_scale = _rotq_scale_fp32(kind)
-    q = torch.empty((m, k), device = gate.device, dtype = torch.int8)
+    q = torch.empty((m, k + tail), device = gate.device, dtype = torch.int8)
     s = torch.empty((m,), device = gate.device, dtype = torch.float32 if fp32_scale else torch.bfloat16)
     if m == 0:
         return q, s
@@ -1173,6 +1347,8 @@ def _h16x_launch(
             DIV = div,
             EPS = eps,
             FP32_SCALE = fp32_scale,
+            ACT = int(act),
+            TAIL = int(tail),
             num_warps = warps,
             num_stages = 1,
             enable_fp_fusion = False,
@@ -1181,7 +1357,6 @@ def _h16x_launch(
 
 
 def rotquant_supported(x2d: Any, group: int, cfg: Optional[tuple]) -> bool:
-    """Shape / dtype / device / group gate of the fused kernel (anything else keeps the stock rotation + quant)."""
     import torch
 
     if (
@@ -1201,7 +1376,6 @@ def rotq_tile_for(
     k: int,
     group: int = 256,
 ) -> Optional[tuple]:
-    """The probed tile this device quantizes a K-wide activation with: a per-K rule, else the arch default."""
     cfg = _ROTQ_DEVICE.get(index)
     if cfg is None:
         return None
@@ -1216,9 +1390,7 @@ def _h16_ok(
     group: int,
     v2d: Any = None,
 ) -> bool:
-    """``rotq_h16`` covers this call: its probe passed on the device (and the SwiGLU one for a gate / value pair)."""
     import torch
-
     index = x2d.device.index
     return (
         bool(_H16_DEVICE.get(index))
@@ -1232,14 +1404,32 @@ def _h16_ok(
     )
 
 
+def _is_oom(exc: BaseException) -> bool:
+    try:
+        import torch
+        named = tuple(
+            t
+            for t in (
+                getattr(torch, "OutOfMemoryError", None),
+                getattr(torch.cuda, "OutOfMemoryError", None),
+            )
+            if isinstance(t, type)
+        )
+        if named and isinstance(exc, named):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return "out of memory" in str(exc).lower()
+
+
 def _rotq_run(
     x2d: Any,
     group: int,
     v2: bool,
     v2d: Any = None,
+    tail: int = 0,
 ) -> tuple:
-    """Op body: ``rotq_h16`` where it passed its probe, else the probed dense tile for this device and K, else the stock
-    rotation + quant. ``v2d``: ``x2d`` is a SwiGLU gate and this its value half."""
+    """Only rotq_h16 leaves the tail bytes free."""
     _ROTQ_CALLS[0] += 1
     kind = "v2" if v2 else "v1"
     x2d = x2d if x2d.is_contiguous() else x2d.contiguous()
@@ -1250,8 +1440,10 @@ def _rotq_run(
     if _h16_ok(x2d, group, v2d):
         try:
             _H16_CALLS[0] += 1
-            return _h16_launch(x2d, kind, v2d)
-        except Exception:  # noqa: BLE001 - a failed launch keeps the dense kernel / stock math
+            return _h16_launch(x2d, kind, v2d, **({"tail": tail} if tail else {}))
+        except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                raise
             _H16_DEVICE[index] = False
     if v2d is not None:  # no dense SwiGLU kernel: the stock product, rotation and quant
         return rotquant_reference(x2d, group, kind, v2d)
@@ -1259,7 +1451,9 @@ def _rotq_run(
     if rotquant_supported(x2d, group, cfg):
         try:
             return _rotq_launch(x2d, group, kind, cfg)
-        except Exception:  # noqa: BLE001 - a failed launch keeps the stock math
+        except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                raise
             if cfg != _ROTQ_DEVICE.get(index) and _ROTQ_DEVICE_K.get(index):
                 _ROTQ_DEVICE_K[index] = ()  # drop the per-K tiles, keep the probed default
                 return _rotq_run(x2d, group, v2)
@@ -1280,8 +1474,7 @@ def _fake_quant(x: Any, v2: bool) -> tuple:
 
 @lru_cache(maxsize = 1)
 def _swiglu_op() -> Any:
-    """``unsloth_studio::convrot_swiglu_act_quant_int8(gate, value, group, v2)``: the rotated, quantized
-    ``silu(gate) * value`` (opaque to Inductor), or None."""
+    """Rotated, quantized ``silu(gate) * value`` as one op opaque to Inductor, or None."""
     try:
         import torch
     except Exception:  # noqa: BLE001
@@ -1310,23 +1503,35 @@ def _swiglu_op() -> Any:
     return getattr(getattr(torch.ops, _OP_NAMESPACE), _SWIGLU_OP_NAME)
 
 
-def _producer_run(prefix: Any, gate: Any, value: Any, group: int, v2: bool) -> tuple:
-    """Op body: ``rotq_h16x`` where it passed its probe, else the stock product (and concat), rotation and quant."""
-    _PRODUCER_CALLS[0] += 1
+def _producer_run(
+    prefix: Any,
+    gate: Any,
+    value: Any,
+    group: int,
+    v2: bool,
+    act: int = 0,
+    tail: int = 0,
+) -> tuple:
     kind = "v2" if v2 else "v1"
     index = gate.device.index
-    if group == 256 and _PRODUCER_DEVICE.get(index) and producer_layout_ok(prefix, gate, value):
+    verdicts = (_PRODUCER_DEVICE, _SITU_DEVICE, _GELU_DEVICE)[act]
+    (_PRODUCER_CALLS, _SITU_CALLS, _GELU_CALLS)[act][0] += 1
+    if group == 256 and verdicts.get(index) and producer_layout_ok(prefix, gate, value):
         try:
-            return _h16x_launch(prefix, gate, value, kind)
-        except Exception:  # noqa: BLE001 - a failed launch keeps the stock math
-            _PRODUCER_DEVICE[index] = False
-    return rotquant_reference(producer_reference(prefix, gate, value).contiguous(), group, kind)
+            extra = {"tail": tail} if tail else {}
+            return _h16x_launch(prefix, gate, value, kind, act = act, **extra)
+        except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                raise
+            verdicts[index] = False
+    return rotquant_reference(
+        producer_reference(prefix, gate, value, act).contiguous(), group, kind
+    )
 
 
 @lru_cache(maxsize = 1)
 def _producer_op() -> Any:
-    """``unsloth_studio::convrot_producer_act_quant_int8(prefix?, gate, value, group, v2)``: the rotated, quantized
-    ``cat([prefix, silu(gate) * value])`` read straight from the producer's buffers (opaque to Inductor), or None."""
+    """Rotated, quantized ``cat([prefix, silu(gate) * value])`` as one op opaque to Inductor, or None."""
     try:
         import torch
     except Exception:  # noqa: BLE001
@@ -1369,8 +1574,90 @@ def _producer_op() -> Any:
 
 
 @lru_cache(maxsize = 1)
+def _situ_op() -> Any:
+    """Rotated, quantized SiTU-GLU product as one op opaque to Inductor, or None."""
+    try:
+        import torch
+    except Exception:  # noqa: BLE001
+        return None
+    ns = getattr(torch.ops, _OP_NAMESPACE, None)
+    if ns is not None and hasattr(ns, _SITU_OP_NAME):
+        return getattr(ns, _SITU_OP_NAME)
+    custom_op = getattr(getattr(torch, "library", None), "custom_op", None)
+    if custom_op is None:
+        return None
+    try:
+
+        @custom_op(
+            f"{_OP_NAMESPACE}::{_SITU_OP_NAME}",
+            mutates_args = (),
+            schema = "(Tensor gate, Tensor value, int group, bool v2) -> (Tensor, Tensor)",
+        )
+        def _convrot_situ_act_quant_int8(gate, value, group, v2):
+            return _producer_run(None, gate, value, group, v2, 1)
+
+        @_convrot_situ_act_quant_int8.register_fake
+        def _(gate, value, group, v2):
+            return (
+                gate.new_empty(gate.shape, dtype = torch.int8),
+                gate.new_empty(
+                    (gate.shape[0],),
+                    dtype = torch.float32
+                    if _rotq_scale_fp32("v2" if v2 else "v1")
+                    else torch.bfloat16,
+                ),
+            )
+    except Exception:  # noqa: BLE001
+        return None
+    return getattr(getattr(torch.ops, _OP_NAMESPACE), _SITU_OP_NAME)
+
+
+@lru_cache(maxsize = 1)
+def _gelu_op() -> Any:
+    """Rotated, quantized ``cat([prefix, gelu_tanh(gate)])`` as one op opaque to Inductor, or None."""
+    try:
+        import torch
+    except Exception:  # noqa: BLE001
+        return None
+    ns = getattr(torch.ops, _OP_NAMESPACE, None)
+    if ns is not None and hasattr(ns, _GELU_OP_NAME):
+        return getattr(ns, _GELU_OP_NAME)
+    custom_op = getattr(getattr(torch, "library", None), "custom_op", None)
+    if custom_op is None:
+        return None
+    try:
+
+        @custom_op(
+            f"{_OP_NAMESPACE}::{_GELU_OP_NAME}",
+            mutates_args = (),
+            schema = "(Tensor? prefix, Tensor gate, int group, bool v2) -> (Tensor, Tensor)",
+        )
+        def _convrot_gelu_act_quant_int8(prefix, gate, group, v2):
+            return _producer_run(prefix, gate, gate, group, v2, 2)
+
+        @_convrot_gelu_act_quant_int8.register_fake
+        def _fake_convrot_gelu_act_quant_int8(prefix, gate, group, v2):
+            k = gate.shape[1]
+            if prefix is not None:
+                k = k + (
+                    prefix.shape[-2] * prefix.shape[-1] if prefix.dim() == 4 else prefix.shape[-1]
+                )
+            return (
+                gate.new_empty((gate.shape[0], k), dtype = torch.int8),
+                gate.new_empty(
+                    (gate.shape[0],),
+                    dtype = torch.float32
+                    if _rotq_scale_fp32("v2" if v2 else "v1")
+                    else torch.bfloat16,
+                ),
+            )
+    except Exception:  # noqa: BLE001
+        return None
+    return getattr(getattr(torch.ops, _OP_NAMESPACE), _GELU_OP_NAME)
+
+
+@lru_cache(maxsize = 1)
 def _rotq_op() -> Any:
-    """``unsloth_studio::convrot_act_quant_int8`` (opaque to Inductor, allocation only), or None."""
     try:
         import torch
     except Exception:  # noqa: BLE001
@@ -1400,9 +1687,7 @@ def _rotq_op() -> Any:
 
 
 def rotquant_device_config(index: int) -> Optional[tuple]:
-    """Once per device: arch gate, then bit-exact codes and scales vs the stock path (v1, v2, outliers, zero row, ragged
-    M). None = stock. A passing device also publishes the op handle the traced forwards call, and probes ``rotq_h16``
-    (tolerance, ``_h16_probe``) and the SwiGLU prologue on top of whichever rotation kernel will run."""
+    """None means the stock path; a pass needs bit-exact codes and scales and publishes the traced op handle."""
     global _ROTQ_HANDLE, _SWIGLU_HANDLE
     if index in _ROTQ_DEVICE:
         return _ROTQ_DEVICE[index]
@@ -1468,10 +1753,9 @@ def rotquant_device_config(index: int) -> Optional[tuple]:
     return cfg
 
 
-# Probes cost ~50 s per process on an L4, so passing verdicts persist per card + toolchain fingerprint (+ this file and
-# diffusion_convrot.py); failures are never stored (may be transient). UNSLOTH_DIFFUSION_PROBE_CACHE=0 disables.
+# Failed rotation probes are not persisted: a failure may be transient.
 _VERDICT_FILE = "diffusion_convrot_probe.json"
-_VERDICT_SOURCES = ("diffusion_convrot_quant.py", "diffusion_convrot.py")
+_VERDICT_SOURCES = ("diffusion_convrot_quant.py", "diffusion_convrot.py", "diffusion_int8_fused.py")
 _VERDICT_MAX = 32
 
 
@@ -1492,7 +1776,7 @@ def _verdict_sources() -> str:
 
 
 def _verdict_slot(index: int) -> Optional[tuple]:
-    """(cache file, key, fingerprint) for card ``index``, or None (cache off / unidentifiable card)."""
+    """(cache file, key, fingerprint), or None when the cache is off or the card is unidentifiable."""
     try:
         import hashlib
         import json
@@ -1512,6 +1796,15 @@ def _verdict_slot(index: int) -> Optional[tuple]:
         return None
 
 
+def verdict_file_present() -> bool:
+    try:
+        from . import diffusion_probe_cache as pc
+        path = pc._cache_file() if pc.enabled() else None
+        return path is not None and path.with_name(_VERDICT_FILE).is_file()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _verdict_read(path: Any) -> dict:
     import json
     try:
@@ -1521,22 +1814,32 @@ def _verdict_read(path: Any) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _verdict_load(index: int) -> Optional[dict]:
+def _verdict_entry(index: int) -> dict:
     slot = _verdict_slot(index)
     if slot is None:
-        return None
+        return {}
     path, key, fp = slot
     entry = _verdict_read(path).get(key)
     if not isinstance(entry, dict) or entry.get("fingerprint") != fp:
-        return None
+        return {}
     v = entry.get("verdicts")
-    if not isinstance(v, dict) or not isinstance(v.get("cfg"), list) or len(v["cfg"]) != 4:
+    return v if isinstance(v, dict) else {}
+
+
+def _verdict_load(index: int) -> Optional[dict]:
+    v = _verdict_entry(index)
+    if not isinstance(v.get("cfg"), list) or len(v["cfg"]) != 4:
         return None
     return v
 
 
+def _unlisted_verdict(index: int) -> Optional[dict]:
+    """Unlisted cards have no ``cfg``, so ``_verdict_load`` misses them."""
+    v = _verdict_entry(index)
+    return v if v.get("unlisted_h16") in ("ieee", "tf32x3") else None
+
+
 def _verdict_store(index: int, update: dict) -> None:
-    """Merge ``update`` into card ``index``'s entry (best effort, atomic replace)."""
     slot = _verdict_slot(index)
     if slot is None:
         return
@@ -1564,8 +1867,7 @@ def _verdict_store(index: int, update: dict) -> None:
 
 
 def _adopt_verdict(index: int, v: dict) -> Optional[tuple]:
-    """Install a persisted verdict as ``rotquant_device_config`` would after probing (the switches are part of the
-    key, so the stored verdict already reflects them)."""
+    """The switches are part of the cache key, so the stored verdict already reflects them."""
     global _ROTQ_HANDLE, _SWIGLU_HANDLE
     cfg = tuple(int(x) for x in v["cfg"])
     rules = tuple(
@@ -1579,15 +1881,17 @@ def _adopt_verdict(index: int, v: dict) -> Optional[tuple]:
     _SWIGLU_DEVICE[index] = sw
     if isinstance(v.get("producer"), bool) and h16:
         _PRODUCER_DEVICE[index] = v["producer"]
+    if isinstance(v.get("gelu"), bool) and h16:
+        _GELU_DEVICE[index] = v["gelu"]
     _ROTQ_HANDLE = _rotq_op()
     if sw:
         _SWIGLU_HANDLE = _swiglu_op()
     return cfg
 
 
-# (M, K): ragged M, one-group rows, 21 groups (a ragged row count per tile), 56 and 128 groups (two rows / one row).
+# (M, K): ragged M, one-group rows, 21 groups (ragged rows per tile), 56 / 128 groups (two rows / one row).
 _ROTQ_PROBE_SHAPES = ((257, 256 * 3), (33, 256 * 21), (130, 256 * 56), (17, 256 * 128))
-# rotq_h16: the dense shapes and long rows (two-pass) plus 16 and 4 groups (K 4096 / 1024: the one-pass branch)
+# Adds long rows (two-pass) and 16 / 4 groups (K 4096 / 1024: the one-pass branch).
 _H16_PROBE_SHAPES = _ROTQ_PROBE_SHAPES + (
     (19, 256 * 48),
     (5, 256 * 160),
@@ -1635,8 +1939,7 @@ def _probe_input(m: int, k: int, g: Any) -> Any:
 
 
 def codes_close(q: Any, s: Any, rq: Any, rs: Any) -> bool:
-    """``rotq_h16`` vs stock codes: every code within two steps (v1's bf16 ``z / s`` has step 0.5 near 127); <= 1 in
-    10^4 codes (and 8) off on scale-matched rows; <= 1% of rows (and 1) one bf16 step off in scale."""
+    """Codes may differ by at most two steps: v1's bf16 ``z / s`` has step 0.5 near 127."""
     import torch
 
     if q.shape != rq.shape or q.dtype != rq.dtype or s.shape != rs.shape or s.dtype != rs.dtype:
@@ -1659,8 +1962,7 @@ def codes_close(q: Any, s: Any, rq: Any, rs: Any) -> bool:
 
 
 def _h16_probe(index: int) -> Any:
-    """``rotq_h16`` vs the stock rotation + quant on the dense probe's shapes and a long row (``codes_close``): the
-    second-stage mode that passed ("tf32x3" first on ``_H16_TF32X3_ARCHS``, else "ieee"), or False."""
+    """Returns the second-stage mode that passed ("tf32x3" or "ieee"), or False."""
     import torch
 
     dev = torch.device("cuda", index)
@@ -1691,8 +1993,6 @@ def _h16_probe(index: int) -> Any:
 
 
 def _swiglu_probe(index: int) -> bool:
-    """``rotq_h16``'s SwiGLU prologue vs ``silu(gate) * value`` (ATen, eager) then the stock rotation + quant:
-    ``codes_close``. Gates span SiLU's saturated tails, zero and tiny magnitudes."""
     import torch
 
     dev = torch.device("cuda", index)
@@ -1744,8 +2044,6 @@ def _producer_probe_inputs(m: int, pre: Optional[tuple], f: int, g: Any, dev: An
 
 
 def _producer_probe(index: int) -> bool:
-    """``rotq_h16x`` vs the stock producer (``producer_reference``: ATen SiLU product, concat) then the stock rotation +
-    quant: ``codes_close`` on every probe shape, v1 and v2."""
     import torch
 
     dev = torch.device("cuda", index)
@@ -1765,15 +2063,20 @@ def _producer_probe(index: int) -> bool:
 
         synchronize_outside_capture(dev)
         return True
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        if _is_oom(exc):
+            raise
         return False
 
 
 def _arm_producer(index: int) -> bool:
-    """Per load, outside any trace, after ``rotq_h16`` was armed on the device: the producer variant's probe (once per
-    device); publishes its op handle. The switch is read here, so it acts without a restart."""
+    """Call per load, outside any trace, after ``rotq_h16`` is armed; probes once per device."""
     global _PRODUCER_HANDLE
-    if not rotquant_producer_enabled() or not _H16_DEVICE.get(index):
+    if (
+        not rotquant_producer_enabled()
+        or not _H16_DEVICE.get(index)
+        or _H16_DEVICE.get(index) == _SM100_ROTQ
+    ):
         _PRODUCER_VERDICT_OFF.add(index)
         return False
     _PRODUCER_VERDICT_OFF.discard(index)
@@ -1781,18 +2084,471 @@ def _arm_producer(index: int) -> bool:
         ok = False
         try:
             ok = _producer_op() is not None and _producer_probe(index)
-        except Exception:  # noqa: BLE001 - the stock producer stays
+        except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                return False  # not a verdict: not cached, so the next call probes again
             ok = False
         _PRODUCER_DEVICE[index] = ok
-        if ok and _ROTQ_DEVICE.get(index) is not None:
+        if ok and (_ROTQ_DEVICE.get(index) is not None or _unlisted_verdict(index)):
             _verdict_store(index, {"producer": True})
     if _PRODUCER_DEVICE[index]:
         _PRODUCER_HANDLE = _producer_op()
     return bool(_PRODUCER_DEVICE[index])
 
 
+# Triton compiles release the GIL, so a thread pool warms the probe kernels; warm outputs are discarded.
+PROBE_PREWARM_ENV = "UNSLOTH_DIFFUSION_PROBE_PREWARM"
+PROBE_PREWARM_UNLISTED_ENV = "UNSLOTH_DIFFUSION_PROBE_PREWARM_UNLISTED"
+_PREWARM_MAX_WORKERS = 8
+PREWARM_COUNTS: dict = {}
+
+
+def probe_prewarm_enabled() -> bool:
+    return _env_mode(PROBE_PREWARM_ENV) != "off"
+
+
+def rotq_probes_pending(index: int) -> bool:
+    return (
+        index not in _ROTQ_DEVICE
+        and _verdict_load(index) is None
+        and _unlisted_verdict(index) is None
+    )
+
+
+def producer_probe_pending(index: int) -> bool:
+    if index in _PRODUCER_DEVICE:
+        return False
+    stored = _verdict_load(index) or _unlisted_verdict(index)
+    return not (isinstance(stored, dict) and isinstance(stored.get("producer"), bool))
+
+
+def _warm_input(
+    m: int,
+    k: int,
+    dev: Any,
+    seed: int = 0,
+) -> Any:
+    """Uses its own seeded generator: the warm-up must not advance the global RNG that user renders draw from."""
+    import torch
+
+    g = torch.Generator(device = dev)
+    g.manual_seed(seed)
+    return (
+        torch.randn(m, k, device = dev, dtype = torch.float32, generator = g).mul_(0.5).to(torch.bfloat16)
+    )
+
+
+def _warm_rotq(dev: Any, m: int, k: int, kind: str, cfg: tuple) -> None:
+    _rotq_launch(_warm_input(m, k, dev), 256, kind, cfg)
+
+
+def _warm_h16(dev: Any, m: int, k: int, kind: str, tf32x3: bool, swiglu: bool) -> None:
+    x = _warm_input(m, k, dev)
+    _h16_launch(x, kind, _warm_input(m, k, dev, seed = 1) if swiglu else None, tf32x3 = tf32x3)
+
+
+def _warm_producer(dev: Any, m: int, pre: Optional[tuple], f: int, kind: str, tf32x3: bool) -> None:
+    import torch
+    prefix, gate, value = _producer_probe_inputs(
+        m, pre, f, torch.Generator(device = "cpu").manual_seed(5), dev
+    )
+    _h16x_launch(prefix, gate, value, kind, tf32x3 = tf32x3)
+
+
+def _warm_gelu(dev: Any, m: int, pre: Optional[tuple], f: int, kind: str, tf32x3: bool) -> None:
+    import torch
+    prefix, gate, _value = _producer_probe_inputs(
+        m, pre, f, torch.Generator(device = "cpu").manual_seed(8), dev
+    )
+    _h16x_launch(prefix, gate, gate, kind, tf32x3 = tf32x3, act = 2)
+
+
+def _warm_gelu_exhaustive(dev: Any) -> None:
+    k = _kernels()
+    x = _warm_input(1, 1024, dev).reshape(-1)
+    k.gelu_bf16[(1,)](x, x.clone(), x.numel(), BLOCK = 1024, num_warps = 4, enable_fp_fusion = False)
+
+
+def _unlisted_warm_wanted(cap: tuple) -> bool:
+    """sm_100 is excluded because sm100_arm serves it; sm_103 takes the unlisted route."""
+    if _env_mode(PROBE_PREWARM_UNLISTED_ENV) == "off":
+        return False
+    from .diffusion_int8_sm100 import arch_ok as sm100_arch
+
+    if sm100_arch(cap):
+        return False
+    return rotquant_config(cap) is None and unlisted_wanted(cap)
+
+
+def probe_warm_jobs(
+    index: int,
+    *,
+    rotq: bool = True,
+    producer: bool = False,
+    gelu: bool = False,
+) -> list:
+    """The launches must match the cold probes' shapes, kinds and layouts."""
+    from functools import partial
+
+    import torch
+
+    if not (
+        torch.cuda.is_available()
+        and not is_rocm_torch(torch)
+        and _triton_ok()
+        and _kernels() is not None
+    ):
+        return []
+    cap = tuple(torch.cuda.get_device_capability(index))
+    dev = torch.device("cuda", index)
+    tf32x3 = cap in _H16_TF32X3_ARCHS  # "tf32x3" is tried first there, else "ieee" only
+    kinds = ("v1", "v2")
+    jobs: list = []
+    want = rotquant_config(cap)
+    unlisted = want is None and _unlisted_warm_wanted(cap)
+    if rotq and want is not None and _rotq_op() is not None:
+        cfgs: list = []
+        for cfg in (want, _ROTQ_FALLBACK, *(rule[2] for rule in rotq_k_tiles(cap))):
+            if cfg not in cfgs:
+                cfgs.append(cfg)
+        for cfg in cfgs:
+            for m, k in _ROTQ_PROBE_SHAPES:
+                if _rotq_rows(k, 256, cfg) >= 1:
+                    jobs += [partial(_warm_rotq, dev, m, k, kind, cfg) for kind in kinds]
+    if (
+        rotq
+        and (want is not None or unlisted)
+        and _rotq_op() is not None
+        and rotquant_h16_enabled()
+    ):
+        for m, k in _H16_PROBE_SHAPES:
+            jobs += [partial(_warm_h16, dev, m, k, kind, tf32x3, False) for kind in kinds]
+        if rotquant_swiglu_enabled() and _swiglu_op() is not None:
+            for m, k in _SWIGLU_PROBE_SHAPES:
+                jobs += [partial(_warm_h16, dev, m, k, kind, tf32x3, True) for kind in kinds]
+    if (
+        producer
+        and (want is not None or unlisted)
+        and rotquant_h16_enabled()
+        and rotquant_producer_enabled()
+        and _producer_op() is not None
+    ):
+        for m, pre, f in _PRODUCER_PROBE_SHAPES:
+            jobs += [partial(_warm_producer, dev, m, pre, f, kind, tf32x3) for kind in kinds]
+    if (
+        gelu
+        and want is not None
+        and rotquant_h16_enabled()
+        and rotquant_producer_enabled()
+        and gelu_arch_ok(cap)
+        and _gelu_op() is not None
+    ):
+        jobs.append(partial(_warm_gelu_exhaustive, dev))
+        for m, pre, f in _GELU_PROBE_SHAPES:
+            jobs += [partial(_warm_gelu, dev, m, pre, f, kind, tf32x3) for kind in kinds]
+    return jobs
+
+
+def prewarm_probe_kernels(
+    index: int,
+    *,
+    rotq: bool = True,
+    producer: bool = False,
+    extra: tuple = (),
+    logger: Any = None,
+    gelu: bool = False,
+) -> int:
+    """Runs the warm-up launches on a thread pool and returns how many ran; never raises."""
+    if not probe_prewarm_enabled():
+        return 0
+    try:
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        import torch
+
+        if torch.cuda.is_current_stream_capturing() or _thread_compiling():
+            return 0
+        more = {"gelu": True} if gelu else {}
+        jobs = list(extra) + probe_warm_jobs(index, rotq = rotq, producer = producer, **more)
+        if not jobs:
+            return 0
+        # Even one job runs here: it compiles beside the load rather than on the load thread.
+        workers = max(1, min(_PREWARM_MAX_WORKERS, os.cpu_count() or 1, len(jobs)))
+        t0 = time.perf_counter()
+
+        def run(job: Any) -> bool:
+            try:
+                with torch.cuda.device(index):
+                    job()
+                return True
+            except Exception:  # noqa: BLE001 - the serial probe decides; a warm launch only fills the cache
+                return False
+
+        with ThreadPoolExecutor(
+            max_workers = workers, thread_name_prefix = "unsloth-probe-prewarm"
+        ) as pool:
+            ran = sum(pool.map(run, jobs))
+        from .diffusion_cuda_graph import synchronize_outside_capture
+
+        synchronize_outside_capture(torch.device("cuda", index))
+        PREWARM_COUNTS[index] = PREWARM_COUNTS.get(index, 0) + ran
+        if logger is not None:
+            logger.info(
+                "diffusion.int8_gemm: compiled %d of %d probe kernels on cuda:%d in %.1f s on %d threads ahead of "
+                "the probes (%s=0 turns this off)",
+                ran,
+                len(jobs),
+                index,
+                time.perf_counter() - t0,
+                workers,
+                PROBE_PREWARM_ENV,
+            )
+        return ran
+    except Exception as exc:  # noqa: BLE001 - a cache warm-up never fails a load
+        if logger is not None:
+            logger.info(
+                "diffusion.int8_gemm: probe prewarm skipped (%s: %s)", type(exc).__name__, exc
+            )
+        return 0
+
+
+_SITU_PROBE_SHAPES = ((65, 256 * 4), (130, 256 * 32))
+# Cards where fused SiTU-GLU was faster; others need UNSLOTH_DIFFUSION_MOSS_SITU_FUSED=1 and a passing probe.
+_SITU_ARCHS = ((8, 9), (12, 0))
+SITU_FUSED_ENV = "UNSLOTH_DIFFUSION_MOSS_SITU_FUSED"
+
+
+def situ_arch_ok(cap: Optional[tuple]) -> bool:
+    """The SiTU-GLU producer serves this compute capability by default (or the switch forces it)."""
+    if _env_mode(SITU_FUSED_ENV) == "force":
+        return True
+    return cap is not None and tuple(cap) in _SITU_ARCHS
+
+
+def _situ_probe(index: int) -> bool:
+    import torch
+
+    dev = torch.device("cuda", index)
+    g = torch.Generator(device = "cpu").manual_seed(7)
+    try:
+        for m, f in _SITU_PROBE_SHAPES:
+            _prefix, gate, value = _producer_probe_inputs(m, None, f, g, dev)
+            # SiTU saturates: values well past its caps (|v| >> 25, |g| >> 4) on top of the probe's spikes
+            value[1, :5] = torch.tensor([-400.0, -60.0, 0.0, 60.0, 400.0], device = dev)
+            if not producer_layout_ok(None, gate, value):
+                return False
+            ref = producer_reference(None, gate, value, 1).contiguous()
+            for kind in ("v1", "v2"):
+                rq, rs = rotquant_reference(ref, 256, kind)
+                q, s = _h16x_launch(None, gate, value, kind, act = 1)
+                if not codes_close(q, s, rq, rs):
+                    return False
+        from .diffusion_cuda_graph import synchronize_outside_capture
+
+        synchronize_outside_capture(dev)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _arm_situ(index: int) -> bool:
+    """Call per load, outside any trace, after ``rotq_h16`` is armed; probes once per device."""
+    global _SITU_HANDLE
+    if (
+        not rotquant_producer_enabled()
+        or not _H16_DEVICE.get(index)
+        or _H16_DEVICE.get(index) == _SM100_ROTQ
+        or not situ_arch_ok(_device_cap(index))
+    ):
+        _SITU_OFF.add(index)
+        return False
+    _SITU_OFF.discard(index)
+    if index not in _SITU_DEVICE:
+        ok = False
+        try:
+            ok = _situ_op() is not None and _situ_probe(index)
+        except Exception:  # noqa: BLE001 - the stock SiTU and act quant stay
+            ok = False
+        _SITU_DEVICE[index] = ok
+    if _SITU_DEVICE[index]:
+        _SITU_HANDLE = _situ_op()
+    return bool(_SITU_DEVICE[index])
+
+
+def situ_armed(index: Any) -> bool:
+    return _SITU_HANDLE is not None and index not in _SITU_OFF and bool(_SITU_DEVICE.get(index))
+
+
+def convrot_situ_act_quant(gate: Any, value: Any, group: int, v2: bool) -> Optional[tuple]:
+    """None when not covered: the caller keeps the stock SiTU, rotation and quant. Safe in a traced forward."""
+    if group != 256 or not situ_armed(gate.device.index):
+        return None
+    if not producer_layout_ok(None, gate, value):
+        return None
+    return _SITU_HANDLE(gate, value, group, v2)
+
+
+def situ_call_count() -> int:
+    return _SITU_CALLS[0]
+
+
+# (M, prefix (B, heads, head dim) or None, GELU width)
+_GELU_PROBE_SHAPES = (
+    (65, None, 256 * 4),
+    (130, None, 256 * 48),
+    (33, (1, 2, 128), 256 * 3),
+    (2 * 41, (2, 24, 128), 256 * 48),
+)
+# Cards measured with the fused GELU; others keep the stock path unless UNSLOTH_DIFFUSION_FLUX1_GELU_FUSED=1.
+_GELU_ARCHS = ((8, 9), (12, 0))
+# Fewest rows that use the fused kernel: (with the attention prefix, without it); None = never.
+_GELU_MIN_ROWS = {(8, 9): (1024, 1024), (12, 0): (2048, None)}
+_GELU_MIN_ROWS_DEFAULT = (2048, 2048)
+_GELU_DEVICE_MIN_ROWS: dict = {}  # device index -> min rows, set when armed
+GELU_FUSED_ENV = "UNSLOTH_DIFFUSION_FLUX1_GELU_FUSED"
+# GELU's non-monotonic tail (min near -0.75), saturation and tiny / zero inputs
+_GELU_TAIL = (-90.0, -20.0, -5.0, -3.0, -1.5, -0.75, -0.5, -1e-3, 0.0, 1e-3, 0.5, 3.0, 20.0, 90.0)
+
+
+def gelu_arch_ok(cap: Optional[tuple]) -> bool:
+    """The GELU producer serves this compute capability by default (or the switch forces it)."""
+    mode = _env_mode(GELU_FUSED_ENV)
+    if mode == "off":
+        return False
+    if mode == "force":
+        return True
+    return cap is not None and tuple(cap) in _GELU_ARCHS
+
+
+def gelu_probe_pending(index: int) -> bool:
+    if index in _GELU_DEVICE:
+        return False
+    stored = _verdict_load(index)
+    return not (isinstance(stored, dict) and isinstance(stored.get("gelu"), bool))
+
+
+def gelu_matches_reference(dev: Any) -> bool:
+    """Checks every finite bf16 input bit for bit, signed zeros included."""
+    import torch
+
+    x = torch.arange(-(2**15), 2**15, dtype = torch.int32).to(torch.int16).view(torch.bfloat16)
+    x = x[torch.isfinite(x)].to(dev)
+    out = torch.empty_like(x)
+    k = _kernels()
+    with torch.cuda.device(dev):
+        k.gelu_bf16[(k.triton.cdiv(x.numel(), 1024),)](
+            x, out, x.numel(), BLOCK = 1024, num_warps = 4, enable_fp_fusion = False
+        )
+    return bool(torch.equal(out.view(torch.int16), gelu_reference(x).view(torch.int16)))
+
+
+def _gelu_probe(index: int) -> bool:
+    import torch
+
+    dev = torch.device("cuda", index)
+    g = torch.Generator(device = "cpu").manual_seed(8)
+    try:
+        if not gelu_matches_reference(dev):
+            return False
+        for m, pre, f in _GELU_PROBE_SHAPES:
+            prefix, gate, _value = _producer_probe_inputs(m, pre, f, g, dev)
+            gate[1, : len(_GELU_TAIL)] = torch.tensor(_GELU_TAIL, device = dev)
+            if not producer_layout_ok(prefix, gate, gate):
+                return False
+            ref = producer_reference(prefix, gate, gate, 2).contiguous()
+            for kind in ("v1", "v2"):
+                rq, rs = rotquant_reference(ref, 256, kind)
+                q, s = _h16x_launch(prefix, gate, gate, kind, act = 2)
+                if not codes_close(q, s, rq, rs):
+                    return False
+        from .diffusion_cuda_graph import synchronize_outside_capture
+
+        synchronize_outside_capture(dev)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _arm_gelu(index: int, logger: Any = None) -> bool:
+    """Call per load, outside any trace, after ``rotq_h16`` is armed; probes once per device."""
+    global _GELU_HANDLE
+    if (
+        not rotquant_producer_enabled()
+        or not _H16_DEVICE.get(index)
+        or _H16_DEVICE.get(index) == _SM100_ROTQ
+        or not gelu_arch_ok(_device_cap(index))
+    ):
+        _GELU_OFF.add(index)
+        return False
+    _GELU_OFF.discard(index)
+    if index not in _GELU_DEVICE:
+        stored = _verdict_load(index)
+        if (
+            isinstance(stored, dict)
+            and isinstance(stored.get("gelu"), bool)
+            and _gelu_op() is not None
+        ):
+            _GELU_DEVICE[index] = stored["gelu"]
+        else:
+            ok, why = False, "codes or GELU bits differ, or a probe launch failed"
+            try:
+                if _gelu_op() is None:
+                    why = "custom op unavailable"
+                else:
+                    ok = _gelu_probe(index)
+            except Exception as exc:  # noqa: BLE001 - the stock GELU, concat and act quant stay
+                ok, why = False, f"{type(exc).__name__}: {exc}"
+            _GELU_DEVICE[index] = ok
+            if not ok and logger is not None:
+                logger.info(
+                    "diffusion.convrot_quant: the FLUX.1 GELU producer failed its probe on cuda:%d (%s); FLUX.1 keeps "
+                    "the compiled GELU + concat + rotq_h16",
+                    index,
+                    why,
+                )
+            if _ROTQ_DEVICE.get(index) is not None:
+                _verdict_store(index, {"gelu": ok})
+    if _GELU_DEVICE[index]:
+        _GELU_DEVICE_MIN_ROWS[index] = _GELU_MIN_ROWS.get(
+            _device_cap(index), _GELU_MIN_ROWS_DEFAULT
+        )
+        _GELU_HANDLE = _gelu_op()
+    return bool(_GELU_DEVICE[index])
+
+
+def gelu_armed(index: Any) -> bool:
+    return _GELU_HANDLE is not None and index not in _GELU_OFF and bool(_GELU_DEVICE.get(index))
+
+
+def convrot_gelu_act_quant(
+    prefix: Any,
+    gate: Any,
+    group: int,
+    v2: bool,
+    columns: Any = None,
+) -> Optional[tuple]:
+    """None when not covered: the caller keeps the stock GELU, concat, rotation and quant. Safe when traced."""
+    if group != 256 or not gelu_armed(gate.device.index):
+        return None
+    # An int index: Dynamo 2.10 / 2.11 cannot index a tuple with a bool.
+    rows = _GELU_DEVICE_MIN_ROWS.get(gate.device.index, _GELU_MIN_ROWS_DEFAULT)[
+        1 if prefix is None else 0
+    ]
+    if rows is None or gate.shape[0] < rows:
+        return None
+    if not producer_layout_ok(prefix, gate, gate):
+        return None
+    if columns is not None:
+        return _lora_columns.quant(2, gate, None, prefix, group, v2, columns)
+    return _GELU_HANDLE(prefix, gate, group, v2)
+
+
+def gelu_call_count() -> int:
+    return _GELU_CALLS[0]
+
+
 def producer_armed(index: Any) -> bool:
-    """``rotq_h16x`` serves card ``index`` (its probe passed and the switch is on)."""
     return (
         _PRODUCER_HANDLE is not None
         and index not in _PRODUCER_VERDICT_OFF
@@ -1801,16 +2557,20 @@ def producer_armed(index: Any) -> bool:
 
 
 def convrot_producer_act_quant(
-    prefix: Any, gate: Any, value: Any, group: int, v2: bool
+    prefix: Any,
+    gate: Any,
+    value: Any,
+    group: int,
+    v2: bool,
+    columns: Any = None,
 ) -> Optional[tuple]:
-    """``convrot_act_quant`` of ``cat([prefix, silu(gate) * value], -1)`` read from the producer's own buffers (the
-    projection output halves and the attention output in its native layout), so neither the product nor the concat
-    reaches HBM. None when this device / layout / group is not covered: the caller keeps the stock producer and its
-    own rotation + quant. Safe inside a traced forward: no host sync, the probe ran at install time."""
+    """None when not covered: the caller keeps the stock producer, rotation and quant. Safe when traced."""
     if group != 256 or _PRODUCER_HANDLE is None or not producer_armed(gate.device.index):
         return None
     if not producer_layout_ok(prefix, gate, value):
         return None
+    if columns is not None:
+        return _lora_columns.quant(0, gate, value, prefix, group, v2, columns)
     return _PRODUCER_HANDLE(prefix, gate, value, group, v2)
 
 
@@ -1830,26 +2590,58 @@ def swiglu_call_count() -> int:
     return _SWIGLU_CALLS[0]
 
 
-def convrot_act_quant(x2d: Any, group: int, v2: bool) -> Optional[tuple]:
-    """``(int8 [M, K], scale [M])`` of ``x2d @ blockdiag(H_group)`` quantized like torchao (v2 = ``Int8Tensor``, else
-    the v1 per-token quant), from the fused kernel; None when this device / shape / group is not covered, so the caller
-    keeps its own rotation + quant. Safe inside a traced forward: no host sync, the probe ran at install time."""
+def convrot_act_quant(
+    x2d: Any,
+    group: int,
+    v2: bool,
+    exact: bool = False,
+    columns: Any = None,
+) -> Optional[tuple]:
+    """None: the caller rotates and quantizes itself. ``exact`` (ignored in traces) is bit-identical to stock."""
     import torch
 
     if _ROTQ_HANDLE is None or x2d.dim() != 2 or x2d.dtype != torch.bfloat16 or not x2d.is_cuda:
         return None
+    if exact and not _thread_compiling():
+        cfg = rotq_tile_for(x2d.device.index, x2d.shape[-1], group)
+        if not rotquant_supported(x2d, group, cfg):
+            return None
+        _ROTQ_CALLS[0] += 1
+        try:
+            return _rotq_launch(
+                x2d if x2d.is_contiguous() else x2d.contiguous(), group, "v2" if v2 else "v1", cfg
+            )
+        except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                raise
+            from torch._subclasses.fake_tensor import is_fake
+
+            if is_fake(x2d):
+                return None
+            index = x2d.device.index
+            if cfg != _ROTQ_DEVICE.get(index) and _ROTQ_DEVICE_K.get(index):
+                _ROTQ_DEVICE_K[index] = ()
+            else:
+                _ROTQ_DEVICE[index] = None
+            return None
     if not (
         _h16_ok(x2d, group)
         or rotquant_supported(x2d, group, rotq_tile_for(x2d.device.index, x2d.shape[-1], group))
     ):
         return None
+    if columns is not None:
+        return _lora_columns.quant(-1, x2d, None, None, group, v2, columns)
     return _ROTQ_HANDLE(x2d, group, v2)
 
 
-def convrot_swiglu_act_quant(g2d: Any, v2d: Any, group: int, v2: bool) -> Optional[tuple]:
-    """``convrot_act_quant`` of ``silu(g2d) * v2d`` without the product ever reaching HBM: the down projection of a
-    rotated SwiGLU MLP. None when this device / shape / group is not covered (the caller keeps the stock product and
-    its own rotation + quant). Safe inside a traced forward: no host sync, the probe ran at install time."""
+def convrot_swiglu_act_quant(
+    g2d: Any,
+    v2d: Any,
+    group: int,
+    v2: bool,
+    columns: Any = None,
+) -> Optional[tuple]:
+    """None when not covered: the caller keeps the stock product, rotation and quant. Safe when traced."""
     import torch
 
     if (
@@ -1865,12 +2657,12 @@ def convrot_swiglu_act_quant(g2d: Any, v2d: Any, group: int, v2: bool) -> Option
         return None
     if not _h16_ok(g2d, group, v2d):
         return None
+    if columns is not None:
+        return _lora_columns.quant(-2, g2d, v2d, None, group, v2, columns)
     return _SWIGLU_HANDLE(g2d, v2d, group, v2)
 
 
-# Unlisted archs: main runs the rotation as a dense bf16 GEMM (1/8 the int8 rate on GA102) + a separate act quant.
-# rotq_h16 must pass the probe and be no slower than both, timed from CUDA-graph replays (the compiled denoiser replays
-# kernels; host launch cost must not count). ``..._UNLISTED=1`` skips the latency check, not the probe.
+# rotq_h16 must pass its probe and, unless ``..._UNLISTED=1``, be no slower than stock in graph replays.
 INT8_ROTQUANT_UNLISTED_ENV = "UNSLOTH_DIFFUSION_INT8_ROTQUANT_UNLISTED"
 _UNLISTED_DEVICE: dict = {}
 _UNLISTED_TIMING: dict = {}
@@ -1886,7 +2678,6 @@ def unlisted_mode() -> str:
 
 
 def unlisted_wanted(capability: Optional[tuple], mode: Optional[str] = None) -> bool:
-    """True on a CUDA sm80+ arch with no dense ``rotq_i8`` tile (the listed archs keep their probed path)."""
     mode = unlisted_mode() if mode is None else mode
     if mode == "off" or capability is None:
         return False
@@ -1899,15 +2690,13 @@ def _unlisted_latency(
     tf32x3: bool,
     stock_quant: Any = None,
 ) -> dict:
-    """{"h16": us, "stock": us} over ``_UNLISTED_LATENCY_SHAPES``: each arm captured in a CUDA graph (two passes)
-    and replayed, best of seven interleaved rounds. Stock = the rotation GEMM, then ``stock_quant`` of its output when
-    given, else the GEMM alone (a lower bound)."""
+    """Best replay time in us per arm; without ``stock_quant``, stock is the GEMM alone (a lower bound)."""
     import torch
     from .diffusion_convrot import build_convrot_hadamard, rotate_convrot_activation
-    from .diffusion_cuda_graph import CAPTURE_MODE, _capturing, synchronize_outside_capture
+    from .diffusion_cuda_graph import _capturing, card_graph, synchronize_outside_capture
 
     dev = torch.device("cuda", index)
-    # An explicit CPU generator: a default-generator draw raises while another thread records (up to torch 2.11).
+    # Up to torch 2.11 a default-generator draw raises while another thread records a CUDA graph.
     gen = torch.Generator().manual_seed(0)
     xs = [
         torch.randn(m, k, generator = gen).to(dev, torch.bfloat16)
@@ -1933,8 +2722,8 @@ def _unlisted_latency(
         synchronize_outside_capture(dev)
         for name, fn in fns.items():
             graph = torch.cuda.CUDAGraph()
-            # Serialised with Studio's captures and recorded thread_local, like every other capture.
-            with _capturing(), torch.cuda.graph(graph, capture_error_mode = CAPTURE_MODE):
+            # Serialised with Studio's captures and recorded thread_local on this card's own capture stream.
+            with _capturing(index), card_graph(graph, index):
                 for _ in range(reps):
                     for x in xs:
                         fn(x)
@@ -1955,14 +2744,42 @@ def _unlisted_latency(
     return best
 
 
+_SM100_ROTQ = "sm100"
+
+
+def sm100_arm(index: int) -> bool:
+    global _ROTQ_HANDLE, _SWIGLU_HANDLE
+    if rotquant_mode() == "off" or not rotquant_h16_enabled():
+        return False
+    from . import diffusion_int8_sm100 as sm100
+
+    plain, sw = sm100.rotq_ok(index)
+    if not plain or _rotq_op() is None:
+        sm100_disarm(index)
+        return False
+    _H16_DEVICE[index] = _SM100_ROTQ
+    _ROTQ_HANDLE = _rotq_op()
+    sw = bool(sw) and rotquant_swiglu_enabled() and _swiglu_op() is not None
+    _SWIGLU_DEVICE[index] = sw
+    if sw:
+        _SWIGLU_HANDLE = _swiglu_op()
+    return True
+
+
+def sm100_disarm(index: int) -> None:
+    if _H16_DEVICE.get(index) == _SM100_ROTQ:
+        _H16_DEVICE.pop(index, None)
+        _SWIGLU_DEVICE.pop(index, None)
+
+
 def unlisted_device_ok(index: int, stock_quant: Any = None) -> bool:
-    """Once per (device, mode), outside any trace / capture: arch gate, ``_h16_probe`` (once per device), latency
-    check (auto only). Keyed by mode so switching ``..._UNLISTED`` between loads takes effect without a restart."""
+    """Call outside any trace or capture; keyed by mode so switching ``..._UNLISTED`` needs no restart."""
     global _ROTQ_HANDLE, _SWIGLU_HANDLE
     mode = unlisted_mode()
     if mode == "off":  # read per load: the switches act without a restart
         return False
     key = (index, mode)
+    fresh = False
     if key not in _UNLISTED_DEVICE:
         ok = False
         try:
@@ -1975,24 +2792,32 @@ def unlisted_device_ok(index: int, stock_quant: Any = None) -> bool:
                 and _kernels() is not None
                 and _rotq_op() is not None
             ):
-                if index not in _UNLISTED_PROBE:
+                hit = _unlisted_verdict(index)
+                if hit is not None:
+                    _UNLISTED_PROBE[index] = hit["unlisted_h16"]
+                    if hit.get("swiglu") is True:
+                        _UNLISTED_SWIGLU[index] = True
+                    if hit.get("producer") is True:
+                        _PRODUCER_DEVICE[index] = True
+                elif index not in _UNLISTED_PROBE:
                     _UNLISTED_PROBE[index] = _h16_probe(index)
                 h16 = _UNLISTED_PROBE[index]
-                if h16:
+                if hit is not None:
                     ok = True
+                elif h16:
+                    ok = fresh = True
                     if mode != "force":
                         timing = _unlisted_latency(index, h16 == "tf32x3", stock_quant)
                         _UNLISTED_TIMING[index] = {k: round(v, 2) for k, v in timing.items()}
-                        ok = timing["h16"] <= timing["stock"]
+                        ok = fresh = timing["h16"] <= timing["stock"]
         except Exception:  # noqa: BLE001 - main's path stays
-            ok = False
+            ok = fresh = False
         _UNLISTED_DEVICE[key] = ok
     ok = _UNLISTED_DEVICE[key]
     h16 = _UNLISTED_PROBE.get(index)
     if ok:
         _H16_DEVICE[index] = h16
         _ROTQ_HANDLE = _rotq_op()
-        # SwiGLU prologue fused into rotq_h16; unlisted cards probe it once per device
         sw = False
         if rotquant_swiglu_enabled() and _swiglu_op() is not None:
             if index not in _UNLISTED_SWIGLU:
@@ -2004,6 +2829,8 @@ def unlisted_device_ok(index: int, stock_quant: Any = None) -> bool:
         _SWIGLU_DEVICE[index] = sw
         if sw:
             _SWIGLU_HANDLE = _swiglu_op()
+        if fresh:
+            _verdict_store(index, {"unlisted_h16": h16, **({"swiglu": True} if sw else {})})
     elif h16:  # probed unlisted card the latency check now rejects: drop a verdict a forced load left behind
         _H16_DEVICE.pop(index, None)
         _SWIGLU_DEVICE.pop(index, None)

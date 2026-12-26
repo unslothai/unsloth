@@ -3,9 +3,7 @@
 
 import type { VideoGenerationDefaults, VideoStatus } from "./api";
 
-/** The preset whose aspect ratio is nearest the picture's, compared in log space so 2:1 and 1:2 are
- *  equally far from square; ties keep the list order, so the family default wins. Mirrors the
- *  backend's first_frame_canvas. */
+/** Log space treats 2:1 and 1:2 alike; mirrors backend first_frame_canvas. */
 export function nearestPresetCanvas(
   aspectWidth: number,
   aspectHeight: number,
@@ -26,8 +24,6 @@ export function nearestPresetCanvas(
   return best ? [best[0], best[1]] : null;
 }
 
-/** Preview the backend-owned canvas rule from status defaults. Returns null when the family lacks a
- *  rule or the aspect ratio is unsupported. */
 export function matchedCanvas(
   aspectWidth: number,
   aspectHeight: number,
@@ -54,9 +50,7 @@ export function matchedCanvas(
   return snapCanvasWithinCap(width, height, multiple, maxPixels);
 }
 
-/** Each side to the nearest multiple; when that pushes the area past the cap, a side rounds down
- *  instead (largest area under the cap, then the aspect nearest the unsnapped one). Mirrors the
- *  backend's snap_canvas_within_cap. */
+/** Mirrors the backend's snap_canvas_within_cap. */
 export function snapCanvasWithinCap(
   width: number,
   height: number,
@@ -88,8 +82,50 @@ export function snapCanvasWithinCap(
   return best;
 }
 
-/** Which keyframes the loaded checkpoint takes. Newer backends report each one; an older backend
- *  only has supports_keyframes, which meant MiniMax-H3's first-and/or-last pair. */
+export function defaultVideoResolution(
+  defaults: Pick<VideoGenerationDefaults, "default_resolution"> | null | undefined,
+  presets: ReadonlyArray<readonly [number, number]>,
+): [number, number] | null {
+  const wanted = defaults?.default_resolution;
+  if (wanted && presets.some(([w, h]) => w === wanted[0] && h === wanted[1])) {
+    return [wanted[0], wanted[1]];
+  }
+  return presets[0] ? [presets[0][0], presets[0][1]] : null;
+}
+
+/** With no declared size, keep a held preset (null), else the first. */
+export function familyFirstRenderResolution(
+  defaults: Pick<VideoGenerationDefaults, "default_resolution"> | null | undefined,
+  presets: ReadonlyArray<readonly [number, number]>,
+  held?: readonly [number, number] | null,
+): [number, number] | null {
+  const isPreset = (size: readonly [number, number]) =>
+    presets.some(([w, h]) => w === size[0] && h === size[1]);
+  const wanted = defaults?.default_resolution;
+  if (wanted && isPreset(wanted)) return [wanted[0], wanted[1]];
+  const first = presets[0];
+  if (held && first && !isPreset(held)) return [first[0], first[1]];
+  return null;
+}
+
+export function keyframeSelectsMatchSource(
+  defaults: Pick<VideoGenerationDefaults, "keyframe_keeps_canvas"> | null | undefined,
+): boolean {
+  return defaults?.keyframe_keeps_canvas !== true;
+}
+
+export function requestCanvas(
+  sourceSized: boolean,
+  matched: readonly [number, number] | null,
+  chosen: readonly [number, number],
+  keepsCanvas: boolean,
+): { width: number | undefined; height: number | undefined } {
+  if (!sourceSized) return { width: chosen[0], height: chosen[1] };
+  if (keepsCanvas && matched) return { width: matched[0], height: matched[1] };
+  return { width: undefined, height: undefined };
+}
+
+/** Older backends' supports_keyframes means first and last frame. */
 export function keyframeSupport(
   status: Pick<VideoStatus, "supports_keyframes" | "supports_first_frame" | "supports_last_frame">
     | null

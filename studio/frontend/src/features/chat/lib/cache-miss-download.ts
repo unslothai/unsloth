@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Only growth between readings is a re-download (#9094); partial totals are normal. */
+/** Only growth between readings means a re-download (#9094). */
 
 export interface CacheMissWatch {
   readonly bytes: number | null;
@@ -50,4 +50,13 @@ export function watchCacheMissDownload(
     };
   }
   return { started: false, watch: { bytes }, percent: null };
+}
+
+/** Read by variant if the size is known or an Engram table is fetched; repo-wide readings miss engram/. */
+export function loadProgressReadsVariant(load: {
+  ggufVariant?: string | null;
+  expectedBytes?: number | null;
+  engramPrecision?: string | null;
+}): boolean {
+  return Boolean(load.ggufVariant && ((load.expectedBytes ?? 0) > 0 || load.engramPrecision));
 }

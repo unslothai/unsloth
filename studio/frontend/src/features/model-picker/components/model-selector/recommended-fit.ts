@@ -6,15 +6,22 @@ import {
   classifyGgufFit,
 } from "../../../../lib/gguf-fit.ts";
 import {
+  compactSearchHaystack,
+  compactSearchTerms,
+  compactHaystackHasTerms,
+} from "../../../../lib/search-match.ts";
+import {
   LOADING_OVERHEAD_GB,
   checkVramFit,
   estimateLoadingVram,
 } from "../../../../lib/vram.ts";
 import {
   audioCppDisplayName,
+  audioCppModelFor,
   isAudioCppFolderId,
 } from "../../../audio/audio-cpp-catalog.ts";
 import {
+  checkpointQuantFormat,
   isMlxId,
   matchesRecommended,
 } from "../../../hub/lib/format-filters.ts";
@@ -23,7 +30,12 @@ import {
   type curatedArtifactFit,
 } from "./model-catalog.ts";
 
-export { hasMlxCardTag, isMlxId } from "../../../hub/lib/format-filters.ts";
+export {
+  cachedRepoIsMlx,
+  hasMlxCardTag,
+  isMlxId,
+  localRowIsMlx,
+} from "../../../hub/lib/format-filters.ts";
 
 const GGUF_SUFFIX_RE = /-GGUF(?:$|-)/i;
 
@@ -37,17 +49,23 @@ export function isMobileVariant(id: string): boolean {
   return MOBILE_RE.test(id);
 }
 
-/** GGUF anywhere; on Mac also MLX and safetensors. */
+const GPU_ONLY_QUANT_NAME = /(?:^|[-_/.])(?:gptq|awq|exl2)(?:[-_/.]|$)/i;
+
 export function isRecommendableFormat(
   id: string,
   hintedIsGguf: boolean | undefined,
   isMac: boolean,
+  quantMethod?: string,
 ): boolean {
   if (isGgufId(id, hintedIsGguf)) return true;
-  return isMac;
+  if (!isMac) return false;
+  if (isMlxId(id)) return true;
+  return (
+    checkpointQuantFormat({ id, isGguf: false, quantMethod }) === null &&
+    !GPU_ONLY_QUANT_NAME.test(id)
+  );
 }
 
-/** An FP8 / NVFP4 checkpoint (not a GGUF) this host's GPUs run natively. */
 export function isCapableCheckpointQuant(
   id: string,
   quantMethod: string | undefined,
@@ -63,7 +81,6 @@ export function isCapableCheckpointQuant(
   );
 }
 
-/** Format filter for the listing toggle. "safetensors" means anything that is neither GGUF nor MLX. */
 export type FormatFilter = "all" | "gguf" | "mlx" | "safetensors" | "npu";
 
 export function matchesFormatFilter(
@@ -73,7 +90,6 @@ export function matchesFormatFilter(
   hintedIsMlx?: boolean,
 ): boolean {
   const gguf = isGgufId(id, hintedIsGguf);
-  // GGUF repos often carry an mlx tag too; the tag never outranks GGUF.
   const mlx = isMlxId(id, hintedIsMlx && !gguf);
   switch (filter) {
     case "gguf":
@@ -89,15 +105,12 @@ export function matchesFormatFilter(
   }
 }
 
-/** The format filters a picker offers, in menu order. MLX only where it can run, NPU only with a
- *  catalog to show. */
 export function formatFilterValues(opts: { npu: boolean; mlx: boolean }): FormatFilter[] {
   return (["all", "gguf", "mlx", "safetensors", "npu"] as const).filter(
     (value) => (value !== "mlx" || opts.mlx) && (value !== "npu" || opts.npu),
   );
 }
 
-/** A remembered filter the picker no longer offers falls back to "all". */
 export function coerceFormatFilter(
   chosen: FormatFilter,
   offered: readonly FormatFilter[],
@@ -105,34 +118,32 @@ export function coerceFormatFilter(
   return offered.includes(chosen) ? chosen : "all";
 }
 
-const normalizeSearchText = (s: string): string =>
-  s.toLowerCase().replace(/[\s_.-]/g, "");
+const GGUF_SUFFIX = /-gguf$/i;
 
-/** Whether a picker search matches a row on what the row shows. A bundled folder shows only its
- *  folder name, so its package repo id matches nothing, and neither does a query that is just
- *  part of the -GGUF every folder name ends in. */
 export function pickerSearchMatches(
   id: string,
   aliases: readonly string[],
   label: string | null | undefined,
-  query: string,
+  query: string | readonly string[],
 ): boolean {
-  const q = normalizeSearchText(query);
-  if (!q) return true;
+  const terms = typeof query === "string" ? compactSearchTerms(query) : query;
+  if (terms.length === 0) {
+    return true;
+  }
   if (isAudioCppFolderId(id)) {
     const name = audioCppDisplayName(id);
-    return (
-      normalizeSearchText(name.replace(/-gguf$/i, "")).includes(q) ||
-      (!"gguf".includes(q) && normalizeSearchText(name).includes(q))
+    const shown = "gguf".includes(terms.join(""))
+      ? name.replace(GGUF_SUFFIX, "")
+      : name;
+    return compactHaystackHasTerms(
+      compactSearchHaystack(shown, ...(audioCppModelFor(id)?.keywords ?? [])),
+      terms,
     );
   }
-  return (label ? [...aliases, label] : aliases).some((term) =>
-    normalizeSearchText(term).includes(q),
-  );
+  return compactHaystackHasTerms(compactSearchHaystack(...aliases, label), terms);
 }
 
-// First "<n>B" token in a repo id, e.g. "Qwen3-30B-A3B" -> 30. Digits must be
-// separator-bounded so "16" is never read from "bf16".
+// Digits must be separator-bounded so "16" is never read from "bf16".
 const PARAM_RE = /(?:^|[-_/. ])[eE]?(\d+(?:\.\d+)?)\s*[bB](?=$|[-_./ ])/;
 
 export function paramsFromId(id: string): number | undefined {
@@ -149,8 +160,6 @@ export function estimateQuantBytes(params: number): number {
   return params * MIN_QUANT_BYTES_PER_PARAM;
 }
 
-/** Fits when classifyGgufFit is short of `oom` (CPU offload counts); also gates "Fits on device".
-  Unknown device fits; unknown size fits unless `requireKnown`. */
 export function fitsDevice(opts: {
   sizeBytes?: number;
   gpuGb?: number;
@@ -158,11 +167,8 @@ export function fitsDevice(opts: {
   budgetKnown?: boolean;
   requireKnown?: boolean;
   budgetFraction?: number;
-  /** GPUs summed in gpuGb, so the per-card VRAM reserve is charged as the badge does. Default 1. */
   gpuCount?: number;
-  /** Images / Video: diffusion backend placement, so the media rule applies. */
   mediaLoad?: boolean;
-  /** Load device memory is host RAM, so RAM is not a second budget. Media rule only. */
   hostPooledMemory?: boolean;
 }): boolean {
   const {
@@ -176,13 +182,12 @@ export function fitsDevice(opts: {
     mediaLoad,
     hostPooledMemory,
   } = opts;
-  // Unified-memory hosts report RAM but no GPU; only an entirely unknown budget fits freely.
   const anyBudget =
     Math.max(0, gpuGb ?? 0) > 0 || Math.max(0, systemRamGb ?? 0) > 0;
   if (!anyBudget) return !budgetKnown;
   if (sizeBytes && sizeBytes > 0) {
     if (mediaLoad) {
-      // No RAM tier on a host pool: diffusion offload frees nothing there, unlike a GGUF spill.
+      // No RAM tier on a host pool: diffusion offload frees nothing there.
       return (
         classifyMediaGgufFit(
           sizeBytes,
@@ -194,7 +199,7 @@ export function fitsDevice(opts: {
     return (
       classifyGgufFit(sizeBytes, {
         gpuGb,
-        systemRamGb,
+        systemRamGb: hostPooledMemory && (gpuGb ?? 0) > 0 ? 0 : systemRamGb,
         budgetFraction,
         gpuCount,
       }) !== "oom"
@@ -203,9 +208,7 @@ export function fitsDevice(opts: {
   return requireKnown ? false : true;
 }
 
-/** A safetensors load on a discrete GPU: a prequantized checkpoint as stored (Studio rebuilds none
- *  of them as bnb), anything else at the row badge's 4-bit estimate. `raise_if_offloaded` refuses
- *  CPU offload, except that one CUDA / ROCm card block-swaps 16-bit or bnb layers into host RAM. */
+/** No CPU offload, except one CUDA/ROCm card block-swapping 16-bit or bnb layers into RAM. */
 function fitsTransformersLoad(
   model: { totalParams: number; estimatedSizeBytes?: number; quantMethod?: string },
   gpu: { memoryTotalGb: number; systemRamAvailableGb: number; backend?: string },
@@ -228,10 +231,6 @@ function fitsTransformersLoad(
   );
 }
 
-/** Fit predicate for one Hub listing row, shared by the chat model selector and the Hub page
- *  filter. GGUF repos use metadata size or the smallest-quant estimate, safetensors on a discrete
- *  GPU `fitsTransformersLoad`, and MLX / host-pool rows the params-based quant estimate.
- *  `curatedSizeBytes` outranks all. Unsizable rows are hidden; an unknown budget keeps all. */
 export function hfModelFitsDevice(
   model: {
     id: string;
@@ -249,13 +248,11 @@ export function hfModelFitsDevice(
     budgetKnown?: boolean;
     backend?: string;
   },
-  /** Omitted `budgetFraction` scores against the loader default, not the user's saved budget. */
   opts: {
     budgetFraction?: number;
     gpuCount?: number;
     mediaLoad?: boolean;
     hostPooledMemory?: boolean;
-    /** `audioCppCardGb` of the load; absent means memoryTotalGb is one card. */
     audioCppCardGb?: number;
   } = {},
 ): boolean {
@@ -297,11 +294,12 @@ export function hfModelFitsDevice(
     budgetFraction: opts.budgetFraction,
     gpuCount: opts.gpuCount,
     mediaLoad: opts.mediaLoad,
-    hostPooledMemory: opts.hostPooledMemory,
+    // For llama.cpp, free RAM excludes the GPU pool; an iGPU can still use the rest.
+    hostPooledMemory:
+      isMlxId(model.id) || (opts.hostPooledMemory && (!isGguf || opts.mediaLoad)),
   });
 }
 
-/** Task loads put the whole pipeline on ONE device, so fit uses that card, not the multi-GPU sum. */
 export function loadScopedGpu<
   T extends {
     available: boolean;
@@ -321,16 +319,36 @@ export function loadScopedGpu<
   return {
     ...gpu,
     memoryTotalGb: deviceGb,
-    // Narrowed with the capacity, or the per-card reserve is charged once per host GPU.
+    // Must be 1, or the per-card reserve is charged once per host GPU.
     deviceCount: 1,
-    // Gated on the folded flag, not Windows-only shared_memory, so a Linux ROCm APU keeps its GTT subtracted.
+    // The folded flag keeps GTT subtracted on a Linux ROCm APU.
     systemRamAvailableGb: hostPooledLoadDevice(gpu)
       ? gpu.systemRamAvailableGb
       : (gpu.systemRamAvailableHostGb ?? gpu.systemRamAvailableGb),
   };
 }
 
-/** Prefers the folded flag, which counts a Linux APU with unified_memory but no shared_memory. */
+export function withMediaLoadRam<
+  T extends {
+    systemRamAvailableGb: number;
+    systemRamAvailableHostGb?: number;
+    mediaLoadFreesGb?: number;
+    sharedHostPoolGb?: number;
+  },
+>(gpu: T): T {
+  const freed = gpu.mediaLoadFreesGb ?? 0;
+  if (freed <= 0) return gpu;
+  const hostGb = (gpu.systemRamAvailableHostGb ?? gpu.systemRamAvailableGb) + freed;
+  return {
+    ...gpu,
+    // Use the host reading: the pool-free one may have been floored at 0.
+    systemRamAvailableGb: Math.max(0, hostGb - (gpu.sharedHostPoolGb ?? 0)),
+    systemRamAvailableHostGb: hostGb,
+    // Added once, however often a caller asks.
+    mediaLoadFreesGb: 0,
+  };
+}
+
 function hostPooledLoadDevice(gpu: {
   loadDeviceSharedMemory?: boolean;
   loadDeviceSharesHostMemory?: boolean;
@@ -338,7 +356,7 @@ function hostPooledLoadDevice(gpu: {
   return gpu.loadDeviceSharesHostMemory ?? gpu.loadDeviceSharedMemory === true;
 }
 
-/** Both search lists must judge rows identically, or the curated toggle leaks an oversized row. */
+/** Shared by both search lists, or the curated toggle leaks an oversized row. */
 export function searchRowFitsDevice<
   G extends {
     available: boolean;
@@ -363,7 +381,7 @@ export function searchRowFitsDevice<
     gpu: G;
     inferenceGpu: G;
     taskScoped: boolean;
-    /** Images / Video only: Audio GGUFs run under llama.cpp and must not get the diffusion rule. */
+    /** Images/Video only: Audio GGUFs run under llama.cpp. */
     diffusionLoad?: boolean;
     budgetFraction?: number;
     gpuCount?: number;
@@ -381,7 +399,6 @@ export function searchRowFitsDevice<
       curatedSizeBytes: row.curatedSizeBytes ?? opts.curatedSizeBytes,
     },
     source,
-    // Task-scoped rows take the media rule too, so the search gate matches the quant rows.
     {
       budgetFraction: opts.budgetFraction,
       gpuCount: source.deviceCount ?? opts.gpuCount,
@@ -391,8 +408,6 @@ export function searchRowFitsDevice<
   );
 }
 
-/** Curated seeds first, then listing ids. Only the listing pool drops on-disk ids, so a
-  downloaded curated pick stays searchable. */
 export function searchableRecommendedIds(
   seedIds: readonly string[],
   listingIds: readonly string[],
@@ -408,8 +423,6 @@ export function searchableRecommendedIds(
   return out;
 }
 
-/** Curated seeds first, then the listing. A seed hands off only to a row that survived `keep`,
-  and that row inherits the seed's curated size. */
 export function orderRecommendedRows<
   T extends { id: string; curatedSizeBytes?: number },
 >(opts: {
@@ -420,12 +433,9 @@ export function orderRecommendedRows<
   fits: (row: T) => boolean;
   /** `results` must be one sorted listing of unsloth/* repos, since a family ranks by its index. */
   familyOf?: (id: string) => string | undefined;
-  /** Family keys (as returned by `familyOf`) that lead the list in this order, whatever the sort.
-   *  Their rows interleave by position: every pinned family's first row, then every second one. */
   pinnedFamilies?: readonly string[];
-  /** Pinned family keys whose rows stay together instead of interleaving: all of them come before
-   *  the next pinned family's, so a GGUF sits right under its own lead row. */
   pinnedTogether?: readonly string[];
+  tierOf?: (row: T) => "lead" | "trail" | undefined;
 }): T[] {
   const {
     seeds,
@@ -436,6 +446,7 @@ export function orderRecommendedRows<
     familyOf,
     pinnedFamilies = [],
     pinnedTogether = [],
+    tierOf,
   } = opts;
   const seedById = new Map(seeds.map((s) => [s.id, s]));
   const rows = results.filter(keep).map((row) => {
@@ -456,7 +467,6 @@ export function orderRecommendedRows<
   );
   const ordered = [...curated, ...rest];
   if (!familyOf) return ordered;
-  // Unlisted families go last, except first-party unslothai/* ones the listing never returns.
   const keyOf = (r: T) => familyOf(r.id) ?? r.id.toLowerCase();
   const firstParty = (id: string) => /^unsloth(ai)?\//i.test(id);
   const listable = new Set(
@@ -474,7 +484,6 @@ export function orderRecommendedRows<
   });
   const pinIndex = new Map(pinnedFamilies.map((key, i) => [key, i]));
   const together = new Set(pinnedTogether);
-  // Row position within its family: pinned families' lead rows ("Fast FP8") come before their GGUFs.
   const slotOf = new Map<number, number>();
   const seenPerFamily = new Map<string, number>();
   ordered.forEach((r, i) => {
@@ -483,9 +492,8 @@ export function orderRecommendedRows<
     slotOf.set(i, slot);
     seenPerFamily.set(key, slot + 1);
   });
-  const sortKey = (r: T, i: number) => {
+  const baseKey = (r: T, i: number) => {
     const key = keyOf(r);
-    // Pinned families lead, ahead of first-party rows that trend higher.
     const pin = pinIndex.get(key);
     if (pin != null) {
       const slot = slotOf.get(i) ?? 0;
@@ -502,6 +510,13 @@ export function orderRecommendedRows<
       firstSeen.get(key) ?? i,
       i,
     ];
+  };
+  const sortKey = (r: T, i: number) => {
+    if (!tierOf) return baseKey(r, i);
+    const tier = tierOf(r);
+    return tier === "lead"
+      ? [0, 0, 0, 0, 0, i]
+      : [tier === "trail" ? 2 : 1, ...baseKey(r, i)];
   };
   return ordered
     .map((row, i) => ({ row, key: sortKey(row, i) }))
@@ -530,9 +545,7 @@ export function curatedBudget(
     : undefined;
 }
 
-/** Over-budget text for a curated row. When the whole-GB badge figure does not read above the
- *  one-decimal budget (24 against 24.1), the size is rounded up and the budget down to a tenth, so
- *  the shown size is always strictly above the shown budget. The epsilon keeps 16.7999... at 16.8. */
+/** Over-budget text; rounds so the shown size always reads above the shown budget. */
 export function curatedBudgetText(
   est: number,
   gpuGb: number,
@@ -566,4 +579,35 @@ export function recommendedEmptyState({
 }): "loading" | "failed" | "empty" {
   if (isLoading) return "loading";
   return error || hubPhase !== "available" ? "failed" : "empty";
+}
+
+export function chatGgufFit(
+  sizeBytes: number | undefined,
+  gpu: {
+    memoryTotalGb: number;
+    systemRamAvailableGb: number;
+    budgetKnown: boolean;
+    deviceCount: number;
+    unifiedLoadBudgetGb?: number | null;
+    unifiedLoadCeilingGb?: number | null;
+  },
+  {
+    budgetFraction,
+    loadFreesResident,
+  }: { budgetFraction?: number; loadFreesResident: boolean },
+): ReturnType<typeof classifyGgufFit> | null {
+  const anyBudget = gpu.memoryTotalGb > 0 || gpu.systemRamAvailableGb > 0;
+  if (!gpu.budgetKnown && !anyBudget) return null;
+  if (sizeBytes == null) return null;
+  if (!anyBudget) return "oom";
+  const fit = classifyGgufFit(sizeBytes, {
+    gpuGb: gpu.memoryTotalGb,
+    systemRamGb: gpu.systemRamAvailableGb,
+    budgetFraction,
+    gpuCount: gpu.deviceCount,
+    unifiedLoadBudgetGb: loadFreesResident
+      ? gpu.unifiedLoadCeilingGb
+      : gpu.unifiedLoadBudgetGb,
+  });
+  return fit === "fits" ? null : fit;
 }

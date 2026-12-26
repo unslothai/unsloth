@@ -15,8 +15,7 @@ import {
 
 const keeper = createAutoContinueLeaseKeeper({
   signal: {
-    /** Ignores the image gate's true/false pulse, which would otherwise mark the message continued.
-     *  A real run sharing the key still counts. */
+    /** Ignore image gate pulses, which would mark the message continued; real runs still count. */
     isRunning: (threadId) => {
       const state = useChatRuntimeStore.getState();
       return (
@@ -38,7 +37,6 @@ function tick(): void {
   }
 }
 
-/** The adapter wrapper's per-thread failure event is the only way to tell failed from slow. */
 function onRunFailed(event: Event): void {
   const threadId = (event as CustomEvent<PromptQueueRunFailedEventDetail>)
     .detail?.threadId;
@@ -54,8 +52,6 @@ function onRunFailed(event: Event): void {
 
 let listening = false;
 
-/** Called when the bar starts a run (it unmounts right after). Threads without a remote id
- *  share a placeholder, so nothing is held and the lease runs out its TTL. */
 export function holdAutoContinueRun(
   messageId: string,
   threadId: string | undefined,
@@ -71,7 +67,7 @@ export function holdAutoContinueRun(
   timer ??= setInterval(tick, AUTO_CONTINUE_LEASE_RENEW_MS);
 }
 
-/** Ends holds whose preflight the user stopped; those raise no failure and never stream. */
+/** Ends user-stopped preflight holds. */
 export function watchAutoContinueRun(
   messageId: string,
   threadId: string | undefined,

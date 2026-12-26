@@ -38,7 +38,7 @@ test("every quant list and cached GGUF row marks the quant each loaded model run
 test("a loaded row is selected, picked and ejected by its checkpoint, not its label", () => {
   const runtime = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
   assert.match(runtime, /const checkpoint = checkpoints\?\.\[i\] \|\| id;/);
-  assert.match(runtime, /statusRes\.serving_checkpoints,\s*\);/);
+  assert.match(runtime, /statusRes\.serving_checkpoints,\s*statusRes\.serving_quants,\s*\);/);
   assert.match(
     runtime,
     /\.loadedModels\.map\(\(m\) => m\.checkpoint \?\? m\.id\)/,
@@ -56,12 +56,10 @@ test("a loaded row is selected, picked and ejected by its checkpoint, not its la
 });
 
 test("settings opened from a loaded row use the same key as other entry points", () => {
-  // A cached HF snapshot by its repo id, still loading the snapshot.
   assert.match(
     picker,
     /const snapshotRepoId = cachedRepoConfigId\(checkpoint, quant\);[\s\S]*?\[snapshotRepoId, \{ \.\.\.selectMeta, source: "hub", loadId: checkpoint \}\]/,
   );
-  // A standalone .gguf by its bare path.
   assert.match(
     picker,
     /isStandaloneGgufPath\(checkpoint\)\s*\?\s*\{ \.\.\.selectMeta, ggufVariant: undefined, isGguf: true \}\s*:\s*selectMeta/,
@@ -91,7 +89,7 @@ test("an On Device GGUF row with several quants shows a right/down chevron its g
     /\{soleQuantPending \? null : \(\s*<button[\s\S]*?onClick=\{\(\) =>\s*actions\.get\(\)\.toggleGgufExpanded\(c\.repo_id, expanderOpen\)\s*\}/,
   );
   assert.match(row, /expanderOpen\s*\?\s*ChevronDownStandardIcon\s*:\s*ChevronRightStandardIcon/);
-  assert.match(row, /<span className=\{cn\(ROW_ACTIONS_PINNED_CLASS, "h-6"\)\}>/);
+  assert.match(row, /<span\s+className=\{cn\(\s*ROW_ACTIONS_PINNED_CLASS,\s*"h-6 max-md:h-auto max-md:self-stretch",?\s*\)\}\s*>/);
 });
 
 test("a loaded hub GGUF row opens its quant list, so quants downloaded after the load stay reachable", () => {
@@ -104,7 +102,6 @@ test("a loaded hub GGUF row opens its quant list, so quants downloaded after the
 });
 
 test("a model loaded by path keeps its row menu, and a cached download pins and reveals as its repo", () => {
-  // The menu hides with no items, so a path load once lost it with only one model loaded.
   const start = picker.indexOf("const renderLoadedRow = (");
   const loadedRow = picker.slice(start, picker.indexOf("const renderConnectedModelRow", start));
   assert.match(

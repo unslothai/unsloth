@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""transformers' every_n_layers / offload gradient checkpointing options under Unsloth's checkpoint shims."""
-
-import ast, contextlib, functools, inspect, os
+import ast, builtins, contextlib, functools, inspect, os, symtable
 import pytest
 import torch
 
@@ -15,6 +13,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "_gc_kwargs.py")
 VISION = os.path.join(HERE, "unsloth", "models", "vision.py")
 LOADER_UTILS = os.path.join(HERE, "unsloth", "models", "loader_utils.py")
+CACHE_KWARG = os.path.join(HERE, "unsloth", "models", "_cache_kwarg.py")
 FUNCS = (
     "_skip_aware_flag",
     "_apply_every_n_layers",
@@ -131,7 +130,6 @@ def test_dict_every_n_layers_and_offload_are_routed_not_bound_into_layers(patche
     model.gradient_checkpointing_enable(
         gradient_checkpointing_kwargs = {"use_reentrant": True, "every_n_layers": 2, "offload": True}
     )
-    # main: every layer stays checkpointed and both keys reach every decoder layer's forward.
     assert _flags(model) == [True, False, True, False]
     loss, grads = _grads(model)
     assert seen == []
@@ -246,7 +244,6 @@ def test_native_offload_dropped_only_under_offloading_shim(patched, smart_gc, mo
         gradient_checkpointing_kwargs = {"use_reentrant": True}, offload = True
     )
     loss, grads = _grads(model)
-    # main: save_on_cpu wraps every checkpointed layer on top of Unsloth's own offload.
     assert entered == []
     assert torch.equal(loss, ref_loss)
     for name in grads:
@@ -309,31 +306,31 @@ def test_every_n_layers_zero_is_rejected(patched, via_dict):
 
 
 def _vision_nonre_checkpoint(offload_hooks):
-    """vision.py's _nonre_checkpoint (DDP vision models, DeepSeek-V4.1) with use_gradient_checkpointing = "unsloth"."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "_unsloth_non_reentrant_checkpoint",
+        os.path.join(HERE, "unsloth", "models", "non_reentrant_checkpoint.py"),
+    )
+    factory = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(factory)
     src = open(VISION, encoding = "utf-8").read()
     for node in ast.walk(ast.parse(src)):
-        body = getattr(node, "body", None)
-        if not isinstance(body, list):
-            continue
-        if not any(isinstance(n, ast.FunctionDef) and n.name == "_nonre_checkpoint" for n in body):
-            continue
-        ns = {
-            "_orig_checkpoint": torch.utils.checkpoint.checkpoint,
-            "_offload": True,
-            "_offload_activation_hooks": offload_hooks,
-            "_gc_checkpoint_owner": lambda function: None,
-        }
-        for n in body:
-            if isinstance(n, ast.FunctionDef) and n.name == "_nonre_checkpoint":
-                exec(ast.get_source_segment(src, n), ns)
-            elif isinstance(n, ast.Assign) and any(
-                isinstance(t, ast.Attribute)
-                and isinstance(t.value, ast.Name)
-                and t.value.id == "_nonre_checkpoint"
-                for t in n.targets
-            ):
-                exec(ast.get_source_segment(src, n), ns)
-        return ns["_nonre_checkpoint"]
+        if (
+            isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "_nonre_checkpoint" for t in node.targets)
+            and isinstance(node.value, ast.Call)
+            and getattr(node.value.func, "id", None) == "non_reentrant_checkpoint"
+        ):
+            ns = {
+                "non_reentrant_checkpoint": factory.non_reentrant_checkpoint,
+                "_orig_checkpoint": torch.utils.checkpoint.checkpoint,
+                "_offload": True,
+                "_offload_activation_hooks": offload_hooks,
+                "_gc_checkpoint_owner": lambda function: None,
+            }
+            exec(ast.get_source_segment(src, node), ns)
+            return ns["_nonre_checkpoint"]
     pytest.fail("_nonre_checkpoint not found in vision.py")
 
 
@@ -364,24 +361,45 @@ def test_native_offload_dropped_under_vision_non_reentrant_offload(patched, monk
     )
     loss, grads = _grads(model)
     assert len(hooked) == 4
-    # main: save_on_cpu nests inside the offload _nonre_checkpoint already does.
     assert entered == []
     assert torch.equal(loss, ref_loss)
     for name in grads:
         torch.testing.assert_close(grads[name], ref_grads[name], rtol = 0, atol = 1e-6, msg = name)
 
 
+def _free_globals(segment):
+    found, stack = set(), [symtable.symtable(segment, "<segment>", "exec")]
+    while stack:
+        table = stack.pop()
+        if table.get_type() != "module":
+            found.update(
+                s.get_name() for s in table.get_symbols() if s.is_global() and s.is_referenced()
+            )
+        stack.extend(table.get_children())
+    return found
+
+
 def _load_remote_gc():
     src = open(LOADER_UTILS, encoding = "utf-8").read()
-    ns = {"torch": torch, "functools": functools}
+    helper = {}
+    exec(open(CACHE_KWARG, encoding = "utf-8").read(), helper)
+    ns = {"torch": torch, "functools": functools, **{k: helper[k] for k in helper["__all__"]}}
     names = (
         "_forward_calls_checkpointing",
         "_checkpointed_layer_forward",
         "install_remote_gradient_checkpointing",
     )
-    for n in ast.parse(src).body:
-        if isinstance(n, ast.FunctionDef) and n.name in names:
-            exec(ast.get_source_segment(src, n), ns)
+    segments = [
+        ast.get_source_segment(src, n)
+        for n in ast.parse(src).body
+        if isinstance(n, ast.FunctionDef) and n.name in names
+    ]
+    assert len(segments) == len(names), names
+    # A helper loader_utils starts calling must be added to names, or backward hits a NameError.
+    missing = set().union(*map(_free_globals, segments)) - set(ns) - set(names) - set(dir(builtins))
+    assert not missing, f"extracted loader_utils functions read globals this harness does not provide: {sorted(missing)}"
+    for segment in segments:
+        exec(segment, ns)
     return ns["install_remote_gradient_checkpointing"]
 
 
@@ -453,7 +471,6 @@ def test_every_n_layers_reaches_manually_wrapped_remote_layers(patched, monkeypa
         gradient_checkpointing_kwargs = {"use_reentrant": False, "every_n_layers": 2}
     )
     loss, grads = _remote_grads(model)
-    # main: the holder-wide flag checkpoints all 4 remote layers.
     assert len(calls) == 2
     assert torch.equal(loss, ref_loss)
     for name in grads:

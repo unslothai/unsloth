@@ -2,15 +2,19 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { withBackgroundLoadNotice } from "@/lib/model-lifecycle-events";
+// eslint-disable-next-line no-restricted-imports -- leaf import; the UI barrels would cycle.
+import { dropVramBudgetRetry, loadVramBudgetSettings, settleVramBudgetSave, setVramBudgetLocked } from "@/features/settings/api/vram-budget";
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import { parseLoadJson } from "@/lib/multi-model-refusal";
+import { PADDED_REPLY_HEADER, readPaddedReply } from "@/lib/padded-reply";
 import { withAllowOversizedLoad } from "@/lib/unified-memory-load-refusal";
 import {
   isMemoryEstimateRefusal,
   MEMORY_REFUSAL_HEADER,
   MemoryEstimateRefusalError,
 } from "./lib/memory-refusal";
+import { isLoraReloadRefusal, LoraReloadRefusalError } from "./lib/lora-reload";
 import type { DetailerRecord, DetailerRequest } from "./lib/detailer";
 import type { PromptEnhancement } from "./lib/prompt-enhance";
 import type { HiresCapability, HiresRequest } from "./lib/hires-choice";
@@ -25,27 +29,37 @@ export interface DiffusionResolvedControl {
   reason: string;
   artifact?: string | null;
   replaced?: string | null;
+  engaged?: boolean;
+  impl?: string | null;
+  modules?: number;
 }
 
+import type { MultiGpuStatus } from "@/lib/multi-gpu-placement";
+
 export interface DiffusionStatus {
+  load_id?: string | null;
+  resident_load_id?: string | null;
+  chat_swap_available?: boolean;
+  chat_swap_model?: string | null;
   loaded: boolean;
-  // False when the resident model belongs to another account; the response then carries nothing else.
+  precision_options?: Record<string, string | null> | null;
+  precision_options_card?: number | null;
+  // False: another account's model; the response carries nothing else.
   yours?: boolean;
   repo_id: string | null;
   display_repo_id?: string | null;
   resident_mib?: number | null;
   family: string | null;
   supported_families?: string[];
-  // Of those, the families shipped as Modular Diffusers pipelines (the family override classes an opaque folder).
   modular_families?: string[];
   base_repo: string | null;
   device: string | null;
   dtype: string | null;
   model_kind?: string | null;
+  // Text-to-image start size for this load when unusual (512x512 on CPU).
+  default_size?: { width: number; height: number } | null;
   gguf_filename?: string | null;
-  // Supplied text-encoder / VAE files: pipeline component -> basename.
   component_files?: Record<string, string> | null;
-  // Selected GGUF quant. Newer backends report this separately from the compute dtype.
   gguf_variant?: string | null;
   cpu_offload: boolean;
   // ENGAGED runtime build, not the load request. null = the GGUF ran as-is.
@@ -61,57 +75,45 @@ export interface DiffusionStatus {
   attention_backend?: string | null;
   transformer_cache?: string | null;
   baked_loras?: string[] | null;
+  baked_lora_specs?: LoraSpecInput[] | null;
+  tp_lora?: boolean;
+  lora_fuse?: string | null;
+  multi_gpu?: MultiGpuStatus | null;
   vae_tiling?: boolean;
   workflows?: string[];
-  // Absent on older backends: callers keep the historical limits (4 images, RGB, 16 px, 2048).
+  // Older backends omit it: assume 4 images, RGB, 16 px, 2048.
   conditioning?: DiffusionConditioning | null;
-  // Engine that ran the load ("diffusers" | "sd_cpp" | "mlx") and, for diffusers, why it was chosen.
   engine?: string | null;
   fallback_reason?: string | null;
-  // Engine UNSLOTH_DIFFUSION_ENGINE pins; a load's own engine pick is ignored while set.
+  // UNSLOTH_DIFFUSION_ENGINE pin; a load's engine pick is ignored while set.
   engine_forced?: string | null;
-  // A loaded GGUF the native sd.cpp engine can run (drives the Advanced Engine select).
   native_engine_eligible?: boolean;
-  // LoRA is unavailable on this engine, but a reload on the native engine would apply LoRAs.
+  gguf_diffusers_allowed?: boolean;
   lora_via_native?: boolean;
-  // LoRA is off only because Speed=Auto compiled the model on its 3rd image; a reload brings it back.
   lora_after_reload?: boolean;
-  // Whether the loaded model + quantisation can apply LoRA adapters (drives the LoRA picker enabled state).
   supports_lora?: boolean;
-  // Why supports_lora is false, shown in the LoRA slot when no reload would turn LoRA on.
+  parses_prompt_attention?: boolean | null;
   lora_unavailable_reason?: string | null;
   supports_controlnet?: boolean;
   supports_negative_prompt?: boolean;
-  // Whether the loaded model's inpaint pipeline can crop to the mask (diffusers padding_mask_crop).
   supports_inpaint_only_masked?: boolean;
-  // The guidance a negative prompt is used above; null when guidance does not gate it, absent on older backends.
+  // Negative prompt applies above this guidance; null when not gated.
   negative_prompt_min_guidance?: number | null;
-  // False when the loaded model ignores guidance on this engine (FLUX.3 distilled on diffusers).
   supports_guidance?: boolean;
-  // False when this load streams no denoise previews (native engine, families without a preview map).
+  supports_cfg_interval?: boolean;
   supports_live_preview?: boolean;
-  // One or two sentences on how the loaded model reads prompts; null when it has no tip.
   prompt_hint?: string | null;
-  // "default" first; empty or absent = no choice (flow models, native / MLX engines, older backend).
   samplers?: DiffusionSamplerOption[];
   sd_controls?: SdControlsCapability | null;
-  // The Shift override the loaded flow-matching model takes; null/absent = no Shift control.
   shift_control?: ShiftControl | null;
-  // Textual-inversion embedding format the loaded model takes ("sdxl"); null/absent = no embeddings.
   textual_inversion?: string | null;
-  // Per-Advanced-control provenance, keyed by control name. Present only when a model is loaded on a
-  // backend that records it; absent on older backends.
   resolved?: Record<string, DiffusionResolvedControl> | null;
-  // Default steps / guidance the backend renders the loaded model with (file header before base repo).
+  load_notice?: string | null;
   generation_defaults?: { steps?: number; guidance?: number } | null;
-  // Whether the loaded family can run the prompt upsampler (FLUX.3), and whether it is on by default. Absent on
-  // an older backend: no Enhance prompt toggle.
   supports_prompt_upsampler?: boolean;
   prompt_upsampler_default?: boolean;
-  // Hires fix the loaded model takes; null/absent = hidden (no img2img path, or an engine without it).
   hires?: HiresCapability | null;
   hires_unavailable_reason?: string | null;
-  // Model upscalers the Upscale workflow can use; empty/absent = Lanczos only.
   upscale_models?: Array<{ id: string; label: string; scale: number }>;
 }
 
@@ -122,16 +124,15 @@ export interface DiffusionSamplerOption {
 }
 
 export interface DiffusionConditioning {
-  // Total input images per call, including the source.
+  // Counts the source image.
   max_condition_images: number;
   alpha: boolean;
   dimension_multiple: number;
   max_output_side: number;
   max_output_pixels: number;
   reference_resolutions: number[];
+  edit_output_resolution?: number | null;
   unified_edit: boolean;
-  // An edit-only family whose Edit takes more images after the source (Qwen-Image-Edit-Plus, up to
-  // max_condition_images in total). Absent on older backends.
   multi_image_edit?: boolean;
   localized_edit_modes: LocalizedEditMode[];
   notes?: string[];
@@ -145,15 +146,13 @@ export interface DiffusionGenerateProgress {
   total_steps: number;
   fraction: number;
   eta_seconds: number | null;
-  // Absent (sd.cpp engine) means "denoise". "encode" runs before the denoise loop starts; "enhance" is the FLUX.3
-  // prompt upsampler writing the caption before the run (with `message`).
+  // Absent (sd.cpp) means denoise.
   phase?: "enhance" | "encode" | "denoise" | "decode" | null;
   message?: string | null;
-  // Live latent preview of the image being denoised (small JPEG data URL), and a counter that moves with each one.
   preview?: string | null;
   preview_seq?: number;
-  // "connection" while the run is on a saved image connection: the Stop target for a resumed run.
   target?: "connection" | null;
+  finished?: string[];
 }
 
 export interface DiffusionLoadProgress {
@@ -168,7 +167,6 @@ export interface DiffusionLoadProgress {
   bytes_total: number;
   fraction: number;
   error: string | null;
-  /** Absent on an older backend. */
   error_code?: string | null;
 }
 
@@ -176,22 +174,21 @@ export interface DiffusionLoadRequest {
   model_path: string;
   display_repo_id?: string;
   gguf_filename?: string;
-  // How to load the model (omit to auto-detect from gguf_filename). A single_file .safetensors loads from any repo;
-  // pipeline loads are restricted to unsloth/* repos, the official bases, or a local path.
+  // Pipelines: only unsloth org repos, official bases or local paths.
   model_kind?: "gguf" | "single_file" | "pipeline";
   base_repo?: string;
   family_override?: string;
   hf_token?: string;
-  // Engine for this load (GGUF only); omit for auto. Refused with a 400 when the engine cannot serve the pick.
   engine?: "auto" | "diffusers" | "sd_cpp";
   cpu_offload?: boolean;
-  // Separate .safetensors files (e.g. ComfyUI models/text_encoders, models/vae); gguf / single_file only.
   text_encoder_file?: string | string[];
   vae_file?: string;
-  // Advanced (load-time) tuning. All optional; omit for the backend's auto defaults.
+  local_files_only?: boolean;
+  require_cached_text_encoder?: "fp8" | "int8" | null;
+  planned_te_bf16_auto?: boolean;
   speed_mode?: "off" | "eager" | "default" | "max";
   transformer_quant?: "auto" | "none" | "off" | "int8" | "fp8" | "nvfp4" | "mxfp8";
-  // "none"/"off" pin the bf16 encoder; omitting it lets the family choose. 409 if the host cannot run it.
+  // "none"/"off" pin bf16; omitted lets the family choose; 409 if the host cannot run it.
   text_encoder_quant?:
     | "auto"
     | "none"
@@ -210,14 +207,15 @@ export interface DiffusionLoadRequest {
     | "flash4"
     | "sage"
     | "xformers"
-    | "aiter";
+    | "aiter"
+    | "flash_sdpa";
+  int8_attention?: "auto" | "on" | "off";
+  lora_fuse?: "on" | "off";
   memory_mode?: "auto" | "fast" | "balanced" | "low_vram";
-  // Neither engine shards, so several cards resolve to the one with the most free VRAM.
   gpu_ids?: number[];
   transformer_cache?: "off" | "fbcache" | "static";
-  // torchao int8/fp8 builds can only take LoRAs before quantisation, so they must be baked at load.
+  // torchao int8/fp8 only take LoRAs baked at load, before quantisation.
   loras?: LoraSpecInput[];
-  // Omitted = refuse as usual; withAllowOversizedLoad fills it from the persisted setting.
   allow_oversized_load?: boolean;
 }
 
@@ -230,16 +228,17 @@ export interface DiffusionGenerateRequest {
   steps?: number;
   guidance?: number;
   seed?: number;
+  // The seed was drawn here, so the server may batch this request with others.
+  seed_is_random?: boolean;
   batch_size?: number;
   init_image?: string;
   mask_image?: string;
   strength?: number;
-  // Absent = today's behaviour; only_masked is refused (400) unless supports_inpaint_only_masked.
+  // only_masked is refused (400) unless supports_inpaint_only_masked.
   mask_blur?: number;
   inpaint_only_masked?: boolean;
   inpaint_padding?: number;
   detailer?: DetailerRequest;
-  // Upscale (hires fix): factor > 1 with an init_image enlarges the source and re-denoises at low strength.
   upscale?: number;
   allow_oversized?: boolean;
   reference_images?: string[];
@@ -250,24 +249,19 @@ export interface DiffusionGenerateRequest {
   controlnet?: ControlNetSpecInput;
   sampler?: string;
   schedule_type?: string;
-  // Sent only off their defaults (lib/sd-controls); refused (400) for a model without them.
+  // Send only off their defaults; refused (400) for a model without them.
   prompt_weighting?: boolean;
   clip_skip?: number;
   cfg_rescale?: number;
   variation_seed?: number;
   variation_strength?: number;
-  // `shift` for "sd3", `base_shift` / `max_shift` for "flux"; omitted = the model's own schedule.
   shift?: number;
   base_shift?: number;
   max_shift?: number;
-  // Rewrite the prompt with the family's prompt upsampler first. null/absent = the family default. Sent only for a
-  // family that supports it.
+  cfg_interval_end?: number;
   enhance_prompt?: boolean | null;
-  // Hires fix (text to image only); omitted = off.
   hires?: HiresRequest;
-  // Upscale workflow: a model upscaler id from status.upscale_models; omitted = Lanczos.
   upscale_model?: string | null;
-  // Server-side X/Y grid (API callers; the page's Compare grid builds its cells client-side).
   xy?: { x: XYAxisSpec; y?: XYAxisSpec };
 }
 
@@ -301,6 +295,8 @@ export interface DiffusionControlNetInfo {
   families: string[];
   control_types: string[];
   is_union: boolean;
+  size_bytes?: number | null;
+  downloaded?: boolean;
 }
 
 export interface DiffusionLoraInfo {
@@ -312,6 +308,9 @@ export interface DiffusionLoraInfo {
   size_bytes: number;
   weight_default: number;
   fine_tuned?: boolean;
+  recommended_steps?: number | null;
+  recommended_guidance?: number | null;
+  expert_pair?: boolean;
 }
 
 export interface GalleryImage {
@@ -329,10 +328,8 @@ export interface GalleryImage {
   batch_size: number;
   generation_seconds?: number | null;
   generation_count?: number | null;
+  warmup_render?: boolean | null;
   model: string | null;
-  // The load-time build. The repo id alone does not identify a pipeline (quant choice, torchao
-  // scheme, baked adapters), so these are what a recipe needs once the model is unloaded.
-  // Engine that ran it ("diffusers" | "sd_cpp" | "mlx"); the same seed draws different noise on each.
   engine?: string | null;
   model_kind?: string | null;
   gguf_filename?: string | null;
@@ -349,7 +346,6 @@ export interface GalleryImage {
   baked_loras?: string[];
   loras?: string[];
   controlnet?: string | null;
-  // Source/mask/reference images are not persisted, only these settings.
   workflow?: string | null;
   strength?: number | null;
   upscale?: number | null;
@@ -357,7 +353,6 @@ export interface GalleryImage {
   reference_image_count?: number | null;
   reference_resolution?: number | null;
   localized_edit?: LocalizedEditMode | null;
-  // null = the model's shipped scheduler; schedule_type is the resolved schedule.
   sampler?: string | null;
   schedule_type?: string | null;
   prompt_weighting?: boolean | null;
@@ -368,17 +363,15 @@ export interface GalleryImage {
   shift?: number | null;
   base_shift?: number | null;
   max_shift?: number | null;
+  cfg_interval_end?: number | null;
   embeddings?: string[] | null;
-  // The caption the prompt upsampler wrote and the model actually ran; `prompt` stays the user's text.
   enhanced_prompt?: string | null;
   prompt_enhancement?: PromptEnhancement | null;
   mask_blur?: number | null;
   inpaint_only_masked?: boolean | null;
   inpaint_padding?: number | null;
-  // The Detailer pass this image ran (settings, detections) or why it did not; absent = none.
   detailer?: DetailerRecord | null;
   upscale_model?: string | null;
-  // Hires fix; `width` / `height` stay the output size, hires_base_* the base pass.
   hires_scale?: number | null;
   hires_denoise?: number | null;
   hires_steps?: number | null;
@@ -411,26 +404,42 @@ export async function parseJson<T>(response: Response): Promise<T> {
   return (await response.json()) as T;
 }
 
+export type ChatImageSwapSetting = { enabled: boolean; managed_by_env: boolean };
+
+export async function chatImageSwapSetting(
+  enabled?: boolean,
+  signal?: AbortSignal,
+): Promise<ChatImageSwapSetting> {
+  const options = enabled === undefined ? { signal } : {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+    signal,
+  };
+  return parseJson(await authFetch("/api/settings/chat-image-swap", options));
+}
+
 export async function getDiffusionStatus(
   signal?: AbortSignal,
+  options?: { explicitImage?: boolean },
 ): Promise<DiffusionStatus> {
-  return parseJson(await authFetch("/api/inference/images/status", { signal }));
+  const query = options?.explicitImage ? "?explicit_image=true" : "";
+  return parseJson(await authFetch(`/api/inference/images/status${query}`, { signal }));
 }
 
-export interface DiffusionInferenceInfo {
-  family: string;
-  transformer_bf16_gb: number;
-  text_encoders_bf16_gb: number;
-  vae_bf16_gb: number;
-  estimated_resident_gb: Record<string, number>;
+export interface ChatImageModel {
+  name: string;
+  repo_id: string | null;
+  model_path: string;
+  model_kind: "gguf" | "single_file" | "pipeline";
+  gguf_filename: string | null;
+  quant: string | null;
+  loaded: boolean;
 }
 
-export interface DiffusionInferenceInfoResponse {
-  families: DiffusionInferenceInfo[];
-}
-
-export async function getDiffusionInferenceInfo(): Promise<DiffusionInferenceInfoResponse> {
-  return parseJson(await authFetch("/api/inference/images/info"));
+export async function listChatImageModels(): Promise<ChatImageModel[]> {
+  const response = await authFetch("/api/inference/images/chat-models");
+  return (await parseJson<{ models: ChatImageModel[] }>(response)).models;
 }
 
 export async function getDiffusionLoadProgress(
@@ -441,45 +450,81 @@ export async function getDiffusionLoadProgress(
   );
 }
 
+function withPreviewWatch(url: string): string {
+  if (globalThis.document?.visibilityState !== "visible") return url;
+  try {
+    if (globalThis.localStorage?.getItem("unsloth_images_live_preview_off") === "true") return url;
+  } catch {
+    // storage blocked: keep asking while visible
+  }
+  return `${url}${url.includes("?") ? "&" : "?"}preview=1`;
+}
+
 export async function getGenerateProgress(): Promise<DiffusionGenerateProgress> {
-  return parseJson(await authFetch("/api/inference/images/generate-progress"));
+  return parseJson(await authFetch(withPreviewWatch("/api/inference/images/generate-progress")));
+}
+
+export class VramBudgetSaveError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : "Failed to save VRAM budget");
+    this.name = "VramBudgetSaveError";
+  }
+}
+
+/** Settles a VRAM budget edit first: the backend snapshots the budget for a load and its download plan. */
+export async function withSettledVramBudget<T>(run: () => Promise<T>): Promise<T> {
+  const budgetSave = settleVramBudgetSave();
+  if (!budgetSave) return run();
+  setVramBudgetLocked(true);
+  try {
+    await budgetSave.catch((error: unknown) => {
+      dropVramBudgetRetry();
+      void loadVramBudgetSettings({ force: true });
+      throw new VramBudgetSaveError(error);
+    });
+    return await run();
+  } finally {
+    setVramBudgetLocked(false);
+  }
 }
 
 export async function loadDiffusionModel(body: DiffusionLoadRequest): Promise<DiffusionStatus> {
-  // This POST only starts the load, so the notice settles from load-progress, not the response.
-  return withBackgroundLoadNotice(
-    "image",
-    body.model_path,
-    async () =>
-      parseLoadJson<DiffusionStatus>(
-        await authFetch("/api/inference/images/load", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(withAllowOversizedLoad(body)),
-        }),
-      ),
-    async (signal) => (await getDiffusionLoadProgress(signal)).phase,
+  return withSettledVramBudget(() =>
+    withBackgroundLoadNotice(
+      "image",
+      body.model_path,
+      async () =>
+        parseLoadJson<DiffusionStatus>(
+          await authFetch("/api/inference/images/load", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(withAllowOversizedLoad(body)),
+          }),
+        ),
+      async (signal) => (await getDiffusionLoadProgress(signal)).phase,
+    ),
   );
 }
 
 export interface DiffusionDownloadPlan {
+  reused_text_encoder?: "fp8" | null;
+  planned_te_bf16_auto?: boolean;
   plan_failed?: boolean;
   entries: {
     repo_id: string;
     files: string[];
     bytes: number;
     gguf_filename: string | null;
-    /** Only the planner knows: a gated pick is staged from an ungated mirror under another repo id. */
     checkpoint?: boolean;
     hosted_denoiser?: boolean;
   }[];
   total_bytes: number;
   required_bytes?: number;
   checkpoint_bytes?: number;
-  /** Why this pick cannot load as selected, or null when nothing is known to be wrong. */
   incompatible_reason?: string | null;
-  /** Absent on an older backend. */
+  memory_notice?: string | null;
   incompatible_code?: string | null;
+  precision_options?: Record<string, string | null> | null;
 }
 
 export async function getDiffusionDownloadPlan(
@@ -494,7 +539,6 @@ export async function getDiffusionDownloadPlan(
   );
 }
 
-/** The POST response was lost in transit rather than refused, so the generation is still running. */
 export class GenerateResponseLostError extends Error {
   constructor(message: string) {
     super(message);
@@ -502,25 +546,42 @@ export class GenerateResponseLostError extends Error {
   }
 }
 
-// 524 is Cloudflare's ~100s cap, which a slow run routinely exceeds.
+// 524 is Cloudflare's ~100s cap.
 const RESPONSE_LOST_STATUSES = new Set([408, 502, 503, 504, 522, 524]);
 
-/** A run past the proxy window throws GenerateResponseLostError; settle it, do not retry. */
-/** `sequence`: this run belongs to a multi-run Generate; while `more` runs follow, the server queue holds its next job
- *  until this sequence's next request arrives. */
+export function endSequenceWithPage(id: string): (complete: boolean) => void {
+  const end = () => {
+    void authFetch(
+      "/api/inference/images/generate/end-sequence",
+      { method: "POST", headers: { "X-Unsloth-Run-Sequence": id }, keepalive: true },
+      { retryNetworkErrors: false },
+    ).catch(() => undefined);
+  };
+  const onPageHide = (event: PageTransitionEvent) => {
+    if (!event.persisted) end();
+  };
+  window.addEventListener("pagehide", onPageHide);
+  return (complete) => {
+    window.removeEventListener("pagehide", onPageHide);
+    if (!complete) end();
+  };
+}
+
+/** On GenerateResponseLostError settle the run, don't retry. `more`: server holds the next job for the next run. */
 export async function generateDiffusionImage(
   body: DiffusionGenerateRequest,
   sequence?: { id: string; more: boolean },
 ): Promise<DiffusionGenerateResponse> {
   let response: Response;
   try {
-    // No network retry: a re-sent POST re-runs the whole generation; a dropped reply surfaces below as lost.
-    response = await authFetch(
+    // No retry: a re-sent POST re-runs the generation.
+    const reply = await authFetch(
       "/api/inference/images/generate",
       {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...PADDED_REPLY_HEADER,
           ...(sequence && { "X-Unsloth-Run-Sequence": sequence.id }),
           ...(sequence?.more && { "X-Unsloth-More-Runs": "1" }),
         },
@@ -528,6 +589,7 @@ export async function generateDiffusionImage(
       },
       { retryNetworkErrors: false },
     );
+    response = await readPaddedReply(reply);
   } catch (err) {
     throw new GenerateResponseLostError(
       err instanceof Error ? err.message : "Lost connection during image generation",
@@ -535,8 +597,7 @@ export async function generateDiffusionImage(
   }
   if (!response.ok && RESPONSE_LOST_STATUSES.has(response.status)) {
     const detail = await readFastApiError(response);
-    // Only a proxy's HTML or empty reply means the generation may still be running; a JSON
-    // application error is thrown with the backend's reason rather than polled for.
+    // A JSON error throws; a non-JSON proxy reply may mean the run continues.
     if ((response.headers.get("content-type") || "").toLowerCase().includes("application/json")) {
       throw new Error(detail);
     }
@@ -548,15 +609,17 @@ export async function generateDiffusionImage(
   ) {
     throw new MemoryEstimateRefusalError(await readFastApiError(response));
   }
+  if (!response.ok && isLoraReloadRefusal(response.status, response.headers.get(MEMORY_REFUSAL_HEADER))) {
+    throw new LoraReloadRefusalError(await readFastApiError(response));
+  }
   return parseJson(response);
 }
 
-/** Best-effort: stops at the next step boundary and the generate POST unwinds as a 409. */
 export async function cancelDiffusionGeneration(
   signal?: AbortSignal,
 ): Promise<{ cancelled: boolean }> {
   return parseJson(
-    // No retry: the endpoint targets whatever generation is active NOW, which may be a newer run.
+    // No retry: a newer run could be cancelled.
     await authFetch(
       "/api/inference/images/generate/cancel",
       { method: "POST", signal },
@@ -570,12 +633,12 @@ export type ImageQueueStatus = "queued" | "running" | "done" | "failed" | "cance
 export interface ImageQueueJob {
   id: string;
   status: ImageQueueStatus;
-  /** 0-based place among the queued jobs; null once started. */
+  /** 0-based place among queued jobs; null once started. */
   position: number | null;
+  place?: number | null;
   prompt: string;
   width: number;
   height: number;
-  /** null follows the loaded model's default. */
   steps: number | null;
   seed: number | null;
   batch_size: number;
@@ -589,7 +652,6 @@ export interface ImageQueueJob {
   seed_used: number | null;
 }
 
-// A server without the queue (older Studio, proxy, test double) answers without a list: no jobs, not a crash.
 function queueJobs(body: unknown): ImageQueueJob[] {
   const jobs = (body as { jobs?: unknown } | null)?.jobs;
   return Array.isArray(jobs) ? (jobs as ImageQueueJob[]) : [];
@@ -638,7 +700,6 @@ export async function unloadDiffusionModel(): Promise<DiffusionStatus> {
   return parseJson(await authFetch("/api/inference/images/unload", { method: "POST" }));
 }
 
-/** List diffusion LoRA adapters, optionally filtered to a model family. */
 export async function listDiffusionLoras(family?: string): Promise<DiffusionLoraInfo[]> {
   const qs = family ? `?family=${encodeURIComponent(family)}` : "";
   const data = await parseJson<{ loras: DiffusionLoraInfo[] }>(
@@ -660,7 +721,6 @@ export async function getGallery(offset = 0, limit = 50, archived = false): Prom
   );
 }
 
-/** Pin/unpin or archive/restore one image; omitted flags are left alone. Returns the new record. */
 export async function setGalleryImageFlags(
   id: string,
   flags: { pinned?: boolean; archived?: boolean },
@@ -694,7 +754,7 @@ export async function fetchGalleryBlob(url: string): Promise<Blob> {
   return (await fetchGalleryResponse(url)).blob();
 }
 
-/** Auth-protected, so it cannot be a plain <img src>. Callers must revoke the URL. */
+/** Callers must revoke the URL. */
 export async function fetchGalleryObjectUrl(
   url: string,
 ): Promise<{ url: string; bytes: number }> {
@@ -706,7 +766,6 @@ export function galleryThumbnailUrl(url: string, thumb = 256): string {
   return `${url}?thumb=${thumb}`;
 }
 
-// Mirrors DiffusionTrainingStartRequest on the backend.
 export interface DiffusionTrainingStartRequest {
   base_model: string;
   model_family?: string | null;
@@ -715,7 +774,7 @@ export interface DiffusionTrainingStartRequest {
   instance_prompt?: string | null;
   resolution?: number;
   train_steps?: number;
-  // > 0 overrides train_steps with that many epochs.
+  // > 0 overrides train_steps.
   num_epochs?: number;
   learning_rate?: number;
   train_batch_size?: number;
@@ -728,35 +787,28 @@ export interface DiffusionTrainingStartRequest {
   mixed_precision?: "bf16" | "fp16" | "no";
   gradient_checkpointing?: boolean;
   random_flip?: boolean;
-  // Chance of training a sample on the empty prompt (DiT families; MiniMax-H3 refuses it). 0 when omitted.
   cfg_dropout?: number;
   lora_dropout?: number;
-  // Not sdxl. "auto" = family inference schedule; omitted = family default.
   flow_shift?: number | "auto";
   lr_scheduler?: string;
   lr_warmup_steps?: number;
   base_precision?: "nf4" | "bf16" | "int8" | "fp8" | "mxfp8" | "auto";
   compile_transformer?: "off" | "on" | "auto";
+  block_swap?: "off" | "auto" | number;
   cache_latents?: boolean;
   cache_variants?: number;
   enable_tf32?: boolean;
-  // Omitted: on for a new run; a resume keeps its checkpoint's.
   bucketing?: boolean;
-  // Write a resumable checkpoint every N optimizer steps. 0 (the default) writes none; a
-  // stop-and-save always writes one, so Resume stays available either way.
   save_steps?: number;
   save_total_limit?: number;
-  // Plus step 0 and the last step; 0 renders none.
   sample_every?: number;
   sample_prompts?: string[];
-  // Continue a previous run: its output_dir, or one explicit checkpoint-<N> directory inside it. train_steps then
-  // means the TARGET TOTAL, so a checkpoint at 11 with train_steps 500 runs 12..500.
+  // Resumes from output_dir or one checkpoint-<N> dir; train_steps is then the target total.
   resume_from_checkpoint?: string | null;
   resumed_from_job_id?: string | null;
   hf_token?: string | null;
 }
 
-// `lr` entries may be null so a sparse series still aligns by index.
 export interface DiffusionMetricHistory {
   steps: number[];
   loss: number[];
@@ -764,7 +816,6 @@ export interface DiffusionMetricHistory {
   grad_norm?: Array<number | null>;
 }
 
-// One preview image a run rendered; `path` is relative to the run's output dir.
 export interface DiffusionSampleImage {
   step: number;
   path: string;
@@ -772,12 +823,10 @@ export interface DiffusionSampleImage {
   seed?: number | null;
 }
 
-/** Auth-protected URL of one run's preview image; fetch it via fetchGalleryObjectUrl. */
 export function diffusionSampleUrl(jobId: string, path: string): string {
   return `/api/train/diffusion/runs/${encodeURIComponent(jobId)}/sample?path=${encodeURIComponent(path)}`;
 }
 
-// A snapshot of the current diffusion training job (GET /api/train/diffusion/status).
 export interface DiffusionTrainingStatus {
   active: boolean;
   job_id: string | null;
@@ -808,14 +857,20 @@ export interface DiffusionTrainingStatus {
   catalog_path?: string | null;
   family?: string | null;
   base_model?: string | null;
+  instance_prompt?: string | null;
   samples_per_second?: number | null;
   peak_memory_gb?: number | null;
+  block_swap?: {
+    swapped_blocks?: number;
+    total_blocks?: number;
+    host_gib?: number;
+    pinned_gib?: number;
+  } | null;
   checkpoint_path?: string | null;
   checkpoint_step?: number | null;
   resume_blocked_reason?: string | null;
   resumed_from_step?: number | null;
   metric_history?: DiffusionMetricHistory | null;
-  // Absent on an older backend.
   samples?: DiffusionSampleImage[];
 }
 
@@ -889,8 +944,12 @@ export async function getDiffusionTrainingRun(
   return parseJson(await authFetch(`/api/train/diffusion/runs/${encodeURIComponent(jobId)}`));
 }
 
-export async function getDiffusionTrainingStatus(): Promise<DiffusionTrainingStatus> {
-  return parseJson(await authFetch("/api/train/diffusion/status"));
+export async function getDiffusionTrainingStatusText(): Promise<string> {
+  const response = await authFetch("/api/train/diffusion/status");
+  if (!response.ok) {
+    throw new Error(await readFastApiError(response));
+  }
+  return response.text();
 }
 
 export interface DiffusionDatasetSummary {
@@ -920,10 +979,10 @@ export interface DiffusionTrainableFamily {
     train_steps?: number;
     train_batch_size?: number;
     mixed_precision?: "bf16" | "fp16" | "no";
-    // Warmup only applies under a scheduler that reads it, so the backend sends both or neither.
     lr_scheduler?: string;
     lr_warmup_steps?: number;
   } | null;
+  step_guidance?: { steps: number; items: number; batch_size?: number } | null;
   vram_note?: string | null;
   gated?: boolean | null;
   params?: string | null;
@@ -932,18 +991,16 @@ export interface DiffusionTrainableFamily {
   precision_modes?: string[];
   recommended_precision?: string;
   supports_compile?: boolean;
-  // Whether the family loop writes checkpoint bundles; undefined on an older backend reads as true.
+  supports_block_swap?: boolean;
+  // Undefined (older backend) reads as true.
   supports_checkpoints?: boolean;
-  // Absent on an older backend: "Sample every" hidden.
   supports_samples?: boolean;
   is_video?: boolean;
-  // Undefined on an older backend (control hidden).
   supports_bucketing?: boolean;
-  /** 1 for a family whose forward covers one packed sequence; null/absent means unrestricted. */
   max_train_batch_size?: number | null;
-  // Deploy previews on this repo instead of the trained checkpoint (Krea trains on Raw, runs on Turbo).
   deploy_base?: string | null;
   deploy_bases?: Record<string, string>;
+  lora_families?: string[];
   base_specs?: Record<
     string,
     {
@@ -959,11 +1016,8 @@ export interface DiffusionTrainingInfo {
   datasets_root: string;
   outputs_root: string;
   datasets: DiffusionDatasetSummary[];
-  // includes occupied folders without trainable media, which `datasets` omits.
   dataset_names?: string[];
-  // occupied captions-only folders that the diffusion uploader may safely continue.
   continuation_dataset_names?: string[];
-  // Added by the multi-family trainer backend; tolerate its absence.
   families?: DiffusionTrainableFamily[];
 }
 
@@ -1000,7 +1054,6 @@ export interface DiffusionDatasetImageRecord {
   size_bytes: number;
 }
 
-/** Clips have no thumbnail endpoint. */
 export function imageRecordsOnly(
   records: DiffusionDatasetImageRecord[],
 ): DiffusionDatasetImageRecord[] {

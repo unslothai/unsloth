@@ -51,15 +51,15 @@ def _create_cli_trainer(model_name: str, hf_token: Optional[str]):
 
     ensure_studio_backend_path()
     with studio_backend_imports("unsloth train"):
+        from utils.subprocess_compat import run_without_science_packages
+        run_without_science_packages()
         from studio.backend.core.training.trainer import UnslothTrainer
 
     return UnslothTrainer()
 
 
 def _optimizer_for_host(requested: Optional[str] = None) -> str:
-    """The CLI has no --optim, so trainer.py's adamw_8bit default cannot finish a step on Intel XPU;
-    resolve the Studio device policy here, keep adamw_8bit elsewhere, and normalize any requested
-    name."""
+    """trainer.py's adamw_8bit default cannot finish a step on Intel XPU."""
     ensure_studio_backend_path()
     with studio_backend_imports("unsloth train"):
         from studio.backend.core.training.training import (
@@ -87,14 +87,16 @@ def _dataset_modalities(
     ensure_studio_backend_path()
     with studio_backend_imports("unsloth train"):
         from hub.services.datasets.local import _load_local_preview_slice
-        from hub.utils.dataset_format import detect_multimodal_dataset
+        from utils.datasets.format_detection import detect_multimodal_dataset
         from utils.datasets.audio_decode import ensure_audio_decoding
         from utils.datasets.cache_safe import load_dataset_cache_safe
         from utils.datasets.saved import load_saved_dataset
         from utils.models import detect_audio_type_checked, is_vision_model_checked
         from utils.models.unsloth_mirror import unsloth_public_mirror
         from utils.paths import resolve_dataset_path
+        from utils.security.fsspec_reference import install as guard_fsspec_references
 
+    guard_fsspec_references()
     model_name = unsloth_public_mirror(cfg.model, load_in_4bit) or cfg.model
     audio_type, audio_type_known = detect_audio_type_checked(model_name, hf_token)
     if audio_type is None and audio_type_known:
@@ -137,7 +139,8 @@ def _media_columns_hold_media(dataset, detected) -> tuple[bool, bool]:
     from itertools import islice
 
     from datasets import Audio, Image
-    from hub.utils.dataset_format import (
+    from utils.datasets.remote_images import is_network_share
+    from utils.datasets.format_detection import (
         _AUDIO_EXTENSIONS,
         _has_image_header,
         _holds_images,
@@ -187,7 +190,8 @@ def _media_columns_hold_media(dataset, detected) -> tuple[bool, bool]:
                     return sniff(response.read(12), kind)
             except Exception:  # noqa: BLE001
                 return False
-        if not os.path.isfile(path):
+        # A dataset row picked this path; probing a share signs Windows in to its host (NTLM).
+        if is_network_share(path) or not os.path.isfile(path):
             return False
         with open(path, "rb") as file:
             return sniff(file.read(12), kind)
@@ -207,7 +211,8 @@ def _media_columns_hold_media(dataset, detected) -> tuple[bool, bool]:
         )
 
     return (
-        any(image(column) for column in detected.get("multimodal_columns", [])),
+        bool(detected.get("is_video"))
+        or any(image(column) for column in detected.get("multimodal_columns", [])),
         any(audio(column) for column in detected.get("audio_columns", [])),
     )
 
@@ -230,8 +235,7 @@ _RUN_DIR_STORE = None
 
 
 def _torch_launch_store(rank: int):
-    # torchrun's agent hosts a store at MASTER_ADDR:MASTER_PORT; a plain env:// launch has rank 0 host it, and
-    # multi_tenant lets init_process_group reuse this same server instead of failing to bind the port.
+    # multi_tenant lets init_process_group reuse this store.
     global _RUN_DIR_STORE
     if (
         "RANK" not in os.environ
@@ -332,6 +336,15 @@ def train(
         typer.echo(f"Error: {e}", err = True)
         raise typer.Exit(code = 2)
 
+    # Otherwise it trains 0 steps, saves an untrained adapter and exits 0 (Studio refuses this too).
+    if cfg.training.num_epochs <= 0 and cfg.training.max_steps <= 0:
+        typer.echo(
+            "Error: num_epochs (--num-epochs) or max_steps (--max-steps) must be > 0; "
+            f"got num_epochs={cfg.training.num_epochs}, max_steps={cfg.training.max_steps}.",
+            err = True,
+        )
+        raise typer.Exit(code = 2)
+
     # CLI/env tokens take precedence; guard against unresolved typer.Option.
     from typer.models import OptionInfo
 
@@ -346,7 +359,11 @@ def train(
         import yaml
 
         data = cfg.model_dump()
-        data["training"]["output_dir"] = str(data["training"]["output_dir"])
+        # Unset = a per-run folder picked at launch; printing ./outputs would pin it if saved as a config.
+        if "output_dir" in cfg.training.model_fields_set:
+            data["training"]["output_dir"] = str(data["training"]["output_dir"])
+        else:
+            del data["training"]["output_dir"]
         # This goes to stdout (CI logs, notebooks): mask set tokens, keep unset ones null.
         for name in ("hf_token", "wandb_token"):
             if data["logging"].get(name) is not None:
@@ -396,6 +413,14 @@ def train(
         raise typer.Exit(code = 1)
 
     is_vision = trainer.is_vlm
+    ignored = cfg.ignored_target_modules(use_lora, is_vision)
+    if ignored:
+        typer.echo(
+            f"Warning: vision_all_linear is on, so target_modules "
+            f"({', '.join(ignored)}) is ignored; set vision_all_linear: false or pass "
+            f"--no-vision-all-linear to train only those modules.",
+            err = True,
+        )
 
     if not trainer.prepare_model_for_training(**cfg.model_kwargs(use_lora, is_vision)):
         typer.echo("Model preparation failed", err = True)

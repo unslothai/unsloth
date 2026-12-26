@@ -1,15 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Standard-library-only GGUF filename rules shared by discovery and loading."""
-
 from __future__ import annotations
 
 import re
 from typing import Optional
 
-# NVFP is the quant only last in the name (Model-NVFP4.gguf, NVFP4/); mid-name it is part of a
-# community model name (Qwen3.8-27B-NVFP4-MTP-HIGH). MXFP predates NVFP, so it matches anywhere.
+# NVFP is a quant only at the end of a name; mid-name it is part of a model name.
 GGUF_QUANT_RE = re.compile(
     r"(UD-)?"
     r"(MXFP[0-9]+(?:_[A-Z0-9]+)*"
@@ -30,15 +27,13 @@ def is_mmproj_filename(filename: str) -> bool:
 
 
 IMATRIX_TOKEN_RE = re.compile(r"^imatrix(?:[._\-]|$)|[._\-]imatrix$", re.IGNORECASE)
-# A quant label before the trailing token marks imatrix-weighted weights. Float labels and
-# `.imatrix` do not count: mradermacher names its calibration file `<model>.imatrix.gguf`.
+# A quant label before imatrix marks weights, not calibration files.
 IMATRIX_WEIGHTED_RE = re.compile(
     r"[._\-](?:I?Q[0-9]+_|P?TQ[0-9]+_|(?:MX|NV)FP[0-9])[^/]*[_\-]imatrix$", re.IGNORECASE
 )
 
 
 def is_imatrix_filename(path: str) -> bool:
-    """Exclude calibration files, but retain imatrix-weighted models."""
     name = path.replace("\\", "/").rsplit("/", 1)[-1]
     stem = name.rsplit(".", 1)[0] if "." in name else name
     if IMATRIX_TOKEN_RE.search(stem) and not IMATRIX_WEIGHTED_RE.search(stem):
@@ -48,10 +43,9 @@ def is_imatrix_filename(path: str) -> bool:
 
 DRAFTER_KINDS = ("mtp", "dspark", "dflash", "eagle3", "lilicorr")
 
-# mtp/ and dspark/ are always a companion folder; dflash/ is a family name users pick for weights.
+# dflash/ is left out: users name weight folders after that family.
 DRAFTER_DIR_KINDS = ("mtp", "dspark")
 
-# Names continuing beyond the quant may identify real models.
 DSPARK_BEFORE_QUANT_RE = re.compile(
     rf"-dspark-(?:{GGUF_QUANT_RE.pattern})(?:-[0-9]{{5}}-of-[0-9]{{5}})?\.gguf$",
     re.IGNORECASE,
@@ -59,7 +53,6 @@ DSPARK_BEFORE_QUANT_RE = re.compile(
 
 
 def drafter_path_kind(path: str) -> Optional[str]:
-    """Match exact directories or basename prefixes, never family-name substrings."""
     p = path.replace("\\", "/").lower()
     if not p.endswith(".gguf"):
         return None
@@ -72,6 +65,25 @@ def drafter_path_kind(path: str) -> Optional[str]:
         if kind in parents:
             return kind
     return None
+
+
+DFLASH_SIDECAR_DIR = "mtp"
+
+
+def dflash_sidecar_depth(path: str, *, qwen4: bool = False) -> Optional[int]:
+    """0 is a root dflash- GGUF, 1 is under MTP/ (Qwen4 only), else None."""
+    parts = [segment for segment in path.replace("\\", "/").split("/") if segment]
+    if not parts or drafter_path_kind(parts[-1]) != "dflash":
+        return None
+    if len(parts) == 1:
+        return 0
+    if qwen4 and len(parts) == 2 and parts[0].lower() == DFLASH_SIDECAR_DIR:
+        return 1
+    return None
+
+
+def is_dflash_sidecar_path(path: str, *, qwen4: bool = False) -> bool:
+    return dflash_sidecar_depth(path, qwen4 = qwen4) is not None
 
 
 def is_mtp_drafter_path(path: str) -> bool:

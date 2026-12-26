@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Radix puts role=slider on the Thumb, not Root, and never synthesises aria-valuetext,
-// so both must be forwarded explicitly. Asserted on source: node:test cannot render.
+// Radix never synthesises the Thumb's aria-valuetext.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { enText } from "./helpers/en-text.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const read = (relative: string) =>
@@ -39,19 +39,20 @@ test("the wrapper can express a spoken value for a position", () => {
 });
 
 test("the context slider says Auto rather than zero", () => {
-  // aria-valuenow carries the raw position, so Auto needs saying in words.
   assert.match(panel, /thumbValueText=\{\(v\) =>/);
-  assert.match(panel, /v !== 0 \? `\$\{v\.toLocaleString\(\)\} tokens`/);
-  assert.match(panel, /: "Auto"/);
+  assert.match(panel, /!\(isMaxPosition\(v\) && value === 0\)/);
+  assert.match(panel, /: t\("modelConfigPage\.common\.auto"\)/);
+  assert.equal(enText("modelConfigPage.common.auto"), "Auto");
 });
 
 test("Auto announces a current value only once one exists", () => {
-  // Before a load autoValue is the offload fallback that seeds the input,
-  // not a selection: Auto may still fit the model's native context. Announcing it
-  // as "currently N" tells a screen-reader user a number no other user is shown.
   assert.match(
     panel,
-    /activeLoadedContext != null \? `Auto, currently \$\{autoValue\.toLocaleString\(\)\} tokens` : "Auto"/,
+    /activeLoadedContext != null && autoValue != null\s*\? t\("modelConfigPage\.context\.autoCurrently", \{ tokens: autoValue\.toLocaleString\(\) \}\)\s*: t\("modelConfigPage\.common\.auto"\)/,
+  );
+  assert.equal(
+    enText("modelConfigPage.context.autoCurrently", { tokens: "8,192" }),
+    "Auto, currently 8,192 tokens",
   );
 });
 

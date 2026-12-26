@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import { test } from "node:test";
 
-// macOS: the page sits under the app's webview, so panel UI draws over it without a snapshot.
+// macOS: the page sits under the app's webview, so panel UI draws over it.
 const frames: (() => void)[] = [];
 const mutations: (() => void)[] = [];
 const rect = (x: number, y: number, width: number, height: number) =>
@@ -20,7 +20,7 @@ const overlay = (box: DOMRect): Overlay => ({
   closest: () => null,
   querySelector: () => null,
 });
-// overlays by selector: menus and dialogs block, toasts and the find bar take only their rects
+// Menus and dialogs block; toasts and the find bar take only their rects.
 const blocking: Overlay[] = [];
 const clickable: Overlay[] = [];
 
@@ -66,7 +66,7 @@ const noop = () => undefined;
 const listeners = new Map<string, (event: { target: unknown }) => void>();
 let panelFocused = true;
 Object.assign(globalThis, {
-  window: Object.assign(globalThis, { innerWidth: 1000, addEventListener: noop, removeEventListener: noop }),
+  window: Object.assign(globalThis, { innerWidth: 1000, location: { protocol: "http:" }, addEventListener: noop, removeEventListener: noop }),
   document: {
     documentElement: Object.assign(html, { dataset: {} }),
     body: {},
@@ -78,7 +78,12 @@ Object.assign(globalThis, {
     querySelectorAll: (selector: string) =>
       selector.startsWith("[data-sonner-toast]") ? clickable : selector.startsWith("[data-radix") ? blocking : [],
   },
-  getComputedStyle: (element: FakeNode) => ({ backgroundColor: element.background, backgroundImage: "none" }),
+  getComputedStyle: (element: FakeNode & { position?: string; zIndex?: string }) => ({
+    backgroundColor: element.background,
+    backgroundImage: "none",
+    position: element.position ?? "static",
+    zIndex: element.zIndex ?? "auto",
+  }),
   CSS: { escape: (value: string) => value },
   DOMRect: class {
     constructor(x: number, y: number, width: number, height: number) {
@@ -111,8 +116,10 @@ const calls: Call[] = [];
 
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
 register("./helpers/native-view-resolver.mjs", import.meta.url);
-const { currentEntry, useBrowserStore } = await import("../src/features/browser/store.ts");
-const { keepInBackground, releaseBackground, startNativeViews } = await import("../src/features/browser/native-view.ts");
+const { currentEntry, setNativeWebHistory, useBrowserStore } = await import("../src/features/browser/store.ts");
+const { keepInBackground, nativeAction, releaseBackground, returnToNativePage, startNativeViews } = await import(
+  "../src/features/browser/native-view.ts"
+);
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 async function frame(): Promise<void> {
@@ -131,7 +138,6 @@ test("a menu over a layered page neither captures nor hides it, and owns its inp
     const tabId = useBrowserStore.getState().activeTabId;
     assert.ok(calls.some(({ command, args }) => command === "browser_view_show" && args?.tabId === tabId));
 
-    // every opaque background around the page skips its rect; transparent ones are left alone
     assert.equal(html.vars.get("--native-hole-x"), "500px");
     assert.equal(html.vars.get("--native-hole-h"), "600px");
     assert.deepEqual(
@@ -139,7 +145,7 @@ test("a menu over a layered page neither captures nor hides it, and owns its inp
       [true, true, false, true],
     );
     assert.equal(section.vars.get("--native-hole-bg"), "oklch(0.97 0 0)");
-    // the rect goes on each holed node (the vars don't inherit), so moving it restyles only those
+    // The vars don't inherit, so each holed node gets the rect.
     assert.equal(placeholder.vars.get("--native-hole-y"), "100px");
     assert.equal(wrapper.vars.has("--native-hole-x"), false);
     assert.equal(wallpaper.attributes.has("data-native-hole-mask"), true);
@@ -148,20 +154,21 @@ test("a menu over a layered page neither captures nor hides it, and owns its inp
     assert.equal(wallpaper.vars.get("--native-hole-y"), "60px");
     assert.equal(wallpaper.vars.get("--native-hole-w"), "500px");
 
-    // under the app's interface zoom the rect is divided by it: WebKit scales a fixed background's
-    // lengths by the zoom on top of the layout they came from
+    // WebKit also scales a fixed background's lengths by the interface zoom, so the rect is divided by it.
     const zoomChanged = (globalThis as { nativeViewZoomChanged?: () => void }).nativeViewZoomChanged;
     (globalThis as { nativeViewZoom?: number }).nativeViewZoom = 0.8;
     zoomChanged?.();
     assert.equal(html.vars.get("--native-hole-x"), "625px");
     assert.equal(placeholder.vars.get("--native-hole-h"), "750px");
+    // Plain lengths are already scaled once and must not be divided again.
+    assert.equal(html.vars.get("background-position"), "0 0, 0 700px, 0 100px, 1000px 100px");
     assert.equal(wallpaper.vars.get("--native-hole-x"), "400px");
     assert.equal(wallpaper.vars.get("--native-hole-w"), "500px");
     (globalThis as { nativeViewZoom?: number }).nativeViewZoom = 1;
     zoomChanged?.();
     assert.equal(html.vars.get("--native-hole-x"), "500px");
 
-    // a theme switch recolors them, though the page didn't move; read mid-switch, it tries again
+    // A read mid theme switch must retry.
     html.className = "html dark";
     for (const element of [html, section, placeholder]) element.background = "rgba(0, 0, 0, 0)";
     await frame();
@@ -170,11 +177,10 @@ test("a menu over a layered page neither captures nor hides it, and owns its inp
     await frame();
     assert.equal(section.vars.get("--native-hole-bg"), "oklch(0.2 0 0)");
 
-    // A split drag pins the page at its old width while the panel shrinks past it; the hole is cut
-    // no wider than the panel and the page view is not resized, which would relayout every frame.
+    // A split drag clips the hole to the panel without resizing the page view, which would relayout.
     let panelLeft = 650;
     const panelBody = { getBoundingClientRect: () => rect(panelLeft, 0, 1000 - panelLeft, 800), closest: () => null };
-    // the pinned outer page box keeps its old rect, the page's own
+    // The pinned outer page box keeps its old rect.
     const outerPage: { parentElement: object; closest: () => unknown; getBoundingClientRect: () => unknown } = {
       parentElement: panelBody,
       closest: () => outerPage,
@@ -191,7 +197,6 @@ test("a menu over a layered page neither captures nor hides it, and owns its inp
       assert.equal(section.vars.get("--native-hole-w"), `${1000 - left}px`);
     }
     assert.equal(calls.filter(({ command }) => command === "browser_view_show").length, showsBeforeDrag, "the page view keeps its frame");
-    // input over the covered strip goes to the app, not the page view still under it
     assert.deepEqual(lastInput(), {
       blocked: false,
       exclude: [{ x: 500, y: 100, width: 250, height: 600, viewportWidth: 1000 }],
@@ -207,7 +212,6 @@ test("a menu over a layered page neither captures nor hides it, and owns its inp
     assert.equal(calls.filter(({ command }) => command === "browser_view_show").length, shows, "the page stays put");
     assert.ok(!calls.some(({ command }) => command === "browser_capture"), "nothing is captured");
 
-    // zoom from the menu reaches the live page at once
     if (tabId) useBrowserStore.getState().setZoom(tabId, 1.5);
     await frame();
     assert.ok(calls.some(({ command, args }) => command === "browser_view_zoom" && args?.zoom === 1.5));
@@ -220,7 +224,7 @@ test("a menu over a layered page neither captures nor hides it, and owns its inp
       assert.ok(navigated >= 0 && after.indexOf(1.5, navigated) > navigated, JSON.stringify(after));
     }
 
-    // a menu away from the page owns it too, so a click there closes the menu; a hover card doesn't
+    // A menu away from the page also blocks, so a click closes it; a hover card doesn't.
     blocking.length = 0;
     blocking.push(overlay(rect(0, 600, 200, 100)));
     await frame();
@@ -233,7 +237,7 @@ test("a menu over a layered page neither captures nor hides it, and owns its inp
     await frame();
     assert.deepEqual(lastInput(), { blocked: false, exclude: [] });
 
-    // the dialog the browser opens in (compare, projects, phones) holds the page: it isn't over it
+    // The dialog that hosts the browser is not over the page.
     blocking.length = 0;
     blocking.push({
       ...overlay(rect(0, 0, 1000, 800)),
@@ -242,7 +246,6 @@ test("a menu over a layered page neither captures nor hides it, and owns its inp
     await frame();
     assert.deepEqual(lastInput(), { blocked: false, exclude: [] });
 
-    // a dialog the site raised while its page had the keys takes them, and gives them back on close
     blocking.length = 0;
     await frame();
     panelFocused = false;
@@ -256,7 +259,7 @@ test("a menu over a layered page neither captures nor hides it, and owns its inp
     await frame();
     assert.deepEqual(actions().slice(-1), ["focus"]);
 
-    // switched to another tab meanwhile: the hidden page doesn't get the keys back
+    // After a tab switch, the hidden page must not get the keys back.
     panelFocused = false;
     blocking.push(overlay(rect(600, 200, 300, 200)));
     await frame();
@@ -273,7 +276,6 @@ test("a menu over a layered page neither captures nor hides it, and owns its inp
       "only the earlier hand-back focused the first tab",
     );
 
-    // a toast over the page takes input only where it is
     blocking.length = 0;
     clickable.push(overlay(rect(600, 600, 200.5, 50)));
     await frame();
@@ -281,7 +283,6 @@ test("a menu over a layered page neither captures nor hides it, and owns its inp
       blocked: false,
       exclude: [{ x: 600, y: 600, width: 202, height: 51, viewportWidth: 1000 }],
     });
-    // a toast sliding in is measured as it moves, not on the next recheck
     clickable[0] = overlay(rect(600, 560, 200, 50));
     listeners.get("transitionrun")?.({ target: { closest: () => ({}) } });
     for (const callback of frames.splice(0)) callback();
@@ -308,11 +309,10 @@ test("a page at work in a chat off screen opens hidden, follows its tab, and out
   await settle();
   const opened = calls.find(({ command }) => command === "browser_view_open_background");
   assert.deepEqual([opened?.args?.tabId, opened?.args?.url], [tabId, "https://away.example/"]);
-  // The agent moves it on: the hidden page follows, and is never shown over this chat.
   store.navigate(tabId, { url: "https://away.example/next" }, { replace: false });
   await settle();
   assert.ok(calls.some(({ command, args }) => command === "browser_view_navigate" && args?.url === "https://away.example/next"));
-  // A panel opening and closing over this chat leaves it open (closed pages go; a kept one is hidden).
+  // Closed pages close, but a kept one is only hidden.
   store.openUrl("https://mine.example/");
   const stop = startNativeViews();
   await frame();
@@ -321,7 +321,6 @@ test("a page at work in a chat off screen opens hidden, follows its tab, and out
   assert.ok(!calls.some(({ command, args }) => command === "browser_view_show" && args?.tabId === tabId));
   assert.ok(!calls.some(({ command, args }) => command === "browser_view_close" && args?.tabId === tabId));
   assert.deepEqual(calls.at(-1), { command: "browser_view_show", args: { tabId: null } });
-  // Let go with no panel up, it closes.
   releaseBackground(tabId);
   assert.ok(calls.some(({ command, args }) => command === "browser_view_close" && args?.tabId === tabId));
 });
@@ -336,7 +335,6 @@ test("a kept tab that leaves its local origin is closed through the views, so it
   globals.nativeViewGranted = (tab, url) => tab === tabId && url.startsWith("http://localhost:7860/");
   keepInBackground(tabId);
   await settle();
-  // Back to a new tab page drops the grant, and the views close the page themselves
   store.goBack(tabId);
   globals.nativeViewGranted = undefined;
   calls.length = 0;
@@ -355,7 +353,7 @@ test("a background page's popup opens in its own chat, and a page that fails to 
   store.closePanel();
   store.showChat("single:viewer");
   const tabId = store.openTabIn("single:worker", "https://worker.example/") ?? "";
-  // A target=_blank link the agent clicked there: the popup joins that chat, behind its front tab.
+  // A popup from the agent's click joins that chat, behind its front tab.
   const listener = (globalThis as { nativeViewListener?: (event: { payload: unknown }) => void }).nativeViewListener;
   listener?.({ payload: { kind: "newTab", tabId, url: "https://popup.example/" } });
   const popup = useBrowserStore.getState().tabs.find((tab) => {
@@ -365,7 +363,7 @@ test("a background page's popup opens in its own chat, and a page that fails to 
   assert.equal(popup?.chat, "single:worker");
   assert.equal(useBrowserStore.getState().tabs.filter((tab) => tab.chat === "single:viewer").length, 0);
 
-  // Opening it keeps failing: one try per request, not a busy loop.
+  // A failing open is tried once per request, not in a busy loop.
   const failing = store.openTabIn("single:worker", "https://broken.example/") ?? "";
   const call = (globalThis as { nativeViewCall?: unknown }).nativeViewCall;
   let opens = 0;
@@ -382,7 +380,6 @@ test("a background page's popup opens in its own chat, and a page that fails to 
   assert.equal(opens, 1);
   assert.match(useBrowserStore.getState().tabs.find((tab) => tab.id === failing)?.nativeError ?? "", /refused/);
   (globalThis as { nativeViewCall?: unknown }).nativeViewCall = call;
-  // The agent's next action opens it after all: the old failure no longer marks the page broken.
   keepInBackground(failing);
   await settle();
   assert.equal(useBrowserStore.getState().tabs.find((tab) => tab.id === failing)?.nativeError, null);
@@ -431,7 +428,7 @@ test("a page whose protections fail shows an error, and Try again opens a new vi
     assert.ok(calls.some(({ command, args }) => command === "browser_view_show" && args?.tabId === tabId));
     const before = calls.length;
     const listener = (globalThis as { nativeViewListener?: (event: { payload: unknown }) => void }).nativeViewListener;
-    // the old view had moved on; its replacement for the typed address is the one that fails
+    // The old view moved on; its replacement for the typed address is the one that fails.
     listener?.({ payload: { kind: "url", tabId, url: "https://unprotected.example/moved" } });
     useBrowserStore.getState().navigate(tabId, { url: "http://localhost:7860/" }, { replace: false });
     await frame();
@@ -454,6 +451,115 @@ test("a page whose protections fail shows an error, and Try again opens a new vi
     assert.ok(!retried.includes("browser_view_navigate") && !retried.includes("browser_view_action"), retried.join(","));
   } finally {
     stop();
+  }
+});
+
+const emit = (payload: Record<string, unknown>) =>
+  (globalThis as { nativeViewListener?: (event: { payload: unknown }) => void }).nativeViewListener?.({ payload });
+const tabOf = (tabId: string) => useBrowserStore.getState().tabs.find((tab) => tab.id === tabId);
+const sent = (from: number, command: string) => calls.slice(from).filter((call) => call.command === command);
+
+async function withTypedPage(url: string, run: (tabId: string) => Promise<void>): Promise<void> {
+  const store = useBrowserStore.getState();
+  store.openUrl(new URL("/first", url).href);
+  const tabId = useBrowserStore.getState().activeTabId ?? "";
+  store.navigate(tabId, { url }, { replace: true });
+  const stop = startNativeViews();
+  try {
+    await frame();
+    await frame();
+    assert.equal(tabOf(tabId)?.loading, true);
+    await run(tabId);
+  } finally {
+    stop();
+  }
+}
+
+test("a page that can't be reached shows an error, and Try again and Reload load the failed address", () =>
+  withTypedPage("https://offline.example/start", async (tabId) => {
+    const url = "https://offline.example/moved";
+    const tryAgain = () => useBrowserStore.getState().updateTab(tabId, { nativeError: null });
+    for (const again of [tryAgain, () => nativeAction(tabId, "reload")]) {
+      const from = calls.length;
+      emit({ kind: "failed", tabId, url, error: "offline" });
+      await frame();
+      await frame();
+      const { nativeError, loading, displayUrl } = tabOf(tabId) ?? {};
+      assert.deepEqual({ nativeError, loading, displayUrl }, { nativeError: "offline", loading: false, displayUrl: url });
+      assert.deepEqual([...sent(from, "browser_view_close"), ...sent(from, "browser_view_navigate")], []);
+      again();
+      await frame();
+      await frame();
+      assert.deepEqual(sent(from, "browser_view_navigate").map(({ args }) => args), [{ tabId, url }]);
+      assert.equal(tabOf(tabId)?.loading, true);
+    }
+  }));
+
+test("Back from a dead link returns to the page it was on, still open", () =>
+  withTypedPage("https://links.example/", async (tabId) => {
+    emit({ kind: "load", tabId, url: "https://links.example/", loading: false });
+    const from = calls.length;
+    emit({ kind: "failed", tabId, url: "https://dead.example/", error: "not found" });
+    assert.equal(tabOf(tabId)?.displayUrl, "https://dead.example/");
+    assert.equal(returnToNativePage(tabId), true);
+    await frame();
+    await frame();
+    assert.equal(tabOf(tabId)?.nativeError, null);
+    assert.equal(tabOf(tabId)?.displayUrl, "https://links.example/");
+    nativeAction(tabId, "reload");
+    assert.deepEqual([...sent(from, "browser_view_close"), ...sent(from, "browser_view_navigate")], []);
+    assert.equal(sent(from, "browser_view_action").length, 1);
+  }));
+
+for (const [reached, dead, history] of [
+  ["/on", "/dead", ["/on", "/dead"]],
+  ["/typed", "/dead", ["/typed", "/dead"]],
+  ["/on", "/typed", ["/on", "/typed"]],
+  ["/typed", "/typed", ["/typed"]],
+  ["/on", "/on", ["/typed", "/on"]],
+] as const) {
+  test(`${dead} failing on ${reached} keeps its error and the page before it once the panel closes`, async () => {
+    const site = "https://typed.example";
+    let id = "";
+    setNativeWebHistory(true);
+    await withTypedPage(`${site}/typed`, async (tabId) => {
+      id = tabId;
+      emit({ kind: "load", tabId, url: site + reached, loading: false });
+      emit({ kind: "failed", tabId, url: site + dead, error: "not found" });
+    });
+    const tab = tabOf(id);
+    const paths = tab?.history.map((entry) => (entry.kind === "web" ? new URL(entry.url).pathname : ""));
+    assert.deepEqual(paths?.slice(-history.length), history);
+    assert.equal(paths?.lastIndexOf(dead), tab?.index);
+    assert.equal(paths?.filter((path) => path === dead).length, 1);
+    assert.equal(tab?.nativeError, "not found");
+    setNativeWebHistory(false);
+  });
+}
+
+test("a load that became a download only stops the spinner", () =>
+  withTypedPage("https://files.example/app.zip", async (tabId) => {
+    emit({ kind: "stopped", tabId });
+    assert.equal(tabOf(tabId)?.loading, false);
+    assert.equal(tabOf(tabId)?.nativeError, null);
+  }));
+
+test("a page off screen that can't be reached loads again only when asked", async () => {
+  const url = "https://agent-offline.example/";
+  useBrowserStore.getState().openTabIn("agent-offline", url, { background: true });
+  const tabId = useBrowserStore.getState().tabs.find((tab) => tab.chat === "agent-offline")?.id ?? "";
+  const from = calls.length;
+  keepInBackground(tabId);
+  try {
+    emit({ kind: "failed", tabId, url, error: "offline" });
+    await settle();
+    assert.equal(tabOf(tabId)?.nativeError, "offline");
+    assert.deepEqual(sent(from, "browser_view_navigate"), []);
+    nativeAction(tabId, "reload");
+    await settle();
+    assert.deepEqual(sent(from, "browser_view_navigate").map(({ args }) => args), [{ tabId, url }]);
+  } finally {
+    releaseBackground(tabId);
   }
 });
 
@@ -557,4 +663,136 @@ test("a node around a layered page that starts painting later, with no class cha
     stop();
     wrapper.background = before;
   }
+});
+
+test("the app under the dialog a layered page opens in is cut too, though no ancestor of it", async () => {
+  const backdrop = Object.assign(node("backdrop", "rgba(255, 255, 255, 0.8)", section), {
+    getBoundingClientRect: () => rect(0, 0, 1000, 800),
+  });
+  const dialog = Object.assign(node("dialog", "rgb(255, 255, 255)", backdrop), {
+    getAttribute: (name: string) => (name === "aria-modal" ? "true" : null),
+  });
+  const landing = Object.assign(node("landing", "rgba(0, 0, 0, 0)", section), {
+    getBoundingClientRect: () => rect(300, 0, 700, 800),
+  });
+  const sidebar = Object.assign(node("sidebar", "rgb(250, 250, 250)", html), {
+    getBoundingClientRect: () => rect(0, 0, 300, 800),
+  });
+  const toasts = node("toasts", "rgba(0, 0, 0, 0)", html);
+  Object.assign(backdrop, { previousElementSibling: landing });
+  Object.assign(section, { previousElementSibling: sidebar, nextElementSibling: toasts });
+  const parent = wrapper.parentElement;
+  Object.assign(wrapper, { parentElement: dialog });
+  useBrowserStore.getState().openUrl("https://project.example/");
+  const stop = startNativeViews();
+  try {
+    await frame();
+    await frame();
+    assert.ok(dialog.attributes.has("data-native-hole"));
+    assert.deepEqual(
+      [landing, sidebar].map((element) => element.attributes.has("data-native-hole-mask")),
+      [true, true],
+      "the project page and the sidebar behind the dialog skip the page's rect",
+    );
+    assert.equal(landing.vars.get("--native-hole-x"), "200px");
+    assert.equal(sidebar.vars.get("--native-hole-x"), "500px");
+    assert.equal(toasts.attributes.has("data-native-hole-mask"), false, "what draws over it is left alone");
+  } finally {
+    stop();
+    Object.assign(wrapper, { parentElement: parent });
+    Object.assign(section, { previousElementSibling: undefined, nextElementSibling: undefined });
+  }
+  assert.equal(landing.attributes.has("data-native-hole-mask"), false, "closing the panel fills the hole");
+});
+
+test("the notification rail above the dialog a layered page opens in is not cut", async () => {
+  const backdrop = Object.assign(node("backdrop", "rgba(255, 255, 255, 0.8)", section), { position: "fixed", zIndex: "50" });
+  const dialog = Object.assign(node("dialog", "rgb(255, 255, 255)", backdrop), {
+    getAttribute: (name: string) => (name === "aria-modal" ? "true" : null),
+  });
+  const rail = Object.assign(node("rail", "rgba(0, 0, 0, 0)", html), { position: "fixed", zIndex: "9000" });
+  const sidebar = Object.assign(node("sidebar", "rgb(250, 250, 250)", html), { previousElementSibling: rail });
+  Object.assign(section, { previousElementSibling: sidebar });
+  const parent = wrapper.parentElement;
+  Object.assign(wrapper, { parentElement: dialog });
+  useBrowserStore.getState().openUrl("https://project.example/");
+  const stop = startNativeViews();
+  try {
+    await frame();
+    await frame();
+    assert.ok(sidebar.attributes.has("data-native-hole-mask"));
+    assert.equal(rail.attributes.has("data-native-hole-mask"), false, "its cards stay visible over the page");
+  } finally {
+    stop();
+    Object.assign(wrapper, { parentElement: parent });
+    Object.assign(section, { previousElementSibling: undefined });
+  }
+});
+
+test("the resource monitor raised over the dialog a layered page opens in is not cut", async () => {
+  const backdrop = Object.assign(node("backdrop", "rgba(255, 255, 255, 0.8)", section), { position: "fixed", zIndex: "50" });
+  const dialog = Object.assign(node("dialog", "rgb(255, 255, 255)", backdrop), {
+    getAttribute: (name: string) => (name === "aria-modal" ? "true" : null),
+  });
+  const monitor = Object.assign(node("monitor", "rgba(0, 0, 0, 0)", html), { position: "fixed", zIndex: "9100" });
+  const sidebar = Object.assign(node("sidebar", "rgb(250, 250, 250)", html), {
+    position: "fixed",
+    zIndex: "10",
+    previousElementSibling: monitor,
+  });
+  Object.assign(section, { previousElementSibling: sidebar });
+  const parent = wrapper.parentElement;
+  Object.assign(wrapper, { parentElement: dialog });
+  useBrowserStore.getState().openUrl("https://project.example/");
+  const stop = startNativeViews();
+  try {
+    await frame();
+    await frame();
+    assert.ok(sidebar.attributes.has("data-native-hole-mask"), "a fixed layer below the dialog is still cut");
+    assert.equal(monitor.attributes.has("data-native-hole-mask"), false, "its controls stay visible over the page");
+  } finally {
+    stop();
+    Object.assign(wrapper, { parentElement: parent });
+    Object.assign(section, { previousElementSibling: undefined });
+  }
+});
+
+async function shown(url: string) {
+  useBrowserStore.getState().openUrl(url, { newTab: true });
+  const tabId = useBrowserStore.getState().activeTabId ?? "";
+  const from = calls.length;
+  const settle = async () => { await frame(); await frame(); };
+  const commands = () => calls.slice(from).filter(({ args }) => args?.tabId === tabId).map(({ command }) => command);
+  return { tabId, settle, commands };
+}
+
+test("a router's early title doesn't rename the page before it", async () => {
+  const { tabId, settle } = await shown("https://app.example/a");
+  const stop = startNativeViews();
+  await settle();
+  const seen = globalThis as { nativeViewListener?: (event: object) => void; nativeViewTitles?: Map<string, string> };
+  const send = (kind: string, payload: object) => seen.nativeViewListener?.({ payload: { kind, tabId, ...payload } });
+  for (const loading of [true, false]) send("load", { url: "https://app.example/a", loading });
+  send("title", { title: "B" });
+  send("url", { url: "https://app.example/b" });
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  stop();
+  assert.notEqual(seen.nativeViewTitles?.get("https://app.example/a"), "B");
+  assert.equal(seen.nativeViewTitles?.get("https://app.example/b"), "B");
+});
+
+test("a page opens only once its tab is muted and its local address allowed", async () => {
+  let allow!: () => void;
+  const waiting = globalThis as { nativeViewReady?: Promise<void> };
+  waiting.nativeViewReady = new Promise((resolve) => { allow = resolve; });
+  const { tabId, settle, commands } = await shown("http://localhost:7860/");
+  useBrowserStore.getState().setMuted(tabId, true);
+  const stop = startNativeViews();
+  await settle();
+  assert.equal(commands().includes("browser_view_show"), false);
+  allow();
+  await settle();
+  stop();
+  waiting.nativeViewReady = undefined;
+  assert.deepEqual(commands().slice(0, 2), ["browser_view_mute", "browser_view_show"]);
 });

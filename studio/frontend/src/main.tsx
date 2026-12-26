@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+// First, so all modules read OS languages.
+import "./i18n/system-languages";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
@@ -22,6 +24,7 @@ import {
   applyReasoningRowContainment,
   watchReasoningRowContainmentOverride,
 } from "./components/assistant-ui/reasoning-row-containment";
+import { watchFormulaCopy } from "./components/assistant-ui/thread-fast-copy";
 import { fetchDeviceType } from "./config/env";
 import { refreshSession } from "./features/auth/api";
 import {
@@ -31,14 +34,22 @@ import {
 } from "./features/auth/session";
 import { startStartupCredentialBootstrap } from "./features/credentials/bootstrap";
 import { loadChatPage, prefetchChatPage } from "./features/chat/load-chat-page";
+import { loadGpuRendering } from "./features/settings/api/gpu-rendering";
 import {
   applyInterfaceScaleBeforeFirstPaint,
   useInterfaceScaleStore,
 } from "./features/settings/stores/interface-scale-store";
+import {
+  shortcutOwningBinding,
+  useKeyboardShortcutsStore,
+} from "./features/settings/stores/keyboard-shortcuts-store";
+import { syncBrowserThemeColor } from "./features/settings/stores/theme-store";
 import { initializeLocale } from "./i18n";
 import { isTauri } from "./lib/api-base";
 import { markAppSessionStart } from "./lib/app-session-start";
 import { watchClosingDialogFocus } from "./lib/closing-dialog-focus";
+import { watchDesktopEditHistory } from "./lib/desktop-edit-history";
+import { watchDesktopFullscreen } from "./lib/desktop-fullscreen";
 import { setHubSessionRefresh } from "./lib/hf-endpoint";
 import { watchInputModality } from "./lib/input-modality";
 import { watchMacStrayKeyText } from "./lib/mac-stray-key-text";
@@ -50,6 +61,7 @@ import { trustSurfaceRegistry } from "./lib/surface-registry";
 import { watchTimeFormat } from "./lib/time-format";
 
 markAppSessionStart();
+syncBrowserThemeColor();
 setHubSessionRefresh(refreshSession);
 
 const startPath = window.location.pathname;
@@ -66,12 +78,19 @@ const rootElement = document.getElementById("root");
 if (!rootElement) {
   throw new Error("Root element not found");
 }
-// Everything rendered into the root that a shortcut check looks for registers itself.
 trustSurfaceRegistry(rootElement);
 const root = createRoot(rootElement);
 
 if (isTauri) {
   document.documentElement.classList.add("tauri");
+  watchDesktopFullscreen(
+    window,
+    () =>
+      shortcutOwningBinding(
+        useKeyboardShortcutsStore.getState().overrides,
+        "F11",
+      ) !== null,
+  );
 }
 
 const uaLower = navigator.userAgent.toLowerCase();
@@ -79,11 +98,46 @@ if (uaLower.includes("linux") && !uaLower.includes("android")) {
   document.documentElement.classList.add("render-linux");
 }
 
-if (uaLower.includes("windows")) {
-  document.documentElement.classList.add("client-windows");
+if (isTauri && document.documentElement.classList.contains("render-linux")) {
+  watchDesktopEditHistory(
+    window,
+    document,
+    (chord) =>
+      shortcutOwningBinding(
+        useKeyboardShortcutsStore.getState().overrides,
+        chord,
+      ) !== null,
+  );
 }
 
-// Must run before the first render: arming the containment rule late relayouts the first thread.
+// Explicit yes only: older shells don't answer and keep shadows.
+if (isTauri && document.documentElement.classList.contains("render-linux")) {
+  loadGpuRendering().then(
+    (status) => {
+      if (status.cpuPainting) {
+        document.documentElement.classList.add("webkit-cpu-paint");
+      }
+      if (status.legacyCompositor) {
+        document.documentElement.classList.add("webkit-legacy-compositor");
+      }
+      if (status.compositingOff) {
+        document.documentElement.classList.add("webkit-no-compositing");
+      }
+    },
+    () => undefined,
+  );
+}
+
+if (uaLower.includes("windows")) {
+  document.documentElement.classList.add("client-windows");
+  if (isTauri) {
+    void import("./lib/elevated-file-picker")
+      .then(({ installElevatedFilePicker }) => installElevatedFilePicker(window))
+      .catch(() => undefined);
+  }
+}
+
+// Arming containment after first render relayouts the first thread.
 applyMathBlockContainment();
 watchMathBlockContainmentOverride();
 applyCodeBlockContainment();
@@ -95,15 +149,16 @@ watchMessageRowContainmentOverride();
 
 watchOverlayScrollbarGutter(window);
 watchInputModality(window);
-// Before any panel group mounts: their document pointer listeners then never change WebKit's page-wide set.
+// Before panel groups mount, to keep WebKit's page-wide listener set fixed.
 pinPointerListenerRegions(document);
 watchClosingDialogFocus(document);
 watchModalPointerLock(document);
 
 watchSpellCheck(window);
 watchTimeFormat(window);
+watchFormulaCopy(document);
 
-// The macOS app types a control character for a key the page leaves unhandled (#14764).
+// The macOS app types a control character for unhandled keys (#14764).
 if (isTauri && /Mac/.test(navigator.platform)) {
   watchMacStrayKeyText(window);
 }
@@ -147,7 +202,6 @@ if (typeof localeInitialization !== "string" || isTauri || chatPageAtStart) {
 
 fetchDeviceType().catch(() => undefined);
 
-// Desktop signs in after its backend starts, so its gate owns reconciliation.
 if (
   !isTauri &&
   hasSettledAuthSession() &&

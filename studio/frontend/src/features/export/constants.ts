@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { TrainingMethod } from "@/types/training";
+import { formatBytes } from "../hub/lib/format.ts";
 
 export type ExportMethod = "merged" | "lora" | "gguf";
 
@@ -39,7 +40,7 @@ export const QUANT_OPTIONS: {
   value: string;
   label: string;
   recommended?: boolean;
-  imatrix?: boolean; // IQ quants require an importance matrix
+  imatrix?: boolean; // IQ quants need an importance matrix
 }[] = [
   { value: "iq2_xxs", label: "IQ2_XXS", imatrix: true },
   { value: "iq2_m", label: "IQ2_M", imatrix: true },
@@ -59,9 +60,10 @@ export const QUANT_OPTIONS: {
 
 /**
  * Merged-export backends: "plain" (16-bit), "compressed" (compressed-tensors, NVIDIA only),
- * "torchao" (portable FP8/INT8). `needsNvidia` entries are hidden elsewhere.
+ * "torchao" (portable FP8/INT8), "qat" (torchao in a QAT run's trained scheme, shown only for
+ * such runs). `needsNvidia` entries are hidden elsewhere.
  */
-export type MergedBackend = "plain" | "compressed" | "torchao";
+export type MergedBackend = "plain" | "compressed" | "torchao" | "qat";
 
 export type MergedFormatOption = {
   value: string;
@@ -75,9 +77,6 @@ export type MergedFormatOption = {
   hint: string;
   formatType?: string;
 };
-
-/** Kept as a string alias for back-compat with callers that typed the old union. */
-export type MergedFormat = string;
 
 export const MERGED_FORMATS: MergedFormatOption[] = [
   {
@@ -193,6 +192,16 @@ export const MERGED_FORMATS: MergedFormatOption[] = [
     needsCalibration: true,
     hint: "NVIDIA FP4 (W4A4) for vLLM. Calibrates on data.",
   },
+  {
+    value: "qat",
+    label: "Trained QAT scheme",
+    bits: 4,
+    backend: "qat",
+    group: "QAT",
+    common: true,
+    needsNvidia: false,
+    hint: "Quantized with torchao in the scheme this run trained with (QAT), so it keeps the accuracy QAT trained for. Saved to a folder ending in -torchao.",
+  },
 ];
 
 export function findMergedFormat(value: string): MergedFormatOption | undefined {
@@ -215,7 +224,7 @@ export function mergedFormatPayload(value: string): {
 
 export const Q4NX_SOURCE_QUANTS = ["q4_0", "q4_1", "q4_k_m"];
 
-/** Approximate llama.cpp bits per weight; GGUF size ~= fp16_bytes * bpw / 16. */
+/** llama.cpp bits per weight; GGUF bytes ~= fp16_bytes * bpw / 16. */
 export const GGUF_BPW: Record<string, number> = {
   iq2_xxs: 2.06,
   iq2_m: 2.7,
@@ -234,21 +243,6 @@ export const GGUF_BPW: Record<string, number> = {
 };
 
 const FP16_BPW = 16;
-
-/** Base-1024 to match the model picker; the base-1000 hub formatBytes would disagree. */
-export function formatModelSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) {
-    return "";
-  }
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  // bytes < 1 would give a negative index.
-  const i = Math.max(
-    0,
-    Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1),
-  );
-  const value = bytes / 1024 ** i;
-  return `${value.toFixed(value < 10 ? 1 : 0)} ${units[i]}`;
-}
 
 export function estimateQuantBytes(
   fp16Bytes: number | null | undefined,
@@ -269,7 +263,7 @@ export function formatQuantSize(
   quant: string,
 ): string {
   const bytes = estimateQuantBytes(fp16Bytes, quant);
-  return bytes == null ? "" : `~${formatModelSize(bytes)}`;
+  return bytes == null ? "" : `~${formatBytes(bytes)}`;
 }
 
 export function buildQuantSizeLabels(
@@ -282,10 +276,49 @@ export function buildQuantSizeLabels(
   return out;
 }
 
+export const MOE_GGUF_ADAPTER_HINT =
+  "This adapter trains MoE expert weights. If your llama.cpp cannot convert those yet, the export stops and says so; the full-model GGUF export works either way.";
+
+export interface AdapterSizeInfo {
+  params?: number | null;
+  bytes?: number | null;
+  rank?: number | null;
+  ggufOuttype?: string | null;
+}
+
+// lora_A is always Q8_0; lora_B only when rank is a multiple of 32.
+function loraGgufBytesPerParam(outtype: string, rank: number | null | undefined): number | null {
+  switch (outtype.toLowerCase()) {
+    case "q8_0":
+      return rank != null && rank % 32 === 0 ? 34 / 32 : (34 / 32 + 2) / 2;
+    case "f16":
+    case "bf16":
+      return 2;
+    case "f32":
+      return 4;
+    default:
+      return null;
+  }
+}
+
+export function estimateAdapterBytes(adapter: AdapterSizeInfo | null | undefined): number | null {
+  if (!adapter) {
+    return null;
+  }
+  if (adapter.ggufOuttype) {
+    const perParam = loraGgufBytesPerParam(adapter.ggufOuttype, adapter.rank);
+    return perParam != null && adapter.params && adapter.params > 0
+      ? Math.round(adapter.params * perParam)
+      : null;
+  }
+  return adapter.bytes && adapter.bytes > 0 ? adapter.bytes : null;
+}
+
 export function getEstimatedSize(
   method: ExportMethod | null,
   quantLevels: string[],
   fp16Bytes: number | null | undefined,
+  adapter?: AdapterSizeInfo | null,
 ): string {
   if (method === "gguf" && quantLevels.length > 0) {
     const perQuant = quantLevels.map((q) => estimateQuantBytes(fp16Bytes, q));
@@ -296,16 +329,19 @@ export function getEstimatedSize(
     for (const b of perQuant) {
       total += b ?? 0;
     }
-    const label = `~${formatModelSize(total)}`;
+    const label = `~${formatBytes(total)}`;
     return quantLevels.length === 1
       ? label
       : `${label} (${quantLevels.length} files)`;
   }
   if (method === "merged") {
-    return fp16Bytes && fp16Bytes > 0 ? `~${formatModelSize(fp16Bytes)}` : "";
+    return fp16Bytes && fp16Bytes > 0 ? `~${formatBytes(fp16Bytes)}` : "";
   }
   if (method === "lora") {
-    // Adapter size is bounded by LoRA rank, not the base model size.
+    const adapterBytes = estimateAdapterBytes(adapter);
+    if (adapterBytes != null) {
+      return `~${formatBytes(adapterBytes)}`;
+    }
     return "~100 MB";
   }
   return "";
@@ -316,6 +352,8 @@ export const METHOD_LABELS: Record<TrainingMethod, string> = {
   lora: "LoRA",
   full: "Full Fine-tune",
   cpt: "Continued Pretraining",
+  grpo: "GRPO",
+  preference: "Preference (DPO / ORPO / KTO)",
 };
 
 export const GUIDE_STEPS = [
@@ -327,7 +365,7 @@ export const GUIDE_STEPS = [
 ];
 
 
-/** A null value means unverified (e.g. full_state without a weight probe). */
+/** null means unverified. */
 export interface AdapterFeatures {
   dora?: boolean | null;
   full_state?: boolean | null;
@@ -337,7 +375,7 @@ export interface AdapterFeatures {
 
 export type AdapterFormat = "mlx" | "peft";
 
-/** vLLM rejects DoRA / modules_to_save and ignores per-module rank, so require verified LoRA. */
+/** vLLM rejects DoRA / modules_to_save and ignores per-module rank. */
 export function adapterCompatibilityTip(
   format: AdapterFormat,
   features: AdapterFeatures | null | undefined,
@@ -385,7 +423,13 @@ export function adapterCompatibilityTip(
   );
 }
 
-// The image LoRA route reports a path relative to the exports folder unless the user typed an absolute one.
+// Image LoRA paths are relative to exports/ unless the user typed an absolute one.
 export function savedLabel(path: string): string {
   return /^([a-zA-Z]:[\\/]|[\\/])/.test(path) ? path : `exports/${path}`;
+}
+
+export type ExportTab = "llm" | "diffusion-lora" | "q4nx";
+
+export function resolveExportTab(tab: ExportTab, hasNpu: boolean): ExportTab {
+  return tab === "q4nx" && !hasNpu ? "llm" : tab;
 }

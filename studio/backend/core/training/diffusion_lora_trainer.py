@@ -1,29 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Diffusion LoRA training for Unsloth Studio (text-to-image, SDXL).
-
-Trains a LoRA adapter on the U-Net of an SDXL pipeline from an image + caption dataset and exports
-it as a diffusers-format ``.safetensors`` the Unsloth diffusion backend (and any diffusers pipeline
-via ``load_lora_weights``) can load.
-
-Family-agnostic building blocks (dataset discovery, config normalisation and validation, event
-emission, the stop protocol, adapter publishing, and the family/trainer registry) live in
-``diffusion_train_common`` and are shared with the DiT trainers; they are re-exported here so
-existing import paths keep working. ``run_diffusion_lora_training`` is the SDXL training loop: it
-reports progress through an ``on_event`` callback whose payloads match the training worker's event
-protocol so it can be spawned as a subprocess and streamed to the UI, and it polls a ``should_stop``
-callback so a stop request ends it cleanly with a partial save. ``run_diffusion_training_process``
-is the thin mp.Queue adapter, dispatching to the trainer registered for the resolved family, and
-``main`` is a CLI.
-
-Memory/perf: captions are encoded once up front and the CLIP text encoders freed; VAE latents are
-likewise precomputed into a small CPU cache (``cache_latents``) and the VAE freed. The cache stores
-the posterior's affine pair (mean/std, scale folded in), so every step still draws a fresh VAE
-sample, distribution-identical to encoding in the loop without keeping the VAE resident. TF32
-matmuls and cudnn autotuning are enabled under ``cfg.enable_tf32``, and the U-Net's repeated
-transformer blocks are regionally torch.compiled (``cfg.compile_transformer``, never fatal).
-"""
+"""SDXL LoRA training loop, mp.Queue worker adapter and CLI."""
 
 from __future__ import annotations
 
@@ -73,6 +51,11 @@ from core.training.diffusion_train_common import (  # noqa: F401
     restore_resume_state,
     write_resume_checkpoint,
 )
+from core.training.diffusion_gc_budget import (
+    OUT_OF_MEMORY,
+    BudgetedSteps,
+    enable_budgeted_checkpointing,
+)
 from core.training.diffusion_samples import (
     discard_samples,
     initial_noise,
@@ -108,35 +91,41 @@ def _parts_to_device(parts, device):
 
 
 def compute_sdxl_add_time_ids(resolution: int) -> tuple[int, int, int, int, int, int]:
-    """Square default with no crop offset; the training loop derives per-image ids from the actual crop."""
     return (resolution, resolution, 0, 0, resolution, resolution)
 
 
 def _canvas(resolution: Any) -> tuple[int, int]:
-    """(w, h) of the training canvas: a bucket tuple, or the legacy square ``resolution``."""
     if isinstance(resolution, (tuple, list)):
         return int(resolution[0]), int(resolution[1])
     return int(resolution), int(resolution)
 
 
-def _crop_to_canvas(
-    path: str, resolution: Any, center_crop: bool, pick: Any, flip: Any
-) -> tuple[Any, tuple[int, int, int, int, int, int]]:
-    """Cover-resize to the canvas, crop at ``pick(range_x, range_y)``, optionally mirror. Returns
-    CxHxW pixels in [-1, 1] and SDXL time ids (original_h, original_w, crop_top, crop_left,
-    target_h, target_w); a square canvas reproduces the legacy short-side geometry exactly."""
-    import numpy as np
-    import torch
+def _open_resized(path: str, resolution: Any) -> tuple[Any, tuple[int, int]]:
     from PIL import Image, ImageOps
 
     from core.inference.mcp_images import flattened_rgb
 
-    cw, ch = _canvas(resolution)
-    # apply EXIF orientation before geometry so rotated photos train upright.
     img = flattened_rgb(ImageOps.exif_transpose(Image.open(path)), background = (255, 255, 255))
-    original_w, original_h = img.size
-    resized_w, resized_h = cover_resize_dims(original_w, original_h, cw, ch)
-    img = img.resize((resized_w, resized_h), Image.LANCZOS)
+    size = cover_resize_dims(*img.size, *_canvas(resolution))
+    return img.resize(size, Image.LANCZOS), img.size
+
+
+def _crop_to_canvas(
+    path: str,
+    resolution: Any,
+    center_crop: bool,
+    pick: Any,
+    flip: Any,
+    resized: Any = None,
+) -> tuple[Any, tuple[int, int, int, int, int, int]]:
+    """Returns CxHxW pixels in [-1, 1] and (orig_h, orig_w, crop_top, crop_left, target_h, target_w)."""
+    import numpy as np
+    import torch
+    from PIL import Image
+
+    cw, ch = _canvas(resolution)
+    img, (original_w, original_h) = resized or _open_resized(path, resolution)
+    resized_w, resized_h = img.size
     if center_crop:
         left, top = (resized_w - cw) // 2, (resized_h - ch) // 2
     else:
@@ -156,7 +145,6 @@ def _crop_to_canvas(
 def _load_image_tensor(
     path: str, resolution: Any, center_crop: bool, random_flip: bool, rng: random.Random
 ) -> tuple[Any, tuple[int, int, int, int, int, int]]:
-    """CxHxW pixels in [-1, 1] with SDXL time ids for the EXIF-oriented crop."""
     return _crop_to_canvas(
         path,
         resolution,
@@ -167,9 +155,14 @@ def _load_image_tensor(
 
 
 def _load_image_tensor_planned(
-    path: str, resolution: Any, center_crop: bool, u_left: float, u_top: float, flip: bool
+    path: str,
+    resolution: Any,
+    center_crop: bool,
+    u_left: float,
+    u_top: float,
+    flip: bool,
+    resized: Any = None,
 ) -> tuple[Any, tuple[int, int, int, int, int, int]]:
-    """cache loader preserving ``_load_image_tensor`` crop, flip, and legacy center semantics."""
     return _crop_to_canvas(
         path,
         resolution,
@@ -179,13 +172,14 @@ def _load_image_tensor_planned(
             min(int(u_top * (ry + 1)), max(0, ry)),
         ),
         lambda: flip,
+        resized,
     )
 
 
 def _encode_sdxl_prompts(
     prompts: list[str], tokenizers: list, text_encoders: list, device: Any
 ) -> tuple:
-    """Encode prompts with both SDXL text encoders to [B, T, 2048] embeds and [B, 1280] pooled; no grad."""
+    """Returns [B, T, 2048] embeds and [B, 1280] pooled."""
     import torch
 
     embeds_list = []
@@ -219,16 +213,7 @@ def _build_sdxl_latent_cache(
     canvases = None,
     plan = None,
 ):
-    """Precompute the per-image latent posterior cache: for each planned crop/flip variant,
-    encode once and store ``(A, B, time_ids)`` on CPU in fp32. ``A`` and ``B`` are the affine
-    posterior parameters (mean/std with the VAE scale folded in) so a per-step sample is
-    ``A + B * randn`` -- distribution-identical to an in-loop ``latent_dist.sample()`` -- and
-    ``time_ids`` is the SDXL micro-conditioning for the crop. The stats stay fp32 so the
-    per-step sample happens in fp32 and only the RESULT is cast to weight_dtype, matching the
-    in-loop path (encode fp32 -> sample fp32 -> scale -> .to(weight_dtype)); fp32 doubles the
-    cache RAM over bf16 but the cache is tiny (a handful of latents per image). Returns None if
-    the build was interrupted by a stop request. ``vae_scale`` is read before the VAE is freed.
-    ``canvases`` holds each image's bucket for a bucketed run (None: the square resolution)."""
+    """Caches (A, B, time_ids) per variant in fp32 (sample: A + B * randn); returns None if a stop interrupts."""
     import torch
 
     if plan is None:
@@ -256,14 +241,11 @@ def _build_sdxl_latent_cache(
     gated = False
     for i, path in enumerate(image_paths):
         variants = []
+        canvas = cfg.resolution if canvases is None else canvases[i]
+        resized = _open_resized(path, canvas) if plan[i] else None
         for u_left, u_top, flip in plan[i]:
             tensor, time_ids = _load_image_tensor_planned(
-                path,
-                cfg.resolution if canvases is None else canvases[i],
-                cfg.center_crop,
-                u_left,
-                u_top,
-                flip,
+                path, canvas, cfg.center_crop, u_left, u_top, flip, resized = resized
             )
             pixel_values = tensor.unsqueeze(0).to(device, dtype = torch.float32)
             with torch.no_grad():
@@ -296,7 +278,7 @@ def _build_sdxl_latent_cache(
 
 
 def _sample_sdxl_cached_latents(cache, idxs, variant_rng, device, weight_dtype):
-    """Draws fresh noise per step from cached A and B in fp32 like latent_dist.sample(), casts to weight_dtype after; scale is folded into the cache."""
+    """Samples in fp32 and casts after; the VAE scale is already folded into the cache."""
     import torch
 
     parts_a, parts_b, tid_rows = [], [], []
@@ -315,6 +297,18 @@ def _sample_sdxl_cached_latents(cache, idxs, variant_rng, device, weight_dtype):
     return latents, batch_time_ids
 
 
+def _sdxl_noisy_and_velocity(noise_scheduler, latents, noise, timesteps, v_prediction: bool):
+    """Computed in fp32: in bf16, 1 - alphas_cumprod[t] rounds to 0 at t<=1 (diffusers #15300)."""
+    dtype = latents.dtype
+    latents32 = latents.float()
+    noise32 = noise.float()
+    noisy = noise_scheduler.add_noise(latents32, noise32, timesteps).to(dtype)
+    velocity = None
+    if v_prediction:
+        velocity = noise_scheduler.get_velocity(latents32, noise32, timesteps).to(dtype)
+    return noisy, velocity
+
+
 def _mps_available() -> bool:
     import torch
     try:
@@ -323,13 +317,24 @@ def _mps_available() -> bool:
         return False
 
 
+def _unet_lora_metadata_kwargs(save, unet) -> dict:
+    # Without the adapter metadata diffusers' loader assumes lora_alpha == rank.
+    import inspect
+    try:
+        if "unet_lora_adapter_metadata" not in inspect.signature(save).parameters:
+            return {}
+        return {"unet_lora_adapter_metadata": unet.peft_config["default"].to_dict()}
+    except Exception:  # noqa: BLE001 -- metadata is best-effort; the weights still save
+        return {}
+
+
 def run_diffusion_lora_training(
     config: DiffusionLoraConfig,
     *,
     on_event: Optional[EventCb] = None,
     should_stop: Optional[StopCb] = None,
 ) -> str:
-    """A stop saves a partial adapter unless it carries save=False; train_steps is the target total."""
+    """A stop saves a partial adapter unless it carries save=False."""
     import torch
     import torch.nn.functional as F
     from diffusers import DDPMScheduler, StableDiffusionXLPipeline
@@ -339,7 +344,7 @@ def run_diffusion_lora_training(
     from peft import LoraConfig
     from peft.utils import get_peft_model_state_dict
 
-    # diffusers hard-codes _tqdm_active = True and reads no env var, so call this before the pipeline load.
+    # diffusers reads no env var for progress bars, so call this before the pipeline load.
     try:
         from loggers.config import quiet_third_party_progress_bars
         quiet_third_party_progress_bars()
@@ -350,7 +355,6 @@ def run_diffusion_lora_training(
     rng = random.Random(cfg.seed)
     torch.manual_seed(cfg.seed)
 
-    # A stop signal may be truthy or a dict with save=False; save_on_stop records that for export.
     save_on_stop = True
 
     def _check_stop() -> bool:
@@ -365,29 +369,29 @@ def run_diffusion_lora_training(
         return True
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    if device == "cuda":
+        from utils.rocm_blas_env import protect_torch_matmuls
+        protect_torch_matmuls(torch)
     precision = cfg.mixed_precision if device == "cuda" else "no"
     if precision == "bf16" and device == "cuda" and not native_bf16_supported():
-        # is_bf16_supported() counts emulation; use the capability probe, fall back to fp16.
+        # is_bf16_supported() also counts emulated bf16.
         precision = "fp16"
     weight_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16, "no": torch.float32}[precision]
 
     # Wraps the whole body so every return restores the TF32 / cudnn.benchmark flags.
     snap = _apply_perf_flags(cfg, device)
     try:
-        # Preflight the base model against the same trust gate as inference, before any fetch.
+        # The trust gate must run before any fetch.
         _assert_trusted_base_model(cfg.base_model)
 
         pairs = discover_image_caption_pairs(
             cfg.data_dir, instance_prompt = cfg.instance_prompt, caption_column = cfg.caption_column
         )
-        # Resolve num_epochs to train_steps now the size is known; rebind cfg so reads agree.
         cfg = replace(
             cfg,
             train_steps = resolve_train_steps(cfg, len(pairs), [p for p, _ in pairs]),
             num_epochs = 0,
         )
-        # Validate a resume request against this run's identity BEFORE the multi-GB base model load, so a
-        # mismatch fails in seconds instead of after the download.
         identity = identity_for_config(cfg, dataset_pairs = pairs)
         if cfg.resume_from_checkpoint:
             preflight_resume(
@@ -411,7 +415,6 @@ def run_diffusion_lora_training(
             fetch_repo = training_fetch_repo(cfg),
         )
 
-        # Honour a stop requested before the (slow) base model load.
         if _check_stop():
             out_dir = Path(cfg.output_dir).expanduser()
             _emit(
@@ -421,7 +424,7 @@ def run_diffusion_lora_training(
                 lora_path = None,
                 stopped = True,
                 steps_run = 0,
-                # A stop with save=false discards the run at any point, or the resume fallback re-offers the source.
+                # A discarded run must not be offered for resume.
                 discarded = not save_on_stop,
             )
             return str(out_dir)
@@ -437,10 +440,14 @@ def run_diffusion_lora_training(
         text_encoders = [pipe.text_encoder, pipe.text_encoder_2]
         noise_scheduler = DDPMScheduler.from_config(pipe.scheduler.config)
 
-        # Freeze the base; only the LoRA trains. The SDXL VAE overflows fp16, so keep it fp32.
+        # The SDXL VAE overflows fp16, so keep it fp32.
         for m in (unet, vae, *text_encoders):
             m.requires_grad_(False)
         vae.to(device, dtype = torch.float32)
+        # Windows ROCm fused kernels garble VAE attention at head dim 512.
+        from core.inference.diffusion_vae_attn_chunked import install as _route_vae_attention
+
+        _route_vae_attention(vae)
         for m in (unet, *text_encoders):
             m.to(device, dtype = weight_dtype)
 
@@ -453,13 +460,16 @@ def run_diffusion_lora_training(
                 target_modules = list(cfg.lora_target_modules),
             )
         )
+        gc_budget = None
         if cfg.gradient_checkpointing:
-            enable_diffusion_gradient_checkpointing(unet)
+            # None means every block is checkpointed.
+            gc_budget = enable_budgeted_checkpointing(unet, device)
+            if gc_budget is None:
+                enable_diffusion_gradient_checkpointing(unet)
         # LoRA params must be fp32 for a stable optimizer under mixed precision.
         if weight_dtype != torch.float32:
             cast_training_params(unet, dtype = torch.float32)
 
-        # Regional torch.compile of U-Net blocks; never-fatal, falls back to eager.
         from core.training.diffusion_dit_trainer import (
             _compile_engagement_warning,
             _dynamo_compile_counters,
@@ -487,7 +497,6 @@ def run_diffusion_lora_training(
         vae_scale = vae.config.scaling_factor
         prediction_type = noise_scheduler.config.prediction_type
 
-        # Deterministic, so precomputed embeds are bit-identical; the ~1.5 GB CLIP is freed.
         precompute = os.environ.get("UNSLOTH_DIFFUSION_NO_PRECOMPUTE", "") not in ("1", "true")
         caption_embeds: dict[str, tuple] = {}
         sample_plan = plan_samples(cfg, "sdxl", [c for _, c in pairs])
@@ -509,11 +518,9 @@ def run_diffusion_lora_training(
             if device == "cuda":
                 torch.cuda.empty_cache()
 
-        # The cache holds the posterior affine pair, so per-step sampling noise is preserved once the VAE is freed.
         use_cache = cfg.cache_latents and os.environ.get(
             "UNSLOTH_DIFFUSION_NO_LATENT_CACHE", ""
         ) not in ("1", "true")
-        # Over the host-memory budget; keep the VAE resident and encode in-loop.
         latent_cache = None
         canvases, crop_room = plan_image_canvases(cfg, [p for p, _ in pairs])
         if use_cache:
@@ -547,7 +554,6 @@ def run_diffusion_lora_training(
                     lora_path = None,
                     stopped = True,
                     steps_run = 0,
-                    # A discard is a discard however early the stop lands.
                     discarded = not save_on_stop,
                 )
                 return str(out_dir)
@@ -565,17 +571,15 @@ def run_diffusion_lora_training(
                     torch.cuda.empty_cache()
         if sample_plan is not None and vae is not None:
             sample_vae = vae
-        # Variant picks use a separate RNG; seeded loop draws match with or without the cache.
+        # Separate RNG so the seeded loop draws match with or without the cache.
         variant_rng = random.Random(cfg.seed + 1)
 
         _emit(on_event, "model_load_completed", compiled = compiled)
-        # Identity was built before the load; resolve the revision now the base is on disk.
+        # The revision can be resolved now that the base is on disk.
         identity = with_resolved_revision(identity, cfg.base_model)
-        # Env override and over-budget fallback disable the cache; the paths draw crops from different RNGs.
+        # The cached and in-loop paths draw crops from different RNGs.
         identity = with_cache_mode(identity, latent_cache is not None)
 
-        # Each image once per cycle so short runs see all; bucketed batches draw from one bucket to
-        # stack.
         index_sampler = (
             PermutationBatchSampler(len(pairs), rng)
             if canvases is None
@@ -583,15 +587,13 @@ def run_diffusion_lora_training(
         )
 
         def _next_batch() -> tuple[list[int], list[str], list[str]]:
-            # Draw the full batch, not min(batch, n): the sampler refills across cycles.
+            # Not min(batch, n): the sampler refills across cycles.
             idx = index_sampler.next_batch(cfg.train_batch_size)
             if canvases is not None:
                 idx = idx[1]
             chosen = [pairs[i] for i in idx]
             return idx, [c[0] for c in chosen], [c[1] for c in chosen]
 
-        # Restore a previous run's state BEFORE the loop, so resumed is the last completed step and the loop
-        # picks up at resumed + 1; a mismatch raises out to the adapter.
         rng_streams = {"loop": rng, "variant": variant_rng}
         restored = restore_resume_state(
             cfg,
@@ -608,17 +610,14 @@ def run_diffusion_lora_training(
         if scaler.is_enabled() and isinstance(scaler_state, dict) and scaler_state:
             # Continue at the scale the run had backed off to, not 2**16, which would overflow again.
             scaler.load_state_dict(scaler_state)
-        # Bound here: earlier assignments sit in early-return branches; scan and saves need it.
         out_dir = Path(cfg.output_dir).expanduser()
         # Foreign bundles in a reused output_dir must be cleared or they outrank this run.
         resumed_here = bool(resumed) and resumed_into_this_dir(cfg, out_dir)
-        # The bundles already here when this run started, so a discard removes only what this run wrote.
         preexisting_checkpoints = snapshot_checkpoints(out_dir)
 
         unet.train()
         stopped = False
         micro = 0
-        # Carried over so avg_loss stays an average over the whole run, not just since the resume.
         running_loss = restored.running_loss if restored is not None else 0.0
         peak_gb = 0.0
         t_start = time.time()
@@ -628,9 +627,6 @@ def run_diffusion_lora_training(
         done = resumed
 
         def _save_checkpoint(step: int) -> None:
-            # write_resume_checkpoint reports its own checkpoint_saved / checkpoint_failed events, so a run
-            # that crashes after a save is still known to be resumable and one whose save failed is still
-            # known to be blocked.
             _written, _error = write_resume_checkpoint(
                 cfg,
                 step = step,
@@ -642,15 +638,14 @@ def run_diffusion_lora_training(
                 sampler = index_sampler,
                 rng_streams = rng_streams,
                 progress = {"running_loss": running_loss, "grad_scaler": scaler.state_dict()},
-                # NOT discard_existing: deleting the previous run's bundles at the FIRST periodic save spends them
-                # before this run produced anything, so cancelling a retrain destroyed the thing being retrained.
+                # Keep discard_existing False: a periodic save would delete the source bundles.
                 discard_existing = False,
                 # A branched resume must not prune the higher-numbered checkpoints it did not write.
                 preexisting = preexisting_checkpoints,
             )
 
         def _interrupt_on_stop(p, _i, _t, _kwargs):
-            # The pipeline skips its remaining steps once _interrupt is set (pipeline_stable_diffusion_xl.py).
+            # The pipeline skips its remaining steps once _interrupt is set.
             if _stop_during_sample():
                 p._interrupt = True
             return {}
@@ -661,7 +656,7 @@ def run_diffusion_lora_training(
             npe = npooled = None
             if sample_plan.uses_cfg:
                 npe, npooled = (t.to(device, dtype = weight_dtype) for t in sample_embeds[""])
-                # Studio inference sends no negative, so the pipeline zeros it on SDXL base (force_zeros_for_empty_prompt).
+                # Matches Studio inference: with no negative prompt, the pipeline zeros it on SDXL base.
                 if pipe.config.get("force_zeros_for_empty_prompt", False):
                     npe, npooled = torch.zeros_like(npe), torch.zeros_like(npooled)
             noise = initial_noise(sample_plan, index, (1, 4, res // 8, res // 8), device)
@@ -686,7 +681,7 @@ def run_diffusion_lora_training(
                 raise SampleRoundStopped()
             return sample_vae.decode(latents.float() / vae_scale).sample
 
-        # The stop poll drains the request, so one seen mid-round is latched here for the loop to act on.
+        # The stop poll drains the request, so one seen mid-round is latched here.
         stop_latched = False
 
         def _stop_during_sample() -> bool:
@@ -732,6 +727,38 @@ def run_diffusion_lora_training(
                 _sample(resumed)
 
         train_peak = TrainingPeakMemory(device)
+
+        def _restart_peak():
+            # The failed attempt's peak is not the training cost.
+            train_peak.pause()
+            train_peak.resume()
+
+        budget_steps = BudgetedSteps(
+            gc_budget,
+            device,
+            optimizer,
+            warn = lambda message: _emit(on_event, "warning", message = message),
+            on_step_down = _restart_peak,
+        )
+
+        def _forward_backward(noisy, timesteps, prompt_embeds, added, target):
+            model_pred = unet(
+                noisy, timesteps, prompt_embeds, added_cond_kwargs = added, return_dict = False
+            )[0]
+            if cfg.snr_gamma is not None:
+                snr = compute_snr(noise_scheduler, timesteps)
+                w = torch.stack([snr, cfg.snr_gamma * torch.ones_like(timesteps)], dim = 1).min(
+                    dim = 1
+                )[0]
+                w = w / snr if prediction_type != "v_prediction" else w / (snr + 1)
+                loss = F.mse_loss(model_pred.float(), target.float(), reduction = "none")
+                loss = loss.mean(dim = list(range(1, loss.ndim))) * w
+                loss = loss.mean()
+            else:
+                loss = F.mse_loss(model_pred.float(), target.float(), reduction = "mean")
+            scaler.scale(loss / cfg.gradient_accumulation_steps).backward()
+            return loss
+
         compile_watch = _dynamo_compile_counters() if compiled else None
         for opt_step in range(resumed, cfg.train_steps):
             if stop_latched:
@@ -739,10 +766,10 @@ def run_diffusion_lora_training(
                 break
             optimizer.zero_grad(set_to_none = True)
             step_acc = None
+            budget_steps.start_step()
             for _ in range(cfg.gradient_accumulation_steps):
                 idx, img_paths, captions = _next_batch()
                 if latent_cache is not None:
-                    # Scale folded into the cache; the sampler draws fp32 and casts to weight_dtype.
                     latents, batch_time_ids = _sample_sdxl_cached_latents(
                         latent_cache, idx, variant_rng, device, weight_dtype
                     )
@@ -760,7 +787,6 @@ def run_diffusion_lora_training(
                     pixel_values = torch.stack([t for t, _ in loaded]).to(
                         device, dtype = torch.float32
                     )
-                    # Per-sample SDXL micro-conditioning from the actual crop (original size + offset).
                     batch_time_ids = torch.tensor(
                         [tid for _, tid in loaded], device = device, dtype = weight_dtype
                     )
@@ -774,7 +800,13 @@ def run_diffusion_lora_training(
                 timesteps = torch.randint(
                     0, noise_scheduler.config.num_train_timesteps, (bsz,), device = device
                 ).long()
-                noisy = noise_scheduler.add_noise(latents, noise, timesteps)
+                noisy, velocity = _sdxl_noisy_and_velocity(
+                    noise_scheduler,
+                    latents,
+                    noise,
+                    timesteps,
+                    prediction_type == "v_prediction",
+                )
 
                 if precompute:
                     prompt_embeds = _parts_to_device(
@@ -789,54 +821,51 @@ def run_diffusion_lora_training(
                 pooled = pooled.to(dtype = weight_dtype)
                 added = {"text_embeds": pooled, "time_ids": batch_time_ids}
 
-                model_pred = unet(
-                    noisy, timesteps, prompt_embeds, added_cond_kwargs = added, return_dict = False
-                )[0]
-
                 if prediction_type == "v_prediction":
-                    target = noise_scheduler.get_velocity(latents, noise, timesteps)
+                    target = velocity
                 else:
                     target = noise
 
-                if cfg.snr_gamma is not None:
-                    snr = compute_snr(noise_scheduler, timesteps)
-                    w = torch.stack([snr, cfg.snr_gamma * torch.ones_like(timesteps)], dim = 1).min(
-                        dim = 1
-                    )[0]
-                    w = w / snr if prediction_type != "v_prediction" else w / (snr + 1)
-                    loss = F.mse_loss(model_pred.float(), target.float(), reduction = "none")
-                    loss = loss.mean(dim = list(range(1, loss.ndim))) * w
-                    loss = loss.mean()
+                if gc_budget is not None and not gc_budget.planned and canvases is not None:
+                    gc_budget.note_canvas(max(canvases[i][0] * canvases[i][1] for i in idx))
+                loss = budget_steps.forward_backward(
+                    _forward_backward, (noisy, timesteps, prompt_embeds, added, target)
+                )
+                if loss is OUT_OF_MEMORY:
+                    # Drop every device reference first, so the rerun has a clean step's memory.
+                    loss = noisy = timesteps = prompt_embeds = pooled = added = target = None
+                    latents = noise = velocity = batch_time_ids = pixel_values = None
+                    step_acc = None
+                    for loss in budget_steps.rerun(_forward_backward):
+                        step_acc = accumulate_loss(step_acc, loss, cfg.gradient_accumulation_steps)
                 else:
-                    loss = F.mse_loss(model_pred.float(), target.float(), reduction = "mean")
-
-                scaler.scale(loss / cfg.gradient_accumulation_steps).backward()
-                step_acc = accumulate_loss(step_acc, loss, cfg.gradient_accumulation_steps)
+                    step_acc = accumulate_loss(step_acc, loss, cfg.gradient_accumulation_steps)
                 micro += 1
 
-            # max_grad_norm <= 0 disables clipping; clip_grad_norm_(0.0) would zero all grads.
+            # clip_grad_norm_(0.0) would zero all grads.
             grad_norm = None
             scaler.unscale_(optimizer)
             if cfg.max_grad_norm and cfg.max_grad_norm > 0:
-                # Returned value is the total PRE-clip norm, reported to the UI chart.
                 grad_norm = float(torch.nn.utils.clip_grad_norm_(lora_params, cfg.max_grad_norm))
                 if not math.isfinite(grad_norm):
                     grad_norm = None
             step_loss = loss_value(step_acc)
             scale_before = scaler.get_scale() if scaler.is_enabled() else None
+            budget_steps.before_update()
             scaler.step(optimizer)
             scaler.update()
-            # An overflow step lowers the scale and skips the update; the schedule must not run ahead of the weights.
+            # An overflow step skips the update; the schedule must not run ahead of the weights.
             if scale_before is None or scaler.get_scale() >= scale_before:
                 lr_sched.step()
+                budget_steps.after_update(
+                    max(c[0] * c[1] for c in canvases) if canvases is not None else None
+                )
 
             running_loss += step_loss
             done = opt_step + 1
             now = time.time()
-            # Only steps this process ran count toward rates.
             ran_here = done - resumed
             if ran_here == 1:
-                # Step 1 pays the one-time costs (cudnn autotune, compile warmup), so the rate starts after it.
                 t_steady = now
             if compile_watch is not None:
                 reason = _compile_engagement_warning(compile_watch, _dynamo_compile_counters())
@@ -844,7 +873,7 @@ def run_diffusion_lora_training(
                     _emit(on_event, "warning", message = reason)
                     compile_watch = None
             if done % cfg.log_every == 0 or done == cfg.train_steps:
-                # ``learning_rate`` (not ``lr``) is the field the Unsloth training pump reads.
+                # The Unsloth training pump reads ``learning_rate``, not ``lr``.
                 peak_gb = train_peak.gb()
                 per_step = cfg.train_batch_size * cfg.gradient_accumulation_steps
                 if t_steady is not None and ran_here > 1:
@@ -872,7 +901,7 @@ def run_diffusion_lora_training(
                 _sample(done)
                 train_peak.resume()
                 stop_now = stop_latched
-            # Skipped on the final step and when stopping, since the stop path writes one at the exact step.
+            # The stop path writes its own checkpoint at the exact step.
             if (
                 not stop_now
                 and cfg.save_steps
@@ -884,12 +913,11 @@ def run_diffusion_lora_training(
                 stopped = True
                 break
 
-        # Export the LoRA in diffusers format, unless cancelled with save disabled.
         lora_path: Optional[str] = None
         catalog_path: Optional[str] = None
         if not (stopped and not save_on_stop):
             out_dir.mkdir(parents = True, exist_ok = True)
-            # Write the bundle BEFORE the adapter export: if that export then fails, the run still comes back.
+            # Write the bundle before the adapter export, so the run can resume if that export fails.
             if stopped and done > 0:
                 _save_checkpoint(done)
             unet_lora = convert_state_dict_to_diffusers(get_peft_model_state_dict(unet))
@@ -898,20 +926,28 @@ def run_diffusion_lora_training(
                 unet_lora_layers = unet_lora,
                 safe_serialization = True,
                 weight_name = DEFAULT_LORA_FILENAME,
+                **_unet_lora_metadata_kwargs(StableDiffusionXLPipeline.save_lora_weights, unet),
             )
             lora_path = str(out_dir / DEFAULT_LORA_FILENAME)
-            # Mirror into loras/diffusion for the Images picker (scan skips subdirs); use done, not cfg.train_steps, so a stop at 11/500 does not advertise 500.
+            # Use done, not cfg.train_steps: a stopped run must not advertise the full step count.
             catalog_path = _publish_to_lora_catalog(lora_path, cfg, done)
             if not stopped:
-                # Retire this run's own bundles so a later resume does not roll back to them.
-                retire_own_checkpoints(out_dir, preexisting_checkpoints, resumed_here = resumed_here)
+                # Otherwise a later resume would roll back to this run's own bundles.
+                try:
+                    retire_own_checkpoints(
+                        out_dir,
+                        preexisting_checkpoints,
+                        resumed_here = resumed_here,
+                        keep_completed = cfg.save_total_limit == 0,
+                    )
+                except OSError as exc:
+                    # The adapter is already saved; a failed archive move must not fail the run.
+                    _emit(on_event, "warning", message = f"Could not archive checkpoints: {exc}")
             elif not resumed_here:
                 # A lower-step partial would be outranked by the earlier run's leftovers.
                 discard_preexisting_checkpoints(out_dir, preexisting_checkpoints)
         else:
-            # save_steps writes bundles as the run goes, so without this a discard leaves up to
-            # save_total_limit copies of the optimizer state in a directory the user got no artifact from:
-            # invisible to every scanner, unresumable, with no delete path in the UI.
+            # Leftover mid-run bundles would be invisible, with no UI delete path.
             clear_own_checkpoints(out_dir, preexisting_checkpoints)
             discard_samples(sample_owner)
             try:
@@ -930,7 +966,6 @@ def run_diffusion_lora_training(
             stopped = stopped,
             steps_run = done if cfg.train_steps else 0,
             resumed_from_step = resumed or None,
-            # A discarded run's own periodic checkpoints must not keep offering to continue it.
             discarded = bool(stopped and not save_on_stop),
         )
         return str(out_dir)
@@ -946,37 +981,83 @@ def _make_lora_optimizer(
     return make_lora_optimizer(params, lr, resume_optimizer_class)
 
 
+def _drain_stop_queue(stop_queue: Any, event_queue: Any) -> Any:
+    got: Any = None
+    saw = False
+    try:
+        while not stop_queue.empty():
+            msg = stop_queue.get_nowait()
+            if isinstance(msg, dict) and "vram" in msg:
+                _serve_vram_request(msg, event_queue)
+                continue
+            got = msg
+            saw = True
+    except Exception:  # noqa: BLE001 -- an empty/closed queue just means "keep going"
+        pass
+    return got if saw else False
+
+
+def _serve_vram_request(msg: dict, event_queue: Any) -> None:
+    ack: dict = {"kind": msg.get("vram")}
+    try:
+        from .diffusion_lora_fast import handle_vram_request
+        ack = handle_vram_request(str(msg.get("vram")))
+    except Exception as exc:  # noqa: BLE001 -- the parent must still hear back, never wait out its timeout
+        ack["error"] = str(exc)
+    event_queue.put({"type": "vram_request_ack", "seq": msg.get("seq"), "ts": time.time(), **ack})
+
+
 def run_diffusion_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> None:
-    """Unexpected exceptions become an error event on the queue, not a silent subprocess crash."""
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+    from utils.process_memory_peaks import PeakStampingQueue
+
+    # Multi-GPU runs start their other ranks as children.
+    event_queue = PeakStampingQueue(
+        event_queue,
+        event_types = frozenset({"progress", "complete", "error"}),
+        include_children = True,
+    )
 
     def on_event(ev: dict) -> None:
         event_queue.put(ev)
 
     def should_stop() -> Any:
-        # Drain the queue and return the last stop message (True or a dict with save=False); else False.
-        got: Any = None
-        saw = False
-        try:
-            while not stop_queue.empty():
-                got = stop_queue.get_nowait()
-                saw = True
-        except Exception:  # noqa: BLE001 -- an empty/closed queue just means "keep going"
-            pass
-        return got if saw else False
+        return _drain_stop_queue(stop_queue, event_queue)
 
     try:
-        # normalized() validates the family; the registry sends DiT families to their own trainer.
         cfg = _config_from_dict(config).normalized()
         trainer = get_trainer(cfg.resolved_family)
+        from utils.torch_native_fallback import install as _keep_torch_bmm_working
+
+        _keep_torch_bmm_working()
+        from core._triton_guard import ensure_triton_builds
+
+        ensure_triton_builds()
+        if cfg.num_gpus > 1 and getattr(trainer, "__name__", "") != "run_dit_lora_training":
+            on_event(
+                {
+                    "type": "warning",
+                    "message": f"num_gpus={cfg.num_gpus} applies to DiT families only; "
+                    f"{cfg.resolved_family} trains on one GPU.",
+                    "ts": time.time(),
+                }
+            )
         from .diffusion_download_progress import TrainingDownloadProgress
 
         with TrainingDownloadProgress(on_event) as report:
             trainer(cfg, on_event = report, should_stop = should_stop)
     except Exception as exc:  # noqa: BLE001 -- surfaced to the parent as an error event
-        # Emit both keys: the diffusion service reads ``message``, the generic worker reads ``error``.
+        import traceback
+
+        # The diffusion service reads ``message``, the generic worker reads ``error``.
         event_queue.put(
-            {"type": "error", "message": str(exc), "error": str(exc), "ts": time.time()}
+            {
+                "type": "error",
+                "message": str(exc),
+                "error": str(exc),
+                "stack": traceback.format_exc(limit = -20),
+                "ts": time.time(),
+            }
         )
 
 

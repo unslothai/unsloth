@@ -7,6 +7,7 @@ import json
 import os
 import sqlite3
 import sys
+from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
@@ -206,6 +207,26 @@ def test_list_chat_attachments_orders_newest_first(tmp_path, monkeypatch):
         _message("msg-new", 1_700_000_100_000, [_image_attachment("att-new")])
     )
     assert [r["id"] for r in studio_db.list_chat_attachments()] == ["att-new", "att-old"]
+
+
+def test_the_full_attachment_list_is_one_read_and_matches_its_pages(tmp_path, monkeypatch):
+    _reset_studio_db(tmp_path, monkeypatch)
+    studio_db.upsert_chat_thread(_thread())
+    for index in range(5):
+        attachments = [_image_attachment(f"att-{index}-{n:02d}") for n in range(50)]
+        studio_db.upsert_chat_message(
+            _message(f"msg-{index}", 1_700_000_000_000 + index // 2, attachments)
+        )
+    assert studio_db.delete_chat_attachment("msg-1", "att-1-07") is True
+    pages, offset = [], 0
+    while offset is not None:
+        page, offset = studio_db.list_chat_attachments_page(limit = 83, offset = offset)
+        pages.append(page)
+    assert [len(page) for page in pages] == [83, 83, 83]
+    opened, connect = [], studio_db.get_connection
+    monkeypatch.setattr(studio_db, "get_connection", lambda: opened.append(1) or connect())
+    assert studio_db.list_chat_attachments() == [record for page in pages for record in page]
+    assert len(opened) == 1
 
 
 def test_list_chat_attachments_survives_missing_thread_row(tmp_path, monkeypatch):
@@ -773,6 +794,70 @@ def test_a_sweep_rechecks_a_stale_snapshot_before_removing(tmp_path, monkeypatch
     studio_db.delete_chat_threads(["thread-1"])
     assert chat_originals.sweep(force = True) == 1
     assert not path.exists()
+
+
+def _docx_with_original(tmp_path, monkeypatch) -> tuple[dict, dict]:
+    from core import chat_originals
+
+    _reset_studio_db(tmp_path, monkeypatch)
+    sha256, size = chat_originals.save([b"PK\x03\x04 docx bytes"])
+    studio_db.upsert_chat_thread(_thread())
+    without = {
+        "id": "att-1",
+        "type": "document",
+        "name": "report.docx",
+        "contentType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "content": [{"type": "text", "text": "extracted"}],
+        "status": {"type": "complete"},
+    }
+    return without, {**without, "original": {"sha256": sha256, "sizeBytes": size}}
+
+
+@pytest.mark.parametrize("write", ["sync", "upsert"])
+def test_a_write_without_the_original_keeps_the_stored_one(tmp_path, monkeypatch, write):
+    without, saved = _docx_with_original(tmp_path, monkeypatch)
+    studio_db.sync_chat_messages("thread-1", [_message("msg-1", attachments = [saved])])
+    resend = _message("msg-1", attachments = [without, _image_attachment("att-2")])
+    if write == "sync":
+        studio_db.sync_chat_messages("thread-1", [resend])
+    else:
+        studio_db.upsert_chat_message(resend)
+
+    stored = json.loads(_raw_attachments_json("msg-1"))
+    assert [a["id"] for a in stored] == ["att-1", "att-2"]
+    assert stored[0]["original"] == saved["original"]
+    assert "original" not in stored[1]
+    assert studio_db.referenced_chat_original_hashes() == {saved["original"]["sha256"]}
+    response = chat_history.get_attachment_file("msg-1", "att-1", current_subject = "unsloth")
+    assert response.media_type == "application/octet-stream"
+    assert Path(response.path).name == saved["original"]["sha256"]
+
+
+@pytest.mark.parametrize("seeded", [True, False])
+def test_a_later_duplicate_in_one_sync_keeps_the_original_an_earlier_one_sent(
+    tmp_path, monkeypatch, seeded
+):
+    without, saved = _docx_with_original(tmp_path, monkeypatch)
+    if seeded:
+        studio_db.sync_chat_messages("thread-1", [_message("msg-1", attachments = [saved])])
+    replaced = {**saved, "original": {"sha256": "b" * 64, "sizeBytes": 3}}
+    studio_db.sync_chat_messages(
+        "thread-1",
+        [_message("msg-1", attachments = [replaced]), _message("msg-1", attachments = [without])],
+    )
+    assert json.loads(_raw_attachments_json("msg-1"))[0]["original"] == replaced["original"]
+
+
+def test_a_resent_original_or_removed_attachment_is_not_restored(tmp_path, monkeypatch):
+    without, saved = _docx_with_original(tmp_path, monkeypatch)
+    studio_db.sync_chat_messages("thread-1", [_message("msg-1", attachments = [saved])])
+    studio_db.sync_chat_messages("thread-1", [_message("msg-2", attachments = [without])])
+    assert "original" not in json.loads(_raw_attachments_json("msg-2"))[0]
+    replaced = {**saved, "original": {"sha256": "b" * 64, "sizeBytes": 3}}
+    studio_db.sync_chat_messages("thread-1", [_message("msg-1", attachments = [replaced])])
+    assert json.loads(_raw_attachments_json("msg-1"))[0]["original"]["sha256"] == "b" * 64
+    studio_db.sync_chat_messages("thread-1", [_message("msg-1", attachments = [])])
+    assert json.loads(_raw_attachments_json("msg-1")) == []
 
 
 def test_originals_upload_takes_any_name_and_caps_tool_only_files_higher(tmp_path, monkeypatch):

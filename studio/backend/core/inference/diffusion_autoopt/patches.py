@@ -17,16 +17,13 @@ import tokenize
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional
 
-# Stages, in load order. ``load_eager``: shared compile-safe fusions (speed tiers only). ``load``: per-pipe installs
-# that gate themselves (dtype / device / class). ``pre_int8`` / ``pre_compile``: per-denoiser installs inside the
-# regional compile, before and after the int8 GEMM swap (the order the compiled graph depends on).
+# In load order; pre_int8 / pre_compile run before / after the int8 GEMM swap, which the graph depends on.
 STAGE_LOAD_EAGER = "load_eager"
 STAGE_LOAD = "load"
 STAGE_PRE_INT8 = "pre_int8"
 STAGE_PRE_COMPILE = "pre_compile"
 STAGES = (STAGE_LOAD_EAGER, STAGE_LOAD, STAGE_PRE_INT8, STAGE_PRE_COMPILE)
 
-# Teardown groups.
 GROUP_EAGER = "eager"
 GROUP_FUSED_DIT = "fused_dit"
 GROUP_VIDEO_FUSED = "video_fused"
@@ -34,10 +31,8 @@ GROUP_VIDEO_FUSED = "video_fused"
 _FALSE_TOKENS = ("0", "off", "false", "no")
 
 
-# ------------------------------------------------------------------------------------------------------ fingerprints
 def source_digest(fn: Any) -> Optional[str]:
-    """16-hex digest of ``fn``'s source minus comments and docstrings. Source text, not ``ast.dump`` (which changes
-    between Python versions). None when the source cannot be read."""
+    """Digests source text, not ``ast.dump``, which changes between Python versions; None when unreadable."""
     try:
         src = textwrap.dedent(inspect.getsource(inspect.unwrap(fn)))
         tree = ast.parse(src)
@@ -74,26 +69,23 @@ def _source(fn: Any) -> Optional[str]:
 
 
 def body_has(fn: Callable, *needles: str) -> bool:
-    """True iff every ``needle`` is in ``fn``'s source: a body-drift guard that self-disables a patch when diffusers
-    changed the rewritten lines."""
+    """Body-drift guard: a patch self-disables when diffusers changed the rewritten lines."""
     src = _source(fn)
     return src is not None and all(n in src for n in needles)
 
 
 def body_has_once(fn: Callable, *needles: str) -> bool:
-    """Like :func:`body_has`, but each needle must occur exactly once (a rewrite target must be unambiguous)."""
+    """Each needle must occur exactly once: a rewrite target must be unambiguous."""
     src = _source(fn)
     return src is not None and all(src.count(n) == 1 for n in needles)
 
 
-# ------------------------------------------------------------------------------------------------- source splicing
 class SpliceError(ValueError):
     """Why a source splice declined; the original stays in place."""
 
 
 def _unresolved_names(tree: ast.AST, fn_globals: dict) -> list[str]:
-    """Names the rewritten function loads that neither its arguments, its own assignments, its globals nor builtins
-    provide (a NameError waiting for the first call)."""
+    """Names that would raise NameError on the first call of the rewritten function."""
     bound: set[str] = set()
     loaded: set[str] = set()
     for node in ast.walk(tree):
@@ -118,11 +110,7 @@ def splice_source(
     fingerprints: Optional[Iterable[str]] = None,
     extra_globals: Optional[dict] = None,
 ) -> Callable:
-    """Return ``fn`` rebuilt from its source with each ``(old, new)`` edit applied. Every ``old`` must occur exactly
-    once; ``fingerprints`` (when given) must contain the stock :func:`source_digest`; the result must resolve every
-    global it loads; closures are refused (their cells cannot be rebuilt). Executed in ``fn.__globals__`` (plus
-    ``extra_globals`` merged into a copy) so module-level helpers resolve exactly as in the original. Raises
-    :class:`SpliceError` with the reason; never mutates anything."""
+    """Each ``old`` must occur exactly once and closures are refused; raises SpliceError, never mutates ``fn``."""
     raw = inspect.unwrap(fn)
     code = getattr(raw, "__code__", None)
     if code is None:
@@ -174,11 +162,8 @@ def splice_source(
     return new_fn
 
 
-# ------------------------------------------------------------------------------------------------------- registry
 @dataclass
 class PatchContext:
-    """What a spec may read when it installs. ``transformer`` is set for per-denoiser stages."""
-
     pipe: Any = None
     transformer: Any = None
     target: Any = None
@@ -196,13 +181,7 @@ class PatchContext:
 
 @dataclass
 class PatchSpec:
-    """One patch. ``install(ctx)`` returns truthy when engaged (it owns its own fingerprint / eligibility checks and
-    must never raise for a mere mismatch); ``uninstall()`` restores it exactly and is idempotent.
-
-    ``classes``: denoiser class names the spec applies to (empty = any). ``speed_only``: install only on a non-``off``
-    tier, and uninstall on ``off`` (the eager fusions). ``env``: the module's existing kill switch, recorded as the
-    decline reason (the module also honours it itself). Every spec also answers ``UNSLOTH_DIFFUSION_PATCH_<NAME>=0``.
-    ``warn``: the label of the warning a failure logs (kept identical to the pre-registry call sites)."""
+    """``install`` owns its eligibility checks and must not raise on a mismatch; ``uninstall`` is idempotent."""
 
     name: str
     stage: str
@@ -222,13 +201,6 @@ class PatchSpec:
             "UNSLOTH_DIFFUSION_PATCH_"
             + "".join(c if c.isalnum() else "_" for c in self.name).upper()
         )
-
-
-@dataclass
-class PatchOutcome:
-    name: str
-    status: str  # engaged | declined | failed
-    reason: Optional[str] = None
 
 
 _LOCK = threading.RLock()
@@ -272,10 +244,9 @@ def install_stage(
     *,
     audit: Any = None,
 ) -> dict[str, Any]:
-    """Run every spec of ``stage`` against ``ctx`` in registration order. Returns ``{name: install result}`` for the
-    specs that ran (a declined-by-gate spec is absent). Never raises: a failing spec logs its warning, records
-    ``failed`` and the next spec runs."""
+    """Never raises: a failing spec is logged and recorded as failed, and the next spec runs."""
     results: dict[str, Any] = {}
+    _audit_digest_gates(ctx.logger, audit)
     off = str(ctx.speed_mode or "").strip().lower() == "off"
     for spec in specs(stage):
         if ctx.backend not in spec.backends:
@@ -314,6 +285,21 @@ def install_stage(
     return results
 
 
+def _audit_digest_gates(logger: Any, audit: Any) -> None:
+    """Must run before specs patch their slots, or a drifted fast path can read as ``patched``."""
+    try:
+        from .. import diffusion_digest_gates as gates
+        gates.audit_loaded(logger)
+        for row in (gates.status() or {}).get("drifted", ()) if audit is not None else ():
+            audit.record(
+                f"digest:{row['path']}",
+                "declined",
+                f"{row['object']} source changed ({row['got']})",
+            )
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _engaged(result: Any) -> bool:
     if isinstance(result, dict):
         return any(bool(v) for v in result.values())
@@ -328,14 +314,7 @@ def _safe_uninstall(spec: PatchSpec) -> None:
 
 
 def uninstall_group(group: str) -> None:
-    """Restore every spec in ``group`` (idempotent, best effort, reverse registration order)."""
     for spec in reversed(specs(group = group)):
-        if spec.uninstall is not None:
-            _safe_uninstall(spec)
-
-
-def uninstall_stage(stage: str) -> None:
-    for spec in reversed(specs(stage)):
         if spec.uninstall is not None:
             _safe_uninstall(spec)
 
@@ -354,7 +333,6 @@ def _warn(logger: Any, what: str, exc: Exception) -> None:
         logger.warning("diffusion.speed: %s failed: %s", what, exc)
 
 
-# ------------------------------------------------------------------------------------------------ built-in specs
 _BUILTIN_DONE = False
 
 
@@ -371,7 +349,7 @@ def _ensure_builtin() -> None:
 
 
 def _builtin_specs() -> list[PatchSpec]:
-    """The pre-registry install sites, in their original order. Imports are lazy: these modules import torch."""
+    """Imports are lazy because these modules import torch."""
 
     def eager_install(ctx: PatchContext) -> int:
         from ..diffusion_eager_patches import install_compile_safe_patches
@@ -380,6 +358,15 @@ def _builtin_specs() -> list[PatchSpec]:
     def eager_uninstall() -> None:
         from ..diffusion_eager_patches import uninstall_patches
         uninstall_patches()
+
+    def video_rmsnorm(ctx: PatchContext) -> int:
+        from ..diffusion_eager_patches import install_video_rmsnorm
+        from .targets import denoiser_dits
+        return install_video_rmsnorm(denoiser_dits(ctx.pipe), ctx.speed_mode, ctx.logger)
+
+    def video_rmsnorm_uninstall() -> None:
+        from ..diffusion_eager_patches import uninstall_video_rmsnorm
+        uninstall_video_rmsnorm()
 
     def fp16_rmsnorm(ctx: PatchContext) -> bool:
         from ..diffusion_eager_patches import (
@@ -414,6 +401,22 @@ def _builtin_specs() -> list[PatchSpec]:
         from ..diffusion_qwenimage21 import install_for_pipe
         return install_for_pipe(ctx.pipe, ctx.logger)
 
+    def krea2_text_trim(ctx: PatchContext) -> bool:
+        from ..diffusion_krea2_text_trim import install_for_pipe
+
+        off = ctx.explicit_off
+        if off is None:
+            off = str(ctx.speed_mode or "").strip().lower() == "off"
+        return install_for_pipe(ctx.pipe, ctx.logger, explicit_off = bool(off))
+
+    def hunyuanimage_text_trim(ctx: PatchContext) -> bool:
+        from ..diffusion_hunyuanimage_text_trim import install_for_pipe
+
+        off = ctx.explicit_off
+        if off is None:
+            off = str(ctx.speed_mode or "").strip().lower() == "off"
+        return install_for_pipe(ctx.pipe, ctx.logger, explicit_off = bool(off))
+
     def flux2_rope(ctx: PatchContext) -> bool:
         from ..diffusion_flux2_rope import install_for_pipe
         return install_for_pipe(ctx.pipe, ctx.dtype, ctx.device, ctx.logger)
@@ -440,6 +443,23 @@ def _builtin_specs() -> list[PatchSpec]:
         from ..diffusion_flux3_half_attn import uninstall
         uninstall()
 
+    def moss_fp16_attn(ctx: PatchContext) -> bool:
+        from ..diffusion_fp16_attention import install_image
+        device = getattr(ctx.target, "torch_device", None) or ctx.device
+        return install_image(ctx.pipe, device, ctx.logger, bool(ctx.explicit_off))
+
+    def moss_fp16_attn_uninstall() -> None:
+        from ..diffusion_fp16_attention import uninstall
+        uninstall()
+
+    def flux3_qk_rope(ctx: PatchContext) -> bool:
+        from ..diffusion_flux3_qk_rope import install_for_pipe
+        return install_for_pipe(ctx.pipe, ctx.device, ctx.logger) > 0
+
+    def flux3_qk_rope_uninstall() -> None:
+        from ..diffusion_flux3_qk_rope import uninstall
+        uninstall()
+
     def rocm_fused(ctx: PatchContext) -> dict:
         from ..diffusion_rocm_fused import install_for_pipe
 
@@ -450,6 +470,20 @@ def _builtin_specs() -> list[PatchSpec]:
 
     def rocm_fused_uninstall() -> None:
         from ..diffusion_rocm_fused import uninstall
+        uninstall()
+
+    def mps_glue(ctx: PatchContext) -> dict:
+        from ..diffusion_mps_glue import install_for_pipe
+        return install_for_pipe(
+            ctx.pipe,
+            ctx.device if ctx.device is not None else getattr(ctx.target, "device", None),
+            ctx.speed_mode,
+            ctx.logger,
+            explicit_off = ctx.explicit_off,
+        )
+
+    def mps_glue_uninstall() -> None:
+        from ..diffusion_mps_glue import uninstall
         uninstall()
 
     def wan_fused(ctx: PatchContext) -> bool:
@@ -504,6 +538,20 @@ def _builtin_specs() -> list[PatchSpec]:
             else bool(ctx.denoiser_offloaded),
         )
 
+    def q21_qkrope(ctx: PatchContext) -> Any:
+        from ..diffusion_qwenimage21_qkrope import install
+        return install(
+            ctx.transformer,
+            ctx.logger,
+            offload_active = ctx.offload_active
+            if ctx.denoiser_offloaded is None
+            else bool(ctx.denoiser_offloaded),
+        )
+
+    def q21_qkrope_uninstall() -> None:
+        from ..diffusion_qwenimage21_qkrope import uninstall
+        uninstall()
+
     def flux_convrot_fused(ctx: PatchContext) -> Any:
         from ..diffusion_flux_convrot_fused import install
         return install(ctx.transformer, ctx.logger)
@@ -511,6 +559,17 @@ def _builtin_specs() -> list[PatchSpec]:
     def flux_convrot_fused_uninstall() -> None:
         from ..diffusion_flux_convrot_fused import uninstall
         uninstall()
+
+    def flux_convrot_fused_load(ctx: PatchContext) -> Any:
+        from ..diffusion_flux_convrot_fused import install_eager_rdna, uninstall
+
+        off = ctx.explicit_off
+        if off is None:
+            off = str(ctx.speed_mode or "").strip().lower() == "off"
+        if off or _env_off("UNSLOTH_DIFFUSION_PATCH_FLUX_CONVROT_FUSED"):
+            uninstall()
+            return None
+        return install_eager_rdna(getattr(ctx.pipe, "transformer", None), ctx.logger)
 
     def moss_fused(ctx: PatchContext) -> Any:
         from ..diffusion_moss_fused import install
@@ -523,7 +582,6 @@ def _builtin_specs() -> list[PatchSpec]:
         )
 
     return [
-        # Shared compile-safe fusions (RMSNorm / AdaLN) and the per-arch addcmul fusions: speed tiers only.
         PatchSpec(
             "eager_fusions",
             STAGE_LOAD_EAGER,
@@ -554,13 +612,29 @@ def _builtin_specs() -> list[PatchSpec]:
             backends = ("image",),
             env = "UNSLOTH_DIFFUSION_FP16_RMSNORM",
         ),
-        # Per-pipe installs that gate themselves on class / dtype / device, on every tier.
         PatchSpec(
             "qwenimage21_fast_step",
             STAGE_LOAD,
             q21_fast_step,
             backends = ("image",),
             env = "UNSLOTH_DIFFUSION_Q21_FAST_STEP",
+        ),
+        # Exact (masked keys only), so every tier but an explicit off; per instance, so nothing to restore.
+        PatchSpec(
+            "krea2_text_trim",
+            STAGE_LOAD,
+            krea2_text_trim,
+            classes = ("Krea2Transformer2DModel",),
+            backends = ("image",),
+            env = "UNSLOTH_DIFFUSION_KREA2_TEXT_TRIM",
+        ),
+        PatchSpec(
+            "hunyuanimage_text_trim",
+            STAGE_LOAD,
+            hunyuanimage_text_trim,
+            classes = ("HunyuanImageTransformer2DModel",),
+            backends = ("image",),
+            env = "UNSLOTH_DIFFUSION_HUNYUANIMAGE_TEXT_TRIM",
         ),
         PatchSpec(
             "flux2_rope",
@@ -590,6 +664,29 @@ def _builtin_specs() -> list[PatchSpec]:
             env = "UNSLOTH_DIFFUSION_FLUX3_FP16_ATTN",
         ),
         PatchSpec(
+            "moss_fp16_attn",
+            STAGE_LOAD,
+            moss_fp16_attn,
+            moss_fp16_attn_uninstall,
+            group = GROUP_FUSED_DIT,
+            classes = (
+                "Krea2Transformer2DModel",
+                "MOSSImageTransformer",
+                "QwenImageTransformer2DModel",
+            ),
+            backends = ("image",),
+            env = "UNSLOTH_DIFFUSION_FP16_ATTENTION",
+        ),
+        PatchSpec(
+            "flux3_qk_rope",
+            STAGE_LOAD,
+            flux3_qk_rope,
+            flux3_qk_rope_uninstall,
+            group = GROUP_FUSED_DIT,
+            backends = ("image",),
+            env = "UNSLOTH_DIFFUSION_FLUX3_QK_NORM_ROPE",
+        ),
+        PatchSpec(
             "rocm_fused",
             STAGE_LOAD,
             rocm_fused,
@@ -597,6 +694,28 @@ def _builtin_specs() -> list[PatchSpec]:
             group = GROUP_FUSED_DIT,
             backends = ("image",),
             env = "UNSLOTH_DIFFUSION_FUSED_ROPE",
+        ),
+        # Not bit-identical to eager (one rounding, not per op); engages on every tier but an explicit off.
+        PatchSpec(
+            "mps_glue",
+            STAGE_LOAD,
+            mps_glue,
+            mps_glue_uninstall,
+            group = GROUP_FUSED_DIT,
+            backends = ("image",),
+            env = "UNSLOTH_DIFFUSION_MPS_GLUE",
+        ),
+        # ``flux_convrot_fused`` at load for eager RDNA W8A8 forwards; the compile path's install is then a no-op.
+        PatchSpec(
+            "flux_convrot_fused_load",
+            STAGE_LOAD,
+            flux_convrot_fused_load,
+            flux_convrot_fused_uninstall,
+            group = GROUP_FUSED_DIT,
+            classes = ("Flux3Transformer2DModel",),
+            backends = ("image",),
+            warn = "flux convrot quant sharing at load",
+            env = "UNSLOTH_DIFFUSION_FLUX_CONVROT_FUSED",
         ),
         PatchSpec(
             "wan_fused",
@@ -608,7 +727,16 @@ def _builtin_specs() -> list[PatchSpec]:
             speed_only = True,
             env = "UNSLOTH_DIFFUSION_WAN_FUSED_ADALN",
         ),
-        # Inside the regional compile, before the int8 swaps.
+        # Per-instance forwards on every tier (not speed_only), so the image class patch never reaches video.
+        PatchSpec(
+            "video_rmsnorm",
+            STAGE_LOAD,
+            video_rmsnorm,
+            video_rmsnorm_uninstall,
+            group = GROUP_VIDEO_FUSED,
+            backends = ("video",),
+            env = "UNSLOTH_DIFFUSION_VIDEO_RMSNORM",
+        ),
         PatchSpec(
             "qwenimage21_real_rope",
             STAGE_PRE_INT8,
@@ -617,7 +745,7 @@ def _builtin_specs() -> list[PatchSpec]:
             warn = "qwen-image-2.1 real rope",
             env = "UNSLOTH_DIFFUSION_Q21_REAL_ROPE",
         ),
-        # Inside the regional compile, after the int8 GEMM swap (whose leftovers the Q2.1 fused install reads).
+        # Must follow the int8 GEMM swap, whose leftovers the Q2.1 fused install reads.
         PatchSpec(
             "qwenimage_real_rope",
             STAGE_PRE_COMPILE,
@@ -659,12 +787,26 @@ def _builtin_specs() -> list[PatchSpec]:
             env = "UNSLOTH_DIFFUSION_Q21_DENSE_FUSED",
         ),
         PatchSpec(
+            "qwenimage21_qkrope",
+            STAGE_PRE_COMPILE,
+            q21_qkrope,
+            q21_qkrope_uninstall,
+            group = GROUP_FUSED_DIT,
+            classes = ("QwenImage21Transformer2DModel",),
+            warn = "qwen-image-2.1 fused q/k norm + rope",
+            env = "UNSLOTH_QWEN21_FUSED_QKROPE",
+        ),
+        PatchSpec(
             "flux_convrot_fused",
             STAGE_PRE_COMPILE,
             flux_convrot_fused,
             flux_convrot_fused_uninstall,
             group = GROUP_FUSED_DIT,
-            classes = ("Flux2Transformer2DModel", "Flux3Transformer2DModel"),
+            classes = (
+                "FluxTransformer2DModel",
+                "Flux2Transformer2DModel",
+                "Flux3Transformer2DModel",
+            ),
             warn = "flux convrot producer fusion",
             env = "UNSLOTH_DIFFUSION_FLUX_CONVROT_FUSED",
         ),

@@ -4,14 +4,18 @@
 import { toast } from "@/lib/toast";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  type NpuDownloadPhase,
   type NpuModel,
   type NpuStatus,
   deleteNpuModel,
   enableNpu,
   getNpuStatus,
   listNpuDownloads,
+  npuMemoryWarning,
 } from "./api";
+import { npuDisplayName } from "./display-name";
 import {
+  cancelNpuDownload,
   followNpuDownload,
   refreshNpuModels,
   useNpuCatalogStore,
@@ -30,8 +34,11 @@ export interface NpuCatalog {
   enabling: boolean;
   downloads: Record<string, number | null>;
   reconnecting: Record<string, true>;
+  phases: Record<string, NpuDownloadPhase>;
   enable: () => Promise<void>;
   download: (model: NpuModel) => Promise<boolean>;
+  warnMemory: (model: NpuModel) => void;
+  cancel: (model: NpuModel) => Promise<void>;
   remove: (model: NpuModel) => Promise<void>;
 }
 
@@ -42,6 +49,7 @@ export function useNpuCatalog(
   const listError = useNpuCatalogStore((state) => state.listError);
   const downloads = useNpuCatalogStore((state) => state.progress);
   const reconnecting = useNpuCatalogStore((state) => state.reconnecting);
+  const phases = useNpuCatalogStore((state) => state.phases);
   const [enabling, setEnabling] = useState(false);
   const status = source?.status;
   const onStatusChange = source?.onStatusChange;
@@ -54,7 +62,7 @@ export function useNpuCatalog(
 
   useEffect(() => {
     if (!ready) return;
-    // This listing can run a pending upgrade: re-read status for its versions, or for Try again.
+    // This listing can run a pending upgrade, so re-read status afterwards for its versions, or for Try again.
     void refreshNpuModels().then(() =>
       getNpuStatus().then(
         (next) => statusChange.current?.(next),
@@ -87,9 +95,31 @@ export function useNpuCatalog(
     }
   }, [onStatusChange]);
 
+  const memoryWindowGb = status?.memory_window_gb;
+  const warnMemory = useCallback(
+    (model: NpuModel) => {
+      const warning = npuMemoryWarning(model, {
+        memory_window_gb: memoryWindowGb,
+      });
+      if (warning) {
+        toast.warning(`${npuDisplayName(model)} may not load on the NPU`, {
+          description: warning,
+        });
+      }
+    },
+    [memoryWindowGb],
+  );
+
   const download = useCallback(
-    (model: NpuModel) =>
-      followNpuDownload(model.id, { percent: model.resume_percent }),
+    (model: NpuModel) => {
+      warnMemory(model);
+      return followNpuDownload(model.id, { percent: model.resume_percent });
+    },
+    [warnMemory],
+  );
+
+  const cancel = useCallback(
+    (model: NpuModel) => cancelNpuDownload(model.id),
     [],
   );
 
@@ -107,8 +137,11 @@ export function useNpuCatalog(
     enabling,
     downloads,
     reconnecting,
+    phases,
     enable,
     download,
+    warnMemory,
+    cancel,
     remove,
   };
 }

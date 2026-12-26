@@ -21,7 +21,6 @@ import json
 import os
 import shutil
 import sys
-import tempfile
 import threading
 import urllib.request
 from pathlib import Path
@@ -53,13 +52,11 @@ def _read_pins(path: Path) -> dict:
 
 
 def load_pins(path: Path = PINS_PATH, name: str = "q4nx") -> dict:
-    """The named converter's pin, flattened with the repo."""
     pins = _read_pins(path)
     return {"repo": pins["repo"], "name": name, **pins["converters"][name]}
 
 
 def converter_for_architecture(architecture: str, path: Path = PINS_PATH) -> str:
-    """Name of the pinned converter for a GGUF ``general.architecture``."""
     q4k = _read_pins(path).get("q4k_architectures", [])
     return "q4k" if (architecture or "").lower() in q4k else "q4nx"
 
@@ -73,8 +70,26 @@ def install_dir(root: Path, pins: Optional[dict] = None) -> Path:
     return Path(root) / pins["commit"][:12]
 
 
+def _overrides(pins: dict) -> dict:
+    return pins.get("config_overrides") or {}
+
+
+def apply_config_overrides(payload: Path, overrides: dict) -> None:
+    for relpath, values in overrides.items():
+        path = payload / relpath
+        config = json.loads(path.read_text(encoding = "utf-8"))
+        for dotted, value in values.items():
+            *parents, leaf = dotted.split(".")
+            node = config
+            for key in parents:
+                node = node.get(key) if isinstance(node, dict) else None
+            if not isinstance(node, dict) or leaf not in node:
+                raise RuntimeError(f"{relpath} has no {dotted} to override.")
+            node[leaf] = value
+        path.write_text(json.dumps(config, indent = 4) + "\n", encoding = "utf-8")
+
+
 def installed_converter(root: Path, pins: Optional[dict] = None) -> Optional[Path]:
-    """convert.py of a complete install matching the pin, else None."""
     pins = pins or load_pins()
     target = install_dir(root, pins)
     try:
@@ -82,6 +97,8 @@ def installed_converter(root: Path, pins: Optional[dict] = None) -> Optional[Pat
     except (OSError, ValueError):
         return None
     if marker.get("commit") != pins["commit"] or marker.get("sha256") != pins["archive_sha256"]:
+        return None
+    if marker.get("config_overrides", {}) != _overrides(pins):
         return None
     script = target / "convert.py"
     return script if script.is_file() and (target / "q4nx").is_dir() else None
@@ -119,7 +136,6 @@ def install(
     pins_path: Path = PINS_PATH,
     url: Optional[str] = None,
 ) -> Path:
-    """Install the named pinned converter under root/<commit>, reusing a matching install."""
     pins = load_pins(pins_path, name)
     root = Path(root)
     target = install_dir(root, pins)
@@ -128,8 +144,7 @@ def install(
         if existing is not None:
             return existing
         root.mkdir(parents = True, exist_ok = True)
-        with tempfile.TemporaryDirectory(prefix = ".q4nx-install-", dir = root) as scratch:
-            scratch_dir = Path(scratch)
+        with core.staging_dir(root, ".q4nx-install-") as scratch_dir:
             archive = scratch_dir / "converter.tar.gz"
             _download(
                 url or archive_url(pins),
@@ -144,12 +159,14 @@ def install(
             if not scripts:
                 raise RuntimeError("The Q4NX converter archive does not contain convert.py.")
             payload = scripts[0].parent
+            apply_config_overrides(payload, _overrides(pins))
             (payload / MARKER_NAME).write_text(
                 json.dumps(
                     {
                         "repo": pins["repo"],
                         "commit": pins["commit"],
                         "sha256": pins["archive_sha256"],
+                        "config_overrides": _overrides(pins),
                     },
                     indent = 2,
                 )

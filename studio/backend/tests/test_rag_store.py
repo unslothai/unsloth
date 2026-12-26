@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Store tests: incremental writes, dedupe, delete, scope, dense + lexical."""
-
 import math
 import re
 import sqlite3
+import unicodedata
 
 import pytest
 
@@ -62,6 +61,169 @@ def test_match_query_sanitizes_special_chars():
     assert store._match_query('AND OR "quote" (paren) -dash') != ""
 
 
+def test_lexical_finds_words_in_unspaced_cjk_text(rag_conn):
+    _add_doc(rag_conn, "kb_a", "zh", "zh.txt", "h1", ["我们的退款政策：购买后30天内可以退款。"])
+    _add_doc(rag_conn, "kb_a", "ja", "ja.txt", "h2", ["返金ポリシー：30日以内に返金します。"])
+    _add_doc(rag_conn, "kb_a", "ko", "ko.txt", "h3", ["환불 정책은 30일 이내입니다."])
+    _add_doc(rag_conn, "kb_a", "en", "en.txt", "h4", ["Our refund policy: refunds within 30 days."])
+
+    def hits(query):
+        return [cid for cid, _ in store.search_lexical(rag_conn, "kb_a", query, 10)]
+
+    assert hits("退款政策是什么？")[0] == "zh:0"
+    assert hits("退款") == ["zh:0"]
+    assert hits("返金") == ["ja:0"]
+    assert hits("ポリシー") == ["ja:0"]
+    assert hits("환불은 어떻게 되나요") == ["ko:0"]
+    assert hits("refund policy") == ["en:0"]
+    assert hits("退") == ["zh:0"]
+
+
+@pytest.mark.parametrize(
+    "target, other, word",
+    [
+        ("अगले महीने मैं दिल्ली जा रहा हूँ।", "आज दाल और लाल चावल बनाए।", "दिल्ली"),
+        ("আমরা দিল্লি যাব।", "দই আর লাল শাক খেলাম।", "দিল্লি"),
+        ("நாங்கள் தில்லி செல்கிறோம்.", "தாலாட்டு பாடல் கேட்டேன்.", "தில்லி"),
+        ("سَافَرْنَا إِلَى القَاهِرَة فِي الصَّيْف.", "قَرَأْتُ رِوَايَةً جَمِيلَةً.", "القَاهِرَة"),
+        ("גַּרְנוּ בָּעִיר יְרוּשָׁלַיִם בַּקַּיִץ.", "הָיִינוּ בַּיָּם עִם הַיְּלָדִים.", "יְרוּשָׁלַיִם"),
+        (
+            unicodedata.normalize("NFD", "Chúng tôi sẽ đi Hà Nội vào tháng sau."),
+            "I said no to plan i.",
+            unicodedata.normalize("NFD", "Nội"),
+        ),
+    ],
+    ids = ["hindi", "bengali", "tamil", "arabic-harakat", "hebrew-niqqud", "nfd-latin"],
+)
+def test_a_word_with_combining_marks_matches_whole_not_its_letters(rag_conn, target, other, word):
+    _add_doc(rag_conn, "kb_a", "target", "t.txt", "h1", [target])
+    _add_doc(rag_conn, "kb_a", "other", "o.txt", "h2", [other])
+
+    assert [cid for cid, _ in store.search_lexical(rag_conn, "kb_a", word, 10)] == ["target:0"]
+    (expression,) = store.conversation_match_queries(word)
+    assert store.lexical_matching_ids(rag_conn, ["target:0", "other:0"], expression) == {"target:0"}
+
+
+@pytest.mark.parametrize(
+    "stored_nukta", ["\u095e", "\u092b\u093c"], ids = ["precomposed", "decomposed"]
+)
+@pytest.mark.parametrize(
+    "typed_nukta", ["\u095e", "\u092b\u093c"], ids = ["precomposed", "decomposed"]
+)
+def test_a_nukta_letter_matches_either_spelling(rag_conn, stored_nukta, typed_nukta):
+    _add_doc(
+        rag_conn,
+        "kb_a",
+        "target",
+        "t.txt",
+        "h1",
+        [f"{stored_nukta}\u093e\u0907\u0932 \u0916\u094b\u0932\u094b"],
+    )
+    _add_doc(rag_conn, "kb_a", "other", "o.txt", "h2", ["\u0906\u091c \u0926\u093e\u0932"])
+    word = f"{typed_nukta}\u093e\u0907\u0932"
+
+    assert [cid for cid, _ in store.search_lexical(rag_conn, "kb_a", word, 10)] == ["target:0"]
+    (expression,) = store.conversation_match_queries(word)
+    assert store.lexical_matching_ids(rag_conn, ["target:0", "other:0"], expression) == {"target:0"}
+
+
+def test_an_uncased_word_is_not_an_identifier():
+    assert store.conversation_match_queries("llama \u0915\u094d\u092f\u093e \u0939\u0948?") == [
+        '"llama" OR "\u0915\u094d\u092f\u093e" OR "\u0939\u0948"'
+    ]
+    assert (
+        store.conversation_match_queries("about LLAMA \u0915\u094d\u092f\u093e \u0939\u0948?")[0]
+        == '"llama"'
+    )
+
+
+def test_latin_cjk_and_unspaced_scripts_search_as_before(rag_conn):
+    _add_doc(rag_conn, "kb_a", "en", "en.txt", "h1", ["Our refund policy covers e-mail orders."])
+    _add_doc(rag_conn, "kb_a", "zh", "zh.txt", "h2", ["我们的退款政策：购买后30天内可以退款。"])
+    _add_doc(rag_conn, "kb_a", "th", "th.txt", "h3", ["เราจะไปเชียงใหม่เดือนหน้า"])
+    _add_doc(rag_conn, "kb_a", "jv", "jv.txt", "h4", ["ꦲꦏ꧀ꦱꦫꦗꦮ"])
+
+    def hits(query):
+        return [cid for cid, _ in store.search_lexical(rag_conn, "kb_a", query, 10)]
+
+    assert store._match_query("refund e-mail don't") == '"refund" OR "e" OR "mail" OR "don" OR "t"'
+    assert store._match_query("退款政策") == '"退 款" OR "款 政" OR "政 策"'
+    assert store.conversation_match_queries("เชียงใหม่") == ['"เช" OR "ยงใหม"']
+    assert hits("refund policy") == ["en:0"]
+    assert hits("退款") == ["zh:0"]
+    assert hits("เชียงใหม่") == ["th:0"]
+    assert hits("ꦲꦏ꧀ꦱꦫ") == ["jv:0"]
+    (expression,) = store.conversation_match_queries("ꦲꦏ꧀ꦱꦫ")
+    assert store.lexical_matching_ids(rag_conn, ["jv:0"], expression) == {"jv:0"}
+
+
+def test_an_nfd_kana_query_ranks_like_its_nfc_spelling(rag_conn):
+    _add_doc(
+        rag_conn,
+        "kb_a",
+        "target",
+        "t.txt",
+        "h0",
+        ["\u30ad\u30fc\u30dc\u30fc\u30c9\u3092\u8cb7\u3063\u305f"],
+    )
+    for i in range(4):
+        _add_doc(
+            rag_conn,
+            "kb_a",
+            f"o{i}",
+            "o.txt",
+            f"h{i + 1}",
+            ["\u30ad\u30fc\u30dd\u30a4\u30f3\u30c8\u3092\u8a71\u3057\u305f"],
+        )
+    word = unicodedata.normalize("NFD", "\u30ad\u30fc\u30dc\u30fc\u30c9")
+
+    assert "\u3099" not in store._match_query(word)
+    assert store.search_lexical(rag_conn, "kb_a", word, 10)[0][0] == "target:0"
+
+
+def test_equivalent_spellings_are_one_phrase():
+    word = "\u0b95\u0bcb\u0bb5\u0bc8"
+    assert store._spellings(word) == [word]
+    assert store._match_query(unicodedata.normalize("NFD", word)).count(" OR ") == 0
+    assert len(store._spellings("\u092b\u093c\u093e\u0907\u0932")) == 2
+
+
+def test_focused_query_keeps_a_cjk_identifier_whole(rag_conn):
+    _add_doc(rag_conn, "kb_a", "a", "a.txt", "h1", ["案件123的状态"])
+    _add_doc(rag_conn, "kb_a", "b", "b.txt", "h2", ["案件124的状态"])
+    focused = store.conversation_match_queries("current status of 案件123")[0]
+    assert store.lexical_matching_ids(rag_conn, ["a:0", "b:0"], focused) == {"a:0"}
+
+
+def test_repeated_cjk_text_builds_each_phrase_once():
+    terms = store._match_query("订单：苹果手机一台。" * 200).split(" OR ")
+    assert len(terms) == len(set(terms)) == 6
+    assert store._match_query("refund refund policy") == '"refund" OR "refund" OR "policy"'
+
+
+def test_existing_index_is_rebuilt_for_cjk_search(rag_conn):
+    from storage import rag_db
+
+    text = "我们的退款政策：购买后30天内可以退款。"
+    _add_doc(rag_conn, "kb_a", "zh", "zh.txt", "h1", [text])
+    _add_doc(rag_conn, "kb_a", "en", "en.txt", "h2", ["alpha bravo"])
+    rag_conn.execute("UPDATE chunks_fts SET text=? WHERE chunk_id='zh:0'", (text,))
+    rag_conn.execute("PRAGMA user_version = 0")
+    rag_conn.commit()
+    assert store.search_lexical(rag_conn, "kb_a", "退款", 10) == []
+
+    rag_db.reset_schema_state_for_tests()
+    for _ in range(2):
+        conn = rag_db.get_connection()
+        try:
+            assert [cid for cid, _ in store.search_lexical(conn, "kb_a", "退款", 10)] == ["zh:0"]
+            assert [cid for cid, _ in store.search_lexical(conn, "kb_a", "alpha", 10)] == ["en:0"]
+        finally:
+            conn.close()
+        rag_db.reset_schema_state_for_tests()
+    assert store.chunks_by_id(rag_conn, ["zh:0"])["zh:0"]["text"] == text
+
+
 def test_lexical_does_not_crash_on_punctuation(rag_conn):
     _add_doc(rag_conn, "kb_a", "d1", "f", "h1", ["alpha bravo"])
     store.search_lexical(rag_conn, "kb_a", 'NEAR("x" AND', 5)
@@ -84,9 +246,7 @@ def test_dense_skips_nan_vectors_instead_of_raising(rag_conn):
 
 
 def test_dense_knn_binds_k_rather_than_limit(rag_conn):
-    """vec0's KNN bound must arrive as ``k = ?``, not a bare ``LIMIT ?``, which SQLite forwards
-    to a virtual table's planner only from 3.41 on. CI's SQLite accepts both and returns the
-    same rows, so nothing else here catches a revert and only the executed statement can say."""
+    """vec0 needs k = ?, since SQLite forwards a bare LIMIT ? to virtual tables only from 3.41."""
     _add_doc(rag_conn, "kb_a", "d1", "f", "h1", ["alpha alpha"])
     seen = []
     rag_conn.set_trace_callback(seen.append)
@@ -204,7 +364,6 @@ def _link_folder(
 
 
 def test_lexical_fast_path_only_while_no_folder_rows_exist(rag_conn):
-    """The plain FTS query is used exactly when the filters could not exclude anything."""
     _add_doc(rag_conn, "kb_a", "d1", "d1.txt", "h1", ["alpha bravo charlie"])
     assert store.linked_folder_rows_exist(rag_conn) is False
 
@@ -221,7 +380,6 @@ def test_lexical_fast_path_only_while_no_folder_rows_exist(rag_conn):
 
 
 def test_lexical_hides_retired_scope_and_unmapped_linked_document(rag_conn):
-    """The filters still apply once a folder row exists, fast path or not."""
     _add_doc(rag_conn, "kb_a", "d1", "d1.txt", "h1", ["alpha bravo charlie"])
     _add_doc(rag_conn, "kb_a", "d2", "d2.txt", "h2", ["alpha delta echo"])
     _link_folder(rag_conn, "f1", "kb_a")
@@ -249,7 +407,6 @@ def test_lexical_hides_retired_scope_and_unmapped_linked_document(rag_conn):
 
 
 def test_lexical_results_match_across_both_query_forms(rag_conn):
-    """The fast path is a shortcut in work, not in behaviour."""
     for i in range(12):
         _add_doc(
             rag_conn, "kb_a", f"d{i}", f"d{i}.txt", f"h{i}", [f"alpha bravo {'charlie ' * (i % 4)}"]
@@ -261,7 +418,6 @@ def test_lexical_results_match_across_both_query_forms(rag_conn):
 
 
 def test_lexical_gate_and_read_share_one_snapshot(rag_conn, monkeypatch):
-    """Gate and FTS read must share one snapshot, so a scope retired in between cannot leak rows."""
     from storage import rag_db
 
     _add_doc(rag_conn, "kb_a", "d1", "d1.txt", "h1", ["alpha bravo charlie"])
@@ -293,7 +449,6 @@ def test_lexical_gate_and_read_share_one_snapshot(rag_conn, monkeypatch):
 
 
 def test_lexical_reuses_a_transaction_the_caller_already_opened(rag_conn):
-    """A caller holding a transaction keeps its own snapshot, and keeps it open."""
     _add_doc(rag_conn, "kb_a", "d1", "d1.txt", "h1", ["alpha bravo charlie"])
     rag_conn.execute("BEGIN")
     assert [cid for cid, _ in store.search_lexical(rag_conn, "kb_a", "alpha", 10)] == ["d1:0"]
@@ -302,7 +457,7 @@ def test_lexical_reuses_a_transaction_the_caller_already_opened(rag_conn):
 
 
 def test_gate_ignores_a_purged_tombstone(rag_conn):
-    """The gate must ignore purged tombstones, or every delete would disable the fast path for good."""
+    """Purged tombstones must not count, or every delete would disable the fast path for good."""
     _add_doc(rag_conn, "kb_a", "d1", "d1.txt", "h1", ["alpha bravo charlie"])
     rag_conn.execute(
         "INSERT INTO linked_folder_retired_scopes(scope, retired_at) "
@@ -320,7 +475,6 @@ def test_gate_ignores_a_purged_tombstone(rag_conn):
 
 
 def test_gate_counts_a_folder_document_that_outlived_its_folder(rag_conn):
-    """The gate must count an orphan document that outlived its folder, so unlinked content stays hidden."""
     _link_folder(rag_conn, "f1", "kb_a")
     store.create_document(
         rag_conn,
@@ -342,7 +496,7 @@ def test_gate_counts_a_folder_document_that_outlived_its_folder(rag_conn):
 
 
 def _pasted_prose(words: int) -> str:
-    """Prose words must be purely alphabetic; a letter-digit mix would hit the identifier check."""
+    """Prose words must be alphabetic; letter-digit mixes would hit the identifier check."""
     letters = "abcdefghijklmnopqrstuvwxyz"
     return " ".join(
         letters[index % 26]
@@ -355,7 +509,6 @@ def _pasted_prose(words: int) -> str:
 
 
 def test_a_pasted_log_does_not_make_the_archive_query_quadratic(monkeypatch):
-    """Query shaping must scan the question once, not per token, or the cost grows quadratically."""
     scans = {"n": 0}
     real = store._TOKEN
 
@@ -375,7 +528,6 @@ def test_a_pasted_log_does_not_make_the_archive_query_quadratic(monkeypatch):
 
 
 def test_query_shaping_stays_cheap_on_a_pasted_log():
-    """Wall-clock companion to the scan count: pasted-log query shaping must stay under 1.0s."""
     expressions = assert_linear(
         store.conversation_match_queries,
         lambda n: f"what is the current value of ZQXVARA123\n{_pasted_prose(n)}",
@@ -386,7 +538,6 @@ def test_query_shaping_stays_cheap_on_a_pasted_log():
 
 
 def test_a_quoted_function_word_survives_the_stopword_filter():
-    """Quoted words are not stopwords: a quoted word must survive the filter that drops it unquoted."""
     quoted = store.conversation_match_queries('What did I say about "this"?')
     plain = store.conversation_match_queries("What did I say about this?")
 
@@ -396,7 +547,7 @@ def test_a_quoted_function_word_survives_the_stopword_filter():
 
 
 def test_the_candidate_window_is_cut_in_conversation_order(rag_home, rag_conn):
-    """Candidate windows are cut in conversation order; cutting by chunk id could drop both true ends."""
+    """Cutting the candidate window by chunk id could drop both true ends."""
     import types
 
     from core.rag import store
@@ -459,7 +610,7 @@ def test_the_candidate_window_is_cut_in_conversation_order(rag_home, rag_conn):
 
 
 def test_the_candidate_order_survives_a_re_embed(rag_home, rag_conn):
-    """A re-embed must keep the rowid that the candidate ORDER BY sorts on, else order silently changes."""
+    """A re-embed must keep the rowid that the candidate ORDER BY sorts on."""
     import types
 
     from core.rag import store
@@ -551,7 +702,6 @@ def test_the_candidate_order_survives_a_re_embed(rag_home, rag_conn):
 
 
 def test_a_legacy_archive_still_gets_two_different_ends(rag_home, rag_conn):
-    """Legacy NULL-ordinal archives must still give two distinct window ends, not one repeated query."""
     import types
 
     from core.rag import store
@@ -596,8 +746,7 @@ def test_a_legacy_archive_still_gets_two_different_ends(rag_home, rag_conn):
 
 def test_dense_packs_float32_rows_without_struct_and_the_query_once(rag_conn, monkeypatch):
     np = pytest.importorskip("numpy")
-    # vec0 answers both searches: the first one queues the in-memory cache build (#15961) on a background
-    # thread, and a cache that lands between them scores in numpy, a few ulps away from vec0.
+    # A background vector-cache build (#15961) could score in numpy, a few ulps away from vec0.
     monkeypatch.setenv("RAG_VEC_CACHE", "0")
     texts = ["alpha alpha", "hotel golf", "alpha bravo"]
     for i, scope in enumerate(("kb_a", "kb_b", "kb_c")):

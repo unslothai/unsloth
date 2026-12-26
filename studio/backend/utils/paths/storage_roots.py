@@ -28,7 +28,7 @@ logger = get_logger(__name__)
 
 
 def _infer_studio_home_from_venv() -> Path | None:
-    """Needs a share/studio.conf or bin shim sentinel, so a dev venv named unsloth_studio is ignored."""
+    """Requires a sentinel, so a dev venv named unsloth_studio is ignored."""
     return memoized(
         ("studio_home_from_venv", sys.prefix, os.environ.get("UNSLOTH_STUDIO_APP")),
         _infer_studio_home_from_venv_uncached,
@@ -43,11 +43,11 @@ def _infer_studio_home_from_venv_uncached() -> Path | None:
     if prefix.name != "unsloth_studio":
         return None
     candidate = prefix.parent
-    shim_name = "unsloth.exe" if os.name == "nt" else "unsloth"
+    shims = ("unsloth.exe", "unsloth.cmd") if os.name == "nt" else ("unsloth",)
     try:
-        has_sentinel = (candidate / "share" / "studio.conf").is_file() or (
-            candidate / "bin" / shim_name
-        ).is_file()
+        has_sentinel = (candidate / "share" / "studio.conf").is_file() or any(
+            (candidate / "bin" / name).is_file() for name in shims
+        )
     except OSError:
         return None
     if not has_sentinel:
@@ -81,7 +81,7 @@ _recorded_master_lock = threading.Lock()
 
 
 def _studio_root_without_master() -> Path:
-    """Studio root with the master root excluded, so the note reader never calls back into studio_root()."""
+    """Excludes the master root, so the note reader never recurses into studio_root()."""
     override = (os.environ.get("UNSLOTH_STUDIO_HOME") or "").strip()
     if not override:
         override = (os.environ.get("STUDIO_HOME") or "").strip()
@@ -94,7 +94,7 @@ def _studio_root_without_master() -> Path:
 
 
 def _is_legacy_studio_tree(studio: Path) -> bool:
-    """Keyed on the tree, not the value: a note naming ~/.unsloth/studio or any ancestor such as $HOME must never be used, since process.rs scrubs those."""
+    """Checks the tree, not the value: a note naming $HOME must never adopt the legacy tree."""
     try:
         return studio.resolve() == (Path.home() / ".unsloth" / "studio").resolve()
     except (OSError, RuntimeError, ValueError):
@@ -102,14 +102,14 @@ def _is_legacy_studio_tree(studio: Path) -> bool:
 
 
 def _recorded_master_root() -> Path | None:
-    """Master root setup recorded, so a one-off UNSLOTH_HOME does not move later launches; honoured only while it exists and contains studio."""
+    """Recorded so a one-off UNSLOTH_HOME won't move later launches; used only if it exists and contains studio."""
     studio = _studio_root_without_master()
     key = str(studio)
     with _recorded_master_lock:
         if key in _recorded_master_roots:
             return _recorded_master_roots[key]
     found: Path | None = None
-    # A miss is cached; a failure to look (EACCES, EIO) is transient and is not.
+    # A miss is cached; a transient failure to look (EACCES, EIO) is not.
     definitive = True
     try:
         recorded = (studio / "share" / MASTER_ROOT_NOTE).read_text(encoding = "utf-8").strip()
@@ -137,14 +137,11 @@ def _recorded_master_root() -> Path | None:
 
 
 def forget_recorded_master_root() -> None:
-    """Drops the cached note reading, for tests and installers rewriting an already-read tree."""
     with _recorded_master_lock:
         _recorded_master_roots.clear()
 
 
 def unsloth_home() -> Path | None:
-    """The master root, or None. STUDIO_HOME is its studio/ child; llama.cpp, node and
-    whisper.cpp are SIBLINGS of studio/, the layout setup.sh already gives UNSLOTH_HOME."""
     override = (os.environ.get("UNSLOTH_HOME") or "").strip()
     if override:
         return _resolved(override)
@@ -154,7 +151,6 @@ def unsloth_home() -> Path | None:
 _PORTABLE_ON_VALUES = ("1", "true", "yes", "on")
 _PORTABLE_OFF_VALUES = ("0", "false", "off", "no")
 
-# portable_mode() runs on every cache-var lookup, so warn once per process, not once per call.
 _warned_unrecognized_portable = False
 
 
@@ -163,7 +159,6 @@ def _warn_unrecognized_portable(raw: str) -> None:
     if _warned_unrecognized_portable:
         return
     _warned_unrecognized_portable = True
-    # An off value only declines to turn portable mode on; it does not veto the master root.
     logger.warning(
         "Ignoring UNSLOTH_PORTABLE=%r: expected one of %s to turn portable mode on, or one of "
         "%s to leave that choice to UNSLOTH_HOME, which turns it on when it names a master root.",
@@ -174,19 +169,16 @@ def _warn_unrecognized_portable(raw: str) -> None:
 
 
 def portable_mode() -> bool:
-    """One-directory install, implied by UNSLOTH_HOME; UNSLOTH_PORTABLE alone opts in."""
-    # Case-folded: FALSE must not read as on.
     raw = (os.environ.get("UNSLOTH_PORTABLE") or "").strip()
     value = raw.lower()
     if value in _PORTABLE_ON_VALUES:
         return True
     if value and value not in _PORTABLE_OFF_VALUES:
         _warn_unrecognized_portable(raw)
-    # Unrecognized means no opinion, as an off value does: neither vetoes a real master root.
+    # Unrecognized means no opinion: it must not veto a real master root.
     return unsloth_home() is not None
 
 
-# Warn once per distinct pair: studio_root() runs many times a request.
 _warned_root_conflicts: set[tuple[str, str]] = set()
 
 
@@ -195,7 +187,7 @@ def _warn_root_conflict(resolved: Path, master: Path) -> None:
     if key in _warned_root_conflicts:
         return
     _warned_root_conflicts.add(key)
-    # Not fatal: failing here would break a resolver called at import time.
+    # Not fatal: studio_root() may be called at import time.
     logger.warning(
         "UNSLOTH_STUDIO_HOME (%s) is outside UNSLOTH_HOME (%s); this "
         "install is not self-contained.",
@@ -205,14 +197,12 @@ def _warn_root_conflict(resolved: Path, master: Path) -> None:
 
 
 def studio_root() -> Path:
-    """UNSLOTH_STUDIO_HOME outranks all others, which only name the tree this directory sits in."""
     override = (os.environ.get("UNSLOTH_STUDIO_HOME") or "").strip()
     if not override:
         override = (os.environ.get("STUDIO_HOME") or "").strip()
     if override:
         resolved = _resolved(override)
         master = unsloth_home()
-        # Path.parents excludes the path itself, so a flat layout would warn on every call.
         if master is not None and master != resolved and master not in resolved.parents:
             _warn_root_conflict(resolved, master)
         return resolved
@@ -226,8 +216,7 @@ def studio_root() -> Path:
 
 
 def workspace_root() -> Path:
-    """Private persistent root of the acting account: owner keeps the historical install-root
-    layout, others get ``accounts/<account_id>/``, keyed by id so a reused name inherits nothing."""
+    """Non-owner roots are keyed by account id, so a reused name inherits nothing."""
     root = studio_root()
     if is_owner_context():
         return root
@@ -235,28 +224,28 @@ def workspace_root() -> Path:
 
 
 def cache_root() -> Path:
-    """Central cache dir for all studio downloads (models, datasets, etc.). Shared."""
     return studio_root() / "cache"
 
 
 def llama_slot_cache_root() -> Path:
-    """Dir llama-server saves/restores slot KV state in across idle unloads."""
     return cache_root() / "llama-slots"
 
 
+def vulkan_kernel_cache_root() -> Path:
+    """Dir llama-server keeps its translated Vulkan shaders in, for the next start."""
+    return cache_root() / "vulkan-kernels"
+
+
 def mlx_prompt_cache_root() -> Path:
-    """Dir the MLX worker saves its prompt cache in, for the next load of the same model."""
     return cache_root() / "mlx-prompt-cache"
 
 
 def studio_bin_root() -> Path:
-    """Dir for Unsloth-managed executables (the `unsloth` shim, downloaded tools like cloudflared)."""
     return studio_root() / "bin"
 
 
 def account_path(relative: str) -> Path:
-    """``workspace_root() / relative``, checked to really live inside the account's workspace: a
-    directory swapped for a link into another account's tree would carry all its readers there."""
+    """Reject a directory swapped for a link into another account's tree."""
     path = workspace_root() / relative
     if not is_owner_context() and not within_account(path):
         raise ValueError(f"path escapes the account workspace: {path!s}")
@@ -300,17 +289,14 @@ def studio_db_path() -> Path:
 
 
 def rag_root() -> Path:
-    """Root directory for retrieval-augmented-generation state (db + uploads)."""
     return account_path("rag")
 
 
 def rag_db_path() -> Path:
-    """SQLite file holding RAG documents, chunks, FTS5 + sqlite-vec indexes."""
     return rag_root() / "rag.db"
 
 
 def rag_uploads_root() -> Path:
-    """Directory where uploaded source documents are stored for ingestion."""
     return rag_root() / "uploads"
 
 
@@ -333,7 +319,6 @@ def _xdg_user_dir(key: str) -> Path | None:
 
 
 def _documents_from_registry_value(value: object, expandable: bool) -> Path | None:
-    """The Documents path a Windows shell-folder registry value names."""
     if not isinstance(value, str) or not value.strip():
         return None
     # REG_EXPAND_SZ is unexpanded; ntpath because %VAR% is Windows syntax.
@@ -341,7 +326,7 @@ def _documents_from_registry_value(value: object, expandable: bool) -> Path | No
 
 
 def _windows_documents_dir() -> Path | None:
-    """Asks Windows for Documents: OneDrive's Known Folder Move can leave ~/Documents behind."""
+    """OneDrive's Known Folder Move can leave ~/Documents behind."""
     if os.name != "nt":
         return None
     try:
@@ -353,7 +338,7 @@ def _windows_documents_dir() -> Path | None:
             winreg.HKEY_CURRENT_USER,
             r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
         ) as key:
-            # "Personal" is the registry's name for Documents.
+            # "Personal" is Documents.
             value, kind = winreg.QueryValueEx(key, "Personal")
     except OSError:
         return None
@@ -372,17 +357,22 @@ def documents_root() -> Path:
 
 
 def shared_project_workspaces_root() -> Path:
-    """Base every account's ``project_workspaces_root`` lives under; confinement hides it first."""
     override = (os.environ.get("UNSLOTH_STUDIO_PROJECTS_HOME") or "").strip()
     return Path(override).expanduser() if override else documents_root() / "Unsloth Studio"
 
 
 def project_workspaces_root() -> Path:
-    override = (os.environ.get("UNSLOTH_STUDIO_PROJECTS_HOME") or "").strip()
-    base = shared_project_workspaces_root()
     if is_owner_context():
-        return base if override else base / "Projects"
-    return base / "Accounts" / current_account().account_id / "Projects"
+        from utils.project_workspace_settings import get_projects_home_status
+        return Path(get_projects_home_status()["projects_home"])
+    return shared_project_workspaces_root() / "Accounts" / current_account().account_id / "Projects"
+
+
+def project_workspaces_roots() -> tuple[Path, ...]:
+    if is_owner_context():
+        from utils.project_workspace_settings import owner_project_workspaces_roots
+        return owner_project_workspaces_roots()
+    return (project_workspaces_root(),)
 
 
 def shared_tmp_root() -> Path:
@@ -390,7 +380,7 @@ def shared_tmp_root() -> Path:
 
 
 def tmp_root() -> Path:
-    # Created and checked here: on a shared /tmp another account could own or plant the root.
+    # On a shared /tmp another account could own or plant the root.
     root = private_tmp_dir("unsloth-studio")
     if is_owner_context():
         return root
@@ -423,15 +413,13 @@ def _mkdir(path: Path) -> Path:
 
 
 class RetiredAccountError(RuntimeError):
-    """Held across the rename-aside and every guarded directory creation; raised for a write to an account whose private roots are retired."""
+    """Raised for a write to an account whose private roots are retired."""
 
 
 root_retirement_lock = threading.RLock()
 
 
 def external_account_sandbox_root() -> Path | None:
-    """The managed account's tool sandbox when ``UNSLOTH_STUDIO_SANDBOX_HOME`` moves it out of the
-    workspace. A private root like the others, so retirement and ``ensure_dir`` cover it."""
     override = (os.environ.get("UNSLOTH_STUDIO_SANDBOX_HOME") or "").strip()
     if is_owner_context() or not override:
         return None
@@ -443,7 +431,6 @@ def external_account_sandbox_root() -> Path | None:
 
 
 def managed_account_roots() -> tuple[Path, ...]:
-    """Every private root retirement renames aside for the acting managed account."""
     roots = [workspace_root(), project_workspaces_root(), tmp_root()]
     sandbox = external_account_sandbox_root()
     if sandbox is not None:
@@ -452,7 +439,6 @@ def managed_account_roots() -> tuple[Path, ...]:
 
 
 def _under_managed_workspace(path: Path) -> bool:
-    """Lexically, whether *path* is inside one of the roots retirement renames aside."""
     if is_owner_context():
         return False
     try:
@@ -469,20 +455,16 @@ def _under_managed_workspace(path: Path) -> bool:
 
 
 def ensure_dir(path: Path) -> Path:
-    """Create *path*; inside a managed workspace this is retirement-aware for every caller."""
     if _under_managed_workspace(path):
         return ensure_account_dir(path)
     return _mkdir(path)
 
 
 def ensure_account_dir(path: Path) -> Path:
-    """``ensure_dir`` inside the acting account's workspace: refuse once the tombstone is set, or a
-    finalizer outliving deletion recreates the renamed-aside roots. Locked against the rename."""
+    """Refuses once retired, locked against the rename: late finalizers would recreate the roots."""
     with root_retirement_lock:
         if not is_owner_context():
             from core.training.account_jobs import account_is_retired
-
-            # Existence is not proof of life: a late request can mkdir the workspace back.
             if account_is_retired():
                 raise RetiredAccountError(
                     f"account has been deleted; refusing to recreate {path!s}"
@@ -491,22 +473,19 @@ def ensure_account_dir(path: Path) -> Path:
 
 
 def legacy_hf_cache_dir() -> Path:
-    """Old Unsloth-specific HF hub cache, kept for backward-compat scans."""
     return cache_root() / "huggingface" / "hub"
 
 
 def hf_default_cache_dir() -> Path:
-    """Platform default HF hub cache, ignoring env overrides, so pre-Studio downloads are found."""
     return Path.home() / ".cache" / "huggingface" / "hub"
 
 
 def _host_path(path: str | Path) -> Path:
-    """Maps a drive-letter path from another tool's config through the WSL automount root before use."""
     return Path(host_normalize_path(str(path))).expanduser()
 
 
 def _existing_dirs(candidates: Iterable[str | Path], *, resolve: bool) -> list[Path]:
-    """Resolves paths only for containment checks; model ids keep the spelling the user configured."""
+    """Resolve only for containment checks; model ids keep the user's configured spelling."""
     out: list[Path] = []
     seen: set[str] = set()
     for candidate in candidates:
@@ -525,14 +504,13 @@ def _existing_dirs(candidates: Iterable[str | Path], *, resolve: bool) -> list[P
 
 
 def _lmstudio_downloads_folder() -> str:
-    """Reads settings with utf-8-sig, since LM Studio may write a BOM that breaks a plain utf-8 read."""
+    """LM Studio may write a BOM."""
     settings_path = Path.home() / ".lmstudio" / "settings.json"
     if not settings_path.is_file():
         return ""
     try:
         settings = json.loads(settings_path.read_text(encoding = "utf-8-sig"))
         downloads = settings.get("downloadsFolder", "")
-        # A number or list here is a corrupt file, not a path; str() would stat "123".
         return downloads if isinstance(downloads, str) else ""
     except Exception as exc:
         logger.debug("Ignoring unreadable LM Studio settings at %s: %s", settings_path, exc)
@@ -540,7 +518,6 @@ def _lmstudio_downloads_folder() -> str:
 
 
 def lmstudio_model_dirs() -> list[Path]:
-    """Return LM Studio model directories that exist on disk."""
     candidates: list[str | Path] = []
 
     downloads = _lmstudio_downloads_folder()
@@ -548,14 +525,12 @@ def lmstudio_model_dirs() -> list[Path]:
         candidates.append(downloads)
 
     candidates.append(Path.home() / ".lmstudio" / "models")
-    # Legacy cache location.
     candidates.append(Path.home() / ".cache" / "lm-studio" / "models")
 
     return _existing_dirs(candidates, resolve = False)
 
 
 def ollama_model_dirs() -> list[Path]:
-    """Ollama dirs from OLLAMA_MODELS, user-level and system-wide defaults; only those that exist."""
     candidates: list[str | Path] = []
     ollama_env = os.environ.get("OLLAMA_MODELS")
     if ollama_env:
@@ -567,7 +542,6 @@ def ollama_model_dirs() -> list[Path]:
 
 
 def _hermes_native_home() -> Path:
-    """Hermes' platform-native home, ignoring HERMES_HOME."""
     if sys.platform == "win32":
         local_appdata = os.environ.get("LOCALAPPDATA", "").strip()
         base = Path(local_appdata) if local_appdata else Path.home() / "AppData" / "Local"
@@ -576,7 +550,6 @@ def _hermes_native_home() -> Path:
 
 
 def _hermes_root() -> Path:
-    """HERMES_HOME under the native home means that home; profiles/<name> elsewhere means its root; anything else is the root (Docker, custom)."""
     env_home = os.environ.get("HERMES_HOME", "").strip()
     native = _hermes_native_home()
     if not env_home:
@@ -593,7 +566,7 @@ def _hermes_root() -> Path:
 
 
 def hermes_model_dirs() -> list[Path]:
-    """Scans the root models dir and the native home models dir: downloads are machine-scoped, and unsloth start hermes points HERMES_HOME at a throwaway dir."""
+    """Also scans the native home, since `unsloth start hermes` points HERMES_HOME at a throwaway dir."""
     return _existing_dirs(
         [_hermes_root() / "models", _hermes_native_home() / "models"],
         resolve = False,
@@ -601,8 +574,7 @@ def hermes_model_dirs() -> list[Path]:
 
 
 def _omlx_base_path() -> Path:
-    """oMLX's data root, resolved as its own ``resolve_default_base_path`` does:
-    ``OMLX_BASE_PATH`` > the macOS app's bootstrap file > ``~/.omlx``."""
+    """Mirrors oMLX's own resolve_default_base_path."""
     env_value = os.environ.get("OMLX_BASE_PATH", "").strip()
     if env_value:
         return Path(env_value).expanduser()
@@ -615,7 +587,6 @@ def _omlx_base_path() -> Path:
 
 
 def _omlx_configured_dirs(base: Path) -> list[str]:
-    """``model.model_dirs``, else the legacy ``model.model_dir``, from oMLX's settings.json."""
     settings_path = base / "settings.json"
     if not settings_path.is_file():
         return []
@@ -634,9 +605,8 @@ def _omlx_configured_dirs(base: Path) -> list[str]:
 
 
 def omlx_model_dirs() -> list[Path]:
-    """Drops the LM Studio folder from the oMLX roots to avoid a double scan; keeps HF cache roots, whose models-- walk cannot see oMLX flat folders."""
+    """Drops the LM Studio folder to avoid a double scan, but keeps HF cache roots."""
     base = _omlx_base_path()
-    # oMLX applies OMLX_MODEL_DIR (comma-separated) over settings.json.
     env_dirs = [d.strip() for d in os.environ.get("OMLX_MODEL_DIR", "").split(",") if d.strip()]
     candidates: list[str | Path] = env_dirs or _omlx_configured_dirs(base) or [base / "models"]
     lmstudio = set()
@@ -657,16 +627,13 @@ def omlx_model_dirs() -> list[Path]:
 
 
 def well_known_model_dirs() -> list[Path]:
-    """Only existing dirs, so the UI never shows dead chips; LM Studio, Ollama and Hermes lead."""
     candidates: list[str | Path] = []
     candidates.extend(lmstudio_model_dirs())
     candidates.extend(ollama_model_dirs())
     candidates.extend(hermes_model_dirs())
 
-    # HF hub cache root, separate from the explicit HF cache chip.
     candidates.append(Path.home() / ".cache" / "huggingface" / "hub")
 
-    # Generic "my models" spots users drop things into.
     for name in ("models", "Models"):
         candidates.append(Path.home() / name)
 
@@ -674,7 +641,7 @@ def well_known_model_dirs() -> list[Path]:
 
 
 def _user_set_hf_home() -> bool:
-    """Reads the import-time snapshot; initialize_hf_cache_environment fills a blank HF_HOME first."""
+    """Reads the import-time snapshot: initialize_hf_cache_environment fills a blank HF_HOME."""
     try:
         from utils.hf_cache_settings import _EXPLICIT_CACHE_ENV
     except ImportError:
@@ -683,7 +650,7 @@ def _user_set_hf_home() -> bool:
 
 
 def _portable_cache_defaults(root: Path) -> dict[str, str]:
-    """Cache vars move under the root only in portable mode; HF_HOME never moves, since credentials should not follow the cache onto a removable volume."""
+    """HF_HOME never moves: credentials must not follow the cache onto a removable volume."""
     if not portable_mode():
         return {}
     if _user_set_hf_home():
@@ -692,45 +659,40 @@ def _portable_cache_defaults(root: Path) -> dict[str, str]:
     return {
         "HF_DATASETS_CACHE": str(root / "huggingface" / "datasets"),
         "HF_ASSETS_CACHE": str(root / "huggingface" / "assets"),
-        # transformers adds this to sys.path at import; unset, remote-code modules land on the host.
+        # transformers adds this to sys.path; unset, remote-code modules land on the host.
         "HF_MODULES_CACHE": str(root / "huggingface" / "modules"),
         "TORCH_HOME": str(root / "torch"),
     }
 
 
 def _triton_cache_defaults(root: Path) -> dict[str, str]:
-    """Not TRITON_HOME, which would also move ~/.triton/override and silently drop kernel overrides."""
+    """Pins these, not TRITON_HOME, which would also move ~/.triton/override and silently drop kernel overrides."""
     if (os.environ.get("TRITON_HOME") or "").strip():
-        # Whoever moved the whole tree meant the cache with it; TRITON_CACHE_DIR would outrank it.
         return {}
     return {
         "TRITON_CACHE_DIR": str(root / "triton"),
-        # A sibling, not a child: dumps are asked for by hand and should outlive a cache wipe.
         "TRITON_DUMP_DIR": str(root / "triton-dump"),
     }
 
 
 def _nothing_at(path: Path, *, ending: str = "") -> bool:
-    """Positive absence proof only: Path.exists reads unreadable paths as missing; pass ending lowercase, since Windows glob matches case-insensitively."""
+    """Proves absence, as Path.exists hides unreadable paths; pass ending in lowercase."""
     try:
         if not ending:
             os.lstat(path)
             return False
-        # lstat, not scandir: scandir follows links, hiding a redirected target.
+        # lstat first: scandir follows links, hiding a redirected target.
         if stat_module.S_ISLNK(os.lstat(path).st_mode) or _is_reparse_point(path):
             return False
         with os.scandir(path) as entries:
             return not any(entry.name.lower().endswith(ending) for entry in entries)
     except FileNotFoundError:
-        # Windows collapses NotADirectory/Permission into PATH_NOT_FOUND; do not trust absence alone.
         return _nothing_above(path)
     except (OSError, ValueError):
-        # Could not look: declining a pin is cheaper than hiding config beneath one.
         return False
 
 
 def _nothing_above(path: Path) -> bool:
-    """A FileNotFoundError proves absence only when the nearest statable ancestor is a directory."""
     current = os.path.dirname(os.fspath(path))
     while current:
         try:
@@ -748,7 +710,6 @@ def _nothing_above(path: Path) -> bool:
 
 
 def _matplotlib_config_dir() -> Path | None:
-    """Mirrors the matplotlib config dir (None if it falls back to temp); XDG_CONFIG_HOME goes before Path.home() since it works with no home."""
     if sys.platform.startswith(("linux", "freebsd")):
         base = (os.environ.get("XDG_CONFIG_HOME") or "").strip()
         if base:
@@ -770,10 +731,10 @@ def _matplotlib_config_dir() -> Path | None:
 
 
 def _matplotlib_defaults(root: Path) -> dict[str, str]:
-    """MPLCONFIGDIR also moves config, so pin it only when the config dir holds no user files."""
+    """MPLCONFIGDIR also moves config, so pinning it must not hide user files."""
     managed = root / "matplotlib"
     pinned = {"MPLCONFIGDIR": str(managed)}
-    # Our own config first, or a later ~/.config/matplotlib flips the style across launches.
+    # Our config first, or a later ~/.config/matplotlib flips the style across launches.
     if not (
         _nothing_at(managed / "matplotlibrc")
         and _nothing_at(managed / "stylelib", ending = ".mplstyle")
@@ -789,7 +750,6 @@ def _matplotlib_defaults(root: Path) -> dict[str, str]:
 
 
 def _is_reparse_point(path: Path) -> bool:
-    """Detects Windows junctions, which is_symlink misses; returns False without os.path.isjunction."""
     isjunction = getattr(os.path, "isjunction", None)
     if isjunction is None:
         return False
@@ -800,7 +760,6 @@ def _is_reparse_point(path: Path) -> bool:
 
 
 def _data_designer_in_use(home: Path) -> bool:
-    """A home that cannot be listed counts as in use; an empty one created at first launch does not."""
     try:
         entries = list(home.iterdir())
     except FileNotFoundError:
@@ -811,7 +770,7 @@ def _data_designer_in_use(home: Path) -> bool:
         try:
             if entry.name != "managed-assets":
                 return True
-            # A link is a user redirect; is_dir() follows it and would discard the redirect.
+            # A link is a user redirect that must not be discarded.
             if entry.is_symlink() or _is_reparse_point(entry):
                 return True
             if not entry.is_dir():
@@ -826,7 +785,6 @@ def _data_designer_in_use(home: Path) -> bool:
 
 
 def _data_designer_defaults(root: Path) -> dict[str, str]:
-    """Not a cache: leave an existing ~/.data-designer alone; MANAGED_ASSETS_PATH follows the home and both are read at import time."""
     if (os.environ.get("DATA_DESIGNER_HOME") or "").strip():
         return {}
     home = root.parent / "data-designer"
@@ -834,24 +792,21 @@ def _data_designer_defaults(root: Path) -> dict[str, str]:
         "DATA_DESIGNER_HOME": str(home),
         "DATA_DESIGNER_MANAGED_ASSETS_PATH": str(home / "managed-assets"),
     }
-    # Our populated home first, or a later ~/.data-designer would take over.
     if _data_designer_in_use(home):
         return pinned
     try:
         legacy = Path.home() / ".data-designer"
     except (OSError, RuntimeError):
-        # No home, so the pin can hide nothing: data_designer's default is off the same call.
         return pinned
     return pinned if _nothing_at(legacy) else {}
 
 
 def _path_safe(value: str) -> str:
-    """A directory-name-safe rendering of a build field."""
     return re.sub(r"[^A-Za-z0-9.]+", "-", value)
 
 
 def _torch_version_fields() -> dict[str, str]:
-    """Reads torch/version.py as text, since torch may not be importable yet and annotations vary."""
+    """Reads version.py as text: torch may not be importable yet."""
     origin = getattr(importlib.util.find_spec("torch"), "origin", None)
     if not origin:
         return {}
@@ -865,27 +820,23 @@ def _torch_version_fields() -> dict[str, str]:
 
 
 def _torch_accelerator_tag(fields: dict[str, str]) -> str:
-    """torch's own cu_str, widened to the runtimes it declines to name: cpp_extension picks 'cpu'
-    whenever version.cuda is unset, filing a ROCm build beside a real CPU one. hip first, as
-    torch main prioritises ROCm."""
+    """Unlike cpp_extension's 'cpu' when version.cuda is unset, tags ROCm/XPU; hip first, as torch main does."""
     for field, prefix in (("hip", "rocm"), ("cuda", "cu"), ("xpu", "xpu")):
         value = fields.get(field)
         if not value or value == "None":
             continue
-        # torch spells the CUDA version without dots: 12.8 -> cu128.
         return prefix + _path_safe(value.replace(".", "") if field == "cuda" else value)
     return "cpu"
 
 
 def _torch_runtime_tag() -> str:
-    """Tags builds by Python, platform and accelerator: torch tags only its default root, so a flat TORCH_EXTENSIONS_DIR would mix runtimes."""
+    """torch tags only its default root, so a flat TORCH_EXTENSIONS_DIR would mix runtimes."""
     tag = f"py{sys.version_info.major}{sys.version_info.minor}{getattr(sys, 'abiflags', '')}"
     # Include arch: arm64 and Rosetta x86_64 pythons otherwise share ninja builds.
     tag += "_" + _path_safe(f"{sys.platform}-{platform.machine() or 'unknown'}")
     try:
         fields = _torch_version_fields()
     except (ImportError, OSError, ValueError, AttributeError):
-        # No torch yet, or a half-built tree; the interpreter tag alone still isolates.
         return tag
     if not fields:
         return tag
@@ -894,13 +845,11 @@ def _torch_runtime_tag() -> str:
     if version:
         tag += "_" + _path_safe(version)
     if fields.get("debug") == "True":
-        # A debug build keeps the soname of a release one but not its ABI.
         tag += "_debug"
     return tag
 
 
-# Inductor's cpp_builder shlex-splits the g++ command, so paths with spaces/quotes break builds.
-# toolchain_path_unparseable has the full character list.
+# torch shlex-splits g++ args, so spaces or quotes in these paths break builds.
 _TOOLCHAIN_PATH_KEYS = frozenset(
     {
         "TORCHINDUCTOR_CACHE_DIR",
@@ -914,7 +863,7 @@ _TOOLCHAIN_PATH_KEYS = frozenset(
 
 
 def _usable_dir(value: str) -> bool:
-    """A real write probe: a read-only dir passes makedirs(exist_ok) yet fails every later write."""
+    """Write probe: a read-only dir passes makedirs(exist_ok) yet fails every later write."""
     try:
         if not Path(value).is_dir():
             return False
@@ -924,7 +873,6 @@ def _usable_dir(value: str) -> bool:
         handle, probe = tempfile.mkstemp(dir = value, prefix = ".unsloth-write-probe.")
     except (OSError, ValueError):
         return False
-    # Guarded: an EIO/ENOSPC on close must not kill backend start for a yes/no probe.
     try:
         os.close(handle)
     except OSError:
@@ -937,7 +885,6 @@ def _usable_dir(value: str) -> bool:
 
 
 def toolchain_path_unparseable(value: str) -> bool:
-    """Whitespace or quotes, and on POSIX backslashes, break the unquoted path under shlex.split."""
     if any(ch.isspace() for ch in value):
         return True
     if "'" in value or '"' in value:
@@ -946,12 +893,11 @@ def toolchain_path_unparseable(value: str) -> bool:
 
 
 def _toolchain_unsafe(key: str, value: str) -> bool:
-    """Whether pinning *key* to *value* would hand a compiler a path it cannot parse."""
     return key in _TOOLCHAIN_PATH_KEYS and toolchain_path_unparseable(value)
 
 
 def _private_dir(path: str) -> bool:
-    """Rejects a dir another local user could pre-create or rename (torch loads .so from it); parent checked first, via lstat, POSIX ownership only."""
+    """torch loads .so files from here: no other local user may pre-create or rename it."""
     parent = Path(path).parent
     try:
         parent.mkdir(parents = True, exist_ok = True)
@@ -980,7 +926,6 @@ def _private_dir(path: str) -> bool:
 
 
 def _windows_temp_root_is_private(parent: Path) -> bool:
-    """Accepts only the default LOCALAPPDATA temp root, which Windows already ACLs per account."""
     local = os.environ.get("LOCALAPPDATA")
     if not local:
         return False
@@ -993,15 +938,13 @@ def _windows_temp_root_is_private(parent: Path) -> bool:
 
 
 def _dir_is_not_swappable(directory: Path) -> bool:
-    """Whether an entry inside *directory* can be renamed away by another account."""
     try:
         info = os.stat(directory)
     except (OSError, ValueError):
         return False
-    # Owner and mode checks are both required, neither substitutes: another account can chmod its own dir writable; root is trusted.
+    # Another account can chmod its own dir writable, so check the owner; root is trusted.
     if info.st_uid not in (0, os.geteuid()):
         return False
-    # And the write bits, because owning a directory does not stop anyone else writing in it.
     if not info.st_mode & (stat_module.S_IWGRP | stat_module.S_IWOTH):
         return True
     # Sticky limits renames to owners, so a shared dir held by us or root is fine (/tmp).
@@ -1009,7 +952,7 @@ def _dir_is_not_swappable(directory: Path) -> bool:
 
 
 def _holding_dir_is_safe(parent: Path) -> bool:
-    """Checks every ancestor, both lexical and resolved, since any writable one enables a swap; symlinked roots are not refused (macOS /tmp)."""
+    """Any writable ancestor enables a swap; symlinked roots are not refused (macOS /tmp)."""
     if os.name == "nt":
         return _windows_temp_root_is_private(parent)
     try:
@@ -1028,7 +971,6 @@ def _holding_dir_is_safe(parent: Path) -> bool:
 
 
 def _parseable_toolchain_fallback(key: str, intended: str) -> str | None:
-    """Keyed on the intended path and OS account so two accounts sharing an install get separate dirs; hex digest keeps the name parseable."""
     try:
         base = tempfile.gettempdir()
     except (OSError, ValueError):
@@ -1038,12 +980,10 @@ def _parseable_toolchain_fallback(key: str, intended: str) -> str | None:
     account = str(os.geteuid()) if hasattr(os, "geteuid") else (os.environ.get("USERNAME") or "")
     digest = hashlib.sha256(f"{account}\0{intended}".encode("utf-8", "replace")).hexdigest()[:12]
     candidate = str(Path(base) / f"unsloth-{key.lower().replace('_', '-')}-{digest}")
-    # The join can still reintroduce one: gettempdir() is parseable but Path may normalise.
     return None if toolchain_path_unparseable(candidate) else candidate
 
 
 def parseable_cache_fallback(key: str, intended: str) -> str | None:
-    """Single entry point, so the diffusion cache gets the same answer; no shared fallback is published."""
     candidate = _parseable_toolchain_fallback(key, intended)
     if candidate is None:
         return None
@@ -1053,21 +993,13 @@ def parseable_cache_fallback(key: str, intended: str) -> str | None:
 
 
 def _use_studio_uv_tools() -> None:
-    """An install with a custom UNSLOTH_STUDIO_HOME keeps its own uv in <studio>/uv, off the user
-    PATH, and its uv-managed Python in <studio>/python. Keyed on those directories, which only
-    that installer creates, so nothing else opts in. Its uv goes first: the installer only places
-    one there when PATH had none or one below its minimum."""
+    """Keyed on installer-made uv/ and python/; default root gets python/ only if uv's Python dir was unwritable (#22156)."""
     root = studio_root()
-    try:
-        if root.resolve() == (Path.home() / ".unsloth" / "studio").resolve():
-            return
-    except (OSError, RuntimeError, ValueError):
-        return
-    if (root / "python").is_dir() and not (os.environ.get("UV_PYTHON_INSTALL_DIR") or "").strip():
-        os.environ["UV_PYTHON_INSTALL_DIR"] = str(root / "python")
     uv_dir = root / "uv"
     if (uv_dir / ("uv.exe" if os.name == "nt" else "uv")).is_file():
         os.environ["PATH"] = _path_with_first(os.environ.get("PATH", ""), str(uv_dir))
+    if (root / "python").is_dir() and not (os.environ.get("UV_PYTHON_INSTALL_DIR") or "").strip():
+        os.environ["UV_PYTHON_INSTALL_DIR"] = str(root / "python")
 
 
 def _path_with_first(path: str, first: str) -> str:
@@ -1076,9 +1008,6 @@ def _path_with_first(path: str, first: str) -> str:
 
 
 def _setup_cache_env() -> None:
-    """Sets cache env vars for Hugging Face, uv and vLLM; explicit Hugging Face env vars override
-    Unsloth's stored location, and import-time variables are seeded once while each later worker
-    gets its own captured location."""
     _use_studio_uv_tools()
     root = cache_root()
     from utils.hf_cache_settings import initialize_hf_cache_environment
@@ -1087,14 +1016,11 @@ def _setup_cache_env() -> None:
     defaults: dict[str, str] = {
         "UV_CACHE_DIR": str(root / "uv"),
         "VLLM_CACHE_ROOT": str(root / "vllm"),
-        # unsloth_zoo defaults to a cwd-relative name (user home on Windows). Set before
-        # unsloth_zoo.compiler imports: it reads the value at import time.
+        # cwd-relative by default (home on Windows); set before unsloth_zoo.compiler imports.
         "UNSLOTH_COMPILE_LOCATION": str(root.parent / "compiled_cache"),
-        # Regenerable and process-scoped; shared user data stays put except in portable mode.
         "TORCHINDUCTOR_CACHE_DIR": str(root / "torchinductor"),
         # Tagged: torch adds its ABI folder only when unset, so runtimes would share .so files.
         "TORCH_EXTENSIONS_DIR": str(root / "torch-extensions" / _torch_runtime_tag()),
-        # NVIDIA's JIT compile cache; ~/.nv/ComputeCache otherwise.
         "CUDA_CACHE_PATH": str(root / "cuda"),
         "NUMBA_CACHE_DIR": str(root / "numba"),
     }
@@ -1105,7 +1031,7 @@ def _setup_cache_env() -> None:
     for key, value in defaults.items():
         # Blank counts as unset: KEY= would put an empty entry on sys.path.
         inherited = (os.environ.get(key) or "").strip()
-        # Explicit value wins unless builders cannot parse it; Windows persists stale values, so refuse at use time (setup.ps1 checks provenance before deleting).
+        # Inherited values win unless C++ builders can't parse them; refused at use time, as Windows persists stale ones.
         if inherited and _toolchain_unsafe(key, inherited):
             # Seeded from the default so healed and clean installs share one directory.
             fallback = parseable_cache_fallback(key, value)
@@ -1123,7 +1049,7 @@ def _setup_cache_env() -> None:
             continue
         if not inherited:
             if _toolchain_unsafe(key, value):
-                # Unset is not safe: torch's default tempdir path keeps quotes and spaces from the login.
+                # Unset is not safe: torch's default tempdir path keeps the login's quotes and spaces.
                 fallback = parseable_cache_fallback(key, value)
                 if fallback is not None:
                     logger.debug(
@@ -1145,7 +1071,6 @@ def _setup_cache_env() -> None:
                 os.environ.pop(key, None)
                 continue
             os.environ[key] = value
-            # Best-effort: a non-writable custom HF_HOME must not crash startup
             try:
                 created = True
                 try:
@@ -1158,19 +1083,23 @@ def _setup_cache_env() -> None:
                     (Path(value) / CACHE_MARKER).touch(exist_ok = True)
             except (OSError, ImportError):
                 pass
-            # A toolchain path we could not create is worse than none, since torch would fail every compile; applies only to toolchain keys, not data roots.
+            # An uncreatable toolchain path fails every torch compile, so unset it; data roots stay.
             if key in _TOOLCHAIN_PATH_KEYS and not _usable_dir(value):
                 logger.debug("leaving %s unset: %s is not a usable directory", key, value)
                 os.environ.pop(key, None)
+    try:
+        from utils.cpu_threads import seed_cuda_build_threads
+        seed_cuda_build_threads()
+    except Exception as exc:  # noqa: BLE001 -- a speed default must never stop a start
+        logger.debug("GPU code build threads not set: %s", exc)
 
 
 def setup_cache_env() -> None:
-    """Seeds cache env without creating studio dirs, for uvicorn main:app (skips run.py); must run before unsloth_zoo.compiler is imported."""
+    """Must run before unsloth_zoo.compiler is imported; creates no studio dirs."""
     _setup_cache_env()
 
 
 def ensure_studio_directories() -> None:
-    """Create all standard studio directories on startup."""
     for dir_fn in (
         studio_root,
         assets_root,
@@ -1196,7 +1125,7 @@ def _clean_relative_path(path_value: str, *, strip_prefixes: tuple[str, ...] = (
 
 
 def _has_parent_segment(raw: str, path: Path) -> bool:
-    """On POSIX, Path misses backslash-separated .. segments, so Windows-style parsing is checked too."""
+    """On POSIX, Path misses backslash-separated .. segments."""
     if ".." in path.parts:
         return True
     if ".." in PureWindowsPath(raw).parts:
@@ -1212,7 +1141,6 @@ def _is_absolute_user_path(path: Path) -> bool:
 
 
 def _assert_contained(resolved: Path, root: Path) -> None:
-    """Raise ValueError if ``resolved`` realpaths outside ``root``."""
     try:
         resolved_real = Path(os.path.realpath(resolved))
         root_real = Path(os.path.realpath(root))
@@ -1258,7 +1186,7 @@ def resolve_under_root(
     root: Path,
     strip_prefixes: tuple[str, ...] = (),
 ) -> Path:
-    """Absolute paths are accepted only if already under root, so re-resolving paths is idempotent."""
+    """Absolute paths are accepted only if under root, so re-resolving is idempotent."""
     if not path_value or not str(path_value).strip():
         return root
 
@@ -1281,7 +1209,7 @@ def resolve_under_root(
 
 
 def default_run_dir_name(model_name: str) -> str:
-    # Local paths collapse to their final component so a source cannot escape outputs_root.
+    # Local paths collapse to their last component so a source cannot escape outputs_root.
     raw = str(model_name or "").strip()
     is_path = (
         "\\" in raw
@@ -1303,7 +1231,6 @@ def resolve_output_dir(path_value: str | None = None) -> Path:
 
 
 def resolve_export_dir(path_value: str | None = None) -> Path:
-    """Read-side export lookup, contained under exports_root(); writes use resolve_export_write_dir."""
     return resolve_under_root(
         path_value,
         root = exports_root(),
@@ -1312,7 +1239,7 @@ def resolve_export_dir(path_value: str | None = None) -> Path:
 
 
 def resolve_export_write_dir(path_value: str | None = None) -> Path:
-    """Export write path: absolute paths pass through unchanged so a save can target another drive."""
+    """An absolute path passes unchanged so a save can target another drive."""
     if not path_value or not str(path_value).strip():
         return exports_root()
     raw = str(path_value).strip()
@@ -1338,27 +1265,62 @@ def resolve_tensorboard_dir(path_value: str | None = None) -> Path:
     )
 
 
-def dataset_files_in_dir(directory: Path) -> list[Path]:
-    """Loadable dataset files for *directory*, preferring a ``parquet-files/`` export over the
-    directory's own files. Raises ``ValueError`` when it holds no supported format."""
+TRAIN_SPLITS = ("train",)
+EVAL_SPLITS = ("validation", "test")
+
+
+def _split_files(directory: Path, files: list[Path], splits: tuple[str, ...]) -> list[Path]:
+    try:
+        from datasets.data_files import DEFAULT_PATTERNS_ALL, DataFilesDict, get_data_patterns
+
+        patterns = get_data_patterns(str(directory))
+        if patterns == DEFAULT_PATTERNS_ALL:
+            return files
+        for split in splits:
+            if split not in patterns:
+                continue
+            matched = DataFilesDict.from_patterns(
+                {split: patterns[split]}, base_path = str(directory)
+            ).get(split)
+            wanted = {os.path.normcase(os.path.realpath(f)) for f in matched or ()}
+            picked = [f for f in files if os.path.normcase(os.path.realpath(f)) in wanted]
+            if picked:
+                return picked
+    except Exception:
+        pass
+    return files
+
+
+def dataset_files_in_dir(directory: Path, splits: tuple[str, ...] = TRAIN_SPLITS) -> list[Path]:
     parquet_dir = directory / "parquet-files"
     if not parquet_dir.exists():
         parquet_dir = directory
     parquet = drop_appledouble_metadata(sorted(parquet_dir.glob("*.parquet")))
     if parquet:
-        return parquet
+        return _split_files(parquet_dir, parquet, splits)
     files: list[Path] = []
     for ext in (".json", ".jsonl", ".csv", ".parquet"):
         files.extend(drop_appledouble_metadata(sorted(directory.glob(f"*{ext}"))))
     if not files:
         raise ValueError(f"No supported data files in directory: {directory}")
-    return files
+    return _split_files(directory, files, splits)
+
+
+def _refuse_network_share_dataset(raw: str) -> None:
+    """Refuse before realpath(): that alone makes Windows sign in to the share's host (NTLM)."""
+    from utils.datasets.remote_images import is_network_share
+    if is_network_share(raw) and not any(
+        is_network_share(str(root))
+        for root in (datasets_root(), dataset_uploads_root(), recipe_datasets_root())
+    ):
+        raise ValueError(f"dataset path must be relative or under a dataset root: {raw!r}")
 
 
 def resolve_dataset_path(path_value: str) -> Path:
     raw = str(path_value or "").strip()
     if "\x00" in raw:
         raise ValueError("dataset path may not contain null bytes")
+    _refuse_network_share_dataset(raw)
     path = Path(raw).expanduser()
     if ".." in path.parts:
         raise ValueError(f"dataset path may not contain '..' segments: {raw!r}")
@@ -1371,7 +1333,7 @@ def resolve_dataset_path(path_value: str) -> Path:
                 continue
         raise ValueError(f"dataset path must be relative or under a dataset root: {raw!r}")
 
-    parts = [part for part in Path(path_value).parts if part not in ("", ".")]
+    parts = [part for part in Path(raw).parts if part not in ("", ".")]
     if parts[:2] == ["assets", "datasets"]:
         parts = parts[2:]
     if parts and parts[0] == "uploads":

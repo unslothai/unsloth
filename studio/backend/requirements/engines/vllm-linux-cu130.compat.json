@@ -1,5 +1,5 @@
 {
- "lock_sha256": "bc4b7ff5d27d5a18c8ca15b97f583880aa29f4ad3c02b8a9eb346c457c38ab1f",
+ "lock_sha256": "fa3cb4df2a58c398154dafe0463a0b13d44e26ddc0ec097c621fe14cbefe802f",
  "requires": {
   "agent-detector": [
    ">=1.1.0"
@@ -8,7 +8,8 @@
    ">=2.5.0"
   ],
   "aiohttp": [
-   ">=3.13.3"
+   ">=3.13.3",
+   ">=3.14.4"
   ],
   "aiosignal": [
    ">=1.4.0"
@@ -28,6 +29,7 @@
    "<5,>=4.10.0",
    ">=3.0.0",
    ">=4.10",
+   ">=4.14.2",
    ">=4.5",
    ">=4.7.0"
   ],
@@ -93,7 +95,8 @@
    "<2,>=1.7.0"
   ],
   "dnspython": [
-   ">=2.0.0"
+   ">=2.0.0",
+   ">=2.9.2"
   ],
   "docstring-parser": [
    "<1,>=0.15"
@@ -218,6 +221,9 @@
   "markupsafe": [
    ">=2.0"
   ],
+  "mcp": [
+   ">=1.30.0"
+  ],
   "mdurl": [
    "~=0.1"
   ],
@@ -231,7 +237,7 @@
    "<1.4,>=1.1.0"
   ],
   "multidict": [
-   "<7.0,>=4.5",
+   "<8.0,>=4.5",
    ">=4.0"
   ],
   "networkx": [
@@ -371,7 +377,8 @@
   ],
   "pillow": [
    "!=8.3.*,>=5.3.0",
-   ">=10.3.0"
+   ">=10.3.0",
+   ">=13.0.0"
   ],
   "prometheus-client": [
    "<1.0.0,>=0.8.0",
@@ -433,6 +440,7 @@
   ],
   "python-multipart": [
    ">=0.0.18",
+   ">=0.0.30",
    ">=0.0.9"
   ],
   "pyyaml": [
@@ -480,7 +488,8 @@
   ],
   "setuptools": [
    "<81.0.0,>=77.0.3",
-   "<82"
+   "<82",
+   ">=78.1.1"
   ],
   "shellingham": [
    ">=1.3.0"
@@ -499,7 +508,8 @@
    ">=0.27",
    ">=0.46.0",
    ">=0.49.1",
-   ">=1.0.1"
+   ">=1.0.1",
+   ">=1.3.1"
   ],
   "supervisor": [
    ">=4.2.0"
@@ -606,7 +616,7 @@
    "<1.0.0,>=0.2.1"
   ],
   "yarl": [
-   "<2.0,>=1.17.0"
+   "<2.0,>=1.25.1"
   ],
   "z3-solver": [
    "<4.15.5,>=4.13.0"
@@ -615,12 +625,12 @@
  "sizes": {
   "agent-detector": 9352,
   "aiohappyeyeballs": 15038,
-  "aiohttp": 1789289,
+  "aiohttp": 1911038,
   "aiosignal": 7490,
   "annotated-doc": 5302,
   "annotated-types": 13427,
   "anthropic": 1348276,
-  "anyio": 114353,
+  "anyio": 125813,
   "apache-tvm-ffi": 2571084,
   "astor": 27488,
   "attrs": 67548,
@@ -645,7 +655,7 @@
   "detect-installer": 5371,
   "dill": 119668,
   "distro": 20277,
-  "dnspython": 331094,
+  "dnspython": 360455,
   "docstring-parser": 22484,
   "einops": 65638,
   "email-validator": 35604,
@@ -685,7 +695,7 @@
   "loguru": 61595,
   "markdown-it-py": 91687,
   "markupsafe": 22980,
-  "mcp": 223436,
+  "mcp": 234581,
   "mdurl": 9979,
   "mistral-common": 6580267,
   "ml-dtypes": 410169,
@@ -739,7 +749,7 @@
   "outlines-core": 2341051,
   "packaging": 129956,
   "partial-json-parser": 10877,
-  "pillow": 6937129,
+  "pillow": 7142544,
   "prometheus-client": 64494,
   "prometheus-fastapi-instrumentator": 19649,
   "propcache": 61534,
@@ -774,7 +784,7 @@
   "sentencepiece": 1397593,
   "sentry-sdk": 531752,
   "setproctitle": 33284,
-  "setuptools": 1256108,
+  "setuptools": 1256462,
   "shellingham": 9755,
   "six": 11050,
   "sniffio": 10235,
@@ -808,7 +818,7 @@
   "watchfiles": 454782,
   "websockets": 220206,
   "xgrammar": 44855037,
-  "yarl": 110574,
+  "yarl": 117012,
   "z3-solver": 29268352
  }
 }

@@ -2,9 +2,12 @@
 
 // eslint-disable-next-line no-restricted-imports -- Avoid the auth barrel's React login page.
 import { authFetch } from "@/features/auth/api";
+import { formatApiErrorBody } from "@/lib/format-fastapi-error";
+import { watchStreamSilence } from "@/lib/stream-silence";
 import type {
   CreateResearchRunInput,
   ResearchEvent,
+  ResearchInferenceRequest,
   ResearchPlan,
   ResearchRun,
   ResearchWebsitePolicy,
@@ -50,15 +53,9 @@ function camelize(value: unknown): unknown {
 async function json<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
-    const detail = (body as { detail?: unknown; message?: unknown } | null)
-      ?.detail;
-    const message = (body as { message?: unknown } | null)?.message;
     throw new ResearchApiError(
-      typeof detail === "string"
-        ? detail
-        : typeof message === "string"
-          ? message
-          : `Research request failed (${response.status})`,
+      formatApiErrorBody(body) ??
+        `Research request failed (${response.status})`,
       response.status,
     );
   }
@@ -68,13 +65,23 @@ async function json<T>(response: Response): Promise<T> {
 export async function createResearchRun(
   input: CreateResearchRunInput,
 ): Promise<ResearchRun> {
-  return json<ResearchRun>(
-    await authFetch("/api/chat/research-runs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    }),
-  );
+  const response = await authFetch("/api/chat/research-runs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (response.status === 409 && input.assistantMessageId && !input.recoveredGenerationId) {
+    const state = await getResearchThreadState(input.threadId).catch(() => null);
+    const run = state?.activeRun;
+    if (
+      run?.threadId === input.threadId &&
+      run.userMessageId === input.userMessageId &&
+      run.assistantMessageId === input.assistantMessageId
+    ) {
+      return run;
+    }
+  }
+  return json<ResearchRun>(response);
 }
 
 export async function getResearchRun(
@@ -124,12 +131,17 @@ export const approveResearchRun = (
   planRevision: number,
   planHash: string,
 ) => mutate(id, "approve", { planRevision, planHash });
-export const cancelResearchRun = (id: string) => mutate(id, "cancel");
+export const cancelResearchRun = (id: string, expectedAttempt?: number) =>
+  mutate(id, expectedAttempt === undefined ? "cancel" : `cancel?expected_attempt=${expectedAttempt}`);
+// An early Stop predates the create response, which could be an adopted retry.
+export const cancelResearchHandoff = (id: string, attempt: number) =>
+  mutate(id, `cancel?expected_attempt=${attempt}&original_attempt_only=true`);
 export const retryResearchRun = (
   id: string,
   settings?: {
     modelTimeoutSeconds: number;
     websitePolicy: ResearchWebsitePolicy;
+    inferenceRequest?: ResearchInferenceRequest;
   },
 ) =>
   mutate(
@@ -142,6 +154,9 @@ export const retryResearchRun = (
             allowedDomains: [...settings.websitePolicy.allowedDomains],
             blockedDomains: [...settings.websitePolicy.blockedDomains],
           },
+          ...(settings.inferenceRequest
+            ? { inferenceRequest: settings.inferenceRequest }
+            : {}),
         }
       : undefined,
   );
@@ -165,8 +180,9 @@ export async function* streamResearchEvents(
   id: string,
   after: number,
   signal?: AbortSignal,
+  silenceTimeoutMs?: number,
 ): AsyncGenerator<StreamResearchEvent> {
-  // POST, not GET: proxies hold a streamed GET until it closes. The route accepts both.
+  // POST, not GET: proxies hold a streamed GET until it closes.
   const response = await authFetch(
     `/api/chat/research-runs/${id}/events?after=${Math.max(0, after)}`,
     { method: "POST", headers: { accept: "text/event-stream" }, signal },
@@ -180,11 +196,12 @@ export async function* streamResearchEvents(
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  const silence = watchStreamSilence(reader, silenceTimeoutMs);
   try {
     while (true) {
       const { done, value } = await reader.read();
+      silence.touch();
       buffer += decoder.decode(value, { stream: !done });
-      // Normalize on the whole buffer so a CRLF split across chunks still frames.
       buffer = buffer.replace(/\r\n/g, "\n");
       let boundary = buffer.indexOf("\n\n");
       while (boundary >= 0) {
@@ -223,6 +240,7 @@ export async function* streamResearchEvents(
       }
     }
   } finally {
+    silence.stop();
     await reader.cancel().catch(() => undefined);
   }
 }
@@ -233,7 +251,7 @@ export interface ResearchRunUpdate {
   source: "snapshot" | "event";
 }
 
-function isPermanentResearchError(error: unknown): boolean {
+export function isPermanentResearchError(error: unknown): boolean {
   return (
     error instanceof ResearchApiError &&
     error.status >= 400 &&
@@ -265,6 +283,7 @@ export async function* followResearchRun(
     initialRun?: ResearchRun;
     signal?: AbortSignal;
     replayFrom?: number;
+    silenceTimeoutMs?: number;
   } = {},
 ): AsyncGenerator<ResearchRunUpdate> {
   const { signal, replayFrom } = options;
@@ -302,9 +321,14 @@ export async function* followResearchRun(
   let cursor = replayFrom ?? run.lastEventSeq;
   while (!signal?.aborted) {
     try {
-      for await (const event of streamResearchEvents(id, cursor, signal)) {
+      for await (const event of streamResearchEvents(
+        id,
+        cursor,
+        signal,
+        options.silenceTimeoutMs,
+      )) {
         cursor = Math.max(cursor, event.id);
-        // Delta-only events carry no run; reuse ours so ~12 deltas/s do not re-render every subscriber.
+        // Delta events carry no run; reusing ours avoids re-renders.
         const eventRun: ResearchRun = event.run ?? currentRun;
         const hydratedEvent: ResearchEvent = {
           ...event,

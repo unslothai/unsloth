@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** One compare run as the page's Generate loop sees it: N runs, each with its own request, reporting its records
- *  back. The page keeps owning progress polling, Stop, the gallery merge and error toasts. */
-
 import type { ControlNetSpecInput, DiffusionGenerateRequest, GalleryImage } from "../api.ts";
 import { HIRES_UPSCALER_LABELS, type HiresRequest } from "../lib/hires-choice.ts";
 import { SAMPLER_LABELS, SCHEDULE_LABELS } from "../lib/sampler-choice.ts";
@@ -23,7 +20,6 @@ export interface CompareRun {
   request(run: number, base: DiffusionGenerateRequest, baseSeed: number): DiffusionGenerateRequest;
   title(done: number): string;
   onImages(run: number, images: readonly GalleryImage[]): void;
-  // The seed run `run` was actually sent with (a Seed axis or Keep -1 replaces the form's).
   sentSeed(run: number): number | undefined;
 }
 
@@ -43,8 +39,7 @@ export function createCompareRun(
 ): CompareRunState {
   const results: Array<GalleryImage | null> = Array.from({ length: plan.cellCount }, () => null);
   const requests: Array<DiffusionGenerateRequest | null> = Array.from({ length: plan.cellCount }, () => null);
-  // One variation seed per run: the typed one, else drawn up front; "Keep -1 for seeds" with an empty seed box keeps
-  // it random per cell too.
+  // One variation seed per run, typed or drawn; Keep -1 with an empty seed box leaves cells random.
   const variation =
     options.variationSeed ??
     (options.keepRandomSeeds && options.seedFieldEmpty ? undefined : Math.floor((options.rng ?? Math.random)() * 2 ** 32));
@@ -77,7 +72,7 @@ export function createCompareRun(
     onImages(run, images) {
       const cell = plan.order[run];
       if (cell === undefined) return;
-      // A lost-response recovery passes every record the gallery gained: the cell's own carries its seed.
+      // Lost-response recovery passes all new records; match the cell's own by seed.
       const seed = requests[cell]?.seed;
       const own = images.find((image) => image.seed === seed) ?? (images.length === 1 ? images[0] : undefined);
       if (own) results[cell] = own;
@@ -85,7 +80,6 @@ export function createCompareRun(
   };
 }
 
-/** Cells of one Z slice, row-major (ix + iy * nx). */
 export function sliceCells<T>(plan: CompareGridPlan, items: readonly T[], iz: number): T[] {
   const nx = plan.axes[0].values.length;
   const ny = plan.axes[1].values.length;
@@ -97,13 +91,6 @@ export function gridTitles(plan: CompareGridPlan): string[] {
   return z.def.id === NOTHING ? [""] : z.labels;
 }
 
-export function completedCells(run: CompareRunState): number {
-  return run.results.filter(Boolean).length;
-}
-
-/** The value every sent cell agrees on for `key`, or none when an axis varies it or any two cells differ (a
- *  schedule a sampler fell back from, a per-cell random seed, a Seed axis). `{ value: undefined }` = every cell
- *  omitted it. Cells are compared through `same` (each cell's request is built afresh, so objects by content). */
 function sharedValue(
   sent: ReadonlyArray<Readonly<Record<string, unknown>>>,
   varied: ReadonlySet<string>,
@@ -116,7 +103,6 @@ function sharedValue(
   return sent.every((r) => same(r[key], value)) ? { value } : null;
 }
 
-// A ControlNet unit by every field it is sent with, the control image included.
 const sameControlNet = (a: unknown, b: unknown): boolean => {
   const x = a as ControlNetSpecInput | undefined;
   const y = b as ControlNetSpecInput | undefined;
@@ -134,7 +120,6 @@ const sameControlNet = (a: unknown, b: unknown): boolean => {
 const scalar = (value: unknown): string | number | undefined =>
   typeof value === "string" || typeof value === "number" ? value : undefined;
 
-/** sd-webui-controlnet's `ControlNet 0` unit text, without the control image (supplied again on import). */
 function controlNetUnit(value: unknown): string | undefined {
   const cn = value as ControlNetSpecInput | undefined;
   if (!cn?.id) return undefined;
@@ -146,7 +131,6 @@ function controlNetUnit(value: unknown): string | undefined {
 
 const sameHires = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
-/** Hires fields in A1111 names (diffusion_hires.infotext_fields); Size stays the base pass. */
 function hiresFields(hires: HiresRequest | undefined): Array<[string, string | number | undefined]> {
   if (!hires) return [];
   const upscaler = hires.upscaler ? (HIRES_UPSCALER_LABELS[hires.upscaler] ?? hires.upscaler.replace(/^local:/, "")) : undefined;
@@ -159,8 +143,6 @@ function hiresFields(hires: HiresRequest | undefined): Array<[string, string | n
   ];
 }
 
-/** The grid's shared recipe for its `parameters` chunk, from the requests the cells were sent with: a field is
- *  written only when every cell ran the same value, so the PNG never claims one cell's setting for the grid. */
 export function gridRecipeFields(
   plan: CompareGridPlan,
   requests: ReadonlyArray<DiffusionGenerateRequest | null | undefined>,
@@ -183,27 +165,25 @@ export function gridRecipeFields(
     ["Base shift", shared("base_shift")],
     ["Max shift", shared("max_shift")],
     ["CFG scale", sent.length ? shared("guidance") : form.guidance],
+    ["Fast CFG", shared("cfg_interval_end")],
     ["Seed", shared("seed")],
     ["Variation seed", shared("variation_seed")],
     ["Variation seed strength", shared("variation_strength")],
-    // The backend's own infotext names (core/inference/image_gallery.py).
+    // Backend infotext names (core/inference/image_gallery.py).
     ["Clip skip", shared("clip_skip")],
     ["CFG rescale", shared("cfg_rescale")],
     ["Emphasis", sharedValue(sent, varied, "prompt_weighting")?.value === false ? "None" : undefined],
-    // The fitted size the cells ran at, not the form's (Generate may shrink it to the model's pixel limit).
+    // Size is the fitted size the cells ran at, not the form's.
     ["Size", sent.length ? (width && height ? `${width}x${height}` : undefined) : `${form.width}x${form.height}`],
     ["Model", form.model],
-    // Every cell is conditioned the same way; the control image itself is not embedded.
     ["ControlNet 0", controlNetUnit(sharedValue(sent, varied, "controlnet", "controlnet", sameControlNet)?.value)],
-    // Every cell runs with the prompt enhancer off (compare/ forces it), so a restore must not rewrite the prompt.
+    // Compare forces the enhancer off; a restore must not rewrite the prompt.
     ["Prompt enhancement", sharedValue(sent, varied, "enhance_prompt")?.value === false ? "off" : undefined],
     ...hiresFields(sharedValue(sent, varied, "hires", "hires", sameHires)?.value as HiresRequest | undefined),
   ];
   return fields.filter(([, value]) => value !== undefined);
 }
 
-/** The grid's active LoRAs as one `LoRAs: id: weight, ...` field at the first cell's weights. Studio ids, Hub ones
- *  included, restore exactly from it; A1111 `<lora:...>` prompt tags would match local adapters only. */
 export function gridLoraField(
   ctx: Pick<CompareContext, "loraCapable" | "loras">,
   first: DiffusionGenerateRequest | null | undefined,
@@ -215,14 +195,11 @@ export function gridLoraField(
     if (!id) continue;
     items.push(`${id}: ${first?.loras?.find((l) => l.id === id)?.weight ?? 0}`);
   }
-  // CSV-quoted where an id holds a comma or quote, so every id splits back out exactly.
   return items.length ? joinAxisList(items) : null;
 }
 
 const AXIS_NAMES = ["X", "Y", "Z"] as const;
 
-/** The grid PNG's A1111-style `parameters`: the prompt, the negative prompt when any
- *  cell engages it (the first cell may not), the shared recipe, then the axes. */
 export function gridParameters(
   plan: CompareGridPlan,
   ctx: CompareContext,

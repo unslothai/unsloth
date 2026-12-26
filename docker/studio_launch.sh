@@ -1,23 +1,5 @@
 #!/usr/bin/env bash
 # Default CMD of the full Unsloth image (Dockerfile.studio).
-#
-# Bootstraps the three services managed by supervisord:
-#   studio   port UNSLOTH_STUDIO_PORT (8000)   user unsloth; password from UNSLOTH_STUDIO_PASSWORD, or
-#                        the generated one printed in `docker logs` (studio-password)
-#   jupyter  port 8888   password from JUPYTER_PASSWORD, or a random one
-#                        printed in `docker logs` when unset
-#   sshd     port 22     key-only; enabled when PUBLIC_KEY / SSH_KEY is set
-#
-# Environment:
-#   JUPYTER_PORT       Jupyter port inside the container       (default 8888)
-#   JUPYTER_PASSWORD   Jupyter login password (unset: generated and printed)
-#   UNSLOTH_STUDIO_PASSWORD  initial Studio admin password (unset: generated and
-#                      printed); ignored once a password is stored
-#   PUBLIC_KEY/SSH_KEY OpenSSH public key for root login; sshd stays disabled
-#                      when neither is set (nothing to authenticate with --
-#                      password login is never enabled for root)
-#   UNSLOTH_STUDIO_LAUNCH_CHECK_ONLY=1  exit 0 right after the settings checks, before
-#                      anything is written (tests only)
 set -euo pipefail
 
 export JUPYTER_PORT="${JUPYTER_PORT:-8888}"
@@ -32,8 +14,7 @@ if [[ -n "${SSH_KEY:-${PUBLIC_KEY:-}}" ]] && (( UNSLOTH_STUDIO_PORT == 22 )); th
     printf "\033[1;31mERROR:\033[0m UNSLOTH_STUDIO_PORT=22 is sshd's port inside the container when SSH_KEY or PUBLIC_KEY is set.\n" >&2
     exit 1
 fi
-# JupyterLab binds first, so Studio would silently move; compare ports via int() as
-# traitlets does.
+# JupyterLab binds first so Studio would silently move; compare ports via int() like traitlets.
 jupyter_port_digits="${JUPYTER_PORT//[[:space:]_]/}"
 jupyter_port_digits="${jupyter_port_digits#+}"
 if [[ "$jupyter_port_digits" =~ ^[0-9]+$ ]] && (( 10#$jupyter_port_digits == UNSLOTH_STUDIO_PORT )); then
@@ -52,8 +33,7 @@ export UNSLOTH_STUDIO_STOP_WAIT_S=$(( 10#$UNSLOTH_STUDIO_SHUTDOWN_STOP_TIMEOUT_S
 export UNSLOTH_STUDIO_HOME="${UNSLOTH_STUDIO_HOME:-/opt/unsloth-studio}"
 export UNSLOTH_JUPYTER_CLOUDFLARE="${UNSLOTH_JUPYTER_CLOUDFLARE:-0}"
 
-# SSH login shells lack the `docker run -e` vars. Secrets excluded; values shlex.quote()d
-# because every login shell sources this file.
+# Login shells lack docker run -e vars; no secrets; values are quoted as shells source it.
 python - > /etc/profile.d/unsloth_env.sh <<'PY' || true
 import os, re, shlex
 keep   = re.compile(r"^(HF_|CUDA_|NCCL_|HSA_|HIP_|ROCM_|ROCR_|ROCBLAS_|JUPYTER_|UNSLOTH_|WANDB_|TRITON_)|^PATH$")
@@ -63,7 +43,7 @@ for key, value in sorted(os.environ.items()):
         print(f"export {key}={shlex.quote(value)}")
 PY
 
-# never store plaintext, and never a fixed default: unset means random, printed once
+# Never store plaintext or use a fixed default password.
 JUPYTER_CONFIG_DIR=/root/.jupyter
 JUPYTER_NOTE="password from JUPYTER_PASSWORD env"
 if [[ -f "${JUPYTER_CONFIG_DIR}/jupyter_lab_config.py" ]]; then
@@ -94,8 +74,6 @@ EOF
           && "${UNSLOTH_SKIP_NOTEBOOK_SYNC:-0}" != "1" \
           && "${_view_dir}" == "${_root_dir}/"* ]]; then
         _view_rel="${_view_dir#${_root_dir}/}"
-        # default_url must be set on BOTH ServerApp and LabApp. repr() via env, not heredoc
-        # interpolation, so quotes or backslashes in the path cannot break the config.
         UNSLOTH_VIEW_REL="${_view_rel}" UNSLOTH_VIEW_DIR="${_view_dir}" \
         python - >> "${JUPYTER_CONFIG_DIR}/jupyter_lab_config.py" <<'PY'
 import os
@@ -128,8 +106,7 @@ fi
 
 mkdir -p /workspace
 
-# AGPLv3: refuse to start if the Unsloth attribution is stripped. The same checker
-# runs at build time and as a jupyter_server extension.
+# AGPLv3: refuse to start if attribution is stripped; same checker also runs as an extension.
 if [[ "${UNSLOTH_SKIP_BRANDING_CHECK:-0}" != "1" ]]; then
     if ! /opt/unsloth-venv/bin/python -m unsloth_branding --verify; then
         echo "Refusing to start the container." >&2
@@ -137,9 +114,12 @@ if [[ "${UNSLOTH_SKIP_BRANDING_CHECK:-0}" != "1" ]]; then
     fi
 fi
 
-export UNSLOTH_JUPYTER_NOTE="${JUPYTER_NOTE}"  # for the ready summary (studio-password)
-# UNSLOTH_STUDIO_PASSWORD only sets the initial password and `unsloth studio` exits 1 when
-# given one later, so it goes to a root-only file, never supervisord's environment.
+JUPYTER_NOTE_FILE="${UNSLOTH_JUPYTER_NOTE_FILE:-/run/unsloth/jupyter-note}"
+rm -f "$JUPYTER_NOTE_FILE"
+mkdir -p "$(dirname "$JUPYTER_NOTE_FILE")"
+(umask 077 && printf '%s' "$JUPYTER_NOTE" > "$JUPYTER_NOTE_FILE")
+unset JUPYTER_PASSWORD
+# UNSLOTH_STUDIO_PASSWORD only sets the initial password (exit 1 if given later): root-only file, never supervisord's env.
 INITIAL_FILE="${UNSLOTH_STUDIO_INITIAL_PASSWORD_FILE:-/run/unsloth/studio-initial-password}"
 rm -f "$INITIAL_FILE"
 if unsloth-studio-run --stored; then
@@ -155,8 +135,10 @@ else
     UNSLOTH_STUDIO_PASSWORD_STATE=generated
 fi
 unset UNSLOTH_STUDIO_PASSWORD
-export UNSLOTH_STUDIO_PASSWORD_STATE  # read by unsloth-studio-password
-echo "Unsloth Studio  -> http://localhost:${UNSLOTH_STUDIO_PORT}   (${STUDIO_NOTE})"
+export UNSLOTH_STUDIO_PASSWORD_STATE
+_studio_scheme=http
+[[ -n "${UNSLOTH_STUDIO_SSL_CERTFILE:-}" && -n "${UNSLOTH_STUDIO_SSL_KEYFILE:-}" ]] && _studio_scheme=https
+echo "Unsloth Studio  -> ${_studio_scheme}://localhost:${UNSLOTH_STUDIO_PORT}   (${STUDIO_NOTE})"
 echo "JupyterLab      -> http://localhost:${JUPYTER_PORT}   (${JUPYTER_NOTE})"
 if [[ "${UNSLOTH_JUPYTER_CLOUDFLARE}" == "1" ]]; then
     echo "JupyterLab tunnel-> enabled; public trycloudflare URL appears below once it is up"

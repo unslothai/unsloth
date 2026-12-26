@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A denied whisper.cpp install must read as unavailable; an unguarded probe turns into a 500."""
-
 from __future__ import annotations
 
 import ast
@@ -18,8 +16,7 @@ SIDECAR = REPO_ROOT / "studio" / "backend" / "core" / "inference" / "stt_ggml_si
 
 
 def _is_runnable():
-    """Exec the real function alone: importing the module pulls in the whole
-    backend (structlog, fastapi), which this check does not need."""
+    """Importing it pulls in the backend."""
     tree = ast.parse(SIDECAR.read_text(encoding = "utf-8"))
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name == "_is_runnable":
@@ -30,8 +27,7 @@ def _is_runnable():
 
 
 def _can_deny() -> bool:
-    """Probe rather than infer. Guessing from euid silently drops the only
-    behavioural test in any root container, which is most CI images."""
+    """Probe, not euid, or the test vanishes in root CI containers."""
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         locked = Path(tmp) / "locked"
@@ -73,7 +69,6 @@ def test_an_unreadable_install_dir_reads_as_unavailable_not_an_exception(tmp_pat
     binary.chmod(0o755)
     install.chmod(0o000)
     try:
-        # Negative control: the denial is real on this filesystem.
         with pytest.raises(OSError):
             binary.is_file()
         assert _is_runnable()(binary) is False

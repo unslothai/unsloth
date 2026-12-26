@@ -11,7 +11,7 @@ import {
 } from "@/features/chat";
 import { unpinnedLoadContext } from "@/features/chat/presets/preset-policy";
 // eslint-disable-next-line no-restricted-imports -- Avoid the hub barrel's React and download-manager exports.
-import { isOllamaModelId } from "@/features/hub/lib/model-identity";
+import { isOllamaModelId, withoutNamedQuant } from "@/features/hub/lib/model-identity";
 import { DEFAULT_MAX_SEQ_LENGTH, isServedByMlx } from "@/features/model-picker";
 import { createLoadingToastIcon, toast } from "@/lib/toast";
 import { toastError } from "@/shared/toast";
@@ -21,6 +21,7 @@ import {
   cancelRecipeJob,
   createRecipeJob,
   getRecipeJobDataset,
+  isRecipeJobRunning,
   validateRecipe,
 } from "../api";
 import { saveRecipeExecution } from "../data/executions-db";
@@ -81,8 +82,7 @@ type LocalModelSelection = {
   aliases: string[];
   requestedContextLength?: number | null;
   isMlx?: boolean;
-  /** Requested, not effective, budget: the effective one folds in LLAMA_ARG_THINK_BUDGET*,
-   *  which no request can express, so comparing against it would reload forever. */
+  /** Requested budget: the effective one folds in LLAMA_ARG_THINK_BUDGET*, so comparing it would reload forever. */
   reasoningBudget?: number;
   reasoningBudgetMessage?: string;
 };
@@ -232,7 +232,7 @@ function localSelectionMatchesActive(input: {
   );
 }
 
-/** One blob has three spellings and can carry two tags, so a disagreement is put to the server. */
+/** One blob has three spellings and can carry two tags, so the server settles a mismatch. */
 async function localSelectionMatchesResident(input: {
   target: string;
   ggufVariant: string;
@@ -251,7 +251,6 @@ async function localSelectionMatchesResident(input: {
       model_path: input.target,
       // biome-ignore lint/style/useNamingConvention: api schema
       hf_token: null,
-      // Only `resident` is read; these are the /validate defaults.
       // biome-ignore lint/style/useNamingConvention: api schema
       max_seq_length: 0,
       // biome-ignore lint/style/useNamingConvention: api schema
@@ -284,12 +283,17 @@ export async function isLocalModelAlreadyLoaded(
     reasoningBudgetMessage,
   } = selection;
   try {
-    const status = await getInferenceStatus();
+    const named = `${target}:${ggufVariant}`;
+    const served = ggufVariant && withoutNamedQuant(named, ggufVariant) === target;
+    const status = await getInferenceStatus(undefined, served ? named : undefined);
     if (
       !(await localSelectionMatchesResident({
         target,
         ggufVariant,
-        activeModel: status.model_identifier ?? status.active_model,
+        activeModel: withoutNamedQuant(
+          status.model_identifier ?? status.active_model ?? "",
+          status.gguf_variant,
+        ),
         activeVariant: status.gguf_variant?.trim() ?? "",
       }))
     ) {
@@ -302,7 +306,6 @@ export async function isLocalModelAlreadyLoaded(
     ) {
       return false;
     }
-    // A recipe asks for default reasoning; both sides are requested values so this cannot loop.
     return (
       (reasoningBudget ?? -1) === (status.requested_reasoning_budget ?? -1) &&
       (reasoningBudgetMessage ?? "") ===
@@ -347,7 +350,12 @@ async function loadLocalModelSelection(
         requestedContextLength ??
         unpinnedLoadContext(
           isGguf,
-          isServedByMlx(isGguf, platform.deviceType, platform.chatOnlyReason),
+          isServedByMlx(
+            isGguf,
+            platform.deviceType,
+            platform.chatOnlyReason,
+            platform.mlxInference,
+          ),
           DEFAULT_MAX_SEQ_LENGTH,
         ),
       // biome-ignore lint/style/useNamingConvention: api schema
@@ -389,6 +397,16 @@ async function loadLocalModelSelection(
     toast.dismiss(toastId);
     return error instanceof Error ? error.message : String(error);
   }
+}
+
+async function loadLocalModelForRecipe(
+  selection: LocalModelSelection,
+): Promise<string | null> {
+  // The load would replace the model that the running job generates with.
+  if (await isRecipeJobRunning().catch(() => false)) {
+    return "Another recipe run is still in progress. Wait for it to finish or cancel it first.";
+  }
+  return loadLocalModelSelection(selection);
 }
 
 function getLocalModelLoadPlanForPayload(
@@ -488,7 +506,7 @@ async function ensureLocalModelLoaded(
   if (await isLocalModelAlreadyLoaded(loadPlan.selection)) {
     return null;
   }
-  return loadLocalModelSelection(loadPlan.selection);
+  return loadLocalModelForRecipe(loadPlan.selection);
 }
 
 async function prepareLocalModelForRun(payload: RecipePayload): Promise<{
@@ -517,7 +535,7 @@ async function prepareLocalModelForRun(payload: RecipePayload): Promise<{
 
   const previousSnapshot = await getRestorableActiveLocalModelSelection();
   const previousSelection = previousSnapshot.selection;
-  const error = await loadLocalModelSelection(loadPlan.selection);
+  const error = await loadLocalModelForRecipe(loadPlan.selection);
   if (error) {
     return { error, restorePrevious: null };
   }
@@ -638,10 +656,9 @@ export function useRecipeExecutions({
     setPreviewRows,
     setFullRows,
     setFullRunName,
-    setRunErrors,
+    setRunErrors: setStoreRunErrors,
     setRunSettings,
-    setPreviewLoading,
-    setFullLoading,
+    setRunLoading,
     setExecutions,
     upsertExecution,
     selectExecution,
@@ -666,8 +683,7 @@ export function useRecipeExecutions({
       setFullRunName: state.setFullRunName,
       setRunErrors: state.setRunErrors,
       setRunSettings: state.setRunSettings,
-      setPreviewLoading: state.setPreviewLoading,
-      setFullLoading: state.setFullLoading,
+      setRunLoading: state.setRunLoading,
       setExecutions: state.setExecutions,
       upsertExecution: state.upsertExecution,
       selectExecution: state.selectExecution,
@@ -675,6 +691,24 @@ export function useRecipeExecutions({
     })),
   );
   const payloadErrorMessage = payloadResult.errors[0] ?? "Invalid payload.";
+
+  // A run outlives the page it was started on; only the recipe on screen may be touched.
+  const whenOpen = useCallback(
+    (update: () => void): void => {
+      if (useRecipeExecutionsStore.getState().recipeId === recipeId) {
+        update();
+      }
+    },
+    [recipeId],
+  );
+  const setRunErrors = useCallback(
+    (errors: string[]): void => whenOpen(() => setStoreRunErrors(errors)),
+    [setStoreRunErrors, whenOpen],
+  );
+  const handlePreviewSuccess = useCallback(
+    (): void => whenOpen(() => onPreviewSuccess?.()),
+    [onPreviewSuccess, whenOpen],
+  );
 
   const upsertAndPersist = useCallback(
     (record: RecipeExecutionRecord): void => {
@@ -691,9 +725,9 @@ export function useRecipeExecutions({
   useEffect(() => {
     let cancelled = false;
 
-    resetForRecipe();
+    resetForRecipe(recipeId);
 
-    // Seed previewRows from the loaded JSON's run.rows; the rebuilt payload hardcodes 5.
+    // Seed previewRows from the loaded run.rows, since the rebuilt payload hardcodes 5.
     if (
       typeof initialRunRows === "number" &&
       Number.isFinite(initialRunRows) &&
@@ -711,10 +745,13 @@ export function useRecipeExecutions({
         }
 
         setExecutions(records);
-        const resumable = findResumableExecution(records);
+        const resumable = findResumableExecution(
+          useRecipeExecutionsStore.getState().executions,
+        );
         if (!resumable?.jobId) {
           return;
         }
+        selectExecution(resumable.id);
 
         trackRecipeExecution({
           label: executionLabel(resumable.kind),
@@ -725,7 +762,7 @@ export function useRecipeExecutions({
           notify: false,
           onUpsert: upsertAndPersist,
           onSetPreviewErrors: setRunErrors,
-          onPreviewSuccess,
+          onPreviewSuccess: handlePreviewSuccess,
         });
       } catch (error) {
         // biome-ignore lint/suspicious/noConsole: hydration failures are non-blocking diagnostics
@@ -739,10 +776,11 @@ export function useRecipeExecutions({
       cancelled = true;
     };
   }, [
+    handlePreviewSuccess,
     initialRunRows,
-    onPreviewSuccess,
     recipeId,
     resetForRecipe,
+    selectExecution,
     setExecutions,
     setPreviewRows,
     setRunErrors,
@@ -777,11 +815,9 @@ export function useRecipeExecutions({
       restorePrevious?: (() => Promise<void>) | null;
     }): Promise<boolean> => {
       const { kind, payload, rows, settings, runName, restorePrevious } = input;
-      const setLoading =
-        kind === "preview" ? setPreviewLoading : setFullLoading;
       const label = executionLabel(kind);
 
-      setLoading(true);
+      setRunLoading(recipeId, kind, true);
       const baseExecution = createBaseExecutionRecord({
         recipeId,
         kind,
@@ -792,7 +828,7 @@ export function useRecipeExecutions({
 
       upsertAndPersist(baseExecution);
       onExecutionStart?.();
-      setRunDialogOpen(false);
+      whenOpen(() => setRunDialogOpen(false));
 
       let jobCreated = false;
       let shouldRestorePrevious = false;
@@ -821,7 +857,7 @@ export function useRecipeExecutions({
           notify: true,
           onUpsert: upsertAndPersist,
           onSetPreviewErrors: setRunErrors,
-          onPreviewSuccess,
+          onPreviewSuccess: handlePreviewSuccess,
         });
         shouldRestorePrevious = tracked.terminal;
         return tracked.success;
@@ -843,19 +879,19 @@ export function useRecipeExecutions({
         if (shouldRestorePrevious && restorePrevious) {
           await restorePrevious();
         }
-        setLoading(false);
+        setRunLoading(recipeId, kind, false);
       }
     },
     [
       currentSignature,
+      handlePreviewSuccess,
       onExecutionStart,
-      onPreviewSuccess,
       recipeId,
-      setFullLoading,
-      setPreviewLoading,
       setRunDialogOpen,
       setRunErrors,
+      setRunLoading,
       upsertAndPersist,
+      whenOpen,
     ],
   );
 
@@ -920,7 +956,6 @@ export function useRecipeExecutions({
         return false;
       }
 
-      // Flip to Runs before validation, which can re-crawl the seed for seconds.
       onExecutionStart?.();
 
       const normalizedRows = sanitizeExecutionRows(rows, kind);
@@ -936,8 +971,7 @@ export function useRecipeExecutions({
         return false;
       }
 
-      // Recipe and Chat share one local backend: this load is a handoff, not a lease, so a later Chat
-      // model swap can still change what the job runs against.
+      // This load is a handoff, not a lease: a later Chat model swap can change the job's model.
       const restorePrevious = await prepareLocalModelForExecution(payload);
       if (restorePrevious === false) {
         return false;

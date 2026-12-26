@@ -262,8 +262,7 @@ def test_auto_skip_leaves_a_keyframe_clip_unskipped(loop_runtime, monkeypatch):
 
     monkeypatch.setattr(VideoBackend, "_resolve_keyframes", staticmethod(with_first_frame))
 
-    # A first frame on Wan2.2-TI2V-5B runs its image-to-video class over the loaded pipe (video_i2v);
-    # the fake runtime only knows the text-to-video one, so give it a class to swap to.
+    # The fake runtime lacks the image-to-video class; add one.
     class _LoopWanI2V(_LoopWanPipe):
         def __init__(self, **_components):  # the template the swap reads; nothing to set
             pass
@@ -545,7 +544,8 @@ class _H3LoopPipe:
         num_frames = None,
         **kwargs,
     ):
-        for _ in range(int(num_inference_steps or 1)):
+        # H3 grid points include the terminal 0
+        for _ in range(int(num_inference_steps or 2) - 1):
             self.outputs.append(self.transformer(timestep = None, return_dict = False))
             self.scheduler.step(object(), 0, object())
         return {"videos": [[object() for _ in range(int(num_frames or 1))]], "audio": None}

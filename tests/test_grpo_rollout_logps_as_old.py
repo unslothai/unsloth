@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Opt-in UNSLOTH_GRPO_ROLLOUT_LOGPROBS_AS_OLD=1: the rollout engine's logprobs are pi_old (verl
-rollout_correction bypass_mode, vime --use-rollout-logprobs), so the generation step skips the
-old-policy forward and marks the batch for unsloth_zoo's grpo_accumulated_loss.
-
-The decision runs once per generation batch, before TRL's old-logprob gate, and is the only place
-the env var is read: the loss acts on the per-row marker, so a toggle mid-run cannot split a batch
-between two policies."""
+"""With UNSLOTH_GRPO_ROLLOUT_LOGPROBS_AS_OLD=1 the rollout engine's logprobs are pi_old."""
 
 from __future__ import annotations
 
@@ -67,7 +61,7 @@ def test_generation_skips_the_old_forward_and_marks_the_batch():
     ast.parse(textwrap.dedent(patched))
     decision = patched.index("_unsloth_rollout_old = _unsloth_grpo_rollout_logps_as_old(")
     skip = re.search(
-        r"\n([ \t]*)if _unsloth_rollout_old:\n\1    old_per_token_logps = None\n"
+        r"\n([ \t]*)if _unsloth_rollout_old(?: or _unsloth_old_from_new)?(?: or _unsloth_old_store)?:\n\1    old_per_token_logps = None\n"
         r"\1elif self\.args\.gradient_accumulation_steps % generate_every != 0",
         patched,
     )
@@ -85,7 +79,12 @@ def test_trl_gate_is_untouched_when_the_flag_is_off():
     )
     assert match is not None
     if "or (" in match.group(1):
-        assert "self.use_vllm and self.vllm_importance_sampling_correction" in match.group(1)
+        # On TRL >= 1.20 Unsloth puts the vLLM IS clause back with a getattr.
+        assert re.search(
+            r"self\.use_vllm and (?:self\.vllm_importance_sampling_correction|"
+            r"getattr\(self, 'vllm_importance_sampling_correction', False\))",
+            match.group(1),
+        )
 
 
 class _Zoo:
@@ -157,8 +156,7 @@ def test_falls_back_to_the_trainer_old_forward(monkeypatch, case):
 
 
 def test_ranks_agree_on_the_fallback(monkeypatch):
-    # One rank with a non-finite rollout logprob must pull every rank onto the trainer's own pi_old:
-    # under FSDP / ZeRO-3 that forward is collective.
+    # A non-finite logprob on one rank must move all ranks to the collective pi_old forward.
     monkeypatch.setenv("UNSLOTH_GRPO_ROLLOUT_LOGPROBS_AS_OLD", "1")
     _Zoo(monkeypatch, True)
     sampling, mask = _batch()
@@ -202,8 +200,7 @@ _FAKE_TRL = """
 
 
 def test_marked_batch_keeps_its_rollout_logprobs_on_older_trl():
-    # TRL 0.23.x only puts sampling_per_token_logps into the output with the IS correction on:
-    # a marked batch must carry them anyway, or the loss gets the marker without the tensor.
+    # TRL 0.23.x only outputs sampling_per_token_logps with IS correction; marked batches need it anyway.
     from unsloth.models.rl_replacements import grpo_trainer__generate_and_score_completions
 
     patched = grpo_trainer__generate_and_score_completions(

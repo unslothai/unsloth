@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""audio.cpp models Studio offers and the Audio pages each runs on: umbrella folders plus Community
-repos the runtime's model_specs/ pulls from; public data only."""
-
 from __future__ import annotations
 
 import json
@@ -16,11 +13,13 @@ from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
 from core.inference import audio_cpp_models as acm
+from core.inference import audio_cpp_spec_packages as spec_packages
 from core.inference.audio_cpp_models import AUDIO_CPP_REPO, RepoFile, recommended_gguf_files
 from core.inference.audio_workflows import AUDIO_WORKFLOW_IDS
 from hub.utils.state_dir import state_root
 from loggers import get_logger
 from models.inference import AudioCatalogModel, AudioCatalogResponse
+from utils.utils import hf_env_offline
 
 logger = get_logger(__name__)
 
@@ -39,8 +38,6 @@ _STATUSES = frozenset(("supported", "community", "experimental", "testing", "wip
 _TASKS = frozenset(("tts", "music", "asr", "sep"))
 _NO_FAMILY = "Unsloth Studio could not tell which model family this is."
 _NO_PAGE = "Unsloth Studio has no Audio page for this model yet."
-_SIDECARS = "Unsloth Studio cannot download the extra files this model needs beside its GGUF yet."
-_NOT_AUDIO_CPP = "This repository's GGUF is not in the audio.cpp format Unsloth Studio loads."
 
 _cache_lock = threading.Lock()
 _build_lock = threading.Lock()
@@ -53,13 +50,13 @@ def forget_audio_catalog() -> None:
 
 
 def audio_catalog_payload(*, network: bool = True) -> AudioCatalogResponse:
-    """Every audio.cpp row, unfiltered: the route filters per account. Never raises for Hub/IO."""
+    """Unfiltered rows: the route filters per account. Never raises for Hub/IO."""
     specs_dir = _model_specs_dir()
     try:
         key = (bool(network), str(specs_dir), specs_dir.stat().st_mtime if specs_dir else None)
     except OSError:
         key = (bool(network), None, None)
-    # One build at a time: concurrent cold callers wait for it rather than each listing the Hub.
+    # One build at a time: concurrent cold callers wait rather than each listing the Hub.
     with _build_lock:
         with _cache_lock:
             hit = _cache.get(key)
@@ -71,7 +68,7 @@ def audio_catalog_payload(*, network: bool = True) -> AudioCatalogResponse:
             ttl = _LIVE_TTL_SECONDS if live else _DEGRADED_TTL_SECONDS
             with _cache_lock:
                 _cache[key] = (time.monotonic(), ttl, payload)
-    # Downloads change faster than the listing; downloaded_models() keeps its own short cache.
+    # Downloads change faster than the listing, so they are marked outside its cache.
     try:
         ids = {m.id.lower() for m in acm.downloaded_models()}
     except Exception as exc:  # noqa: BLE001 - an unreadable cache marks nothing downloaded
@@ -82,7 +79,6 @@ def audio_catalog_payload(*, network: bool = True) -> AudioCatalogResponse:
 
 
 def _model_specs_dir() -> Optional[Path]:
-    """``model_specs/`` beside the installed runtime, found the way ``runtime_spec`` looks."""
     try:
         from core.inference.audio_cpp_server import find_audio_cpp_server_binary
 
@@ -115,23 +111,16 @@ def _spec_index(specs_dir: Optional[Path]) -> dict[str, dict]:
 
 
 def _spec_targets(index: dict[str, dict], folders: Sequence[str]) -> tuple[dict, dict]:
-    """``({umbrella folder: family}, {community repo: family})`` from the specs' gguf packages."""
     by_lower = {f.lower(): f for f in folders}
     umbrella: dict[str, str] = {}
-    # A repo several specs download from (mirek190/audio.cpp: GLM-TTS, Hviske, OuteTTS) is not one
-    # model: its bare id resolves to whichever GGUF ranks first, so only single-family repos list.
+    # A repo shared by several specs is not one model, so only single-family repos list.
     community: dict[str, tuple[str, set[str]]] = {}
     for family, spec in index.items():
-        packages = spec.get("packages")
-        base = _dict(_dict(spec.get("package_defaults")).get("download"))
-        for package in packages if isinstance(packages, list) else ():
-            if not isinstance(package, dict) or package.get("format") != "gguf":
-                continue  # other formats are conversion sources
-            repo = str({**base, **_dict(package.get("download"))}.get("repo") or "").strip()
+        for package in spec_packages.spec_packages(spec):
+            repo = package.repo
             if not repo or repo.lower() == AUDIO_CPP_REPO.lower():
-                files = package.get("files") if isinstance(package.get("files"), list) else []
-                where = str(package.get("target_directory") or (files[:1] or [""])[0] or "")
-                folder = by_lower.get(where.replace("\\", "/").strip("/").split("/")[0].lower())
+                where = package.target_directory or package.files[0]
+                folder = by_lower.get(where.strip("/").split("/")[0].lower())
                 if folder:
                     umbrella.setdefault(folder, family)
             elif acm._REPO_ID_RE.match(repo):
@@ -149,7 +138,6 @@ def _saved_path(create: bool = False) -> Optional[Path]:
 
 
 def _read_saved() -> dict:
-    """The persisted listing; anything unreadable or malformed reads as none."""
     try:
         path = _saved_path()
         if path is None or path.stat().st_size > _MAX_SAVED_BYTES:
@@ -212,7 +200,6 @@ def _group(files: Sequence[RepoFile]) -> dict[str, list[RepoFile]]:
 
 
 def _bounded(jobs: dict[str, Callable[[], Any]]) -> dict[str, Any]:
-    """Run ``jobs`` on a few workers under one deadline; a late or failed job is left out."""
     out: dict[str, Any] = {}
     if not jobs:
         return out
@@ -242,34 +229,6 @@ def _ranked(
     return variants[0] if variants else None
 
 
-# Licenses, notices, checksums and docs ship beside a GGUF but are never loaded by the runtime.
-_PACKAGING_FILE = re.compile(
-    r"(?i)(license|licence|notice|copying|readme|sha256sums|checksums)(\.[a-z0-9]+)?$|.*\.md$"
-)
-
-
-def _sidecars(spec: dict) -> list[str]:
-    """Non-GGUF files of the spec's recommended (else default) GGUF package, ``embeddings/`` aside."""
-    packages = [p for p in _list(spec.get("packages")) if isinstance(p, dict)]
-    packages = [p for p in packages if str(p.get("format") or "").lower() == "gguf"]
-    wanted = _dict(spec.get("ui")).get("recommended_package")
-    package = next((p for p in packages if wanted and p.get("id") == wanted), None) or next(
-        (p for p in packages if p.get("default") is True), None
-    )
-    files = [f.replace("\\", "/") for f in _list(_dict(package).get("files")) if isinstance(f, str)]
-    return [
-        f
-        for f in files
-        if not f.lower().endswith(".gguf")
-        and "/embeddings/" not in f"/{f}"
-        and not _PACKAGING_FILE.match(f.rsplit("/", 1)[-1])
-    ]
-
-
-def _list(value: Any) -> list:
-    return value if isinstance(value, list) else []
-
-
 def _text(value: Any, limit: int) -> Optional[str]:
     if not isinstance(value, str) or not value.strip():
         return None
@@ -284,29 +243,32 @@ def _row(
     family: Optional[str],
     spec: Optional[dict],
     files: Sequence[RepoFile],
-    header: Optional[acm.AudioCppHeader] = None,
 ) -> AudioCatalogModel:
     spec = spec if isinstance(spec, dict) else {}
     display = _text(spec.get("display_name"), 120) or folder or repo_id.split("/")[-1]
     names = (model_id, folder, *(Path(f.path).name for f in files if f.path.endswith(".gguf")))
     workflows: list[str] = []
     task, size, smallest, reason = "", None, None, _NO_FAMILY
+    goal = None
     if family:
         try:
             policy = acm.family_policy(family, spec or None, names, display)
             bindings = policy.workflows
             workflows = [w for w in AUDIO_WORKFLOW_IDS if w in bindings]
             task = policy.task if policy.task in _TASKS else ""
+            goal = policy.separation.goal if policy.separation is not None else None
             reason = policy.unsupported or (None if workflows else _NO_PAGE)
-            if not folder and not policy.package and _sidecars(spec):
-                # A Community repo loads as one GGUF: files its package reads beside it never download.
-                reason = reason or _SIDECARS
-            if header is not None and not header.is_audio_cpp:
-                # resolve() returns None for it, so loading the row would fail.
-                reason = reason or _NOT_AUDIO_CPP
+            packaged = None
+            # An unread listing (offline, late) says nothing about what the repo publishes.
+            if files and not policy.package and (not folder or family not in acm.FAMILIES):
+                packaged = acm.spec_package_variants(spec or None, repo_id, folder, files)
+            if packaged is not None and not packaged:
+                reason = reason or acm.PACKAGE_INCOMPLETE
             wanted = set(recommended_gguf_files(spec or None))
             picked = [f for f in files if Path(f.path).name in wanted]
-            if picked and policy.package:
+            if packaged:
+                picked = list(packaged[0].files)
+            elif picked and policy.package:
                 # A package loads and downloads every file it lists (YuE2's VAE and sidecars too).
                 package = next(
                     (
@@ -325,7 +287,7 @@ def _row(
                     for v in (
                         acm._package_variants(policy, files, folder)
                         if policy.package
-                        else acm._single_file_variants(files, folder)
+                        else packaged or acm._single_file_variants(files, folder)
                     )
                     if acm.quant_label(v.main_file) not in acm.CPU_ONLY_QUANTS
                 ),
@@ -348,6 +310,7 @@ def _row(
         display_name = display,
         family = family,
         task = task,
+        separation_goal = goal,
         workflows = [] if reason else workflows,
         description = _text(spec.get("description"), 280),
         languages = None if languages == ["auto"] else languages,
@@ -359,12 +322,12 @@ def _row(
 
 
 def _build(network: bool, specs_dir: Optional[Path]) -> tuple[AudioCatalogResponse, bool]:
-    """The catalog, and whether every family probe answered: a late one leaves a folder unplaced."""
+    """Returns (catalog, whether every family probe answered)."""
     index = _spec_index(specs_dir)
     files: list[RepoFile] = []
     from_hub = False
     try:
-        # Anonymous (False): the repo is public, so neither cache nor saved file holds a token.
+        # Anonymous (False): public repo, so neither cache nor saved file holds a token.
         files, from_hub = acm.list_files(AUDIO_CPP_REPO, "", False, network = network)
     except Exception as exc:  # noqa: BLE001 - no listing at all degrades to the saved one
         logger.debug("audio.cpp catalog: umbrella listing failed: %s", exc)
@@ -384,9 +347,8 @@ def _build(network: bool, specs_dir: Optional[Path]) -> tuple[AudioCatalogRespon
         snapshots = []
     found: dict[str, tuple[Optional[str], Optional[dict]]] = {}
     probes: dict[str, Callable[[], Any]] = {}
-    online = network and not acm.hub_offline()
-    # A family whose runtime spec places other folders but not this one: the name hint is wrong
-    # (Voxtral-4B-TTS reads as voxtral_realtime), so the header decides instead.
+    online = network and not hf_env_offline()
+    # If a family's spec places other folders only, the name hint is wrong; read the header.
     placed = set(targets.values())
     for name, folder_files in folders.items():
         if name in targets:
@@ -433,24 +395,15 @@ def _build(network: bool, specs_dir: Optional[Path]) -> tuple[AudioCatalogRespon
             for repo in community
         }
     )
-    header_probes = {}
-    for repo, repo_files in listings.items() if online else ():
-        ggufs = [f for f in repo_files or [] if f.path.lower().endswith(".gguf")]
-        wanted = set(recommended_gguf_files(index.get(community[repo])))
-        main = next((f for f in ggufs if Path(f.path).name in wanted), ggufs[0] if ggufs else None)
-        if main is not None:
-            header_probes[repo] = lambda repo = repo, f = main: acm.read_remote_header(
-                repo, f.path, False, size = f.size or None
-            )
-    headers = _bounded(header_probes)
+    # No header probe: a repo the runtime spec names is vouched for.
     for repo in sorted(community, key = str.lower):
         family = community[repo]
         files = listings.get(repo) or []
-        rows.append(_row(repo, repo, "", family, index.get(family), files, headers.get(repo)))
+        rows.append(_row(repo, repo, "", family, index.get(family), files))
     payload = AudioCatalogResponse(
         source = source,
         fetched_at = fetched_at,
         runtime_specs = specs_dir is not None,
         models = rows,
     )
-    return payload, len(answered) == len(probes) and len(headers) == len(header_probes)
+    return payload, len(answered) == len(probes)

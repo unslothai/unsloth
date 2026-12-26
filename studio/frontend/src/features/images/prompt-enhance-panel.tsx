@@ -27,8 +27,8 @@ import {
   warmPromptUpsampler,
 } from "./prompt-upsampler-api";
 import {
-  ENHANCE_PROMPT_HINT,
   ENHANCE_PROMPT_LABEL,
+  enhancePromptHint,
   type PromptUpsamplerPreviewRequest,
   type PromptUpsamplerStatus,
   upsamplerDownloadBytes,
@@ -43,8 +43,7 @@ import {
   WARM_RETRY_OUTCOMES,
 } from "./lib/prompt-enhance";
 
-/** Upsampler status, polled every second while a download runs and once otherwise. */
-function usePromptUpsamplerStatus(active: boolean) {
+function usePromptUpsamplerStatus(active: boolean, family?: string | null) {
   const [status, setStatus] = useState<PromptUpsamplerStatus | null>(null);
   const [tick, setTick] = useState(0);
   const refresh = useCallback(() => setTick((t) => t + 1), []);
@@ -52,11 +51,11 @@ function usePromptUpsamplerStatus(active: boolean) {
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
-    getPromptUpsamplerStatus(controller.signal)
+    getPromptUpsamplerStatus(controller.signal, family)
       .then(setStatus)
       .catch(() => {});
     return () => controller.abort();
-  }, [active, tick]);
+  }, [active, tick, family]);
   useEffect(() => {
     if (!active || !downloading) return;
     const id = window.setInterval(refresh, 1000);
@@ -87,13 +86,15 @@ function CopyButton({ text, label }: { text: string; label: string }) {
 
 function UpsamplerDownloadNotice({
   status,
+  family,
   onChanged,
 }: {
   status: PromptUpsamplerStatus;
+  family?: string | null;
   onChanged: () => void;
 }) {
   const [busy, setBusy] = useState(false);
-  // The download and cancel routes are owner-only; a managed account is told who can fetch it instead.
+  // The download and cancel routes are owner-only.
   const owner = useIsAccountOwner();
   const { download } = status;
   const fraction = upsamplerDownloadFraction(download);
@@ -102,7 +103,7 @@ function UpsamplerDownloadNotice({
   const start = async () => {
     setBusy(true);
     try {
-      await startPromptUpsamplerDownload(hfApiToken(getHfToken()));
+      await startPromptUpsamplerDownload(hfApiToken(getHfToken()), family);
     } catch (err) {
       toast.error("Could not download the prompt upsampler", {
         description: err instanceof Error ? err.message : undefined,
@@ -114,7 +115,7 @@ function UpsamplerDownloadNotice({
   };
   const cancel = async () => {
     try {
-      await cancelPromptUpsamplerDownload();
+      await cancelPromptUpsamplerDownload(family);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not cancel the download");
     } finally {
@@ -184,26 +185,27 @@ function UpsamplerDownloadNotice({
   );
 }
 
-/** The Enhance prompt toggle, the download notice, and the preview panel. Rendered only for a supporting family. */
 export function EnhancePromptControls({
   enabled,
   onEnabledChange,
   modelKey,
+  family,
   prompt,
   previewRequest,
   onUseCaption,
 }: {
   enabled: boolean;
-  /** The resident model and its load; a switch or reload warms the upsampler for it. */
+  /** MiniMax-H3-Image has its own enhancer model, status and download. */
+  family?: string | null;
+  /** A model switch or reload warms the upsampler for it. */
   modelKey: string;
   onEnabledChange: (on: boolean) => void;
   prompt: string;
-  /** The preview body for the current form (prompt, reference images, variant). */
   previewRequest: () => PromptUpsamplerPreviewRequest;
   /** Put the caption in the prompt box and turn enhancement off. */
   onUseCaption: (caption: string) => void;
 }) {
-  const { status, refresh } = usePromptUpsamplerStatus(true);
+  const { status, refresh } = usePromptUpsamplerStatus(true, family);
   // Re-read once a download ends, so the notice clears without a reload.
   const wasDownloading = useRef(false);
   useEffect(() => {
@@ -212,8 +214,7 @@ export function EnhancePromptControls({
     wasDownloading.current = now;
   }, [status?.download.downloading, refresh]);
 
-  // Start the upsampler while Enhance is on, so the first enhanced run does not wait ~20 s for it. A decline that
-  // clears on its own (a render, a load) is asked again a few times.
+  // Warm while Enhance is on; a decline that clears itself (render, load) is retried a few times.
   const warm = shouldWarmUpsampler(enabled, status);
   useEffect(() => {
     if (!warm) return;
@@ -236,7 +237,7 @@ export function EnhancePromptControls({
     };
   }, [warm, modelKey]);
 
-  // Turning Enhance off stops what the warm start brought up instead of holding it for the keep-alive.
+  // Turning Enhance off stops what the warm start brought up, not waiting for the keep-alive.
   const wasEnabled = useRef(enabled);
   useEffect(() => {
     if (wasEnabled.current && !enabled) releasePromptUpsampler().catch(() => {});
@@ -244,7 +245,7 @@ export function EnhancePromptControls({
   }, [enabled]);
 
   const [preview, setPreview] = useState<{ signature: string; caption: string } | null>(null);
-  // The stale check stops running without a preview, so its cache would otherwise keep the last uploads alive.
+  // Without a preview the stale check stops, so its cache would keep the last uploads alive.
   useEffect(() => {
     if (preview === null) clearPreviewDigests();
   }, [preview]);
@@ -277,7 +278,6 @@ export function EnhancePromptControls({
 
   const needsDownload = enabled && status !== null && upsamplerNeedsDownload(status);
   const canPreview = status === null || status.downloaded;
-  // A caption for an older prompt, other images or the other variant stays readable but is marked stale.
   const stale = preview !== null && preview.signature !== previewSignature(previewRequest());
 
   return (
@@ -285,7 +285,7 @@ export function EnhancePromptControls({
       <div className="flex items-center justify-between gap-2">
         <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
           {ENHANCE_PROMPT_LABEL}
-          <InfoHint>{ENHANCE_PROMPT_HINT}</InfoHint>
+          <InfoHint>{enhancePromptHint(family)}</InfoHint>
         </span>
         <div className="flex items-center gap-1.5">
           <Button
@@ -303,7 +303,9 @@ export function EnhancePromptControls({
           <Switch checked={enabled} onCheckedChange={onEnabledChange} aria-label={ENHANCE_PROMPT_LABEL} />
         </div>
       </div>
-      {needsDownload && status ? <UpsamplerDownloadNotice status={status} onChanged={refresh} /> : null}
+      {needsDownload && status ? (
+        <UpsamplerDownloadNotice status={status} family={family} onChanged={refresh} />
+      ) : null}
       {preview ? (
         <div
           data-testid="enhanced-prompt-preview"
@@ -356,7 +358,6 @@ export function EnhancePromptControls({
   );
 }
 
-/** The recipe's "Enhanced prompt" row: collapsible, with copy. */
 export function EnhancedPromptRecipeRow({ caption }: { caption: string }) {
   const [open, setOpen] = useState(false);
   return (

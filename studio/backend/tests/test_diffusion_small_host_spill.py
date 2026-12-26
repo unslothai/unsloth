@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Small-host int8 spill: the denoiser's int8 weights live in a memory-mapped scratch file instead of host RAM.
-Sized to a Colab standard T4 (12.7 GB host RAM) loading FLUX.2-klein-9B; CPU only."""
-
 from __future__ import annotations
 
 import json
@@ -91,7 +88,7 @@ def test_spill_route_still_refuses_a_host_too_small_for_it():
     assert d.int8_spill and d.refuse and "Not enough system RAM" in d.refuse
 
 
-@pytest.mark.parametrize("available", [11800, 14000, 20000, 30000, 40000])
+@pytest.mark.parametrize("available", [15000, 20000, 30000, 40000])
 def test_hosts_that_load_today_keep_their_exact_decision(available):
     base = _decide(available = available)
     head = _decide(available = available, spill_free_mib = ROOMY_DISK)

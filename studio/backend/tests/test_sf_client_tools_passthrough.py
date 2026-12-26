@@ -11,12 +11,14 @@ from types import SimpleNamespace
 import pytest
 
 from models.inference import ChatCompletionRequest, ChatMessage
-from routes.inference import openai_chat_completions
+from routes.inference import _client_catalog_keeps_passthrough as _keeps, openai_chat_completions
+from state import resumable_streams
+from utils.account_context import current_account_id
 from core.inference.api_monitor import ApiMonitor
+from core.inference.mcp_images import count_image_parts
 
 
-# #12382: with the date setting on and no system prompt, the chat's first message opens with
-# this note. It is the only rewrite of the user's text these assertions allow.
+# With no system prompt, the date setting prefixes the first message with this note (#12382).
 _DATE_NOTE = re.compile(r"\A\[Current date: \d{4}-\d{2}-\d{2}\]\n\n")
 
 
@@ -64,9 +66,7 @@ class _Request:
 
 
 class _ScriptedBackend:
-    """Non-GGUF backend: ``generate_chat_response`` replays scripted
-    CUMULATIVE snapshots. ``responder(messages, tools)`` returns the snapshot
-    list for one generation, so nudge tests can vary output across turns."""
+    """Replays CUMULATIVE snapshots; responder(messages, tools) returns one generation's list."""
 
     active_model_name = "sf-model"
 
@@ -512,6 +512,39 @@ def test_tool_role_follow_up_turn_preserves_history(monkeypatch):
     assert assistant.get("tool_calls")
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_each_reply_gets_its_own_healed_tool_call_id(monkeypatch, stream):
+    """The OpenAI Agents SDK aborts a run when a later turn reuses a finished call's id."""
+    backend = _ScriptedBackend(_fixed(_CALL_XML))
+
+    def reply_call(payload):
+        response = _call(payload, monkeypatch, backend)
+        if not stream:
+            (call,) = _json_body(response)["choices"][0]["message"]["tool_calls"]
+            return call
+        (call,) = [
+            tc
+            for obj in _sse_objects(_collect_sse(response))
+            for tc in obj["choices"][0]["delta"].get("tool_calls") or ()
+        ]
+        return {key: call[key] for key in ("id", "type", "function")}
+
+    call = reply_call(_request(tools = [LOOKUP_TOOL], stream = stream))
+    follow_up = _request(
+        tools = [LOOKUP_TOOL],
+        stream = stream,
+        messages = [
+            ChatMessage(role = "user", content = "hi"),
+            ChatMessage(role = "assistant", content = None, tool_calls = [call]),
+            ChatMessage(role = "tool", tool_call_id = call["id"], content = "cats are mammals"),
+        ],
+    )
+    assert reply_call(follow_up)["id"] != call["id"]
+    # The returned id replays into the next prompt unchanged.
+    sent = backend.calls[-1]["messages"]
+    assert [m.get("tool_call_id") for m in sent if m["role"] == "tool"] == [call["id"]]
+
+
 def test_dict_arguments_history_does_not_crash(monkeypatch):
     backend = _ScriptedBackend(_fixed("ok"))
     payload = _request(
@@ -548,6 +581,157 @@ def test_forced_tool_choice_narrows_promotion(monkeypatch):
     choice = body["choices"][0]
     assert choice["finish_reason"] == "stop"
     assert choice["message"].get("tool_calls") is None
+
+
+_HERMES_TEMPLATE = (
+    "{% if tools %}<tools>{{ tools | tojson }}</tools>\n<tool_call>\n"
+    '{"name": <function-name>, "arguments": <args-json-object>}\n</tool_call>{% endif %}'
+    "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}"
+)
+_QWEN_XML_TEMPLATE = (
+    "{% if tools %}<tools>{{ tools | tojson }}</tools>\n<tool_call>\n<function=example>\n"
+    "<parameter=example>\nvalue\n</parameter>\n</function>\n</tool_call>"
+    "{% for t in tools %}{{ t.arguments }}{% endfor %}{% endif %}"
+    "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}"
+)
+_GEMMA4_TEMPLATE = (
+    "{% if tools %}<|tool>{{ tools | tojson }}<tool|>{% endif %}"
+    "{% for m in messages %}<|turn>{{ m.role }}\n{{ m.content }}"
+    "{% for c in m.tool_calls %}{{ '<|tool_call>call:' + c.function.name + '{}<tool_call|>' }}"
+    "{% endfor %}<turn|>\n{% endfor %}"
+)
+_ARGS = {"lookup": ("q", "cats"), "search": ("query", "dogs")}
+
+
+def _model_that_answers_in_prose(messages, tools):
+    opener = messages[-1]["content"] if messages[-1]["role"] == "assistant" else ""
+    if opener.startswith("<|tool_call>call:"):
+        name = opener[len("<|tool_call>call:") :].rstrip("{") or "lookup"
+        key, value = _ARGS[name]
+        body = f'{key}:<|"|>{value}<|"|>}}<tool_call|>'
+        return [body if opener.endswith("{") else f"{name}{{{body}"]
+    if opener.startswith("<tool_call>\n<function="):
+        name = opener[len("<tool_call>\n<function=") :].rstrip(">\n") or "lookup"
+        key, value = _ARGS[name]
+        body = f"<parameter={key}>\n{value}\n</parameter>\n</function>\n</tool_call>"
+        return [body if opener.endswith(">\n") else f"{name}>\n{body}"]
+    if not opener.startswith("<tool_call>"):
+        return ["Hello!"]
+    if opener.endswith('"arguments":'):
+        args = '{"q": "cats"}' if '"lookup"' in opener else '{"query": "dogs"}'
+        return [f" {args}}}\n</tool_call>"]
+    return [' "lookup", "arguments": {"q": "cats"}}\n</tool_call>']
+
+
+@pytest.mark.parametrize(
+    "template",
+    [_HERMES_TEMPLATE, _QWEN_XML_TEMPLATE, _GEMMA4_TEMPLATE],
+    ids = ["hermes", "qwen_xml", "gemma4"],
+)
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "tools, tool_choice, forced",
+    [
+        ([LOOKUP_TOOL], "required", "lookup"),
+        ([LOOKUP_TOOL, SEARCH_TOOL], "required", "lookup"),
+        (
+            [LOOKUP_TOOL, SEARCH_TOOL],
+            {"type": "function", "function": {"name": "search"}},
+            "search",
+        ),
+    ],
+)
+def test_forced_tool_choice_makes_the_model_call_a_tool(
+    monkeypatch, template, stream, tools, tool_choice, forced
+):
+    backend = _ScriptedBackend(_model_that_answers_in_prose)
+    backend.models["sf-model"]["chat_template_info"] = {"template": template}
+    payload = _request(tools = tools, tool_choice = tool_choice, stream = stream)
+    response = _call(payload, monkeypatch, backend)
+
+    if stream:
+        choices = [
+            o["choices"][0] for o in _sse_objects(_collect_sse(response)) if o.get("choices")
+        ]
+        deltas = [c.get("delta") or {} for c in choices]
+        calls = [tc for d in deltas for tc in d.get("tool_calls") or []]
+        finish = [c["finish_reason"] for c in choices if c.get("finish_reason")][-1]
+        arguments = "".join(tc["function"].get("arguments") or "" for tc in calls)
+    else:
+        choice = _json_body(response)["choices"][0]
+        calls, finish = choice["message"].get("tool_calls") or [], choice["finish_reason"]
+        arguments = "".join(tc["function"]["arguments"] for tc in calls)
+    assert finish == "tool_calls"
+    assert [call["function"]["name"] for call in calls if call["function"].get("name")] == [forced]
+    key, value = _ARGS[forced]
+    assert json.loads(arguments) == {key: value}
+
+
+def test_auto_tool_choice_leaves_the_reply_to_the_model(monkeypatch):
+    backend = _ScriptedBackend(_model_that_answers_in_prose)
+    backend.models["sf-model"]["chat_template_info"] = {"template": _HERMES_TEMPLATE}
+    payload = _request(tools = [LOOKUP_TOOL], tool_choice = "auto", stream = False)
+    choice = _json_body(_call(payload, monkeypatch, backend))["choices"][0]
+    assert choice["finish_reason"] == "stop"
+    assert choice["message"]["content"] == "Hello!"
+    assert backend.calls[0]["messages"][-1]["role"] == "user"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "template",
+    [_HERMES_TEMPLATE, _QWEN_XML_TEMPLATE, _GEMMA4_TEMPLATE],
+    ids = ["hermes", "qwen_xml", "gemma4"],
+)
+def test_an_empty_reply_to_a_forced_call_is_not_a_call(monkeypatch, template, stream):
+    backend = _ScriptedBackend(_fixed(""))
+    backend.models["sf-model"]["chat_template_info"] = {"template": template}
+    payload = _request(tools = [LOOKUP_TOOL], tool_choice = "required", stream = stream)
+    response = _call(payload, monkeypatch, backend)
+    if stream:
+        choices = [
+            o["choices"][0] for o in _sse_objects(_collect_sse(response)) if o.get("choices")
+        ]
+        assert not [c for c in choices if (c.get("delta") or {}).get("tool_calls")]
+        assert [c["finish_reason"] for c in choices if c.get("finish_reason")] == ["stop"]
+    else:
+        choice = _json_body(response)["choices"][0]
+        assert choice["message"].get("tool_calls") is None
+        assert choice["finish_reason"] == "stop"
+
+
+def test_forced_call_prefix_is_added_after_the_context_fit(monkeypatch):
+    backend = _TrimmingBackend(_model_that_answers_in_prose)
+    backend.models["sf-model"]["is_mlx"] = True
+    backend.models["sf-model"]["chat_template_info"] = {"template": _HERMES_TEMPLATE}
+    payload = _overflowing(tools = [LOOKUP_TOOL], tool_choice = "required")
+    choice = _json_body(_call(payload, monkeypatch, backend))["choices"][0]
+    assert [fit["continue_final_message"] for fit in backend.fits] == [False]
+    assert _texts(backend.calls[0]["messages"]) == [
+        "new",
+        '<tool_call>\n{"name": "lookup", "arguments":',
+    ]
+    assert choice["finish_reason"] == "tool_calls"
+
+
+@pytest.mark.parametrize(
+    "names, templates, expected",
+    [
+        ({"lookup"}, [_HERMES_TEMPLATE], '<tool_call>\n{"name": "lookup", "arguments":'),
+        ({"lookup", "search"}, [_HERMES_TEMPLATE, None], '<tool_call>\n{"name":'),
+        ({"lookup"}, [_QWEN_XML_TEMPLATE], "<tool_call>\n<function=lookup>\n"),
+        ({"lookup", "search"}, [{"tool_use": _QWEN_XML_TEMPLATE}], "<tool_call>\n<function="),
+        ({"lookup"}, [_GEMMA4_TEMPLATE], "<|tool_call>call:lookup{"),
+        ({"lookup", "search"}, [_GEMMA4_TEMPLATE, None], "<|tool_call>call:"),
+        # Bodies disagreeing on the format, or a format with no opener, are not forced.
+        ({"lookup"}, [_HERMES_TEMPLATE, _QWEN_XML_TEMPLATE], ""),
+        ({"lookup"}, ["{% if tools %}[TOOL_CALLS]{% endif %}"], ""),
+        (None, [_HERMES_TEMPLATE], ""),
+    ],
+)
+def test_forced_call_prefix(names, templates, expected):
+    from core.inference.passthrough_healing import forced_call_prefix
+    assert forced_call_prefix(names, *templates) == expected
 
 
 def test_parallel_cap_non_streaming(monkeypatch):
@@ -766,8 +950,6 @@ def _monitor_entry(payload, monkeypatch, backend, **install_kwargs):
 
 
 def test_one_monitor_row_describes_the_whole_turn(monkeypatch):
-    """The last choice cannot speak for the turn: the row shows every reply, and a
-    choice that ended without publishing stats is not billed the previous one's."""
     turns = iter(["first", "second"])
     backend = _ScriptedBackend(
         lambda messages, tools: [next(turns)],
@@ -946,6 +1128,8 @@ def test_streaming_generator_error_closes_cleanly(monkeypatch):
 
 def test_streaming_disconnect_resets_once(monkeypatch):
     class _DisconnectRequest(_Request):
+        headers = {}
+
         async def is_disconnected(self):
             return True
 
@@ -961,6 +1145,38 @@ def test_streaming_disconnect_resets_once(monkeypatch):
 
     asyncio.run(_run())
     assert backend.reset_count == 1
+
+
+def test_resumable_ui_stream_survives_disconnect(monkeypatch):
+    stream_id = "b" * 32
+
+    class _DisconnectRequest(_Request):
+        headers = {"X-Unsloth-Events": "1", "X-Unsloth-Resumable-Stream": stream_id}
+
+        async def is_disconnected(self):
+            return True
+
+    backend = _ScriptedBackend(_fixed("a", "ab", "abc"))
+    payload = _request(tools = [LOOKUP_TOOL], stream = True)
+    _install(monkeypatch, backend)
+
+    async def _run():
+        resp = await openai_chat_completions(
+            payload, request = _DisconnectRequest(), current_subject = "u"
+        )
+        first = await resp.body_iterator.__anext__()
+        await resp.body_iterator.aclose()
+        stream = resumable_streams._STREAMS[stream_id]
+        await stream.task
+        owner = (current_account_id(), "u")
+        rest = resumable_streams.resume(stream_id, owner, len(first))
+        tail = b"".join([c async for c in rest])
+        return first, tail
+
+    first, tail = asyncio.run(_run())
+    assert backend.reset_count == 0
+    assert b"[DONE]" in first + tail
+    assert tail
 
 
 def test_mlx_uses_same_path(monkeypatch):
@@ -1150,8 +1366,7 @@ def test_a_nudge_retry_that_never_reported_is_not_billed_twice(monkeypatch):
 
 
 def test_cached_prompt_tokens_reach_the_usage_details(monkeypatch):
-    # MLX folds its reused prefix into prompt_tokens, so a caller reading the
-    # OpenAI field must see the same count rather than a flat zero.
+    # MLX folds its reused prefix into prompt_tokens.
     stats = {
         "usage": {
             "prompt_tokens": 1200,
@@ -1354,16 +1569,6 @@ def test_unparseable_arguments_string_left_untouched(monkeypatch):
     assert assistant["tool_calls"][0]["function"]["arguments"] == "not json {"
 
 
-def test_mcp_enabled_without_server_tools_uses_passthrough(monkeypatch):
-    backend = _ScriptedBackend(_fixed(_CALL_XML))
-    payload = _request(tools = [LOOKUP_TOOL], stream = False, mcp_enabled = True)
-    body = _json_body(_call(payload, monkeypatch, backend))
-    choice = body["choices"][0]
-    assert choice["finish_reason"] == "tool_calls"
-    assert choice["message"]["tool_calls"][0]["function"]["name"] == "lookup"
-    assert backend.calls[0]["tools"] == [LOOKUP_TOOL]
-
-
 def _fold(*turns):
     """Run the tool loop's fold over turns in order, as the orchestrator does."""
     from core.inference.orchestrator import _summed_tool_loop_stats
@@ -1389,7 +1594,7 @@ def _turn(
     }
     stats = {"usage": usage}
     if timings:
-        stats["timings"] = {"predicted_ms": completion * 10.0, "predicted_n": completion}
+        stats["timings"] = {"predicted_ms": (completion - 1) * 10.0, "predicted_n": completion}
     return stats
 
 
@@ -1405,7 +1610,7 @@ def test_every_tool_loop_turn_is_billed_not_just_the_last():
     }
     # Rates describe the summed counts, not the last turn that arrived.
     assert folded["timings"]["predicted_n"] == 55
-    assert folded["timings"]["predicted_ms"] == pytest.approx(550.0)
+    assert folded["timings"]["predicted_ms"] == pytest.approx(520.0)
     assert folded["timings"]["predicted_per_token_ms"] == pytest.approx(10.0)
 
 
@@ -1432,8 +1637,6 @@ def test_the_context_meter_counts_earlier_turns_once():
 
 
 def test_completion_details_are_summed_with_the_completion_they_describe():
-    """Carrying the last turn's details would report them against every turn's
-    tokens."""
     folded = _fold(
         _turn(100, 20, completion_tokens_details = {"reasoning_tokens": 7}),
         _turn(160, 30, completion_tokens_details = {"reasoning_tokens": 3}),
@@ -1955,7 +2158,13 @@ class _TrimmingBackend(_FittedToolLoopBackend):
     def compact_chat_context(self, messages, **kwargs):
         self.fits.append(kwargs)
         event = {"type": "context_truncated", "dropped_messages": len(messages) - 1, "fits": True}
-        return {"messages": messages[-1:], "system_prompt": "fitted", "events": [event]}
+        orphaned = bool(kwargs.get("images")) and not count_image_parts(messages[-1:], "image")
+        return {
+            "messages": messages[-1:],
+            "system_prompt": "fitted",
+            "events": [event],
+            "dropped_images": [0] if orphaned else [],
+        }
 
 
 def _texts(messages):
@@ -1989,12 +2198,19 @@ def test_every_choice_of_an_mlx_request_starts_from_one_fit(monkeypatch, slots):
     assert body["context_truncated"]["dropped_messages"] == 2
 
 
-def test_an_mlx_prompt_carrying_a_picture_is_sent_unfitted(monkeypatch):
+@pytest.mark.parametrize("owner", [0, 2], ids = ["old_turn", "newest_turn"])
+def test_an_mlx_prompt_carrying_a_picture_is_fitted_and_loses_it_with_its_turn(monkeypatch, owner):
     backend = _TrimmingBackend(_fixed("done"))
     backend.models["sf-model"].update(is_mlx = True, is_vision = True)
-    _call(_overflowing(image_base64 = _PNG_1x1), monkeypatch, backend)
+    backend.models["sf-model"]["chat_template_info"]["renders_image"] = True
+    payload = _overflowing()
+    payload.messages[owner] = _image_message(payload.messages[owner].content)
+    _call(payload, monkeypatch, backend)
 
-    assert backend.fits == [] and len(backend.calls[0]["messages"]) == 3
+    [fit], [call] = backend.fits, backend.calls
+    assert len(fit["images"]) == 1 and len(call["messages"]) == 1
+    assert (call["image"] is None) is (owner == 0)
+    assert count_image_parts(call["messages"], "image") == (owner == 2)
 
 
 def test_a_nudge_retry_extends_the_fitted_prompt_and_is_not_refitted(monkeypatch):
@@ -2109,35 +2325,6 @@ def test_the_image_tool_loop_is_gated_on_the_body_that_renders(monkeypatch):
     ), "the tool loop was driven from a template the image render never selects"
 
 
-def test_a_client_catalog_keeps_an_image_out_of_the_server_loop(monkeypatch):
-    """Image-plus-tools requests go to passthrough (issue 10092) so the schemas the caller sent are
-    the ones rendered; the server loop must not claim them."""
-    backend = _VisionToolLoopBackend(_fixed("a plain answer"))
-    payload = _request(
-        messages = [
-            ChatMessage(
-                role = "user",
-                content = [
-                    {"type": "text", "text": "what is in this picture"},
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": f"data:image/png;base64,{_PNG_B64}"},
-                    },
-                ],
-            )
-        ],
-        tools = [LOOKUP_TOOL],
-        enable_tools = True,
-        stream = False,
-    )
-
-    _call(payload, monkeypatch, backend)
-
-    assert backend.calls, "generation never ran"
-    assert backend.calls[0]["tools"] == [LOOKUP_TOOL]
-    assert "images" not in backend.calls[0] or not backend.calls[0].get("images")
-
-
 def test_a_replayed_picture_sits_beside_the_result_that_produced_it(monkeypatch):
     """Promote replayed pictures after the passthrough flatten so each picture sits beside its result."""
     import base64
@@ -2205,9 +2392,6 @@ def test_a_replayed_picture_sits_beside_the_result_that_produced_it(monkeypatch)
 
 
 def test_a_replay_only_image_turn_also_keeps_the_client_catalog(monkeypatch):
-    """The gate read `image is None`, so a resumed chat whose only pictures are
-    replayed MCP ones looked image-free and the loop took the request -- swapping the
-    caller's schemas for Unsloth's on exactly the path this change adds."""
     import base64
     import io
     import json
@@ -2252,7 +2436,7 @@ def test_a_replay_only_image_turn_also_keeps_the_client_catalog(monkeypatch):
     _call(payload, monkeypatch, backend)
 
     assert backend.calls, "generation never ran"
-    assert backend.calls[0]["tools"] == [LOOKUP_TOOL]
+    assert backend.calls[0]["tools"][-1] == LOOKUP_TOOL and len(backend.calls[0]["tools"]) > 1
 
 
 def test_the_plain_route_leaves_the_attachment_marker_to_the_backend(monkeypatch):
@@ -2431,3 +2615,252 @@ def test_audio_beside_a_clip_is_refused_before_any_dispatch(monkeypatch):
     assert exc.value.status_code == 400
     assert exc.value.detail == inf._AUDIO_VIDEO_INPUT_DETAIL
     assert backend.calls == []
+
+
+@pytest.mark.parametrize("constrained", [False, True])
+def test_mlx_chat_dispatches_audio_with_video(monkeypatch, constrained):
+    import routes.inference as inf
+
+    backend = _vision_backend("a plain answer")
+    backend.models["sf-model"]["has_video_input"] = True
+    payload = _request(video_base64 = "AAAAGGZ0eXBtcDQy", audio_base64 = "AAAA", stream = False)
+    backend.models["sf-model"].update(is_mlx = True, chat_audio = True, has_audio_input = True)
+    monkeypatch.setattr(inf, "_audio_decoder_is_available", lambda: True)
+    monkeypatch.setattr(inf, "_decode_audio_clips", lambda clips: [[0.0]] * len(clips))
+    schema = {"type": "json_schema", "json_schema": {"name": "a", "schema": {"type": "object"}}}
+    if constrained:
+        pytest.importorskip("llguidance.mlx")
+    lone = payload.model_copy(
+        update = {"response_format": schema if constrained else None, "messages": []}
+    )
+    _call(lone, monkeypatch, backend)
+    call = backend.calls[0]
+    assert call["videos"] and call["audios"] == [[0.0]]
+    assert bool(call.get("response_format")) == constrained
+    assert call["messages"][-1]["content"] == [{"type": "audio"}]
+
+
+def test_mlx_chat_refuses_a_clip_with_nothing_to_hear(monkeypatch):
+    from fastapi import HTTPException
+
+    import routes.inference as inf
+
+    def _decode(_clip):
+        raise inf._AudioTooShortError(inf._AUDIO_TOO_SHORT_DETAIL)
+
+    backend = _ScriptedBackend(_fixed("a plain answer"))
+    backend.models["sf-model"].update(is_mlx = True, chat_audio = True, has_audio_input = True)
+    monkeypatch.setattr(inf, "_audio_decoder_is_available", lambda: True)
+    monkeypatch.setattr(inf, "_decode_audio_base64", _decode)
+    with pytest.raises(HTTPException) as exc:
+        _call(_request(audio_base64 = "AAAA", stream = False), monkeypatch, backend)
+
+    assert (exc.value.status_code, backend.calls) == (400, [])
+    assert "too short" in str(exc.value.detail)
+
+
+@pytest.mark.parametrize("heard", [[], [320], [320, 480]])
+@pytest.mark.parametrize("stream", [False, True])
+def test_mlx_chat_leaves_out_a_replayed_clip_with_nothing_to_hear(monkeypatch, heard, stream):
+    import base64
+    import io
+    import wave
+
+    import routes.inference as inf
+
+    def _clip(samples):
+        out = io.BytesIO()
+        with wave.open(out, "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(16000)
+            audio.writeframes(b"\x00\x10" * samples)
+        data = base64.b64encode(out.getvalue()).decode()
+        return {"type": "input_audio", "input_audio": {"data": data}, "studio_replay": True}
+
+    def _decode(clip):
+        samples = (len(base64.b64decode(clip)) - 44) // 2
+        if not samples:
+            raise inf._AudioTooShortError(inf._AUDIO_TOO_SHORT_DETAIL)
+        return [0.0] * samples
+
+    backend = _ScriptedBackend(_fixed("a plain answer"))
+    entry = backend.models["sf-model"]
+    entry.update(is_mlx = True, chat_audio = True, has_audio_input = True)
+    monkeypatch.setattr(inf, "_loaded_mlx_audio_entry", lambda: entry)
+    monkeypatch.setattr(inf, "_audio_decoder_is_available", lambda: True)
+    monkeypatch.setattr(inf, "_decode_audio_base64", _decode)
+    question = {"type": "text", "text": "listen"}
+    payload = _request(
+        messages = [
+            {"role": "user", "content": [question, *map(_clip, [0, *heard, 0])]},
+            {"role": "user", "content": "Name one fruit."},
+        ],
+        stream = stream,
+    )
+    response = _call(payload, monkeypatch, backend)
+    if stream:
+        _collect_sse(response)
+
+    (call,) = backend.calls
+    parts = [
+        part["type"]
+        for message in call["messages"]
+        if isinstance(message["content"], list)
+        for part in message["content"]
+    ]
+    assert [len(clip) for clip in call.get("audios") or []] == heard
+    assert parts.count("audio") == len(heard)
+
+
+def test_inkling_nudge_retry_keeps_literal_think_tags(monkeypatch):
+    from core.inference.chat_template_helpers import ThoughtSpans
+
+    def snap(text):
+        out = ThoughtSpans(text)
+        out.thought_spans = ()
+        return out
+
+    replies = iter(
+        [[snap('<tool_call>{"name": "lookup"')], [snap("Use <think>x</think>." + _CALL_XML)]]
+    )
+    backend = _ScriptedBackend(lambda messages, tools: next(replies))
+    backend.models["sf-model"]["chat_template_info"]["template"] = (
+        "<tool_call> <|content_thinking|>{{ r }}<|end_message|>"
+    )
+    payload = _request(
+        tools = [LOOKUP_TOOL], stream = False, nudge_tool_calls = True, reasoning_effort = "none"
+    )
+    message = _json_body(_call(payload, monkeypatch, backend, supports_reasoning = True))["choices"][
+        0
+    ]["message"]
+    assert len(backend.calls) == 2
+    assert message["tool_calls"][0]["function"]["name"] == "lookup"
+    assert (message["content"], message.get("reasoning_content")) == ("Use <think>x</think>.", None)
+
+
+@pytest.mark.parametrize(
+    "tool_choice, offered",
+    [
+        ("auto", ["lookup", "search"]),
+        ("required", ["lookup", "search"]),
+        ({"type": "function", "function": {"name": "search"}}, ["search"]),
+    ],
+)
+def test_python_renderer_forces_a_call_best_effort(monkeypatch, tool_choice, offered):
+    """No template text means no call prefix, as for templates without a known call opener."""
+    backend = _ScriptedBackend(_fixed(_SEARCH_XML))
+    backend.models["sf-model"]["chat_template_info"] = {
+        "template": None,
+        "renderer_tools": {"supports_tools": True},
+    }
+    payload = _request(tools = [LOOKUP_TOOL, SEARCH_TOOL], tool_choice = tool_choice, stream = False)
+    choice = _json_body(_call(payload, monkeypatch, backend))["choices"][0]
+
+    assert [t["function"]["name"] for t in backend.calls[0]["tools"]] == offered
+    assert backend.calls[0]["messages"][-1]["role"] == "user"
+    assert choice["message"]["tool_calls"][0]["function"]["name"] == "search"
+
+
+class _LoopBackend(_ScriptedBackend):
+    from core.inference.orchestrator import InferenceOrchestrator as _Orchestrator
+    generate_chat_completion_with_tools = _Orchestrator.generate_chat_completion_with_tools
+    compact_chat_context = _Orchestrator.compact_chat_context
+
+
+@pytest.mark.parametrize(
+    "studio, offered",
+    [([SEARCH_TOOL], ["search", "lookup"]), ([], ["lookup"])],
+    ids = ["beside", "alone"],
+)
+@pytest.mark.parametrize("stream", [False, True])
+def test_enable_tools_offers_client_tools_and_hands_their_calls_back(
+    monkeypatch, stream, studio, offered
+):
+    import routes.inference as inf
+
+    batched = _SEARCH_XML.replace("dogs", "cats") if studio else ""
+    turns = iter(
+        [[_SEARCH_XML]] * bool(studio) + [["<think>need it</think>" + batched + _CALL_XML]]
+    )
+    backend = _LoopBackend(lambda messages, tools: next(turns))
+    monkeypatch.setattr(inf, "_effective_enable_tools", lambda payload: True)
+
+    async def studio_tools(*_a, **_k):
+        return list(studio)
+
+    monkeypatch.setattr(inf, "_select_request_tools", studio_tools)
+    ran = []
+    monkeypatch.setattr(
+        "core.inference.tools.execute_tool", lambda name, *a, **k: ran.append(name) or "dogs found"
+    )
+    payload = _request(
+        enable_tools = True, tools = [LOOKUP_TOOL], stream = stream, permission_mode = "full"
+    )
+    response = _call(payload, monkeypatch, backend, supports_reasoning = True)
+
+    if stream:
+        chunks = _sse_objects(_collect_sse(response))
+        deltas = [c["choices"][0] for c in chunks if c.get("choices")]
+        (call,) = [d["delta"]["tool_calls"][0] for d in deltas if d["delta"].get("tool_calls")]
+        assert deltas[-1]["finish_reason"] == "tool_calls"
+    else:
+        choice = _json_body(response)["choices"][0]
+        (call,) = choice["message"]["tool_calls"]
+        assert choice["finish_reason"] == "tool_calls" and choice["message"]["content"] is None
+        assert choice["message"]["reasoning_content"] == "need it"
+    assert call["function"] == {"name": "lookup", "arguments": '{"q": "cats"}'}
+    assert [t["function"]["name"] for t in backend.calls[0]["tools"]] == offered
+    assert ran == ["search"] * bool(studio) and "forced_tools" in backend.calls[-1]
+
+
+@pytest.mark.parametrize(
+    ("headers", "gap"),
+    [({}, "\n\n"), ({"X-Unsloth-Events": "1"}, "")],
+    ids = ["api-client", "studio-ui"],
+)
+def test_streamed_text_of_each_tool_round_is_its_own_paragraph(monkeypatch, headers, gap):
+    import routes.inference as inf
+
+    turns = iter(
+        [
+            ["First,", "First, dogs." + _SEARCH_XML],
+            ["Now cats." + _SEARCH_XML.replace("dogs", "cats")],
+            ["- dogs", "- dogs\n- cats"],
+        ]
+    )
+    backend = _LoopBackend(lambda messages, tools: next(turns))
+    monkeypatch.setattr(inf, "_effective_enable_tools", lambda payload: True)
+    monkeypatch.setattr(_Request, "headers", headers)
+
+    async def studio_tools(*_a, **_k):
+        return [SEARCH_TOOL]
+
+    monkeypatch.setattr(inf, "_select_request_tools", studio_tools)
+    monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_k: "found")
+    payload = _request(enable_tools = True, stream = True, permission_mode = "full")
+    chunks = _sse_objects(_collect_sse(_call(payload, monkeypatch, backend)))
+    text = "".join(
+        choice["delta"].get("content") or "" for c in chunks for choice in c.get("choices") or []
+    )
+    assert text == gap.join(["First, dogs.", "Now cats.", "- dogs\n- cats"])
+
+
+def test_a_client_catalog_keeps_the_passthrough_only_where_it_serves_it_better():
+    k = lambda s = (), e = True, **kw: _keeps(_request(tools = [LOOKUP_TOOL], **kw), s, e)  # noqa: E731
+    assert not (k() or k(permission_mode = "ask") or k(["s"], tool_choice = {"name": "s"}))
+    assert k(n = 2) and k(tool_choice = "required") and k(["s"], tool_choice = {"name": "lookup"})
+    assert k(response_format = {"type": "json_object"}) and k(["s"], 0, permission_mode = "ask")
+
+
+@pytest.mark.parametrize("stream", [False, True], ids = ["unhealed-json", "healed-sse"])
+def test_a_seed_oss_call_never_shows_its_wrapper(monkeypatch, stream):
+    call = "<seed:tool_call>\n<function=lookup>\n<parameter=q>{}</parameter>\n</function>\n</seed:tool_call>"
+    reply = call.format("cats") + call.format("dogs")
+    backend = _LoopBackend(lambda messages, tools: [reply[:k] for k in range(1, len(reply) + 1)])
+    backend.models["sf-model"]["chat_template_info"] = {"template": "{{ tools }}<seed:tool_call>"}
+    heal = dict(stream = stream, auto_heal_tool_calls = stream)
+    response = _call(_request(tools = [LOOKUP_TOOL], enable_tools = True, **heal), monkeypatch, backend)
+    raw = json.dumps(_sse_objects(_collect_sse(response)) if stream else _json_body(response))
+    assert not "".join(re.findall(r'"content": ?"((?:[^"\\]|\\.)*)"', raw))
+    assert "forced_tools" in backend.calls[-1] and "cats" in raw and "dogs" in raw

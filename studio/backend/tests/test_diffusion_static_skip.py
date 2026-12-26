@@ -927,8 +927,7 @@ def test_status_route_shows_skip_counts_only_to_their_producer(monkeypatch, scop
         "stats": {"calls": 25, "computed": 16, "skipped": 9},
     }
     status = {"loaded": True, "transformer_cache": "static", "transformer_cache_stats": stats}
-    # The caller gets the view's snapshot, not the earlier status() read. The route reads the
-    # engine's own status() (paired with its load id), so the fake engine answers it.
+    # The route reads the engine's own status(), so the fake engine answers it.
     fresh = {**stats, "stats": {"calls": 30, "computed": 19, "skipped": 11}}
     engine = types.SimpleNamespace(status = lambda: status, static_skip_view = lambda: (owner, fresh))
     monkeypatch.setattr(diffusion_engine_router, "get_active_diffusion_engine", lambda: engine)
@@ -961,3 +960,24 @@ def test_planned_skips_survive_the_post_render_reset():
     ss.reset_static_step_skip(pipe, None)
     stats = ss.static_skip_stats(pipe)
     assert stats["stats"]["skipped"] == stats["planned_skips"] == 9
+
+
+def test_a_forced_eager_scope_survives_the_per_chunk_graph_reset(
+    fake_runtime, tmp_path, monkeypatch
+):
+    from core.inference import diffusion as dmod
+
+    (tmp_path / "model.gguf").write_bytes(b"weights")
+    backend = dmod.DiffusionBackend()
+    _load_into(backend, tmp_path)
+    seen = []
+    handle = types.SimpleNamespace(set_bypass = lambda on: seen.append(bool(on)))
+    object.__setattr__(backend._state, "cuda_graphs", (handle,))
+    monkeypatch.setattr(dmod.cuda_graph, "note_render_steps", lambda *a, **k: None)
+    with cg.forced_eager():
+        backend.generate(prompt = "a sloth", steps = 25)
+    assert seen and all(seen), seen
+    seen.clear()
+    backend.generate(prompt = "a sloth", steps = 25)
+    assert seen == [False]
+    backend.unload()

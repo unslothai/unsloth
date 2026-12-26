@@ -8,7 +8,7 @@ import type {
 import { classifyUnslothSupport, isGgufLike } from "@/features/hub";
 import type { TranslationKey } from "@/i18n";
 
-// A single adapter file is not loadable on its own; its folder is.
+// A single adapter file is not loadable; its folder is.
 const ADAPTER_ARTIFACT_PATTERN =
   /(?:^|[/\\])adapter_(?:config\.json|model\.(?:safetensors|bin))$/i;
 
@@ -35,14 +35,19 @@ export function validateTrainingModelCandidate(
     return { ok: false, reasonKey: "studio.modelPicker.reasonEmptyId" };
   }
   if (candidate.modelFormat === "gguf" || isGgufLike(id)) {
-    return { ok: false, reasonKey: "studio.modelPicker.reasonGguf" };
+    if (!candidate.capabilities?.canTrain) {
+      return {
+        ok: false,
+        reasonKey: "studio.modelPicker.reasonGguf",
+        reasonText: candidate.capabilities?.trainBlockReason ?? undefined,
+      };
+    }
+    return { ok: true };
   }
   if (ADAPTER_ARTIFACT_PATTERN.test(id)) {
     return { ok: false, reasonKey: "studio.modelPicker.reasonAdapter" };
   }
-  // Adapter / PEFT dirs are allowed here: LoRA and CPT can continue from a saved
-  // adapter (#13140). Full finetune is refused later in validateTrainingConfig.
-  // The inventory marks adapters canTrain=false (not a base), so skip that check for them.
+  // LoRA/CPT can resume adapters despite canTrain=false.
   if (
     candidate.modelFormat !== "adapter" &&
     candidate.capabilities &&

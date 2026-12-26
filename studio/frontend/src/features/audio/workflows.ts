@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Free of app imports so the node test runner and the sidebar can load it directly.
+// No app imports: node tests and the sidebar load this.
 
 import {
   ArrowReloadHorizontalIcon,
@@ -38,7 +38,7 @@ export const AUDIO_WORKFLOWS: ReadonlyArray<{
   {
     id: "speak",
     label: "Text to Speech",
-    heading: "Text to speech",
+    heading: "Text to Speech",
     icon: TextToSpeechIcon,
     hint: "Turn text into speech with a built-in or designed voice",
     slot: "speak",
@@ -85,7 +85,7 @@ export const AUDIO_WORKFLOWS: ReadonlyArray<{
     label: "Separate",
     heading: "Separate audio",
     icon: SplitIcon,
-    hint: "Split a track into vocals and instruments",
+    hint: "Split, clean or restore a recording",
     slot: "speak",
     createTrain: false,
   },

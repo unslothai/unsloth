@@ -26,7 +26,7 @@ export function DownloadApprovalDialog() {
   const [choice, setChoice] = useState<Choice>("once");
   const id = useId();
 
-  // Escape or an outside click cancels this once only, so a stray click with the box ticked doesn't block the site for good.
+  // Escape or an outside click cancels once, so a stray click never blocks the site.
   const answer = (allow: boolean, kept = true) => {
     if (!request || useApprovalStore.getState().queue[0] !== request) return;
     setChoice("once");
@@ -55,7 +55,7 @@ export function DownloadApprovalDialog() {
             className="gap-2"
           >
             {(["once", "site", "all"] as const)
-              // Without a web origin (data:, an opaque blob) there's no site to remember.
+              // data: and opaque blobs have no site to remember.
               .filter((option) => option !== "site" || request.origin)
               .map((option) => (
                 <div key={option} className="flex items-center gap-2">

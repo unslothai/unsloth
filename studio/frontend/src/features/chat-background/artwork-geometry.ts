@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 import { type ImageSizing, parsePosition } from "./model.ts";
 
-/** Where CSS paints a no-repeat background of an iw x ih image in a w x h box (CSS px). */
 export function imageBox(
 	w: number,
 	h: number,
@@ -31,7 +30,38 @@ export function imageBox(
 	return { x: ((w - dw) * px) / 100, y: ((h - dh) * py) / 100, w: dw, h: dh };
 }
 
-/** Canvas px per CSS px: a wide blur keeps no fine detail, so it is baked at a lower resolution. */
+// p is 0-1; leading edge = p * (box - drawn * zoom).
+const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+
+export function dragPosition(
+	p: number,
+	delta: number,
+	box: number,
+	drawn: number,
+	zoom: number,
+): number {
+	const span = box - drawn * zoom;
+	return Math.abs(span) < 0.5 ? p : clamp01(p + delta / span);
+}
+
+/** `at` is in box px. */
+export function zoomPosition(
+	p: number,
+	at: number,
+	box: number,
+	drawn: number,
+	from: number,
+	to: number,
+): number {
+	const span = box - drawn * to;
+	if (Math.abs(span) < 0.5 || drawn <= 0) {
+		return p;
+	}
+	const edge = p * (box - drawn * from);
+	const along = (at - edge) / (drawn * from);
+	return clamp01((at - along * drawn * to) / span);
+}
+
 export function bakeScale(blur: number, dpr: number): number {
 	return Math.min(Math.max(dpr, 1), Math.max(0.25, 8 / blur));
 }

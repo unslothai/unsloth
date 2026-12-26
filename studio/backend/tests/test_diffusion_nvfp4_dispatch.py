@@ -344,7 +344,9 @@ def test_the_real_flashinfer_verifies_bit_identical():
 
 
 @pytest.mark.parametrize("m,k,n", CUDA_SHAPES)
-def test_the_cached_dispatch_matches_the_public_api_exactly(m, k, n):
+def test_the_cached_dispatch_matches_the_public_api_exactly(m, k, n, monkeypatch):
+    # Exact-length mode makes both arms use FlashInfer's AutoTuner tactic.
+    monkeypatch.setenv("UNSLOTH_NVFP4_TACTIC_CACHE", "0")
     torch = _cuda_or_skip()
     import flashinfer
 

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Button } from "@/components/ui/button";
+import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 import {
   Dialog,
   DialogContent,
@@ -28,8 +30,8 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { cn } from "@/lib/utils";
 import {
   Alert02Icon,
@@ -83,7 +85,8 @@ import {
 import { isModEnter, modEnterLabel } from "../lib/keyboard-shortcuts";
 import type { ExampleOs } from "./api-example-parts";
 import { buildDecisionCurl } from "./decision-api-snippets";
-import { type LucideIcon, PlayIcon } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 const SHORTCUT = modEnterLabel();
 
@@ -217,16 +220,11 @@ function CopyText({
   text: string;
 }): ReactElement {
   const t = useT();
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyFeedback(1800);
   return (
     <button
       type="button"
-      onClick={async () => {
-        if (await copyToClipboard(text)) {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1800);
-        }
-      }}
+      onClick={() => void copy(text)}
       className="shrink-0 rounded font-sans text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
     >
       {copied ? t("settings.apiKeys.copied") : label}
@@ -1288,9 +1286,9 @@ export function DecisionTryDialog({
                   <PlayIcon strokeWidth={1.75} className="size-4" />
                 )}
                 {t("decisions.run")}
-                <kbd className="rounded-full bg-background/20 px-1.5 py-0.5 font-mono text-ui-10 text-background/90">
+                <ShortcutKbd className="bg-background/20 text-background/90">
                   {SHORTCUT}
-                </kbd>
+                </ShortcutKbd>
               </Button>
             </div>
           </div>

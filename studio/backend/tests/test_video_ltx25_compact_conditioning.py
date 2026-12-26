@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 compact conditioning: the worker sends only valid rows, the server rebuilds the connector inputs, and the
-two-stage render reuses the first call's connector outputs. Every arm is compared bit for bit with the full-width
-path on real (tiny, random) diffusers connectors."""
-
 from __future__ import annotations
 
 import queue
@@ -44,7 +40,7 @@ def _connectors(per_modality: bool, registers: int = 16) -> object:
         audio_connector_num_layers = 1,
         audio_connector_num_learnable_registers = registers,
         per_modality_projections = per_modality,
-        # 2.3 / 2.5 project per modality to these widths; 2.0 projects to the caption width (also 2 x 4).
+        # 2.3 / 2.5 project per modality to these widths; 2.0 uses the caption width.
         video_hidden_dim = 8,
         audio_hidden_dim = 8,
     )
@@ -52,7 +48,7 @@ def _connectors(per_modality: bool, registers: int = 16) -> object:
 
 
 def _packed(valid: list[int], seq_len: int, dtype) -> tuple:
-    """Left-padded packed hidden states whose padded rows are large garbage (what a real encoder leaves there)."""
+    """Padded rows are large garbage, as a real encoder leaves them."""
     g = torch.Generator().manual_seed(1)
     embeds = torch.randn(len(valid), seq_len, CAPTION * LAYERS, generator = g) * 3
     mask = torch.zeros(len(valid), seq_len, dtype = torch.long)
@@ -84,7 +80,7 @@ def test_compact_rows_give_bit_identical_connector_outputs(per_modality, dtype, 
 
 
 def test_shortening_the_sequence_would_not_be_equivalent():
-    """Why the rebuild keeps the full length: the registers fill the tail by absolute position."""
+    """The sequence keeps full length because registers fill the tail by absolute position."""
     conn = _connectors(True)
     embeds, mask = _packed([2], 32, torch.float32)
     with torch.inference_mode():
@@ -94,8 +90,6 @@ def test_shortening_the_sequence_would_not_be_equivalent():
 
 
 class _Model:
-    """Stands in for the Gemma encoder: ``LAYERS`` hidden states of width ``CAPTION``."""
-
     dtype = torch.float32
 
     def __call__(self, input_ids, attention_mask, output_hidden_states, use_cache):
@@ -139,7 +133,6 @@ def _client(seq_len: int, valid) -> object:
     embeds, mask = _packed(valid if isinstance(valid, list) else [valid], seq_len, torch.float32)
 
     def fake_put(msg):
-        # The worker's reply, built with its own compaction helper.
         client.sent.append(msg)
         out = worker.compact_valid_rows(embeds, mask) if msg.get("compact") else embeds.clone()
         client._resp.put({"type": "embeds", "id": msg["id"], "embeds": out, "mask": mask.clone()})
@@ -157,8 +150,6 @@ def _delta(before: dict) -> dict:
 
 
 class _Pipe:
-    """The two calls diffusers' LTX-2 pipelines make per stage: ``encode_prompt`` then ``self.connectors``."""
-
     def __init__(self, conn):
         self._execution_device = torch.device("cpu")
         self.transformer = SimpleNamespace(dtype = torch.float32)
@@ -201,7 +192,6 @@ def _two_stage(
     with torch.inference_mode(), MS.encode_once(pipe), v25.reuse_connector_outputs(pipe):
         first = pipe(guidance)
         second = pipe(guidance)
-    # Everything it replaced is back.
     assert "forward" not in conn.__dict__ and pipe.encode_prompt.__name__ == "encode_prompt"
     return first, second, _delta(before), client
 
@@ -212,11 +202,9 @@ def test_two_stage_reuses_connectors_and_matches_the_old_path(monkeypatch):
     for ref, got in ((old_first, new_first), (old_second, new_second), (old_first, new_second)):
         for a, b in zip(ref, got):
             assert torch.equal(a, b)
-    # Kill switch: the old path exactly (full-width transport, a connector run per stage, no counters).
     assert old_stats["full_encodes"] == 1 and old_stats["compact_encodes"] == 0
     assert old_stats["connector_runs"] == 0 and old_stats["connector_reuses"] == 0
     assert all(not m["compact"] for m in old_client.sent)
-    # New path engaged: one compact encode, one connector run, one reuse, ~valid/seq_len of the bytes.
     assert new_stats["compact_encodes"] == 1 and new_stats["full_encodes"] == 0
     assert new_stats["connector_runs"] == 1 and new_stats["connector_reuses"] == 1
     assert new_stats["upload_bytes"] < old_stats["upload_bytes"] / 4
@@ -264,7 +252,7 @@ def test_cache_key_separates_the_transport_forms(monkeypatch):
 
 
 def test_reuse_survives_an_offload_reset_between_the_calls(monkeypatch):
-    """diffusers' end-of-call offload reset re-installs the hooks: a new ``forward`` on the module."""
+    """diffusers' end-of-call offload reset installs a new forward on the module."""
     monkeypatch.setenv(v25.COMPACT_CONDITIONING_ENV, "1")
     conn = _connectors(True)
     pipe = _Pipe(conn)
@@ -285,8 +273,7 @@ def test_reuse_survives_an_offload_reset_between_the_calls(monkeypatch):
 
 @pytest.mark.parametrize("guidance", [False, True])
 def test_batched_prompts_with_several_videos_keep_the_full_width(monkeypatch, guidance):
-    """diffusers repeats the embeds per prompt but the mask per batch there, so padded rows can reach the connectors:
-    the compact transport steps aside and the outputs stay those of the old path."""
+    """diffusers repeats embeds per prompt but the mask per batch, so padded rows can leak."""
     outs, stats = [], []
     for mode in ("0", "1"):
         monkeypatch.setenv(v25.COMPACT_CONDITIONING_ENV, mode)
@@ -298,3 +285,116 @@ def test_batched_prompts_with_several_videos_keep_the_full_width(monkeypatch, gu
         stats.append(_delta(before))
     assert all(torch.equal(a, b) for a, b in zip(*outs))
     assert stats[1]["full_encodes"] >= 1 and stats[1]["compact_encodes"] == 0
+
+
+class _KeepingPipe(_Pipe):
+    def __call__(self, *a, **k):
+        seen = []
+        encode = self.encode_prompt
+
+        def spy(**kw):
+            out = encode(**kw)
+            seen.append(out[0])
+            return out
+
+        self.encode_prompt = spy
+        try:
+            out = super().__call__(*a, **k)
+        finally:
+            self.encode_prompt = encode
+        self.kept.extend(seen)
+        return out
+
+
+def _two_stage_kept(monkeypatch, release: str):
+    monkeypatch.setenv(v25.COMPACT_CONDITIONING_ENV, "1")
+    monkeypatch.setenv(v25.RELEASE_PROMPT_ROWS_ENV, release)
+    pipe = _KeepingPipe(_connectors(True))
+    pipe.kept = []
+    v25.install_remote_encode_prompt(pipe, _client(32, 5))
+    before = _stats()
+    with torch.inference_mode(), MS.encode_once(pipe), v25.reuse_connector_outputs(pipe):
+        first = pipe()
+        memo = dict(pipe.__dict__[MS.ENCODE_ONCE_MEMO_ATTR])
+        second = pipe()
+    assert MS.ENCODE_ONCE_MEMO_ATTR not in pipe.__dict__
+    (memo_rows,) = [v[0] for v in memo.values()]
+    return first, second, pipe.kept, memo_rows, _delta(before)
+
+
+def test_both_prompt_copies_are_released_once_the_connector_outputs_are_cached(monkeypatch):
+    kept_first, kept_second, kept_rows, kept_memo, kept_stats = _two_stage_kept(monkeypatch, "0")
+    first, second, rows, memo_rows, stats = _two_stage_kept(monkeypatch, "1")
+    for ref, got in ((kept_first, first), (kept_second, second), (first, second)):
+        assert all(torch.equal(a, b) for a, b in zip(ref, got))
+    # Storage is freed; dtype and shape are kept.
+    assert rows[1] is memo_rows and rows[0] is not memo_rows
+    size = memo_rows.numel() * memo_rows.element_size()
+    for t in (rows[0], memo_rows):
+        assert t.untyped_storage().nbytes() == 0
+        assert t.dtype == kept_memo.dtype and t.shape == kept_memo.shape
+    assert stats["released_rows_bytes"] == 2 * size
+    assert stats["connector_runs"] == 1 and stats["connector_reuses"] == 1
+    assert all(t.untyped_storage().nbytes() == size for t in (kept_rows[0], kept_memo))
+    assert kept_stats["released_rows_bytes"] == 0
+
+
+def test_a_connector_call_that_would_read_released_rows_fails_loudly(monkeypatch):
+    monkeypatch.setenv(v25.COMPACT_CONDITIONING_ENV, "1")
+    monkeypatch.delenv(v25.RELEASE_PROMPT_ROWS_ENV, raising = False)
+    pipe = _Pipe(_connectors(True))
+    v25.install_remote_encode_prompt(pipe, _client(32, 5))
+    with torch.inference_mode(), MS.encode_once(pipe), v25.reuse_connector_outputs(pipe):
+        pipe()
+        pe, pm, _, _ = pipe.encode_prompt(
+            prompt = "a fox",
+            negative_prompt = "blurry",
+            do_classifier_free_guidance = False,
+            num_videos_per_prompt = 1,
+            prompt_embeds = None,
+            negative_prompt_embeds = None,
+            prompt_attention_mask = None,
+            negative_prompt_attention_mask = None,
+            max_sequence_length = 32,
+            device = pipe._execution_device,
+        )
+        with pytest.raises(RuntimeError, match = "released"):
+            pipe.connectors(pe, pm, padding_side = "right")
+
+
+def test_cfg_concatenation_keeps_the_prompt_rows(monkeypatch):
+    monkeypatch.setenv(v25.COMPACT_CONDITIONING_ENV, "1")
+    monkeypatch.delenv(v25.RELEASE_PROMPT_ROWS_ENV, raising = False)
+    _, _, stats, _ = _two_stage(monkeypatch, "1", guidance = True)
+    assert stats["released_rows_bytes"] == 0
+
+
+def test_rows_another_tensor_shares_are_kept(monkeypatch):
+    """A detach() alias shares storage, so releasing it would empty the alias."""
+    monkeypatch.setenv(v25.COMPACT_CONDITIONING_ENV, "1")
+    monkeypatch.delenv(v25.RELEASE_PROMPT_ROWS_ENV, raising = False)
+    pipe = _KeepingPipe(_connectors(True))
+    pipe.kept = []
+    v25.install_remote_encode_prompt(pipe, _client(32, 5))
+    encode = pipe.encode_prompt
+    aliases = []
+
+    def aliasing(**kw):
+        out = encode(**kw)
+        if not aliases:
+            aliases.append(out[0].detach())
+        return out
+
+    pipe.encode_prompt = aliasing
+    before = _stats()
+    with torch.inference_mode(), MS.encode_once(pipe), v25.reuse_connector_outputs(pipe):
+        first = pipe()
+        memo = dict(pipe.__dict__[MS.ENCODE_ONCE_MEMO_ATTR])
+        second = pipe()
+    (memo_rows,) = [v[0] for v in memo.values()]
+    size = memo_rows.numel() * memo_rows.element_size()
+    alias = aliases[0]
+    assert alias.untyped_storage().nbytes() == size and torch.equal(alias, pipe.kept[0])
+    assert memo_rows.untyped_storage().nbytes() == 0
+    assert _delta(before)["released_rows_bytes"] == size
+    assert all(torch.equal(a, b) for a, b in zip(first, second))

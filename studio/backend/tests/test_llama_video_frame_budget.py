@@ -31,6 +31,15 @@ from test_mmproj_placement_policy import _backend, _launch, _write_gguf  # noqa:
 
 _HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
 needs_ffmpeg = pytest.mark.skipif(not _HAS_FFMPEG, reason = "ffmpeg and ffprobe are not on PATH")
+
+
+@pytest.fixture(autouse = True)
+def _fresh_shrink_cache():
+    llama_video_input._SHRUNK_CACHE.clear()
+    yield
+    llama_video_input._SHRUNK_CACHE.clear()
+
+
 _CAP = 64 * 1024 * 1024
 
 
@@ -197,8 +206,7 @@ def test_a_build_without_the_timestamp_flag_is_not_sent_it(tmp_path, monkeypatch
 
 
 def test_the_timestamp_lands_on_every_other_frame():
-    """llama-server labels frame k when k / fps * 1000 reaches a threshold that grows by
-    the interval per label. Even frames only keeps Qwen-VL's frame pairs whole."""
+    """Even frames only keeps Qwen-VL's frame pairs whole."""
     caps = {"supports_video_fps": True, "supports_video_timestamp_interval": True}
     for fps in ("1", "2", "3", "4", "0.5", "7"):
         flags = _video_fps_flags(caps, env = {}, extra_args = ["--video-fps", fps])
@@ -311,6 +319,55 @@ def test_a_720p_clip_is_shrunk_to_the_frame_budget(tmp_path):
 
 
 @needs_ffmpeg
+def test_a_replayed_clip_is_shrunk_once_and_byte_identical(tmp_path, monkeypatch):
+    clip = _clip(tmp_path, "wide.mp4", "1280x720")
+    first = shrink_video_for_llama(clip, _CAP)
+    assert first != clip
+    llama_video_input._SHRUNK_CACHE.clear()
+    assert shrink_video_for_llama(clip, _CAP) == first
+
+    def no_ffmpeg(*_args, **_kwargs):
+        raise AssertionError("a replayed clip must not be transcoded again")
+
+    monkeypatch.setattr(llama_video_input, "_run", no_ffmpeg)
+    assert shrink_video_for_llama(clip, _CAP) == first
+    with pytest.raises(AssertionError, match = "transcoded again"):
+        shrink_video_for_llama(clip, _CAP, sampled_fps = 8.0)
+
+
+@needs_ffmpeg
+def test_the_decoded_upload_is_freed_before_the_encode(tmp_path, monkeypatch):
+    import tracemalloc
+
+    path = tmp_path / "heavy.mkv"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-loglevel", "error", "-y"]
+        + ["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-t", "3"]
+        + ["-c:v", "mpeg4", "-q:v", "1", str(path)],
+        check = True,
+    )
+    raw_len = path.stat().st_size
+    clip = base64.b64encode(path.read_bytes()).decode()
+    real_run = llama_video_input._run
+    held = []
+
+    def run(argv, *args, **kwargs):
+        if "matroska" in argv:
+            held.append(tracemalloc.get_traced_memory()[0])
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(llama_video_input, "_run", run)
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        assert shrink_video_for_llama(clip, _CAP) != clip
+    finally:
+        tracemalloc.stop()
+    assert len(held) == 1
+    assert held[0] - before < raw_len // 2, (held[0] - before, raw_len)
+
+
+@needs_ffmpeg
 def test_a_rotated_phone_clip_comes_out_upright(tmp_path):
     clip = _clip(tmp_path, "portrait.mp4", "1280x720", rotation = 90)
     assert _probe(tmp_path, clip)["rotation"] != 0
@@ -326,6 +383,40 @@ def test_a_clip_already_within_the_budget_is_forwarded_untouched(tmp_path):
     clip = _clip(tmp_path, "small.mp4", "640x360")
 
     assert shrink_video_for_llama(clip, _CAP) is clip
+
+
+@needs_ffmpeg
+def test_a_small_frame_clip_over_the_forward_budget_is_transcoded(tmp_path):
+    clip = _clip(tmp_path, "heavy.mp4", "640x360", rate = 30, seconds = 2)
+    raw_bytes = len(base64.b64decode(clip))
+
+    shrunk = shrink_video_for_llama(clip, raw_bytes - 1)
+
+    assert shrunk is not clip
+    assert len(base64.b64decode(shrunk)) < raw_bytes
+    info = _probe(tmp_path, shrunk)
+    assert (info["width"], info["height"]) == (640, 360)
+
+
+@needs_ffmpeg
+def test_a_low_rate_small_frame_clip_over_the_budget_is_transcoded_without_filters(tmp_path):
+    # Lossless, so the mpeg4 re-encode has room to come in under the source size.
+    path = tmp_path / "slow.mkv"
+    subprocess.run(
+        [
+            *("ffmpeg", "-nostdin", "-loglevel", "error", "-y"),
+            *("-f", "lavfi", "-i", "testsrc2=size=640x360:rate=2", "-t", "3"),
+            *("-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p", str(path)),
+        ],
+        check = True,
+    )
+    clip = base64.b64encode(path.read_bytes()).decode("ascii")
+    raw_bytes = len(base64.b64decode(clip))
+
+    shrunk = shrink_video_for_llama(clip, raw_bytes - 1)
+
+    assert shrunk is not clip
+    assert len(base64.b64decode(shrunk)) < raw_bytes
 
 
 @needs_ffmpeg

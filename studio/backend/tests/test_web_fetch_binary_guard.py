@@ -8,8 +8,10 @@ from __future__ import annotations
 import codecs
 import random
 import sys
+import threading
 import time
 import tracemalloc
+from collections import OrderedDict
 from email.message import Message
 from pathlib import Path
 
@@ -20,6 +22,11 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 from core.inference import tools
+
+
+@pytest.fixture(autouse = True)
+def _no_kept_pdf_texts(monkeypatch):
+    monkeypatch.setattr(tools, "_WEB_PDF_TEXTS", OrderedDict(), raising = False)
 
 
 class _FakeResp:
@@ -218,17 +225,186 @@ def test_pdf_page_cap_does_not_claim_later_pages_are_textless(monkeypatch):
     )
 
 
-def test_pdf_result_discarded_after_fetch_deadline(monkeypatch):
+def test_pdf_read_after_fetch_deadline_times_out_and_the_retry_works(monkeypatch):
     clock = {"time": 1000.0}
     monkeypatch.setattr(tools.time, "monotonic", lambda: clock["time"])
 
-    def slow_extract(data):
+    def slow_extract(data, *_):
         clock["time"] += 10.0
         return "late PDF text"
 
     monkeypatch.setattr(tools, "_extract_pdf_text", slow_extract)
-    out = _fetch_with(monkeypatch, _pdf_bytes("Readable text"), "application/pdf")
-    assert out == "Failed to fetch URL: timed out."
+    body = _pdf_bytes("Readable text")
+    out = [_fetch_with(monkeypatch, body, "application/pdf") for _ in range(2)]
+    assert out == ["Failed to fetch URL: timed out.", "late PDF text"]
+
+
+def test_pdf_read_queued_behind_indexing_stops_on_cancel(monkeypatch):
+    from core.rag.parsers import MUPDF_LOCK
+
+    body = _pdf_bytes("Readable text")
+    monkeypatch.setattr(
+        tools, "_validate_and_resolve_host", lambda host, port: (True, "", ["93.184.216.34"])
+    )
+    monkeypatch.setattr(
+        tools.urllib.request,
+        "build_opener",
+        lambda *a, **k: _FakeOpener(_FakeResp(body, "application/pdf")),
+    )
+    monkeypatch.setattr(tools, "_extract_pdf_text", lambda data: pytest.fail("read while locked"))
+    held, release = threading.Event(), threading.Event()
+
+    def indexing():
+        with MUPDF_LOCK:
+            held.set()
+            release.wait(10)
+
+    holder = threading.Thread(target = indexing)
+    holder.start()
+    held.wait(5)
+    cancel = threading.Event()
+    threading.Timer(0.3, cancel.set).start()
+    started = time.monotonic()
+    try:
+        out = tools._fetch_page_text("https://example.com/a.pdf", timeout = 5, cancel_event = cancel)
+    finally:
+        release.set()
+        holder.join()
+    assert out == "Failed to fetch URL: cancelled."
+    assert time.monotonic() - started < 3
+
+
+def _count_pdf_parses(monkeypatch) -> list[bytes]:
+    parsed: list[bytes] = []
+    extract = tools._extract_pdf_text
+
+    def counted(data, *args):
+        parsed.append(data)
+        return extract(data, *args)
+
+    monkeypatch.setattr(tools, "_extract_pdf_text", counted)
+    return parsed
+
+
+def _serve(monkeypatch, body: bytes) -> list[str]:
+    requests: list[str] = []
+
+    class Opener:
+        def open(
+            self,
+            req,
+            timeout = None,
+        ):
+            requests.append(req.full_url)
+            return _FakeResp(body, "application/pdf")
+
+    monkeypatch.setattr(
+        tools, "_validate_and_resolve_host", lambda host, port: (True, "", ["93.184.216.34"])
+    )
+    monkeypatch.setattr(tools.urllib.request, "build_opener", lambda *a, **k: Opener())
+    return requests
+
+
+_PDF_URL = "https://example.com/a.pdf"
+
+
+def test_pdf_read_in_parts_is_downloaded_each_time_but_parsed_once(monkeypatch):
+    body = _pdf_bytes(*(f"Page marker {n}. " + "word " * 300 for n in range(6)))
+    whole = tools._extract_pdf_text(body, tools._MAX_FETCH_BYTES)
+    parsed = _count_pdf_parses(monkeypatch)
+    requests = _serve(monkeypatch, body)
+    starts = range(0, len(whole), 2000)
+    parts = [tools._fetch_page_text(_PDF_URL, max_chars = 2000, start = s) for s in starts]
+    monkeypatch.setattr(tools, "_kept_web_pdf_text", lambda key, text = None: None, raising = False)
+    fresh = [tools._fetch_page_text(_PDF_URL, max_chars = 2000, start = s) for s in starts]
+    assert len(parts) > 2 and parts == fresh
+    assert len(requests) == 2 * len(parts)
+    assert len(parsed) == 1 + len(fresh)
+
+
+def test_changed_pdf_at_the_same_address_is_parsed_again(monkeypatch):
+    parsed = _count_pdf_parses(monkeypatch)
+    for text in ("First edition", "Second edition"):
+        _serve(monkeypatch, _pdf_bytes(text))
+        assert text in tools._fetch_page_text(_PDF_URL)
+    assert len(parsed) == 2
+
+
+def test_failed_pdf_parse_is_not_kept(monkeypatch):
+    extract = tools._extract_pdf_text
+    _serve(monkeypatch, _pdf_bytes("Readable text"))
+
+    def failing(*_):
+        raise RuntimeError("out of memory")
+
+    monkeypatch.setattr(tools, "_extract_pdf_text", failing)
+    assert tools._fetch_page_text(_PDF_URL) == "(PDF content could not be read as text)"
+    monkeypatch.setattr(tools, "_extract_pdf_text", extract)
+    assert "Readable text" in tools._fetch_page_text(_PDF_URL)
+
+
+def test_kept_pdf_text_does_not_skip_the_address_checks(monkeypatch):
+    requests = _serve(monkeypatch, _pdf_bytes("Readable text"))
+    assert "Readable text" in tools._fetch_page_text(_PDF_URL)
+    policy = {"allowedDomains": [], "blockedDomains": ["example.com"]}
+    assert "Readable text" not in tools._fetch_page_text(_PDF_URL, website_policy = policy)
+    monkeypatch.setattr(
+        tools, "_validate_and_resolve_host", lambda host, port: (False, "Blocked: private.", [])
+    )
+    assert tools._fetch_page_text(_PDF_URL) == "Blocked: private."
+    assert len(requests) == 1
+
+
+def test_two_reads_of_one_pdf_at_once_parse_it_once(monkeypatch):
+    from core.rag.parsers import MUPDF_LOCK
+
+    parsed = _count_pdf_parses(monkeypatch)
+    requests = _serve(monkeypatch, _pdf_bytes("Readable text"))
+    out: list[str] = []
+    readers = [
+        threading.Thread(target = lambda: out.append(tools._fetch_page_text(_PDF_URL)))
+        for _ in range(3)
+    ]
+    with MUPDF_LOCK:
+        for reader in readers:
+            reader.start()
+        give_up = time.monotonic() + 10
+        while len(requests) < 3 and time.monotonic() < give_up:
+            time.sleep(0.01)
+        time.sleep(0.1)
+    for reader in readers:
+        reader.join(20)
+    assert len(out) == 3 and all("Readable text" in text for text in out)
+    assert len(parsed) == 1
+
+
+def test_kept_pdf_text_does_not_wait_for_indexing(monkeypatch):
+    from core.rag.parsers import MUPDF_LOCK
+
+    _serve(monkeypatch, _pdf_bytes("Readable text"))
+    first = tools._fetch_page_text(_PDF_URL)
+    out: list[str] = []
+    cancel = threading.Event()
+    reader = threading.Thread(
+        target = lambda: out.append(tools._fetch_page_text(_PDF_URL, cancel_event = cancel))
+    )
+    with MUPDF_LOCK:
+        reader.start()
+        reader.join(5)
+        cancel.set()
+        reader.join(5)
+    assert out == [first]
+
+
+def test_only_the_last_few_pdf_texts_are_kept(monkeypatch):
+    monkeypatch.setattr(tools, "_WEB_PDF_TEXTS_MAX", 2, raising = False)
+    monkeypatch.setattr(tools, "_extract_pdf_text", lambda data, *_: parsed.append(data) or "text")
+    parsed: list[bytes] = []
+    a, b, c = (b"%PDF-1.7 " + name for name in (b"a", b"b", b"c"))
+    for body in (a, b, a, c, a, b):
+        _serve(monkeypatch, body)
+        assert tools._fetch_page_text(_PDF_URL) == "text"
+    assert parsed == [a, b, c, b]
 
 
 def test_text_octet_stream_kept_after_sniffing(monkeypatch):
@@ -524,6 +700,193 @@ def test_large_head_token_keeps_article(monkeypatch, opening, closing):
     assert "Long token article marker" in _fetch_with(monkeypatch, html, "text/html")
 
 
+_MENU = b'<li><a href="/api/item">Menu entry</a></li>\n'
+_LINES = b"<p>line</p>" * (1024 * 1024)
+
+
+def _menu_page(content: bytes) -> bytes:
+    menu = _MENU * (700 * 1024 // len(_MENU))
+    return (
+        b"<html><head><title>t</title></head><body><nav><ul>"
+        + menu
+        + b"</ul></nav>"
+        + content
+        + b"</body></html>"
+    )
+
+
+def _read_html(resp, cancel_event = None):
+    return tools._read_capped_body(
+        resp,
+        tools._MAX_HTML_FETCH_BYTES,
+        timeout = 5,
+        deadline = None,
+        cancel_event = cancel_event,
+        body_window = tools._MAX_FETCH_BYTES,
+    )
+
+
+def _first_window(body: bytes) -> bytes:
+    return body[: body.index(b"</head>") + tools._MAX_FETCH_BYTES]
+
+
+@pytest.mark.parametrize("tag", [b"main", b"article"])
+def test_page_text_after_a_large_menu_is_read(monkeypatch, tag):
+    html = _menu_page(b"<%b><h1>Dense layer</h1><p>BODY-MARK takes units.</p></%b>" % (tag, tag))
+    assert "BODY-MARK takes units." in _fetch_with(monkeypatch, html, "text/html")
+
+
+def test_page_text_after_a_large_menu_gets_a_full_window():
+    body = _menu_page(b"<main><h1>Start</h1>" + _LINES + b"</main>")
+    resp = _FakeResp(body, "text/html")
+    error, read = _read_html(resp)
+    window_end = body.index(b"<main>") + tools._MAX_FETCH_BYTES
+    assert error is None
+    assert window_end <= resp._pos < window_end + 2 * 65536
+    assert read == body[: resp._pos]
+
+
+def test_page_text_inside_the_window_reads_no_further():
+    body = b"<html><head><title>t</title></head><body><main><h1>Start</h1>" + _LINES + b"</main>"
+    resp = _FakeResp(body, "text/html")
+    assert _read_html(resp) == (None, _first_window(body))
+    assert resp._pos == len(_first_window(body))
+
+
+def test_page_without_a_content_start_keeps_the_first_window():
+    body = b"<html><head><title>t</title></head><body>" + _LINES + b"</body></html>"
+    assert _read_html(_FakeResp(body, "text/html")) == (None, _first_window(body))
+
+
+def test_failed_read_past_the_window_keeps_the_first_window():
+    body = b"<html><head><title>t</title></head><body>" + _LINES + b"</body></html>"
+    resp = _FakeResp(body, "text/html")
+    read = resp.read
+
+    def stalling_read(n = None):
+        if resp._pos > 1024 * 1024:
+            raise TimeoutError("timed out")
+        return read(n)
+
+    resp.read = stalling_read
+    assert _read_html(resp) == (None, _first_window(body))
+
+
+def test_failed_read_after_a_late_content_start_keeps_the_first_window():
+    body = _menu_page(b"<main><h1>Start</h1>" + _LINES + b"</main>")
+    resp = _FakeResp(body, "text/html")
+    read = resp.read
+
+    def stalling_read(n = None):
+        if resp._pos > body.index(b"<main>") + 65536:
+            raise TimeoutError("timed out")
+        return read(n)
+
+    resp.read = stalling_read
+    assert _read_html(resp) == (None, _first_window(body))
+
+
+def test_read_past_the_window_stops_when_cancelled():
+    cancel = threading.Event()
+    resp = _FakeResp(_menu_page(_LINES), "text/html")
+    read = resp.read
+
+    def cancelling_read(n = None):
+        if resp._pos > 1024 * 1024:
+            cancel.set()
+        return read(n)
+
+    resp.read = cancelling_read
+    assert _read_html(resp, cancel) == ("Failed to fetch URL: cancelled.", b"")
+
+
+def _main_menu_page(content: bytes) -> bytes:
+    menu = _MENU * (510 * 1024 // len(_MENU))
+    return (
+        b"<html><head><title>t</title></head><body><main><nav><ul>"
+        + menu
+        + b"</ul></nav>"
+        + content
+        + b"</main></body></html>"
+    )
+
+
+def test_page_text_after_a_large_menu_inside_main_is_read(monkeypatch):
+    steps = b"".join(b'<p data-pad="%b">Step %d.</p>' % (b"x" * 4096, n) for n in range(10))
+    html = _main_menu_page(
+        b"<article><h1>Install</h1>" + steps + b"<p>BODY-MARK last step.</p></article>"
+    )
+    assert "BODY-MARK last step." in _fetch_with(monkeypatch, html, "text/html")
+
+
+def test_heading_past_the_window_gets_a_full_window():
+    body = (
+        b"<html><head><title>t</title></head><body><nav>"
+        + b"x" * (100 * 1024)
+        + b"</nav><main><script>"
+        + b"x" * (450 * 1024)
+        + b"</script><h1>Start</h1>"
+        + _LINES
+        + b"</main>"
+    )
+    resp = _FakeResp(body, "text/html")
+    error, read = _read_html(resp)
+    window_end = body.index(b"<h1>") + tools._MAX_FETCH_BYTES
+    assert error is None
+    assert window_end <= resp._pos < window_end + 2 * 65536
+    assert read == body[: resp._pos]
+
+
+def test_repeated_articles_keep_the_first_window():
+    body = (
+        b"<html><head><title>t</title></head><body><main>"
+        + b"<article><p>post</p></article>" * (100 * 1024)
+        + b"</main>"
+    )
+    resp = _FakeResp(body, "text/html")
+    assert _read_html(resp) == (None, _first_window(body))
+    assert resp._pos == len(_first_window(body))
+
+
+def test_failed_read_past_a_late_heading_keeps_the_first_window():
+    body = _main_menu_page(b"<article><h1>Start</h1>" + _LINES + b"</article>")
+    resp = _FakeResp(body, "text/html")
+    read = resp.read
+
+    def stalling_read(n = None):
+        if resp._pos > len(_first_window(body)):
+            raise TimeoutError("timed out")
+        return read(n)
+
+    resp.read = stalling_read
+    assert _read_html(resp) == (None, _first_window(body))
+
+
+def test_failed_read_past_a_later_heading_keeps_the_main_window():
+    body = _menu_page(
+        b"<main><p>BODY-MARK install steps.</p>"
+        + b"<p>x</p>" * (300 * 1024 // 8)
+        + b"<h1>Late</h1>"
+        + _LINES
+        + b"</main>"
+    )
+    resp = _FakeResp(body, "text/html")
+    read = resp.read
+    window_end = body.index(b"<main>") + tools._MAX_FETCH_BYTES
+
+    def stalling_read(n = None):
+        if resp._pos > window_end + 65536:
+            raise TimeoutError("timed out")
+        return read(n)
+
+    resp.read = stalling_read
+    error, read_body = _read_html(resp)
+    assert error is None
+    assert b"BODY-MARK install steps." in read_body
+    assert window_end <= len(read_body) <= window_end + 65536
+    assert read_body == body[: len(read_body)]
+
+
 @pytest.mark.parametrize(
     "content_type,body",
     [
@@ -543,9 +906,15 @@ def test_large_head_token_keeps_article(monkeypatch, opening, closing):
             + b"x" * (4 * 1024 * 1024)
             + b"</script></html>",
         ),
+        (
+            "text/html",
+            b"<html><head><title>t</title></head><body><p>Harbor ferry adds night service</p>"
+            + b"<p>log line</p>" * (512 * 1024)
+            + b"</body></html>",
+        ),
         ("text/plain", b"Harbor ferry adds night service\n" + b"log line\n" * (512 * 1024)),
     ],
-    ids = ["html", "html-without-body-tag", "text"],
+    ids = ["html", "html-without-body-tag", "html-without-content-start", "text"],
 )
 def test_large_page_on_a_slow_link_still_returns_its_start(monkeypatch, content_type, body):
     clock = {"time": 1000.0}

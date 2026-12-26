@@ -193,10 +193,7 @@ test("the composer always shows attachments as cards", () => {
   assert.doesNotMatch(ATTACHMENT, /customization\.composerAttachments/);
 });
 
-// assistant-ui keys composer attachments by index, so removing the first remounted every card after
-// it (each card is keyed by its attachment id), and each remount blanked its preview and decoded the
-// image again. The list is keyed and scoped by id instead; an index scope would also throw for a
-// moved card, whose new index applies a step after the list re-renders.
+// assistant-ui keys composer attachments by index, which remounts cards on removal; use ids.
 test("composer attachment cards are keyed and scoped by attachment id", async () => {
   const list = ATTACHMENT.slice(
     ATTACHMENT.indexOf("const ComposerAttachmentCardList: FC"),
@@ -211,6 +208,31 @@ test("composer attachment cards are keyed and scoped by attachment id", async ()
   );
   assert.match(scopes, /query: \{ type: "id", id \}/);
   assert.match(scopes, /aui\.composer\(\)\.attachment\(\{ id \}\)/);
+});
+
+test("a custom OpenAI-compatible connection is sent video like an image", async () => {
+  const base = {
+    checkpoint: "external::conn::vision-model",
+    modelLabel: "vision-model",
+    activeModel: undefined,
+    audio: false,
+    video: true,
+  };
+  assert.equal(
+    attachedMediaUnavailableReason({ ...base, externalTakesVideo: true }),
+    null,
+  );
+  assert.match(
+    attachedMediaUnavailableReason(base) ?? "",
+    /^vision-model cannot accept video\./,
+  );
+  const adapter = await readSrcAsync("features/chat/api/chat-adapter.ts");
+  const start = adapter.indexOf("model: externalSelection.modelId,");
+  const external = adapter.slice(
+    start,
+    adapter.indexOf("...externalReasoningFields,", start),
+  );
+  assert.match(external, /video_base64: findLatestUserVideoBase64\(currentTurnMessages\)/);
 });
 
 test("audio or video attached before a model loaded is checked when sent", () => {
@@ -261,6 +283,11 @@ test("audio or video attached before a model loaded is checked when sent", () =>
     }),
     null,
   );
+  const two = { ...base, audio: true, audioCount: 2, video: false };
+  const omni = { activeModel: { hasAudioInput: true, isMlx: true, chatAudio: true } };
+  assert.equal(attachedMediaUnavailableReason({ ...two, ...omni }), null);
+  const mono = { activeModel: { ...omni.activeModel, chatAudio: false } };
+  assert.match(attachedMediaUnavailableReason({ ...two, ...mono }) ?? "", /takes one audio/);
   assert.equal(
     attachedMediaUnavailableReason({
       ...base,
@@ -322,6 +349,8 @@ test("audio caps cover a message's clips together", () => {
     new RegExp(`Up to ${MAX_AUDIO_FILES} audio files`),
   );
   assert.equal(maxAudioFilesFor({ isMlx: true }), 1);
+  assert.equal(maxAudioFilesFor({ isMlx: true, chatAudio: true }), MAX_AUDIO_FILES);
+  assert.equal(maxAudioFilesFor({ isMlx: true, chatAudio: true, speaks: true }), 1);
   assert.equal(maxAudioFilesFor(undefined), MAX_AUDIO_FILES);
   assert.match(
     getAudioAddError(1, 0, 1, maxAudioFilesFor({ isMlx: true })) ?? "",
@@ -357,7 +386,7 @@ test("every attachment opens in the Library's viewer, from the composer and from
   assert.match(viewer, /const DocumentDialog[\s\S]*?<AttachmentViewer\n/);
   assert.match(viewer, /export const AttachmentViewer[\s\S]*?<MediaViewer\n/);
   assert.doesNotMatch(preview, /<DialogContent/);
-  assert.match(viewer, /load && !redactFromReload/);
+  assert.match(viewer, /asFile && !redactFromReload/);
   assert.match(viewer, /startLibraryChat\(navigate, \{ files: \[file\] \}\)/);
   assert.match(preview, /<ArtifactHtmlFrame code=\{preview\.text\}/);
 });
@@ -387,7 +416,7 @@ test("an image card in the composer shares the file card border but has no fill"
   );
   assert.match(
     card,
-    /<CardImageOrBody name=\{name\} kind=\{kind\} src=\{src\} onRatio=\{setRatio\} \/>/,
+    /<CardImageOrBody name=\{name\} kind=\{kind\} src=\{src\} onRatio=\{setRatio\} busy=\{reading\} failed=\{failed\} \/>/,
   );
 });
 
@@ -420,8 +449,11 @@ test("a sent text file downloads whole, not the capped preview", async () => {
   const preview = await readSrcAsync(
     "components/assistant-ui/attachment-preview.tsx",
   );
-  assert.match(preview, /new Blob\(\[attachmentBodyText\(sentText\)\]/);
-  assert.doesNotMatch(preview, /new Blob\(\[ready\.text\]/);
+  const sent = await readSrcAsync(
+    "components/assistant-ui/sent-attachment-file.ts",
+  );
+  assert.match(preview, /asFile = \(\) => Promise\.resolve\(source\.file \?\? sentText\(source\)\)/);
+  assert.match(sent, /new File\(\[attachmentBodyText\(source\.text \?\? ""\)\]/);
 });
 
 test("a composer clip reads as a video, not by its .mp4 name as audio", () => {
@@ -444,7 +476,7 @@ test("a sent document shown from its stored text downloads and chats as a .txt",
   );
   assert.match(
     dialog,
-    /downloadFile\(blob, name, contentType \|\| undefined\)/,
+    /new File\(\[blob\], name, \{ type: contentType \|\| blob\.type \}\)/,
   );
 });
 

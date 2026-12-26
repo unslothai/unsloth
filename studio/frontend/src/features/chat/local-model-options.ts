@@ -3,8 +3,9 @@
 
 import type { LocalModelInfo } from "@/features/hub";
 import type { LoraModelOption } from "@/features/model-picker";
+import { isDiffusionTask } from "@/features/model-picker/components/model-selector/model-capabilities";
 
-/** Same set as `PICKER_LOCAL_SOURCES`. Ollama ids are resolved to a `.gguf` link by /load. */
+/** Same set as PICKER_LOCAL_SOURCES. */
 const CHAT_LOCAL_SOURCES: ReadonlySet<LocalModelInfo["source"]> = new Set([
   "lmstudio",
   "omlx",
@@ -31,27 +32,36 @@ function baseModelLabel(source: LocalModelInfo["source"]): string {
   }
 }
 
-/** One option per `id`: GGUF and safetensors in one dir would otherwise collide on React keys. */
 export function chatLocalModelOptions(
   rows: readonly LocalModelInfo[],
 ): LoraModelOption[] {
   const options: LoraModelOption[] = [];
   const seen = new Set<string>();
   for (const model of rows) {
-    if (!CHAT_LOCAL_SOURCES.has(model.source) || seen.has(model.id)) {
+    if (
+      model.partial ||
+      !CHAT_LOCAL_SOURCES.has(model.source) ||
+      seen.has(model.id) ||
+      isDiffusionTask(model.task)
+    ) {
       continue;
     }
     seen.add(model.id);
+    // An Ollama tag is one GGUF file unless MLX format.
     const isDirectGguf =
-      model.source === "ollama" || model.path.toLowerCase().endsWith(".gguf");
+      (model.source === "ollama" && model.model_format !== "safetensors") ||
+      model.path.toLowerCase().endsWith(".gguf");
     options.push({
       id: model.id,
       name: model.display_name,
       baseModel: baseModelLabel(model.source),
       updatedAt: model.updated_at ?? undefined,
       source: "local" as const,
-      isGguf: isDirectGguf ? true : undefined,
+      isGguf: isDirectGguf || model.model_format === "gguf" ? true : undefined,
+      ...(model.is_strata_ple && { isStrataPle: true }),
       isDirectGguf: isDirectGguf ? true : undefined,
+      localSource: model.source,
+      audioType: model.audio_type ?? undefined,
     });
   }
   return options;

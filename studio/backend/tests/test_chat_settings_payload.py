@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""PUT /api/chat/settings forbids extra fields, so one bad toggle 400s the whole save."""
-
 import sys
 from pathlib import Path
 
@@ -14,10 +12,13 @@ if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
 from routes.chat_history import ChatSettingsPayload  # noqa: E402
+from storage import studio_db  # noqa: E402
 from storage.studio_db import (  # noqa: E402
+    PRESET_EDITED_KEYS,
     CorruptSettingsError,
     _deep_merge_settings,
     get_connection,
+    list_chat_settings,
     upsert_chat_settings_merge,
 )
 
@@ -79,8 +80,19 @@ def test_research_mcp_sources_round_trip_and_clear():
     ) == {"researchMcpSources": []}
 
 
+def test_default_chat_apps_replace_the_saved_list():
+    for ids in (["alpha", "beta"], ["beta"], []):
+        payload = ChatSettingsPayload.model_validate({"mcpChatServerIds": ids})
+        patch = payload.model_dump(exclude_unset = True)
+        assert _deep_merge_settings({"mcpChatServerIds": ["old"]}, patch) == {
+            "mcpChatServerIds": ids
+        }
+    for bad in (["a"] * 65, ["a" * 257]):
+        with pytest.raises(ValueError):
+            ChatSettingsPayload.model_validate({"mcpChatServerIds": bad})
+
+
 def test_rag_source_replaces_rather_than_merges():
-    """A thread ragSource replaces a kb pick rather than merging, since the thread variant forbids kbId."""
     merged = _deep_merge_settings(
         {"ragSource": {"type": "kb", "kbId": "notes"}},
         {"ragSource": {"type": "thread"}},
@@ -99,7 +111,6 @@ def _corrupt_stored_setting(key: str) -> None:
 
 
 def test_a_valid_rag_source_repairs_a_corrupt_row():
-    """Atomic keys carry their whole value, so a valid write can repair a quarantined row."""
     upsert_chat_settings_merge({"ragSource": {"type": "kb", "kbId": "notes"}})
     _corrupt_stored_setting("ragSource")
 
@@ -139,6 +150,26 @@ def test_max_tool_calls_off_survives_the_payload():
     assert payload.model_dump(exclude_unset = True) == {"maxToolCallsPerMessage": 0}
 
 
+def test_preset_edited_keys_round_trip_and_merge_per_key():
+    payload = ChatSettingsPayload.model_validate(
+        {"activePresetSource": "modified", "presetEditedKeys": {"temperature": True, "minP": False}}
+    )
+    assert payload.model_dump(exclude_unset = True) == {
+        "activePresetSource": "modified",
+        "presetEditedKeys": {"temperature": True, "minP": False},
+    }
+    # Per key, so another tab's kept key survives this tab's edit.
+    merged = _deep_merge_settings(
+        {"presetEditedKeys": {"temperature": True}}, {"presetEditedKeys": {"topK": True}}
+    )
+    assert merged["presetEditedKeys"] == {"temperature": True, "topK": True}
+
+
+def test_preset_edited_keys_rejects_a_key_the_recommendation_does_not_set():
+    with pytest.raises(ValidationError):
+        ChatSettingsPayload.model_validate({"presetEditedKeys": {"systemPrompt": True}})
+
+
 @pytest.mark.parametrize(
     "payload",
     [
@@ -172,9 +203,6 @@ def test_out_of_contract_values_are_rejected(payload):
         ChatSettingsPayload.model_validate(payload)
 
 
-# json.loads accepts bare NaN/Infinity, so non-browser clients can send them.
-
-
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
 @pytest.mark.parametrize(
     "payload_for",
@@ -185,13 +213,13 @@ def test_out_of_contract_values_are_rejected(payload):
     ],
 )
 def test_non_finite_numbers_are_refused_rather_than_stored(payload_for, value):
-    """Non-finite numbers are refused, since a bare NaN token is invalid JSON for non-Python readers."""
+    """A bare NaN token is invalid JSON for non-Python readers."""
     with pytest.raises(ValidationError):
         ChatSettingsPayload.model_validate(payload_for(value))
 
 
 def test_the_rejection_detail_can_be_rendered_as_json():
-    """The 400 detail must not echo NaN input, since JSONResponse with allow_nan=False would 500 on it."""
+    """JSONResponse uses allow_nan=False, so echoing NaN in the 400 detail would 500."""
     import json
 
     from fastapi import HTTPException
@@ -242,8 +270,7 @@ def test_a_sampling_seed_survives_the_payload():
 
 
 def test_clearing_the_seed_reaches_the_merge_as_null():
-    """A cleared seed is an explicit null, not an omission: the merge overwrites per
-    key and never removes one, so an omitted seed would leave the old pin in place."""
+    """A cleared seed must be an explicit null: the merge never removes a key."""
     payload = ChatSettingsPayload.model_validate({"inferenceParams": {"seed": None}})
     updates = payload.model_dump(exclude_unset = True)
     assert updates == {"inferenceParams": {"seed": None}}
@@ -255,7 +282,7 @@ def test_clearing_the_seed_reaches_the_merge_as_null():
 @pytest.mark.parametrize(
     "seed",
     [
-        # bool subclasses int, so lax mode would store either as a pin the user never set.
+        # bool subclasses int, so lax mode would store True or False as a seed.
         True,
         False,
         -1,
@@ -284,3 +311,81 @@ def test_forgetting_a_model_s_params_names_its_keys():
     }
     with pytest.raises(ValidationError):
         ChatSettingsPayload.model_validate({"forgetInferenceParamsByModel": ["qwen"]})
+
+
+@pytest.mark.parametrize(
+    "saved, expected",
+    [
+        # A `modified` from before the map existed kept every key.
+        ({"activePresetSource": "modified"}, {key: True for key in PRESET_EDITED_KEYS}),
+        ({"activePresetSource": "builtin-default"}, None),
+        (
+            {"activePresetSource": "modified", "presetEditedKeys": {"topK": True}},
+            {"topK": True},
+        ),
+    ],
+)
+def test_startup_spells_out_an_older_modified_hold(tmp_path, monkeypatch, saved, expected):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    studio_db.close_wal_keeper()
+    studio_db.reset_schema_state_for_tests()
+    try:
+        studio_db.upsert_chat_settings(saved)
+        studio_db.reset_schema_state_for_tests()
+        assert studio_db.list_chat_settings().get("presetEditedKeys") == expected
+    finally:
+        studio_db.close_wal_keeper()
+        studio_db.reset_schema_state_for_tests()
+
+
+def test_an_older_clients_modified_write_keeps_every_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    studio_db.close_wal_keeper()
+    studio_db.reset_schema_state_for_tests()
+    try:
+        merged = studio_db.upsert_chat_settings_merge({"activePresetSource": "modified"})
+        assert merged["presetEditedKeys"] == {key: True for key in PRESET_EDITED_KEYS}
+        studio_db.upsert_chat_settings_merge(
+            {"activePresetSource": "builtin-default", "presetEditedKeys": {"topK": False}}
+        )
+        merged = studio_db.upsert_chat_settings_merge(
+            {"activePresetSource": "modified", "presetEditedKeys": {}}
+        )
+        assert merged["presetEditedKeys"]["topK"] is False
+        merged = studio_db.upsert_chat_settings_merge({"activePresetSource": "modified"})
+        assert merged["presetEditedKeys"] == {key: True for key in PRESET_EDITED_KEYS}
+        studio_db.upsert_chat_settings_merge({"activePresetSource": "builtin-default"})
+        merged = studio_db.upsert_chat_settings_merge(
+            {"activePresetSource": "modified", "presetEditedKeys": {}}
+        )
+        assert not any(merged["presetEditedKeys"].values())
+        merged = studio_db.upsert_chat_settings_merge(
+            {
+                "activePresetSource": "builtin-default",
+                "presetEditedKeys": {key: True for key in PRESET_EDITED_KEYS},
+            }
+        )
+        assert not any(merged["presetEditedKeys"].values())
+    finally:
+        studio_db.close_wal_keeper()
+        studio_db.reset_schema_state_for_tests()
+
+
+def _put_settings(patch):
+    payload = ChatSettingsPayload.model_validate(patch)
+    return upsert_chat_settings_merge(payload.model_dump(exclude_unset = True))
+
+
+def test_preset_edits_from_a_stale_window_keep_presets_saved_in_another():
+    def preset(name, temperature = 0.5):
+        return {"name": name, "params": {"temperature": temperature}}
+
+    _put_settings({"customPresets": [preset("Old"), preset("Spare")]})
+    _put_settings({"editCustomPresets": {"Coding": preset("Coding")}})
+    _put_settings({"editCustomPresets": {"Creative": preset("Creative")}})
+    _put_settings({"editCustomPresets": {"Spare": None, "Old": preset("Old", 0.9)}})
+
+    settings = list_chat_settings()
+    assert [p["name"] for p in settings["customPresets"]] == ["Coding", "Creative", "Old"]
+    assert settings["customPresets"][-1]["params"]["temperature"] == 0.9
+    assert "editCustomPresets" not in settings

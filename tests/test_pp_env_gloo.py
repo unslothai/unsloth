@@ -1,19 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_PP_SIZE (models/pp_env.py): pipeline parallel from the environment inside the HF Trainer, on a gloo
-CPU world (pp 2, pp 2 x tp 2, pp 2 x dp 2 DDP-style / native FSDP2), vs the same script in one process.
-
-The workers set the torchrun environment and let tp_env create the process group and the mesh; the loader /
-get_peft_model hooks wrap AutoModelForCausalLM / PEFT the way they wrap FastLanguageModel / FastModel."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    from real_accelerator import hide_accelerators
+    hide_accelerators()
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -31,13 +26,15 @@ from test_tp_native_gloo import (  # noqa: E402
     _trainer_args,
 )
 
-_ADAM_EPS = 1e-4  # as test_tp_env_gloo: fp32 reduction-order noise stays below 1e-6 over 3 steps
+_ADAM_EPS = 1e-4  # This eps keeps fp32 reduction-order noise below 1e-6.
 _ENV_KEYS = (
     "UNSLOTH_TP_SIZE",
     "UNSLOTH_PP_SIZE",
     "UNSLOTH_PP_MICROBATCHES",
     "UNSLOTH_PP_SCHEDULE",
     "UNSLOTH_PP_KEEP_REPLICA",
+    "UNSLOTH_PP_STAGES_PER_RANK",
+    "UNSLOTH_PP_FOLD_GA",
     "UNSLOTH_FSDP2",
     "UNSLOTH_FSDP2_BACKEND",
     "ACCELERATE_USE_FSDP",
@@ -47,9 +44,13 @@ N_LAYERS = 4
 
 def _checkpoint(tmp, arch = "llama"):
     overrides = {"num_hidden_layers": N_LAYERS}
-    if (
-        arch == "gemma3"
-    ):  # sliding / full layers on both stages, window shorter than the 9-token rows
+    if arch == "llama_dynamic_rope":
+        # Dynamic NTK RoPE: frequencies follow each batch's max(position_ids).
+        arch = "llama"
+        overrides.update(
+            rope_scaling = {"rope_type": "dynamic", "factor": 2.0}, max_position_embeddings = 4
+        )
+    if arch == "gemma3":  # The sliding window is shorter than the 9-token rows.
         overrides.update(
             layer_types = ["sliding_attention", "full_attention"] * (N_LAYERS // 2), sliding_window = 4
         )
@@ -57,14 +58,13 @@ def _checkpoint(tmp, arch = "llama"):
 
 
 def _case_units(rank, world, tmp):
-    """Layout parsing, load / Trainer refusals (no process group)."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
     from unsloth.models import pp_env, tp_env
 
     out = {}
-    # TrainingArguments set up accelerate's state from WORLD_SIZE: build them before the layouts below set it.
+    # TrainingArguments reads WORLD_SIZE, so build them before the layouts set it.
     args = _trainer_args(tmp, 2)
     best = _trainer_args(
         tmp, 2, load_best_model_at_end = True, eval_strategy = "steps", save_strategy = "steps"
@@ -98,6 +98,7 @@ def _case_units(rank, world, tmp):
                 got.microbatches,
                 got.schedule,
                 repr(got),
+                got.schedule_auto,
             )
         )
 
@@ -115,6 +116,8 @@ def _case_units(rank, world, tmp):
     out["mb_text"] = layout(UNSLOTH_PP_SIZE = 2, UNSLOTH_PP_MICROBATCHES = "x", WORLD_SIZE = 2)
     out["schedule"] = layout(UNSLOTH_PP_SIZE = 2, UNSLOTH_PP_SCHEDULE = "1F1B", WORLD_SIZE = 2)
     out["schedule_bad"] = layout(UNSLOTH_PP_SIZE = 2, UNSLOTH_PP_SCHEDULE = "zb", WORLD_SIZE = 2)
+    out["schedule_gpipe"] = layout(UNSLOTH_PP_SIZE = 2, UNSLOTH_PP_SCHEDULE = "gpipe", WORLD_SIZE = 2)
+    out["default_mb1"] = layout(UNSLOTH_PP_SIZE = 2, UNSLOTH_PP_MICROBATCHES = 1, WORLD_SIZE = 2)
     out["schedule_mb"] = layout(
         UNSLOTH_PP_SIZE = 4, UNSLOTH_PP_SCHEDULE = "1f1b", UNSLOTH_PP_MICROBATCHES = 2, WORLD_SIZE = 4
     )
@@ -140,7 +143,6 @@ def _case_units(rank, world, tmp):
     out["refuse_full_ft"] = _raised(lambda: wrapped("m", False, full_finetuning = True))
     out["refused_before_load"] = calls == []
 
-    # Trainer refusals (classes / arguments), before anything is split.
     import transformers
 
     lay = tp_env.env_layout()
@@ -161,29 +163,39 @@ def _case_units(rank, world, tmp):
         def _get_train_sampler(self, *args, **kwargs):
             return None
 
-    out["dpo"] = _raised(lambda: pp_env.pp_trainer_refusals(DPOTrainer, args, lay))
-    out["grpo"] = _raised(lambda: pp_env.pp_trainer_refusals(UnslothGRPOTrainer, args, lay))
-    out["custom_loss"] = _raised(lambda: pp_env.pp_trainer_refusals(MyTrainer, args, lay))
+    # A non-causal-LM loss runs the trainer's own step, which has no native FSDP2 replicas.
+    import types
+
+    fsdp2 = types.SimpleNamespace(
+        tp = 1, dp = 2, pp = 2, fsdp2 = True, schedule = "1f1b", env_vars = "UNSLOTH_PP_SIZE=2"
+    )
+    for name, cls in (
+        ("dpo", DPOTrainer),
+        ("grpo", UnslothGRPOTrainer),
+        ("custom_loss", MyTrainer),
+    ):
+        out[name] = (
+            pp_env.driver_reason(cls, args),
+            _raised(lambda: pp_env.pp_trainer_refusals(cls, args, lay)),
+            _raised(lambda: pp_env.pp_trainer_refusals(cls, args, fsdp2)),
+        )
+    out["scheduled"] = [
+        pp_env.driver_reason(cls, args) for cls in (PlainSubclass, transformers.Trainer)
+    ]
     out["plain"] = _raised(lambda: pp_env.pp_trainer_refusals(PlainSubclass, args, lay))
     out["trainer"] = _raised(lambda: pp_env.pp_trainer_refusals(transformers.Trainer, args, lay))
     out["best"] = _raised(lambda: pp_env.pp_trainer_refusals(transformers.Trainer, best, lay))
-    # Failing before: label smoothing and compute_loss_func were accepted and silently skipped.
-    out["smoothing"] = _raised(
-        lambda: pp_env.pp_trainer_refusals(transformers.Trainer, smoothed, lay)
-    )
-    out["loss_func"] = _raised(
-        lambda: pp_env.pp_trainer_refusals(
-            transformers.Trainer, args, lay, compute_loss_func = lambda *a, **k: None
-        )
+    best.save_only_model = True
+    out["best_only"] = _raised(lambda: pp_env.pp_trainer_refusals(transformers.Trainer, best, lay))
+    out["smoothing"] = pp_env.driver_reason(transformers.Trainer, smoothed)
+    out["loss_func"] = pp_env.driver_reason(
+        transformers.Trainer, args, compute_loss_func = lambda *a, **k: None
     )
     if SFTTrainer is not None:
         out["packing"] = _raised(lambda: pp_env.pp_trainer_refusals(SFTTrainer, packed, lay))
         out["sft"] = _raised(lambda: pp_env.pp_trainer_refusals(SFTTrainer, plain_sft, lay))
     else:
         out["packing"] = out["sft"] = "no trl"
-    # A model the split refuses is refused at from_pretrained, naming the variable: a mixture-of-experts
-    # family whose router auxiliary loss pipeline parallel does not carry (Mixtral). Qwen3-MoE, whose loss it
-    # carries between stages (tests/test_pp_moe_aux_gloo.py), loads.
     from transformers import AutoConfig, AutoModelForCausalLM
 
     config = transformers.MixtralConfig(
@@ -207,15 +219,14 @@ def _case_units(rank, world, tmp):
     os.environ.update(
         MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(_free_port()), RANK = "0", LOCAL_RANK = "0"
     )
-    layout(UNSLOTH_PP_SIZE = 1, WORLD_SIZE = 1)  # (no world for the mesh here: refusal path only)
+    layout(UNSLOTH_PP_SIZE = 1, WORLD_SIZE = 1)  # No world for the mesh here: refusal path only.
     os.environ["UNSLOTH_PP_SIZE"] = "2"
     tp_env._reset_env_layout()
     tp_env._LAYOUT = tp_env.TPEnvLayout(1, 1, 2, False, 2)
     tp_env._LAYOUT._mesh = object()  # the refusal comes from the model, not the mesh
     out["moe"] = _raised(lambda: moe("m", load_in_4bit = False))
     out["qwen3_moe"] = _raised(lambda: qwen3_moe("m", load_in_4bit = False))
-    # Failing before: under pp x tp the tensor split in Trainer.__init__ replaced the parameters a prebuilt
-    # optimizer held, so training stepped the old ones (no update, no error).
+    # The tensor split in Trainer.__init__ replaces parameters a prebuilt optimizer holds.
     from unsloth.models import _utils as unsloth_utils
 
     tp_env._LAYOUT = tp_env.TPEnvLayout(2, 1, 4, False, 2)
@@ -248,7 +259,6 @@ def _case_units(rank, world, tmp):
             trainer_like, transformers.Trainer.__init__, (), {"args": args}
         )
     )
-    # Hidden states sent between stages: float32 for a model Unsloth trains in float32 (Gemma 3 on a T4).
     import types
 
     from unsloth.models import pp_native
@@ -263,7 +273,6 @@ def _case_units(rank, world, tmp):
         pp_native._default_activation_dtype(forced, parts),
     )
 
-    # Later stages' embedding stub returns zeros in the dtype the real (here upcasting) embedding returns.
     class Upcast(torch.nn.Embedding):
         def forward(self, ids):
             return super().forward(ids).float()
@@ -286,6 +295,9 @@ def _case_env(
     ga = 2,
     eval_bs = None,
     noisy = False,
+    varlen = False,
+    mixed_keys = False,
+    neftune = None,
 ):
     error = _import_checkout_unsloth()
     if error is not None:
@@ -312,10 +324,21 @@ def _case_env(
             "input_ids": torch.stack([r["input_ids"] for r in rows]),
             "labels": torch.stack([r["labels"] for r in rows]).clone(),
         }
-        # Uneven token counts per micro-batch / replica, the same per row however the rows are batched.
+        # Token counts differ across micro-batches but stay fixed per row under any batching.
         batch["labels"][batch["labels"] % 5 == 0] = -100
+        if varlen:
+            lengths = [2 + int(r["input_ids"].sum()) % 8 for r in rows]
+            width = max(lengths)
+            mask = torch.arange(9)[None, :] < torch.tensor(lengths)[:, None]
+            batch["input_ids"] = torch.where(mask, batch["input_ids"], 0)[:, :width]
+            batch["labels"] = torch.where(mask, batch["labels"], -100)[:, :width]
+            batch["attention_mask"] = mask[:, :width].long()
+            if mixed_keys and len(seen) % 2:
+                del batch[
+                    "attention_mask"
+                ]  # right padding without a mask: same loss under causal attention
         if noisy:
-            # A stochastic collator whose RNG the stages advance differently (as dropout over different layers).
+            # Stages advance the RNG differently, as dropout over different layers would.
             if rank % 2 == 1:
                 torch.rand(7)
             swap = torch.rand(batch["input_ids"].shape) < 0.3
@@ -323,15 +346,13 @@ def _case_env(
                 swap, torch.randint_like(batch["input_ids"], 1, 50), batch["input_ids"]
             )
         seen.append(batch["input_ids"].sum().item())
-        return transformers.BatchEncoding(
-            batch
-        )  # what tokenizer-based collators return (a Mapping)
+        return transformers.BatchEncoding(batch)
 
     def load(
         model_name,
         load_in_4bit = True,
         **kwargs,
-    ):  # FastLanguageModel.from_pretrained's flags
+    ):
         return AutoModelForCausalLM.from_pretrained(
             model_name, torch_dtype = torch.float32, attn_implementation = "eager"
         )
@@ -358,12 +379,13 @@ def _case_env(
         adam_epsilon = _ADAM_EPS,
         gradient_accumulation_steps = ga,
         per_device_eval_batch_size = eval_bs or bs,
+        **({} if neftune is None else {"neftune_noise_alpha": neftune}),
     )
     trainer = SequentialTrainer(model = model, args = args, train_dataset = data, data_collator = collate)
     stage_ids = []
     split = pp_native.pipeline_stage_of(trainer.model)
     if split is not None and not split.is_first:
-        # Later stages run the model on the batch's real token ids (not zeros), as one GPU does.
+        # Later stages must run on the batch's real token ids, not zeros.
         def record(module, args, kwargs):
             if torch.is_grad_enabled() and kwargs.get("input_ids") is not None:
                 stage_ids.append(int(kwargs["input_ids"].sum()))
@@ -376,7 +398,7 @@ def _case_env(
         "losses": [h["loss"] for h in logs],
         "grad_norms": [h.get("grad_norm") for h in logs],
         "seen": list(seen),
-        "stage_ids": list(stage_ids),  # the training run above (not the later cells)
+        "stage_ids": list(stage_ids),
         "pre_split": pre_split,
         "layout": None if layout is None else repr(layout),
         "is_pp": pp_native.is_pipeline_parallel(trainer.model),
@@ -385,7 +407,10 @@ def _case_env(
     stage = pp_native.pipeline_stage_of(trainer.model)
     if stage is not None:
         res["stage"] = stage.stage_index
-        # Every stage seeds its train sampler per dp replica (LengthGroupedSampler would draw from the global RNG).
+        res["schedule"] = (stage.schedule, stage.schedule_auto)
+        res["step_schedules"] = sorted({type(s).__name__ for s in stage._shapes.values()})
+        res["local_stages"] = tuple(getattr(stage, "local_stages", None) or (stage.stage_index,))
+        res["fold"] = dict(stage.__dict__.get("_unsloth_fold_stats") or {})
         res["sampler_hooked"] = "_get_train_sampler" in trainer.__dict__
         res["owned"] = sorted(n for n, p in trainer.model.named_parameters() if p.requires_grad)
         res["kept_on_cpu"] = (
@@ -424,20 +449,17 @@ def _case_env(
             res["generated"] = out.tolist()
             if stage is not None:
                 res["replica_active"] = stage.replica is not None
-                # Failing before: the other stages' modules came back in training mode (dropout on).
                 res["replica_training"] = sorted(
                     n for n, m in trainer.model.named_modules() if m.training
                 )[:3]
-                # An export: the whole one-GPU state dict, built on rank 0 only (the others wait).
                 full = pp_env.pp_collective(
                     trainer.model,
                     "export",
                     lambda: {k: v.detach().clone() for k, v in trainer.model.state_dict().items()},
                 )
                 res["export"] = full if rank == 0 else None
-                # The other ranks return rank 0's result (as tp_replica's collective saves do).
                 res["export_other"] = sorted(full) if rank != 0 else None
-                # Failing before: a checkpoint written with the replica active recorded every stage's params.
+                # A checkpoint saved with the replica active must not record every stage's params.
                 trainer._save_optimizer_and_scheduler(os.path.join(tmp, "ckpt_with_replica"))
                 res["released_by_save"] = stage.replica is None
                 trainer.model.train()
@@ -448,7 +470,6 @@ def _case_env(
                     for i, layer in enumerate(stage.parts.layers)
                     if not (stage.start <= i < stage.end)
                 )
-                # A training step after generate: the pipeline split is back.
                 trainer.args.max_steps = steps + 1
                 res["after_generate"] = _raised(lambda: trainer.train(resume_from_checkpoint = None))
             else:
@@ -476,7 +497,6 @@ def _case_resume(
     ckpt,
     bs = 2,
 ):
-    """save_strategy = "steps" checkpoints (the 1-GPU adapter + per-rank optimizer state) and an exact resume."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -550,8 +570,6 @@ def _case_scaler_clip(
     tmp,
     wrapper_unscale = False,
 ):
-    """float16: the Trainer clip under pp unscales the gradients once, for the torch optimizer the
-    AcceleratedOptimizer hands the GradScaler (a second unscale inside scaler.step would shrink the update)."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -596,7 +614,31 @@ def _case_scaler_clip(
     }
 
 
+def _case_dp_agree(rank, world, tmp):
+    error = _import_checkout_unsloth()
+    if error is not None:
+        return {"skip": error}
+    import types
+
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+
+    from unsloth.models import pp_env
+
+    dist.init_process_group("gloo")
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("dp",))
+    stage = types.SimpleNamespace(
+        dp_mesh = mesh, ddp_mesh = None, group = None, device = torch.device("cpu")
+    )
+    return {
+        "same": pp_env._dp_agree(stage, True, 2),
+        "one_off": pp_env._dp_agree(stage, rank == 0, 2),
+        "rows_differ": pp_env._dp_agree(stage, True, 2 if rank == 0 else 1),
+    }
+
+
 CASES = {
+    "dp_agree": _case_dp_agree,
     "units": _case_units,
     "env": _case_env,
     "resume": _case_resume,
@@ -693,8 +735,7 @@ def _close(
         got["losses"],
         want["losses"],
     )
-    # Step 1 is tight; later steps carry the one-process reference's own run-to-run spread on this host
-    # (3e-5 absolute at a 2.3 grad norm between two identical reference runs).
+    # Later grad norms vary between identical one-process runs, hence the looser rel.
     assert got["grad_norms"][:1] == pytest.approx(want["grad_norms"][:1], rel = rel), (
         what,
         got["grad_norms"],
@@ -746,6 +787,11 @@ def test_pp_env_layout_and_refusals():
     assert "must be >= 1" in res["zero"] and "must be an integer" in res["text"]
     assert res["mb"][5] == 3 and "UNSLOTH_PP_MICROBATCHES" in res["mb_text"]
     assert res["schedule"][6] == "1f1b" and "UNSLOTH_PP_SCHEDULE" in res["schedule_bad"]
+    assert res["pp2"][6] == "1f1b" and res["pp2"][8] is True, res["pp2"]
+    assert res["schedule"][8] is False and res["schedule_gpipe"][6:9:2] == ("gpipe", False)
+    assert res["default_mb1"][5:7] == (1, "gpipe") and res["default_mb1"][8] is True, res[
+        "default_mb1"
+    ]
     assert "UNSLOTH_PP_MICROBATCHES >= UNSLOTH_PP_SIZE" in res["schedule_mb"], res["schedule_mb"]
     assert (
         "native FSDP2 only" in res["accelerate_fsdp"]
@@ -756,27 +802,31 @@ def test_pp_env_layout_and_refusals():
         and "UNSLOTH_PP_SIZE=2 (pipeline parallel)" in res["refuse_vllm"]
     )
     assert "full finetuning" in res["refuse_full_ft"] and res["refused_before_load"]
-    for key in ("dpo", "grpo"):
-        assert (
-            "Trainer / SFTTrainer only" in (res[key] or "") and "UNSLOTH_PP_SIZE=2" in res[key]
-        ), res[key]
-    assert "overrides compute_loss" in (res["custom_loss"] or ""), res["custom_loss"]
+    for key, why in (
+        ("dpo", "computes its own loss"),
+        ("grpo", "computes its own loss"),
+        ("custom_loss", "overrides compute_loss"),
+    ):
+        reason, alone, fsdp2 = res[key]
+        assert why in reason and alone is None, res[key]
+        assert why in fsdp2 and "native FSDP2 over the replicas" in fsdp2, res[key]
+        assert "UNSLOTH_PP_SIZE=2" in fsdp2, res[key]
+    assert res["scheduled"] == [None, None], res["scheduled"]
     assert res["plain"] is None and res["trainer"] is None, (res["plain"], res["trainer"])
-    assert "load_best_model_at_end" in (res["best"] or ""), res["best"]
+    assert res["best"] is None, res["best"]
+    assert "save_only_model" in (res["best_only"] or ""), res["best_only"]
     assert "label_smoothing_factor" in (res["smoothing"] or ""), res["smoothing"]
     assert "compute_loss_func" in (res["loss_func"] or ""), res["loss_func"]
     assert "optimizers = (optimizer" in (res["prebuilt_optimizer"] or ""), res["prebuilt_optimizer"]
     assert res["no_prebuilt_optimizer"] is None, res["no_prebuilt_optimizer"]
-    # Failing before: parameter groups passed through optimizer_cls_and_kwargs went around the guard.
+    # Parameter groups in optimizer_cls_and_kwargs must not bypass the guard.
     assert "optimizers = (optimizer" in (res["prebuilt_param_groups"] or ""), res[
         "prebuilt_param_groups"
     ]
     if res["sft"] != "no trl":
         assert res["sft"] is None, res["sft"]
-        assert "packing" in (res["packing"] or ""), res["packing"]
-    assert (
-        "mixture-of-experts" in (res["moe"] or "") and "UNSLOTH_PP_SIZE=2: unset it" in res["moe"]
-    ), res["moe"]
+        assert res["packing"] is None, res["packing"]
+    assert res["moe"] is None, res["moe"]
     assert res["qwen3_moe"] is None, res["qwen3_moe"]
     assert res["act_dtype"] == (torch.float16, torch.float32), res["act_dtype"]
     assert res["stub_dtype"] == torch.float32, res["stub_dtype"]
@@ -794,11 +844,11 @@ def test_pp_env_layout_and_refusals():
     ids = ["pp2", "pp2_x_tp2", "pp2_x_ddp2", "pp2_x_fsdp2_dp2"],
 )
 def test_pp_env_trainer_matches_one_process(world, env, ref_bs):
-    ref = _ref(ref_bs, eval_bs = 2)  # eval batches as each dp replica's
+    ref = _ref(ref_bs, eval_bs = 2)
     results = _spawn("env", world, env, bs = 2)
     stages = set()
     for rank, res in enumerate(results):
-        assert res["is_pp"] and res["pre_split"], res  # whole until the Trainer
+        assert res["is_pp"] and res["pre_split"], res
         if res["stage"] == 1:
             assert res["stage_ids"] and sum(res["stage_ids"]) == sum(res["seen"]), (
                 res["stage_ids"],
@@ -806,6 +856,7 @@ def test_pp_env_trainer_matches_one_process(world, env, ref_bs):
             )
         assert "DistributedDataParallel" not in res["wrapped"]
         assert res["sampler_hooked"], res
+        assert res["fold"]["windows"] == 3 and res["fold"]["schedule_steps"] == 3, res["fold"]
         _close(res, ref, what = rank)
         stages.add(res["stage"])
     assert stages == {0, 1}
@@ -824,10 +875,7 @@ def test_pp_env_trainer_matches_one_process(world, env, ref_bs):
     for rank, res in enumerate(results):
         by_replica.setdefault(rank % dp if dp > 1 else 0, []).append(res["seen"])
     for replica, seen in by_replica.items():
-        assert all(s == seen[0] for s in seen), (
-            replica,
-            seen,
-        )  # every stage of a replica: same rows
+        assert all(s == seen[0] for s in seen), (replica, seen)
     if dp > 1:
         assert by_replica[0][0] != by_replica[1][0]
     replica_ok = "UNSLOTH_TP_SIZE" not in env and "UNSLOTH_FSDP2" not in env
@@ -862,43 +910,141 @@ def test_pp_env_trainer_matches_one_process(world, env, ref_bs):
         (2, 4, "1", None, "llama"),
         (2, 1, None, "1f1b", "llama"),
         (1, 4, None, None, "gemma3"),
+        (2, 2, "2", "interleaved1f1b", "llama"),
     ],
-    ids = ["ga1_bs4", "ga4_bs2", "mb1", "bs1_1f1b_padded", "gemma3_ga1_bs4"],
+    ids = [
+        "ga1_bs4",
+        "ga4_bs2",
+        "mb1",
+        "bs1_1f1b_padded",
+        "gemma3_ga1_bs4",
+        "interleaved1f1b_ga2_bs2_unfolded",
+    ],
 )
 def test_pp_env_gradient_accumulation_and_microbatches(ga, bs, mb, schedule, arch):
     if mb == "1" and tuple(int(x) for x in torch.__version__.split("+")[0].split(".")[:2]) < (
         2,
         13,
     ):
-        # torch 2.10's gpipe needs micro-batches >= stages; Unsloth raises a ValueError naming both counts.
+        # Before torch 2.13, gpipe needs micro-batches >= stages.
         pytest.skip("gpipe with 1 micro-batch over 2 stages needs torch >= 2.13")
-    # bs1_1f1b_padded: 1F1B needs 2 micro-batches, so the 1-row batch gets a fully masked filler row.
-    # gemma3_ga1_bs4: the Gemma3_(270M) notebook's shape (scaled tied embedding, sliding layers).
-    ref = _ref(bs, ga = ga, evaluate = False, post = False, arch = arch)
+    # 1F1B needs 2 micro-batches, so a 1-row batch gets a fully masked filler row.
+    steps = 2 if schedule == "interleaved1f1b" else 3
+    ref = _ref(bs, ga = ga, steps = steps, evaluate = False, post = False, arch = arch)
     env = {"UNSLOTH_PP_SIZE": "2"}
     if mb:
         env["UNSLOTH_PP_MICROBATCHES"] = mb
     if schedule:
         env["UNSLOTH_PP_SCHEDULE"] = schedule
+    if schedule == "interleaved1f1b":
+        env["UNSLOTH_PP_KEEP_REPLICA"] = "0"  # the whole-model replica needs one stage per rank
     for rank, res in enumerate(
-        _spawn("env", 2, env, bs = bs, ga = ga, evaluate = False, post = False, arch = arch)
+        _spawn("env", 2, env, bs = bs, ga = ga, steps = steps, evaluate = False, post = False, arch = arch)
     ):
+        if schedule == "interleaved1f1b":
+            # Rank r keeps stages r and r + 2.
+            assert res["local_stages"] == (rank, rank + 2), res["local_stages"]
+            assert res["step_schedules"] == ["ScheduleInterleaved1F1B"], res["step_schedules"]
+            assert not res["fold"].get("windows"), res["fold"]
         _close(res, ref, what = rank)
-        # _close already pins every loss and grad norm. The trained adapter after several steps carries
-        # more of the reduction-order noise: GitHub runners put gemma3_ga1_bs4's lora_A 1.6e-5 from the
-        # reference on two PRs (1 of 64 elements), against at most 3.7e-6 here.
+        # The adapter atol is looser because it accumulates more reduction-order noise.
+        _same_tensors(res["adapter"] or ref["adapter"], ref["adapter"], atol = 5e-5)
+
+
+@needs_pipelining
+def test_pp_env_interleaved1f1b_with_ddp_replicas_matches_one_process():
+    ref = _ref(4, ga = 2, steps = 2, evaluate = False, post = False)
+    env = {
+        "UNSLOTH_PP_SIZE": "2",
+        "UNSLOTH_PP_SCHEDULE": "interleaved1f1b",
+        "UNSLOTH_PP_MICROBATCHES": "2",
+        "UNSLOTH_PP_KEEP_REPLICA": "0",
+    }
+    results = _spawn("env", 4, env, bs = 2, ga = 2, steps = 2, evaluate = False, post = False)
+    seen = {}
+    for rank, res in enumerate(results):
+        assert res["step_schedules"] == ["ScheduleInterleaved1F1B"], (rank, res["step_schedules"])
+        assert res["local_stages"] in ((0, 2), (1, 3)), (rank, res["local_stages"])
+        assert "DistributedDataParallel" not in res["wrapped"]
+        seen.setdefault(rank % 2, []).append(res["seen"])
+        _close(res, ref, what = rank)
+    assert all(s == v[0] for v in seen.values() for s in v)
+    assert seen[0][0] != seen[1][0]
+
+
+@pytest.fixture
+def checkout_unsloth():
+    """Restore sys.modules, or later tests lose their stub-loaded unsloth modules."""
+    saved = {n: m for n, m in sys.modules.items() if n == "unsloth" or n.startswith("unsloth.")}
+    _import_checkout_unsloth()
+    yield
+    for name in [n for n in sys.modules if n == "unsloth" or n.startswith("unsloth.")]:
+        del sys.modules[name]
+    sys.modules.update(saved)
+
+
+def test_pp_default_schedule_plan(checkout_unsloth):
+    from unsloth import parallel_env
+    from unsloth.models import pp_env
+
+    assert parallel_env.DEFAULT_PP_SCHEDULE == "1f1b"
+    stage = type(
+        "S", (), {"env_layout": None, "n_microbatches": 4, "num_stages": 2, "schedule": "1f1b"}
+    )()
+    stage.schedule_auto = True
+    assert pp_env.resolve_microbatches(stage, 8) == (4, 0)
+    if pp_env._gpipe_needs_stage_count():
+        return
+    assert pp_env._plan_microbatches(4, None, 2, "1f1b", 1, True, auto = True) == (1, 0)
+    assert pp_env._plan_microbatches(4, None, 2, "1f1b", 1, True, auto = False) == (2, 1)
+
+
+@needs_pipelining
+@pytest.mark.parametrize(
+    "bs,ga,schedule,expect",
+    [
+        (4, 1, None, ["Schedule1F1B"]),
+        (4, 1, "gpipe", ["ScheduleGPipe"]),
+        (2, 2, None, ["Schedule1F1B"]),
+        (1, 1, None, ["ScheduleGPipe"]),
+        # GA 2 folds two 1-row batches into one step of 2 micro-batches, so 1F1B runs.
+        (1, 2, None, ["Schedule1F1B"]),
+    ],
+    ids = [
+        "default_bs4",
+        "gpipe_bs4",
+        "default_bs2_ga2",
+        "default_bs1_falls_back",
+        "default_bs1_ga2_folds",
+    ],
+)
+def test_pp_env_default_schedule_same_loss(bs, ga, schedule, expect, checkout_unsloth):
+    from unsloth.models import pp_env
+
+    if bs < 2 and pp_env._gpipe_needs_stage_count():
+        pytest.skip(
+            "torch 2.10's GPipe needs micro-batches >= stages: a 1-row batch pads either way"
+        )
+    ref = _ref(bs, ga = ga, evaluate = False, post = False)
+    env = {"UNSLOTH_PP_SIZE": "2"}
+    if schedule:
+        env["UNSLOTH_PP_SCHEDULE"] = schedule
+    for rank, res in enumerate(_spawn("env", 2, env, bs = bs, ga = ga, evaluate = False, post = False)):
+        assert res["schedule"] == ("1f1b" if schedule is None else schedule, schedule is None), res[
+            "schedule"
+        ]
+        assert res["step_schedules"] == expect, res["step_schedules"]
+        _close(res, ref, what = rank)
         _same_tensors(res["adapter"] or ref["adapter"], ref["adapter"], atol = 5e-5)
 
 
 @needs_pipelining
 def test_pp_env_stages_train_on_the_first_stage_batch():
-    # Failing before: each stage collated its own batch, so with a stochastic collator the last stage scored labels
-    # for tokens the first stage never embedded.
     results = _spawn(
         "env", 2, {"UNSLOTH_PP_SIZE": "2"}, bs = 2, noisy = True, evaluate = False, post = False
     )
     first, last = sorted(results, key = lambda r: r["stage"])
-    assert first["seen"] != last["seen"]  # the collators did diverge
+    assert first["seen"] != last["seen"]
     assert last["stage_ids"] and sum(last["stage_ids"]) == sum(first["seen"]), (
         last["stage_ids"],
         first["seen"],
@@ -925,15 +1071,11 @@ def test_pp_env_fp16_scaler_unscales_once():
             res["norm"] > 0 and res["max_rel"] < 1e-3
         ), res  # update == -lr x the unscaled gradient
     for res in _spawn("scaler_clip", 2, wrapper_unscale = True):
-        assert (
-            res["max_rel"] > 0.9
-        ), res  # unscaled twice: the update is 1 / 1024 of it (the bug this pins)
+        assert res["max_rel"] > 0.9, res  # Unscaled twice, the update is 1 / 1024 of it.
 
 
 @needs_pipelining
 def test_pp_env_tensor_peers_train_on_one_batch():
-    # Failing before: only the pipeline group took the first stage's batch, so under pp=2,tp=2 a stochastic
-    # collator left tensor parallel peers [0, 1] / [2, 3] reducing activations of different examples.
     results = _spawn(
         "env",
         4,
@@ -943,11 +1085,225 @@ def test_pp_env_tensor_peers_train_on_one_batch():
         evaluate = False,
         post = False,
     )
-    assert results[0]["seen"] != results[1]["seen"]  # the tensor peers' collators did diverge
+    assert results[0]["seen"] != results[1]["seen"]
     first = [r for r in results if r["stage"] == 0]
-    last = [
-        r for r in results if r["stage"] == 1
-    ]  # the scoring stage records the ids it trained on
+    last = [r for r in results if r["stage"] == 1]
     sums = [sum(r["stage_ids"]) for r in last]
     assert len(last) == 2 and all(r["stage_ids"] for r in last), sums
     assert sums == [sum(first[0]["seen"])] * 2, (sums, [sum(r["seen"]) for r in first])
+
+
+@needs_pipelining
+@pytest.mark.parametrize(
+    "world,env,bs,ga,ref_bs",
+    [
+        (2, {}, 2, 4, 2),
+        (2, {}, 1, 8, 1),
+        (2, {"UNSLOTH_PP_SCHEDULE": "1f1b"}, 1, 4, 1),
+        (2, {"UNSLOTH_PP_SCHEDULE": "gpipe"}, 1, 4, 1),
+        (2, {"UNSLOTH_PP_MICROBATCHES": "1"}, 2, 3, 2),
+        (4, {}, 1, 4, 2),
+        (4, {"UNSLOTH_FSDP2": "1"}, 1, 4, 2),
+        (4, {"UNSLOTH_TP_SIZE": "2"}, 2, 4, 2),
+    ],
+    ids = [
+        "bs2_ga4",
+        "bs1_ga8",
+        "bs1_ga4_1f1b",
+        "bs1_ga4_gpipe",
+        "bs2_ga3_mb1",
+        "pp2_x_ddp2_bs1_ga4",
+        "pp2_x_fsdp2_bs1_ga4",
+        "pp2_x_tp2_bs2_ga4",
+    ],
+)
+def test_pp_env_fold_ga_window_matches_one_process(world, env, bs, ga, ref_bs):
+    if env.get("UNSLOTH_PP_MICROBATCHES") == "1" and tuple(
+        int(x) for x in torch.__version__.split("+")[0].split(".")[:2]
+    ) < (2, 13):
+        pytest.skip("gpipe with 1 micro-batch over 2 stages needs torch >= 2.13")
+    kw = dict(bs = bs, ga = ga, steps = 2, evaluate = False, post = False, varlen = True)
+    ref = _ref(ref_bs, **{k: v for k, v in kw.items() if k != "bs"})
+    base = {"UNSLOTH_PP_SIZE": "2", **env}
+    for fold in (True, False):
+        run_env = base if fold else {**base, "UNSLOTH_PP_FOLD_GA": "0"}
+        for rank, res in enumerate(_spawn("env", world, run_env, **kw)):
+            stats = res["fold"]
+            if fold:
+                assert stats["windows"] == 2 and stats["batches"] == 2 * ga, stats
+                assert stats["schedule_steps"] < stats["batches"], stats
+            else:
+                assert stats == {}, stats
+            _close(res, ref, what = (fold, rank))
+            _same_tensors(res["adapter"] or ref["adapter"], ref["adapter"], atol = 5e-5)
+
+
+def test_pp_fold_plan(checkout_unsloth):
+    from unsloth.models import pp_env
+
+    plan = pp_env._fold_plan
+    assert plan([100] * 8, 1, 2, 1, None) == [(0, 8, 8)]
+    assert plan([1000] + [50] * 7, 1, 2, 1, None) == [(0, 1, 1), (1, 8, 7)]
+    # Explicit 1F1B needs >= stages micro-batches per step; GPipe caps in flight at max(m, stages).
+    assert plan([1000] + [50] * 7, 1, 2, 2, None) == [(0, 2, 2), (2, 8, 6)]
+    assert plan([100] * 8, 1, 2, 1, 2) == [(0, 2, 2), (2, 4, 2), (4, 6, 2), (6, 8, 2)]
+    assert plan([100] * 7, 2, 2, 1, None) == [(0, 7, 4)]
+
+
+@needs_pipelining
+def test_pp_fold_needs_every_dp_replica_to_agree():
+    # Replicas running different numbers of schedule steps hang in the dp collectives.
+    for res in _spawn("dp_agree", 2):
+        assert res == {"same": True, "one_off": False, "rows_differ": False}, res
+
+
+@needs_pipelining
+def test_pp_fold_window_with_different_side_inputs_runs_per_batch():
+    # Batches with different side inputs must not be stacked into one window.
+    kw = dict(bs = 2, ga = 4, steps = 2, evaluate = False, post = False, varlen = True, mixed_keys = True)
+    ref = _ref(2, **{k: v for k, v in kw.items() if k != "bs"})
+    for rank, res in enumerate(_spawn("env", 2, {"UNSLOTH_PP_SIZE": "2"}, **kw)):
+        assert res["fold"] == {}, res["fold"]
+        _close(res, ref, what = rank)
+
+
+@needs_pipelining
+def test_pp_fold_keeps_length_dependent_rope_per_batch():
+    # Regrouping rows changes max(position_ids), which dynamic NTK RoPE depends on.
+    kw = dict(bs = 2, ga = 4, steps = 2, evaluate = False, post = False, varlen = True)
+    kw["arch"] = "llama_dynamic_rope"
+    ref = _ref(2, **{k: v for k, v in kw.items() if k != "bs"})
+    for rank, res in enumerate(_spawn("env", 2, {"UNSLOTH_PP_SIZE": "2"}, **kw)):
+        _close(res, ref, what = rank)
+        assert res["fold"] == {}, res["fold"]
+
+
+def test_pp_pack_plan(checkout_unsloth):
+    from unsloth.models import pp_env
+
+    assert pp_env._pack_plan([100] * 8, 1, 2, 1, None)[:3] == (900, 8, 100)
+    lengths = [510, 300, 250, 200, 180, 150, 100, 60]
+    cost, m, width, where = pp_env._pack_plan(lengths, 1, 2, 1, None)
+    groups = pp_env._fold_cost(pp_env._fold_plan(lengths, 1, 2, 1, None), lengths, 1, 2)
+    # Packed rows are no longer than the longest document.
+    assert (cost, m, width) == (2550, 4, 510) and cost < groups == 3020
+    load = [sum(x for x, b in zip(lengths, where) if b == i) for i in range(m)]
+    assert max(load) <= width and sorted(set(where)) == list(range(m)), load
+    twice = sorted(lengths * 2, reverse = True)
+    groups2 = pp_env._fold_cost(pp_env._fold_plan(twice, 2, 2, 1, None), twice, 2, 2)
+    assert groups2 == 6040 and pp_env._pack_plan(twice, 2, 2, 1, None)[0] < groups2
+    # GPipe's in-flight cap bounds the micro-batch count.
+    assert pp_env._pack_plan([9, 8, 8, 5, 4, 3, 2, 2], 1, 2, 1, 2) is None
+    assert pp_env._pack_plan([9, 8, 8, 5, 4, 3, 2, 2], 3, 2, 1, 2)[1:3] == (2, 27)
+    import random
+    import time
+
+    rng = random.Random(0)
+    many = sorted((rng.randint(32, 1024) for _ in range(1024)), reverse = True)
+    start = time.perf_counter()
+    cost, m, width, where = pp_env._pack_plan(many, 2, 2, 1, None)
+    assert time.perf_counter() - start < 2.0
+    assert (
+        len(where) == 1024
+        and max(sum(x for x, b in zip(many, where) if b == i) for i in range(m)) <= width
+    )
+    # Positions restart per document and each document's first label is ignored.
+    rows = [
+        (3, torch.tensor([[1, 2, 3]]), torch.tensor([[1, 2, 3]]), {}),
+        (2, torch.tensor([[4, 5]]), torch.tensor([[4, 5]]), {}),
+        (1, torch.tensor([[6]]), torch.tensor([[6]]), {}),
+    ]
+    ids, labels, extra = pp_env._stack_packed(rows, 2, 4, [0, 1, 1], 2)
+    assert ids.tolist() == [[1, 2, 3, 0], [4, 5, 6, 0]]
+    assert labels.tolist() == [[-100, 2, 3, -100], [-100, 5, -100, -100]]
+    assert extra["position_ids"].tolist() == [[0, 1, 2, 0], [0, 1, 0, 0]]
+    masked = (2, rows[1][1], rows[1][2], {"attention_mask": torch.tensor([[0, 1]])})
+    shifted = (2, rows[1][1], rows[1][2], {"position_ids": torch.tensor([[3, 4]])})
+    assert (
+        pp_env._plain_rows(rows)
+        and not pp_env._plain_rows([masked])
+        and not pp_env._plain_rows([shifted])
+    )
+
+
+@needs_pipelining
+@pytest.mark.parametrize(
+    "world,env,bs,ga,ref_bs",
+    [
+        (2, {}, 1, 8, 1),
+        (2, {}, 2, 4, 2),
+        (2, {"UNSLOTH_PP_SCHEDULE": "1f1b"}, 1, 4, 1),
+        (4, {}, 1, 4, 2),
+        (4, {"UNSLOTH_FSDP2": "1"}, 1, 4, 2),
+    ],
+    ids = ["bs1_ga8", "bs2_ga4", "bs1_ga4_1f1b", "pp2_x_ddp2_bs1_ga4", "pp2_x_fsdp2_bs1_ga4"],
+)
+def test_pp_fold_packs_documents_matches_one_process(world, env, bs, ga, ref_bs):
+    kw = dict(bs = bs, ga = ga, steps = 2, evaluate = False, post = False, varlen = True)
+    ref = _ref(ref_bs, **{k: v for k, v in kw.items() if k != "bs"})
+    base = {"UNSLOTH_PP_SIZE": "2", **env}
+    for pack in (True, False):
+        run_env = base if pack else {**base, "UNSLOTH_PP_PACK": "0"}
+        for rank, res in enumerate(_spawn("env", world, run_env, **kw)):
+            stats = res["fold"]
+            assert stats["windows"] == 2 and stats["batches"] == 2 * ga, stats
+            if pack:
+                assert stats.get("packed", 0) >= 1, stats
+            else:
+                assert stats.get("packed") == 0 and stats["schedule_steps"] >= 2, stats
+            _close(res, ref, what = (pack, rank))
+            _same_tensors(res["adapter"] or ref["adapter"], ref["adapter"], atol = 5e-5)
+
+
+@needs_pipelining
+def test_pp_fold_does_not_pack_length_dependent_rope():
+    kw = dict(bs = 2, ga = 4, steps = 2, evaluate = False, post = False, varlen = True)
+    for rank, res in enumerate(
+        _spawn("env", 2, {"UNSLOTH_PP_SIZE": "2"}, arch = "llama_dynamic_rope", **kw)
+    ):
+        assert res["fold"] == {}, res["fold"]
+
+
+def test_pp_fold_filler_row_is_attended(checkout_unsloth):
+    # A filler row must be attended: a fully masked row gives NaN attention.
+    from unsloth.models import pp_env
+
+    ids = torch.tensor([[0, 0, 7, 8]])
+    rows = [
+        (
+            4,
+            ids,
+            ids.clone(),
+            {"attention_mask": torch.tensor([[0, 0, 1, 1]]), "position_ids": ids * 0},
+        )
+    ]
+    input_ids, labels, extra = pp_env._stack_group(rows, 1, 1, 2, 1)
+    assert extra["attention_mask"].tolist() == [[1], [1]], extra
+    assert labels.tolist() == [[-100], [-100]] and input_ids.shape == (2, 1)
+
+
+def test_pp_fold_shares_the_token_budget_exactness_guards(checkout_unsloth):
+    # NEFTune and LOMO / layerwise optimizers must keep one schedule step per batch.
+    import types
+
+    from unsloth.models import pp_env
+    from unsloth.utils.token_budget import _exactness_blocker
+
+    def trainer(**args):
+        base = dict(optim = "adamw_torch", neftune_noise_alpha = None)
+        return types.SimpleNamespace(args = types.SimpleNamespace(**{**base, **args}), model = None)
+
+    assert _exactness_blocker(trainer(), step_loss = False) is None
+    assert "NEFTune" in _exactness_blocker(trainer(neftune_noise_alpha = 5.0), step_loss = False)
+    assert "backward" in _exactness_blocker(trainer(optim = "lomo"), step_loss = False)
+    assert "backward" in _exactness_blocker(
+        trainer(optim = "galore_adamw_layerwise"), step_loss = False
+    )
+    assert pp_env._rope_types({"rope_scaling": {"rope_type": "Dynamic"}}) == {"dynamic"}
+
+
+@needs_pipelining
+def test_pp_fold_skips_neftune():
+    kw = dict(bs = 2, ga = 4, steps = 2, evaluate = False, post = False, varlen = True, neftune = 5.0)
+    for res in _spawn("env", 2, {"UNSLOTH_PP_SIZE": "2"}, **kw):
+        assert res["fold"] == {}, res["fold"]
