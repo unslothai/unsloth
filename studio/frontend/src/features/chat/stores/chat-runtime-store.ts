@@ -8468,7 +8468,7 @@ function adoptParamsFromAnotherWindow(
   if (hasKeys(patch)) useChatRuntimeStore.setState(patch);
 }
 
-function applyRememberedModelPills(state: ChatRuntimeStore): void {
+function applyRememberedModelPills(state: ChatRuntimeStore, keepConnectionTools = false): void {
   const checkpoint = state.params.checkpoint;
   if (threadScopedSettingsThreadId !== null || pendingPairingThreadId !== null) return;
   if (state.modelLoading || !checkpoint) return;
@@ -8483,6 +8483,8 @@ function applyRememberedModelPills(state: ChatRuntimeStore): void {
   const patch: Partial<Record<ModelPillKey, boolean>> = {};
   for (const key of MODEL_PILL_KEYS) {
     if (isClampedPillKey(key) && isPillClampedOff(state, key)) continue;
+    // The connection already resolved its own tool defaults. Only Apps still needs replay.
+    if (keepConnectionTools && key !== "mcpEnabledForChat") continue;
     if (appSelectionOwnsPill(state, key) || temporaryChatHoldsPill(state, key)) continue;
     if (key === "deepResearchEnabled" && state.permissionMode === "full") continue;
     const value =
@@ -8549,7 +8551,11 @@ function reconcileModelPills(state: ChatRuntimeStore, prev: ChatRuntimeStore): v
     (state.settingsHydrated && !prev.settingsHydrated) ||
     CLAMPED_PILL_KEYS.some((key) => isPillClampedOff(state, key) !== isPillClampedOff(prev, key))
   ) {
-    applyRememberedModelPills(state);
+    const keepConnectionTools =
+      prev.modelLoading && !state.modelLoading &&
+      state.params.checkpoint === prev.params.checkpoint &&
+      isExternalModelId(state.params.checkpoint);
+    applyRememberedModelPills(state, keepConnectionTools);
   }
 }
 

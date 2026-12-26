@@ -98,11 +98,14 @@ test("keeping a chat's choices takes its saved Thinking, not a flag the last mod
 });
 
 test("applying a pick again after the load stops keeps what the user changed meanwhile", () => {
+  const lease = state().beginModelLoading("loading");
+  assert.ok(lease);
   const { checkpoint, patch } = pick("openai", "gpt-5.5");
   const applied = { ...patch, reasoningEffort: "high" as const };
   state().setToolsEnabled(false);
   state().setCodeToolsEnabled(true);
   state().setReasoningEffort("low");
+  state().endModelLoading(lease);
 
   const again = withNewerChoices(applied, state(), checkpoint);
   assert.equal(again.toolsEnabled, false);
@@ -112,6 +115,39 @@ test("applying a pick again after the load stops keeps what the user changed mea
 
   state().clearCheckpoint();
   assert.equal(withNewerChoices(applied, state(), checkpoint), applied);
+});
+
+test("finishing a local load cannot turn on a connection's Code by default", () => {
+  const outgoing = buildExternalModelId("conn", "gpt-5.2");
+  browser.store.set(
+    "unsloth_chat_pills_by_model",
+    JSON.stringify({ [outgoing]: { toolsEnabled: false } }),
+  );
+  pick("openai", "gpt-5.2");
+  const lease = state().beginModelLoading("loading");
+  assert.ok(lease);
+  const { checkpoint, patch } = pick("openai", "gpt-5.5");
+  assert.equal(state().codeToolsEnabled, false);
+  state().endModelLoading(lease);
+  assert.equal(state().codeToolsEnabled, false);
+  useChatRuntimeStore.setState(withNewerChoices(patch, state(), checkpoint));
+  assert.equal(state().codeToolsEnabled, false);
+});
+
+test("finishing a local load keeps a fresh Kimi pick's Thinking over remembered Search", () => {
+  const target = buildExternalModelId("conn", "kimi-k2.6");
+  browser.store.set(
+    "unsloth_chat_pills_by_model",
+    JSON.stringify({ [target]: { toolsEnabled: true, mcpEnabledForChat: true } }),
+  );
+  const lease = state().beginModelLoading("loading");
+  assert.ok(lease);
+  const { checkpoint, patch } = pick("kimi", "kimi-k2.6");
+  state().endModelLoading(lease);
+  useChatRuntimeStore.setState(withNewerChoices(patch, state(), checkpoint));
+  assert.equal(state().toolsEnabled, false);
+  assert.equal(state().reasoningEnabled, true);
+  assert.equal(state().mcpEnabledForChat, true);
 });
 
 test("reapplying a pick during Deep Research keeps the tools it paused", (t) => {
