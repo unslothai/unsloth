@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Optional, Union
 
 from fastmcp.exceptions import ToolError
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from studio_mcp.caller import Caller
 from studio_mcp.errors import raise_for_route
@@ -29,15 +29,24 @@ _DATA_URL = re.compile(r"^data:(image/(?:png|jpeg|webp));base64,(.*)$", re.DOTAL
 _MEDIA_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
+def _blank_to_none(value: Any) -> Any:
+    """An empty string is how some chat clients spell an unused field."""
+    return None if isinstance(value, str) and not value.strip() else value
+
+
+# Optional media fields accept blank strings as "not given".
+_BlankStr = Annotated[Optional[str], BeforeValidator(_blank_to_none)]
+
+
 class ImageInput(BaseModel):
     """Exactly one of ``path`` (a file on the Unsloth Studio computer), ``data_url`` (data:image/png|jpeg|webp;base64,...), ``gallery_id`` (an image in the Unsloth Studio Images gallery) or ``video_id`` (one frame of a clip in the Unsloth Studio Video gallery, picked by ``frame``: "first", "last" or seconds from the start; default "first"). Inline data rides in the MCP request, which is limited to 4 MiB."""
 
     model_config = ConfigDict(extra = "forbid")
 
-    path: Optional[str] = None
-    data_url: Optional[str] = None
-    gallery_id: Optional[str] = None
-    video_id: Optional[str] = None
+    path: _BlankStr = None
+    data_url: _BlankStr = None
+    gallery_id: _BlankStr = None
+    video_id: _BlankStr = None
     frame: Optional[Union[Literal["first", "last"], Annotated[float, Field(ge = 0)]]] = None
 
     @model_validator(mode = "after")
@@ -52,6 +61,25 @@ class ImageInput(BaseModel):
         if self.video_id is not None and not _MEDIA_ID.fullmatch(self.video_id):
             raise ValueError("Unsloth Studio video ids are letters, digits, - and _.")
         return self
+
+
+def _empty_image_to_none(value: Any) -> Any:
+    """A media object whose fields are all blank is an omitted optional input.
+
+    Chat clients that present ``init_image``/``mask_image`` as required send
+    ``{"path": "", "data_url": "", ...}`` for plain text-to-image; that must
+    behave like leaving the argument out, not fail validation.
+    """
+    if isinstance(value, dict) and all(
+        _blank_to_none(value.get(key)) is None
+        for key in ("path", "data_url", "gallery_id", "video_id", "frame")
+    ):
+        return None
+    return value
+
+
+#: An optional image argument: an all-blank object counts as omitted.
+OptionalImageInput = Annotated[Optional[ImageInput], BeforeValidator(_empty_image_to_none)]
 
 
 def sniff_image(data: bytes) -> Optional[str]:
@@ -84,7 +112,6 @@ def read_local(caller: Caller, path: str, max_bytes: int) -> bytes:
 
 
 def decode_base64(data: str, max_bytes: int, what: str) -> bytes:
-    # Checked on the encoded length, before anything is decoded.
     if len(data) > 4 * ((max_bytes + 2) // 3):
         raise ToolError(f"{what} is larger than {max_bytes // (1024 * 1024)} MiB")
     try:
@@ -223,7 +250,6 @@ async def audio_ref(caller: Caller, audio: AudioInput) -> dict[str, str]:
         data, name = audio_bytes(caller, audio)
         return {"input_id": await upload_audio(caller, data, name)}
     if audio.video_id is not None:
-        # Unsloth Studio stores the clip's sound as an audio input; the same trim answers the same id.
         trim = {"start_s": audio.start_s, "end_s": audio.end_s}
         response = await forward(
             caller,
