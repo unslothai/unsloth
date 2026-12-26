@@ -153,7 +153,11 @@ def _snapshot_still_holds(snapshot, scopes, project, budget, blocks):
     )
 
 
-def _drop_snapshots_showing(conn, scope, key = None):
+def _drop_snapshots_showing(
+    conn,
+    scope,
+    key = None,
+):
     """A changed or forgotten fact leaves no copy behind in a chat's snapshot."""
     conn.execute(
         "DELETE FROM learned_memory_snapshots WHERE EXISTS (SELECT 1 FROM "

@@ -194,7 +194,13 @@ def test_a_new_fact_keeps_every_snapshot(studio):
 def test_a_chat_moved_to_another_project_reads_its_facts(studio):
     for project_id in ("p1", "p2"):
         studio_db.upsert_chat_project(
-            {"id": project_id, "name": project_id, "archived": False, "createdAt": 1, "updatedAt": 1}
+            {
+                "id": project_id,
+                "name": project_id,
+                "archived": False,
+                "createdAt": 1,
+                "updatedAt": 1,
+            }
         )
     chat_memory.update(None, "editor", "You prefer Neovim.", 0)
     chat_memory.update("p2", "database", "This project uses PostgreSQL.", 0)
