@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""Generated non-SFT trainers decode a packed GGUF lm_head once at init; SFT and GRPO keep it packed."""
 
 import textwrap
 from types import SimpleNamespace
@@ -105,7 +104,6 @@ def _init(
 
 @pytest.fixture
 def kernels(monkeypatch):
-    """A card with room that multiplies up to 8 rows as fast with the blocks, and up to 32 at all: a CPU has no kernels."""
     monkeypatch.setattr(gph, "_rows_read_packed", lambda *args: 32)
     monkeypatch.setattr(gph, "_rows_as_fast_packed", lambda *args: 8)
     monkeypatch.setattr(gph, "_card_is_short", lambda *args: False)
@@ -136,12 +134,9 @@ def test_grpo_scores_the_packed_head_without_decoding_it(packed, kernels, monkey
     torch.testing.assert_close(got[0][0], got[1][0], rtol = 1e-5, atol = 1e-5)
     assert (got[0][1] - got[1][1]).norm() < 1e-5 * got[1][1].norm()
     assert not decodes
-    # Any other operator decodes it once for everyone who holds the weight.
     first, second = head.unsloth_scoring_weight(), head.unsloth_scoring_weight()
     assert first is second and torch.equal(first @ first.t(), dense.weight @ dense.weight.t())
-    # Merges, saves and other losses read plain values.
     assert type(head.weight) is torch.Tensor and torch.equal(head.weight, dense.weight)
-    # A later trainer that needs the dense head still gets it.
     _init(packed, "dpo_trainer")
     assert type(packed.lm_head) is nn.Linear and torch.equal(packed.lm_head.weight, dense.weight)
 
@@ -172,14 +167,13 @@ def test_grpo_reads_the_head_where_it_scores_without_decoding_it(packed, kernels
         gp.UnslothGGUFLinear, "dequantize_weight", lambda *args, **kwargs: pytest.fail("decoded")
     )
     assert not rr._unsloth_grpo_head_hooked(packed)
-    # The check of a model's hidden states multiplies the blocks too.
     with torch.no_grad():
         out = packed(input_ids = torch.tensor([[1, 2, 3]]), output_hidden_states = True)
     states = out.hidden_states[-1]
     assert rl._grpo_hidden_states_reproduce_logits(packed, states, out.logits) is True
     assert rl._grpo_hidden_states_reproduce_logits(packed, states, -out.logits) is False
     assert rl._grpo_head_input_match_is_decisive(packed, states)
-    # Each scorer binds its head once through the stand-in, never through the weight itself.
+    # Scorers read the head through the stand-in; `output_embeddings.weight` appears once, as the fallback.
     for source in (
         inspect.getsource(rr.grpo_trainer__get_per_token_logps_and_entropies),
         inspect.getsource(zoo_rr.grpo_accumulated_loss),
@@ -193,7 +187,6 @@ def test_grpo_reads_the_head_where_it_scores_without_decoding_it(packed, kernels
 def test_grpo_decodes_the_head_once_when_every_token_would_decode_it(
     packed, kernels, rows, accumulation, stays_packed
 ):
-    # A rollout writes all rows of the accumulated batches at once.
     args = SimpleNamespace(
         per_device_train_batch_size = rows, gradient_accumulation_steps = accumulation
     )
@@ -222,7 +215,7 @@ def test_a_card_is_short_when_the_16_bit_head_leaves_too_little_for_a_step(
     for param in packed.parameters():
         param.requires_grad_(False)
     assert gph._card_is_short(packed, packed.lm_head, 1) == short
-    packed._unsloth_block_swap = SimpleNamespace(indices = [0])  # layers already left the card
+    packed._unsloth_block_swap = SimpleNamespace(indices = [0])
     assert gph._card_is_short(packed, packed.lm_head, 1)
 
 
@@ -263,5 +256,5 @@ def test_a_rollout_step_reads_the_packed_head_in_one_product(packed, kernels, mo
         got = packed.lm_head(x)
         assert products == [(packed.lm_head.out_features, packed.lm_head.in_features)]
         packed.lm_head(x.expand(4, 9, -1))
-    assert len(products) > 2  # more rows than the kernels take: by vocabulary chunk
+    assert len(products) > 2
     torch.testing.assert_close(got, want)

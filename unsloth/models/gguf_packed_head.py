@@ -46,14 +46,12 @@ def _vocab_step(in_features):
     return max(256, step // 256 * 256)
 
 
-# ggml types whose blocks one token of up to 16 rows multiplies as fast as the 16-bit head, per compute capability:
-# Q4_K, Q6_K, Q8_0. RTX 30 loses 30% with Q6_K; what is not listed was not timed.
+# ggml 14 is Q6_K, which RTX 30 loses 30% with, so (8, 6) omits it; types not listed were not timed.
 _FAST_BLOCKS = {(8, 6): (12, 8), (8, 9): (12, 14, 8), (12, 0): (12, 14, 8)}
 _FAST_ROWS = 16
 
 
 def _rows_read_packed(packed, ggml_type, shape, dtype):
-    """Most rows the zoo's kernels multiply with the blocks as they are; above it, and on other cards, each call decodes."""
     if not packed.is_cuda or _gp.gguf_ops().name == "reference":
         return 0
     try:
@@ -74,7 +72,6 @@ def _rows_as_fast_packed(packed, ggml_type):
 
 
 def _card_is_short(model, head, rows):
-    """The 16-bit head would push layers off the card: then the packed one is worth a slower product."""
     from . import _utils
 
     if any(
@@ -152,8 +149,6 @@ class UnslothGGUFOutputHead(_gp.UnslothGGUFLinear):
     _unsloth_packed_lm_head = True
 
     def unsloth_scoring_weight(self):
-        """The weight GRPO's scorers read. After `share_packed_output_head`, a stand-in they score by vocabulary chunk;
-        they share it, and the matrix it decodes for any other operator, while one of them holds it."""
         shared = self.__dict__.get(_SHARED_DECODE)
         if shared is None:
             return self.weight
@@ -210,7 +205,6 @@ _ON_ROCM = _gp._ON_ROCM
 
 
 def _scores_by_vocabulary_chunk(args):
-    """unsloth_zoo scores GRPO's plain loss on a packed head; the options that need the whole matrix decode it once."""
     try:
         from unsloth_zoo.fused_losses.packed_head import _LOGPROBS, PackedHeadWeight  # noqa: F401
     except ImportError:
@@ -225,8 +219,7 @@ def _scores_by_vocabulary_chunk(args):
 
 
 def share_packed_output_head(model, args = None):
-    """GRPO keeps the head packed for the whole run: rollouts multiply the blocks and the loss decodes them by vocabulary
-    chunk. False: decode it once, also where a rollout token would take longer and the card has room for the 16-bit head."""
+    """True keeps the head packed for GRPO; False decodes it once, e.g. where rollouts run slower packed and the card has room."""
     flag = os.environ.get("UNSLOTH_GRPO_PACKED_LM_HEAD", "1").strip().lower()
     if flag in ("0", "false", "no", "off") or not isinstance(model, nn.Module):
         return False
