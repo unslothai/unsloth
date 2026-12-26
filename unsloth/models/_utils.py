@@ -14190,8 +14190,13 @@ class _AutoCheckpointSkip:
                 self._recompute_kept_bytes(hidden.device),
             )
             self.replay_state = None
-            if torch._C._current_graph_task_id() != -1:
+            # Only experts: a checkpoint inside the layer must see the recompute, or it offloads over the layer's input.
+            if torch._C._current_graph_task_id() != -1 and self._has_experts(module):
                 self._measure_as_kept()
+
+    @staticmethod
+    def _has_experts(layer):
+        return any("expert" in name.lower() for name, _ in layer.named_modules())
 
     @staticmethod
     def _recompute_state():
