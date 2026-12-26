@@ -233,7 +233,14 @@ export function prefillLabelShown(
 ): boolean {
   if (samePrefillPass(previous, prefill) && previous.prefillShown) return true;
   const left = prefillSecondsLeft(prefill);
-  return left !== null && left >= PREFILL_LABEL_MIN_SECONDS;
+  if (left !== null) return left >= PREFILL_LABEL_MIN_SECONDS;
+  // A slow prefill can report real progress before a rate or ETA is available.
+  return (
+    prefill.total !== null &&
+    prefill.processed > (prefill.cached ?? 0) &&
+    prefill.processed < prefill.total &&
+    (prefill.elapsedMs ?? 0) >= PREFILL_LABEL_MIN_SECONDS * 1000
+  );
 }
 
 export function formatPrefillTimeLeft(prefill: LivePrefillProgress, t: Translate): string | null {
