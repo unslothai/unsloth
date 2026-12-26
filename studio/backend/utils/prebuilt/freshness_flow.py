@@ -11,6 +11,7 @@ import gzip
 import http.client
 import json
 import os
+import re
 import stat
 import threading
 import time
@@ -86,6 +87,66 @@ def github_rate_limit_remaining() -> float:
     return max(_api_rate_limited_until - time.monotonic(), 0.0)
 
 
+# A ``withdrawn: <reason>`` line in a pre-release's notes marks it taken back.
+_WITHDRAWN_LINE = re.compile(r"^[ \t]*withdrawn:[ \t]*\S", re.IGNORECASE | re.MULTILINE)
+KEEP_WITHDRAWN_ENV = "UNSLOTH_KEEP_WITHDRAWN_ENGINE"
+# Repo -> withdrawn tag -> whether it came out after the newest release.
+_withdrawn_tags: dict[str, dict[str, bool]] = {}
+
+
+def _note_withdrawn_releases(repo: str, releases: list, newest: Optional[dict]) -> None:
+    newest_at = (newest or {}).get("published_at") or ""
+    _withdrawn_tags[repo] = {
+        r["tag_name"]: (r.get("published_at") or "") > newest_at
+        for r in releases
+        if isinstance(r, dict)
+        and r.get("prerelease")
+        and isinstance(r.get("tag_name"), str)
+        and _WITHDRAWN_LINE.search(str(r.get("body") or ""))
+    }
+
+
+def is_withdrawn(
+    marker: dict,
+    installed: Optional[str],
+    latest: Optional[str],
+    *,
+    behind: bool = False,
+    pin_vars: tuple[str, ...] = (),
+) -> bool:
+    if not installed or not latest or installed == latest:
+        return False
+    came_after = _withdrawn_tags.get(marker.get("published_repo") or "", {}).get(installed)
+    # Mixes of one base build always compare as ``behind``, so only the dates tell a way back from an update.
+    if came_after is None or (behind and not came_after):
+        return False
+    if os.environ.get(KEEP_WITHDRAWN_ENV) == "1" or marker.get("release_pinned"):
+        return False
+    named = (marker.get("requested_tag"), *(os.environ.get(name) for name in pin_vars))
+    return all(str(tag or "latest").strip().lower() in ("", "latest") for tag in named)
+
+
+def latest_pointer_tag(repo: str, timeout: float = 10.0) -> Optional[str]:
+    """Tag that github.com's /releases/latest leads to, or None. Not API-rate-limited."""
+    import urllib.parse
+    import urllib.request
+
+    url = f"https://github.com/{urllib.parse.quote(repo, safe = '/')}/releases/latest"
+    request = urllib.request.Request(
+        url, method = "HEAD", headers = {"User-Agent": "unsloth-studio-freshness-check"}
+    )
+    try:
+        with auth_safe_open(request, timeout = timeout) as resp:
+            final_url = urllib.parse.urlsplit(resp.geturl())
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        logger.debug("latest release pointer lookup failed", repo = repo, error = str(exc))
+        return None
+    prefix = f"/{repo}/releases/tag/"
+    if final_url.hostname != "github.com" or not final_url.path.startswith(prefix):
+        return None
+    return urllib.parse.unquote(final_url.path[len(prefix) :]).strip("/") or None
+
+
 def read_install_marker(
     binary_path: Optional[str], *, marker_name: str, cache: dict[str, tuple], log_message: str
 ) -> Optional[dict]:
@@ -149,6 +210,9 @@ def load_disk_cache(repo: str, cache_dir: Path) -> Optional[tuple[float, Optiona
     tag = payload.get("latest_tag")
     if not isinstance(ts, (int, float)):
         return None
+    withdrawn = payload.get("withdrawn")
+    if isinstance(withdrawn, dict):
+        _withdrawn_tags[repo] = {name: after is True for name, after in withdrawn.items()}
     return float(ts), tag if isinstance(tag, str) else None
 
 
@@ -160,7 +224,13 @@ def save_disk_cache(
         path.parent.mkdir(parents = True, exist_ok = True)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(
-            json.dumps({"fetched_at": time.time(), "latest_tag": latest_tag}),
+            json.dumps(
+                {
+                    "fetched_at": time.time(),
+                    "latest_tag": latest_tag,
+                    "withdrawn": _withdrawn_tags.get(repo, {}),
+                }
+            ),
             encoding = "utf-8",
         )
         tmp.replace(path)
@@ -299,9 +369,9 @@ def _fetch_newest_published_release_blocking(
         and isinstance(r.get("tag_name"), str)
         and r.get("tag_name")
     ]
-    if not published:
-        return None
-    return max(published, key = lambda r: r.get("published_at") or "")
+    newest = max(published, key = lambda r: r.get("published_at") or "", default = None)
+    _note_withdrawn_releases(repo, data, newest)
+    return newest
 
 
 # Release objects fetched inside one shared_release_fetches() pass, by repo; None outside a pass.
@@ -387,11 +457,14 @@ def latest_published_release(
     fetch: Callable[[str], Optional[str]],
     save: Callable[[str, Optional[str]], None],
     failed_at: Optional[dict[str, tuple[float, float]]] = None,
+    not_before: float = 0.0,
 ) -> Optional[str]:
     if not repo:
         return None
     # Success timestamps persist to disk and need wall time. Failure timestamps are process-local and use monotonic time so clock changes cannot extend them.
     wall_now = time.time()
+    if not_before > wall_now:
+        not_before = 0.0
     if not force_refresh:
         last_failure = failed_at.get(repo) if failed_at is not None else None
         if last_failure is not None and time.monotonic() - last_failure[0] < last_failure[1]:
@@ -401,10 +474,10 @@ def latest_published_release(
             disk = load_disk_cache(repo, cache_dir())
             return disk[1] if disk else None
         cached = memo.get(repo)
-        if cached and wall_now - cached[0] < RELEASE_CACHE_TTL_SECONDS:
+        if cached and wall_now - cached[0] < RELEASE_CACHE_TTL_SECONDS and cached[0] >= not_before:
             return cached[1]
         disk = load_disk_cache(repo, cache_dir())
-        if disk and wall_now - disk[0] < RELEASE_CACHE_TTL_SECONDS:
+        if disk and wall_now - disk[0] < RELEASE_CACHE_TTL_SECONDS and disk[0] >= not_before:
             memo[repo] = disk
             return disk[1]
     with _forced_read(force_refresh):
@@ -500,16 +573,18 @@ def check_freshness(
     threshold_days: int,
     now: Optional[datetime],
     read_marker: Callable[[Optional[str]], Optional[dict]],
-    latest_release: Callable[[str], Optional[str]],
+    latest_release: Callable[[str, float], Optional[str]],
     behind: Callable[[Optional[str], Optional[str]], bool],
     display_tag: Callable[[dict], Any],
     compare_tag: Callable[[dict], Any],
+    pin_vars: tuple[str, ...] = (),
 ) -> dict:
     """Freshness report skeleton shared by both components; the component's marker-tag choice and is_behind policy come in as callables. Fails open on missing data (behind/stale stay False)."""
     out: dict = {
         "has_marker": False,
         "stale": False,
         "behind": False,
+        "withdrawn": False,
         "installed_tag": None,
         "latest_tag": None,
         "installed_at_utc": None,
@@ -529,13 +604,22 @@ def check_freshness(
     repo = out["published_repo"]
     if not repo or not installed_full or update_checks_disabled():
         return out
-    latest = latest_release(repo)
+    installed_at = parse_installed_at(out["installed_at_utc"])
+    latest = latest_release(repo, installed_at.timestamp() if installed_at else 0.0)
     out["latest_tag"] = latest
     out["behind"] = behind(installed_full, latest)
+    out["withdrawn"] = is_withdrawn(
+        marker, installed_full, latest, behind = out["behind"], pin_vars = pin_vars
+    )
+    if out["withdrawn"]:
+        if out["behind"]:
+            # Two mixes of one base build: only the full tag tells them apart.
+            out["installed_tag"] = installed_full
+        out["behind"] = True
+        return out
     if not out["behind"]:
         return out
 
-    installed_at = parse_installed_at(out["installed_at_utc"])
     if installed_at is None:
         return out
     now = now or datetime.now(tz = timezone.utc)
@@ -544,6 +628,13 @@ def check_freshness(
     if age_seconds >= threshold_days * 86400:
         out["stale"] = True
     return out
+
+
+def format_withdrawn_warning(info: dict, *, component: str) -> str:
+    return (
+        f"{component} {info.get('installed_tag') or 'unknown'} has a fault and was taken back. "
+        f"Press Update in Unsloth or run `unsloth studio update` to return to {info.get('latest_tag')}."
+    )
 
 
 def format_stale_warning(info: dict, *, component: str) -> str:
