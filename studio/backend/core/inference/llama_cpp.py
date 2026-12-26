@@ -16852,6 +16852,7 @@ def _qwen4_step_kernels_with_room(cmd: Sequence[str], env: Mapping[str, str]) ->
     )
 
 
+# Timed only on these cards (89 = RTX 40, 86 = RTX 30). Any quant: llama.cpp skips what it cannot join.
 _QWEN4_STEP_CARDS = (
     (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels),
     (frozenset({86}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels_dflash),
