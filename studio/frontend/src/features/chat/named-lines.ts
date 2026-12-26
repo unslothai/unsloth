@@ -105,7 +105,8 @@ function mentionsIn(line: string, languages: typeof LANGUAGES): Mention[] {
     for (let match = matchesAt(pattern, line, 0); match; match = pattern.exec(line)) {
       const { index, 1: word } = match;
       const tokens = [...match[0].matchAll(/\d+/g)].map(({ 0: digits, index: at }) => ({ value: Number(digits), start: index + at, end: index + at + digits.length }));
-      while (tokens.length > 0 && !matchesAt(word ? NUMBER_END : after(), line, tokens.at(-1)!.end)) tokens.pop();
+      const ends = ({ end }: { end: number }) => (word && matchesAt(NUMBER_END, line, end)) || matchesAt(after(), line, end);
+      while (tokens.length > 0 && !ends(tokens.at(-1)!)) tokens.pop();
       // A word that starts no list may still end one: "lines 4th line".
       pattern.lastIndex = tokens.at(-1)?.end ?? (word ? index + word.length : pattern.lastIndex);
       if (tokens.length === 0) continue;

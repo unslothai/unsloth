@@ -67,7 +67,7 @@ test("two lines stay two and a range stays a range", () => {
     ...["12行目と40行目を比べて", "比较第12行和第40行", "比较第12、40行", "12번째 줄과 40번째 줄"],
   ]);
   expect(lines(span(12, 40)), [code], [
-    ...["Explain lines 12-40", "Explain lines 40 to 12", "Explain line 12 to line 40", "app.py:12-40", "app.py#L12-L40"],
+    ...["Explain lines 12-40", "Explain lines 40 to 12", "Explain line 12 to line 40", "Leg regel 12 tot 40e regel uit", "app.py:12-40", "app.py#L12-L40"],
     ...["Leg regels 12 tot en met 40 uit", "Förklara rader 12 till och med 40", "Förklara rader 12 t.o.m. 40"],
     ...["Explica las líneas 12 a 40", "Explica de la línea 12 a la 40", "Vysvětli řádky 12 až 40", "строки с 12 по 40"],
     ...["12行目から40行目を説明して", "12〜40行目", "解释第12到40行", "解释第12行到第40行", "12~40번째 줄 설명해줘"],
