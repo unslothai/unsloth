@@ -13331,11 +13331,16 @@ class VideoBackend:
                 plan = dataclasses.replace(
                     plan, device_memory = dataclasses.replace(capacity, free_mib = None)
                 )
-                if sys.platform.startswith("linux"):
-                    # Its whole RAM decides when what the models loaded now hold cannot be read.
+                companions = plan.estimates.get("companion_dense_mib")
+                if sys.platform.startswith("linux") and companions is not None:
+                    # Unset, the PC's whole RAM is judged alone.
                     plan.estimates["replaced_ram_mib"] = (
                         replaceable_ram_mib(now) if self._a_model_is_loaded() else 0
                     )
+                    if kind == "pipeline" and scheme is None:
+                        # Auto can still take the denoiser in int8, half its bf16 size.
+                        dense = plan.estimates["model_dense_mib"]
+                        plan.estimates["lightest_mib"] = dense - max(0, dense - companions) // 2
         except Exception as exc:  # noqa: BLE001 -- failed sizing must not refuse a load
             logger.debug("video.memory: size check before the download skipped: %r", exc)
             return None

@@ -3753,12 +3753,11 @@ _LINUX_BEFORE_DOWNLOAD_SLACK_MIB = 1024
 
 
 def _linux_ram_for_download_mib(plan: Any) -> Optional[int]:
-    """RAM free once this load replaced the models loaded now; all of it when the caller could not tell."""
-    total, free = _host_ram_capacity_mib(), _available_system_memory_mib()
-    replaced = plan.estimates.get("replaced_ram_mib")
-    if total is None or free is None or replaced is None:
-        return total
-    return min(total, int(free) + int(replaced) + _LINUX_BEFORE_DOWNLOAD_SLACK_MIB)
+    """RAM free once this load replaced the models loaded now; None when the caller could not tell."""
+    free, replaced = _available_system_memory_mib(), plan.estimates.get("replaced_ram_mib")
+    if free is None or replaced is None:
+        return None
+    return int(free) + int(replaced) + _LINUX_BEFORE_DOWNLOAD_SLACK_MIB
 
 
 def replaceable_ram_mib(memory: Any) -> Optional[int]:
@@ -3821,13 +3820,11 @@ def apu_pool_offload_fits(
         elif on_windows:
             ram = _windows_ram_for_download_mib()
         else:
-            ram = _linux_ram_for_download_mib(plan)
-        # Whole pool against whole RAM: before a download neither side is the current reading.
-        room = _host_ram_capacity_mib() if before_download and ram_mib is None else ram
+            ram = _host_ram_capacity_mib()
         if ram is None or not (
             _rocm_linux_apu_os_room_outside_pool(
                 replace(memory, free_mib = memory.total_mib) if memory.free_mib is None else memory,
-                room,
+                ram,
             )
             or on_windows
         ):
@@ -3851,7 +3848,13 @@ def apu_pool_offload_fits(
             commit = _windows_commit_headroom_mib()
             if commit is None or needed > commit + (_process_rss_mib() if before_download else 0):
                 return False
-        return needed + system_ram_reserve_mib(ram) <= int(ram)
+        if needed + system_ram_reserve_mib(ram) > int(ram):
+            return False
+        if before_download and ram_mib is None and not on_windows:
+            lightest = needed - int(weights) + int(plan.estimates.get("lightest_mib") or weights)
+            free = _linux_ram_for_download_mib(plan)
+            return free is None or lightest + system_ram_reserve_mib(free) <= free
+        return True
     except Exception:  # noqa: BLE001 - unreadable: the refusal stands
         return False
 
