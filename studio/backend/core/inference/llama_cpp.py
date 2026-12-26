@@ -19076,8 +19076,7 @@ _WINDOWS_AMD_IDLE_MIN_BYTES = 1024**3
 # Past this share of the shared RAM, all processes together, a starting Vulkan server aborts
 # (gfx1151 with 104671 MiB in all: 85063 ran, 88000 failed).
 _WINDOWS_AMD_SHARED_SHARE = 0.81
-# Two thirds of the RAM where Windows lends more (gfx1151, 130198 MiB: 86227 ran, 86800 aborted). Only measured on 128 GB
-# PCs with little set aside.
+# Measured only on 128 GB PCs with little set aside (86227 MiB ran, 86800 aborted).
 _WINDOWS_AMD_SHARED_OF_RAM = 0.66
 _WINDOWS_AMD_MEASURED_RAM_MIB = range(120_000, 136_000)
 

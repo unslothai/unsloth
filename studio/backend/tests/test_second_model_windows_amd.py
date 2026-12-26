@@ -83,8 +83,6 @@ def test_strix_halo_counts_two_idle_servers(amd_windows):
 
 @pytest.fixture
 def shared_halo(amd_windows, monkeypatch):
-    """Strix Halo with 336 MiB of its own: 86227 MiB of shared memory in all ran, 86800 aborted."""
-
     def pc(total_mib, ram_mib, own):
         probe = [{"index": 0, "name": "AMD Radeon(TM) 8060S Graphics", "total_mib": total_mib}]
         monkeypatch.setattr(B, "_run_vulkan_probe", staticmethod(lambda binary = None: probe))
@@ -120,15 +118,15 @@ def test_one_model_stays_under_it_too(amd_windows, shared_halo, monkeypatch):
 @pytest.mark.parametrize(
     "total, ram, own",
     [
-        (114573, 32538, 98126),  # 96 GB set aside in the BIOS: 113095 MiB ran
-        (32512, 64000, 512),  # a driver that shares half of the RAM
-        (104671, 130198, 0),  # how much is set aside is unknown
+        (114573, 32538, 98126),
+        (32512, 64000, 512),
+        (104671, 130198, 0),
         (104671, None, 336),
-        (78432, 97400, 512),  # smaller PCs that lend 80%: the limit is not measured there
+        (78432, 97400, 512),
         (51712, 64000, 512),
         (25952, 31800, 512),
-        (111088, 97900, 32768),  # 128 GB with 32 GB set aside
-        (169695, 130198, 65536),  # 192 GB with 64 GB set aside
+        (111088, 97900, 32768),
+        (169695, 130198, 65536),
     ],
 )
 def test_one_model_keeps_its_plan_on_other_splits(amd_windows, shared_halo, total, ram, own):
