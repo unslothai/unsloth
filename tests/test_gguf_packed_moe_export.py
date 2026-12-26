@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
+import errno
 import os
 
 import numpy as np
@@ -317,6 +318,26 @@ def test_merged_16bit_save_of_packed_moe_lora(moe_case, tmp_path, cpu_merge, mon
             assert f"model.layers.{layer}.{stack}" in changed, (layer, stack)
     assert not list(tmp_path.glob(".unsloth_gguf_dense_base_*"))
     _assert_packed_model_untouched(moe_case)
+
+
+def test_merged_16bit_save_moves_across_file_systems(moe_case, tmp_path, cpu_merge, monkeypatch):
+    # `link/../out` puts the temporary folder and the output on different file systems.
+    from unsloth.save import unsloth_generic_save
+
+    out = tmp_path / "merged"
+    replace, refused = os.replace, []
+
+    def cross_device(src, dst, **kwargs):
+        if os.path.dirname(os.fspath(dst)) == str(out):
+            refused.append(dst)
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return replace(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "replace", cross_device)
+    unsloth_generic_save(moe_case["lora"], None, str(out), save_method = "merged_16bit")
+    assert refused
+    _assert_is_the_oracle_merge(_read_checkpoint(out), moe_case["base"], moe_case["merged"])
+    assert not list(tmp_path.glob(".unsloth_gguf_dense_base_*"))
 
 
 def test_gguf_export_of_packed_moe_lora_hands_the_converter_the_merge(

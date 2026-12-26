@@ -9461,7 +9461,7 @@ def unsloth_generic_save(
                 # A new folder, as the temporary one is readable by its owner only.
                 os.makedirs(save_directory, exist_ok = True)
                 for name in os.listdir(merge_directory):
-                    os.replace(
+                    _place_gguf_output(
                         os.path.join(merge_directory, name), os.path.join(save_directory, name)
                     )
                 print(f"Unsloth: Saved the merged model to `{save_directory}`")
