@@ -1,40 +1,98 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A script or notebook without a visible window keeps the fast cores: `import unsloth` asks Windows for them."""
+"""A script or notebook without a visible window keeps the fast cores, and so do its data workers."""
 
+import json
 import os
 import subprocess
 import sys
+import types
 
 import pytest
 
-pytestmark = pytest.mark.skipif(sys.platform != "win32", reason = "calls the Windows API")
+windows = pytest.mark.skipif(sys.platform != "win32", reason = "calls the Windows API")
 
 CODE = """
-import unsloth
+import json, sys, time
 from studio.backend.utils import windows_power as P
-dll = P._kernel32()
-print("SPEED", P._controlled(dll, dll.GetCurrentProcess()), P.saving_power())
+
+
+def state(_ = None):
+    dll = P._kernel32()
+    time.sleep(1)  # the parent asks right after the start
+    return P._controlled(dll, dll.GetCurrentProcess())
+
+
+class Rows:
+    def __len__(self):
+        return 2
+
+    def __getitem__(self, i):
+        return int(state())
+
+
+if __name__ == "__main__":
+    import unsloth
+    from datasets import Dataset
+    from torch.utils.data import DataLoader
+
+    rows = Dataset.from_dict({"x": [0, 1]})
+    print("SPEED", json.dumps({
+        "battery": P.saving_power(),
+        "script": state(),
+        "loader": [bool(x) for batch in DataLoader(Rows(), num_workers = 2) for x in batch],
+        "map": rows.map(lambda row: {"fast": state()}, num_proc = 2)["fast"][:],
+    }))
 """
 
 
+@windows
 @pytest.mark.parametrize("switch", ["", "0"])
-def test_import_unsloth_asks_for_the_fast_cores(switch):
+def test_import_unsloth_asks_for_the_fast_cores(switch, tmp_path):
+    script = tmp_path / "script.py"
+    script.write_text(CODE, encoding = "utf-8")
     environment = {k: v for k, v in os.environ.items() if not k.startswith("UNSLOTH_")}
+    environment["PYTHONPATH"] = os.getcwd()
     if switch:
         environment["UNSLOTH_WIN_NO_POWER_THROTTLE"] = switch
     run = subprocess.run(
-        [sys.executable, "-c", CODE],
+        [sys.executable, str(script)],
         env = environment,
         capture_output = True,
         text = True,
         encoding = "utf-8",
         errors = "replace",
-        timeout = 900,
+        timeout = 1500,
         creationflags = subprocess.CREATE_NO_WINDOW,
     )
-    line = [x.split()[1:] for x in run.stdout.splitlines() if x.startswith("SPEED")]
+    line = [x for x in run.stdout.splitlines() if x.startswith("SPEED")]
     assert line, run.stdout[-2000:] + run.stderr[-3000:]
-    asked, on_battery = (x == "True" for x in line[0])
-    assert asked is (not switch and not on_battery)
+    seen = json.loads(line[0][6:])
+    asked = not switch and not seen.pop("battery")
+    assert seen == {"script": asked, "loader": [asked] * 2, "map": [asked] * 2}
+
+
+def test_workers_are_asked_for_once(monkeypatch):
+    from unsloth import _windows_full_speed as W
+
+    class Popen:
+        def __init__(self, process):
+            order.append(("started", process))
+
+    order, asked = [], []
+    monkeypatch.setitem(
+        sys.modules, "multiprocessing.popen_spawn_win32", types.SimpleNamespace(Popen = Popen)
+    )
+    for _ in range(2):  # a second install does not wrap it again
+        W._cover_workers("multiprocessing", asked.append)
+    worker = Popen("w")
+    assert order == [("started", "w")] and asked == [worker]
+    W._cover_workers("no_such_package", asked.append)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "other systems")
+def test_other_systems_do_nothing(monkeypatch):
+    from unsloth import _windows_full_speed as W
+    monkeypatch.setattr(W, "_cover_workers", lambda *a: pytest.fail("off Windows"))
+    W.install()
