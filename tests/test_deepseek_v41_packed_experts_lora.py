@@ -201,7 +201,7 @@ def test_deepseek_v41_mxfp4_finalized_experts_enable_and_train_lora():
     assert getattr(exp0.gate_up_proj, "ds_shape", None) == (4, 128, 64)
     assert getattr(exp0.down_proj, "ds_shape", None) == (4, 64, 64)
 
-    # Reloading raw blocks/scales into an already-finalized module must preserve ds_shape too.
+    # Reloading raw blocks/scales into a finalized module must keep ds_shape.
     snap = copy.deepcopy(mxfp4_model.state_dict())
     mxfp4_model.load_state_dict(snap, strict = True)
     assert getattr(exp0.gate_up_proj, "ds_shape", None) == (4, 128, 64)
@@ -233,7 +233,7 @@ def test_deepseek_v41_mxfp4_finalized_experts_enable_and_train_lora():
 
 def test_deepseek_v41_mixed_dense_and_packed_expert_fallback_applies_stashed_lora():
     model = _build_dense_model(seed = 29)
-    # Keep gate_up_proj dense 16-bit and pack only down_proj so _packed_grouped_linear declines.
+    # gate_up_proj stays dense so _packed_grouped_linear declines.
     for _, exp in packed_experts.iter_dense_expert_stacks(model):
         exp._parameters["down_proj"] = packed_experts.quantize_experts_nvfp4(
             exp._parameters["down_proj"].data, dtype = torch.bfloat16, transposed = False
