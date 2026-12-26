@@ -4606,9 +4606,9 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         )
         extra_args += check_num_generations
 
-    # GRPO / RLOO compare the answers of a prompt, so every evaluation batch must hold whole groups (TRL raises otherwise).
+    # These evaluate a prompt's answers together, so every evaluation batch must hold whole groups (TRL raises otherwise).
     if (
-        trainer_file in ("grpo_trainer", "rloo_trainer")
+        trainer_file in ("grpo_trainer", "rloo_trainer", "sdft_trainer")
         and "per_device_eval_batch_size" in call_args
         and "num_generations" in call_args
     ):

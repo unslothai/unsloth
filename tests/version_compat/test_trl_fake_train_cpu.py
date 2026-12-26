@@ -404,6 +404,27 @@ def test_group_trainers_keep_an_evaluation_batch_for_one_answer(tmp_path):
     assert trainer.args.per_device_eval_batch_size == 4
 
 
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [({}, 8), ({"num_generations": 3}, 9), ({"num_generations": 6, "num_generations_eval": 2}, 8)],
+    ids = ["defaults", "3", "eval_2"],
+)
+def test_sdft_evaluation_batch_holds_whole_groups(tmp_path, config, expected):
+    """SDFT keeps TRL's evaluation batch of 8, which 3 answers do not divide."""
+    sdft = pytest.importorskip("trl.experimental.sdft", reason = "this TRL has no SDFT")
+    args = sdft.SDFTConfig(
+        output_dir = str(tmp_path / "ci_sdft_eval"),
+        eval_strategy = "steps",
+        report_to = "none",
+        use_cpu = True,
+        fp16 = False,
+        bf16 = False,
+        optim = "adamw_torch",
+        **config,
+    )
+    assert args.per_device_eval_batch_size == expected
+
+
 def test_grpo_trains_on_cpu_through_the_patched_batch_sampler(tmp_path):
     _skip_if_unsloth_refuses_grpo()
     """The canary above proves the GRPO trainer runs. It does NOT prove Unsloth's own
