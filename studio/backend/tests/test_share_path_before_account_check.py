@@ -61,7 +61,6 @@ def touched(tmp_path, monkeypatch):
 
 @pytest.fixture
 def windows(monkeypatch):
-    """storage_roots and tools under Windows path rules, with every disk call recorded."""
     seen = []
 
     def disk(name, answer):

@@ -210,7 +210,7 @@ def is_local_path(path: str) -> bool:
     if is_unfinished_hf_local_dir(path):
         return False
 
-    # A managed account's share path is refused later: classify it without signing in to its host.
+    # Managed accounts' share paths are refused later; classify them without signing in to the host.
     if is_network_or_device_path(path) and not is_owner_context():
         return True
 

@@ -736,7 +736,6 @@ def scoped_delete_root(repo_type: str, repo_id: str, cache_path: Optional[str]) 
 
     if not cache_path:
         return Path(get_hf_cache_paths().hub_cache).resolve(strict = False)
-    # Tested first, as listing the cache roots reads the disk.
     if is_network_or_device_path(cache_path) and share_outside_account(
         cache_path, *hf_cache_roots()
     ):
