@@ -624,3 +624,39 @@ def test_validate_resident_hint_rejects_same_weights_different_runtime(tmp_path,
     assert not ri._validated_target_is_resident(request,**opts)
     request=ValidateModelRequest(model_path="org/model",llama_runtime_id=a);request._resolved_llama_runtime=ra
     assert ri._validated_target_is_resident(request,**opts)
+
+
+def test_selected_probe_rejects_unreviewed_backend_plugin_override(tmp_path):
+    from utils.llama_runtime_probe import selected_probe_environment
+    selected=tmp_path/"selected";selected.mkdir()
+    foreign=tmp_path/"foreign";foreign.mkdir()
+    (foreign/"ggml-vulkan.dll").write_bytes(b"synthetic")
+    with pytest.raises(RuntimeError,match="plugin|backend"):
+        selected_probe_environment({"GGML_BACKEND_PATH":str(foreign/"ggml-vulkan.dll")},selected,(selected,foreign),(),tmp_path/"scratch")
+    plugin=selected/"ggml-vulkan.dll";plugin.write_bytes(b"synthetic")
+    env=selected_probe_environment({"GGML_BACKEND_PATH":str(plugin)},selected,(selected,foreign),(),tmp_path/"scratch")
+    assert env["GGML_BACKEND_PATH"] == str(plugin.resolve())
+
+
+def test_selected_launch_preparation_preserves_model_argv_and_approved_environment(tmp_path,registry_db,signed_owner,monkeypatch):
+    import os
+    from core.inference.llama_cpp import LlamaCppBackend
+    from utils import llama_runtime_probe
+    pid,binary=_register(tmp_path)
+    runtime=LlamaCppBackend.resolve_selected_runtime(pid)
+    selected=binary.parent;other=tmp_path/"foreign";other.mkdir();sdk=tmp_path/"sdk";sdk.mkdir()
+    model=tmp_path/"weights.gguf";projector=tmp_path/"mmproj.gguf"
+    base={"PATH":os.pathsep.join(map(str,(other,sdk))),"HF_TOKEN":"secret","HOME":str(tmp_path),"LLAMA_ARG_CTX_SIZE":"4096","GGML_VK_VISIBLE_DEVICES":"1","LD_PRELOAD":"foreign"}
+    monkeypatch.setattr(llama_runtime_probe,"_native_search_roots",lambda env,dir:((selected,sdk),(other,)))
+    args=[str(binary.resolve()),"-m",str(model),"--mmproj",str(projector),"--port","9001"]
+    cmd,env=LlamaCppBackend._prepare_selected_spawn(runtime,args,base)
+    assert list(cmd)==args and cmd is not args
+    assert env["PATH"].split(os.pathsep)==[str(selected.resolve()),str(sdk.resolve())]
+    assert env["LLAMA_ARG_CTX_SIZE"]=="4096" and env["GGML_VK_VISIBLE_DEVICES"]=="1"
+    assert env["HOME"]==str(tmp_path) and "HF_TOKEN" not in env and "LD_PRELOAD" not in env
+    assert base["HF_TOKEN"]=="secret" and str(other) in base["PATH"]
+    with pytest.raises(RuntimeError,match="executable|runtime"):
+        LlamaCppBackend._prepare_selected_spawn(runtime,[str(other/"llama-server.exe"),*args[1:]],base)
+    binary.write_bytes(binary.read_bytes()+b"changed")
+    with pytest.raises(RuntimeError,match="changed|unavailable"):
+        LlamaCppBackend._prepare_selected_spawn(runtime,args,base)

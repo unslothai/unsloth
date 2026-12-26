@@ -22830,6 +22830,25 @@ class LlamaCppBackend:
             raise RuntimeError("Selected llama.cpp runtime changed; refresh and try again")
 
     @classmethod
+    def _prepare_selected_spawn(cls, runtime, argv, base_env):
+        """Verify the exact executable and native dependency identity before Popen.
+
+        The model, projector, adapters, and other argv entries stay unchanged.
+        No stock replacement, wrapper, model copy, or parent-env mutation.
+        """
+        from utils.llama_runtime_probe import selected_launch_environment
+        cls._assert_selected_runtime_current(runtime)
+        try:
+            executable = Path(argv[0])
+            if not executable.is_absolute() or executable.resolve(strict = True) != Path(runtime.executable).resolve(strict = True):
+                raise ValueError("wrong executable")
+        except (IndexError, TypeError, ValueError, OSError, RuntimeError):
+            raise RuntimeError("Selected runtime executable does not match the approved launch") from None
+        env = selected_launch_environment(runtime, base_env)
+        cls._assert_selected_runtime_current(runtime)
+        return [runtime.executable, *argv[1:]], env
+
+    @classmethod
     def _run_selected_probe(cls, runtime, args, *, visibility_env = None):
         from utils.llama_runtime_probe import run_selected_probe
         cls._assert_selected_runtime_current(runtime)

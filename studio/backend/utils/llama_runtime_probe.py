@@ -23,18 +23,40 @@ _BLOCKED = frozenset({"LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PYTHONPATH", "PYTH
 _MAX_PROBE_OUTPUT = 2 * 1024**2
 
 
-def selected_probe_environment(base, selected_directory, allowed_roots, protected_roots, scratch):
-    """Do not inherit another runtime's native search paths or provider secrets."""
-    env = isolate_home(scrub_env(base), str(scratch))
-    env.setdefault("HOME", str(scratch))
-    if os.name == "nt":
-        env.setdefault("USERPROFILE", str(scratch))
+def _selected_environment(base, selected_directory, allowed_roots, protected_roots, *, scratch = None, probe = True):
+    """Copy/scrub child environment; never satisfy native dependencies from another bundle."""
+    env = scrub_env(base)
+    if probe:
+        env = isolate_home(env, str(scratch))
+        env.setdefault("HOME", str(scratch))
+        if os.name == "nt":
+            env.setdefault("USERPROFILE", str(scratch))
     selected = Path(selected_directory).resolve(strict = True)
     allowed = tuple(Path(path).resolve(strict = False) for path in allowed_roots)
     protected = tuple(Path(path).resolve(strict = False) for path in protected_roots)
     for key in tuple(env):
-        if key.upper().startswith("LLAMA_ARG_") or key.upper() in _BLOCKED:
+        if (probe and key.upper().startswith("LLAMA_ARG_")) or key.upper() in _BLOCKED:
             env.pop(key, None)
+        elif key.upper() == "GGML_BACKEND_PATH":
+            value = env.pop(key).strip()
+            if not value:
+                continue
+            # Only the selected binary's recursively reviewed dependency directory
+            # can supply a plugin. Even system/SDK roots cannot supply overrides.
+            try:
+                path = Path(value)
+                if not path.is_absolute() or value.startswith(("\\\\", "//")):
+                    raise ValueError("untrusted plugin location")
+                resolved = path.resolve(strict = True)
+                if not resolved.is_relative_to(selected) or (
+                    not resolved.is_dir() and not profiles._NATIVE_DEPENDENCY.search(resolved.name)
+                ):
+                    raise ValueError("unreviewed plugin location")
+            except (ValueError, OSError, RuntimeError):
+                raise RuntimeError("Selected runtime backend plugin path is outside its reviewed bundle") from None
+            if "GGML_BACKEND_PATH" in env:
+                raise RuntimeError("Selected runtime has conflicting backend plugin paths")
+            env["GGML_BACKEND_PATH"] = str(resolved)
     for name in _SEARCH_VARS:
         values = []
         for key in tuple(env):
@@ -63,6 +85,19 @@ def selected_probe_environment(base, selected_directory, allowed_roots, protecte
                 paths.append(path)
         env[name] = os.pathsep.join(map(str, paths))
     return env
+
+
+def selected_probe_environment(base, selected_directory, allowed_roots, protected_roots, scratch):
+    """Probes have isolated scratch home and no inherited model args."""
+    return _selected_environment(base, selected_directory, allowed_roots, protected_roots, scratch = scratch, probe = True)
+
+
+def selected_launch_environment(runtime, base_env):
+    """Keep approved launch arguments/cache locations but isolate native search paths."""
+    if runtime.allows_stock_recovery or not runtime.executable or not runtime.library_dir:
+        raise RuntimeError("Expected a selected named runtime for launch")
+    allowed, protected = _native_search_roots(base_env, runtime.library_dir)
+    return _selected_environment(base_env, runtime.library_dir, allowed, protected, probe = False)
 
 
 def _bounded_command(argv, env, cwd, *, timeout, limit):
