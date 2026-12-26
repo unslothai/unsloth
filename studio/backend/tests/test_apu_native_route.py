@@ -189,12 +189,19 @@ def engine_host(monkeypatch, tmp_path):
     return flags
 
 
+SHARED = ("--clip-on-cpu", "--params-backend", "te=cpu", "--mmap")
+
+
 def test_a_shared_gpu_short_of_ram_reads_the_text_encoder_from_its_file(engine_host):
-    assert engine_host(11000) == ("--clip-on-cpu", "--mmap")
+    assert engine_host(11000) == SHARED
     # 10,322 of weights + 3,072 for the system + 2,048 to compute in
     assert engine_host(15442) == ()
-    assert engine_host(15441) == ("--clip-on-cpu", "--mmap")
+    assert engine_host(15441) == SHARED
     assert engine_host(None) == ()
+
+
+def test_the_processor_fallback_drops_them():
+    assert sd_cpp_backend._cpu_backend_offload(SHARED, None, None) == []
 
 
 def test_cards_and_picked_memory_modes_are_unchanged(engine_host):

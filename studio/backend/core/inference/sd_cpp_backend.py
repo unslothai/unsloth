@@ -3528,6 +3528,8 @@ def _settled_host_spare_mib(
 
 # What sd.cpp computes in beside the weights.
 _SHARED_GPU_COMPUTE_MIB = 2048
+# --params-backend ends auto-fit, which reads an encoder larger than the free RAM into memory instead of mapping it.
+_SHARED_GPU_FLAGS = ("--clip-on-cpu", "--params-backend", "te=cpu", "--mmap")
 
 
 def _shared_gpu_flags(
@@ -3539,8 +3541,10 @@ def _shared_gpu_flags(
 
     if device != "cuda" or not rocm_is_integrated():
         return ()
-    flags = ("--clip-on-cpu", "--mmap")
-    if not sd_cpp_args_mod.gpu_offload_maps_weights(binary, flags):
+    if not (
+        sd_cpp_args_mod.gpu_offload_maps_weights(binary, _SHARED_GPU_FLAGS)
+        and sd_cpp_args_mod.sd_cpp_supports_flag(binary, "--params-backend")
+    ):
         return ()
     spare = _settled_host_spare_mib(files, cancel_event, _SHARED_GPU_COMPUTE_MIB)
     if spare is None or spare >= _SHARED_GPU_COMPUTE_MIB:
@@ -3550,7 +3554,7 @@ def _shared_gpu_flags(
         "the processor from its file",
         _SHARED_GPU_COMPUTE_MIB - spare,
     )
-    return flags
+    return _SHARED_GPU_FLAGS
 
 
 def _with_mmap_when_ram_short(
@@ -3728,6 +3732,8 @@ def _cpu_backend_offload(
     family: Optional[str] = None,
 ) -> list[str]:
     """A GPU VAE tile was sized from the card's free VRAM, so it is dropped and the VAE moves to the CPU."""
+    if tuple(flags or ()) == _SHARED_GPU_FLAGS:
+        return []
     flags = [f for f in without_device_backend_flags(flags) if f != "--mmap"]
     if "--offload-to-cpu" not in flags or "--vae-on-cpu" in flags or "--vae-tile-size" not in flags:
         return flags
