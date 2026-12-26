@@ -48,7 +48,11 @@ if cfg.get("int8") and int(os.environ.get("WORLD_SIZE", "1")) == 1:
     model._unsloth_fp8_lora_recipe = f8t.INT8_LORA_RECIPE
     f8t.enable_fp8_lora(model, f8t.INT8_LORA_RECIPE)
 """
-ENV = dict(UNSLOTH_INT8_LORA_MIN_HIDDEN = "0", UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS = "1")
+ENV = dict(
+    UNSLOTH_CPU_BF16 = "1",  # a CPU without native bf16 would load float32, which has no int8 base
+    UNSLOTH_INT8_LORA_MIN_HIDDEN = "0",
+    UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS = "1",
+)
 LAYERS, BASES = 8, 8 * 5  # k_proj and v_proj are too narrow for the int8 kernels
 
 

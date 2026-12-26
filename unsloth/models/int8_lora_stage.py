@@ -229,7 +229,7 @@ def settle(trainer, stage, inputs):
         from .int8_lora_ddp import keep_record
         return keep_record(trainer)
     trainer.__dict__[_SETTLED] = True
-    model = stage.model
+    model = getattr(stage, "model", None)
     if not _pending(model):
         return None
     if any(model.__dict__.get(_LAYERS, ())):
