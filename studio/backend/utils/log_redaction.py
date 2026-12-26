@@ -12,10 +12,6 @@ REDACTED = "<redacted>"
 # Keep masking malformed passwords with raw ? or #, but spare host:port and IPv6 queries.
 _RAW_PASSWORD = r"""(?!\[)[^/\s:@'"?#]*:(?!\d*[?#])[^/\s@"']+"""
 _URL_LOGIN = re.compile(rf"""((?:['"][\w+.-]+)?://)((?:[^/\s?#]+|{_RAW_PASSWORD})@)""")
-# Apostrophes, commas and parentheses are legal in passwords (RFC 3986, 3.2.1).
-_FIELD_END = re.compile(
-    r"""(?:^|(?<=@))(?:\[[^\]@]+\]|[^\\:@'"]+)(?::\d*)?\\*(['"])(?=\)*[^\w)@])"""
-)
 
 
 def _mask_login(
@@ -26,7 +22,7 @@ def _mask_login(
 ) -> str:
     prefix, value = match.groups()
     quote = prefix[0] if prefix != "://" else '"'
-    end = next((m.start() for m in _FIELD_END.finditer(value) if m[1] == quote), len(value))
+    end = next((m.start() for m in _FIELD_END.finditer(value) if m[1] in (None, quote)), len(value))
     at = value.rfind("@", 0, end)
     if at < 0 or (password_only and ":" not in value[:at]):
         return match[0]
@@ -115,6 +111,16 @@ _SECRET_KEYS = (
 
 # No leading \b, so OPENAI_API_KEY matches; the trailing one spares eos_token_id.
 _KEY_START = r"(?<![A-Za-z0-9])"
+
+# An apostrophe and comma can belong to a password (RFC 3986, 3.2.1).
+# Preserve adjacent keys so the credential rule can still mask the entire value.
+_FIELD_END = re.compile(
+    r"""(?:^|(?<=@))(?:\[[^\]@]+\]|[^\\:@'",;|]+)(?::\d*)?\\*"""
+    r"""(?:("(?=\)*[^\w)@])|'(?=\)*[,;|]['"{\[]|[\]}]))"""
+    r"""|['"]?\)*(?:[,;|][\w.-]+=[^,;|@]*)*"""
+    rf"""[,;|](?=(?:[\w.-]+_)?(?:{_SECRET_KEYS})[:=]))""",
+    re.IGNORECASE,
+)
 
 _PATTERNS: tuple[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]], ...] = (
     # No \b: an escaped " hf_..." or "Bearer%20hf_..." still carries the token.
