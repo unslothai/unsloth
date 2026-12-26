@@ -2467,6 +2467,64 @@ def _unsloth_seq_packing_shape_noise(model, result, ref, cmask):
     return True
 
 
+def _unsloth_seq_packing_rows_agree(result, ref, cmask):
+    """True when no whole row moved: a leak, wrong positions or a missing window move most tokens of a row."""
+    live = cmask > 0
+    if int(live.sum()) < 64:
+        return False
+    d = (result.detach().float() - ref.detach().float()).abs().masked_fill(~live, 0.0)
+    if not bool(d.isfinite().all()):
+        return False
+    row_n = live.sum(dim = -1)
+    row_bad = (d >= 0.25).sum(dim = -1)
+    return not bool(((row_n >= 8) & (row_bad * 2 >= row_n)).any())
+
+
+def _unsloth_seq_packing_rounding(
+    model,
+    input_ids,
+    keep,
+    lengths,
+    bins,
+    result,
+    ref,
+    cmask,
+    autocast = None,
+):
+    """True when a failed packing self-verify is rounding: no row moved as a whole, and the texts of the packed row
+    do not see each other, which the gradients show exactly. A deep bf16 mixture of experts puts single tokens
+    several nats apart (gpt-oss-20b on an RTX 3090: 6.9), as the padded batch does.
+    UNSLOTH_GRPO_PACKING_ROUNDING=0 disables."""
+    import os
+
+    if os.environ.get("UNSLOTH_GRPO_PACKING_ROUNDING", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return False
+    try:
+        from unsloth.models.rl_replacements import _unsloth_seq_packing_rows_agree
+        from unsloth.utils.packing import packed_texts_stay_apart
+
+        if not _unsloth_seq_packing_rows_agree(result, ref, cmask):
+            return False
+        # The fullest bin: every bin runs through the same attention.
+        lo, hi = max(
+            bins or [(0, len(lengths))], key = lambda b: sum(1 for n in lengths[b[0] : b[1]] if n > 0)
+        )
+        flat = input_ids[lo:hi][keep[lo:hi]].unsqueeze(0)
+        if not packed_texts_stay_apart(model, flat, [n for n in lengths[lo:hi] if n > 0], autocast):
+            return False
+    except Exception:
+        return False
+    model._unsloth_seq_packing_rounding_passes = (
+        int(getattr(model, "_unsloth_seq_packing_rounding_passes", 0) or 0) + 1
+    )
+    return True
+
+
 def _unsloth_seq_packing_verify_rows(
     lengths,
     completion_counts,
@@ -7440,6 +7498,21 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                 or _unsloth_seq_packing_shape_noise(
                                     unwrapped_model, _pk_result, _pk_ref, _pk_cm
                                 )
+                                or _unsloth_seq_packing_rounding(
+                                    unwrapped_model,
+                                    input_ids,
+                                    _pk_keep,
+                                    _pk_len_cpu,
+                                    _pk_bins,
+                                    _pk_result,
+                                    _pk_ref,
+                                    _pk_cm,
+                                    torch.amp.autocast(
+                                        device_type = DEVICE_TYPE_TORCH,
+                                        dtype = self._autocast_dtype,
+                                        enabled = getattr(self, "_autocast_enabled", True),
+                                    ),
+                                )
                             ):
                                 unwrapped_model._unsloth_seq_packing_nograd_ok = True
                                 unwrapped_model._unsloth_seq_packing_nograd_strikes = 0
@@ -8270,7 +8343,9 @@ def _patch_grpo_accumulated_loss_moe_noise(source):
         source = _GRPO_SEQ_PACKING_GRAD_TOL.sub(
             "if _pack_diff < 7e-1 or _unsloth_seq_packing_moe_noise("
             "unwrapped_model, _pack_result, _pack_ref, _pack_cm) or _unsloth_seq_packing_shape_noise("
-            "unwrapped_model, _pack_result, _pack_ref, _pack_cm):",
+            "unwrapped_model, _pack_result, _pack_ref, _pack_cm) or _unsloth_seq_packing_rounding("
+            "unwrapped_model, input_ids, _pack_keep, _pack_lengths_cpu, _pack_bins, "
+            "_pack_result, _pack_ref, _pack_cm, autocaster):",
             source,
             count = 1,
         )
@@ -9480,6 +9555,7 @@ RL_PRE_ITEMS["grpo_trainer"].append(_class_source(UnslothEfficientGRPO))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_seq_packing_verify_verdict))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_seq_packing_moe_noise))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_seq_packing_shape_noise))
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_seq_packing_rounding))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_seq_packing_rope_switch))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_seq_packing_verify_rows))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_seq_packing_trusted_bound))
