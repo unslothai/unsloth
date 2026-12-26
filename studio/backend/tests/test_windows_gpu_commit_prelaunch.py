@@ -377,7 +377,8 @@ def test_load_model_records_the_prelaunch_warning_and_settles_it(tmp_path, monke
         env = None,
         **kwargs,
     ):
-        seen["cmd"] = list(cmd)
+        # The first plan starts; a later one is only compared.
+        seen.setdefault("cmd", list(cmd))
         seen["binary"] = kwargs.get("binary")
         return warning
 

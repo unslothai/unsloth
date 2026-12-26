@@ -78,7 +78,7 @@ def _pipeline(connectors):
     import diffusers
     from core.inference.ltx2_import_compat import ensure_ltx2_pipelines_importable
 
-    # The server's Transformers may lack an encoder that diffusers names.
+    # The server's Transformers may lack an encoder diffusers names.
     ensure_ltx2_pipelines_importable()
     return diffusers.LTX2Pipeline(
         scheduler = diffusers.FlowMatchEulerDiscreteScheduler(),

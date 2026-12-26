@@ -86,7 +86,7 @@ _recorded_master_lock = threading.Lock()
 
 
 def _studio_root_without_master() -> Path:
-    """Excludes the master root, so the note reader never recurses into studio_root()."""
+    """Excludes the master root so the note reader never recurses into studio_root()."""
     override = (os.environ.get("UNSLOTH_STUDIO_HOME") or "").strip()
     if not override:
         override = (os.environ.get("STUDIO_HOME") or "").strip()
@@ -417,7 +417,7 @@ def _mkdir(path: Path) -> Path:
 
 
 class RetiredAccountError(RuntimeError):
-    """Raised for a write to an account whose private roots are retired."""
+    """Raised on writes to an account whose private roots are retired."""
 
 
 root_retirement_lock = threading.RLock()
@@ -569,7 +569,7 @@ def _hermes_root() -> Path:
 
 
 def hermes_model_dirs() -> list[Path]:
-    """Also scans the native home, since `unsloth start hermes` points HERMES_HOME at a throwaway dir."""
+    """Also scans the native home, as `unsloth start hermes` points HERMES_HOME at a throwaway dir."""
     return _existing_dirs(
         [_hermes_root() / "models", _hermes_native_home() / "models"],
         resolve = False,
@@ -608,7 +608,7 @@ def _omlx_configured_dirs(base: Path) -> list[str]:
 
 
 def omlx_model_dirs() -> list[Path]:
-    """Drops the LM Studio folder to avoid a double scan, but keeps HF cache roots."""
+    """Drops the LM Studio folder to avoid double scans, but keeps HF cache roots."""
     base = _omlx_base_path()
     env_dirs = [d.strip() for d in os.environ.get("OMLX_MODEL_DIR", "").split(",") if d.strip()]
     candidates: list[str | Path] = env_dirs or _omlx_configured_dirs(base) or [base / "models"]
@@ -669,7 +669,7 @@ def _portable_cache_defaults(root: Path) -> dict[str, str]:
 
 
 def _triton_cache_defaults(root: Path) -> dict[str, str]:
-    """Pins these, not TRITON_HOME, which would also move ~/.triton/override and silently drop kernel overrides."""
+    """Pins these, not TRITON_HOME: it would also move ~/.triton/override, silently dropping kernel overrides."""
     if (os.environ.get("TRITON_HOME") or "").strip():
         return {}
     return {

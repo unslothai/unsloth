@@ -18,7 +18,7 @@ _SETTING = "library.locations"
 _lock = threading.Lock()
 # Keyed by owner database; entries are {path, mount} plus bare/moving_from/moving_mount.
 _cache: dict[str, dict[str, dict]] = {}
-# Bumped per write so an earlier database read never caches stale data.
+# Bumped per write so earlier database reads never cache stale data.
 _generation = 0
 _HOME_VARIABLES = ("UNSLOTH_STUDIO_HOME", "STUDIO_HOME", "UNSLOTH_HOME")
 _db_keys: dict[tuple, str] = {}
@@ -125,7 +125,7 @@ def chosen(key: str) -> Optional[Path]:
 
 
 class LocationUnavailable(OSError):
-    """A chosen folder that is not there now, its drive unplugged or unmounted."""
+    """A chosen folder now absent: drive unplugged or unmounted."""
 
 
 def mount_point(path: Path) -> Optional[str]:
@@ -142,7 +142,7 @@ def _unavailable(entry: dict) -> bool:
     folder = Path(entry["path"])
     if not folder.is_dir():
         return True
-    # Check ismount: an unmounted mount point is an empty dir. Not device numbers, which change across ports.
+    # Check ismount: unmounted mount points are empty dirs. Not device numbers: they change across ports.
     mount = entry.get("mount")
     return bool(mount) and not os.path.ismount(mount)
 
@@ -166,7 +166,7 @@ def _in_use(entry: dict) -> Optional[Path]:
 
 
 def location_dir(key: str, default: Path) -> Path:
-    """Only create the default: remaking a gone chosen folder would put files under its mount."""
+    """Create only the default: remaking a gone chosen folder puts files under its mount."""
     from utils.paths.storage_roots import ensure_dir
 
     entry = _chosen_entry(key)
@@ -192,7 +192,7 @@ def chosen_available(key: str) -> bool:
 
 
 def wait_for_move(key: str) -> None:
-    """Keeps the old folder in use while waiting; marked in memory only, so the next load retries."""
+    """Keeps old folder in use while waiting; marked only in memory, so next load retries."""
     with _lock:
         entry = _cache.get(_db_key(), {}).get(key)
         if entry is not None and entry.get("moving_from"):
@@ -205,7 +205,7 @@ def moving_from(key: str) -> Optional[Path]:
 
 
 def moving_from_available(key: str) -> bool:
-    """False while the old folder's drive is gone: a folder missing then was not emptied."""
+    """False while old folder's drive is gone: folders missing then weren't emptied."""
     entry = _chosen_entry(key)
     return not entry or not entry.get("moving_from") or _source_available(entry)
 

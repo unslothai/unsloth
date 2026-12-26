@@ -14,7 +14,7 @@ from typing import Any, Optional
 
 os.environ["PYTHONWARNINGS"] = "ignore"
 
-# PCI_BUS_ID matches nvidia-smi order; set before any CUDA context.
+# PCI_BUS_ID matches nvidia-smi order; set before CUDA contexts.
 os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 
 # Same ROCm AOTriton opt-in as unsloth/__init__.py, for a backend that defers importing torch;
@@ -38,7 +38,7 @@ try:
 except Exception:
     pass
 
-# Set before any flash_attn import: Triton-only builds need their backend switch.
+# Before any flash_attn import: Triton-only builds need their backend switch.
 try:
     from utils.rocm_flash_attn import default_triton_amd_env as _default_triton_amd_env
     _default_triton_amd_env()
@@ -63,7 +63,7 @@ try:
 except Exception:
     pass
 
-# Windows Ryzen AI with little RAM: make HIP give freed memory back; must run before HIP init.
+# Windows Ryzen AI with little RAM: make HIP return freed memory; must precede HIP init.
 try:
     from utils.rocm_pal_env import (
         apply_windows_rocm_small_ram_default as _apply_windows_rocm_small_ram_default,
@@ -72,7 +72,7 @@ try:
 except Exception:
     pass
 
-# Linux Ryzen AI, before HIP init: keeps copies right when memory is short.
+# Linux Ryzen AI, before HIP init: keeps copies right when memory is low.
 try:
     from utils.rocm_pal_env import (
         apply_linux_shared_ram_copy_default as _apply_linux_shared_ram_copy_default,
@@ -86,7 +86,7 @@ try:
 except Exception:
     pass
 
-# Windows: Unsloth's own 4-bit kernels answer for bitsandbytes here too (image pipelines, the checks below).
+# Windows: Unsloth's 4-bit kernels replace bitsandbytes here too (image pipelines, checks below).
 try:
     from utils.bnb_stand_in import install_bnb_stand_in as _install_bnb_stand_in
     _install_bnb_stand_in()
@@ -112,7 +112,7 @@ if sys.platform == "win32":
                 pass
     del _win_stream
 
-    # Before torch and bitsandbytes load their DLLs.
+    # Before torch and bitsandbytes load DLLs.
     from utils.subprocess_compat import (
         survive_refused_windows_libraries,
         turn_windows_loader_error_boxes_off,
@@ -147,7 +147,7 @@ def _cpu_busy_and_total() -> tuple[float, float]:
     import psutil
 
     times = psutil.cpu_times()
-    # Linux counts guest time inside user and nice.
+    # Linux counts guest time in user and nice.
     total = sum(times) - getattr(times, "guest", 0.0) - getattr(times, "guest_nice", 0.0)
     return total - times.idle - getattr(times, "iowait", 0.0), total
 
@@ -164,7 +164,7 @@ def _prime_cpu_percent() -> None:
 
 
 def _cpu_usage_percent() -> float:
-    """Not psutil.cpu_percent(None): its per-thread baseline makes a pool worker's first call read 0."""
+    """Not psutil.cpu_percent(None): per-thread baselines make a pool worker's first call read 0."""
     global _cpu_percent_reading, _cpu_times_sample
 
     with _cpu_percent_lock:
@@ -276,7 +276,7 @@ def _process_tree_rss_mb(process: Any) -> int:
 
 
 if sys.platform == "win32":
-    # Module scope: a garbage-collected handle removes its search-path entry.
+    # Module scope: garbage-collected handles drop their search-path entry.
     _ROCM_DLL_HANDLES: list = []
 
     def _add_rocm_dll_dirs() -> None:
@@ -316,7 +316,7 @@ if sys.platform == "win32":
     _add_rocm_dll_dirs()
     del _add_rocm_dll_dirs
 
-    # bnb never reads its hipinfo.exe arch; drop that log (Smart App Control blocks the unsigned venv copy).
+    # bnb never reads its hipinfo.exe arch; drop the log (Smart App Control blocks the unsigned venv copy).
     import logging as _logging
 
     _logging.getLogger("bitsandbytes.cuda_specs").addFilter(
@@ -389,14 +389,14 @@ _backend_dir = str(_Path(__file__).parent)
 if _backend_dir not in sys.path:
     sys.path.insert(0, _backend_dir)
 
-# OS trust store before any connection: TLS-inspecting proxies break certifi.
+# OS trust store before connecting: TLS-inspecting proxies break certifi.
 from utils.native_tls import activate_native_tls
 from utils.happy_eyeballs import activate_happy_eyeballs
 
 activate_native_tls()
 activate_happy_eyeballs()
 
-# accelerate's meta init patches torch process-wide; Studio builds skeletons from several threads at once.
+# accelerate's meta init patches torch process-wide; Studio builds skeletons on concurrent threads.
 from utils.meta_init import install_on_import as _install_thread_safe_meta_init
 
 _install_thread_safe_meta_init()
@@ -412,7 +412,7 @@ except ValueError as exc:
 # Conda Python workaround for cpython#102396.
 import _platform_compat  # noqa: F401
 
-# Must precede the unsloth-zoo import, which binds at import time.
+# Must precede the unsloth-zoo import, which binds on import.
 from utils.paths.storage_roots import studio_root as _studio_root
 
 # unsloth_zoo reads UNSLOTH_COMPILE_LOCATION on import.
@@ -434,16 +434,16 @@ except (OSError, ValueError):
 from utils.paths.storage_roots import unsloth_home as _unsloth_home
 
 _MASTER_ROOT = _unsloth_home()
-# Export even at the legacy path if a master root is set, since that root still owns runtimes.
+# Export even at the legacy path if a master root is set: it still owns runtimes.
 if _STUDIO_ROOT_RESOLVED != _LEGACY_STUDIO_ROOT or _MASTER_ROOT is not None:
     if not os.environ.get("UNSLOTH_STUDIO_HOME"):
         os.environ["UNSLOTH_STUDIO_HOME"] = str(_STUDIO_ROOT_RESOLVED)
-    # Mark the master root, not studio/, or the bundled path looks like an override.
+    # Mark master root, not studio/, or the bundled path looks like an override.
     _MANAGED_ROOT = _MASTER_ROOT or _STUDIO_ROOT_RESOLVED
     _MANAGED_LLAMA_CPP_PATH = _MANAGED_ROOT / "llama.cpp"
     if not os.environ.get("UNSLOTH_LLAMA_CPP_PATH"):
         os.environ["UNSLOTH_LLAMA_CPP_PATH"] = str(_MANAGED_LLAMA_CPP_PATH)
-    # A launcher may pre-export this path; classify by value to keep it editable.
+    # Launchers may pre-export this path; classify by value to keep it editable.
     from utils.llama_cpp_path_settings import mark_managed_llama_cpp_path
 
     mark_managed_llama_cpp_path(_MANAGED_LLAMA_CPP_PATH)
@@ -471,10 +471,10 @@ del _guard_dataset_media
 
 # The studio bundles unsloth_zoo; declare unsloth present so its lazy imports pass the install guard.
 os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
-# `import unsloth` must keep refusing GPU-less hosts; CPU training workers opt back in.
+# `import unsloth` must still refuse GPU-less hosts; CPU training workers opt back in.
 os.environ.setdefault("UNSLOTH_DISABLE_CPU_FALLBACK", "1")
 
-# Must run before transformers reads sentencepiece; do not import unsloth here.
+# Must run before transformers reads sentencepiece; don't import unsloth here.
 from utils.sentencepiece_guard import disable_sentencepiece_on_windows as _no_sentencepiece
 
 _no_sentencepiece()
@@ -515,7 +515,7 @@ def _studio_root_id() -> str:
     return _STUDIO_ROOT_ID_CACHE
 
 
-# Some Windows installs map .js to text/plain; fix before StaticFiles.
+# Some Windows setups map .js to text/plain; fix before StaticFiles.
 if sys.platform == "win32":
     mimetypes.add_type("application/javascript", ".js")
     mimetypes.add_type("text/css", ".css")
@@ -804,7 +804,7 @@ def _hardware_detection_deferred() -> bool:
 
 _post_warm_thread: Optional[threading.Thread] = None
 _post_warm_lock = threading.Lock()
-# Bumped on start/stop so a parked worker cannot act after shutdown.
+# Bumped on start/stop so parked workers can't act after shutdown.
 _post_warm_generation = 0
 
 
@@ -954,18 +954,18 @@ def _post_warm_background_work(generation: Optional[int] = None) -> None:
 
 
 def clear_compiled_cache_unless_shared(app: FastAPI) -> None:
-    """main.py must not import run.py to probe for a live sibling backend."""
+    """main.py must not import run.py to find a live sibling backend."""
     _clear_compiled_cache_unless_shared(getattr(app.state, "live_sibling_backend", None))
 
 
 def banner_autofill_available(app_state, environ) -> bool:
-    """Read api_only first: UNSLOTH_API_ONLY outlives a re-launched run_server()."""
+    """Read api_only first: UNSLOTH_API_ONLY outlives a relaunched run_server()."""
     if getattr(app_state, "suppress_bootstrap_injection", False):
         return False
     api_only = getattr(app_state, "api_only", None)
     if api_only is None:
         api_only = environ.get("UNSLOTH_API_ONLY") == "1"
-    # Desktop-owned launches log only the password's path; logs reach bug reports.
+    # Desktop-owned launches log only the password path: logs reach bug reports.
     return not api_only or _desktop_owner() is not None
 
 
@@ -1007,7 +1007,7 @@ async def lifespan(app: FastAPI):
     _install_key_pair = start_key_pair()
     clear_compiled_cache_unless_shared(app)
 
-    # Without a catch-all, engine paths answer 405, read as 'exists'.
+    # With no catch-all, engine paths answer 405, read as 'exists'.
     if not getattr(app.state, "frontend_mounted", False):
         try:
             from routes.llama_compat import add_get_denials
@@ -1063,7 +1063,7 @@ async def lifespan(app: FastAPI):
 
     rag_db.start_wal_keepers()
 
-    # Open WAL keepers before the first writer.
+    # Open WAL keepers before first writer.
     try:
         from storage.studio_db import open_wal_keeper
         open_wal_keeper()
@@ -1198,12 +1198,12 @@ async def lifespan(app: FastAPI):
         (_time.perf_counter() - _lifespan_started) * 1000,
     )
 
-    # Never capture the bootstrap password when a public URL serves the default credential.
+    # Never capture the bootstrap password if a public URL serves the default login.
     _suppress_bootstrap = getattr(app.state, "suppress_bootstrap_injection", False)
     _created = storage.ensure_default_admin()
     app.state.bootstrap_password = None if _suppress_bootstrap else storage.get_bootstrap_password()
     app.state.desktop_owned = _desktop_owner() is not None
-    # A tunnel's pre-bind gate may seed the account first, leaving _created False.
+    # A tunnel's pre-bind gate may seed the account first: _created stays False.
     if (_created or storage.admin_created_this_process()) and storage.requires_password_change(
         storage.DEFAULT_ADMIN_USERNAME
     ):
@@ -1236,7 +1236,7 @@ async def lifespan(app: FastAPI):
         daemon = True,
     ).start()
 
-    # Last, so the warm never contends for the GIL before the socket binds.
+    # Last, so the warm never fights for the GIL before the socket binds.
     _first_response_sent.clear()
     if _ml_warmup_enabled():
         start_background_warm(gate = _first_response_sent, features = _startup_ml_warmup_features)
@@ -1259,7 +1259,7 @@ async def lifespan(app: FastAPI):
 
     _api_monitor.release_terminal_callback(_api_usage_callback_lease)
 
-    # Before any shutdown await, else a warm sees a live lifespan.
+    # Before any shutdown await, or a warm sees a live lifespan.
     _stop_post_warm_thread()
 
     # Before teardown blocks the loop, or shutdown dumps as a stall.
@@ -1334,7 +1334,7 @@ async def lifespan(app: FastAPI):
     )
     reset_background_warm()
 
-    # Close WAL keepers after every final write.
+    # Close WAL keepers after all final writes.
     from storage.studio_db import close_wal_keeper
 
     close_wal_keeper()
@@ -1350,7 +1350,7 @@ app = FastAPI(
     version = UNSLOTH_VERSION,
     description = "Backend API for Unsloth UI - Training and Model Management",
     lifespan = lifespan,
-    # Docs routes are re-registered: CDN assets would run on the token origin.
+    # Docs routes are re-registered: CDN assets would run on token origin.
     docs_url = None,
     redoc_url = None,
     swagger_ui_oauth2_redirect_url = None,
@@ -1372,7 +1372,7 @@ def _decisions_on_at_startup() -> bool:
     return systemone_settings.get_enabled()
 
 
-# Before /mcp, which would swallow it; lazy since fastmcp imports slowly.
+# Before /mcp, which would swallow it; lazy: fastmcp imports slowly.
 _decisions_mcp_app = LazyLifespanApp(
     _build_decisions_mcp_app, wanted_at_startup = _decisions_on_at_startup
 )
@@ -1444,7 +1444,7 @@ from starlette.datastructures import MutableHeaders  # noqa: E402
 
 _CSP_SCRIPT_NONCE_HEADER = "x-internal-script-nonce"
 _ARTIFACT_PREVIEW_FRAME_PATH = "/api/inference/artifact-preview-frame"
-# These shells set CSP frame-ancestors, so no X-Frame-Options DENY.
+# These shells set CSP frame-ancestors: no X-Frame-Options DENY.
 _FRAME_SHELL_PATHS = frozenset(
     {
         _ARTIFACT_PREVIEW_FRAME_PATH,
@@ -1472,7 +1472,7 @@ _IS_COLAB = os.path.isdir("/content") and (
 def _reportable_hf_endpoints(request) -> dict:
     from utils.hub_settings import saved_only_endpoints
 
-    # Saved endpoints are guarded by the owner-only settings route; the browser uses the relay.
+    # The owner-only settings route guards saved endpoints; browsers use the relay.
     hidden = saved_only_endpoints()
     reported = {}
     for key, value in (
@@ -1539,7 +1539,7 @@ def _build_csp_uncached(script_nonce: "str | None" = None, *, docs: bool = False
         script_src += f" 'nonce-{script_nonce}'"
     frame_ancestors = "*" if _IS_COLAB else "'none'"
 
-    # Origins only: a CSP path source matches exactly.
+    # Origins only: CSP path sources match exactly.
     hf_connect_src = " ".join(
         dict.fromkeys(
             (
@@ -1582,7 +1582,7 @@ _CACHE_POLICY_HEADERS = ("cache-control", "expires", "etag", "last-modified")
 
 
 class SecurityHeadersMiddleware:
-    """Pure ASGI: BaseHTTPMiddleware would wrap streaming responses in an anyio stream."""
+    """Pure ASGI: BaseHTTPMiddleware would put streaming responses in anyio streams."""
 
     def __init__(self, app):
         self.app = app
@@ -1607,7 +1607,7 @@ class SecurityHeadersMiddleware:
                     "Content-Security-Policy",
                     _build_csp(nonce, docs = path in _DOCS_PATHS),
                 )
-                # In Colab, DENY would block serve_kernel_port_as_iframe regardless of CSP.
+                # In Colab, DENY would block serve_kernel_port_as_iframe despite CSP.
                 if not _IS_COLAB and path not in _FRAME_SHELL_PATHS:
                     headers.setdefault("X-Frame-Options", "DENY")
                 headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -1649,7 +1649,7 @@ def _nonced_docs_response(html: str, *, tag: "_re.Pattern[str]") -> HTMLResponse
     return HTMLResponse(nonced, headers = {_CSP_SCRIPT_NONCE_HEADER: nonce})
 
 
-# Building the schema on the event loop stalls requests (#9712).
+# Schema builds on the event loop stall requests (#9712).
 _openapi_build_lock = threading.Lock()
 _build_openapi_schema = app.openapi
 
@@ -1768,7 +1768,7 @@ _BODY_PROTECTED_PREFIXES = (
     "/mcp",
     "/tokenize",
     "/detokenize",
-    # Bodies are read before auth: unlisted prefixes would stream unbounded.
+    # Bodies are read pre-auth: unlisted prefixes would stream unbounded.
     "/",
 )
 _DATASET_UPLOAD_PASSTHROUGH_PREFIXES = (
@@ -1795,7 +1795,7 @@ _VIDEO_RESTYLE_UPLOAD_PATHS = (
     "/api/inference/video/restyle",
     "/api/inference/video/restyle/preview",
 )
-# RAG document uploads are capped in the route and spooled by FastAPI, so not buffered here.
+# The route caps RAG document uploads and FastAPI spools them: no buffering here.
 _RAG_DOCUMENT_UPLOAD_RE = _re.compile(
     r"^/api/rag/(?:(?:knowledge-bases|threads|projects)/[^/]+/documents|extract-text)/?$"
 )
@@ -1818,7 +1818,7 @@ _BODY_UPLOAD_PASSTHROUGH_EXACT_PATHS = (
     *_VIDEO_RESTYLE_UPLOAD_PATHS,
     _OPENAI_FILES_UPLOAD_PATH,
 )
-# Pre-auth: only small bounded uploads may omit Content-Length.
+# Pre-auth: only small capped uploads may omit Content-Length.
 _CHUNKED_UPLOAD_EXACT_PATHS = _VIDEO_MULTIPART_UPLOAD_PATHS
 
 
@@ -1966,7 +1966,7 @@ def _zstd_decode(zstd, data: bytes, limit: int) -> Optional[bytes]:
 
 
 class MaxBodyMiddleware:
-    """Raw ASGI, so chunked uploads cannot bypass the cap."""
+    """Raw ASGI: chunked uploads can't bypass the cap."""
 
     def __init__(
         self,
@@ -1983,7 +1983,7 @@ class MaxBodyMiddleware:
         large_body_caller_check = None,
     ):
         self.app = app
-        # Larger bodies need a credential before reading on; None disables.
+        # Larger bodies need a credential to read on; None disables.
         self.preauth_max_bytes = preauth_max_bytes
         self.large_body_caller_check = large_body_caller_check
         self.max_bytes_getter = max_bytes_getter
@@ -2039,7 +2039,7 @@ class MaxBodyMiddleware:
             return
         method = scope.get("method", "").upper()
         path = scope.get("path", "")
-        # Under --root-path, uvicorn keeps the prefix in `path`; strip it.
+        # uvicorn keeps the --root-path prefix in `path`; strip it.
         root_path = scope.get("root_path") or ""
         if root_path and path.startswith(root_path):
             path = path[len(root_path) :] or "/"
@@ -2059,7 +2059,7 @@ class MaxBodyMiddleware:
                 except (ValueError, UnicodeDecodeError):
                     declared = None
                 break
-        # Transfer-Encoding overrides Content-Length (RFC 9112 6.3); h11 keeps both.
+        # Transfer-Encoding beats Content-Length (RFC 9112 6.3); h11 keeps both.
         if any(name == b"transfer-encoding" for name, _ in scope.get("headers", [])):
             declared = None
 
@@ -2086,7 +2086,7 @@ class MaxBodyMiddleware:
         if declared is not None and await self._large_body_refused(scope, path, declared):
             await _send_401(send)
             return
-        # Only a declared size over the limit ran the credential check above.
+        # Above, only an over-limit declared size ran the credential check.
         if (
             declared is not None
             and self.preauth_max_bytes is not None
@@ -2142,7 +2142,7 @@ class MaxBodyMiddleware:
                     )(scope, receive, send)
                     return
             limit = min(max_bytes, max(_ZSTD_MIN_DECODED_BYTES, len(body) * _ZSTD_MAX_RATIO))
-            # A small compressed body skipped the credential check; bound its decoded size.
+            # A small compressed body skipped the credential check; cap its decoded size.
             if (
                 not caller_checked
                 and self.preauth_max_bytes is not None
@@ -2188,12 +2188,12 @@ class MaxBodyMiddleware:
         await self.app(scope, replay_receive, send)
 
 
-# Added before MaxBodyMiddleware so it runs inside it, on capped bodies.
+# Added before MaxBodyMiddleware to run inside it, on capped bodies.
 from utils.model_aliases import ModelAliasMiddleware  # noqa: E402
 
 app.add_middleware(ModelAliasMiddleware)
 
-# Added before MaxBodyMiddleware so only fully received requests count.
+# Added before MaxBodyMiddleware: only fully received requests count.
 from core.inference.llama_keepwarm import LlamaKeepWarmMiddleware  # noqa: E402
 
 app.add_middleware(LlamaKeepWarmMiddleware)
@@ -2335,7 +2335,7 @@ app.add_middleware(RemoteAccessStopResponseMiddleware)
 
 from auth.x_api_key import XApiKeyMiddleware  # noqa: E402
 
-# Added last so it is outermost: Authorization readers see the rewritten header.
+# Added last, so outermost: Authorization readers see the rewritten header.
 app.add_middleware(XApiKeyMiddleware)
 
 app.include_router(auth_router, prefix = "/api/auth", tags = ["auth"])
@@ -2370,7 +2370,7 @@ app.include_router(video_openai_router, prefix = "/v1", tags = ["openai-compat"]
 app.include_router(inference_router, prefix = "/v1", tags = ["openai-compat"])
 app.include_router(openai_fine_tuning_router, prefix = "/v1", tags = ["openai-compat"])
 app.include_router(systemone_router, prefix = "/v1", tags = ["systemone"])
-# Must register before the SPA catch-all.
+# Must precede the SPA catch-all.
 app.include_router(llama_compat_router, tags = ["openai-compat"])
 # Before the SPA catch-all (#20442).
 app.include_router(unsloth_instance_router, prefix = "/v1/unsloth", tags = ["openai-compat"])
@@ -2429,7 +2429,7 @@ app.include_router(_browser_routes.router, prefix = "/api/browser", tags = ["bro
 
 install_api_error_handlers(app)
 
-# Must stay under preflight/backend.rs's non-retried 2s probe timeout.
+# Keep under preflight/backend.rs's unretried 2s probe timeout.
 _HEALTH_DETECT_BUDGET_S = 1.0
 
 
@@ -2451,7 +2451,7 @@ async def _await_hardware_detection(budget: float) -> bool:
 
 
 def _hardware_snapshot() -> Optional[tuple[bool, Optional[str], Optional[str], bool]]:
-    """Returns (chat_only, reason, detail, is MLX); seqlock read, as config/env.ts caches the first reply."""
+    """(chat_only, reason, detail, is MLX); seqlock read: config/env.ts caches first reply."""
     for _ in range(3):
         if not _hw_module.DETECTION_COMPLETE.is_set():
             return None
@@ -2472,7 +2472,7 @@ def _hardware_snapshot() -> Optional[tuple[bool, Optional[str], Optional[str], b
     return None
 
 
-# Seconds of grace until start_mlx_autorepair_if_needed() runs.
+# Grace seconds until start_mlx_autorepair_if_needed() runs.
 _MLX_PRESTART_GRACE_AFTER_WARM_S = 30.0
 _MLX_PRESTART_CEILING_S = 900.0
 
@@ -2511,7 +2511,7 @@ def _superseded_by_mlx_repair(snapshot: Optional[tuple[bool, Optional[str]]]) ->
     try:
         from utils.mlx_repair import mlx_repair_started
 
-        # Read after the predicate, so a repair claiming the latch in between stays held.
+        # Read after the predicate: a repair claiming the latch meanwhile stays held.
         if mlx_repair_started():
             return True
     except Exception as exc:
@@ -2565,14 +2565,14 @@ async def liveness_check():
         "status": "alive",
         "service": "Unsloth UI Backend",
         "desktop_protocol_version": 1,
-        # Keep in lockstep with studio/src-tauri/src/preflight/version.rs and desktop-capabilities.
+        # Keep synced with studio/src-tauri/src/preflight/version.rs and desktop-capabilities.
         "desktop_manageability_version": 2,
         "supports_desktop_auth": True,
         "supports_desktop_backend_ownership": True,
         "studio_root_id": _studio_root_id(),
         **({"desktop_owner": owner} if (owner := _desktop_owner()) else {}),
     }
-    # Watchdog grace keys on this, not hardware_detecting: later warm stages also hold the GIL.
+    # Watchdog grace uses this, not hardware_detecting: later warm stages hold GIL too.
     if _torch_warm_in_progress():
         alive["torch_warm_in_progress"] = True
     if _inference_active():
@@ -2585,7 +2585,7 @@ async def liveness_check():
 
 
 async def _desktop_shell_subject(request: Request) -> Optional[str]:
-    """Multi-account desktop-login mints no session; the secret proves ownership."""
+    """Multi-account desktop-login mints no session; secret proves ownership."""
     secret = request.headers.get("x-desktop-secret")
     if secret is None:
         return None
@@ -2608,7 +2608,7 @@ async def _health_subject(request: Request) -> Optional[str]:
             creds = await credentials_for_token(request, bearer)
             if creds is None:
                 return None
-            # Must await: a bare coroutine is truthy and would skip the auth check
+            # Must await: a bare coroutine is truthy, skipping the auth check
             subject = await _gcs(creds)
         except HTTPException:
             return None
@@ -2650,7 +2650,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
         "supports_desktop_backend_ownership": True,
         "studio_root_id": _studio_root_id(),
         "native_path_leases_supported": native_path_leases_supported(),
-        # Unauthenticated on purpose: an endpoint URL is not a host fingerprint.
+        # Deliberately unauthenticated: an endpoint URL is no host fingerprint.
         **_reportable_hf_endpoints(request),
         "hub_source": _active_hub_source(),
         **_modelscope_page_links(),
@@ -2666,7 +2666,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
         ),
         **({"desktop_owner": owner} if (owner := _desktop_owner()) else {}),
     }
-    # Older launchers fall back to this route, so set the warm marker here too.
+    # Older launchers fall back to this route: set the warm marker here too.
     if _torch_warm_in_progress():
         base["torch_warm_in_progress"] = True
     if _inference_active():
@@ -2680,7 +2680,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
     if not subject:
         return base
 
-    # Re-read: a forced re-detect can land during the bearer await.
+    # Re-read: a forced re-detect can land during bearer await.
     snapshot = _hardware_snapshot()
     if _superseded_by_mlx_repair(snapshot):
         mlx_repairing = True
@@ -2704,7 +2704,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
         "tool_calls_paused": await asyncio.to_thread(tool_calls_paused),
     }
     if snapshot is not None:
-        # Keep authed: the reason fingerprints the host.
+        # Keep authed: reason fingerprints the host.
         authed["chat_only"] = snapshot[0]
         authed["chat_only_reason"] = snapshot[1]
         # Developer mode's CPU video opt-in, so the sidebar can keep the Video row navigable on a
@@ -2730,12 +2730,12 @@ async def health_check(request: Request, detect_hardware: bool = False):
         authed["device_type"] = device_type
         authed["apple_silicon"] = is_apple_silicon()
         authed["file_manager"] = file_manager_kind()
-        # base predates the bearer await; never ship "detecting" beside a measurement.
+        # base predates bearer await; never ship "detecting" beside a measurement.
         authed.pop("hardware_detecting", None)
         authed.pop("hardware_detection_deferred", None)
-        # torch_warm_in_progress deliberately survives: the desktop watchdog needs it.
+        # torch_warm_in_progress stays on purpose: the desktop watchdog needs it.
     else:
-        # No device_type: clients would treat it as measured and stop polling.
+        # No device_type: clients would take it as measured and stop polling.
         authed["hardware_detecting"] = True
         if mlx_repairing:
             authed.pop("hardware_detection_deferred", None)
@@ -2782,7 +2782,7 @@ def studio_release_notes(
 def studio_download_transport_capabilities(
     probe: bool = False, _current_subject: str = Depends(get_current_subject)
 ):
-    # Sync def, so the probe runs in the threadpool and cannot block the loop.
+    # Sync def: probe runs in the threadpool, not blocking the loop.
     from utils.download_speed_limit import (
         DownloadSpeedLimitUnavailableError,
         get_download_speed_limit_mbps,
@@ -2889,10 +2889,10 @@ def _gguf_pin_support(logger, refresh: bool = False) -> tuple[bool, bool]:
 
         llama_uses_vulkan = LlamaCppBackend._is_vulkan_backend()
         if llama_uses_vulkan:
-            # Vulkan ordinals differ; a failed probe must not expose torch indices.
+            # Vulkan ordinals differ; failed probes must not expose torch indices.
             gpu_ids_supported = False
         else:
-            # XPU pins are unsafe across Level Zero FLAT/COMPOSITE; CPU-only llama.cpp cannot pin.
+            # XPU pins: unsafe across Level Zero FLAT/COMPOSITE; CPU-only llama.cpp can't pin.
             gpu_ids_supported = (
                 get_device() != DeviceType.XPU and not LlamaCppBackend._backend_lacks_gpu_lib()
             )
@@ -2956,7 +2956,7 @@ def _get_cached_system_gpu_info(
             logger.debug(f"Failed to get GPU utilization info: {e}")
             utilization_info = {"devices": []}
 
-        # Never overlay CUDA/ROCm metrics onto Vulkan ordinals.
+        # Never overlay CUDA/ROCm metrics on Vulkan ordinals.
         visibility_backend = visibility_info.get("backend")
         utilization_backend = utilization_info.get("backend")
         metrics_match = (
@@ -3015,7 +3015,7 @@ def _get_cached_system_gpu_info(
             **amd_driver_warning_report(),
         }
 
-        # Forced Vulkan may list other GPUs on train hosts; if its probe fails, keep the unavailable shape.
+        # Forced Vulkan may list other GPUs on train hosts; keep unavailable shape if probe fails.
         if visibility_info.get("backend") == "vulkan":
             gpu_info["gguf_gpu_ids_supported"] = bool(enriched_devices)
             inference_gpu_info = gpu_info
@@ -3063,7 +3063,7 @@ def _get_cached_system_gpu_info(
 
 
 def _probe_dense_quant_supported() -> bool:
-    """Imports ML stack: call only post-warm or with torch and torchao loaded. Unmemoised: answer sharpens."""
+    """Imports ML stack: call only post-warm or with torch + torchao loaded. Unmemoised: answer sharpens."""
     try:
         from core.inference.diffusion_device import resolve_diffusion_device_target
         from core.inference.diffusion_transformer_quant import dense_quant_host_capable
@@ -3073,7 +3073,7 @@ def _probe_dense_quant_supported() -> bool:
         count = torch.cuda.device_count() if torch.cuda.is_available() else 0
         if count <= 1:
             return bool(dense_quant_host_capable(resolve_diffusion_device_target()))
-        # No device scope: cudaSetDevice pins a primary context on every card (CUDA 12).
+        # No device scope: cudaSetDevice pins primary contexts on all cards (CUDA 12).
         for ordinal in range(count):
             if not dense_quant_host_capable(resolve_diffusion_device_target(ordinal = ordinal)):
                 return False
@@ -3083,7 +3083,7 @@ def _probe_dense_quant_supported() -> bool:
 
 
 def _probe_dense_quant_schemes() -> list[str]:
-    """Cached: /api/system is polled and uncached spawns smoke probes."""
+    """Cached: /api/system is polled; uncached spawns smoke probes."""
     try:
         from core.inference.diffusion_device import resolve_diffusion_device_target
         from core.inference.diffusion_transformer_quant import auto_scheme_candidates_cached
@@ -3102,6 +3102,15 @@ def _probe_dense_quant_schemes() -> list[str]:
         return common or []
     except Exception:  # noqa: BLE001 -- a capability probe must never fail a status request
         return []
+
+
+def _probe_image_gguf_vulkan() -> bool:
+    try:
+        from core.inference.diffusion_device import resolve_diffusion_device_target
+        from core.inference.diffusion_engine_router import image_gguf_vulkan_only
+        return image_gguf_vulkan_only(resolve_diffusion_device_target().backend)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _probe_slow_media_rows() -> dict[str, bool]:
@@ -3168,6 +3177,32 @@ def _probe_media_cards() -> dict[str, dict]:
         return {}
 
 
+_IMAGE_GGUF_VULKAN_REPROBE_S = 60.0
+_image_gguf_vulkan: Optional[bool] = None
+_image_gguf_vulkan_probed_at: Optional[float] = None
+
+
+def _refresh_image_gguf_vulkan() -> None:
+    """On Windows the probe can wait for PowerShell, so it runs on a thread; only the first answer is awaited."""
+    global _image_gguf_vulkan_probed_at
+    now = time.monotonic()
+    if (
+        _image_gguf_vulkan_probed_at is not None
+        and now - _image_gguf_vulkan_probed_at < _IMAGE_GGUF_VULKAN_REPROBE_S
+    ):
+        return
+    _image_gguf_vulkan_probed_at = now
+
+    def probe() -> None:
+        global _image_gguf_vulkan
+        _image_gguf_vulkan = _probe_image_gguf_vulkan()
+
+    thread = threading.Thread(target = probe, name = "image-gguf-vulkan-probe", daemon = True)
+    thread.start()
+    if _image_gguf_vulkan is None:
+        thread.join(1.0)
+
+
 _dense_quant_capability: Optional[bool] = None
 _dense_quant_scheme_ladder: list[str] = []
 _slow_media_rows: dict[str, bool] = {}
@@ -3181,6 +3216,7 @@ def _refresh_dense_quant_capability() -> bool:
     global _media_gguf_limits
     _dense_quant_capability = _probe_dense_quant_supported()
     _dense_quant_scheme_ladder = _probe_dense_quant_schemes() if _dense_quant_capability else []
+    _refresh_image_gguf_vulkan()
     _slow_media_rows = _probe_slow_media_rows()
     _media_cards = _probe_media_cards()
     _media_gguf_limits = _probe_media_gguf_limits()
@@ -3192,7 +3228,7 @@ _dense_quant_probed_at: Optional[float] = None
 
 
 def _dense_quant_supported() -> bool:
-    """Never import torch or torchao on this polled route: it stalls the GIL."""
+    """Never import torch/torchao on this polled route: stalls GIL."""
     global _dense_quant_probed_at
     if "torch" in sys.modules and "torchao" in sys.modules:
         now = time.monotonic()
@@ -3211,7 +3247,7 @@ _quantised_streaming_capability: Optional[bool] = None
 
 
 def _refresh_quantised_streaming_capability() -> bool:
-    """Imports diffusers; never call from the polled route."""
+    """Imports diffusers; never call from polled route."""
     global _quantised_streaming_capability
     from core.inference.video import h3_streamed_int8_supported
 
@@ -3220,7 +3256,7 @@ def _refresh_quantised_streaming_capability() -> bool:
 
 
 def _probe_quantised_streaming(supported: Any) -> bool:
-    """Every visible CUDA card must qualify: a load may be pinned to any of them."""
+    """All visible CUDA cards must qualify: a load may pin to any."""
     try:
         import torch
 
@@ -3279,7 +3315,7 @@ def _nvidia_backend() -> bool:
 
 
 def _diffusers_offload_tiers(gpu_info = None) -> dict:
-    """Extra fit tiers in GiB by lowercase repo id; they only widen catalog tiers."""
+    """Extra GiB fit tiers by lowercase repo id; only widen catalog tiers."""
     nvidia = _nvidia_backend()
     found: dict = {}
     devices = (gpu_info or {}).get("devices") or []
@@ -3331,7 +3367,7 @@ def _checkpoint_quant_formats() -> list[str]:
 
 
 def _lora_precision_support(probe: bool = True) -> Optional[dict]:
-    """LoRA precision verdicts: None pending, {} nothing to gate; probe=False only reads the child's answer."""
+    """LoRA precision verdicts: None pending, {} nothing to gate; probe=False just reads child's answer."""
     try:
         from utils.hardware import hardware
 
@@ -3388,7 +3424,7 @@ def _checkpoint_quant_dequant_only(formats: list[str]) -> list[str]:
 
 
 def _repair_recommendation() -> Optional[dict]:
-    """Torch-free; None unless torch is outdated on Windows CUDA or Apple Silicon."""
+    """Torch-free; None unless Windows CUDA or Apple Silicon torch is outdated."""
     try:
         from utils.hardware.windows_repair import windows_repair_recommendation
         recommendation = windows_repair_recommendation()
@@ -3445,7 +3481,7 @@ def get_system_info(
         install_lean_media_imports()
         gate_torch_stack_import("media capability probe", logger)
         with background_media_import() as window_open:
-            # A load keeps this window closed, and without torchao no later poll answers.
+            # A load keeps this window closed; without torchao no later poll answers.
             if window_open or (_media_capabilities_pending() and _media_stack_ready()):
                 try:
                     _refresh_dense_quant_capability()
@@ -3570,6 +3606,7 @@ def get_system_info(
         **export_capability(),
         **video_capability(),
         "dense_quant_supported": _dense_quant_supported(),
+        "image_gguf_vulkan": _image_gguf_vulkan is True,
         "dense_quant_schemes": _dense_quant_schemes(),
         "slow_media_rows": dict(_slow_media_rows),
         "media_cards": dict(_media_cards),
@@ -3581,7 +3618,7 @@ def get_system_info(
         "checkpoint_quant_formats": (_quant_formats := _checkpoint_quant_formats()),
         "checkpoint_quant_dequant_only": _checkpoint_quant_dequant_only(_quant_formats),
         "int8_full_finetuning": _int8_full_finetuning(),
-        # On by default: older clients send no flag and wait for the verdict here.
+        # Default on: older clients send no flag and await the verdict here.
         "lora_precision_support": _lora_precision_support(probe_lora_precision),
         "repair_recommendation": _repair_recommendation(),
     }
@@ -3689,13 +3726,13 @@ def get_disk_space(
     if readings:
         tightest = min(readings, key = lambda r: r["free_gb"])
         answer = dict(tightest)
-        # Use the inventory redactor: redact_host_paths leaves 'path' alone.
+        # Use inventory redactor: redact_host_paths skips 'path'.
         from utils.account_context import is_owner_context
 
         return redact_inventory_host_paths(
             answer, via_api_key = via_api_key or not is_owner_context()
         )
-    # Nulls, not zeros: diskPressure() reads 0 total as failure and 0 free as full.
+    # Nulls, not zeros: to diskPressure(), 0 total is failure, 0 free is full.
     return {"path": None, "total_gb": None, "free_gb": None, "percent_used": None}
 
 
@@ -3741,7 +3778,7 @@ def get_hardware_info(
         )
         devices = devices or dedicated
         if dedicated:
-            # No free figure: the LoRA/QLoRA picker reads it, and torch cannot train on this card.
+            # No free figure: LoRA/QLoRA picker reads it; torch can't train on this card.
             gpu_summary = {
                 "gpu_name": dedicated[0].get("name"),
                 "vram_total_gb": dedicated[0].get("memory_total_gb"),
@@ -3787,7 +3824,7 @@ def _strip_crossorigin(html_bytes: bytes) -> bytes:
 
 
 def _inject_bootstrap(html_bytes: bytes, app: FastAPI):
-    """Callers must forward the returned nonce in _CSP_SCRIPT_NONCE_HEADER so CSP allows the script."""
+    """Callers must send the returned nonce in _CSP_SCRIPT_NONCE_HEADER so CSP allows the script."""
     import json as _json
     import secrets as _secrets
 
@@ -3796,11 +3833,11 @@ def _inject_bootstrap(html_bytes: bytes, app: FastAPI):
 
     from auth.policy import installation_has_managed_accounts
 
-    # A local browser may belong to any account, including a deactivated one.
+    # A local browser may be any account's, even a deactivated one's.
     if installation_has_managed_accounts():
         return html_bytes, None
 
-    # The desktop shell never reads it, and any local process can fetch this page from loopback.
+    # Desktop shell never reads it; any local process can fetch this page on loopback.
     if _desktop_owner() is not None:
         return html_bytes, None
 
@@ -3839,7 +3876,7 @@ def _is_same_origin_request(request: Request) -> bool:
     origin = request.headers.get("origin")
     if origin is None:
         return True
-    # RFC 6454 6.1: an empty Origin is not valid.
+    # RFC 6454 6.1: empty Origin is invalid.
     if not origin:
         return False
     if origin == "null":
@@ -3924,7 +3961,7 @@ _INDEX_ROOT_SCRIPT_SRC = _re.compile(rb'(<script\b[^>]*?\ssrc=")(/(?!/)[^"?#]+)(
 
 
 def _root_file_version(stat_result: os.stat_result) -> str:
-    # inode + ctime catch a same-size copy that restores mtime (cp -p, rsync -a).
+    # inode + ctime catch same-size, mtime-restoring copies (cp -p, rsync -a).
     return _root_file_version_of(
         stat_result.st_size, stat_result.st_mtime_ns, stat_result.st_ino, stat_result.st_ctime_ns
     )
@@ -4016,7 +4053,7 @@ def _is_live_cloudflare_frontend_request(scope, app_state) -> bool:
 
 
 def _is_direct_loopback_frontend_request(scope) -> bool:
-    # Loopback is a browser secure context, which mic dictation needs (#10786).
+    # Loopback is a browser secure context, needed by mic dictation (#10786).
     server = scope.get("server")
     if not server or not _is_loopback_ip(server[0]):
         return False
@@ -4134,7 +4171,7 @@ def setup_frontend(
             raise HTTPException(status_code = 404, detail = "Not Found")
         if not _frontend_request_allowed(request):
             return Response(status_code = 404)
-        # Resolving deep paths is quadratic and blocks the loop.
+        # Resolving deep paths is quadratic, blocking the loop.
         if len(full_path) > 1024:
             return Response(status_code = 404)
 

@@ -19,6 +19,7 @@ import type {
   RagDocument,
   ReembedJob,
   ReembedStatus,
+  TriedSearch,
   UploadedDocument,
 } from "../types/rag";
 import { noteRagAvailability, noteRagResponse } from "./rag-availability";
@@ -187,6 +188,39 @@ export async function listKnowledgeBaseDocuments(
     `/knowledge-bases/${encodeURIComponent(kbId)}/documents`,
   );
   return data.documents ?? [];
+}
+
+export function trySearch(
+  scope: { kb_id: string } | { project_id: string },
+  query: string,
+  settings: { chat_top_k: number; min_score: number; mode: string },
+  signal?: AbortSignal,
+): Promise<TriedSearch> {
+  return ragRequest<TriedSearch>("/search/explain", {
+    method: "POST",
+    body: { ...scope, query, ...settings },
+    signal,
+  });
+}
+
+export function checkSearchLanguage(
+  scope: { kbId: string } | { projectId: string },
+): Promise<{ needsMultilingualModel: boolean; suggestedModel: string }> {
+  const query =
+    "kbId" in scope
+      ? `kb_id=${encodeURIComponent(scope.kbId)}`
+      : `project_id=${encodeURIComponent(scope.projectId)}`;
+  return ragRequest(`/language-check?${query}`);
+}
+
+export function retryDocument(
+  documentId: string,
+  vision: { ocr?: boolean; caption?: boolean },
+): Promise<DocumentUploadResult> {
+  return ragRequest<DocumentUploadResult>(
+    `/documents/${encodeURIComponent(documentId)}/retry`,
+    { method: "POST", body: vision },
+  );
 }
 
 const knowledgeBaseUploadsInFlight = new Map<string, number>();

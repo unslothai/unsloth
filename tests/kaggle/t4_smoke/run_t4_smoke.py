@@ -40,7 +40,7 @@ from versions import (  # noqa: E402
     versions_for_pins,
 )
 
-# Must run before torch is imported: cuBLAS reads CUBLAS_WORKSPACE_CONFIG at init.
+# Must run before torch import: cuBLAS reads CUBLAS_WORKSPACE_CONFIG at init.
 enable_full_determinism()
 
 CANARY = "__UNSLOTH__!!!"
@@ -161,7 +161,7 @@ def train_once(args, run_index: int) -> dict:
         + f"weight_load={load_phases['weight_load_seconds']}s "
         + f"patched={len(load_phases['patched'])}"
     )
-    # load_in_4bit remaps the repo and the loader drops `revision=`, so record what loaded.
+    # load_in_4bit remaps the repo and the loader drops `revision=`: record what loaded.
     _config = getattr(model, "config", None)
     resolved_checkpoint = getattr(_config, "_name_or_path", None)
     resolved_revision = getattr(_config, "_commit_hash", None)
@@ -319,7 +319,7 @@ def train_once(args, run_index: int) -> dict:
     )
     _log(f"batched generation: {json.dumps({k: v for k, v in batched.items() if k != 'batched'})}")
 
-    # After generation: the export merges the adapter, which changes the model under test.
+    # After generation: exporting merges the adapter, changing the model under test.
     gguf_export_record = None
     gguf_run_record = None
     if getattr(args, "export_gguf", False) and run_index > 0:
@@ -1227,7 +1227,7 @@ def main() -> int:
         action = "store_true",
         default = False,
     )
-    # A model may legitimately override the request (gpt-oss forces MXFP4).
+    # A model may validly override the request (gpt-oss forces MXFP4).
     ap.add_argument("--gguf-quantization", default = "q8_0")
     ap.add_argument(
         "--gguf-accept", default = "", help = "comma separated; defaults to the requested one"
@@ -1559,7 +1559,7 @@ def main() -> int:
         report["multi_gpu_failures"] = multi_broken
         failures += multi_broken
 
-    # The control arm is not asserted equal: two library stacks differ in fp16 trajectory.
+    # Control arm is not asserted equal: two library stacks differ in fp16 trajectory.
     if args.vision_run:
         report["vision"] = vision
         if not vision:
