@@ -417,7 +417,6 @@ def _lift_experts(swapper, budgets):
 
 
 def _park_for_expert_cache(swapper, experts, rows, new_tokens):
-    """Only pay for two optimizer transfers after observing sustained reads on a comparable rollout."""
     make_room = swapper.__dict__.get("_unsloth_make_room")
     if (
         not make_room
@@ -435,7 +434,7 @@ def _park_for_expert_cache(swapper, experts, rows, new_tokens):
         return None
     key = (rows, new_tokens, per_slot, count)
     previous, traffic = swapper.__dict__.pop("_unsloth_expert_reads", (None, 0))
-    # A slot holds one expert in each layer. Leave well populated caches and small optimizers alone.
+    # A slot holds one expert in each layer.
     if previous == key and traffic >= 12 * 16 * per_slot:
         room = experts.spare(device)
         if 0 <= room <= per_slot * (count // 4):
