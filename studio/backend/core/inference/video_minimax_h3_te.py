@@ -788,8 +788,13 @@ def h3_te_stream_enabled() -> bool:
     )
 
 
-def h3_te_pin_allowed(payload_bytes: int = 0, device: Any = None) -> bool:
-    """Whether to pin a payload whole: group switch and ~1 GiB Windows/WSL cap; never raises."""
+def h3_te_pin_allowed(
+    payload_bytes: int = 0,
+    device: Any = None,
+    spare_bytes: int = 0,
+) -> bool:
+    """Whether to pin a payload whole and leave ``spare_bytes`` more free: group switch and ~1 GiB Windows/WSL cap;
+    never raises."""
     try:
         import os
 
@@ -805,7 +810,9 @@ def h3_te_pin_allowed(payload_bytes: int = 0, device: Any = None) -> bool:
         if _pinned_memory_capped():
             return False
         budget = _pin_budget_mib()
-        return budget is not None and budget >= max(_PIN_ARENA_BYTES, int(payload_bytes)) >> 20
+        return budget is not None and (
+            budget >= (max(_PIN_ARENA_BYTES, int(payload_bytes)) + spare_bytes) >> 20
+        )
     except Exception:  # noqa: BLE001 -- unanswerable: stream unpinned
         return False
 
