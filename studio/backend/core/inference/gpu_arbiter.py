@@ -733,6 +733,10 @@ def acquire_for(
         claims = (prev_owner != owner and not rejoins) or (
             (register is not None or replacing) and not alongside
         )
+        owner_before = _owner
+        epoch_before = _owner_epoch
+        accounts_before = (_owner_account, _prior_account)
+        parked_before = _accounts.get(owner, ...)
         if owner != _owner:
             if _owner is not None:
                 _accounts[_owner] = (_owner_account, _prior_account)
@@ -762,6 +766,16 @@ def acquire_for(
         except BaseException:
             if held_before is not ...:
                 _residents[owner] = held_before
+            elif owner_before is not None or prev_owner is None:
+                _residents.pop(owner, None)
+            if owner_before is not None or prev_owner is None:
+                _owner = owner_before
+                _owner_epoch = epoch_before
+                _owner_account, _prior_account = accounts_before
+                if owner_before is not None and owner_before != owner:
+                    _accounts.pop(owner_before, None)
+                if parked_before is not ...:
+                    _accounts[owner] = parked_before
             raise
         if owner in (DIFFUSION, VIDEO) and register is not None:
             _media_need_rollback[owner] = _media_needs.get(owner)
