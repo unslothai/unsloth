@@ -132,7 +132,6 @@ def test_a_stopped_download_does_not_wait(warm, monkeypatch):
     backend, loads = _load(monkeypatch, fetch)  # returns although the import still runs
     assert loads == [] and backend._loading.error
     assert len(warm.imports) == 1
-    # The next load waits for that import before it imports or plans anything, and starts no second one.
     threading.Timer(1.0, warm.go_on.set).start()
     monkeypatch.setattr(
         torch_warmup, "gate_torch_stack_import", lambda *a, **k: warm.imports.append("plan")
@@ -192,7 +191,6 @@ def _new_process(code: str, **env) -> str:
 
 
 def test_a_new_process_has_diffusers_when_the_download_ends():
-    """No stub of the import: it needs no local model, and the load's own import then finds everything."""
     _new_process("""
         assert warm.gate_torch_stack_import("test")
         assert "diffusers" not in sys.modules
@@ -228,7 +226,6 @@ def test_a_broken_diffusers_reports_the_same_error(tmp_path):
 
 
 def test_the_plan_reads_the_model_source_and_imports_nothing():
-    """Precision on Auto asks both questions before the download; the answers are those of the classes."""
     _new_process("""
         from core.inference import diffusion_fp16_guard as guard, diffusion_speed as speed
         from core.inference.diffusion_families import detect_family

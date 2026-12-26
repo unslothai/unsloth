@@ -5922,7 +5922,7 @@ def _kick_early_probe_prewarm(fam: Any, target: Any) -> bool:
 
 
 def _engage_imports(speed_mode: Optional[str]) -> None:
-    """unsloth_zoo's patches and the fused kernels' modules, which a load with Speed on imports after the weights."""
+    """What a load with Speed on imports after the weights."""
     try:
         from .diffusion_speed import torch_compile_runtime_available
 
@@ -6681,7 +6681,6 @@ class DiffusionBackend:
         speed_mode: Optional[str] = None,
         gpu_ordinal: Optional[int] = None,
     ) -> None:
-        """What the load of a model that the page is still downloading does before it needs the files."""
         _engage_imports(speed_mode)
         try:
             from .rocm_bf16 import is_rocm_torch

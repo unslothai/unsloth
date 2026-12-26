@@ -695,7 +695,7 @@ def prewarm_quant_probe_if_image_models_exist() -> None:
 def prewarm_diffusers_if_image_models_exist(
     *, warm_quantization: bool = True, load_waits: bool = False
 ) -> bool:
-    """``load_waits``: a model that needs diffusers is still downloading, so no local model is asked for."""
+    """``load_waits``: a model that needs diffusers is downloading, so none has to be local."""
     global _diffusers_prewarmed
     if _diffusers_prewarmed:
         return False
@@ -802,8 +802,7 @@ _IMPORTS_MIN_DOWNLOAD_BYTES = 256 << 20
 def warm_media_imports_on_page_open(
     *, to_download: Optional[int] = None, then: Optional[Callable[[], None]] = None
 ) -> bool:
-    """``to_download``: the open page picked a model that still has to download this many bytes; ``then`` runs after
-    the import, on its thread."""
+    """``to_download``: bytes the picked model still has to download; ``then`` runs after the import, on its thread."""
     global _media_page_warm_thread, _media_page_opened
     if to_download is None:
         _media_page_opened = True
@@ -879,7 +878,7 @@ def hand_media_imports_to_load(reason: str, log = None) -> None:
 
 
 def wait_for_media_imports(reason: str, log = None) -> None:
-    """Join the import that the page or a download started, stopped loads included: never two importers at once."""
+    """Never two importers at once: also joins the import of a stopped load."""
     thread = _media_page_warm_thread
     if thread is None or not thread.is_alive():
         return
@@ -898,9 +897,7 @@ DOWNLOAD_IMPORTS_ENV_VAR = "UNSLOTH_STUDIO_DOWNLOAD_IMPORTS"
 def import_beside_download(
     load_progress: Callable[[], dict], then: Optional[Callable[[], None]] = None
 ) -> None:
-    """Import diffusers while a load waits for the network, not after its last byte (27.6 and 45.1 s on two new
-    installations with an RTX 3090 Ti). The load calls ``wait_for_media_imports`` before it imports anything itself.
-    UNSLOTH_STUDIO_DOWNLOAD_IMPORTS=0 leaves the import to the load. Never raises."""
+    """The load must call ``wait_for_media_imports`` before it imports anything itself. Never raises."""
     global _media_page_warm_thread
     if (
         _diffusers_prewarmed

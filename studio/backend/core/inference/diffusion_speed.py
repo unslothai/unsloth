@@ -485,7 +485,7 @@ def family_compiles_regionally(family: Any) -> bool:
     name = getattr(family, "transformer_class", None)
     if not isinstance(name, str) or not name:
         return True
-    # A load asks this before its download, where the diffusers import would hold up the first byte.
+    # Asked before the download: the diffusers import would hold up the first byte.
     from .diffusion_families import diffusers_model_source
 
     source = diffusers_model_source(name)

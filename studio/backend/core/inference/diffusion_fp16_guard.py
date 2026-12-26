@@ -71,7 +71,6 @@ def _recipe_supported(fam: Any, recipe: str) -> bool:
         return False
     key = (cls_name, recipe)
     if key not in _SUPPORTED:
-        # Without the diffusers import where possible: a load asks this before its download.
         from .diffusion_families import diffusers_model_source
 
         src = diffusers_model_source(cls_name)

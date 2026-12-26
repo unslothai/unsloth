@@ -2705,9 +2705,7 @@ def _diffusers_package_has_file(relative: str) -> Optional[bool]:
 
 
 def diffusers_model_source(class_name: str) -> Optional[str]:
-    """The source file of the diffusers model ``class_name`` without importing diffusers, which takes 6 to 45 s on a new
-    installation. Empty when this diffusers has no such model; None when it cannot be told, or when diffusers is imported
-    already: then ask the class itself."""
+    """The model's source without the slow diffusers import. Empty: no such model here; None: ask the class itself."""
     if "diffusers" in sys.modules:
         return None
     try:
