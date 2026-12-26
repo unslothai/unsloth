@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from auth import policy, storage
+from core import github_sign_in
 from utils.account_context import OWNER, bind_account, reset_account
 
 from .support import make_app
@@ -21,6 +22,8 @@ def isolated_auth(tmp_path, monkeypatch):
     monkeypatch.setattr(storage, "DB_PATH", home / "auth" / "auth.db")
     monkeypatch.setattr(storage, "_BOOTSTRAP_PW_PATH", home / "auth" / ".bootstrap_password")
     monkeypatch.setattr(storage, "_credential_encryption_key_cache", None)
+    # The machine's own gh would sign its real account in.
+    monkeypatch.setattr(github_sign_in, "_find", lambda _program: None)
     policy.invalidate_account_cache()
     token = bind_account(OWNER)
     try:
