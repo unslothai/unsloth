@@ -105,7 +105,6 @@ export function ColorPickerSwatch({
     setHexDraft(hex);
     const base = owner.current;
     paced.next(() => {
-      // A colour set elsewhere since this move is the newer one.
       if (owner.current !== base) return;
       owner.current = hex;
       onChange(hex);

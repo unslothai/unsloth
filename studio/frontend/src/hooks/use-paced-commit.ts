@@ -61,7 +61,7 @@ export function createPacedCommit() {
 
 export function usePacedCommit() {
   const [paced] = useState(createPacedCommit);
-  // Leaving the page runs no cleanup and stops the timers.
+  // Leaving the page runs no unmount cleanup; end() commits the pending value.
   useLayoutEffect(() => {
     window.addEventListener("pagehide", paced.end);
     document.addEventListener("visibilitychange", paced.end);
