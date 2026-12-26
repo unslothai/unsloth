@@ -161,3 +161,12 @@ test("GPU pins and tensor splits are never silently carried across runtimes", ()
   assert.equal(runtimeSwitchNeedsGpuReset(undefined, "default", [0], [1]), false);
   assert.equal(runtimeSwitchNeedsGpuReset(alternate, alternate, [0], [1]), false);
 });
+
+
+test("an unavailable server sentinel is a blocked choice alongside selectable Default", () => {
+  const options = [{id:"default",label:"Default",kind:"default",availability:"default"}] as const;
+  const choices = runtimeChoicesForSelection([...options], "unavailable", "Unavailable runtime");
+  assert.equal(choices.find(row=>row.id==="unavailable")?.availability,"blocked");
+  assert.equal(choices.find(row=>row.id==="default")?.availability,"default");
+  assert.throws(()=>runtimeChoicesForSelection([...options],"C:/untrusted.exe","Unavailable"),/Invalid saved/);
+});

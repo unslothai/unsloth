@@ -183,7 +183,7 @@ export function runtimeChoicesForSelection(
     return options;
   }
   // Never erase a saved profile because an approval is stale or the registry is unavailable.
-  if (!isRuntimeId(selected)) {
+  if (!isRuntimeId(selected) && selected !== "unavailable") {
     throw new Error("Invalid saved runtime identifier");
   }
   return [

@@ -1304,7 +1304,8 @@ function normalizeV1(partial: RawConfig): PerModelConfig {
         ? partial.chatTemplateOverride
         : null,
     llamaExtraArgs: normalizeLlamaExtraArgs(partial.llamaExtraArgs),
-    ...(isRuntimeId(partial.llamaRuntimeId) ? { llamaRuntimeId: partial.llamaRuntimeId } : {}),
+    ...(isRuntimeId(partial.llamaRuntimeId) || partial.llamaRuntimeId === "unavailable"
+      ? { llamaRuntimeId: partial.llamaRuntimeId } : {}),
     ...normalizeGpuFields(partial),
     tensorSplit: normalizeTensorSplit(partial.tensorSplit, partial.selectedGpuIds),
   };

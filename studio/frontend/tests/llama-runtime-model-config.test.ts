@@ -258,3 +258,13 @@ test("named GPU namespace is sent with the exact pin on validate and load", () =
   }
   assert.equal(llamaServerLoadFields({...cfg,llamaRuntimeId:"default",selectedGpuIds:[7],selectedGpuIndexKind:"vulkan"},target).expected_gpu_index_kind,undefined);
 });
+
+
+test("an unavailable server runtime is displayed without sending it back or silently loading Default", () => {
+  const unavailable = fromApiOverride({ llama_runtime_id: "unavailable" }, cfg);
+  assert.equal(unavailable.llamaRuntimeId, "unavailable");
+  assert.equal(normalizePerModelConfig(unavailable).llamaRuntimeId, "unavailable");
+  assert.equal(toApiOverride(unavailable).llama_runtime_id, undefined);
+  assert.throws(() => llamaServerLoadFields(unavailable, {isGguf:true,isDiffusion:false,engine:"auto"}), /Invalid selected/);
+  assert.equal(toApiOverride({...unavailable,llamaRuntimeId:"default"}).llama_runtime_id, "default");
+});
