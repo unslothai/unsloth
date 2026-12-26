@@ -3,6 +3,7 @@
 
 """A LoRA trained on a GGUF resumes: its repo has no safetensors, the GGUF pins it (#27113)."""
 
+import importlib.util
 from pathlib import Path
 
 import pytest
@@ -81,6 +82,15 @@ def _attest(config: dict) -> dict:
         dataset_loaded_from_exact_snapshot = True,
     )
     return {**config, **normalize_worker_provenance_event(event, config)}
+
+
+def _load_training_route():
+    path = Path(__file__).resolve().parents[1] / "routes" / "training.py"
+    spec = importlib.util.spec_from_file_location("gguf_provenance_route", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
 
 
 def test_a_gguf_run_attests_its_gguf_and_can_resume(tmp_path):
@@ -199,6 +209,43 @@ def test_other_model_failures_of_a_stored_gguf_run_stay_blocked(tmp_path, reason
     assert resource_provenance_resume_blocker(stored) == (
         "The model revision used by this run was not attested."
     )
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_resume_trains_the_stored_gguf_not_the_folder_default(tmp_path, legacy):
+    from models.training import TrainingStartRequest
+
+    route = _load_training_route()
+    if legacy:
+        stored = _legacy_gguf_run(tmp_path)
+    else:
+        config, _model = _gguf_run(tmp_path)
+        stored = _attest(config)
+    snapshot = Path(stored["gguf_file"]).parent
+    # A newer quant in the same snapshot must not replace the one the checkpoint trained on.
+    (snapshot / "Qwen4-35B-A3B-UD-Q2_K_XL.gguf").write_bytes(b"GGUF")
+    request = TrainingStartRequest(
+        model_name = REPO,
+        training_type = "LoRA/QLoRA",
+        format_type = "alpaca",
+        hf_dataset = "org/dataset",
+    )
+
+    repo_id, requires_model, _, _, load_mode, overrides = route._prepare_resume_resource_provenance(
+        request, {"model_name": REPO, "config_json": stored}
+    )
+
+    assert repo_id == REPO
+    assert requires_model is True
+    assert load_mode == "gguf_packed"
+    assert overrides["gguf_file"] == stored["gguf_file"]
+    assert request.model_snapshot_path == str(snapshot.resolve())
+    assert request.model_format == "gguf"
+    # The start's GGUF checks must run on that file too.
+    from utils.models.gguf_training import resolve_training_gguf
+
+    picked = resolve_training_gguf(REPO, request.gguf_variant, str(snapshot))
+    assert Path(picked).samefile(stored["gguf_file"])
 
 
 def test_the_worker_config_keeps_the_gguf_snapshot_pin_on_resume(tmp_path):

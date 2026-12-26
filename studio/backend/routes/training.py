@@ -1955,6 +1955,13 @@ def _prepare_resume_resource_provenance(
         if requires_exact_model and isinstance(marker, dict)
         else None
     )
+    if model_load_mode == "gguf_packed":
+        # The GGUF the checkpoint trained on, not whichever quant the folder now defaults to.
+        from utils.models.gguf_training import hf_cache_origin
+
+        overrides["gguf_file"] = stored["gguf_file"]
+        origin = hf_cache_origin(stored["gguf_file"])
+        request.gguf_variant = origin["filename"] if origin else None
     return (
         _normalized_optional_string(stored.get("actual_model_repo_id")),
         requires_exact_model,
