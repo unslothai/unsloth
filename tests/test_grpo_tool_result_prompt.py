@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL 0.18.2 to 0.24.0 GRPO refuses a prompt that ends on a tool result; the rewrite renders it."""
+"""TRL 0.18.2 to 0.24.0 GRPO refuses a prompt ending on a tool result."""
 
 import textwrap
 import types
@@ -55,7 +55,7 @@ def _trl_0_23_1_render(
     tools = None,
     **template_kwargs,
 ):
-    """The role check of trl 0.23.1 `apply_chat_template`; CI installs a newer TRL without it."""
+    """The role check of trl 0.23.1 apply_chat_template; newer TRL lacks it."""
     if not _is_conversational(example):
         return example
     last_role = example["prompt"][-1]["role"]

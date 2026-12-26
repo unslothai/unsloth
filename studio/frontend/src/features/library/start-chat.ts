@@ -32,7 +32,6 @@ export function startLibraryChat(
 ): void {
   const nonce = createModelConfigHandoffRequestId();
   resetToNewChat();
-  // Drained earlier it would attach to the old thread's composer.
   void navigate({ to: "/chat", search: { new: nonce } }).then(() => {
     requestAnimationFrame(() =>
       useLibraryChatHandoffStore.getState().offer(`single:${nonce}`, handoff),
@@ -63,7 +62,6 @@ const MEDIA = {
 
 const LOADING_TOAST_DELAY_MS = 400;
 
-// A second click during a large download would open a second chat.
 let handoffInFlight = false;
 
 export async function chatAboutMedia(
@@ -85,14 +83,12 @@ export async function chatAboutMedia(
   const loadingTimer = setTimeout(() => {
     loadingToast = toast.loading(translate(media.attaching));
   }, LOADING_TOAST_DELAY_MS);
-  // A sign-out mid-download would hand the file to the next account's chat.
+  // A sign-out mid-download must not hand the file to the next account's chat.
   const epoch = getAuthSessionEpoch();
-  // Media pages stay mounted off-route; a user who moved on must not be pulled into a chat.
   const startedAt = typeof window === "undefined" ? "" : window.location.pathname;
   try {
     const response = await load();
     if (!response.ok) throw new Error(translate(media.readFailed, { status: response.status }));
-    // Before reading the body, so an oversized file is never buffered.
     if (Number(response.headers.get("content-length")) > media.bytes) {
       void response.body?.cancel();
       tooLarge();

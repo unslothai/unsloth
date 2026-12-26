@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The one-pass NVFP4 activation quantiser: kill switch, eligibility, and (on Blackwell) bit identity."""
-
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -12,7 +10,7 @@ from core.inference import diffusion_nvfp4_act_quant as aq  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def _no_stored_verdicts(monkeypatch):
-    # Faked checks must neither read nor store a verdict on a real GPU (test_diffusion_act_quant_persisted covers it).
+    # Faked checks must neither read nor store a verdict on a real GPU.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")
 
 
@@ -35,7 +33,6 @@ def test_kill_switch(monkeypatch):
 def test_eligibility_is_structural():
     s = torch.tensor([0.01])
     x = torch.zeros(4, 32, dtype = torch.bfloat16)
-    # CPU tensors, wrong dtype, unswizzled scales, missing per-tensor scale, odd K: all stay on torchao.
     assert not aq._eligible(x, 16, s, True, False)
     assert not aq._eligible(x.float(), 16, s, True, False)
     assert not aq._eligible(x, 16, None, True, False)
@@ -44,7 +41,7 @@ def test_eligibility_is_structural():
 
 
 def test_host_scalar_scale_falls_back_to_torchao():
-    # torchao accepts a CPU 0-d per-tensor scale with a CUDA activation; the kernel would read a host pointer.
+    # torchao accepts a CPU 0-d scale with a CUDA activation; the kernel would read a host pointer.
     from torch._subclasses.fake_tensor import FakeTensorMode
     with FakeTensorMode(allow_non_fake_inputs = True):
         x = torch.empty(4, 32, dtype = torch.bfloat16, device = "cuda")
@@ -69,7 +66,7 @@ def test_bit_identical_to_compiled_torchao():
 
 
 def test_fake_tensors_count_as_traced():
-    # AOTAutograd traces torchao's subclass dispatch with fake tensors while is_compiling() is False.
+    # AOTAutograd traces with fake tensors while is_compiling() is False.
     from torch._subclasses.fake_tensor import FakeTensorMode
     assert not aq._traced(torch.zeros(2, 16))
     with FakeTensorMode():
@@ -98,7 +95,7 @@ def test_compiled_nvfp4_linear_launches_the_kernel():
 
 
 def test_install_tags_the_compile_cache_and_uninstall_clears_it(monkeypatch):
-    # The Dynamo graph is the same with or without the patch, so torch's persistent FX/AOT caches must be keyed on it.
+    # The Dynamo graph ignores the patch, so torch's persistent FX/AOT caches must be keyed on it.
     cc = pytest.importorskip("torch.compiler.config")
     if not isinstance(getattr(cc, "cache_key_tag", None), str):
         pytest.skip("torch without compiler cache_key_tag")
@@ -156,7 +153,7 @@ def _isolated_tag_state(monkeypatch, tag = ""):
 
 
 def test_kill_switch_key_differs_from_the_legacy_untagged_key(monkeypatch):
-    # Caches from before the tag are untagged and may hold the patched graph: "off" must not land on that key.
+    # Untagged old caches may hold the patched graph, so "off" must not land on that key.
     cc, _ = _isolated_tag_state(monkeypatch, "other=1")
     monkeypatch.setenv(aq.FAST_ACT_QUANT_ENV, "0")
     assert aq.install_nvfp4_act_quant_patch() is False
@@ -226,7 +223,6 @@ print("LAUNCHES", sum(1 for e in p.events() if "act_quant_kernel" in e.name))
 @pytest.mark.skipif(not _blackwell(), reason = "needs sm_100+ for torchao NVFP4")
 @pytest.mark.parametrize("order", [("1", "0"), ("0", "1")])
 def test_warm_compile_cache_follows_the_kill_switch(tmp_path, order):
-    # A fresh process sharing a warm Inductor cache must run the quantiser its own switch selects.
     pytest.importorskip("triton")
     import os
     import subprocess

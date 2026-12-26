@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""ARROW_WOA_REF must stay a commit SHA: the fork's batch files build a wheel we sign and publish."""
-
 from __future__ import annotations
 
 import re
@@ -103,7 +101,7 @@ def test_publishing_is_off_by_default():
 def test_upstream_tags_are_checked_against_a_pinned_commit(
     job, path, tag_input, commit_input, step
 ):
-    # A third-party tag can be moved, and these sources are built into wheels we sign and publish.
+    # Third-party tags can move, and these sources become wheels we sign and publish.
     inputs = _dispatch_inputs(_workflow())
     assert COMMIT_SHA.match(str(inputs[commit_input]["default"])), inputs[commit_input]
     steps = _steps(_workflow(), job)

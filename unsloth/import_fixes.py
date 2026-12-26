@@ -2534,6 +2534,43 @@ def _mistral_system_in_last_user_turn(template):
     )
 
 
+_LAST_IS_ANSWER = "not add_generation_prompt and messages[-1]['role'] == 'assistant'"
+# (template text, repair): Apertus, Reka Flash 3, LLaVA 1.5, LLaVA 1.6 Mistral.
+_ENDS_THE_LAST_ANSWER = (
+    (
+        "{%- if add_generation_prompt -%}\n    {{ assistant_token }}",
+        "{%- if " + _LAST_IS_ANSWER + " and not messages[-1].tool_calls -%}\n"
+        "    {{ end_assistant_token }}\n{%- endif -%}\n"
+        "{%- if add_generation_prompt -%}\n    {{ assistant_token }}",
+    ),
+    (
+        "{% if add_generation_prompt and merged_messages[-1]['role'] != 'assistant' %}{{ 'assistant:' }}{% endif %}",
+        "{% if add_generation_prompt and merged_messages[-1]['role'] != 'assistant' %}{{ 'assistant:' }}"
+        "{% elif " + _LAST_IS_ANSWER + " %}{{ ' <sep>' + eos_token }}{% endif %}",
+    ),
+    (
+        # From the generation block on: Vicuna ends alike but already writes the end token.
+        "{% endgeneration %}{% endfor %}{% endif %}{% endfor %}"
+        "{% if add_generation_prompt %}{{ 'ASSISTANT:' }}{% endif %}",
+        "{% endgeneration %}{% endfor %}{% endif %}{% endfor %}"
+        "{% if add_generation_prompt %}{{ 'ASSISTANT:' }}{% elif "
+        + _LAST_IS_ANSWER
+        + " %}{% generation %}{{ eos_token }}{% endgeneration %}{% endif %}",
+    ),
+    ("+ '<\\s> '}}", "+ '</s> '}}"),
+)
+
+
+@functools.lru_cache(maxsize = 64)
+def _repaired_chat_template(template):
+    """The template without the known faults that drop text, or the end of the last answer, from a training row."""
+    template = _mistral_system_in_last_user_turn(template)
+    for text, repaired in _ENDS_THE_LAST_ANSWER:
+        if repaired not in template:
+            template = template.replace(text, repaired)
+    return template
+
+
 def fix_gemma4_string_tool_arguments():
     try:
         from jinja2.exceptions import UndefinedError
@@ -2553,9 +2590,9 @@ def fix_gemma4_string_tool_arguments():
         elif tools is not None:
             kwargs["tools"] = tools
         chat_template = kwargs.get("chat_template", args[3] if len(args) > 3 else None)
-        if isinstance(chat_template, str) and _MISTRAL_SYSTEM_GUARD in chat_template:
+        if isinstance(chat_template, str):
             # Caller- or trainer-supplied templates skip the load-time repair.
-            chat_template = _mistral_system_in_last_user_turn(chat_template)
+            chat_template = _repaired_chat_template(chat_template)
             if len(args) > 3:
                 args = (*args[:3], chat_template, *args[4:])
             else:

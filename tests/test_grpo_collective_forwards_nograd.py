@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Sharded FSDP2 forwards all-gather, so GRPO ranks must run identical forwards (else 2xT4 hangs)."""
+"""Sharded FSDP2 forwards all-gather, so GRPO ranks need identical forwards or hang."""
 
 import ast
 import sys
@@ -88,7 +88,7 @@ def test_scoring_refuses_before_its_first_forward_and_agrees_on_the_mini_batch()
 
 
 def test_the_loss_refuses_too_and_the_helper_reaches_the_generated_trainer():
-    # Under vLLM / beta = 0 the scoring pass is skipped, but the zoo loss still packs.
+    # Under vLLM or beta = 0 scoring is skipped, but the zoo loss still packs.
     loss = SOURCE[SOURCE.index("def grpo_trainer_compute_loss") :]
     assert f"        {HELPER}(self, model)\n" in loss
     assert f'RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource({HELPER}))' in SOURCE

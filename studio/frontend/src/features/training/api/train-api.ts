@@ -154,8 +154,7 @@ export async function startTraining(
   payload: TrainingStartRequest,
   startRequestId: string,
 ): Promise<TrainingStartResponse> {
-  // The worker downloads the base model and datasets itself, bypassing requestStart. Only the pre
-  // reading belongs here; useTrainingCompletionWatch takes the post-download one. Never gates the start.
+  // Pre-download disk check only, as the worker's downloads bypass requestStart; never gates the start.
   void checkDiskSpace();
   let result: TrainingStartResponse;
   try {

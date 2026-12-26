@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""`studio update` torch repairs on the cu130 torch 2.13 route keep the resident release.
-
-install.sh and install.ps1 give new Linux x86_64 and Windows x64 cu130 Python 3.13 installs
-torch 2.14; a repair on that route must not move an existing install to another torch, and every
-other route must get exactly the specs it got before.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -69,7 +62,7 @@ def test_a_resident_release_is_kept(monkeypatch, mod, resident, expected, host):
     assert mod._cuda_repair_torch_specs(CU130, mod._TORCH_FLAVOR_REPAIR_PKG_SPEC) == expected
 
 
-# 2.4-2.8 predate anything the cu130 index serves, so pinning them would fail the repair.
+# Releases 2.4 to 2.8 predate the cu130 index; pinning them would fail the repair.
 @pytest.mark.parametrize("resident", [None, "2.15.0", "2.3.1", "2.6.0", "2.8.0"])
 def test_no_keepable_release_repairs_to_the_default_range(monkeypatch, mod, resident):
     _route(monkeypatch, mod, torch = resident)
@@ -233,8 +226,7 @@ def test_core_update_freezes_only_torch_past_the_released_ceiling(
     monkeypatch, tmp_path, mod, platform, resident, pinned
 ):
     monkeypatch.setattr(mod.sys, "platform", platform)
-    # x64 hosts: the darwin row is Intel macOS. Apple Silicon keeps its torch at any release
-    # (test_macos_core_update_torch_freeze.py), so the real machine must not leak in from an arm64 runner.
+    # Pins x86_64 so an arm64 runner cannot leak Apple Silicon into the Intel macOS row.
     monkeypatch.setattr(mod.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(mod, "_is_win_arm64_interpreter", lambda: False)
     monkeypatch.setattr(mod, "_restrict_to_current_user", lambda path: True)

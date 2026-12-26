@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""fast_qk_norm_rope (per-head RMSNorm + RoPE, one launch each way) vs the unfused
-fast_rms_layernorm + fast_rope_embedding path and an fp64 reference."""
-
 import pytest
 import torch
 
@@ -173,8 +170,7 @@ def test_broadcast_position_ids():
 
 
 def test_broadcast_position_ids_on_unfused_fallback():
-    # Trainable norm weights take the fallback. [1, seq] int32 ids at the front of a buffer of
-    # ones: an unbroadcast read past them rotates batch rows >= 1 by position 1.
+    # Trainable norms take the fallback; the ones past row 0 expose an unbroadcast position_ids read.
     bsz, seq = 2, 37
     q_lin, k_lin, cos, sin, _, grads, norms = _case(bsz, seq, 8, 2, 128, torch.float32, False, True)
     buf = torch.ones(bsz * seq + 64, dtype = torch.int32, device = "cuda")
@@ -205,8 +201,7 @@ def test_compiled_no_graph_breaks_same_bytes(dtype, packed):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
 @pytest.mark.parametrize("packed", [False, True])
 def test_mixed_dtype_tables_match_unfused(dtype, packed):
-    # bf16 cos / sin with fp32 or fp16 activations: the indexed RoPE kernel the fused path replaces
-    # multiplies with type promotion, so the fused output must not be rounded to the table dtype.
+    # The unfused RoPE kernel type-promotes, so fused output must not round to the bf16 table dtype.
     case = list(_case(2, 66, 8, 2, 128, dtype, packed))
     case[2], case[3] = case[2].to(torch.bfloat16), case[3].to(torch.bfloat16)
     fused = _run(fast_qk_norm_rope, *case, 128)
@@ -219,8 +214,7 @@ def test_mixed_dtype_tables_match_unfused(dtype, packed):
 
 
 def test_trainable_norm_fallback_reuses_grad_buffer():
-    # The trainable-norm fallback must keep the flag-off path's reuse_grad, so its backward peak
-    # matches the flag-off fast_rms_layernorm + fast_rope_embedding sequence.
+    # The trainable-norm fallback must keep reuse_grad so backward peak matches the flag-off path.
     from unsloth.kernels import fast_rms_layernorm, fast_rope_embedding
 
     def flag_off(q_norm, k_norm, Q, K, cos, sin, pos):
@@ -263,7 +257,7 @@ def test_trainable_norm_fallback_reuses_grad_buffer():
     ],
 )
 def test_default_gate(monkeypatch, value, device, expected):
-    # On by default on NVIDIA CUDA; ROCm keeps the unfused training path unless forced with =1.
+    # ROCm keeps the unfused training path unless forced with =1.
     from unsloth.kernels import qk_norm_rope as QK
 
     if value is None:
@@ -298,8 +292,6 @@ print("ROUTE", int(QK.QK_NORM_ROPE_ENABLED), fwd, bwd, rope, torch.isfinite(out.
 
 @pytest.mark.parametrize("value", [None, "0"])
 def test_qwen3_training_routes_by_default(value):
-    # A real Qwen3 LoRA training step: the fused kernels run by default, and =0 keeps the unfused
-    # fast_rms_layernorm + RoPE kernels.
     import os
     import subprocess
     import sys

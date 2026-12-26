@@ -4041,6 +4041,9 @@ def _float8_tensor_linear_forward(self, input):
 
 def _enable_float8_tensor_backward(model: torch.nn.Module):
     from ..kernels.utils import Float8Tensor
+    from ._mamba_lora import decode_raw_read_leaves
+
+    decode_raw_read_leaves(model)
     for module in model.modules():
         weight = getattr(module, "weight", None)
         if type(module) is torch.nn.Linear and isinstance(

@@ -1,20 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// wav and mp3 pass through; the rest decode via libsndfile, PyAV's FFmpeg, or librosa.
 export const AUDIO_ACCEPT =
   "audio/wav,audio/mpeg,audio/webm,audio/ogg,audio/opus,audio/flac,audio/mp4,audio/aac,audio/aiff,audio/x-aiff,audio/x-caf,audio/x-ms-wma,audio/amr,audio/3gpp,audio/x-matroska";
-// Browsers report an empty or wrong type for several of these containers, so
-// every surface that takes audio matches the name as well as the MIME.
 export const AUDIO_ACCEPT_EXTENSIONS =
   ".wav,.mp3,.m4a,.m4b,.ogg,.oga,.opus,.flac,.aac,.aiff,.aif,.aifc,.caf,.wma,.amr,.mp2,.weba,.mka";
-/** What claims a file as audio: the MIME list plus those extensions. Keep .3gp
- *  out of it. A recording and a clip share that extension, and the composer's
- *  audio adapter is matched before its video one, so claiming the name here
- *  would take every 3GP video as audio. */
+/** No .3gp: it claims 3GP video. */
 export const AUDIO_ATTACHMENT_ACCEPT = `${AUDIO_ACCEPT},audio/x-m4a,${AUDIO_ACCEPT_EXTENSIONS}`;
-/** Wider than the accept, since platforms map .3gp to video or nothing; clips are refused once
- * the tracks are read. */
 export const AUDIO_PICKER_ACCEPT = `${AUDIO_ATTACHMENT_ACCEPT},.3gp`;
 
 export function isAudioAttachmentFile(file: {
@@ -28,7 +20,7 @@ export function isAudioAttachmentFile(file: {
   return AUDIO_ACCEPT_EXTENSIONS.split(",").some((ext) => name.endsWith(ext));
 }
 
-// Keep in sync with STT_AUDIO_RAW_MAX_BYTES in the backend upload limits.
+// Matches STT_AUDIO_RAW_MAX_BYTES.
 const MAX_AUDIO_SIZE_MB = 25;
 export const MAX_AUDIO_SIZE = MAX_AUDIO_SIZE_MB * 1024 * 1024;
 export const MAX_AUDIO_SIZE_LABEL = `${MAX_AUDIO_SIZE_MB}MB`;
@@ -41,7 +33,6 @@ export function getAudioSizeError(size: number): string | null {
 
 // Keep in sync with _MAX_AUDIO_SECONDS in studio/backend/routes/inference.py.
 const MAX_AUDIO_MINUTES = 30;
-// Speech codecs need about 600 bytes/s, so a smaller file cannot be too long.
 const MIN_LONG_AUDIO_BYTES = MAX_AUDIO_MINUTES * 60 * 512;
 const AUDIO_PROBE_TIMEOUT_MS = 2000;
 
@@ -68,10 +59,9 @@ export async function getAudioLengthError(file: File): Promise<string | null> {
   }
 }
 
-// Keep in sync with _MAX_AUDIO_CLIPS_PER_REQUEST. MAX_AUDIO_SIZE covers all clips together.
+// Mirrors _MAX_AUDIO_CLIPS_PER_REQUEST; size cap is shared.
 export const MAX_AUDIO_FILES = 8;
 
-/** MLX's audio-input path takes one, as does a spoken reply; a chat that hears clips takes several. */
 export function maxAudioFilesFor(
   model: { isMlx?: boolean; chatAudio?: boolean; speaks?: boolean } | undefined,
 ): number {

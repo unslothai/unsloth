@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO packing self-verify on dense models: bf16 GEMM shape noise (a row scored inside a packed stream vs alone,
-a few single tokens past 0.7 nats on an L4) passes, while a cross-document leak, a broken document or a broad shift
-still fails. Runs the helper, the real no-grad block and the zoo grad rewrite."""
-
 from __future__ import annotations
 
 import inspect
@@ -37,7 +33,6 @@ def _shape_noise(
     cols = 128,
     seed = 0,
 ):
-    """Per-token bf16 jitter (mean |d| ~0.016) plus two single-token outliers past the 0.7 max-abs gate."""
     g = torch.Generator().manual_seed(seed)
     ref = -torch.rand(rows, cols, generator = g) * 4
     result = ref + torch.randn(rows, cols, generator = g) * 0.02
@@ -48,7 +43,7 @@ def _shape_noise(
 
 def test_shape_noise_passes_and_counts():
     result, ref, cm = _shape_noise()
-    assert float((result - ref).abs().max()) >= 0.7  # the max-abs gate alone rejects this batch
+    assert float((result - ref).abs().max()) >= 0.7  # max-abs alone rejects this
     model = _owner()
     assert noise(model, result, ref, cm) is True
     assert model._unsloth_seq_packing_shape_noise_passes == 1
@@ -67,14 +62,14 @@ def test_shape_noise_passes_and_counts():
 def test_real_packing_bugs_still_fail(bug):
     result, ref, cm = _shape_noise()
     if bug == "leak_after_first_document":
-        result[1:] -= 1.5  # what a boundary-ignoring mask does to every later document
+        result[1:] -= 1.5
     elif bug == "one_document_leaks":
         result[3, 10:] -= 0.4
-        assert float((result - ref).abs().mean()) < 0.1  # a batch-wide mean would miss it
+        assert float((result - ref).abs().mean()) < 0.1  # a batch-wide mean misses it
     elif bug == "every_token_shifted":
         result -= 0.15
     elif bug == "too_many_outliers":
-        result.view(-1)[::50] -= 1.1  # 2% of tokens
+        result.view(-1)[::50] -= 1.1
     else:
         result[0, 0] = float("nan")
     assert noise(_owner(), result, ref, cm) is False
@@ -82,14 +77,12 @@ def test_real_packing_bugs_still_fail(bug):
 
 def test_small_batches_short_documents_and_masked_columns():
     result, ref, cm = _shape_noise(rows = 2, cols = 30)
-    assert (
-        noise(_owner(), result, ref, cm) is False
-    )  # 60 scored tokens: too few to tell noise from a bug
+    assert noise(_owner(), result, ref, cm) is False  # too few scored tokens to judge
     result, ref, cm = _shape_noise(rows = 16, cols = 7)
     assert noise(_owner(), result, ref, cm) is False  # no document with 8+ scored tokens
     result, ref, cm = _shape_noise()
     cm[:, 100:] = 0
-    result[:, 100:] += 50.0  # garbage outside the loss mask is ignored
+    result[:, 100:] += 50.0
     assert noise(_owner(), result, ref, cm) is True
 
 
@@ -100,8 +93,6 @@ def test_kill_switch(monkeypatch):
 
 
 class _ShapeNoiseModel(moe._MoeModel):
-    """Dense model whose packed forward moves one completion logit by 0.8 nats (L4 shape noise) when armed."""
-
     def forward(
         self,
         input_ids = None,

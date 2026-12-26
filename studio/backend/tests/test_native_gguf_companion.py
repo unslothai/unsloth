@@ -434,8 +434,7 @@ def test_reload_dedup_native_load_with_no_admissible_drafter(tmp_path, monkeypat
 
 
 def test_native_mtp_drafter_rejects_symlinked_later_shard(tmp_path):
-    """llama-server opens sibling shards implicitly, so validating only the
-    launch path would let a later shard escape the permitted directory."""
+    """llama-server opens sibling shards implicitly."""
     weight = tmp_path / "model-Q4_0.gguf"
     weight.write_bytes(b"model")
     sub = tmp_path / "MTP"
