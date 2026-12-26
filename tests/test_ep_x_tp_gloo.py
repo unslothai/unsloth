@@ -200,7 +200,7 @@ def test_checkpoint_resumes_on_other_layouts(work, name, world, layout, accumula
     [
         ("ep=2,tp=2,cp=2", "8", "both tp=2 and cp=2"),
         ("ep=2,tp=2,fsdp=1", "4", "both tp=2 and fsdp=1"),
-        ("ep=2,pp=2,tp=2", "8", "cannot be combined with pp=2"),
+        ("ep=2,pp=2,tp=2", "8", "both tp=2 and pp=2"),
         ("ep=4,tp=2", "4", "must divide the number of ranks"),
         ("ep=2,tp=3", "4", "must divide the number of ranks"),
     ],
