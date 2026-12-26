@@ -213,7 +213,6 @@ def _qwen_card_thinking(name: str) -> Optional[tuple]:
     cards = [card for card in _QWEN_CARD_RE.findall(name.lower()) if card[0] == family]
     if not cards:
         return None
-    # The last match: a file name outranks its folders.
     return _QWEN_CARD_THINKING.get("-".join(cards[-1])) or _QWEN_CARD_THINKING[family]
 
 

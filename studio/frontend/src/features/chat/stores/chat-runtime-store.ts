@@ -1585,7 +1585,6 @@ function firstSetThreadScopedValue(...values: unknown[]): unknown {
   return values.find((value) => value !== undefined);
 }
 
-/** The remembered rows, with the defaults of another quant size in this model's row replaced by the loaded quant's. */
 function rowsForQuant(
   state: ChatRuntimeStore,
   rows: Record<string, PersistedInferenceParams>,
@@ -1603,7 +1602,6 @@ function rowsForQuant(
   return moved ? { ...rows, [checkpoint]: { ...row, ...moved } } : rows;
 }
 
-/** Only a row that rowsForQuant could change needs to know what the user saved. */
 async function readSavedSamplingOfMovableRows(settings: PersistedChatSettings): Promise<void> {
   const movable = Object.entries(settings.inferenceParamsByModel ?? {}).filter(
     ([id, row]) => otherQuantDefaults(row, id, "IQ1_S") ?? otherQuantDefaults(row, id, "Q4_K_M"),
@@ -3578,7 +3576,6 @@ type ChatRuntimeStore = {
       trackQueuedSettings?: boolean;
       minPChoiceEdited?: boolean;
       fromModelDefaults?: boolean;
-      /** The quant being loaded, when setCheckpoint has not stored it yet. */
       ggufVariant?: string | null;
       fromThinkingMode?: boolean;
       maxTokensCap?: number;

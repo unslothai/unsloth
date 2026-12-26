@@ -10,7 +10,6 @@ export function noteSavedSampling(modelId: string, saved: SavedSampling | null):
   savedByModel.set(modelId, saved);
 }
 
-/** What the user saved with "Remember for this model", as far as this page has read it. */
 export function knownSavedSampling(modelId: string): SavedSampling | null | undefined {
   if (savedByModel.has(modelId)) return savedByModel.get(modelId);
   return [...savedByModel].find(([id]) => modelIdsMatch(id, modelId))?.[1];

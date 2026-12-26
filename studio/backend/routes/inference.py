@@ -26992,8 +26992,6 @@ async def get_sampling_defaults(
     """
     if recommended:
         from utils.inference.inference_config import _recommended_sampling
-
-        # The quant matters: a low-bit Qwen GGUF gets loop-guard sampling.
         if variant:
             return await asyncio.to_thread(_recommended_sampling, model, variant)
         return await asyncio.to_thread(_recommended_sampling, model)
@@ -38634,7 +38632,6 @@ def _loaded_variant_kwargs(llama_backend) -> dict:
 
 
 def _gguf_inference_config(llama_backend, model_id):
-    """The GGUF's inference block, with the low-bit overrides for its loaded quant."""
     from utils.inference.inference_config import with_low_bit_sampling
     return with_low_bit_sampling(
         load_inference_config(model_id), model_id, getattr(llama_backend, "hf_variant", None)

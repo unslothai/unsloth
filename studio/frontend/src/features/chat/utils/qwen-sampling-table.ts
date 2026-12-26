@@ -93,7 +93,6 @@ const QUANT_LABEL = /(?:^|[-_./\\:@\s])((?:i?q\d|b?f16|f32)[a-z0-9_]*)/g;
 const LOW_BIT_QUANT = /^(?:iq1_|iq2_xxs(?:_|$))/;
 const LOW_BIT_SAMPLING = { minP: 0.01, presencePenalty: 1.5 };
 
-/** The first name with a quant label decides, and in a path its last label: a file outranks its folders. */
 function isLowBitQuant(...names: (string | null | undefined)[]): boolean {
   for (const name of names) {
     const label = [...(name ?? "").toLowerCase().matchAll(QUANT_LABEL)].at(-1);
@@ -136,7 +135,6 @@ export function resolveQwenThinkingParams(
   return thinkingParams(familyName(checkpoint), thinkingOn, lowBit);
 }
 
-/** Saved values are kept per model, not per quant: a row that holds the other quant size's defaults gets this one's. */
 export function otherQuantDefaults(
   row: PersistedInferenceParams,
   checkpoint: string,

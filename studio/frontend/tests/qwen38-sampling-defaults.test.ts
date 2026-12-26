@@ -147,7 +147,6 @@ test("a remembered row follows the loaded quant unless the user set its values",
     assert.deepEqual(load(row, "UD-IQ1_S"), [row.temperature, row.minP, row.presencePenalty]);
   }
   assert.deepEqual(load(large, "UD-IQ1_S", ["minP", "presencePenalty"]), [1, 0, 0]);
-  // "Remember for this model" leaves Min P out when the server picks it.
   noteSavedSampling(model, { presencePenalty: 0 });
   assert.deepEqual(load(large, "UD-IQ1_S"), [1, 0.01, 0]);
   noteSavedSampling(model, { minP: 0.01, presencePenalty: 1.5 });
