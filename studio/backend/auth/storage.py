@@ -387,8 +387,7 @@ def get_connection(*, check_same_thread: bool = True) -> sqlite3.Connection:
     return conn
 
 
-# No lock needed: INSERT OR IGNORE is atomic and concurrent populations converge.
-# ── API-key PBKDF2 salt ────────────────────────────────────────────────
+# INSERT OR IGNORE is atomic, so no lock is needed.
 _api_key_pbkdf2_salt_cache: Optional[bytes] = None
 
 

@@ -32,7 +32,6 @@ export function setShownBrowserChat(chat: string): void {
   shownChat = chat;
 }
 
-/** A new chat's run reads this at start to pin its chat. */
 export function shownBrowserChat(): string {
   return shownChat;
 }

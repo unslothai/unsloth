@@ -163,7 +163,7 @@ export function parseServerTime(value: string): number {
   return Number.isFinite(time) ? time : Date.now();
 }
 
-/** Takes the server's row as it is; models, headers, reasoning and this browser's own options differ between add, edit and sync, so they stay with the caller. */
+/** Models, headers, reasoning and browser-only options stay with the caller: they differ by add, edit and sync. */
 export function savedConnectionFields(row: ProviderConfig) {
   return {
     // Only the stored type decides what the backend accepts (legacy rows differ from the UI type).

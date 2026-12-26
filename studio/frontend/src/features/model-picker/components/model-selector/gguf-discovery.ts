@@ -20,7 +20,7 @@ function withHubState<V extends GgufVariantDetail>(
           download_size_bytes: published.download_size_bytes,
         }
       : {}),
-    // A newer revision's value wins, even 0.
+    // An update's value wins, even 0.
     lookup_table_bytes: published?.update_available
       ? (published.lookup_table_bytes ?? 0)
       : published

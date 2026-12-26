@@ -550,7 +550,7 @@ _SPEC_FLAGS: frozenset[str] = frozenset(
         "--spec-ngram-size",
         "--draft-min",
         "--draft-max",
-        # Drafter selectors are stripped; tuning knobs like -ngld are not, because the VRAM budget reads them.
+        # Tuning knobs like -ngld are not stripped, because the VRAM budget reads them.
         "--model-draft",
         "-md",
         "--spec-draft-model",
@@ -572,7 +572,6 @@ _TEMPLATE_FLAGS: frozenset[str] = frozenset(
         "--chat-template",
         "--chat-template-file",
         "--chat-template-kwargs",
-        # Takes a value, so it is not in _BOOLEAN_SHADOWING_FLAGS.
         "--reasoning",
         "-rea",
         "--jinja",
@@ -585,7 +584,6 @@ _SPLIT_SHADOWING_FLAGS: frozenset[str] = _SPLIT_MODE_FLAGS | _TENSOR_SPLIT_FLAGS
 # Stripped only when gpu_ids is set.
 _DEVICE_FLAGS: frozenset[str] = frozenset({"--device", "-dev", "--main-gpu", "-mg"})
 
-# Stripped only when manual GPU Memory mode owns offload.
 _GPU_LAYER_FLAGS: frozenset[str] = frozenset({"-ngl", "--gpu-layers", "--n-gpu-layers"})
 # Stripped only when n_batch / n_ubatch is set.
 _BATCH_FLAGS: frozenset[str] = frozenset({"-b", "--batch-size"})
@@ -606,7 +604,6 @@ _SPEC_DRAFT_CACHE_FLAGS: frozenset[str] = _SPEC_DRAFT_CACHE_K_FLAGS | _SPEC_DRAF
 _FIT_FLAGS: frozenset[str] = frozenset({"-fit", "--fit"})
 # Never stripped, so a pass-through value is what the child keeps free.
 _FIT_TARGET_FLAGS: frozenset[str] = frozenset({"-fitt", "--fit-target"})
-# The fitter's context floor, never stripped.
 _FIT_CTX_FLAGS: frozenset[str] = frozenset({"-fitc", "--fit-ctx"})
 _LAYER_OFFLOAD_FLAGS: frozenset[str] = _GPU_LAYER_FLAGS | _FIT_FLAGS
 _MOE_OFFLOAD_FLAGS: frozenset[str] = frozenset({"-ncmoe", "--n-cpu-moe", "-cmoe", "--cpu-moe"})
@@ -884,7 +881,7 @@ def resolve_reasoning_budget_message_with_env(
 
 
 def parse_gpu_layers_override(args: Optional[Iterable[str]]) -> Optional[int]:
-    """Last -ngl value from extras; must be read before Manual mode strips the flags."""
+    """Must be read before Manual mode strips the flags."""
     raw_value = _last_flag_value(args, _GPU_LAYER_FLAGS, preserve_raw = True)
     if raw_value is None:
         return None
@@ -1325,7 +1322,6 @@ def keep_resident_lock_flags(supports_load_mode: Optional[bool]) -> list[str]:
 
 
 def keep_resident_lock_applicable(host_resident: bool, supports_load_mode: Optional[bool]) -> bool:
-    """An unknown build gets no lock, so a reload must not ask for one."""
     return bool(host_resident) and supports_load_mode is not None
 
 
@@ -1643,7 +1639,7 @@ OVERSIZED_KEEP_MLOCK_ENV = "UNSLOTH_OVERSIZED_KEEP_MLOCK"
 
 
 def oversized_lock_drop_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
-    """Whether an oversized load loses its page-lock; locking more than the RAM left is an OOM kill."""
+    """Locking more than the RAM left is an OOM kill."""
     source = os.environ if env is None else env
     raw = source.get(OVERSIZED_KEEP_MLOCK_ENV)
     return raw is None or raw.strip().lower() not in _ENV_TRUE_VALUES
@@ -1677,7 +1673,7 @@ def _pageable_env_value(
         # Only when already shadowed: resurrecting it would page-lock the oversized mapping
         return drop_shadowed_mlock and normalized in _ENV_TRUE_VALUES, None
     if name in {"LLAMA_ARG_NO_MMAP", "LLAMA_ARG_NO_DIO"}:
-        # Presence alone selects mode "none", whatever the value says.
+        # Presence alone selects mode "none".
         return True, None
     if name in {"LLAMA_ARG_MMAP", "LLAMA_ARG_DIO"}:
         return normalized in _ENV_FALSE_VALUES, None
@@ -2047,7 +2043,6 @@ def merge_chat_template_kwargs_argv(
     for i in range(first, user_spans[-1][0] + len(cmd_list) + 1):
         if i in values:
             obj = _chat_template_kwargs_object(values[i])
-            # A non-object value stays verbatim so llama-server still reports it.
             if obj is None:
                 return cmd_list, extras_list
             merged.update(obj)

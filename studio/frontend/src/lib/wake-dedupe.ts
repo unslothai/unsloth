@@ -10,7 +10,6 @@ export function createWakeDedupe(
   let last: { key: string; at: number } | null = null;
   return (key = "") => {
     const at = now();
-    // Backward clock is fresh.
     const elapsed = last && last.key === key ? at - last.at : Number.NaN;
     if (elapsed >= 0 && elapsed < windowMs) return false;
     last = { key, at };

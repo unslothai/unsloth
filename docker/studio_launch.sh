@@ -106,7 +106,7 @@ fi
 
 mkdir -p /workspace
 
-# AGPLv3: refuse to start if attribution is stripped; same checker also runs as an extension.
+# AGPLv3: refuse to start if attribution is stripped.
 if [[ "${UNSLOTH_SKIP_BRANDING_CHECK:-0}" != "1" ]]; then
     if ! /opt/unsloth-venv/bin/python -m unsloth_branding --verify; then
         echo "Refusing to start the container." >&2

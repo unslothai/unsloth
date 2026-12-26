@@ -39,7 +39,7 @@ function isCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-// Fails closed: the browser count would bring the resetting bug back.
+// Fails closed: a browser count revives the reset bug.
 export async function reserveXetNoticeFromServer(): Promise<XetNoticeReservation> {
   const denied: XetNoticeReservation = { granted: false, shown: 0, limit: 0 };
   try {
@@ -50,7 +50,7 @@ export async function reserveXetNoticeFromServer(): Promise<XetNoticeReservation
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ seen_hint: readLegacyCount() }),
       },
-      // A retry of this POST could spend a second notice.
+      // A retry could spend a second notice.
       { retryNetworkErrors: false },
     );
     if (!res.ok) return denied;

@@ -176,7 +176,7 @@ export function useGlassStrength(): number {
 
 let nativeApplied = false;
 
-// WebKit repaints blurred glass when anything inside changes, so index.css gives its children their own layers.
+// WebKit repaints blurred glass on inner changes; index.css layers children.
 const WEBKIT_LAYERS =
   typeof navigator !== "undefined" &&
   /AppleWebKit/.test(navigator.userAgent) &&
