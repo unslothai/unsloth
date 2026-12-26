@@ -495,7 +495,6 @@ def _dataset_builder(data_file: Path) -> str:
 def _dataset_rows(data_file: Path, builder: Optional[str] = None) -> list:
     if (builder or _dataset_builder(data_file)) == "csv":
         import csv
-
         limit = csv.field_size_limit(2**31 - 1)
         try:
             # Preserve embedded CRLF in quoted fields for token counts, as the CSV loader does.
