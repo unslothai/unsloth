@@ -13855,9 +13855,7 @@ class _AutoCheckpointSkip:
             set()
         )  # layers with checkpointing on when the first training forward starts
         self.before = None
-        self.replay_state = (
-            None  # the checkpoint's recompute state while a layer is measured as a kept one
-        )
+        self.replay_state = None
         self.measured = set()
         self.calls = {}  # forward calls per eligible layer in the planning forward (looped models call some again)
         self.layer_bytes = None
@@ -14215,7 +14213,6 @@ class _AutoCheckpointSkip:
                 state.as_kept = True
 
     def _end_measure_as_kept(self):
-        # The checkpoint restores its own state, so a forward that raised leaves nothing behind.
         if self.replay_state is not None:
             (state, as_kept), self.replay_state = self.replay_state, None
             state.active = True
