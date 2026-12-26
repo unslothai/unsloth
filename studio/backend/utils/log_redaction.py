@@ -10,7 +10,7 @@ REDACTED = "<redacted>"
 
 # Keep masking malformed passwords with raw ? or #, but spare host:port and IPv6 queries.
 _RAW_PASSWORD = r"""(?!\[)[^/\s:@'"?#]*:(?!\d*[?#])[^/\s@"']+"""
-_LOGIN_CHAR = r"""(?:[^/\s'"?#]|'(?!,'[^']+':))"""
+_LOGIN_CHAR = r"""(?:[^/\s'"?#]|['"](?!,(?:\\*['"]|[\w.-]+=)))"""
 URL_LOGIN_RE = re.compile(rf"(://)(?:{_LOGIN_CHAR}+|{_RAW_PASSWORD})@")
 
 # Output must match the old lazy regex; fixing truncated cases moved a leak.
