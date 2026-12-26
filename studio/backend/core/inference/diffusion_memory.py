@@ -12924,7 +12924,18 @@ def install_group_offload_buffer_restore() -> bool:
         @contextlib.contextmanager
         def _pinned_memory_tensors(self) -> Iterator[dict]:
             # diffusers' own (each onload of an unpinned group), minus the failure where WSL2 refuses a pin
-            yield {param: _pin_or_pageable(cpu) for param, cpu in self.cpu_param_dict.items()}
+            ahead = getattr(self, "_unsloth_read_ahead", None)
+            if ahead is None:
+                yield {param: _pin_or_pageable(cpu) for param, cpu in self.cpu_param_dict.items()}
+                return
+            staged = {}
+            for param, cpu in self.cpu_param_dict.items():
+                moved = ahead.copy(cpu)
+                staged[param] = _pin_or_pageable(cpu) if moved is None else moved
+            if not self.non_blocking:
+                # diffusers' first forward relies on blocking copies, the read-ahead's never are
+                self.stream.synchronize()
+            yield staged
 
         group_cls._pinned_memory_tensors = _pinned_memory_tensors
     return True
