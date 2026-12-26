@@ -290,6 +290,7 @@ async function refreshContextUsage(): Promise<void> {
 async function endTemporaryChat(): Promise<void> {}
 
 const auiFixture: any = {
+  threadListItem: () => ({ getState: () => ({ remoteId: undefined }) }),
   threads: () => ({
     getState: () => ({ mainThreadId: world.mainThreadId ?? undefined }),
     __internal_getAssistantRuntime: () => ({
@@ -482,6 +483,7 @@ function renderThreadNewChatSwitch(props: any): void {
   // The stale-switch correction subscribes to it, exactly as ThreadAutoSwitch does.
   const mainThreadId = world.mainThreadId;
   const temporary = state.incognito;
+  const chatActive = props.chatActive ?? !paused;
   const scope: any = {
     aui,
     isLoading,

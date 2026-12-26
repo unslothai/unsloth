@@ -29,6 +29,8 @@ function chat(search: Search, detached = false) {
   let filesMoved = 0;
   let activeProject: string | null = null;
   let incognito = false;
+  let sent = false;
+  let chatActive = true;
   let draftEpoch = 0;
   let saved: readonly unknown[] = ["kept"];
   let chooseFolder: (selection: object) => Promise<void>;
@@ -48,12 +50,14 @@ function chat(search: Search, detached = false) {
   const aui = {
     composer: () => ({ clearAttachments: async () => void (files = 0) }),
     threads: () => ({ getState: () => threads, switchToNewThread: async () => undefined }),
+    threadListItem: () => ({ getState: () => ({ remoteId: sent ? "local" : undefined }) }),
   };
   const Switch = new Function(
     "useAui",
     "useAuiState",
     "useChatRuntimeStore",
     "useEffect",
+    "useChatActive",
     "requestTemporaryPromptQueueStop",
     "endTemporaryChat",
     "isChatThreadDeleted",
@@ -71,6 +75,7 @@ function chat(search: Search, detached = false) {
     (select: (state: object) => unknown) => select({ threads }),
     store,
     run,
+    () => chatActive,
     () => {},
     () => {},
     () => false,
@@ -181,16 +186,16 @@ function chat(search: Search, detached = false) {
     filesMoved: () => filesMoved,
     search: () => search,
     attach: () => void (files = 2),
-    temporary: (next: boolean) => {
-      if (incognito && !next) draftEpoch += 1;
-      incognito = next;
-    },
-    // Compare over it, or the switch itself: the message box swaps the temporary files for the saved ones.
-    endTemporary: async (paused = false) => {
+    temporary: (next: boolean) => void (incognito = next),
+    // The message box swaps an unsent one's files for the saved ones. Away: another page or Compare is over it.
+    endTemporary: async ({ away = false, wasSent = false } = {}) => {
       incognito = false;
-      draftEpoch += 1;
-      Switch({ nonce: search.new, projectId: search.project, paused, newThreadSwitchStateRef: state });
-      files = saved.length;
+      sent = wasSent;
+      chatActive = !away;
+      Switch({ nonce: search.new, projectId: search.project, paused: away, newThreadSwitchStateRef: state });
+      if (!sent) files = saved.length;
+      sent = false;
+      chatActive = true;
     },
     epoch: () => draftEpoch,
     saved: () => saved.length,
@@ -266,6 +271,7 @@ test("a chat that becomes temporary or a project's in place keeps its files to i
   const temporary = chat({ new: "draft" });
   await temporary.open({ new: "first" });
   temporary.temporary(true);
+  await temporary.open({ new: "first" });
   temporary.attach();
   temporary.temporary(false);
   await temporary.open({ new: "second" });
@@ -314,18 +320,52 @@ test("a folder chosen for an unsent chat takes the saved copy along", async () =
 
 test("the files a temporary chat gives back stay when New chat is opened, unless they are a project's", async () => {
   for (const [from, kept] of [[{ new: "first" }, 1], [{ new: "first", project: "p1" }, 0]] satisfies [Search, number][]) {
-    for (const paused of [false, true]) {
+    for (const away of [false, true]) {
       const c = chat({ new: "draft" });
       await c.open(from);
       c.save();
       c.temporary(true);
       await c.open({ new: "secret" });
-      await c.endTemporary(paused);
-      assert.equal(c.files(), kept, JSON.stringify(from));
+      await c.endTemporary({ away });
+      if (!away) assert.equal(c.files(), kept, JSON.stringify(from));
       for (const nonce of ["second", "third"]) {
         await c.open({ new: nonce });
         assert.deepEqual([c.files(), c.saved()], [kept, kept]);
       }
+    }
+  }
+});
+
+test("a project's files wait for it while another page is over the temporary chat", async () => {
+  const c = chat({ new: "draft" });
+  await c.open({ project: "p1" });
+  c.save();
+  c.temporary(true);
+  await c.open({ new: "secret" });
+  await c.endTemporary({ away: true });
+  await c.open({ project: "p1" });
+  assert.deepEqual([c.files(), c.saved()], [1, 1]);
+});
+
+test("saving a temporary chat to history leaves the draft behind it alone", async () => {
+  for (const [from, next, kept] of [
+    [{ project: "p1" }, { project: "p1" }, 1],
+    [{ project: "p1" }, { new: "other" }, 0],
+    [{ new: "first" }, { new: "other" }, 1],
+    [{ new: "first" }, { project: "p1" }, 0],
+  ] satisfies [Search, Search, number][]) {
+    for (const opened of [true, false]) {
+      const c = chat({ new: "draft" });
+      await c.open(from);
+      c.save();
+      c.temporary(true);
+      await c.open({ new: "secret" });
+      const before = c.epoch();
+      await c.endTemporary({ wasSent: true });
+      assert.deepEqual([c.saved(), c.epoch()], [1, before], "it is still the same chat");
+      if (opened) c.leave();
+      await c.open(next);
+      assert.equal(c.saved(), kept, `${JSON.stringify(from)} to ${JSON.stringify(next)}`);
     }
   }
 });

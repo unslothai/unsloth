@@ -4293,11 +4293,13 @@ export function ChatPage({
       nativeAttachmentTargetKey,
     );
   }
+  // Before it gets its address too, or a drop still being read changes owner then.
+  if (newChatShownId) nativeAttachmentScopesByThread.current.set(newChatShownId, nativeAttachmentTargetKey);
   const baseAttachmentOwnerScope =
     baseView?.mode === "project"
       ? baseAttachmentTargetKey
       : nativeAttachmentScopesByThread.current.get(
-          baseView?.mode === "single" ? baseView.threadId ?? "" : "",
+          baseView?.mode === "single" ? baseView.threadId ?? newChatShownId ?? "" : "",
         ) ?? null;
   const shownChatKey =
     view.mode === "single"

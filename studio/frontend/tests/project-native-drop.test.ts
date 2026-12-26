@@ -552,11 +552,13 @@ function ownerScopeRenders() {
       baseView,
       baseAttachmentTargetKey,
       projectChatShownId = null,
+      newChatShownId = null,
       nativeAttachmentTargetKey = baseAttachmentTargetKey,
     }: {
       baseView: View | null;
       baseAttachmentTargetKey: string;
       projectChatShownId?: string | null;
+      newChatShownId?: string | null;
       nativeAttachmentTargetKey?: string;
     }): string | null {
       return evaluate<string | null>(
@@ -566,6 +568,7 @@ function ownerScopeRenders() {
           baseView,
           baseAttachmentTargetKey,
           projectChatShownId,
+          newChatShownId,
           nativeAttachmentTargetKey,
         },
       );
@@ -610,6 +613,15 @@ test("project owners remember saved threads without binding an unsaved draft", (
     first.baseAttachmentTargetKey,
   );
   assert.equal(h.remembered.size, 2);
+});
+
+test("a sent chat keeps its owner when it gets its address, and the next new chat has another one", () => {
+  const h = ownerScopeRenders();
+  const sent = { baseView: { mode: "single", newThreadNonce: "n1" } as View, baseAttachmentTargetKey: "single:n1", newChatShownId: "sent" };
+  const owner = h.render(sent);
+  assert.ok(owner);
+  assert.equal(h.render({ baseView: { mode: "single", threadId: "sent" }, baseAttachmentTargetKey: "single:n1" }), owner);
+  assert.equal(h.render({ baseView: { mode: "single", newThreadNonce: "n2" }, baseAttachmentTargetKey: "single:n2" }), null);
 });
 
 test("Compare keeps the background project's owner while unrelated singles remain unscoped", () => {

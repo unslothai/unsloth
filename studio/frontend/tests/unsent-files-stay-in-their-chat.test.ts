@@ -27,7 +27,7 @@ function run(code: string, scope: Record<string, unknown>): unknown {
   return new Function(...Object.keys(scope), js)(...Object.values(scope));
 }
 
-test("leaving a temporary chat gives its draft up, starting one does not", () => {
+test("turning Temporary on or off gives no draft up by itself, as a chat saved to history goes on", () => {
   const { setIncognito, giveUpDraft } = useChatRuntimeStore.getState();
   const epoch = () => useChatRuntimeStore.getState().draftEpoch;
   const first = epoch();
@@ -35,9 +35,9 @@ test("leaving a temporary chat gives its draft up, starting one does not", () =>
   setIncognito(true);
   assert.equal(epoch(), first);
   setIncognito(false);
-  assert.equal(epoch(), first + 1);
+  assert.equal(epoch(), first);
   giveUpDraft();
-  assert.equal(epoch(), first + 2);
+  assert.equal(epoch(), first + 1);
 });
 
 test("a New chat never shows with the project of the chat before it, not even at first", () => {

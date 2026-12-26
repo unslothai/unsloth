@@ -408,6 +408,7 @@ const requestTemporaryPromptQueueStop = (): void => {
 };
 
 const auiFixture: any = {
+  threadListItem: () => ({ getState: () => ({ remoteId: undefined }) }),
   threads: () => ({
     switchToNewThread: async () => {
       world.switchedToNewThread += 1;
@@ -560,6 +561,7 @@ export function renderNewChatSwitch(props: any): void {
   const modelLoading = state.modelLoading;
   const runActive = Object.values(state.runningByThreadId ?? {}).some(Boolean);
   const temporary = state.incognito;
+  const chatActive = props.chatActive ?? !paused;
   const scope: any = {
     aui,
     isLoading,

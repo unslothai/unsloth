@@ -244,7 +244,8 @@ function chatThreads() {
       },
     }),
   };
-  const aui = { threads: () => threads, composer: () => ({ clearAttachments: async () => {} }) };
+  const threadListItem = () => ({ getState: () => ({ remoteId: sent.has(main) ? main : undefined }) });
+  const aui = { threads: () => threads, threadListItem, composer: () => ({ clearAttachments: async () => {} }) };
   let deps: unknown[][] = [];
   let effect = 0;
   let stops = 0;

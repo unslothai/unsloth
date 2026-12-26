@@ -4244,6 +4244,19 @@ const Composer: FC<{
       writePasteDraft(previousPasteKey, []);
       void keepDraftFiles(previousKey, []);
     }
+    const next = composer.getState();
+    // Saved to history, a temporary chat keeps its next message.
+    if (
+      previous.incognito &&
+      !incognito &&
+      !shareDraft &&
+      previous.draftThreadId === threadListItemRemoteId &&
+      !isThreadIncognito(threadListItemRemoteId) &&
+      (next.text || next.attachments.length > 0)
+    ) {
+      writeComposerDraft(draftKey, next.text);
+      pasteKeyShownRef.current = draftKey;
+    }
     if (draftScope === INCOGNITO_DRAFT_SCOPE) {
       if (threadListItemRemoteId && isSentTemporaryChat(newChatNonce)) {
         pasteKeyShownRef.current = null;

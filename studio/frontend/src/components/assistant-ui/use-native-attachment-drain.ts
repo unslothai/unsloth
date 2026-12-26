@@ -109,7 +109,7 @@ export function useNativeAttachmentDrain(
           const threadId = temporary ? aui.threadListItem().getState().remoteId : null;
           const temporaryEnded = () => {
             if (!temporary || useChatRuntimeStore.getState().incognito) return false;
-            return !threadId || isThreadIncognito(threadId) || aui.threadListItem().getState().remoteId !== threadId;
+            return !threadId || isThreadIncognito(threadId);
           };
           for (const [index, intent] of intents.entries()) {
             if (temporaryEnded()) break;

@@ -363,6 +363,7 @@ function newChatSwitch(
   const scope = {
     useAui: () => ({
       composer: () => ({ clearAttachments: async () => undefined }),
+      threadListItem: () => ({ getState: () => ({}) }),
       threads: () => ({
         getState: () => threads,
         switchToNewThread: arrives,
@@ -374,6 +375,7 @@ function newChatSwitch(
     }),
     useAuiState: (select: (state: object) => unknown) => select({ threads }),
     useChatRuntimeStore: store,
+    useChatActive: () => true,
     useEffect: (effect: () => void) => effect(),
     requestTemporaryPromptQueueStop: () => {},
     endTemporaryChat: (id: unknown) => ended.push(id),

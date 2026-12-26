@@ -184,7 +184,7 @@ function harness(
   let incognito = temporary;
   let saved = false;
   const aui = {
-    threadListItem: () => ({ getState: () => ({ remoteId: temporary ? "thread" : undefined }) }),
+    threadListItem: () => ({ getState: () => ({ remoteId: temporary && destination === original ? "thread" : undefined }) }),
     composer: () => ({
       addAttachment: async (file: File) => {
         cancelledAdds.delete(file);
@@ -558,6 +558,21 @@ for (const kind of ["Image", "OpenDocument", "Audio", "Video"] as const) {
       h.saveToHistory();
       await h.finishRead();
       assert.deepEqual([h.attached.map(({ key }) => key), h.cancelled], [[original.key], []]);
+    } finally {
+      h.cleanup();
+    }
+  });
+  test(`${kind} dropped on a temporary chat that was saved waits for it while New chat is open`, async () => {
+    const h = harness(kind, "native read", { temporary: true });
+    try {
+      await h.suspended;
+      h.saveToHistory();
+      h.mount({ key: "single:next", draft: "next", project: null, runtimeId: "next" });
+      await h.finishRead();
+      assert.deepEqual(h.attached, []);
+      h.mount(original);
+      await settle();
+      assert.deepEqual(h.attached.map(({ key }) => key), [original.key]);
     } finally {
       h.cleanup();
     }

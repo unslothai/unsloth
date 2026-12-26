@@ -3636,7 +3636,8 @@ function ThreadNewChatSwitch({
     Object.values(s.runningByThreadId).some(Boolean),
   );
   const temporary = useChatRuntimeStore((s) => s.incognito);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: temporary runs it again; Back changes it before the next render
+  const chatActive = useChatActive();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: temporary runs it again, as Back changes it before the next render; chatActive does not
   useEffect(() => {
     const switchState = newThreadSwitchStateRef.current;
     const { incognito } = useChatRuntimeStore.getState();
@@ -3648,12 +3649,21 @@ function ThreadNewChatSwitch({
     const plainDraft = () => (savesFiles ? useChatRuntimeStore.getState().draftEpoch : null);
     const sameProject = (projectId || null) === (switchState.draftProject || null);
     if (switchState.activeNonce === nonce) {
-      // After a temporary chat the saved files come back, but not a project's.
-      if (savesFiles && switchState.plainDraft === null && !sameProject) {
-        void keepDraftFiles(composerDraftKey(NEW_CHAT_DRAFT_ID), []);
+      // A sent chat has a draft of its own, also when a temporary one is saved to history.
+      const unsent = !aui.threadListItem().getState().remoteId;
+      if (unsent && savesFiles && switchState.plainDraft === null) {
+        // The temporary chat ended: the saved files come back, but not a project's.
+        useChatRuntimeStore.getState().giveUpDraft();
+        if (!sameProject && !chatActive) {
+          // Behind another page they wait for their project.
+          switchState.activeNonce = null;
+          switchState.plainDraft = plainDraft();
+          return;
+        }
+        if (!sameProject) void keepDraftFiles(composerDraftKey(NEW_CHAT_DRAFT_ID), []);
       }
       // A folder is chosen for it, or turning Temporary on takes it out of its project.
-      if (savesFiles || isCarriedDraftChat(`single:${nonce}`)) switchState.draftProject = projectId;
+      if (unsent && (savesFiles || isCarriedDraftChat(`single:${nonce}`))) switchState.draftProject = projectId;
       switchState.plainDraft = plainDraft();
       return;
     }

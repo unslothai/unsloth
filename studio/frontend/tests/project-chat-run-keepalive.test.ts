@@ -133,7 +133,7 @@ test("compare preserves a materialized project chat", () => {
 test("a staged attachment does not follow the user into another project", () => {
   assert.match(
     provider,
-    /if \(switchState\.activeNonce === nonce\) \{[\s\S]{0,480}?switchState\.plainDraft = plainDraft\(\);\s*return;\s*\}/,
+    /if \(switchState\.activeNonce === nonce\) \{[\s\S]{0,1200}?switchState\.plainDraft = plainDraft\(\);\s*return;\s*\}/,
   );
   assert.match(
     provider,

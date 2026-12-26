@@ -6887,13 +6887,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     // Never saved: a launch into a temporary chat runs this before the server can answer.
     set((state) => {
       if (incognito) return { incognito, deepResearchEnabled: false };
-      const draftEpoch = state.draftEpoch + (state.incognito ? 1 : 0);
       const onDefaults =
         state.activeThreadId === null &&
         threadScopedSettingsThreadId === null &&
         pendingPairingThreadId === null;
-      if (!state.incognito || !onDefaults) return { incognito, draftEpoch };
-      return { incognito, draftEpoch, deepResearchEnabled: restoredDeepResearch({ ...state, incognito }) };
+      if (!state.incognito || !onDefaults) return { incognito };
+      return { incognito, deepResearchEnabled: restoredDeepResearch({ ...state, incognito }) };
     });
   },
   giveUpDraft: () => set((state) => ({ draftEpoch: state.draftEpoch + 1 })),
