@@ -1379,10 +1379,12 @@ def fit_checkpoint_context(
         initial_tokens = current_tokens = count_tokens(list(messages))
         measured = list(messages)
 
-    if dropped == 0 and current_tokens <= prompt_target:
+    # An earlier fit's block, made for a larger window, can be all that is over the line: then its shorter form goes out.
+    block_shrank = dropped == 0 and current_tokens <= prompt_target < initial_tokens
+    if dropped == 0 and current_tokens <= prompt_target and not block_shrank:
         return messages, None
 
-    if dropped == 0:
+    if dropped == 0 and not block_shrank:
         # Must reach the refusal below: consumers read None as "no truncation".
         projected = list(messages)
 

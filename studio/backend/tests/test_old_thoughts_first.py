@@ -561,6 +561,24 @@ def test_random_chats_lose_no_message_to_a_thought_and_stay_in_the_window(kind):
     assert switched_off or kind != "switch"
 
 
+@pytest.mark.parametrize("keeps", [False, True])
+def test_a_fitted_chat_fits_a_smaller_window_too(keeps):
+    """llama-server came back with less room, and only the block of the first fit is too long for it."""
+    rules = [f"Always follow rule {n}: " + "never do that " * 12 for n in range(30)]
+    chat = [SYSTEM]
+    for rule in rules:
+        chat += [{"role": "user", "content": rule}, {"role": "assistant", "content": "Yes."}]
+    chat.append({"role": "user", "content": "the question"})
+    render = lambda rows: _render_switch(rows, keeps)
+    fitted, _ = _fit(chat, 8000, render, thoughts_first = keeps)
+    again, truncation = _fit(
+        fitted, len(render(fitted)) - 1, render, thoughts_first = keeps, checkpoint_source = chat
+    )
+    assert len(fitted) < len(chat) and truncation["fits"]
+    assert len(render(again)) < truncation["context_length"] == len(render(fitted)) - 1
+    assert [m["content"] for m in again[1:]] == [m["content"] for m in fitted[1:]]
+
+
 def test_the_saved_cut_is_read_back(monkeypatch):
     from storage import studio_db
 
