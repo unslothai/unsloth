@@ -116,6 +116,10 @@ async function openTab({ share = false, ...start }: { link?: string; thread?: st
       return new Function(...Object.keys(scope), failedSend)(...Object.values(scope)) as () => void;
     },
     fillSlot: async (link: string, text: string) => drafts.writeComposerDraft(drafts.composerDraftKey(link), text),
+    shareWords: async (text: string) => {
+      drafts.publishDraft(text, Symbol("dictation"));
+      drafts.writeComposerDraft(key(), text);
+    },
     type: async (text: string) => {
       box.composerText = text;
       await settle();
@@ -263,20 +267,27 @@ test("a chat left while its files are read does not stop the next one from keepi
   assert.equal((await openTab({ link: "query-1" })).isOff(), true);
 });
 
-test("a choice whose text was sent does not wait for the next text", async () => {
-  const tab = await openTab();
-  await tab.switchMemory(true);
-  await tab.write({ text: "Something private" });
-  await tab.write({});
-  await tab.show({ thread: "the sent chat" });
-  const read = holdFiles();
-  await tab.show();
-  await tab.write({ text: "Written before the files were read" });
-  await read();
-  await tab.settle();
-  await tab.show({ thread: "another chat" });
-  await tab.show();
-  assert.equal(tab.isOff(), false);
+test("a choice whose text was sent does not wait for the next text, unless that is typed while it still shows", async () => {
+  for (const early of [true, false]) {
+    const tab = await openTab();
+    await tab.switchMemory(true);
+    await tab.write({ text: "Something private" });
+    await tab.write({});
+    await tab.show({ thread: "the sent chat" });
+    const read = holdFiles();
+    await tab.show();
+    if (early) await tab.write({ text: "Written before the files were read" });
+    await read();
+    await tab.settle();
+    if (!early) await tab.write({ text: "Written after the files were read" });
+    assert.equal(tab.isOff(), early);
+    await tab.show({ thread: "another chat" });
+    await tab.show();
+    assert.equal(tab.isOff(), early);
+    assert.equal((await openTab()).isOff(), early);
+    await tab.switchMemory(false);
+    await tab.write({});
+  }
 });
 
 test("nothing is stored for a saved chat", async () => {
@@ -756,4 +767,34 @@ test("Memory switched off in one tab stays, while another one is clearing its ow
   a.keepDraftMemoryOff(key, false);
   await new Promise((done) => later(done, 5));
   assert.equal(localStorage.getItem("chat-draft-memory-off:__new__"), null);
+});
+
+test("a read that ends after its chat was left changes nothing for the words that arrived since", async () => {
+  const first = await openTab();
+  await first.switchMemory(true);
+  await first.write({ text: "Something private" });
+  await first.write({});
+  const read = holdFiles();
+  const tab = await openTab();
+  await tab.show({ thread: "another chat" });
+  await tab.fillSlot("__new__", "Dictated and private");
+  await read();
+  await tab.settle();
+  await tab.show();
+  assert.deepEqual([tab.text(), tab.isOff()], ["Dictated and private", true]);
+  assert.equal((await openTab()).isOff(), true);
+});
+
+test("words that arrive in a shared draft while its files are read keep its choice", async () => {
+  const tab = await openTab({ share: true });
+  await tab.switchMemory(true);
+  await tab.write({ text: "Something private" });
+  await tab.show({ thread: "another chat" });
+  const read = holdFiles();
+  await tab.write({});
+  await tab.shareWords("Dictated and private");
+  await read();
+  await tab.settle();
+  await tab.show();
+  assert.deepEqual([tab.text(), tab.isOff()], ["Dictated and private", true]);
 });

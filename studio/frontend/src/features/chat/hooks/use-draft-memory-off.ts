@@ -9,8 +9,8 @@ import { draftFiles } from "../utils/draft-files";
 const linksShown = new Set<string>();
 let slotShown: string | null = null;
 
-/** The files of a chat that was opened: `off` is shown meanwhile, `before` is what it was. */
-type Reading = { off: boolean; before: boolean; choices: readonly string[]; chosen: boolean; added: boolean };
+/** The read of an opened chat's files. It counts only if nothing was chosen, or added with Memory off, meanwhile. */
+type Reading = { before: boolean; choices: readonly string[]; added: boolean };
 
 /** For a draft that returns to its slot, which another new chat may show by now. */
 export function returnDraftMemoryOff(key: string): void {
@@ -43,19 +43,15 @@ export function useDraftMemoryOff(draftId: string | null, shareDraft: boolean, c
     const run = reading.current;
     if (same) {
       const off = choices.includes("");
-      if (run) {
-        run.chosen ||= choices !== run.choices;
-        run.added ||= content !== "";
-        run.off = off;
-      }
-      // Memory on waits for the files, which may have been left with it off.
-      if (key && (off || !run)) keepDraftMemoryOff(key, off);
+      if (run && choices !== run.choices) reading.current = null;
+      else if (run) run.added ||= off && content !== "";
+      if (key && (!reading.current || run?.added)) keepDraftMemoryOff(key, off);
       return;
     }
     reading.current = null;
     const restore = (off: boolean) => useChatRuntimeStore.getState().setDraftMemoryOff(off);
     // Off that was only shown for a read does not go along to the next chat.
-    const off = choices.includes("") && (!run || run.chosen || run.before);
+    const off = choices.includes("") && (!run || run.before);
     if (!off && choices.includes("")) restore(false);
     if (!draftId || !key) return;
     // A link's text was not typed: when it opens, it takes the choice that was made.
@@ -68,17 +64,17 @@ export function useDraftMemoryOff(draftId: string | null, shareDraft: boolean, c
     if (!filesOff && !off) return;
     const textWaits = draftTextWaits(key);
     // Off until the files are read: they can be sent before this knows them.
-    const shownOff = !textWaits || wasOff;
-    restore(shownOff);
+    restore(!textWaits || wasOff);
     if (textWaits && wasOff === filesOff) return;
-    const next: Reading = { off: shownOff, before: textWaits ? wasOff : off, choices: useChatRuntimeStore.getState().draftMemoryOff, chosen: false, added: false };
+    const next = { before: textWaits ? wasOff : off, choices: useChatRuntimeStore.getState().draftMemoryOff, added: false };
     reading.current = next;
     void draftFiles(key).then((files) => {
-      const here = reading.current === next;
-      if (here) reading.current = null;
-      if (!next.chosen) next.off = files.length > 0 ? filesOff || next.added : next.before;
-      keepDraftMemoryOff(key, next.off);
-      if (here) restore(next.off);
+      if (reading.current !== next || useChatRuntimeStore.getState().draftMemoryOff !== next.choices) return;
+      reading.current = null;
+      if (next.added) return;
+      const left = files.length > 0 ? filesOff : next.before;
+      keepDraftMemoryOff(key, left);
+      restore(left);
     });
   }, [draftId, shareDraft, content, choices, opened]);
 }
@@ -91,9 +87,8 @@ export function useSentDraftMemoryOff(key: string | null, content: string): void
     let current = true;
     // Later: an answer to a question empties the box just before the draft returns to it.
     const timer = setTimeout(async () => {
-      if (draftTextWaits(key)) return;
       const files = await draftFiles(key);
-      if (current && files.length === 0) keepDraftMemoryOff(key, false);
+      if (current && files.length === 0 && !draftTextWaits(key)) keepDraftMemoryOff(key, false);
     }, 0);
     return () => {
       current = false;
