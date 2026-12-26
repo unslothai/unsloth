@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { keepDraftFiles } from "./draft-files.ts";
+import { forgetDraftFiles, hasDraftFiles, keepDraftFiles, returnDraftFiles, takeDraftFiles } from "./draft-files.ts";
 
 // account-transition.ts clears the chat-draft prefix on account switch.
 const DRAFT_KEY = "chat-draft:latest";
@@ -12,12 +12,43 @@ export const NEW_CHAT_DRAFT_ID = "__new__";
 export const NEW_COMPARE_DRAFT_ID = "__compare_new__";
 export const QUERY_DRAFT_ID_PREFIX = "query-";
 
+const TEMPORARY_DRAFT_ID_PREFIX = "temporary-";
+
 export function isQueryDraftId(threadId: string | null | undefined): threadId is string {
   return threadId?.startsWith(QUERY_DRAFT_ID_PREFIX) ?? false;
 }
 
-function storageFor(key: string): Storage {
+export function isTemporaryDraft(idOrKey: string): boolean {
+  return [idOrKey, idOrKey.slice(idOrKey.indexOf(":") + 1)].some((id) => id.startsWith(TEMPORARY_DRAFT_ID_PREFIX));
+}
+
+const NO_STORAGE = { getItem: () => null, setItem() {}, removeItem() {} };
+
+function storageFor(key: string): Pick<Storage, "getItem" | "setItem" | "removeItem"> {
+  if (isTemporaryDraft(key)) return NO_STORAGE;
   return isQueryDraftId(key.slice(key.indexOf(":") + 1)) ? window.sessionStorage : window.localStorage;
+}
+
+const seen = new Map<string, string | null>();
+
+function readSlot(key: string): string | null {
+  const value = storageFor(key).getItem(key);
+  seen.set(key, value);
+  return value;
+}
+
+function writeSlot(key: string, value: string | null): void {
+  if (value) storageFor(key).setItem(key, value);
+  else storageFor(key).removeItem(key);
+  seen.set(key, value);
+}
+
+function slotIsOurs(key: string): boolean {
+  try {
+    return storageFor(key).getItem(key) === (seen.get(key) ?? null);
+  } catch {
+    return true;
+  }
 }
 
 export function composerDraftKey(threadId: string, shared = false): string {
@@ -31,7 +62,7 @@ export function composerPasteDraftKey(threadId: string, shared = false): string 
 export function readPasteDraft(key: string): string[] {
   let raw: string | null = null;
   try {
-    raw = storageFor(key).getItem(key);
+    raw = readSlot(key);
   } catch {
     return [];
   }
@@ -68,18 +99,14 @@ export function writePasteDraft(key: string, pastes: readonly string[]): void {
     if (pastes.length > 0) noteTyped(key.slice(LEGACY_PASTE_DRAFT_PREFIX.length));
   }
   try {
-    if (pastes.length > 0) {
-      storageFor(key).setItem(key, JSON.stringify(pastes));
-    } else {
-      storageFor(key).removeItem(key);
-    }
+    writeSlot(key, pastes.length > 0 ? JSON.stringify(pastes) : null);
   } catch {
   }
 }
 
 export function readComposerDraft(key: string): string | null {
   try {
-    return storageFor(key).getItem(key);
+    return readSlot(key);
   } catch {
     return null;
   }
@@ -103,8 +130,7 @@ export function writeComposerDraft(key: string, text: string): void {
     perChatDrafts.set(key, text);
   }
   try {
-    if (text.length > 0) storageFor(key).setItem(key, text);
-    else storageFor(key).removeItem(key);
+    writeSlot(key, text || null);
   } catch {
   }
 }
@@ -161,9 +187,8 @@ let seeded: string | null = null;
 const perChatDrafts = new Map<string, string>();
 let lastTypedDraftId: string | null = null;
 
-// Query chats keep own slots, so sharing never deletes one.
 function noteTyped(threadId: string): void {
-  if (!isQueryDraftId(threadId)) lastTypedDraftId = threadId;
+  if (!isQueryDraftId(threadId) && !isTemporaryDraft(threadId)) lastTypedDraftId = threadId;
 }
 
 export function adoptCurrentDraft(): boolean {
@@ -226,4 +251,62 @@ function dropPerChatDraft(threadId: string): void {
     storageFor(pasteKey).removeItem(pasteKey);
   } catch {
   }
+}
+
+type Draft = { text: string; pastes: string[]; files: Promise<readonly File[]> };
+const beforeTemporary = new Map<string, Draft | null>();
+const RETURNED = Symbol("draft of a chat that is no longer temporary");
+
+export function temporaryDraftId(nonce: string | null | undefined): string | null {
+  return nonce && beforeTemporary.has(nonce) ? TEMPORARY_DRAFT_ID_PREFIX + nonce : null;
+}
+
+export function isSentTemporaryChat(nonce: string | null | undefined): boolean {
+  return Boolean(nonce) && beforeTemporary.get(nonce as string) === null;
+}
+
+export function takeDraftIntoMemory(nonce: string): void {
+  const from = isQueryDraftId(nonce) ? nonce : NEW_CHAT_DRAFT_ID;
+  const to = TEMPORARY_DRAFT_ID_PREFIX + nonce;
+  const textKey = composerDraftKey(from);
+  const pasteKey = composerPasteDraftKey(from);
+  const text = latestDraft(textKey);
+  const pastes = latestPasteDraft(pasteKey);
+  beforeTemporary.set(nonce, { text, pastes, files: takeDraftFiles(textKey, composerDraftKey(to)) });
+  writeComposerDraft(composerDraftKey(to), text);
+  writePasteDraft(composerPasteDraftKey(to), pastes);
+  if (slotIsOurs(textKey)) writeComposerDraft(textKey, "");
+  else perChatDrafts.delete(textKey);
+  if (slotIsOurs(pasteKey)) writePasteDraft(pasteKey, []);
+  else perChatPastes.delete(pasteKey);
+  if (lastTypedDraftId === from) lastTypedDraftId = null;
+}
+
+export function returnDraftFromMemory(nonce: string, shared: boolean): boolean {
+  const before = beforeTemporary.get(nonce);
+  if (!before) return true;
+  const id = isQueryDraftId(nonce) ? nonce : NEW_CHAT_DRAFT_ID;
+  const textKey = composerDraftKey(id, shared);
+  const pasteKey = composerPasteDraftKey(id, shared);
+  const waiting = () => latestDraft(textKey) !== "" || latestPasteDraft(pasteKey).length > 0 || hasDraftFiles(textKey);
+  if (!waiting() && !(slotIsOurs(textKey) && slotIsOurs(pasteKey))) {
+    if (shared) latest = seeded = latestPastes = null;
+    perChatDrafts.delete(textKey);
+    perChatPastes.delete(pasteKey);
+    forgetDraftFiles(textKey);
+  }
+  if (waiting()) return false;
+  if (shared) publishDraft(before.text, RETURNED);
+  stageComposerDraft(textKey, before.text);
+  if (before.text) writeComposerDraft(textKey, before.text);
+  if (before.pastes.length > 0) writePasteDraft(pasteKey, before.pastes);
+  returnDraftFiles(textKey, before.files);
+  beforeTemporary.delete(nonce);
+  dropPerChatDraft(TEMPORARY_DRAFT_ID_PREFIX + nonce);
+  return true;
+}
+
+export function endTemporaryDraft(draftId: string): void {
+  beforeTemporary.set(draftId.slice(TEMPORARY_DRAFT_ID_PREFIX.length), null);
+  dropPerChatDraft(draftId);
 }

@@ -4744,6 +4744,7 @@ async def start_diffusion_training(
     config["allow_ambient"] = via_api_key is not True
     try:
         from utils.paths import account_path, outputs_root, resolve_output_dir
+        from utils.paths.storage_roots import share_outside_account
 
         config["data_dir"] = str(_resolve_diffusion_data_dir(config["data_dir"]))
         # A name cleaning to nothing resolves to the outputs root, where listings miss the adapter.
@@ -4765,6 +4766,8 @@ async def start_diffusion_training(
 
         cond_cache = str(config.get("cond_cache_dir") or "").strip()
         cond_cache_off = cond_cache_is_off(cond_cache)
+        if share_outside_account(cond_cache):
+            raise ValueError("cond_cache_dir is outside this account's workspace")
         # A resumed run sends back the default cache path; treat that as unset.
         if cond_cache_off or (
             Path(cond_cache).is_absolute()
@@ -4903,6 +4906,7 @@ async def start_diffusion_training(
     # Reserve BEFORE the dataset preflight so concurrent upload/delete is fenced.
     reserved = False
     try:
+        await asyncio.to_thread(service.wait_for_stop)
         service.reserve()
         reserved = True
         # Refuse clips only for IMAGE-trained families, or MiniMax-H3 gets refused.
@@ -4928,10 +4932,12 @@ async def start_diffusion_training(
                 target_steps = await asyncio.to_thread(
                     _diffusion_resume_target_steps, normalized_cfg, pairs
                 )
+                # The fingerprint reads parts of every file of the dataset.
+                fingerprint = await asyncio.to_thread(dataset_fingerprint, pairs)
                 await asyncio.to_thread(
                     _preflight_diffusion_resume,
                     config,
-                    resume_identity.with_dataset(dataset_fingerprint(pairs)),
+                    resume_identity.with_dataset(fingerprint),
                     target_steps,
                 )
             except ResumeError as e:
@@ -4971,7 +4977,13 @@ async def stop_diffusion_training(
     from core.training.diffusion_training_service import get_diffusion_training_service
 
     save = body.save if body is not None else True
-    stopped = get_diffusion_training_service().stop(save = save)
+    service = get_diffusion_training_service()
+    # Bound to the run of this moment: the thread may only get to stop() after another start.
+    job_id = service.job_id
+    if job_id is None:
+        return {"status": "idle"}
+    # Offloaded: while the base model loads, stop waits seconds for the child to end.
+    stopped = await asyncio.to_thread(service.stop, save = save, job_id = job_id)
     return {"status": "stopping" if stopped else "idle"}
 
 
@@ -4980,7 +4992,8 @@ async def diffusion_training_status(current_subject: str = Depends(get_current_s
     """Poll the current diffusion training job's status/progress (JSON)."""
     from core.training.diffusion_training_service import get_diffusion_training_service
 
-    snap = get_diffusion_training_service().status()
+    # Offloaded: a stop in progress holds the lock that status takes.
+    snap = await asyncio.to_thread(get_diffusion_training_service().status)
     metric_history = DiffusionMetricHistory(
         steps = snap.pop("metric_steps", []),
         loss = snap.pop("metric_loss", []),

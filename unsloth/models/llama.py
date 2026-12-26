@@ -15,6 +15,7 @@ from ._accelerate_onload import (
     release_offloaded,
 )
 from ._utils import *
+from ._utils import TORCHAO_SWAP_NEEDS_ZOO, block_swap_takes_torchao
 from ._utils import apply_unsloth_gradient_checkpointing
 from ..import_fixes import assign_rope_scaling
 from ._utils import _ignore_block_swap_params_for_ddp, _set_generate_param
@@ -118,6 +119,7 @@ from .loader_utils import (
 from .fsdp2_qlora import prepare_fsdp2_qlora, set_fsdp2_quant_storage
 from .float8_training import (
     enable_fp8_lora,
+    enable_fp8_lora_for_training,
     fp8_checkpoint_before_peft,
     fp8_lora_attached,
     reattach_fp8_lora_on_train,
@@ -420,6 +422,7 @@ def _offload_frozen_module_for_training(
     original_device = None,
 ) -> None:
     """Move the trained copy to device_type, fp16 as fp32; offload the frozen original (cpu only; None: stays)."""
+    # https://github.com/unslothai/unsloth/pull/1200 (float32 on a Tesla T4)
     if not hasattr(module, "modules_to_save"):
         return None
 
@@ -926,6 +929,7 @@ def LlamaAttention_fast_forward_inference(
     rotary_seq_len = None,
 ):
     """One-token decode: only the last row of softmax(QK^T)V is needed, so pass one row of Q and cache K, V."""
+    # https://github.com/huggingface/transformers/blob/main/src/transformers/models/llama/modeling_llama.py#L406
     Xn = hidden_states
     bsz, _, hd = hidden_states.size()
     K1, V1 = past_key_value
@@ -4108,6 +4112,12 @@ def _fused_lora_layers(layers, mlp_function):
 
 def _legacy_block_compile(model):
     """Off before torch 2.11 unless UNSLOTH_BLOCK_COMPILE_LEGACY=1: untraced fused LoRA splits each block."""
+    try:
+        # Before the returns below: zoo compiles the norms even without regions.
+        from ._block_compile import norm_sums_in_fixed_blocks
+        norm_sums_in_fixed_blocks()
+    except Exception as e:
+        logger.warning(f"Unsloth: norms keep Inductor's block sizes: {e}")
     mode = os.environ.get("UNSLOTH_BLOCK_COMPILE_LEGACY", "auto")
     if mode == "0":
         return []
@@ -4577,7 +4587,9 @@ class FastLlamaModel:
             # The host tail is rebuilt as dense or bnb 4-bit layers; packed formats would not survive it.
             offload_layers = refuse_block_swap_load(
                 offload_layers,
-                f"does not support {_ckpt_quant_method} checkpoints; use a bitsandbytes or 16-bit checkpoint.",
+                TORCHAO_SWAP_NEEDS_ZOO
+                if _ckpt_quant_method == "torchao" and not block_swap_takes_torchao()
+                else f"does not support {_ckpt_quant_method} checkpoints; use a bitsandbytes or 16-bit checkpoint.",
             )
         from .modelopt_fp8 import (
             keep_fp8_scale_names_on_save,
@@ -6506,7 +6518,7 @@ class FastLlamaModel:
             m = m.model
         _for_training(m)
         apply_training_mode()
-        enable_fp8_lora(model)
+        enable_fp8_lora_for_training(model)
         # Since transformers 4.53, this must be turned on explicitly.
         for module in checkpointing:
             set_module_gradient_checkpointing(module, use_gradient_checkpointing)
