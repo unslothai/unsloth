@@ -1,18 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A sibling combinator (`+`, `~`, or `:has(+ ...)` / `:has(~ ...)`) must not end in a compound with no
-class, id or attribute.
-
-Chromium matches a rule whose last compound is a bare tag or a bare `:has()` against every such
-element, and evaluating the sibling part marks the element's parent as having children styled by
-their siblings. With KaTeX's MathML on the page, Chromium's MathML stylesheet
-(`mprescripts ~ :nth-child(...)`) makes every insertion or removal of a child of a marked parent
-restyle that parent's whole subtree. For <body> that is the whole page, once per modal open and
-once per close: Radix inserts its focus guards before #root and removes them again.
-`.composer-run-settings :has(+ [data-pinned-footer])` and `.browser-web-toolbar > form ~ div` did
-exactly that, and opening Settings restyled the whole thread (the area matrix's `length:settings`).
-"""
+"""Chromium marks parents for sibling rules on keyless compounds; KaTeX MathML then restyles subtrees."""
 
 from __future__ import annotations
 
@@ -29,7 +18,6 @@ SRC = C.SRC
 
 
 def _compounds(selector: str) -> list[tuple[str, str]]:
-    """(combinator before, compound) pairs of a normalized selector; ' ' is the descendant combinator."""
     out, cur, depth, quote, comb = [], [], 0, "", ""
     for ch in selector:
         if quote:
@@ -56,7 +44,6 @@ def _compounds(selector: str) -> list[tuple[str, str]]:
 
 
 def _top_level(compound: str) -> str:
-    """The compound with everything inside (), [] removed, so only its own simple selectors remain."""
     out, depth = [], 0
     for ch in compound:
         if ch in "([":
@@ -73,7 +60,6 @@ def _top_level(compound: str) -> str:
 
 
 def _pseudo_args(compound: str, name: str) -> list[list[str]]:
-    """The argument lists of each top-level `:name(...)` in a compound."""
     found, i = [], compound.find(f":{name}(")
     while i >= 0:
         depth, j = 0, i + len(name) + 2
@@ -97,14 +83,12 @@ def _keyed(selector: str) -> bool:
 
 
 def keyless_sibling(selector: str) -> bool:
-    """True when the rule's last compound has no class / id / attribute and a sibling relation is
-    evaluated for it (a `+` / `~` right before it, or a `:has(+ ...)` / `:has(~ ...)` in it)."""
     parts = _compounds(C.norm(selector))
     if not parts:
         return False
     comb, compound = parts[-1]
     compound = compound.split("::", 1)[0]
-    # `:is(.a, [b])` keys the compound when every argument does: it is checked before what follows it.
+    # `:is(.a, [b])` keys the compound when every argument does.
     if _keyed(compound) or any(
         args and all(_keyed(a) for a in args)
         for name in ("is", "where")
@@ -157,7 +141,6 @@ def test_no_frontend_rule_ends_a_sibling_relation_on_a_keyless_compound():
 
 
 def test_the_two_rewritten_rules_still_find_their_elements():
-    """The markup the replacement selectors rely on is still rendered where the old ones matched."""
     config = (SRC / "features" / "model-picker" / "components" / "model-config-page.tsx").read_text(
         encoding = "utf-8"
     )

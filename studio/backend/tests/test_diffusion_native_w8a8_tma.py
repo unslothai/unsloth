@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The native W8A8 fused-dequant GEMM (diffusion_native_w8a8_cuda) on the TMA kernel: dispatch (M >= _SHAPE_MIN_M,
-probed card, epilogue probed too, fallback for good on a failure, kill switch, measured archs only) on CPU, and on an
-sm90+ GPU with Triton host descriptors the TMA kernel equal bit for bit to the pointer-load kernel and the reference."""
-
 from __future__ import annotations
 
 import contextlib
@@ -49,7 +45,6 @@ def _arm(
     act = False,
     tma_raises = False,
 ):
-    """CPU tensors (device index None) on an armed card: records which kernel each GEMM takes."""
     from core.inference import diffusion_int8_gemm as g8
 
     calls = []
@@ -135,7 +130,7 @@ def test_small_m_keeps_the_pointer_kernel(cr, monkeypatch):
 
 
 def test_deep_k_keeps_the_pointer_kernel(cr, monkeypatch):
-    """FFN-out class K (14336 / 16384) lost up to 5% on TMA on an RTX 5090: those GEMMs stay on pointer loads."""
+    """Deep K (14336 / 16384) lost speed on TMA on an RTX 5090, so it stays on pointer loads."""
     from core.inference import diffusion_int8_gemm as g8
 
     calls = _arm(cr, monkeypatch)
@@ -173,7 +168,7 @@ def test_tma_failure_falls_back_to_pointer_loads_for_good(cr, monkeypatch):
     before = cr.tma_call_count()
     assert cr._gemm_launch(*_ops(2048)) == "ptr-out"
     assert cr._STATE["tma"][None] is None
-    assert cr._STATE["gemm"][None] is True  # the pointer kernel stays armed
+    assert cr._STATE["gemm"][None] is True
     assert cr._gemm_launch(*_ops(2048)) == "ptr-out"
     assert [c[0] for c in calls] == ["tma", "ptr", "ptr"]
     assert cr.tma_call_count() == before
@@ -205,7 +200,7 @@ def _drop_memo():
 
 
 def _drawn_once(randint):
-    """``torch.randint``, once per generator state; a repeat leaves the generator where the draw would."""
+    """A repeated draw must leave the generator where a real draw would."""
 
     def run(*args, generator, **kw):
         key = (args, repr(kw), generator.get_state().numpy().tobytes())
@@ -219,9 +214,7 @@ def _drawn_once(randint):
 
 
 def _computed_once(reference):
-    """``reference_gemm``, once per distinct operands, keyed on their contents."""
     import torch
-
     def run(*operands):
         digest = hashlib.sha1()
         for x in operands:
@@ -237,7 +230,7 @@ def _computed_once(reference):
 
 
 class _Probe:
-    """``_gemm_probe`` / ``_tma_probe`` on fake CUDA: every launch is the reference, so the probes pass."""
+    """Every launch on fake CUDA is the reference, so the probes pass."""
 
     def __init__(
         self,
@@ -324,7 +317,7 @@ def test_sm120_probe_arms_the_tma_tile_bit_exact(cr, monkeypatch):
 
 def test_tma_mismatch_keeps_the_pointer_kernel(cr, monkeypatch):
     _Probe(cr, monkeypatch, (12, 0), tma_equal = False)
-    assert cr._gemm_probe(0) is None  # the pointer kernel still arms
+    assert cr._gemm_probe(0) is None
     assert cr._STATE["tma"].get(0) is None
 
 
@@ -365,7 +358,6 @@ def test_no_descriptor_api_never_probes(cr, monkeypatch):
     ],
 )
 def test_gpu_probe_test_holds_on_every_card(cr, monkeypatch, cap, gate_arms):
-    """The GPU test ``test_native_tma_probes_pass_on_this_card`` (enabled on any sm90+ card) run on CPU per card."""
     from core.inference import diffusion_int8_gemm as g8
 
     _Probe(cr, monkeypatch, cap)
@@ -385,9 +377,9 @@ def test_tma_probe_oom_is_no_verdict_and_retried(cr, monkeypatch):
     _Probe(cr, monkeypatch, (12, 0))
     tma = g8._launch_tma
     monkeypatch.setattr(g8, "_launch_tma", _oom)
-    assert cr._gemm_probe(0) is None  # the pointer kernel still arms
+    assert cr._gemm_probe(0) is None
     assert 0 not in cr._STATE["tma"]  # unset, not a cached None
-    assert cr._tma_tile(0, 4096, False, 0, 4096) is None  # pointer loads meanwhile
+    assert cr._tma_tile(0, 4096, False, 0, 4096) is None
     monkeypatch.setattr(g8, "_launch_tma", tma)
     cr._tma_retry(0)
     assert cr._STATE["tma"][0] == g8._TMA_CONFIG[(12, 0)]
@@ -416,8 +408,7 @@ def test_tma_fold_probe_oom_is_no_verdict_and_retried(cr, monkeypatch):
 
 
 def test_oom_retry_runs_once_per_load_not_per_linear(cr, monkeypatch):
-    """Every Linear's constructor calls ``prepare``: a pending retry must wait for the load hook, not re-probe per layer
-    on a card still short of memory; the GEMM kill switch keeps it pending."""
+    """A pending retry waits for the load hook; it must not re-probe for every Linear."""
     import torch
 
     from core.inference import diffusion_int8_gemm as g8
@@ -438,7 +429,7 @@ def test_oom_retry_runs_once_per_load_not_per_linear(cr, monkeypatch):
     cr._tma_load_retry(0)
     assert len(calls) == 1 and 0 in cr._STATE["tma_retry"]
     monkeypatch.delenv(cr.NATIVE_GEMM_ENV)
-    cr._tma_load_retry(0)  # still out of memory: pending for the next load, probed once here
+    cr._tma_load_retry(0)
     assert len(calls) == 2 and 0 in cr._STATE["tma_retry"]
 
 
@@ -458,8 +449,7 @@ def test_tma_probe_non_oom_failure_stays_a_verdict(cr, monkeypatch):
 
 @pytest.mark.parametrize("cap", [(8, 9), (9, 0), (12, 0)])
 def test_gemm_probe_holds_one_case_at_a_time(cr, monkeypatch, cap):
-    """No probe case stays resident past its check (it did on every card, TMA or not); on sm_120 the TMA probe still
-    sees exactly the pointer probe's operands."""
+    """No probe case may stay resident past its check."""
     import weakref
 
     from core.inference import diffusion_int8_gemm as g8
@@ -562,9 +552,6 @@ def test_tma_kernel_source_mirrors_the_native_epilogue():
     assert "fma_rn(_rbf16(y), g, r)" in tma
 
 
-# ---- GPU: sm90+ with Triton host descriptors ----
-
-
 def _tma_ready() -> bool:
     try:
         import torch
@@ -643,8 +630,7 @@ def test_native_tma_probes_pass_on_this_card(cr):
     cr._STATE["gemm"].pop(0, None)
     why = cr._gemm_probe(0)
     if cap != (12, 0):
-        # Off sm_120 the int8 GEMM gate may decline the card (sm_100 / sm_103 skipped, an unlisted arch where cuBLAS
-        # wins the race): fine, as long as it is that gate and not a bit-exact miss. TMA is never armed there.
+        # Off sm_120 only the int8 GEMM gate may decline the card, never a bit-exact miss.
         assert why is None or why.startswith("no fused-dequant GEMM tile"), why
         assert cr._STATE["tma"].get(0) is None
         return

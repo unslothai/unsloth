@@ -25,7 +25,7 @@ import type { InferenceStatusResponse } from "../types/api";
 import type { InferenceParams } from "../types/runtime";
 import type { resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
 
-// Passed in: importing them here splits shared modules out of the startup bundle.
+// Passed in: importing them splits shared modules out of the startup bundle.
 type Deps = {
   store: typeof useRunSettingsStore;
   notify: typeof toast;
@@ -54,7 +54,7 @@ export default function SamplingFooter({
   const [saved, setSaved] = useState<SavedSampling | null>(null);
   const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
-  // Until the first read lands, an edit or save would be overwritten by its older result.
+  // Until the first read lands, its older result would overwrite an edit or save.
   const [loaded, setLoaded] = useState(false);
   const rememberId = useId();
   const statusId = useId();
@@ -87,7 +87,6 @@ export default function SamplingFooter({
       .finally(() => setBusy(false));
   };
 
-  // A reply that lands after a model switch belongs to the previous model.
   const stillOn = () => store.getState().params.checkpoint === modelId;
 
   const save = () =>
@@ -107,7 +106,7 @@ export default function SamplingFooter({
         repetitionPenalty: snapshot.repetitionPenalty,
         presencePenalty: snapshot.presencePenalty,
       };
-      // Writing the memory also sets the live sliders: skip it if one moved during the save.
+      // Writing memory sets sliders; skip if one moved mid-save.
       const live = store.getState().params;
       if (
         live.checkpoint === modelId &&
@@ -138,7 +137,6 @@ export default function SamplingFooter({
       status.inference as Record<string, unknown> | undefined,
       defaults,
     );
-    // Qwen3's recommendation depends on the thinking mode, layered on as the load paths do.
     const recommendFor = (reasoningEnabled: boolean) => {
       const qwen = status.supports_reasoning
         ? qwenThinking(
@@ -165,7 +163,7 @@ export default function SamplingFooter({
       store.getState().forgetRememberedSamplingForModel(modelId, forgotten);
       notify.success(translate("chatExtras.samplingFooter.forgotten"));
       const read = forgotten && stillOn() ? await readRecommended() : null;
-      // Mid-switch the status still describes the outgoing model.
+      // Mid-switch, status still describes the outgoing model.
       if (
         forgotten &&
         read &&
@@ -187,7 +185,7 @@ export default function SamplingFooter({
       const state = store.getState();
       const recommended = read.recommendFor(state.reasoningEnabled);
       state.setParams({ ...state.params, ...recommended });
-      // Otherwise the next model keeps this one's recommendation as if the user had picked it.
+      // Release keys, or the next model treats this as the user's pick.
       state.releasePresetEditedKeys(Object.keys(recommended));
     });
 
@@ -196,7 +194,6 @@ export default function SamplingFooter({
 
   return (
     <div className="flex flex-col gap-3.5 border-t border-[rgb(0_0_0_/_calc(0.13*var(--contrast-edge-gain,1)))] pt-4.75 dark:border-[rgb(255_255_255_/_calc(0.09*var(--contrast-edge-gain,1)))]">
-      {/* Not inline: the sheet is too narrow. */}
       <div>
         <div className="flex min-w-0 items-center gap-2">
           <Checkbox

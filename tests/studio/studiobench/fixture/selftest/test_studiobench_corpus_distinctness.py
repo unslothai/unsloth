@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Distinct units do not guarantee a distinct plan, so reuse across turns is tested over all rungs."""
-
 from __future__ import annotations
 
 import sys
@@ -23,9 +21,6 @@ from studiobench.fixture.corpus import (  # noqa: E402
     unit_text,
 )
 
-#: Ratios a machine can actually report. `measure_chars_per_token` measures the seeded thread, and
-#: the planner is handed whatever it returns; the frozen corpus is sized for everything up to
-#: MANIFEST_CHARS_PER_TOKEN and must refuse -- loudly -- above it.
 SWEPT_RATIOS = (1.0, 2.0, 3.0, 3.7, 4.0, 4.5, MANIFEST_CHARS_PER_TOKEN)
 
 
@@ -43,7 +38,7 @@ def _streamed(plan: RungPlan) -> list[tuple[str, str]]:
 
 
 def _assert_plan_streams_new_material(plan: RungPlan, where: str) -> None:
-    """Checked as a prefix, not equality: two turns clipped from one unit are unequal but share fences."""
+    """Prefix, not equality: two turns clipped from one unit are unequal but share fences."""
     streamed = _streamed(plan)
     assert streamed, where
     seeded = [(f"seeded(unit {u.index})", unit_text(u)) for u in plan.seeded_units]
@@ -61,7 +56,7 @@ def test_every_rung_streams_material_the_thread_has_not_seen():
 
 
 def test_no_streamed_turn_reuses_a_seeded_unit_index():
-    """Index-level check: one corpus unit given to two turns is the same content, however it is clipped."""
+    """One corpus unit given to two turns is the same content, however it is clipped."""
     corpus = _corpus()
     for rung in RUNGS:
         plan = plan_rung(corpus, rung)
@@ -72,7 +67,6 @@ def test_no_streamed_turn_reuses_a_seeded_unit_index():
 
 
 def test_the_invariant_holds_at_every_ratio_a_machine_can_report():
-    """`chars_per_token` is measured, not assumed, and a larger ratio means a longer prefix."""
     corpus = _corpus()
     for ratio in SWEPT_RATIOS:
         for rung in RUNGS:
@@ -81,7 +75,6 @@ def test_the_invariant_holds_at_every_ratio_a_machine_can_report():
 
 
 def test_the_invariant_holds_for_every_tier_ladder_and_rung_override():
-    """Sweeps every tier and rung override, so a future tier naming an unplanned rung is caught here."""
     from studiobench.__main__ import TIER_RUNGS
 
     corpus = _corpus()
@@ -92,7 +85,6 @@ def test_the_invariant_holds_for_every_tier_ladder_and_rung_override():
 
 
 def test_the_invariant_holds_for_every_turn_count_the_corpus_is_sized_for():
-    """More streamed turns means more units past the prefix. Sized for, or refused."""
     from studiobench.fixture import corpus as corpus_mod
 
     corpus = _corpus()
@@ -107,7 +99,6 @@ def test_the_invariant_holds_for_every_turn_count_the_corpus_is_sized_for():
 
 
 def test_the_manifest_is_sized_from_the_ladder_and_not_the_other_way_round():
-    """The repair. The corpus carries the longest prefix any rung can ask for, plus the turns."""
     corpus = _corpus()
     entries = len(corpus.manifest["units"])
     assert entries == manifest_unit_count(corpus.seed), (
@@ -119,7 +110,6 @@ def test_the_manifest_is_sized_from_the_ladder_and_not_the_other_way_round():
 
 
 def test_a_corpus_too_small_for_the_ladder_fails_loudly():
-    """Running off the end of the manifest must stop the run rather than quietly shrink it."""
     corpus = _corpus()
     truncated = dict(corpus.manifest)
     truncated["units"] = [u for u in corpus.manifest["units"] if u["index"] < 6]
@@ -135,7 +125,6 @@ def test_a_ratio_past_what_the_corpus_was_frozen_for_fails_loudly():
 
 
 def test_a_rung_added_above_the_ladder_refuses_until_the_corpus_is_refrozen():
-    """A rung above the ladder is refused until the corpus is re-frozen; the old corpus cannot fit it."""
     corpus = _corpus()
     original = dict(RUNGS)
     try:

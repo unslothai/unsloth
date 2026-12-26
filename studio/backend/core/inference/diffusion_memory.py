@@ -1888,9 +1888,12 @@ def _cuda_memory_reading(
         import torch
 
         # Not torch.cuda.mem_get_info: ROCm over-reports free memory on Linux and Windows.
-        from utils.hardware import trusted_mem_get_info
+        from utils.hardware import rocm_windows_apu_own_memory, trusted_mem_get_info
 
         free, total = trusted_mem_get_info() if ordinal is None else trusted_mem_get_info(ordinal)
+        own = rocm_windows_apu_own_memory(None if ordinal is None else f"cuda:{ordinal}")
+        if own is not None:
+            free, total = min(free, own[0]), own[1]
         kind = "discrete_vram"
         try:
             # Current device, not 0: mem_get_info reports the current one.
@@ -1925,8 +1928,13 @@ def windows_apu_share_mib(ordinal: Optional[int] = None) -> Optional[tuple[int, 
         return None
     try:
         from core.inference.llama_cpp import _windows_hip_shared_cap_share
-        from utils.hardware import rocm_windows_apu_card_bytes
-        card = rocm_windows_apu_card_bytes(_windows_hip_shared_cap_share(), ordinal)
+        from utils.hardware import rocm_windows_apu_card_bytes, rocm_windows_apu_own_memory
+
+        device = None if ordinal is None else f"cuda:{ordinal}"
+        card = rocm_windows_apu_card_bytes(_windows_hip_shared_cap_share(), device)
+        own = rocm_windows_apu_own_memory(device)
+        if card is not None and own is not None:
+            card = (min(card[0], own[0]), min(card[1], own[1]))
     except Exception:  # noqa: BLE001 - an optional reading
         return None
     return None if card is None else (card[0] >> 20, card[1] >> 20)
@@ -2949,6 +2957,33 @@ def _torchao_stream_pinnable(plan: Any, reclaimable_host_mib: int = 0) -> bool:
         return False
     budget = _pin_budget_after_unload_mib(reclaimable_host_mib)
     return budget is not None and 0 <= denoiser <= budget
+
+
+def dense_denoiser_exceeds_host_ram(
+    plan: Any,
+    int8_mib: int,
+    reclaimable_host_mib: int = 0,
+) -> bool:
+    """Whether the 16-bit denoiser of ``plan`` leaves the card and is larger than the free host RAM (parts of it are
+    then read from the disk in every step), while its int8 build of ``int8_mib`` can be page-locked. Encoders that also
+    leave the card count when they can be locked. RAM that holds the weights unlocked is no reason: 16 bits is as fast
+    as int8 there. An unsized plan answers False."""
+    if plan is None or plan_keeps_transformer_resident(plan):
+        return False
+    try:
+        if plan.device_memory.is_unified or _model_offload_fits_quantised(plan):
+            return False
+        est = plan.estimates
+        companions = int(est["companion_dense_mib"])
+        denoiser = int(est["model_dense_mib"]) - companions
+        lockable = _pin_budget_after_unload_mib(reclaimable_host_mib)
+        free = _pin_available_mib(int(_available_system_memory_mib())) + int(reclaimable_host_mib)
+    except Exception:  # noqa: BLE001 - unsized: nothing shows that the disk is read
+        return False
+    if denoiser <= 0 or lockable is None or int8_mib > lockable:
+        return False
+    beside = companions if plan.offload_policy != OFFLOAD_GROUP and companions <= lockable else 0
+    return denoiser + beside > free
 
 
 def _torchao_stream_stageable(plan: Any, reclaimable_host_mib: int = 0) -> bool:
@@ -12924,7 +12959,18 @@ def install_group_offload_buffer_restore() -> bool:
         @contextlib.contextmanager
         def _pinned_memory_tensors(self) -> Iterator[dict]:
             # diffusers' own (each onload of an unpinned group), minus the failure where WSL2 refuses a pin
-            yield {param: _pin_or_pageable(cpu) for param, cpu in self.cpu_param_dict.items()}
+            ahead = getattr(self, "_unsloth_read_ahead", None)
+            if ahead is None:
+                yield {param: _pin_or_pageable(cpu) for param, cpu in self.cpu_param_dict.items()}
+                return
+            staged = {}
+            for param, cpu in self.cpu_param_dict.items():
+                moved = ahead.copy(cpu)
+                staged[param] = _pin_or_pageable(cpu) if moved is None else moved
+            if not self.non_blocking:
+                # diffusers' first forward relies on blocking copies, the read-ahead's never are
+                self.stream.synchronize()
+            yield staged
 
         group_cls._pinned_memory_tensors = _pinned_memory_tensors
     return True

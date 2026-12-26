@@ -1,15 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""MoE kernel tuning called from a compiled block must run eagerly, not fall back to defaults."""
-
 import importlib
 import sys
 import types
 from pathlib import Path
 
 import pytest
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -22,7 +20,7 @@ MOE_DIR = ROOT / "unsloth" / "kernels" / "moe"
 
 @pytest.fixture
 def ac(monkeypatch):
-    # Import autotune_cache without running unsloth/__init__.py (needs a GPU).
+    # Skip unsloth/__init__.py, which needs a GPU.
     for name, path in (
         ("unsloth", ROOT / "unsloth"),
         ("unsloth.kernels", ROOT / "unsloth" / "kernels"),
@@ -67,7 +65,6 @@ def test_tuning_runs_eagerly_inside_a_compiled_caller(ac, monkeypatch):
     seen = []
 
     def fake_tuning(*args, **kwargs):
-        # A traced tuning never launches a kernel, so the real one falls back to the defaults.
         seen.append(torch.compiler.is_compiling())
         if torch.compiler.is_compiling():
             return ac._get_default_configs(n_dim = 128, k_dim = 128)
@@ -77,7 +74,6 @@ def test_tuning_runs_eagerly_inside_a_compiled_caller(ac, monkeypatch):
     out = _call_under_compile(ac, torch.zeros(4))
     assert seen == [False]
     assert torch.equal(out, torch.full((4,), 32.0))
-    # Cached for the next layer: no second tuning, same tuned config.
     out = _call_under_compile(ac, torch.zeros(4))
     assert seen == [False] and torch.equal(out, torch.full((4,), 32.0))
 
@@ -112,7 +108,6 @@ sys.exit(0 if "auto-tuning completed" in text and "auto-tuning failed" not in te
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA GPU")
 def test_real_tuning_under_compile_keeps_the_tuned_configs(tmp_path):
-    # Real Triton autotuning launched from a compiled caller: no fallback to the default configs.
     import os
     import subprocess
 

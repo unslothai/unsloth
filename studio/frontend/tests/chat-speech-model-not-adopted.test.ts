@@ -61,8 +61,6 @@ test("chat does not adopt the server's model when it only speaks", () => {
   const source = readText(
     "../src/features/chat/lib/apply-inference-status-to-store.ts",
   );
-  // In tryAdoptServerActiveModel, not the shared resolver: the loaded-models indicator and
-  // API monitor must keep naming the model.
   const adopt = source.slice(
     source.indexOf("export async function tryAdoptServerActiveModel"),
   );

@@ -39,7 +39,7 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
     anyBudget: boolean;
     budgetKnown: boolean;
     cardGb: number;
-    /** Image GGUFs on a CPU-only host or a Mac: start from the accuracy-first ladder (`hostImageQuantPick`). */
+    /** CPU-only or Mac image GGUFs start from the accuracy-first ladder. */
     hostQuantLadder?: boolean;
     repoId?: string | null;
     tablesStream?: boolean;
@@ -68,7 +68,7 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
   return recommended;
 }
 
-/** Downloaded first, then fits / tight / OOM; recommended leads its tier; fits largest first, else smallest. */
+/** Downloaded first, then by fit; recommended leads its tier; fits largest first, else smallest. */
 export function orderGgufVariantsForPicker<T extends OrderableVariant>(
   groups: readonly GgufVariantPresentationGroup<T>[],
   fitOfVariant: (variant: T) => GgufFitClass,

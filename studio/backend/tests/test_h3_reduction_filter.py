@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 pins inductor's reduction-config filter on every arch (kill switch ``UNSLOTH_DIFFUSION_DYNAMIC_SCALE_RBLOCK=1``)."""
-
 from __future__ import annotations
 
 import types

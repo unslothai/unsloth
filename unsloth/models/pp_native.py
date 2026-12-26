@@ -87,6 +87,7 @@ _PP_MOE_NO_AUX_FAMILIES = (
     "Inkling2ForConditionalGeneration",
     "Inkling2LoopForCausalLM",
     "Inkling2LoopForConditionalGeneration",
+    "NemoChonkForCausalLM",
 )
 _ADAPTER_COMPOSED = "Unsloth: pipeline parallelism over {} runs on a pp-only mesh; pp x dp / pp x tp is not supported yet."
 _PP_MOE_COMPOSED = (
@@ -100,14 +101,14 @@ _CROSS_LAYER_CONFIG_KEYS = (
     "hidden_size_per_layer_input",
     "kv_lora_rank",
 )
-# Modules registered after the layer list that reduce the layers' output before the lm_head (run once, on the
-# last stage, like the final norm). Qwen4Exp's hyper_connection_mixer folds its hc_count residual streams.
-_POST_LAYER_MODULES = ("hyper_connection_mixer",)
+# Post-layer modules that fold the residual streams: run once, on the last stage, like the final norm.
+_POST_LAYER_MODULES = ("hyper_connection_mixer", "streams_read")
 _ATTENTION_LAYER_TYPES = {"full_attention", "sliding_attention", "chunked_attention", "attention"}
 # Hybrid stacks proven by a parity test: gated delta net "linear_attention" and QSA layers keep state only across
 # tokens inside one layer, never across layers, so a stage boundary cuts nothing. transformers names the QSA layer
 # "qwen_sparse_attention" up to 5.2x and "indexed_attention" after.
 _PP_HYBRID_FAMILIES = {
+    "NemoChonkForCausalLM": {"linear_attention"},
     "Qwen4ExpForCausalLM": {"linear_attention", "qwen_sparse_attention", "indexed_attention"},
     "Qwen4ExpForConditionalGeneration": {
         "linear_attention",
@@ -620,8 +621,9 @@ def _stage_width(model, hidden):
 def _carry_layout(model, n):
     """Decoders whose layers take and return several tensors (`h, pre_mix = layer(h, pre_mix, ...)`): one
     (trailing shape, dtype) per carried tensor in call order, dtype None = the activation dtype. Each travels
-    between stages as [micro-batch, seq, prod(trailing shape)]. A model class may set
-    `_unsloth_pp_carry(config) -> [(shape, dtype), ...]`."""
+    between stages as [micro-batch, seq, prod(trailing shape)]. A model class may set `_unsloth_pp_carry(config) -> [(shape, dtype), ...]`.
+    n = 1 (`h = layer(h, ...)`): None without that method, else its layout, for one tensor of several residual streams
+    [batch, seq, streams, hidden]."""
     text = _text_config(model)
     inner = _unwrap(model)
     layout = None
@@ -634,6 +636,8 @@ def _carry_layout(model, n):
         # DeepSeek-V4.1: hc_mult residual streams, and the next sublayer's float32 stream mixing weights.
         hc, hidden = int(text.hc_mult), int(text.hidden_size)
         layout = [((hc, hidden), None), ((hc,), torch.float32)]
+    if n == 1 and layout is None:
+        return None
     if layout is None or len(layout) != n:
         raise ValueError(
             f"Unsloth: pipeline parallelism found {type(inner).__name__} layers carrying {n} tensors between "
@@ -2183,7 +2187,7 @@ class _StageContext:
             if not self.is_last:
                 raise _StageOutput(hidden)
         if self.carry is not None:
-            return hidden
+            return hidden if len(self.carry) > 1 else hidden[0]
         if self.past is not None:
             if self.past.fast:
                 return hidden, self.past.stand_in(self.past_seq)
@@ -3068,10 +3072,7 @@ class PipelineParallel:
 
     @property
     def device(self):
-        for p in self.module.parameters():
-            if p.device.type != "meta":
-                return p.device
-        return torch.device("cpu")
+        return _stage_device(self.module)
 
     def parameters(self):
         """This stage's trainable parameters (disjoint across stages)."""
@@ -3303,6 +3304,7 @@ class PipelineParallel:
         fresh = not self._built(self._shape_key(bsz // m, seq, m, True))
         schedule = self._schedule_for(bsz // m, seq, m)
         step_kwargs = _batch_kwargs(kwargs, bsz, device, "step")
+        self._refuse_packed_rows(kwargs.get("position_ids"), kwargs.get("attention_mask"))
         step_kwargs["labels"] = labels.to(device)
         if self._needs_stage_ids():
             step_kwargs[_STAGE_IDS] = input_ids.to(device)
@@ -3490,6 +3492,22 @@ class PipelineParallel:
         tables.frozen_table_next_step()
         return tables
 
+    def _refuse_packed_rows(self, positions, mask):
+        """Every stage refuses packed rows (NemoChonk reshapes them mid-stage); one alone would hang the next."""
+        if positions is None or not getattr(
+            self.parts.inner, "_unsloth_packed_rows_per_document", False
+        ):
+            return
+        rows = positions if positions.dim() == 2 else positions.view(1, -1)
+        restarts = rows[:, 1:] == 0
+        if mask is not None and mask.dim() == 2:
+            restarts = restarts & (mask[:, 1:] != 0) & (mask[:, :-1] != 0)
+        if bool(restarts.any()):
+            raise ValueError(
+                f"Unsloth: pipeline parallelism over {type(self.parts.inner).__name__} takes one right-padded "
+                "sequence per row; packed or left-padded rows are not supported yet."
+            )
+
     def _needs_stage_ids(self):
         """A local stage after the first one runs here: it gets the batch's real token ids (_STAGE_IDS)."""
         return any(k != 0 for k in self.local_stages)
@@ -3562,6 +3580,7 @@ class PipelineParallel:
         if num_items_in_batch is None:
             num_items_in_batch = int((labels[:, 1:] != -100).sum())
         step_kwargs = _batch_kwargs(kwargs, bsz, device, "eval_loss")
+        self._refuse_packed_rows(kwargs.get("position_ids"), kwargs.get("attention_mask"))
         step_kwargs["labels"] = labels.to(device)
         if self._needs_stage_ids():
             step_kwargs[_STAGE_IDS] = input_ids.to(device)
@@ -4008,6 +4027,12 @@ def _sync_trainable(
             dist.broadcast(buf, src = dist.get_global_rank(group, root), group = group)
 
 
+def _stage_device(module):
+    from ._compute_device import compute_device
+    device = compute_device(module)
+    return torch.device("cpu") if device is None or device.type == "meta" else device
+
+
 def _default_mesh(model):
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
@@ -4016,8 +4041,9 @@ def _default_mesh(model):
         raise RuntimeError(
             "Unsloth: apply_pipeline_parallel needs an initialized process group (torchrun) or a pp_mesh."
         )
-    device = next(model.parameters()).device
-    return init_device_mesh(device.type, (dist.get_world_size(),), mesh_dim_names = ("pp",))
+    return init_device_mesh(
+        _stage_device(model).type, (dist.get_world_size(),), mesh_dim_names = ("pp",)
+    )
 
 
 def apply_pipeline_parallel(
@@ -4113,11 +4139,9 @@ def apply_pipeline_parallel(
     else:
         call_format = _layer_call_format(parts.decoder, parts.layers_name)
         tuple_format = call_format == "tuple"
-        carry = (
-            _carry_layout(model, int(call_format.split(":")[1]))
-            if call_format.startswith("carry:")
-            else None
-        )
+        carry = None
+        if not tuple_format:
+            carry = _carry_layout(model, int(call_format.partition(":")[2] or 1))
     bounds = derive_pp_split(model, total_stages, config)
     carry_at = None
     if parts.adapter is not None:

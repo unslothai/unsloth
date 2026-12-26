@@ -3,9 +3,6 @@
 
 import { isTauri } from "@/lib/api-base";
 
-/**
- * Forgets a saved "Don't allow" (no UI in WebView2); best effort: older runtimes lack the command.
- */
 export async function resetMicrophonePermission(): Promise<void> {
   if (!isTauri) return;
   try {

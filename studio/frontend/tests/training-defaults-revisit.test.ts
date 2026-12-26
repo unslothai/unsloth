@@ -213,8 +213,7 @@ test("the first visit after a page reload still asks", async () => {
   assert.equal(requests.length, 1);
   assert.equal(useTrainingConfigStore.getState().modelDefaultsAppliedFor, MODEL);
 
-  // A fresh module instance is a reload: it rehydrates from storage with no in-memory marker.
-  // The query keeps the module cache from handing back the instance already loaded.
+  // The ?reload query bypasses the module cache.
   const { useTrainingConfigStore: reloaded } = (await import(
     new URL(
       "../src/features/training/stores/training-config-store.ts?reload",

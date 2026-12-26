@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Memory only: unsaved text must survive its window closing, never reach another account.
+// Memory only: drafts survive window close but never reach another account.
 
 import { type SetStateAction, useState } from "react";
 import { create } from "zustand";
@@ -37,7 +37,6 @@ export function useWindowDraft<T extends object>(key: string): T | null {
   return useWindowDraftsStore((drafts) => (drafts[key] as T | undefined) ?? null);
 }
 
-// What each kept field was typed over, and the form of the window that wrote the draft.
 const OVER = Symbol("over");
 const BY = Symbol("by");
 type Kept<T> = Partial<T> & { [OVER]?: Partial<T>; [BY]?: T };
@@ -62,11 +61,11 @@ function stillOver<T extends object>(kept: Kept<T> | null, over: Partial<T>): Ke
   return changes;
 }
 
-// Only what differs from `saved` is kept, so an untouched field follows a change made elsewhere.
+// Keeps only changes, so untouched fields follow outside edits.
 export function useWindowForm<T extends object>(
   key: string | null,
   saved: () => T,
-  // Groups whose settings stand on their own; any other group is kept as it was on screen.
+  // Only these groups keep per-setting changes.
   loose: readonly (keyof T)[] = [],
   current?: () => Partial<T>,
 ) {
@@ -85,11 +84,10 @@ export function useWindowForm<T extends object>(
   function set<K extends keyof T>(name: K, next: SetStateAction<T[K]>): void {
     if (key === null) return;
     const draft = readWindowDraft<Kept<T>>(key);
-    // Another window's draft may still hold what this one dropped on opening.
     const changes = { ...(draft && draft[BY] !== form.saved ? form.changes : draft) } as Kept<T>;
     const now = name in changes ? onto(form.saved[name], changes[name] as T[K]) : form.saved[name];
     const value = typeof next === "function" ? (next as (now: T[K]) => T[K])(now) : next;
-    // Taken at the first edit: a value shown live may have changed since the window opened.
+    // Live values may change after opening.
     if (!(name in changes)) {
       changes[OVER] = { ...changes[OVER], [name]: (current?.() ?? form.saved)[name] } as Partial<T>;
     }
