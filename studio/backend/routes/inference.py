@@ -10026,7 +10026,26 @@ def _deny_unintegrated_runtime(runtime_id):
         raise HTTPException(status_code = 409, detail = "Named llama.cpp runtime execution is unavailable")
 
 
-async def _capture_request_runtime(request: LoadRequest | ValidateModelRequest):
+def _requests_named_runtime(request) -> bool:
+    return getattr(request, "llama_runtime_id", None) not in (None, "default")
+
+
+def _requires_stock_llama_server(request) -> bool:
+    # Model metadata has to be interpreted with the selected runtime, not the
+    # presence of Unsloth's bundled executable.
+    return not _requests_named_runtime(request) and not _engine_takes_gguf(request.engine)
+
+
+async def _validate_named_chat_config(config, request) -> None:
+    if not _requests_named_runtime(request):
+        return
+    if (request.engine != "auto" or not config.is_gguf or getattr(config, "audio_cpp", None)
+        or getattr(config, "is_audio", False)
+        or await asyncio.to_thread(_classify_diffusion_gguf, config) is not False):
+        raise HTTPException(status_code = 400, detail = "Select a supported GGUF chat model to use a named llama.cpp runtime")
+
+
+async def _capture_request_runtime(request: LoadRequest | ValidateModelRequest, *, verify_named_bytes: bool = False):
     """Capture an internal selection once, or reject a changed snapshot.
 
     Legacy requests without a runtime choice or revision retain their existing
@@ -10048,6 +10067,8 @@ async def _capture_request_runtime(request: LoadRequest | ValidateModelRequest):
             runtime = await asyncio.to_thread(LlamaCppBackend.resolve_selected_runtime, selected)
         elif runtime.key.profile_id != selected:
             raise RuntimeError("Selection changed")
+        elif verify_named_bytes and selected != "default":
+            await asyncio.to_thread(LlamaCppBackend._assert_selected_runtime_current, runtime)
         else:
             await asyncio.to_thread(assert_current_authority, runtime)
         if expected is not None and expected != runtime.public_revision:
@@ -22395,8 +22416,8 @@ async def load_model_gated(
                 await asyncio.to_thread(_require_idle_for_load, attempt)
                 # Media can claim the GPU outside the chat gate, up to the instant of handoff.
                 impl_kwargs = {**(impl_kwargs or {}), "allow_gpu_owner_eviction": False}
-            # Check the requested revision after waiting, before slot selection can unload a resident.
-            await _capture_request_runtime(request)
+            # Recheck the entire named bundle after waiting, before slot selection can unload a resident.
+            await _capture_request_runtime(request, verify_named_bytes = True)
             # Chosen under the gate, so two loads cannot both claim an empty primary.
             extra = await _select_load_slot(request)
             model_slots.mark_used(extra)
@@ -23813,6 +23834,8 @@ async def _load_model_impl(
     from core.inference.npu_backend import is_npu_model_path
 
     if is_npu_model_path(request.model_path):
+        if _requests_named_runtime(request):
+            raise HTTPException(status_code = 400, detail = "Select a GGUF chat model to use a named llama.cpp runtime")
         return await _load_npu_model(
             request,
             current_request_counted = current_request_counted,
@@ -23827,6 +23850,8 @@ async def _load_model_impl(
     if account_access.managed_account() and not native_access_deferred:
         await asyncio.to_thread(account_access.require_model_access, request.model_path)
     await _require_drafter_access(request)
+    if _requests_named_runtime(request):
+        await _capture_request_runtime(request, verify_named_bytes = True)
     request = await asyncio.to_thread(_as_ollama_manifest_request, request)
     request = await asyncio.to_thread(run_as, current_account(), _as_ollama_mlx_request, request)
     _requested_model_id = request.model_path
@@ -24113,6 +24138,7 @@ async def _load_model_impl(
             llama_backend.is_loaded
             and (request.gguf_variant or is_direct_gguf_request)
             and not _engine_takes_gguf(request.engine)
+            and not _requests_named_runtime(request)
         ):
             reused = _reuse_loaded_gguf(
                 _active_gguf_intent(
@@ -24133,7 +24159,7 @@ async def _load_model_impl(
                 return reused
         from hub.utils.mlx_variants import is_precision_folder
 
-        if not is_direct_gguf_request and (
+        if not _requests_named_runtime(request) and not is_direct_gguf_request and (
             not request.gguf_variant or is_precision_folder(request.gguf_variant)
         ):
             _inherit_resident_load_in_4bit(backend, request, model_identifier)
@@ -24288,7 +24314,7 @@ async def _load_model_impl(
                     hf_token = request.hf_token,
                     gguf_variant = request.gguf_variant,
                     owner_session = _caller_is_owner,
-                    require_llama_server = not _engine_takes_gguf(request.engine),
+                    require_llama_server = _requires_stock_llama_server(request),
                     # A native grant covers one directory; pass the boundary to the first drafter pass.
                     drafter_accept = _native_drafter_accept if native_grant_backed else None,
                     mmproj_accept = _native_mmproj_accept if native_grant_backed else None,
@@ -24305,6 +24331,7 @@ async def _load_model_impl(
             )
         await asyncio.to_thread(_require_resolved_base_access, config)
         await asyncio.to_thread(_refuse_missing_adapter_base, config)
+        await _validate_named_chat_config(config, request)
 
         # Resolve inherited extras once before command-dependent preflights.
         extra_llama_args = _resolve_inherited_extra_args(
@@ -25542,6 +25569,8 @@ async def validate_model(
         if native_access_deferred:
             await asyncio.to_thread(account_access.require_model_access, model_identifier)
 
+        if _requests_named_runtime(request):
+            await _capture_request_runtime(request, verify_named_bytes = True)
         # Same roots /load will use, or a sibling-revision projector is missed.
         _validate_companion_roots = await asyncio.to_thread(
             _path_load_companion_roots, model_identifier, native_grant_backed
@@ -25557,7 +25586,7 @@ async def validate_model(
                     hf_token = request.hf_token,
                     gguf_variant = request.gguf_variant,
                     owner_session = _caller_is_owner,
-                    require_llama_server = not _engine_takes_gguf(request.engine),
+                    require_llama_server = _requires_stock_llama_server(request),
                     # A native grant covers one directory; pass the boundary to the first drafter pass.
                     drafter_accept = _native_drafter_accept if native_grant_backed else None,
                     mmproj_accept = _native_mmproj_accept if native_grant_backed else None,
@@ -25574,7 +25603,8 @@ async def validate_model(
         # Access first, as in /load: a managed account must not learn which paths exist.
         await asyncio.to_thread(_require_resolved_base_access, config)
         await asyncio.to_thread(_refuse_missing_adapter_base, config)
-        if config.is_gguf and request.engine == "auto":
+        await _validate_named_chat_config(config, request)
+        if config.is_gguf and request.engine == "auto" and not _requests_named_runtime(request):
             await _capture_request_runtime(request)
         if request.engine != "auto":
             # The picker unloads the resident once this passes, so /load's engine checks run here too.

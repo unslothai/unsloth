@@ -896,3 +896,41 @@ def test_exact_named_restore_keeps_original_runtime_over_saved_choice(tmp_path,r
             assert row["llama_runtime_id"]==b
     finally:
         kw.note_model_unloaded()
+
+
+@pytest.mark.parametrize("is_gguf,audio_cpp,diffusion",[(False,None,False),(True,object(),False),(True,None,True),(True,None,None)])
+def test_named_validate_proves_chat_format_without_stock_requirement(tmp_path,registry_db,signed_owner,monkeypatch,is_gguf,audio_cpp,diffusion):
+    import asyncio
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from routes import inference as ri
+    from models.inference import ValidateModelRequest
+    pid,_=_register(tmp_path)
+    monkeypatch.setattr(ri,"_deny_unintegrated_runtime",lambda _:None)
+    monkeypatch.setattr(ri,"_resolve_model_identifier_for_request",lambda *a,**k:("org/model-GGUF","model",False))
+    config=SimpleNamespace(is_gguf=is_gguf,audio_cpp=audio_cpp)
+    captured=[]
+    monkeypatch.setattr(ri.ModelConfig,"from_identifier",lambda **kw:captured.append(kw) or config)
+    monkeypatch.setattr(ri,"_require_resolved_base_access",lambda _:None)
+    monkeypatch.setattr(ri,"_refuse_missing_adapter_base",lambda _:None)
+    monkeypatch.setattr(ri,"_classify_diffusion_gguf",lambda _:diffusion)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(ri.validate_model(ValidateModelRequest(model_path="org/model-GGUF",llama_runtime_id=pid),current_subject="owner"))
+    assert exc.value.status_code==400
+    assert "GGUF chat model" in str(exc.value.detail)
+    assert len(captured)==1 and captured[0]["require_llama_server"] is False
+
+
+def test_queued_named_request_rechecks_bundle_before_slot(tmp_path,registry_db,signed_owner,monkeypatch):
+    import asyncio
+    from models.inference import LoadRequest
+    from fastapi import HTTPException
+    from routes import inference as ri
+    pid,binary=_register(tmp_path)
+    request=LoadRequest(model_path="org/model-GGUF",llama_runtime_id=pid)
+    asyncio.run(ri._capture_request_runtime(request))
+    # Only a dependency changed; the executable metadata and registry are unchanged.
+    (binary.parent/"new-library.dll").write_bytes(b"changed")
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(ri._capture_request_runtime(request,verify_named_bytes=True))
+    assert exc.value.status_code==409
