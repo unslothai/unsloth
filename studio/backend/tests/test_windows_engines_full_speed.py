@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every engine Studio starts without a window is taken out of Windows power throttling right after its start."""
-
 import ast
 import subprocess
 import sys
@@ -50,7 +48,6 @@ def test_each_start_is_followed_by_the_call(name, starts):
                 and any(_called(c) in ("Popen", "spawn_prepared_launch") for c in ast.walk(n.value))
             ]
             assert assigned and max(assigned) < call.lineno, (name, call.lineno)
-            # Nothing waits for the process in between.
             between = [
                 _called(n)
                 for n in ast.walk(function)

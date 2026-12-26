@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Full processor speed on Windows for programs that a child of Studio starts itself.
-
-The switch of utils.windows_power does not go down to children, and a tool's work runs one level below: behind a shell, or
-behind the launcher python.exe of a virtual environment. A thread looks for them while the tool runs."""
+"""Full speed for what a Popen child starts, one level down behind a shell or venv launcher, found by polling."""
 
 import os
 import threading
@@ -37,7 +34,6 @@ def _follow(pid: int, alive: Callable[[], bool]) -> None:
 
 
 def follow_children(process) -> None:
-    """For a subprocess.Popen: covers what it starts until it ends."""
     if os.name != "nt" or os.environ.get(SWITCH, "").strip().lower() in ("0", "off", "false", "no"):
         return
     threading.Thread(
