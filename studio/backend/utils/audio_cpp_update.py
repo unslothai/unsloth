@@ -545,21 +545,24 @@ def _install(phase: dict, set_progress, unloaded: bool) -> dict:
     return {"to_tag": new_tag, "reload_required": unloaded, "message": message}
 
 
-def _unconfirmed(phase: dict) -> bool:
-    """An older release, or one known only from the cache, is installed only when github.com itself names it as the latest: an altered API answer cannot push one, and a release taken back since the cache was written is not installed."""
-    repo = phase.get("repo")
+def _confirm_target(phase: dict) -> bool:
+    """An older release, or one known only from the cache, is installed only when github.com itself names it as the latest: an altered API answer cannot push one, and a release taken back since the cache was written is not installed. Without an API answer the phase moves to the release github.com names, if that is an update."""
+    repo, withdrawn = phase.get("repo"), phase.get("withdrawn")
     if not repo or _target()[1] is not None:
-        return False
-    if not phase.get("withdrawn") and _freshness.latest_is_confirmed(repo):
-        return False
-    return latest_pointer_tag(repo) != phase.get("to_tag")
+        return True
+    if not withdrawn and _freshness.latest_is_confirmed(repo):
+        return True
+    named, installed = latest_pointer_tag(repo), phase.get("from_tag")
+    if named and not withdrawn and (not installed or _freshness.is_behind(installed, named)):
+        phase["to_tag"] = phase["pin_release_tag"] = named
+    return named is not None and named == phase.get("to_tag")
 
 
 def run_chained_phase(phase: dict, set_progress) -> dict:
     """Replace the managed audio.cpp tree while no audio.cpp server can run from it."""
     from core.inference import audio_cpp_server
 
-    if _unconfirmed(phase):
+    if not _confirm_target(phase):
         return {
             "skipped": True,
             "skip_reason": "latest_unconfirmed",

@@ -20,6 +20,7 @@ import structlog
 from utils.llama_cpp_freshness import (
     _INSTALL_MARKER_NAME,
     check_prebuilt_freshness,
+    is_behind,
     latest_is_confirmed,
     latest_published_release,
     latest_release_assets,
@@ -1408,11 +1409,13 @@ def _plan_llama_phase(backend_request: Optional[str] = None) -> dict:
         wanted_tag = (
             installed_release_tag if backend_request is not None else status.get("latest_tag")
         )
-        pin_release_tag = None if sys.platform == "darwin" else wanted_tag
         withdrawn = bool(status.get("withdrawn"))
         if backend_request is None and (withdrawn or not latest_is_confirmed(repo)):
             # An older build is installed only when github.com itself names it, so an altered API answer cannot push one. An answer from an old cache may name a release that was taken back since.
             confirmed = _freshness_flow.latest_pointer_tag(repo)
+            if not withdrawn and is_behind(installed_release_tag, confirmed):
+                # No API answer: the update is the release github.com names, not the cached one.
+                wanted_tag = confirmed
             if confirmed != wanted_tag:
                 return {
                     "skip_reason": "latest_unconfirmed",
@@ -1425,6 +1428,7 @@ def _plan_llama_phase(backend_request: Optional[str] = None) -> dict:
                         ),
                     },
                 }
+        pin_release_tag = None if sys.platform == "darwin" else wanted_tag
     elif backend_request is not None:
         return {
             "skip_reason": "not_prebuilt",

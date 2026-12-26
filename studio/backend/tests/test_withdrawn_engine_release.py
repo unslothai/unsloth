@@ -267,6 +267,24 @@ def test_a_higher_latest_stays_an_ordinary_update(pc):
     assert _offer(upd.get_update_status()) == (True, False, HOTFIX)
 
 
+def test_a_withdrawn_mix_goes_back_to_the_older_mix_of_its_base_build(pc):
+    """Most releases share their base build with the one before, so the numbers cannot tell which came first."""
+    taken_back = "b13656-mix-bad0bad"
+    pc.github.releases[LLAMA] = [
+        rel(taken_back, "25T10:01:57", pre = True, body = NOTE),
+        rel(GOOD, "25T00:14:58"),
+    ]
+    pc.install("llama", taken_back)
+    for _ in range(2):
+        status = upd.get_update_status()
+        assert _offer(status) == (True, True, GOOD)
+        assert status["installed_tag"] == taken_back
+        _restart()
+    assert "taken back" in pc.update().job["message"]
+    _restart()
+    assert _offer(upd.get_update_status()) == (False, False, GOOD)
+
+
 def test_a_prerelease_that_was_not_taken_back_is_left_alone(pc):
     """Every release waits as a pre-release first, and some users install one on purpose."""
     pc.install("llama", BAD)
@@ -440,6 +458,40 @@ def test_a_cached_latest_that_github_still_names_installs_without_the_api(pc):
     pc.github.api = "limited"
     assert pc.update().job["state"] == "success"
     assert pc.installed("llama") == GOOD
+
+
+@pytest.mark.parametrize("cached", ["b13656-mix-d67e382", BAD])
+def test_without_the_api_the_update_is_the_release_github_names(pc, cached):
+    _cache(lfresh, LLAMA, cached, 5)
+    _cache(afresh, AUDIO, A_GOOD, 5)
+    pc.install("llama", "b13171-mix-036ab38")
+    pc.install("audio", "v0.9.8-unsloth.1")
+    pc.github.api = "limited"
+    result = pc.update()
+    assert result.job["state"] == "success", result.job
+    assert (pc.installed("llama"), pc.installed("audio")) == (GOOD, A_BAD)
+
+
+def test_a_first_audio_install_without_the_api_takes_the_release_github_names(pc):
+    _cache(afresh, AUDIO, A_GOOD, 5)
+    afresh.latest_published_release(AUDIO)
+    afresh._release_failed_at[AUDIO] = (time.monotonic(), 60.0)
+    phase = {"repo": AUDIO, "from_tag": None, "to_tag": A_GOOD, "pin_release_tag": A_GOOD}
+    assert aupd._confirm_target(phase) and phase["pin_release_tag"] == A_BAD
+    pc.github.pointer[AUDIO] = None
+    assert not aupd._confirm_target(phase)
+
+
+def test_the_cache_file_of_another_process_brings_its_withdrawn_tags(pc):
+    pc.install("llama", BAD)
+    pc.github.releases[LLAMA][0]["prerelease"] = False
+    assert _offer(upd.get_update_status()) == (False, False, BAD)
+    path = flow.cache_path_for(LLAMA, lfresh._cache_dir())
+    path.write_text(
+        json.dumps({"fetched_at": time.time(), "latest_tag": GOOD, "withdrawn": {BAD: True}})
+    )
+    lfresh._release_memo.clear()
+    assert _offer(upd.get_update_status()) == (True, True, GOOD)
 
 
 def test_a_cache_file_of_an_older_studio_still_reads(pc):

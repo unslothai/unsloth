@@ -90,19 +90,20 @@ def github_rate_limit_remaining() -> float:
 # ``withdrawn: <reason>`` on a line of its own in the release notes, the counterpart of ``hold:`` (unslothai/llama.cpp, scripts/unsloth/offer_release.py). It counts only while the release is a pre-release, so offering the release again ends it.
 _WITHDRAWN_LINE = re.compile(r"^[ \t]*withdrawn:[ \t]*\S", re.IGNORECASE | re.MULTILINE)
 KEEP_WITHDRAWN_ENV = "UNSLOTH_KEEP_WITHDRAWN_ENGINE"
-# Repo -> its withdrawn tags, from the same release list the newest release comes from.
-_withdrawn_tags: dict[str, frozenset[str]] = {}
+# Repo -> its withdrawn tags, each with whether it came out after the newest release of the same list.
+_withdrawn_tags: dict[str, dict[str, bool]] = {}
 
 
-def _note_withdrawn_releases(repo: str, releases: list) -> None:
-    _withdrawn_tags[repo] = frozenset(
-        r["tag_name"]
+def _note_withdrawn_releases(repo: str, releases: list, newest: Optional[dict]) -> None:
+    newest_at = (newest or {}).get("published_at") or ""
+    _withdrawn_tags[repo] = {
+        r["tag_name"]: (r.get("published_at") or "") > newest_at
         for r in releases
         if isinstance(r, dict)
         and r.get("prerelease")
         and isinstance(r.get("tag_name"), str)
         and _WITHDRAWN_LINE.search(str(r.get("body") or ""))
-    )
+    }
 
 
 def is_withdrawn(
@@ -110,12 +111,14 @@ def is_withdrawn(
     installed: Optional[str],
     latest: Optional[str],
     *,
+    behind: bool = False,
     pin_vars: tuple[str, ...] = (),
 ) -> bool:
-    """Whether the installed release was taken back while ``latest`` is offered instead. False for a release the user named himself: recorded by the installer, or in one of ``pin_vars``."""
+    """Whether the installed release was taken back while ``latest`` is offered instead. ``behind``: the tags alone make ``latest`` an update, which it is not when it came out first (two mixes of one base build). False for a release the user named himself: recorded by the installer, or in one of ``pin_vars``."""
     if not installed or not latest or installed == latest:
         return False
-    if installed not in _withdrawn_tags.get(marker.get("published_repo") or "", ()):
+    came_after = _withdrawn_tags.get(marker.get("published_repo") or "", {}).get(installed)
+    if came_after is None or (behind and not came_after):
         return False
     if os.environ.get(KEEP_WITHDRAWN_ENV) == "1" or marker.get("release_pinned"):
         return False
@@ -208,9 +211,8 @@ def load_disk_cache(repo: str, cache_dir: Path) -> Optional[tuple[float, Optiona
     if not isinstance(ts, (int, float)):
         return None
     withdrawn = payload.get("withdrawn")
-    if isinstance(withdrawn, list):
-        # A list this process fetched itself is newer.
-        _withdrawn_tags.setdefault(repo, frozenset(t for t in withdrawn if isinstance(t, str)))
+    if isinstance(withdrawn, dict):
+        _withdrawn_tags[repo] = {name: after is True for name, after in withdrawn.items()}
     return float(ts), tag if isinstance(tag, str) else None
 
 
@@ -226,7 +228,7 @@ def save_disk_cache(
                 {
                     "fetched_at": time.time(),
                     "latest_tag": latest_tag,
-                    "withdrawn": sorted(_withdrawn_tags.get(repo, ())),
+                    "withdrawn": _withdrawn_tags.get(repo, {}),
                 }
             ),
             encoding = "utf-8",
@@ -358,7 +360,6 @@ def _fetch_newest_published_release_blocking(
         return None
     if not isinstance(data, list):
         return None
-    _note_withdrawn_releases(repo, data)
     published = [
         r
         for r in data
@@ -368,9 +369,9 @@ def _fetch_newest_published_release_blocking(
         and isinstance(r.get("tag_name"), str)
         and r.get("tag_name")
     ]
-    if not published:
-        return None
-    return max(published, key = lambda r: r.get("published_at") or "")
+    newest = max(published, key = lambda r: r.get("published_at") or "", default = None)
+    _note_withdrawn_releases(repo, data, newest)
+    return newest
 
 
 # Release objects fetched inside one shared_release_fetches() pass, by repo; None outside a pass.
@@ -609,10 +610,17 @@ def check_freshness(
     latest = latest_release(repo, installed_at.timestamp() if installed_at else 0.0)
     out["latest_tag"] = latest
     out["behind"] = behind(installed_full, latest)
+    out["withdrawn"] = is_withdrawn(
+        marker, installed_full, latest, behind = out["behind"], pin_vars = pin_vars
+    )
+    if out["withdrawn"]:
+        # The one way down: the replacement counts as the update.
+        if out["behind"]:
+            # Two mixes of one base build: only the full tag tells them apart.
+            out["installed_tag"] = installed_full
+        out["behind"] = True
+        return out
     if not out["behind"]:
-        # The one way down: the installed release was taken back, so its replacement counts as the update.
-        out["withdrawn"] = is_withdrawn(marker, installed_full, latest, pin_vars = pin_vars)
-        out["behind"] = out["withdrawn"]
         return out
 
     if installed_at is None:
