@@ -109,8 +109,7 @@ def _has_packed_leaf(mixer):
 
 
 def decode_raw_read_leaves(model):
-    """Mamba, Falcon-Mamba and Jamba compute `self.dt_proj.weight @ x`, which torchao FP8 tensors cannot: these small
-    layers go back to 16 bit. Returns how many."""
+    """torchao FP8 tensors cannot compute `self.dt_proj.weight @ x`, so these layers go back to 16 bit."""
     decoded = 0
     for mixer in model.modules():
         if not _is_mamba_mixer(mixer):
@@ -306,7 +305,6 @@ def _raw_read_class(cls):
 
 
 def _install_raw_read(mixer, leaf):
-    """Give the adapted leaf the effective-weight `weight`; False when it cannot take one."""
     module = mixer._modules.get(leaf)
     try:
         from peft.tuners.tuners_utils import BaseTunerLayer
@@ -409,8 +407,7 @@ def _leaves_called(fn):
 
 
 def _leaves_multiplied(cls):
-    """Leaves whose matrix one of the mixer's forwards multiplies itself (transformers 4: with mamba_ssm, to answer).
-    Unknown source: dt_proj, as in every release so far."""
+    """Leaves whose matrix a mixer forward multiplies itself; unknown source: dt_proj."""
     found = set()
     for name in ("forward", "slow_forward", "torch_forward", "cuda_kernels_forward"):
         fn = getattr(cls, name, None)
@@ -606,7 +603,6 @@ def _prepare_on_assign(cls):
 
 
 def patch_mamba_fused_lora(model):
-    """Keep LoRA on Mamba mixers whose fused kernels read x_proj / dt_proj / out_proj raw."""
     if not isinstance(model, torch.nn.Module):
         return model
     patched = {}

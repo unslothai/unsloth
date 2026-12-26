@@ -175,9 +175,11 @@ from integrations.unreal import mcp_adapter as unreal_mcp_adapter
 from integrations.editors import hosted_runtime
 from pathlib import Path
 from utils.paths.storage_roots import RetiredAccountError, ensure_dir, shared_tmp_root, tmp_root
+from utils.windows_power import full_speed_without_window
+from utils.windows_power_children import follow_children
 
 from . import os_sandbox
-from .science_packages import add_what_code_imports
+from .science_packages import add_what_a_run_lacked, add_what_code_imports
 
 from loggers import get_logger
 
@@ -934,6 +936,7 @@ _WRAPPER_VALUE_FLAGS_BY_CMD = {
     "nohup": frozenset(),
 }
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# LD_PRELOAD=x ls and PATH=. ls run attacker code before the read-only utility.
 _AUTO_UNSAFE_ENV_ASSIGN = frozenset(
     {
         "IFS",
@@ -8433,6 +8436,7 @@ def _terminal_is_high_risk(command: str, _depth: int = 0) -> bool:
         return True
     if _BARE_TRUNCATING_REDIRECT_RE.search(command):
         return True
+    # The scan cannot read a script run from <(...): fail closed.
     if _PROC_SUBST_EXEC_RE.search(command):
         return True
     if _PKG_REMOVE_AT_CMD_RE.search(command):
@@ -10247,8 +10251,12 @@ def _memory_watchdog(
 
 
 def _cap_tool_memory(proc, pgid, sandboxed: bool) -> None:
-    """The sandbox memory limit where RLIMIT_AS does not work: a job memory limit on Windows, a watchdog elsewhere."""
-    if not sandboxed or sys.platform == "linux":
+    """The sandbox memory limit where RLIMIT_AS does not work: a job memory limit on Windows, a watchdog elsewhere.
+    On Linux it only notes the kernel's count for _killed_note."""
+    if sys.platform == "linux":
+        proc._unsloth_oom_kills = _oom_kills()
+        return
+    if not sandboxed:
         return
     limit_bytes = sandbox_memory_limit.memory_limit_bytes()
     if limit_bytes is None:
@@ -10308,8 +10316,30 @@ def _record_task_end(task, proc, timed_out: bool, output: str, sandboxed: bool) 
     if timed_out and task.stopped_by is None:
         task.stopped_by = "ceiling"
     task.note = (
-        _memory_exceeded_note(proc) + _file_size_exceeded_note(proc, output, sandboxed)
+        ("" if task.stopped_by or task.proc_cancel.is_set() else _killed_note(proc))
+        + _memory_exceeded_note(proc)
+        + _file_size_exceeded_note(proc, output, sandboxed)
     ).strip()
+
+
+def _oom_kills() -> "int | None":
+    """How many programs the Linux kernel has killed for memory since boot, in every container; None if unknown."""
+    try:
+        with open("/proc/vmstat", encoding = "ascii") as counters:
+            return next(
+                (int(line.split()[1]) for line in counters if line.startswith("oom_kill ")), None
+            )
+    except (OSError, ValueError):
+        return None
+
+
+def _killed_note(proc) -> str:
+    """Says why a program ended with SIGKILL (-9, or 137 from a shell). The code alone is no sign: `kill -9`, `timeout
+    -s KILL` and the sandbox CPU limit leave the same one, but only a kill for memory raises the kernel's count."""
+    before = getattr(proc, "_unsloth_oom_kills", None)
+    if before is None or proc.returncode not in (-9, 137) or (_oom_kills() or 0) <= before:
+        return ""
+    return "[The program was killed, most often because it used too much memory.]\n"
 
 
 def _memory_exceeded_note(proc) -> str:
@@ -12809,6 +12839,38 @@ def remove_session_sandbox(session_id: str, delete_files: bool = False) -> bool:
             _sessions_free.notify_all()
 
 
+def remove_tool_outputs(session_id: str) -> bool:
+    if _spill_scope(session_id, None) is None:
+        return True
+    workdir = resolve_sandbox_workdir(session_id)
+    key = _session_key(session_id)
+    with _sessions_free:
+        if key in _removing_sessions or _active_sessions.get(key, 0) > 0:
+            return False
+        # A tool that starts now waits, or its output would lose its record.
+        _removing_sessions.add(key)
+    try:
+        if not _owned_by_session(workdir, session_id):
+            return True
+        root = os.path.join(workdir, _SPILL_DIR)
+        with _spill_lock(root):
+            identity, owned = _spill_record(root)
+            if identity is not None and identity == _spill_identity(root):
+                for path in _spill_files(root, root, owned):
+                    _unlink_verified_spill(root, path, owned)
+                if _spill_files(root, root, owned):
+                    return False
+                with contextlib.suppress(OSError):
+                    os.rmdir(root)
+                    _forget_spill_record(_spill_record_path(root))
+    finally:
+        with _sessions_free:
+            _removing_sessions.discard(key)
+            _sessions_free.notify_all()
+    remove_session_sandbox(session_id)
+    return True
+
+
 def session_sandbox_has_files(session_id: str) -> bool:
     if not session_id:
         return False
@@ -13266,6 +13328,7 @@ def _edit_file_create(
                     "edit was being prepared; nothing was written."
                 )
             flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+            # A symlink may have been planted at the leaf in the meantime.
             flags |= getattr(os, "O_NOFOLLOW", 0)
             try:
                 fd = os.open(leaf, flags, 0o666, dir_fd = dir_fd)
@@ -23813,6 +23876,7 @@ def _check_signal_escape_patterns(code: str):
                         else:
                             hosts.append(host)
 
+                # A recognised call with an unreadable host is untrusted, not absent.
                 if unreadable and specs and (node.args or node.keywords):
                     network_calls.append(
                         {
@@ -26489,6 +26553,8 @@ def _python_exec(
         # Capture the group before any watcher can reap the leader.
         pgid = _capture_process_group(proc)
         _cap_tool_memory(proc, pgid, not disable_sandbox)
+        full_speed_without_window(proc)
+        follow_children(proc)
         _adopt_tool_pid(proc.pid)
 
         if cancel_event is not None:
@@ -26536,7 +26602,8 @@ def _python_exec(
             )
 
         result = (
-            _memory_exceeded_note(proc)
+            _killed_note(proc)
+            + _memory_exceeded_note(proc)
             + _file_size_exceeded_note(proc, output, not disable_sandbox)
             + (output or "")
         )
@@ -26544,6 +26611,8 @@ def _python_exec(
             result = f"Exit code {proc.returncode}:\n{result}"
         # Detect on full output: truncation may hide it.
         hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
+        if proc.returncode != 0:
+            hint += add_what_a_run_lacked(result, cancel_event)
         # Before the fit: defusing inserts characters, growing the result after measurement.
         result = _defuse_sentinels(result)
         result = (
@@ -26830,6 +26899,8 @@ def _bash_exec(
 
         pgid = _capture_process_group(proc)
         _cap_tool_memory(proc, pgid, not disable_sandbox)
+        full_speed_without_window(proc)
+        follow_children(proc)
         _adopt_tool_pid(proc.pid)
 
         if cancel_event is not None:
@@ -26870,13 +26941,16 @@ def _bash_exec(
             )
 
         result = (
-            _memory_exceeded_note(proc)
+            _killed_note(proc)
+            + _memory_exceeded_note(proc)
             + _file_size_exceeded_note(proc, output, not disable_sandbox)
             + (output or "")
         )
         if proc.returncode != 0:
             result = f"Exit code {proc.returncode}:\n{result}"
         hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
+        if proc.returncode != 0:
+            hint += add_what_a_run_lacked(result, cancel_event)
         result = _defuse_sentinels(result)
         result = (
             _truncate(

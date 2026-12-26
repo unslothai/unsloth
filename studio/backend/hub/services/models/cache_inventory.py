@@ -23,7 +23,7 @@ from utils.scan_memo import in_scan_memo
 from hub.schemas.inventory import ModelFormat
 from hub.utils import inventory_scan as hf_cache_scan
 from hub.utils import download_manifest, download_registry
-from hub.utils.hf_cache_state import snapshot_selection_key
+from hub.utils.hf_cache_state import iter_repo_cache_dirs, snapshot_selection_key
 from hub.utils.host_paths import scrub_paths
 from hub.utils.snapshot_filters import (
     snapshot_download_blob_hashes,
@@ -230,6 +230,12 @@ def get_mlx_load_plan_cached(repo_id: str, hf_token: Optional[str] = None):
 
 def all_hf_cache_scans():
     return hf_cache_scan.all_hf_cache_scans()
+
+
+def cached_model_repo_infos(repo_id: str, repo_cache_dir: Optional[Path] = None) -> list:
+    dirs = iter_repo_cache_dirs("model", repo_id) if repo_cache_dir is None else [repo_cache_dir]
+    infos = (hf_cache_scan.scan_repo_dir(repo_dir) for repo_dir in dirs)
+    return [info for info in infos if info is not None]
 
 
 def _blob_key(file_obj, fallback: str) -> str:
