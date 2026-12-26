@@ -231,6 +231,24 @@ def test_chat_edits_a_picture_the_user_attached(chat):
         chat_media_swap.attached_pictures.reset(token)
 
 
+def test_chat_edits_a_photo_larger_than_the_engines_take(chat):
+    from core.inference import chat_media_swap
+
+    run, calls, _workdir = chat
+    exif, photo = Image.Exif(), io.BytesIO()
+    exif[0x0112] = 6
+    Image.new("RGB", (6000, 3000), "red").save(photo, format = "JPEG", exif = exif)
+    token = chat_media_swap.attached_pictures.set(
+        (f"data:image/jpeg;base64,{_b64(photo.getvalue())}",)
+    )
+    try:
+        run({"prompt": "make it night", "edit_image": "attached-1"})
+    finally:
+        chat_media_swap.attached_pictures.reset(token)
+    sent = Image.open(io.BytesIO(base64.b64decode(calls[0][0].init_image)))
+    assert sent.size == (2048, 4096) and not sent.getexif().get(0x0112)
+
+
 def test_one_reply_orders_a_bounded_number_of_paid_pictures(chat):
     from core.inference import chat_media_swap, generate_image_tool
 

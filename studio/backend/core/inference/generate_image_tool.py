@@ -403,6 +403,42 @@ def connected_image_schema(model: str) -> dict:
     }
 
 
+_EDIT_SOURCE_MAX_SIDE = 4096
+_EDIT_SOURCE_MAX_PIXELS = 120_000_000
+
+
+def _within_max_side(source: str) -> str:
+    """A phone photo can be larger than any engine takes; nobody in a chat can resize it first."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    from .image_orientation import exif_upright
+
+    try:
+        with Image.open(io.BytesIO(base64.b64decode(source.rpartition(",")[2]))) as image:
+            width, height = image.size
+            if max(width, height) <= _EDIT_SOURCE_MAX_SIDE:
+                return source
+            if width * height > _EDIT_SOURCE_MAX_PIXELS:
+                raise ValueError(f"a picture of {width}x{height} pixels is too large to edit.")
+            side = (_EDIT_SOURCE_MAX_SIDE, _EDIT_SOURCE_MAX_SIDE)
+            image.draft("RGB", side)
+            kind, profile = image.format, image.info.get("icc_profile")
+            image = exif_upright(image)
+            image.thumbnail(side, Image.LANCZOS)
+            out = io.BytesIO()
+            if kind == "JPEG":
+                image.save(out, format = "JPEG", quality = 95, icc_profile = profile)
+            else:
+                image.save(out, format = "PNG", compress_level = 1)
+    except OSError:
+        # The run itself says that it cannot read the picture.
+        return source
+    return base64.b64encode(out.getvalue()).decode("ascii")
+
+
 def _edit_fields(arguments: dict, workdir: str) -> dict[str, Any]:
     name = arguments.get("edit_image")
     if not isinstance(name, str) or not name.strip():
@@ -419,7 +455,7 @@ def _edit_fields(arguments: dict, workdir: str) -> dict[str, Any]:
             raise ValueError(f"there is no picture named '{name.strip()}' in this chat.")
         if len(pictures[at]) > _MAX_EDIT_SOURCE_BYTES * 4 // 3:
             raise ValueError(f"'{name.strip()}' is too large to edit.")
-        return {"workflow": "edit", "init_image": pictures[at]}
+        return {"workflow": "edit", "init_image": _within_max_side(pictures[at])}
     leaf = os.path.basename(name.strip().replace("\\", "/"))
     source = os.path.join(workdir, leaf)
     if not leaf or leaf.startswith(".") or os.path.islink(source) or not os.path.isfile(source):
@@ -763,8 +799,9 @@ def _result_text(response, prompt: str, workdir: str, account) -> str:
     image = response.images[0]
     saved = _save_to_workdir(image, workdir, account)
     shown = " ".join(prompt.split())[:_PROMPT_ECHO_CHARS]
+    seed = "" if image.model_kind == "connection" else f" (seed {image.seed})"
     text = (
-        f"Generated a {image.width}x{image.height} image (seed {image.seed}) and saved it as "
+        f"Generated a {image.width}x{image.height} image{seed} and saved it as "
         f"{saved['name']}. Prompt used: {shown}"
     )
     return (
