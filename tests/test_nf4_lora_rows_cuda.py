@@ -188,6 +188,26 @@ def test_the_base_alone_and_many_rows(everywhere, dtype, N, K, rows):
     assert everywhere() == {"calls": 4, "refused": 0}
 
 
+@needs_gpu
+@pytest.mark.parametrize("dtype", _dtypes())
+@pytest.mark.parametrize("nested", [True, False])
+@pytest.mark.parametrize("N, K", [(1024, 2048), (3072, 3072), (3072, 8192), (250, 1536)])
+@pytest.mark.parametrize("rows", [1, 2, 3, 8, 9, 32])
+def test_the_base_for_vllm(dtype, nested, N, K, rows):
+    # On every card and at every row count, without UNSLOTH_NF4_LORA_ROWS_CUDA, into one part of a wider output.
+    w = _weight(N, K, nested, dtype)
+    X = torch.randn(rows, K, generator = torch.Generator("cuda").manual_seed(0), device = "cuda")
+    X = X.to(dtype)
+    wide = torch.full((rows, N + 64), 7.0, dtype = dtype, device = "cuda")
+    launches = L.STATS["launch"]
+    assert L.nf4_base_linear(X, w, w.quant_state, wide[:, 32 : 32 + N]) is not None
+    assert L.STATS["launch"] == launches + 1 and not L._FAILED
+    exact = X.float() @ _float32(w).t()
+    once = (exact.to(dtype).float() - exact).norm()
+    assert (wide[:, 32 : 32 + N].float() - exact).norm() < 1.1 * once
+    assert (wide[:, :32] == 7).all() and (wide[:, 32 + N :] == 7).all()
+
+
 def test_blocks_of_rows_cover_every_row():
     for M in range(1, L.MAX_ROWS + 1):
         config, blocks = L._layout(M, 2048, 2048, 1, 89, 34)
