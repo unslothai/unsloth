@@ -22,6 +22,17 @@
   border-radius: calc(10px * var(--ui-space-scale, 1)) !important;
 }
 
+/* One line a row, each a pill, in a menu whose corners go around them. */
+@layer utilities {
+  .create-menu.create-menu.create-menu.create-pill-menu[data-slot] {
+    border-radius: calc(24px * var(--ui-space-scale, 1)) !important;
+  }
+}
+.create-menu.create-menu.create-pill-menu [data-slot="dropdown-menu-item"] {
+  border-radius: 999px !important;
+  padding-inline: calc(14px * var(--ui-space-scale, 1));
+}
+
 /* Clear of the control it came from, which the app's selects otherwise touch. */
 .create-menu[data-slot="select-content"][data-side="bottom"] {
   margin-top: calc(5px * var(--ui-space-scale, 1));

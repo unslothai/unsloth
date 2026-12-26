@@ -1322,7 +1322,7 @@ export function ModelRow({
   quantChip?: string | null;
   /** Chips for the artifact format and, when variants differ only by it, resolution. */
   tags?: string[];
-  note?: string;
+  note?: ReactNode;
   /** Column layout (see META_COLUMN): "device" reserves the quant chip, "hub" the download and VRAM badges. */
   alignMeta?: "device" | "hub";
   /** Hold the size column open (MLX and Safetensors filters, one download per repo). */
@@ -3976,7 +3976,7 @@ export function HubModelPicker({
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   npu?: NpuPickerSource;
   rowFilter?: ModelPickerRowFilter;
-  rowNote?: (id: string) => string | undefined;
+  rowNote?: (id: string) => ReactNode;
   /** A second Recommended group under its own ListLabel; rows reuse the recommended renderer. */
   moreModels?: {
     label: string;

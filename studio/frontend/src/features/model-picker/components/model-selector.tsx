@@ -131,7 +131,7 @@ interface ModelSelectorProps {
   /** The one opaque on-device artifact kind this task runtime may load. */
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   rowFilter?: ModelPickerRowFilter;
-  rowNote?: (id: string) => string | undefined;
+  rowNote?: (id: string) => ReactNode;
   /** Audio's "Load model into: CPU RAM": audio.cpp variants skip their GPU estimate. */
   cpuLoad?: boolean;
   /** A second Recommended group under its own label, e.g. "More models". */
@@ -359,7 +359,7 @@ function ModelSelectorContent({
   communityModelPolicy?: CommunityModelPolicy;
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   rowFilter?: ModelPickerRowFilter;
-  rowNote?: (id: string) => string | undefined;
+  rowNote?: (id: string) => ReactNode;
   cpuLoad?: boolean;
   moreModels?: {
     label: string;

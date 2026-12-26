@@ -34,8 +34,8 @@ import {
   ScanImageIcon,
   Edit03Icon,
   FlimSlateIcon,
+  Copy01Icon,
   ImageAdd01Icon,
-  SlidersHorizontalIcon,
   ImageCropIcon,
   InformationCircleIcon,
   Layers01Icon,
@@ -279,8 +279,10 @@ import {
   type StarterOption,
   useImageCatalog,
 } from "@/features/media-catalog";
+import { IMAGE_EXAMPLES } from "./examples";
 import { StarterGallery } from "./starter-gallery";
 import { imageModelNote } from "./lib/model-note";
+import { ModelAbilities } from "./model-abilities";
 import { activeTier, draftSettings, qualityTiers, sameArea, tierSettings } from "./lib/quality-tiers";
 import { estimateLabel, estimateSeconds } from "./lib/time-estimate";
 import { ConnectedModelSettings, RunTarget } from "./run-target";
@@ -4264,20 +4266,7 @@ export function ImagesPage({
       setHeight(entry.height);
     }
   };
-  const emptyNote = (
-    <div className="flex flex-col items-center gap-3 text-muted-foreground">
-      <HugeiconsIcon icon={ImageIcon} className="size-12" strokeWidth={1.5} />
-      <p className="text-sm">
-        {status?.loaded || external ? "Enter a prompt and hit Generate." : "Select image model to create an image"}
-      </p>
-    </div>
-  );
-  const emptyStage =
-    status !== null && !status.loaded && !external && busy === null ? (
-      <StarterGallery scope="image" host={hostClass} onStart={handleStarter} fallback={emptyNote} />
-    ) : (
-      emptyNote
-    );
+  const settingUp = status !== null && !status.loaded && !external && busy === null;
   const { openCrop: openInpaintCrop, cropDialog: inpaintCropDialog } = useImageCrop(
     initImage,
     handleInitChange,
@@ -6877,7 +6866,10 @@ export function ImagesPage({
         align="end"
         task={IMAGE_GEN_TASKS}
         catalog={imageCatalog}
-        rowNote={(id) => imageModelNote(id, imageCatalog, recommendedSettingsFor(id, "image"))}
+        rowNote={(id) => {
+          const note = imageModelNote(id, imageCatalog, recommendedSettingsFor(id, "image"));
+          return typeof note === "object" ? <ModelAbilities {...note} /> : note;
+        }}
         opaqueKind={opaqueKind}
         hubCapability="image-gen"
         placeholder="Select model"
@@ -6998,13 +6990,11 @@ export function ImagesPage({
   const describe = (picture: string) => void ideas.write({ picture });
   const [adding, setAdding] = useState<string | null>(null);
   const missingPicture = workflow !== "create" && !initImage && !openingPicture;
-  const replaces = workflow !== "create" && initImage && !takesMoreImages ? "Replaces the one you have" : undefined;
   const addChoices: AddChoice[] = [
     {
       id: "upload",
-      label: "Upload a picture",
+      label: composerImages.length > 0 && !takesMoreImages ? "Upload another picture" : "Upload a picture",
       icon: ImageAdd01Icon,
-      note: replaces,
       file: { accept: "image/*", onFile: (file) => void addPicture(file) },
     },
     {
@@ -7019,9 +7009,8 @@ export function ImagesPage({
     },
     {
       id: "settings",
-      label: "Use a picture's settings",
-      icon: SlidersHorizontalIcon,
-      note: "Its prompt, size and seed",
+      label: "Copy a picture's settings",
+      icon: Copy01Icon,
       apart: true,
       file: { accept: "image/png,image/jpeg,image/webp", onFile: (file) => void importSettingsFromFile(file) },
     },
@@ -7230,7 +7219,13 @@ export function ImagesPage({
     setCount(next / batch);
   };
   const howManyField = (
-    <PanelField label="How many images">
+    <div className="grid gap-3">
+      <PanelCount
+        label="How many images"
+        value={howMany}
+        max={RUNS_SLIDER_MAX * (cloud ? maxBatch : 1)}
+        onChange={pickHowMany}
+      />
       <PillTabs
         ariaLabel="How many images"
         className="w-full"
@@ -7238,7 +7233,7 @@ export function ImagesPage({
         onValueChange={(next) => pickHowMany(Number(next))}
         tabs={COUNTS.map((n) => ({ value: String(n), label: String(n) }))}
       />
-    </PanelField>
+    </div>
   );
   const batchControls = (
     <>
@@ -7414,11 +7409,18 @@ export function ImagesPage({
                 kind="image"
                 pending={wallPending}
                 onEnhance={canEnhance ? (item) => withImage(item, enhanceDraft) : undefined}
+                examples={IMAGE_EXAMPLES}
+                onExample={({ prompt, size: [w, h] }) => {
+                  ideas.reuse(prompt);
+                  applyDimensions(w, h);
+                  document.querySelector<HTMLTextAreaElement>('[data-testid="images-composer"] textarea')?.focus();
+                }}
                 empty={
-                  <div className="flex flex-col items-center gap-8 pt-[max(2rem,10vh)] text-center">
-                    <h1 className="text-balance font-heading text-3xl font-medium">What do you want to make?</h1>
-                    {busy === "generating" ? null : emptyStage}
-                  </div>
+                  busy === "generating" || !settingUp ? null : (
+                    <div className="flex justify-center pt-12 text-center">
+                      <StarterGallery scope="image" host={hostClass} onStart={handleStarter} />
+                    </div>
+                  )
                 }
               />
             </div>

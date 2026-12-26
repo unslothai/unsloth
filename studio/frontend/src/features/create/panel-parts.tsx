@@ -13,6 +13,7 @@ import {
   useContext,
   useId,
   useRef,
+  useState,
 } from "react";
 
 import {
@@ -322,6 +323,8 @@ export function PanelCount({
   max: number;
   onChange: (value: number) => void;
 }) {
+  // What is being typed, which may be empty for a moment.
+  const [typed, setTyped] = useState<string | null>(null);
   return (
     <PanelRow label={label} hint={hint}>
       <div className="flex shrink-0 items-center rounded-full bg-wash-5">
@@ -334,9 +337,29 @@ export function PanelCount({
         >
           <MinusIcon className="size-3.5" />
         </button>
-        <output className="min-w-6 text-center text-ui-13 font-medium tabular-nums">
-          {value}
-        </output>
+        <input
+          type="text"
+          inputMode="numeric"
+          aria-label={label}
+          value={typed ?? value}
+          onFocus={(event) => event.currentTarget.select()}
+          onBlur={() => setTyped(null)}
+          onChange={(event) => {
+            const text = event.target.value.replace(/\D/g, "").slice(0, 6);
+            const next = Math.min(Number(text), max);
+            setTyped(next > 0 ? String(next) : "");
+            if (next > 0) onChange(next);
+          }}
+          onKeyDown={(event) => {
+            const step = { ArrowUp: 1, ArrowDown: -1 }[event.key];
+            if (event.key === "Enter") event.currentTarget.blur();
+            if (!step) return;
+            event.preventDefault();
+            setTyped(null);
+            onChange(Math.min(max, Math.max(1, value + step)));
+          }}
+          className="h-6 w-9 rounded-md bg-transparent text-center text-ui-13 font-medium tabular-nums outline-none hover:bg-wash-8 focus:bg-wash-10"
+        />
         <button
           type="button"
           aria-label={`More ${label.toLowerCase()}`}

@@ -84,7 +84,13 @@ import {
   wallName,
   wallRatio,
 } from "./wall-items";
-import { gridRows, justifiedRows, visibleRows, wideScale } from "./wall-layout";
+import {
+  gridRows,
+  balancedRows,
+  justifiedRows,
+  visibleRows,
+  wideScale,
+} from "./wall-layout";
 import { WallTileMenu } from "./wall-tile-menu";
 
 /** A result still being made: it takes its place on the wall at once. */
@@ -500,6 +506,40 @@ export interface WallAction {
   run: (item: LibraryItem) => void;
 }
 
+/** Shown while there is nothing made yet; picking one takes its words. */
+export interface WallExample {
+  src: string;
+  /** The size to ask for, which is also its shape. */
+  size: readonly [number, number];
+  prompt: string;
+}
+
+function ExampleTile({
+  example,
+  onPick,
+}: { example: WallExample; onPick: (example: WallExample) => void }) {
+  return (
+    <button
+      type="button"
+      onClick={() => onPick(example)}
+      className="group/example relative block size-full overflow-hidden rounded-[14px] bg-muted text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+    >
+      <img
+        src={example.src}
+        alt=""
+        draggable={false}
+        decoding="async"
+        className="size-full object-cover"
+      />
+      <span className="absolute inset-0 flex items-end bg-linear-to-t from-black/80 via-black/30 to-black/10 p-3.5 opacity-0 transition-opacity duration-150 group-hover/example:opacity-100 group-focus-visible/example:opacity-100 pointer-coarse:opacity-0">
+        <span className="line-clamp-3 text-pretty text-ui-13 leading-snug text-white">
+          {example.prompt}
+        </span>
+      </span>
+    </button>
+  );
+}
+
 /** Generated media, newest first: the page's own kind, or all of it. */
 export function MediaWall({
   active,
@@ -508,6 +548,8 @@ export function MediaWall({
   onEnhance,
   action,
   menuItems,
+  examples,
+  onExample,
   empty,
 }: {
   active: boolean;
@@ -518,6 +560,9 @@ export function MediaWall({
   action?: (item: LibraryItem) => WallAction | null;
   /** Entries only the owning page can offer. */
   menuItems?: (item: LibraryItem) => ReactNode;
+  examples?: readonly WallExample[];
+  onExample?: (example: WallExample) => void;
+  /** Instead of the examples, or under them. */
   empty: ReactNode;
 }) {
   const all = useLibraryStore((s) => s.items);
@@ -753,6 +798,14 @@ export function MediaWall({
   const shown = narrowed ? [] : pending;
   // Progress ticks change `shown` but never its shape.
   const pendingRatios = shown.map((tile) => tile.ratio).join();
+  const offered =
+    onExample &&
+    !narrowed &&
+    status !== "idle" &&
+    status !== "loading" &&
+    items.length === 0
+      ? examples
+      : undefined;
   const rows = useMemo(() => {
     const height = tileHeight * wideScale(view.width);
     const ratios = pendingRatios.split(",").filter(Boolean).map(Number);
@@ -765,15 +818,18 @@ export function MediaWall({
         height * 0.46,
         GAP,
       );
-    return justifiedRows(
-      [...ratios, ...items.map(wallRatio)],
-      view.width,
-      height,
-      GAP,
-    );
-  }, [pendingRatios, items, kind, view.width, tileHeight]);
+    const examples = (offered ?? []).map(({ size: [w, h] }) => w / h);
+    return examples.length > 0
+      ? balancedRows([...ratios, ...examples], view.width, height, GAP)
+      : justifiedRows(
+          [...ratios, ...items.map(wallRatio)],
+          view.width,
+          height,
+          GAP,
+        );
+  }, [pendingRatios, items, offered, kind, view.width, tileHeight]);
   const last = rows[rows.length - 1];
-  const nothing = items.length === 0 && shown.length === 0;
+  const nothing = items.length === 0 && shown.length === 0 && !offered;
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col" data-gallery-pane="">
@@ -817,55 +873,77 @@ export function MediaWall({
             empty
           )
         ) : (
-          <ul
-            className="relative"
-            style={{ height: last ? last.top + last.height : 0 }}
-          >
-            {visibleRows(rows, view.top, view.height).flatMap((row) => {
-              let left = 0;
-              return row.widths.map((width, offset) => {
-                const index = row.from + offset;
-                const tile = shown[index];
-                const item = items[index - shown.length];
-                const style = { left, top: row.top, width, height: row.height };
-                left += width + GAP;
-                return (
-                  <li
-                    key={tile?.id ?? item.id}
-                    className="absolute"
-                    style={style}
-                    data-wall-id={item?.id}
-                    {...(item && dragProps(item.id))}
-                  >
-                    {item && cue?.id === item.id && (
-                      <span
-                        className={cn(
-                          "pointer-events-none absolute inset-y-0 z-30 w-1 rounded-full bg-control-accent",
-                          cue.after ? "-right-1.5" : "-left-1.5",
-                        )}
-                      />
-                    )}
-                    {tile ? (
-                      <PendingTile tile={tile} />
-                    ) : (
-                      <WallTile
-                        item={item}
-                        versions={stacks[index - shown.length].versions.length}
-                        favorite={favorites.has(item.id)}
-                        picking={picked.on}
-                        ticked={picked.ids.has(item.id)}
-                        active={active}
-                        fresh={fresh.has(item.id)}
-                        tileAction={tileAction}
-                        onPress={press}
-                        menuItems={menuItems}
-                      />
-                    )}
-                  </li>
-                );
-              });
-            })}
-          </ul>
+          <>
+            {offered && (
+              <p className="px-0.5 pb-3 text-ui-13 text-muted-foreground">
+                Some ideas to start with. Pick one to use its prompt.
+              </p>
+            )}
+            <ul
+              className="relative"
+              style={{ height: last ? last.top + last.height : 0 }}
+            >
+              {visibleRows(rows, view.top, view.height).flatMap((row) => {
+                let left = 0;
+                return row.widths.map((width, offset) => {
+                  const index = row.from + offset;
+                  const tile = shown[index];
+                  const item = items[index - shown.length];
+                  const example = offered?.[index - shown.length];
+                  const style = {
+                    left,
+                    top: row.top,
+                    width,
+                    height: row.height,
+                  };
+                  left += width + GAP;
+                  if (example && onExample)
+                    return (
+                      <li key={example.src} className="absolute" style={style}>
+                        <ExampleTile example={example} onPick={onExample} />
+                      </li>
+                    );
+                  return (
+                    <li
+                      key={tile?.id ?? item.id}
+                      className="absolute"
+                      style={style}
+                      data-wall-id={item?.id}
+                      {...(item && dragProps(item.id))}
+                    >
+                      {item && cue?.id === item.id && (
+                        <span
+                          className={cn(
+                            "pointer-events-none absolute inset-y-0 z-30 w-1 rounded-full bg-control-accent",
+                            cue.after ? "-right-1.5" : "-left-1.5",
+                          )}
+                        />
+                      )}
+                      {tile ? (
+                        <PendingTile tile={tile} />
+                      ) : (
+                        <WallTile
+                          item={item}
+                          versions={
+                            stacks[index - shown.length].versions.length
+                          }
+                          favorite={favorites.has(item.id)}
+                          picking={picked.on}
+                          ticked={picked.ids.has(item.id)}
+                          active={active}
+                          fresh={fresh.has(item.id)}
+                          tileAction={tileAction}
+                          onPress={press}
+                          menuItems={menuItems}
+                        />
+                      )}
+                    </li>
+                  );
+                });
+              })}
+            </ul>
+            {offered && shown.length === 0 && empty}
+          </>
         )}
       </div>
       {picked.on && (

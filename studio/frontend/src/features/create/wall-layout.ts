@@ -13,7 +13,7 @@ export interface WallRow {
 const MIN_RATIO = 0.5;
 const MAX_RATIO = 2.6;
 
-/** Rows of whole tiles that share a height and fill `width`; a short last row keeps the asked height. */
+/** Rows of whole tiles that share a height and fill `width`. A short last row keeps the asked height. */
 export function justifiedRows(
   ratios: readonly number[],
   width: number,
@@ -42,6 +42,41 @@ export function justifiedRows(
     if (sum * rowHeight + gaps >= width) push(i + 1, (width - gaps) / sum);
   }
   if (from < ratios.length) push(ratios.length, rowHeight);
+  return rows;
+}
+
+/** Rows for a set that never grows: broken where every one of them, the last too, comes nearest the asked height. */
+export function balancedRows(
+  ratios: readonly number[],
+  width: number,
+  rowHeight: number,
+  gap: number,
+): WallRow[] {
+  if (width <= 0) return [];
+  const heightOf = (from: number, to: number) =>
+    (width - gap * (to - from - 1)) /
+    ratios.slice(from, to).reduce((sum, ratio) => sum + ratio, 0);
+  const best = [{ cost: 0, from: 0 }];
+  for (let to = 1; to <= ratios.length; to += 1) {
+    best[to] = { cost: Number.POSITIVE_INFINITY, from: 0 };
+    for (let from = 0; from < to; from += 1) {
+      const off = Math.log(heightOf(from, to) / rowHeight);
+      const cost = best[from].cost + off * off;
+      if (cost < best[to].cost) best[to] = { cost, from };
+    }
+  }
+  const rows: WallRow[] = [];
+  for (let to = ratios.length; to > 0; to = best[to].from) {
+    const { from } = best[to];
+    const height = heightOf(from, to);
+    const widths = ratios.slice(from, to).map((ratio) => ratio * height);
+    rows.unshift({ from, to, top: 0, height, widths });
+  }
+  let top = 0;
+  for (const row of rows) {
+    row.top = top;
+    top += row.height + gap;
+  }
   return rows;
 }
 

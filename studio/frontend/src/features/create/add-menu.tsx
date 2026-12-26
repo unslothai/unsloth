@@ -25,8 +25,7 @@ export interface AddChoice {
   id: string;
   label: string;
   icon: IconSvgElement;
-  note?: string;
-  /** Why it cannot be used now; the row greys out and says so. */
+  /** Why it cannot be used now, in a few words; the row greys out and says so. */
   blocked?: string;
   /** Starts a new part of the menu. */
   apart?: boolean;
@@ -115,13 +114,13 @@ export function AddMenu({
               COMPOSER_CHIP,
               needs
                 ? "create-pop ring-1 ring-inset ring-control-accent/60"
-                : "w-[calc(34px*var(--ui-space-scale,1))] px-0",
+                : "w-[calc(34px*var(--ui-space-scale,1))] bg-transparent px-0",
             )}
           >
             <HugeiconsIcon
               icon={PlusSignIcon}
               strokeWidth={1.75}
-              className="size-[calc(18px*var(--ui-space-scale,1))]"
+              className="size-[calc(20px*var(--ui-space-scale,1))]"
             />
             {needs && <span data-chip-name={true}>{needs.label}</span>}
           </Button>
@@ -136,7 +135,7 @@ export function AddMenu({
             else focusPrompt();
             next.current = null;
           }}
-          className="unsloth-plus-menu sidebar-row-menu create-menu w-64"
+          className="unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu w-auto min-w-60"
         >
           {title && <DropdownMenuLabel>{title}</DropdownMenuLabel>}
           {choices.map((choice) => (
@@ -149,14 +148,12 @@ export function AddMenu({
                 className="data-[disabled]:text-muted-foreground/60 data-[disabled]:opacity-100"
               >
                 <HugeiconsIcon icon={choice.icon} strokeWidth={1.75} />
-                <span className="min-w-0">
-                  <span className="block truncate">{choice.label}</span>
-                  {(choice.blocked ?? choice.note) && (
-                    <span className="block text-pretty text-ui-12 leading-snug text-muted-foreground">
-                      {choice.blocked ?? choice.note}
-                    </span>
-                  )}
-                </span>
+                <span className="flex-1 whitespace-nowrap">{choice.label}</span>
+                {choice.blocked && (
+                  <span className="whitespace-nowrap pl-4 text-ui-12 text-muted-foreground">
+                    {choice.blocked}
+                  </span>
+                )}
               </DropdownMenuItem>
             </Fragment>
           ))}

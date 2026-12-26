@@ -2,10 +2,12 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { statSync } from "node:fs";
 import { register } from "node:module";
 import test from "node:test";
 
 import {
+  balancedRows,
   gridRows,
   justifiedRows,
   visibleRows,
@@ -369,4 +371,32 @@ test("an empty prompt shows where the picture it needs goes", () => {
   const composer = readSrc("features/create/composer.tsx");
   assert.match(composer, /COMPOSER_INPUT =\s+"peer /);
   assert.match(composer, /peer-placeholder-shown:visible/);
+});
+
+test("the examples fill every row to its end", () => {
+  const ratios = [1.33, 0.75, 1.75, 0.75, 1.75, 1, 1, 0.75, 0.75, 1.75, 1];
+  for (const width of [360, 900, 1400, 2400]) {
+    const rows = balancedRows(ratios, width, 240, 8);
+    assert.deepEqual([rows[0].from, rows.at(-1)?.to], [0, ratios.length]);
+    for (const { widths, height } of rows) {
+      const across = widths.reduce((a, b) => a + b, 8 * (widths.length - 1));
+      assert.ok(Math.abs(across - width) < 0.01);
+      assert.ok(height > 120 && height < 480, `${height} at ${width}`);
+    }
+  }
+});
+
+test("an empty gallery shows examples, small enough to ship", () => {
+  const examples = readSrc("features/images/examples/index.ts");
+  const files = [...examples.matchAll(/from "\.\/([\w-]+\.webp)"/g)];
+  assert.ok(files.length >= 12);
+  const folder = new URL("../src/features/images/examples/", import.meta.url);
+  const bytes = files.reduce(
+    (sum, [, name]) => sum + statSync(new URL(name, folder)).size,
+    0,
+  );
+  assert.ok(bytes < 1_000_000, `${bytes} bytes`);
+  const wall = readSrc("features/create/media-wall.tsx");
+  // Never while the user's own are still loading.
+  assert.match(wall, /status !== "loading" &&\s+items\.length === 0/);
 });

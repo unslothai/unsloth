@@ -4461,25 +4461,22 @@ function VideoGenerator({
     },
   });
   const missingReference = supportsReferences && referenceImages.length + referenceVideos.length === 0;
-  const otherModel = modelKnown ? "Not with this model" : "Needs a model that takes one";
+  const otherModel = modelKnown ? "Not with this model" : "Needs a model";
   const addChoices: AddChoice[] = [
     ...(supportsReferences
       ? [
           {
             ...pictureChoice("picture", "Picture", ImageAdd01Icon, "Add a picture", addReference),
-            note: "Something to show in the video",
-            blocked: hasReferenceRoom && referenceImages.length < 9 ? undefined : "No room for another one",
+            blocked: hasReferenceRoom && referenceImages.length < 9 ? undefined : "No room left",
           },
         ]
       : [
           {
             ...pictureChoice("start", "Start picture", ImageIcon, "Pick a picture to start from", startOn),
-            note: "The video begins on it",
             blocked: modelKnown && !supportsFirstFrame ? otherModel : undefined,
           },
           {
             ...pictureChoice("end", "End picture", ArrowRight02Icon, "Pick a picture to end on", endOn),
-            note: "The video ends on it",
             blocked: supportsLastFrame ? undefined : otherModel,
           },
         ]),
@@ -4487,14 +4484,12 @@ function VideoGenerator({
       id: "clip",
       label: "Clip to continue",
       icon: FlimSlateIcon,
-      note: "Picks up where it stops",
       grid: { title: "Pick a clip to continue", kind: "video", onItem: (item) => withVideo(item, continueClip) },
     },
     {
       id: "sound",
       label: "Sound",
       icon: MusicThreeIcon,
-      note: "For the video to follow",
       apart: true,
       blocked: !supportsReferences
         ? otherModel
@@ -4502,7 +4497,7 @@ function VideoGenerator({
           ? "Add a picture first"
           : referenceAudios.length < 3 && hasReferenceRoom
             ? undefined
-            : "No room for another one",
+            : "No room left",
       file: { accept: REFERENCE_PICKER_ACCEPT.audio, onFile: (file) => void addSound(file) },
     },
   ];

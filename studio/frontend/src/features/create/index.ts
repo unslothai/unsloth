@@ -72,7 +72,12 @@ export {
   sameSettings,
   useModelSettings,
 } from "./model-settings";
-export { MediaWall, type WallAction, type WallPending } from "./media-wall";
+export {
+  MediaWall,
+  type WallAction,
+  type WallExample,
+  type WallPending,
+} from "./media-wall";
 export { fileIdOf } from "./wall-actions";
 export { type WallMedia, wallMedia, wallName, wallPrompt } from "./wall-items";
 export { WallViewer } from "./wall-viewer";
