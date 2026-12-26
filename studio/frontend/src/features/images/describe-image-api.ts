@@ -11,6 +11,7 @@ import {
 import { visibleRewrite } from "@/features/chat/prompt-enhance";
 import { useExternalProvidersStore } from "@/features/chat/stores/external-providers-store";
 import { buildShortRequest } from "@/features/chat/utils/chat-title";
+import { fitImageDataUrl } from "@/lib/image-fit";
 
 export interface DescribeModel {
   id: string;
@@ -26,6 +27,7 @@ const DESCRIBE_SYSTEM_PROMPT = [
   "Reply with the prompt only.",
 ].join(" ");
 const DESCRIBE_MAX_TOKENS = 1024;
+export const DESCRIBE_IMAGE_SIDE = 1024;
 
 function connectedVisionModels(providers: readonly ExternalProviderConfig[]): DescribeModel[] {
   const rows = providers
@@ -60,6 +62,7 @@ export async function describeImage(
 ): Promise<string> {
   const base = await buildShortRequest(model, "", DESCRIBE_SYSTEM_PROMPT);
   if (!base) throw new Error("This model is not available right now.");
+  const picture = await fitImageDataUrl(image, DESCRIBE_IMAGE_SIDE, true);
   let raw = "";
   const stream = streamChatCompletions(
     {
@@ -71,7 +74,7 @@ export async function describeImage(
           role: "user",
           content: [
             { type: "text", text: "Write the prompt for this picture." },
-            { type: "image_url", image_url: { url: image } },
+            { type: "image_url", image_url: { url: picture } },
           ],
         },
       ],
