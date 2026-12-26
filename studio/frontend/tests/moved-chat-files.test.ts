@@ -136,6 +136,12 @@ test("an edit offers its file when the last row for it opens another folder", ()
   assert.deepEqual(edit(["plan.md", p1, 1], [["plan.md", p1, 1]]), nothing);
 });
 
+test("messages stored without content do not stop the row of a moved file", () => {
+  const result = { text: "Edited ./budget.md (1 replacement)", files: [], sessionId: "project-p1" };
+  const history = [{ content: null }, { content: [null, ran("python", "chat")] }, { content: "Hi" }];
+  assert.deepEqual(sandboxFiles.withRowAfterMove("edit_file", result, history).files.map(({ name }) => name), ["budget.md"]);
+});
+
 test("a live answer offers the file it changed in another folder, once", async () => {
   const previous = globalThis.window;
   Object.assign(globalThis, { window: new EventTarget() });

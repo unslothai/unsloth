@@ -137,7 +137,7 @@ function namesOneFile(a: string, b: string): boolean {
 export function withRowAfterMove<T extends RanIn & { text: string; files: SandboxFile[] }>(
   toolName: unknown,
   result: T,
-  messages: readonly { content: readonly unknown[] }[],
+  messages: readonly { content: unknown }[],
   unmarkedFolder?: (sessionId: string) => number | undefined,
 ): T {
   const receipt = editedSandboxReceiptPath(toolName, result.text);
@@ -146,8 +146,10 @@ export function withRowAfterMove<T extends RanIn & { text: string; files: Sandbo
   const folderOf = ({ sessionId, folder = unmarkedFolder?.(sessionId) }: RanIn) => folderSession({ sessionId, folder });
   const here = folderOf(result);
   let last = here;
-  for (const part of messages.flatMap(({ content }) => content as { toolName?: unknown; result?: unknown }[])) {
-    if (!hasCreatedFiles(part.toolName, part.result)) continue;
+  // Stored messages of older or imported chats can have no content.
+  const parts = messages.flatMap(({ content }) => (Array.isArray(content) ? content : []));
+  for (const part of parts as ({ toolName?: unknown; result?: unknown } | null)[]) {
+    if (!part || !hasCreatedFiles(part.toolName, part.result)) continue;
     const row = part.result as T;
     const at = folderOf(row);
     if (row.files.some((file) => (at === here ? file.name === name : namesOneFile(file.name, name)))) {
