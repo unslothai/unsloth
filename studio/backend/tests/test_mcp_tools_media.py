@@ -8,7 +8,9 @@ from fastmcp.exceptions import ToolError
 from pydantic import ValidationError
 
 from studio_mcp import inputs, media
-from studio_mcp.inputs import ImageInput
+from pydantic import TypeAdapter
+
+from studio_mcp.inputs import ImageInput, OptionalImageInput
 from studio_mcp.outputs import ToolOutput
 
 from .mcp_harness import PNG, file_spy, make_caller  # noqa: F401  (file_spy is a fixture)
@@ -104,3 +106,22 @@ def test_oversized_inline_data_is_refused_before_decoding(monkeypatch):
     with pytest.raises(ToolError, match = "larger than"):
         inputs.decode_base64("A" * 2000, 1024, "data_url")
     assert decoded == []
+
+
+def test_blank_image_fields_count_as_not_given():
+    # Chat clients that present every media field send "" for the unused ones.
+    image = ImageInput(path = "/a.png", data_url = "", gallery_id = "  ", video_id = "")
+    assert image.path == "/a.png"
+    assert image.data_url is None and image.gallery_id is None and image.video_id is None
+
+
+def test_an_all_blank_optional_image_counts_as_omitted():
+    adapter = TypeAdapter(OptionalImageInput)
+    blank = {"path": "", "data_url": "", "gallery_id": "", "video_id": "", "frame": None}
+    assert adapter.validate_python(blank) is None
+    assert adapter.validate_python({}) is None
+    assert adapter.validate_python(None) is None
+    given = adapter.validate_python({"gallery_id": "abc", "path": ""})
+    assert given is not None and given.gallery_id == "abc"
+    with pytest.raises(ValidationError):
+        adapter.validate_python({"path": "/a.png", "gallery_id": "abc"})
