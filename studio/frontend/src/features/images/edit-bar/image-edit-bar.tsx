@@ -378,6 +378,12 @@ export default function ImageEditBar({
   const download = useEditDownload((state) => state.now);
   const [modelsOpen, setModelsOpen] = useState(false);
   const [waiting, setWaiting] = useState<{ needs: string; run: (model: EditModel) => void } | null>(null);
+  // For the rule in index.css; :has() on the body would restyle a whole chat behind the viewer.
+  useEffect(() => {
+    document.body.toggleAttribute("data-edit-bar-open", true);
+    return () => document.body.removeAttribute("data-edit-bar-open");
+  }, []);
+
   const runWaiting = useEffectEvent((chosen: EditModel) => {
     if (!waiting || !modelsOpen) return;
     setWaiting(null);
