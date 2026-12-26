@@ -79,7 +79,7 @@ from unsloth_zoo.utils import Version
 
 
 @applies_prefix_seg_info
-@context_parallel_attention
+@context_parallel_attention(rl = True)
 def MistralAttention_fast_forward(
     self,
     hidden_states: torch.Tensor,
@@ -513,6 +513,9 @@ def MistralForCausalLM_fast_forward(
         hidden_states = outputs.hidden_states,
         attentions = outputs.attentions,
     )
+
+
+MistralForCausalLM_fast_forward._unsloth_decode_step = LlamaModel_fast_forward_inference
 
 
 # Honours UNSLOTH_RETURN_HIDDEN_STATES itself, so GRPO's hidden-state fallback wrapper must not wrap it. The marker

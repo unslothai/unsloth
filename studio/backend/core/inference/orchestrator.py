@@ -3237,6 +3237,10 @@ class InferenceOrchestrator:
     ) -> tuple[int, Optional[str]]:
         """Reads through an addressed mailbox: in compare mode a dispatcher owns the response queue
         instead."""
+        from core.inference.context_window import counted_without_thoughts
+
+        if preserve_thinking and counted_without_thoughts.get():
+            preserve_thinking = False
         managed = getattr(self, "_managed_engine", None)
         if managed is not None:
             if tools:
@@ -3539,6 +3543,7 @@ class InferenceOrchestrator:
                 recalled_message_ids = recalled_message_ids,
                 turn_record = turn_record,
                 estimate_message = estimate_message_tokens,
+                thoughts_first = not estimated,
                 **_compaction_fit_kwargs(
                     context_policy, compaction_headroom_ratio, compaction_percent
                 ),
@@ -3568,6 +3573,9 @@ class InferenceOrchestrator:
                     }
             if not truncation:
                 return {**unchanged, "boundary_applied": True}
+            thoughts_off = truncation.pop("thoughts_off", False)
+            if thoughts_off:
+                count_kwargs["preserve_thinking"] = False
 
             released = bool(
                 truncation.get("checkpoint_started")
@@ -3618,6 +3626,7 @@ class InferenceOrchestrator:
                 "recalled": bool(recall["recalled"]),
                 "anchored": list(recall["anchored"]),
                 "released": released,
+                "thoughts_off": thoughts_off,
                 "boundary_applied": True,
                 "dropped_images": sorted(set(range(len(markers))) - set(_marked(fitted))),
                 "dropped_audio": sorted(
@@ -4197,7 +4206,7 @@ class InferenceOrchestrator:
 
         def _fit_iteration(conversation: list, active_tools: list, live_branch: list) -> dict:
             nonlocal _sticky_boundary_applied, _conversation_recall_done, _loop_cut
-            nonlocal _live, _current, _recall_released
+            nonlocal _live, _current, _recall_released, preserve_thinking
             percent = compaction_percent
             if cut_replies.text or cut_replies.stopped:
                 percent = cut_replies.room.percent(percent)
@@ -4251,6 +4260,8 @@ class InferenceOrchestrator:
                 on_compacting = _compaction_reporter(perf_callback),
                 audios = loop_audios,
             )
+            if result.get("thoughts_off"):
+                preserve_thinking = False
             for gone in reversed(result.get("dropped_audio") or ()):
                 del loop_audios[gone]
             _loop_cut = _loop_cut or any(

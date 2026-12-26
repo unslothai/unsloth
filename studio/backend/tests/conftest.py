@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Puts the backend root on sys.path; studio_server uses UNSLOTH_E2E_BASE_URL or a managed server."""
+"""Puts the backend root and this folder on sys.path; studio_server uses UNSLOTH_E2E_BASE_URL or a managed server."""
 
 # Must run before torch is imported; see tests/_shared/compile_cache_isolation.py.
 import importlib.util as _ilu  # noqa: E402
@@ -58,6 +58,12 @@ pytest.importorskip = _importorskip_no_stand_in
 _backend_root = Path(__file__).resolve().parent.parent
 if str(_backend_root) not in sys.path:
     sys.path.insert(0, str(_backend_root))
+# Last, so no helper here hides a real module.
+if str(_backend_root / "tests") not in sys.path:
+    sys.path.append(str(_backend_root / "tests"))
+
+# Tests patch the PDF parser in this process; test_pdf_worker.py turns the reader processes on.
+os.environ.setdefault("UNSLOTH_STUDIO_PDF_WORKER", "0")
 
 # Import the real loggers package first: test stubs without __path__ break
 # 'from loggers.media_progress import' when pytest runs from the repo root.
@@ -312,6 +318,15 @@ def _dspark_auto_build_gate_open(request):
             backend, "_dspark_auto_build_allowed", classmethod(lambda cls, binary = None: True)
         )
         yield
+
+
+@pytest.fixture(autouse = True)
+def _no_compile_answer_left_by_another_test():
+    """Whether torch.compile works is asked once per process: a test posing as Windows would answer for all later ones."""
+    module = sys.modules.get("core.inference.diffusion_speed")
+    forget = getattr(getattr(module, "torch_compile_runtime_available", None), "cache_clear", None)
+    if forget is not None:
+        forget()
 
 
 @pytest.fixture(autouse = True)

@@ -294,7 +294,9 @@ def test_a_cpu_audio_worker_hides_cuda_and_hip():
 
     env = {"CUDA_VISIBLE_DEVICES": "0,1", "HIP_VISIBLE_DEVICES": "0"}
     mask_accelerators_for_cpu_audio(env)
-    assert env["CUDA_VISIBLE_DEVICES"] == ""
+    from utils.hidden_cuda import hidden_cuda
+
+    assert env["CUDA_VISIBLE_DEVICES"] == hidden_cuda()
     # HIP reads the CUDA var only when its own is unset; -1 is the CPU sentinel.
     assert env["HIP_VISIBLE_DEVICES"] == "-1"
 

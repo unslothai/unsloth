@@ -28,6 +28,8 @@ from typing import Iterable
 import httpx
 import numpy as np
 
+from utils import gpu_stop
+from utils.hidden_cuda import hidden_cuda
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
 from utils.process_lifetime import (
@@ -40,6 +42,7 @@ from utils.process_lifetime import (
 
 from . import config
 from utils.paths.path_utils import is_appledouble_metadata
+from utils.rocm_blas_env import strip_torch_blas_env
 from utils.rocm_pal_env import strip_copy_serialize_default
 
 logger = logging.getLogger(__name__)
@@ -766,6 +769,7 @@ class LlamaServerBackend:
 
         LlamaCppBackend._sanitize_p2p_env(env)
         strip_copy_serialize_default(env)
+        strip_torch_blas_env(env)
         env["LLAMA_SET_ROWS"] = "1"
         if sys.platform == "darwin":
             # Managed installs put an entrypoint in front; dylibs sit next to the real target (#8566).
@@ -796,7 +800,7 @@ class LlamaServerBackend:
         # Not else: a macOS CPU start still has to blank the devices.
         if not use_gpu:
             # Blank devices so a CUDA build stays on CPU and reserves no VRAM.
-            env["CUDA_VISIBLE_DEVICES"] = ""
+            env["CUDA_VISIBLE_DEVICES"] = hidden_cuda()
             # HIP ignores CUDA_VISIBLE_DEVICES when HIP_VISIBLE_DEVICES is set; leave ROCR mask alone (#7624).
             env["HIP_VISIBLE_DEVICES"] = "-1"
             # A stale LLAMA_ARG_DEVICE/MAIN_GPU naming a hidden device makes llama.cpp exit, not fall back.
@@ -1075,6 +1079,7 @@ class LlamaServerBackend:
             # A survivor must stay recorded so the next startup sweep can reap it.
             if proc.poll() is not None:
                 forget_pid(proc.pid)
+            gpu_stop.wake_card_if_it_worked(proc.pid)
             self._process = None
             if self._stdout_thread is not None:
                 self._stdout_thread.join(timeout = 2)
@@ -1124,10 +1129,13 @@ class LlamaServerBackend:
             with self._serve_lock:
                 # Held across readiness AND the request, so a swap can only land between whole requests.
                 self._ensure_ready(model_name)
+                pid = getattr(self._process, "pid", None)
+                gpu_stop.begin_work(pid)
                 try:
                     resp = self._client.post(
                         f"{self._base_url}{path}", json = payload, headers = self._auth_headers()
                     )
+                    gpu_stop.end_work(pid)
                     resp.raise_for_status()
                     return resp.json()
                 except (*_TRANSPORT_ERRORS, httpx.TimeoutException) as e:

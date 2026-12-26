@@ -143,7 +143,7 @@ def _scenario(
         def forward(self, hidden_states, **kwargs):
             return self.proj(hidden_states) + self.lora_B(self.lora_A(hidden_states))
 
-    AutoDecoderLayer.__name__ = f"AutoDecoderLayer_{name}"
+    AutoDecoderLayer.__name__ = f"{name}_AutoDecoderLayer"  # block discovery reads the suffix
     bc._wrap(AutoDecoderLayer, dict(bc._COMPILE_OPTIONS))
     stack = _Stack(AutoDecoderLayer).train()
     single = []
@@ -526,6 +526,23 @@ def _run_main(rank, res, bc):
     if probes is not None:
         bc._AUTO_DDP_MAX_PROBES = probes
 
+    def again(where):
+        def patch(i, stack, layer_cls):
+            if i != 6 or rank not in where:
+                return
+            assert len(bc._layers(stack)) == 2
+            looks, supported = torch.cuda.is_available, bc._torch_supported
+            torch.cuda.is_available = bc._torch_supported = lambda: True
+            try:
+                bc.patch_block_compile(stack)
+            finally:
+                torch.cuda.is_available, bc._torch_supported = looks, supported
+
+        return patch
+
+    for name, where in (("again_everywhere", (0, 1)), ("again_on_rank0", (0,))):
+        res[name] = _scenario(bc, rank, name, steps = 14, before = again(where))
+
 
 def _run_packed(rank, res, bc):
     """Packed rows padded to a bucket: every rank has its own row lengths and document counts, also after the switch."""
@@ -835,3 +852,14 @@ def test_packed_rows_stay_plain_when_opted_out_or_packed_by_dpo(world, name):
         assert (
             s["why"] == "packed / padding-free rows under DDP" or "graphs off there" in s["why"]
         ), s
+
+
+@pytest.mark.parametrize("name", ["again_everywhere", "again_on_rank0"])
+def test_blocks_compiled_again_mid_run_keep_their_graphs(name):
+    ranks = [_results()[rank][name] for rank in (0, 1)]
+    for s in ranks:
+        assert s["phase"] == "on" and s["why"] is None and s["off"] is None, s
+        first = _graphs_from(s)
+        assert first is not None and first < 6, s
+        assert all(step == ["graphs", "graphs"] for step in s["steps"][first:]), s
+    assert ranks[0]["votes"] == ranks[1]["votes"] > 0, ranks

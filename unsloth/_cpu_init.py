@@ -50,6 +50,11 @@ from .import_fixes import fix_transformers_quantizer_unquantized_converters
 fix_transformers_quantizer_unquantized_converters()
 del fix_transformers_quantizer_unquantized_converters
 
+from .import_fixes import fix_transformers_bnb_dense_checkpoint_linears
+
+fix_transformers_bnb_dense_checkpoint_linears()
+del fix_transformers_bnb_dense_checkpoint_linears
+
 from .import_fixes import fix_transformers_awq_gptqmodel_meta_import
 
 fix_transformers_awq_gptqmodel_meta_import()
@@ -156,6 +161,11 @@ from .import_fixes import fix_transformers_torchao_buffer_init
 fix_transformers_torchao_buffer_init()
 del fix_transformers_torchao_buffer_init
 
+from .import_fixes import fix_transformers_torchao_checkpoint_message
+
+fix_transformers_torchao_checkpoint_message()
+del fix_transformers_torchao_checkpoint_message
+
 from .import_fixes import patch_peft_lora_only_bias
 
 patch_peft_lora_only_bias()
@@ -259,6 +269,11 @@ def _cpu_adapter_info(lora_init, args, kwargs):
             return False, None
     if local:
         name = os.path.join(name, hub.pop("subfolder", ""))
+    from ._fp8_adapter import resolve_adapter_fp8_base
+    from ._gguf_load import adapter_base
+
+    # Only for its message: a base that was a temporary FP8 copy and is gone.
+    resolve_adapter_fp8_base(name, adapter_base(name) if base is None else base[0])
     return lora_init.adapter_used_fast_pissa(name, token = token, revision = revision, **hub), base
 
 
@@ -651,6 +666,19 @@ def _cpu_load_gguf(
     unsloth_tiled_mlp = False,
     **kwargs,
 ):
+    model_name = kwargs.get("model_name", args[0] if args else None)
+    if not kwargs.get("gguf_packed") and isinstance(model_name, (str, os.PathLike)):
+        from ._gguf_load import adapter_base
+
+        where = {
+            k: kwargs.get(k)
+            for k in ("token", "revision", "cache_dir", "local_files_only", "subfolder")
+        }
+        hub = [where[k] for k in ("token", "revision", "cache_dir")]
+        base = adapter_base(os.fspath(model_name), *hub, bool(where["local_files_only"]))
+        kwargs = _gguf_packed_module().packed_kwargs_if_misread(
+            os.fspath(model_name), kwargs, where, base
+        )
     if kwargs.get("gguf_packed"):
         return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
     try:
@@ -776,6 +804,8 @@ def _cpu_packed_experts(config):
     quant = config.get("quantization_config") or (config.get("text_config") or {}).get(
         "quantization_config"
     )
+    if (quant or {}).get("quant_method") == "fp8":
+        _import_without_triton("models._fp8_turned_experts").install_fp8_turned_experts()
     if (quant or {}).get("quant_method") not in ("compressed-tensors", "compressed_tensors"):
         yield
         return
@@ -1637,6 +1667,36 @@ for _kind in ("GRPO", "RLOO"):
 del _kind, _module
 
 
+# The GPU route checks in the __init__ it generates (models/rl.py).
+from .import_fixes import name_empty_train_dataset
+
+for _kind in ("DPO", "KTO", "GRPO", "RLOO"):
+    _module = sys.modules.get(f"trl.trainer.{_kind.lower()}_trainer")
+    name_empty_train_dataset(getattr(_module, f"{_kind}Trainer", None))
+name_empty_train_dataset(None if _SFTTrainer is _SFTConfig else _SFTTrainer)
+del _kind, _module, name_empty_train_dataset
+
+
+@contextlib.contextmanager
+def _plain_cpu_device(args):
+    """transformers 4.x loads the optimizer of a multi-process run to args.device, here "cpu:0", which torch cannot."""
+    device = getattr(args, "device", None)
+    if getattr(device, "type", None) != "cpu" or device.index is None:
+        yield
+        return
+    # The second name is the cache of transformers' own cached_property, used before 4.57.
+    names = ("_setup_devices", "__cached__setup_devices")
+    cached = next((name for name in names if name in vars(args)), None)
+    if cached is None:
+        yield
+        return
+    vars(args)[cached] = torch.device("cpu")
+    try:
+        yield
+    finally:
+        vars(args)[cached] = device
+
+
 def _install_cpu_parallel_resume_guard():
     # CPU twin of install_portable_resume's refusal: without it the stock Trainer finds no optimizer.pt
     # beside unsloth_tp/ or unsloth_ep/ shards and silently restarts AdamW. Parallel trainers override
@@ -1686,7 +1746,8 @@ def _install_cpu_parallel_resume_guard():
                 installed = False
             if installed:
                 return self._load_optimizer_and_scheduler(checkpoint, *args, **kwargs)
-        return original(self, checkpoint, *args, **kwargs)
+        with _plain_cpu_device(self.args):
+            return original(self, checkpoint, *args, **kwargs)
 
     _load_optimizer_and_scheduler._unsloth_cpu_resume_guard = True
     Trainer._load_optimizer_and_scheduler = _load_optimizer_and_scheduler

@@ -1264,7 +1264,7 @@ def _archive_groups(
                 if str(previous.get("embedding_model")).startswith(rag_db.VECTORS_DROPPED):
                     if fts_rowids is None:
                         fts_rowids = store.fts_rowids_by_document(conn, scope)
-                    store.delete_vectorless_document(conn, stale, fts_rowids.get(stale))
+                    store.delete_document_by_rowids(conn, stale, fts_rowids.get(stale))
                 else:
                     store.delete_document(conn, stale, commit = False)
             else:
@@ -1585,7 +1585,7 @@ def _branch_seed(
     def _key(message):
         """What a message matches ON. Role-blind let a rewound, unstored "Continue." match an
         ABANDONED assistant reply of the same text and adopt its boundary."""
-        text = _normalise_cased(_probe_text(message))
+        text = _seat_text(message)
         if not text:
             return None
         return (str(message.get("role") or ""), text) if require_unique else text
@@ -1981,20 +1981,22 @@ def _as_wire(messages: list[dict], sanitise_assistant: bool = True) -> list[dict
     return wire
 
 
-# `withSandboxAttachmentPaths` (sandbox-attachments.ts) path notes, as `checkpoint._ATTACHMENT` matches them.
-_SANDBOX_NOTE = re.compile(
-    r"^\[[^\n]*(?: is saved at [^\n]+ in the python tool's working directory"
+# `withSandboxAttachmentPaths` (sandbox-attachments.ts) path notes and `addNamedLines` (named-lines.ts) lines,
+# as `checkpoint._ATTACHMENT` matches them.
+_REQUEST_ONLY_TEXT = re.compile(
+    r"^(?:\[[^\n]*(?: is saved at [^\n]+ in the python tool's working directory"
     r"|: its text is below, so answer from it\. For calculations, the python tool has the file at "
-    r"path = \")[^\n]*\]$",
+    r"path = \")[^\n]*\]"
+    r"|<attachment_lines name=[^\n]*>\n(?s:.*?)\n</attachment_lines>)$",
     re.MULTILINE,
 )
 
 
 def _seat_text(message: dict) -> str:
-    """The seat-matching probe minus python path notes, which only the request carries."""
+    """The seat-matching probe minus python path notes and named lines, which only the request carries."""
     text = _probe_text(message)
     if str(message.get("role") or "") == "user":
-        text = _SANDBOX_NOTE.sub("", text)
+        text = _REQUEST_ONLY_TEXT.sub("", text)
     return _normalise_cased(text)
 
 
@@ -2897,20 +2899,13 @@ def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str)
             seen.add(hit.chunk_id)
         if len(hits) >= fetch:
             break
-    if len(hits) < fetch:
+    # What only the meaning finds comes next: fused with a match on every common word, it came last.
+    for mode in ("lexical",) if _rest_hung and _resting() else ("dense", "lexical"):
+        if len(hits) >= fetch:
+            break
         try:
-            seen = {hit.chunk_id for hit in hits}
-            # Legs sized to the fetch: at the default 30 each, widening past 60 reads as an exhausted archive.
-            legs = max(fetch, config.TOP_K_LEXICAL, config.TOP_K_DENSE)
             for hit in retrieval.retrieve_hybrid(
-                conn,
-                scope,
-                query,
-                k = fetch,
-                model_name = model,
-                mode = "lexical" if _rest_hung and _resting() else "hybrid",
-                lexical_k = legs,
-                dense_k = legs,
+                conn, scope, query, k = fetch, model_name = model, mode = mode
             ):
                 if hit.chunk_id not in seen:
                     hits.append(hit)
@@ -2925,6 +2920,7 @@ def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str)
             logger.warning(
                 "conversation_archive.dense_unavailable thread_id=%s", thread_id, exc_info = True
             )
+            break
     return hits
 
 
