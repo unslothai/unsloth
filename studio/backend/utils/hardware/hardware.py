@@ -3500,6 +3500,9 @@ def _read_apple_gpu_stats_uncached() -> Dict[str, Any]:
     out = {"utilization_pct": stats.get("Device Utilization %", 0)}
     if "In use system memory" in stats:
         out["vram_used_bytes"] = stats["In use system memory"]
+    # Still counts what an idle process keeps allocated but no longer resident.
+    if "Alloc system memory" in stats:
+        out["vram_alloc_bytes"] = stats["Alloc system memory"]
     return out
 
 
@@ -7075,6 +7078,8 @@ def _prequantized_weight_bytes(
 
 
 def _stored_checkpoint_bytes(model_name: str, hf_token: Optional[str] = None) -> Optional[int]:
+    from utils.paths.path_utils import is_network_or_device_path
+
     if Path(model_name).is_dir():
         # A partial download would read as a small checkpoint.
         for index in Path(model_name).glob("*.safetensors.index.json"):
@@ -7084,7 +7089,10 @@ def _stored_checkpoint_bytes(model_name: str, hf_token: Optional[str] = None) ->
                 )
             except Exception:
                 return None
-            if any(not (index.parent / shard).is_file() for shard in shards):
+            if any(
+                is_network_or_device_path(shard) or not (index.parent / shard).is_file()
+                for shard in shards
+            ):
                 return None
     local = _get_local_weight_size_bytes(model_name)
     if local:

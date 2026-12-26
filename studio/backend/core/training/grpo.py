@@ -233,13 +233,9 @@ _INSIDE_EXPRESSION = _re.compile(
 )
 
 
-def _negative_currency(text: str, start: int) -> bool:
-    sign = _MINUS_BEFORE_CURRENCY.search(text[:start])
-    return sign is not None and not text[: sign.start()].rstrip()[-1:].isdigit()
-
-
-def _fraction_value(match) -> Fraction:
+def _fraction_value(match) -> tuple[int, Fraction]:
     whole, top, bottom, sign, latex_top, latex_bottom = match.groups()
+    start = match.start(2 if top is not None else 4)
     top, bottom = top or latex_top, bottom or latex_bottom
     value = Fraction(int(top.replace(",", "")), int(bottom.replace(",", "")))
     if (
@@ -251,9 +247,8 @@ def _fraction_value(match) -> Fraction:
         and not _INSIDE_EXPRESSION.search(match.string[: match.start()])
     ):
         value += abs(int(whole.replace(",", "")))
-        if whole.startswith("-") or _negative_currency(match.string, match.start("whole")):
-            return -value
-    return -value if sign == "-" else value
+        start, sign = match.start("whole"), whole[0]
+    return start, -value if sign == "-" else value
 
 
 def _power_of_ten_value(match) -> Optional[float]:
@@ -263,7 +258,7 @@ def _power_of_ten_value(match) -> Optional[float]:
     try:
         if fraction is None:
             return float(f"{mantissa.replace(',', '')}e{exponent}")
-        value = _fraction_value(fraction)
+        _, value = _fraction_value(fraction)
         power = int(exponent)
         # int() reads at most 4300 digits, so |power| > 5000 is out of float range for any mantissa.
         if abs(power) > 5000:
@@ -287,15 +282,16 @@ def _trailing_power_of_ten(text: str):
     return None
 
 
-def _trailing_fraction(text: str, number_end: int):
+def _trailing_fraction(text: str, number_end: int) -> Optional[tuple[int, Optional[float]]]:
     for match in _FRACTION.finditer(text):
         if match.end(match.lastindex) != number_end:
             continue
         try:
-            return float(_fraction_value(match))
+            start, value = _fraction_value(match)
+            return start, float(value)
         except (ValueError, OverflowError, ZeroDivisionError):
-            return None
-    return False
+            return match.start(), None
+    return None
 
 
 # Matched against a whole factor, so a subexpression never replaces a sum.
@@ -400,15 +396,19 @@ def parse_number(value: Any) -> Optional[float]:
         # _NUMBER also consumes punctuation after a denominator, as in "1/2, or half".
         number_end = last.start() + len(last.group().rstrip(","))
         fraction = _trailing_fraction(text, number_end)
-        if fraction is not False:
-            return fraction
+        if fraction is not None:
+            start, number = fraction
+            if number is None:
+                return None
     if number is None:
         try:
             number = float(last.group().replace(",", ""))
         except ValueError:
             return None
-    if text[start] != "-" and _negative_currency(text, start):
-        number = -number
+    if text[start] != "-":
+        sign = _MINUS_BEFORE_CURRENCY.search(text[:start])
+        if sign and not text[: sign.start()].rstrip()[-1:].isdigit():
+            number = -number
     return number if math.isfinite(number) else None
 
 

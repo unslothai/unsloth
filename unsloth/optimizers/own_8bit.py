@@ -857,6 +857,32 @@ def _route_step(base2, base8):
     return step
 
 
+_ZERO_CODE = 127
+
+
+def _lion_init_state(original, fill_paged):
+    """8-bit Lion's state starts at code 127 (0.0): code 0 reads as -0.0, and a -0.0 gradient then moves the weight."""
+
+    @functools.wraps(original)
+    def init_state(self, group, p, gindex, pindex):
+        original(self, group, p, gindex, pindex)
+        state1 = self.state[p].get("state1")
+        if (
+            getattr(self, "optimizer_name", None) == "lion"
+            and torch.is_tensor(state1)
+            and state1.dtype == torch.uint8
+            and floors_second_moment()
+        ):
+            if getattr(state1, "is_paged", False):
+                fill_paged(state1, _ZERO_CODE)
+            else:
+                with torch.no_grad():
+                    state1.fill_(_ZERO_CODE)
+
+    init_state.__dict__[_MARK] = True
+    return init_state
+
+
 def patch_bitsandbytes_optimizers():
     import sys
 
@@ -887,5 +913,10 @@ def patch_bitsandbytes_optimizers():
     get_config = base8.__dict__.get("get_config")
     if callable(get_config) and not getattr(get_config, _MARK, False):
         base8.get_config = _embedding_get_config(get_config)
+        patched = True
+    base1 = getattr(bnb_optimizer, "Optimizer1State", None)
+    init_state = base1.__dict__.get("init_state") if base1 is not None else None
+    if callable(init_state) and not getattr(init_state, _MARK, False):
+        base1.init_state = _lion_init_state(init_state, F.fill)
         patched = True
     return patched

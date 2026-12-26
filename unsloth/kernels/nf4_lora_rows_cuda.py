@@ -13,7 +13,7 @@ import torch
 from ..rocm_build import is_rocm_torch
 from . import cuda_runtime as C
 
-__all__ = ["nf4_lora_rows", "nf4_lora_linear", "takes", "MAX_ROWS", "STATS"]
+__all__ = ["nf4_lora_rows", "nf4_lora_linear", "nf4_base_linear", "takes", "MAX_ROWS", "STATS"]
 
 MAX_ROWS = 256
 MAX_RANK = 64
@@ -293,6 +293,14 @@ def _layout(M, N, K, rank_tiles, capability, processors):
     while split > 1 and K // 64 < 2 * split:
         split //= 2
     return _fitted((tiles, split, ahead, before, tall), rank_tiles), -(rows // -tall)
+
+
+def _one_row(N, K):
+    """The base alone, one row: fastest on an RTX 5060 Ti for the layers of Llama-3.2-3B."""
+    split = 8 if N <= 1024 else 16
+    while split > 1 and K // 64 < 2 * split:
+        split //= 2
+    return _fitted((1, split, int(K >= 8192), 0, 1), 0)
 
 
 def _pays(M, N, K, capability):
@@ -630,18 +638,23 @@ def nf4_lora_linear(
     scale,
     bias = None,
     out = None,
+    base_only = False,
 ):
     """Returns None when the caller must take its other route; no gradient flows through; out's rows may lie apart."""
     device = X.device
     if X.dim() == 2:
         wide = None if out is None else out.unsqueeze(1)
-        wide = nf4_lora_linear(X.unsqueeze(1), W, quant_state, A, B, scale, bias, wide)
+        wide = nf4_lora_linear(X.unsqueeze(1), W, quant_state, A, B, scale, bias, wide, base_only)
         return wide if wide is None else wide.squeeze(1) if out is None else out
     if (
         device.type != "cuda"
         or X.dim() != 3
         or X.shape[1] != 1
-        or not takes(X.shape[0], device.index, A is not None)
+        or not (
+            _FAILED == [] and _ENV != "0" and 0 < X.shape[0] <= MAX_ROWS
+            if base_only
+            else takes(X.shape[0], device.index, A is not None)
+        )
         or type(quant_state) is list
         or quant_state.quant_type != "nf4"
         or len(quant_state.shape) != 2
@@ -651,7 +664,11 @@ def nf4_lora_linear(
     tensors = _tensors(quant_state)
     N, K = (int(n) for n in quant_state.shape)
     rank_tiles = 0 if A is None else -(A.shape[0] // -16)
-    config, blocks = _layout(M, N, K, rank_tiles, C.arch(device.index), C.processors(device.index))
+    arch = C.arch(device.index)
+    if base_only and M == 1 and arch >= 80:
+        config, blocks = _one_row(N, K), 1
+    else:
+        config, blocks = _layout(M, N, K, rank_tiles, arch, C.processors(device.index))
     if A is None:
         scale = 0.0  # a layer without an active LoRA has none
         key = (X.dtype, W.data_ptr(), None, None, _address(bias), 0.0, 0)
@@ -670,7 +687,7 @@ def nf4_lora_linear(
             return None
         plan = kept[place] = (key, tensors, launch)
     launch = plan[2]
-    if M <= 2 and launch is not None and not _pays(M, N, K, C.arch(device.index)):
+    if M <= 2 and launch is not None and not base_only and not _pays(M, N, K, arch):
         return None
     if launch is None or not _rows(X, K) or (out is not None and not _writable(out, X, N)):
         STATS["refused"] += 1
@@ -692,6 +709,16 @@ def nf4_lora_linear(
         return None
     STATS["calls"] += 1
     return out
+
+
+def nf4_base_linear(
+    X,
+    W,
+    quant_state,
+    out = None,
+):
+    """X [M, K] @ dequant(W).T for M <= MAX_ROWS, or None; vLLM adds the LoRA, so it decides where it pays."""
+    return nf4_lora_linear(X, W, quant_state, None, None, 0.0, out = out, base_only = True)
 
 
 def _failed(error):
