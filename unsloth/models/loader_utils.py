@@ -3117,12 +3117,22 @@ def _quantized_from(source, original):
         )
 
 
+_16BIT_ORIGINALS = {
+    "danielhanchen/qwen4-35b-a3b-unsloth-bnb-4bit-fp8ngram": "unsloth/Qwen4-35B-A3B",
+    "danielhanchen/qwen4-35b-a3b-unsloth-bnb-4bit": "unsloth/Qwen4-35B-A3B",
+}
+
+
 def get_16bit_model_name(model_name, snapshot = None):
     """Hub id of the 16-bit weights, else the name; `snapshot` is the folder in use, verified in place of the repo."""
     name = get_model_name(model_name, load_in_4bit = False)
-    if not isinstance(name, str) or not name.lower().startswith("unsloth/") or os.path.isdir(name):
+    if not isinstance(name, str) or os.path.isdir(name):
         return name
-    original = _PREQUANTIZED_SUFFIX.sub("", name)
+    original = _16BIT_ORIGINALS.get(name.lower())
+    if original is None:
+        if not name.lower().startswith("unsloth/"):
+            return name
+        original = _PREQUANTIZED_SUFFIX.sub("", name)
     if original == name:
         return name
     try:
@@ -3467,7 +3477,10 @@ def _offline_quantize_to_fp8(
         elif device_map == "auto" and _one_real_cuda_card():
             # "auto" may offload the last layers to the CPU; a split FP8 model cannot be saved.
             load_kwargs["device_map"] = {"": torch.cuda.current_device()}
-        with sync_load_when_quantizing(qconfig, config), to_host as held:
+        from .onthefly_quant import no_expert_packing
+
+        # The copy keeps the experts in 16 bit: a merged save and other settings read them from it.
+        with sync_load_when_quantizing(qconfig, config), to_host as held, no_expert_packing():
             model = auto_model.from_pretrained(
                 model_name,
                 config = config,

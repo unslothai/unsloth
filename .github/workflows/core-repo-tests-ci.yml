@@ -165,6 +165,7 @@ jobs:
               tests/python/test_fused_linear_dpo_compute_loss.py
               tests/python/test_fused_linear_grpo_scorer_parity.py
               tests/python/test_fused_linear_kto_compute_loss.py
+              tests/python/test_kto_rows_shuffled_once.py
               tests/python/test_fused_linear_online_dpo.py
               tests/python/test_fused_linear_trl_routes.py
               tests/python/test_fused_linear_xpo_nash_md.py
@@ -255,6 +256,9 @@ jobs:
               --ignore-glob=tests/test_y*.py
               --ignore-glob=tests/test_layer_major_ga*.py
               --ignore-glob=tests/test_bnb*.py
+              --ignore-glob=tests/test_bl*.py
+              --ignore-glob=tests/test_laz*.py
+              --ignore-glob=tests/test_rl*.py
               --ignore-glob=tests/test_qat*.py
               --ignore-glob=tests/test_fle*.py
               --ignore-glob=tests/test_off*.py
@@ -290,8 +294,6 @@ jobs:
               tests/test_dp*.py
               tests/test_gra*.py
               tests/test_m[!u]*.py
-              tests/test_sh*.py
-              tests/test_to*.py
               tests/test_w*.py
               tests/test_y*.py
               --deselect tests/test_model_registry.py::test_model_registration
@@ -300,12 +302,13 @@ jobs:
               --deselect tests/kaggle/test_studio_tabs.py
               --deselect tests/test_cpu_backend_init.py
               --deselect tests/test_managed_tools_master_root.py
-              --deselect tests/test_torch_config_guard.py
               --deselect tests/test_windows_no_sentencepiece.py
           # Gloo files d/i/m/s/u run here, rest in distributed-cpu-ci.yml; slow go first so light fill other workers.
           - shard: rest-2
             selection: >-
-              tests/test_[iu]*.py
+              tests/test_u*.py
+              tests/test_i[!n]*.py
+              tests/test_in[!t]*.py
               tests/test_d[!p]*.py
               tests/security
               tests/test_s[!h]*.py
@@ -334,14 +337,25 @@ jobs:
             selection: >-
               tests/test_mu*.py
               tests/test_layer_major_ga*.py
-              tests/test_bnb*.py
-              tests/test_qat*.py
               tests/test_fle*.py
               tests/test_off*[!o].py
               tests/test_pef*.py
               tests/test_lor*[!o].py
               tests/test_gc_skip_auto_dist_c*.py
               tests/test_pyt*.py
+          # About a quarter of each of the four above.
+          - shard: rest-5
+            selection: >-
+              tests/test_int*.py
+              tests/test_bl*[!o].py
+              tests/test_bl*[!o]o.py
+              tests/test_laz*.py
+              tests/test_rl*[!o].py
+              tests/test_sh*.py
+              tests/test_to*.py
+              tests/test_bnb*.py
+              tests/test_qat*.py
+              --deselect tests/test_torch_config_guard.py
     steps: &shard_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
