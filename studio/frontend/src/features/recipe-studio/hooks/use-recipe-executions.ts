@@ -81,8 +81,7 @@ type LocalModelSelection = {
   aliases: string[];
   requestedContextLength?: number | null;
   isMlx?: boolean;
-  /** Requested, not effective, budget: the effective one folds in LLAMA_ARG_THINK_BUDGET*,
-   *  which no request can express, so comparing against it would reload forever. */
+  /** Requested budget: the effective one folds in LLAMA_ARG_THINK_BUDGET*, so comparing it would reload forever. */
   reasoningBudget?: number;
   reasoningBudgetMessage?: string;
 };
@@ -232,7 +231,7 @@ function localSelectionMatchesActive(input: {
   );
 }
 
-/** One blob has three spellings and can carry two tags, so a disagreement is put to the server. */
+/** One blob has three spellings and can carry two tags, so the server settles a mismatch. */
 async function localSelectionMatchesResident(input: {
   target: string;
   ggufVariant: string;
@@ -251,7 +250,6 @@ async function localSelectionMatchesResident(input: {
       model_path: input.target,
       // biome-ignore lint/style/useNamingConvention: api schema
       hf_token: null,
-      // Only `resident` is read; these are the /validate defaults.
       // biome-ignore lint/style/useNamingConvention: api schema
       max_seq_length: 0,
       // biome-ignore lint/style/useNamingConvention: api schema
@@ -307,7 +305,6 @@ export async function isLocalModelAlreadyLoaded(
     ) {
       return false;
     }
-    // A recipe asks for default reasoning; both sides are requested values so this cannot loop.
     return (
       (reasoningBudget ?? -1) === (status.requested_reasoning_budget ?? -1) &&
       (reasoningBudgetMessage ?? "") ===
@@ -703,7 +700,7 @@ export function useRecipeExecutions({
 
     resetForRecipe();
 
-    // Seed previewRows from the loaded JSON's run.rows; the rebuilt payload hardcodes 5.
+    // Seed previewRows from the loaded run.rows, since the rebuilt payload hardcodes 5.
     if (
       typeof initialRunRows === "number" &&
       Number.isFinite(initialRunRows) &&
@@ -930,7 +927,6 @@ export function useRecipeExecutions({
         return false;
       }
 
-      // Flip to Runs before validation, which can re-crawl the seed for seconds.
       onExecutionStart?.();
 
       const normalizedRows = sanitizeExecutionRows(rows, kind);
@@ -946,8 +942,7 @@ export function useRecipeExecutions({
         return false;
       }
 
-      // Recipe and Chat share one local backend: this load is a handoff, not a lease, so a later Chat
-      // model swap can still change what the job runs against.
+      // This load is a handoff, not a lease: a later Chat model swap can change the job's model.
       const restorePrevious = await prepareLocalModelForExecution(payload);
       if (restorePrevious === false) {
         return false;

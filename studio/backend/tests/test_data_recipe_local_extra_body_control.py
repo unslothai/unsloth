@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A recipe's extra_body for the loaded local model reaches Studio's own /v1 with a minted workflow key:
-only generation settings pass, never tools, approval, sandbox or provider rerouting."""
+"""Only generation settings pass; never tools, approval, sandbox or provider rerouting."""
 
 import sys
 from types import SimpleNamespace
@@ -84,8 +83,7 @@ def test_generation_settings_still_reach_the_local_model(monkeypatch):
 
 
 def test_provider_less_config_resolving_to_the_local_provider_is_filtered(monkeypatch):
-    # Data Designer routes a config without `provider` to the first provider; when that is the
-    # local one, the request reaches Studio's /v1 with the key minted for the named local config.
+    # A config without provider goes to the first provider, which may be the local one.
     _inject(monkeypatch, {})
     recipe = {
         "model_providers": [{"name": "local", "is_local": True}],

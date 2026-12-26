@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A CUDA 13.5 driver (R630) on Windows on ARM: torch 2.15.0+cu135 passes the installer's driver
-gate, and the llama.cpp arm64 CUDA bundle follows the newest 13.x minor the driver can run."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -72,7 +69,7 @@ def _assets(*names):
 )
 def test_arm64_bundle_follows_the_driver_minor(driver, names, expected):
     assets = _assets(*(f"llama-b9999-bin-win-cuda-{v}-arm64.zip" for v in names))
-    # An x64 bundle of a newer minor must not leak into the arm64 answer.
+    # A newer x64 bundle must not leak into the arm64 answer.
     assets.update(_assets("llama-b9999-bin-win-cuda-13.9-x64.zip"))
     assert LLAMA._published_windows_cuda_runtime(assets, 13, driver, "arm64") == expected
 
@@ -137,5 +134,5 @@ def test_install_ps1_reads_the_r630_banner_as_cuda_13_5():
     )
     out = _ps_kv(script)
     assert out["VERSION"] == "13.5"
-    # The download.pytorch.org probe leaf; the win_arm64 torch itself comes from the NVIDIA indexes.
+    # cu130 is the download.pytorch.org probe leaf; win_arm64 torch comes from NVIDIA.
     assert out["LEAF"] == "cu130"

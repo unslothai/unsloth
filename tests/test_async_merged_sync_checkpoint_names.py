@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""AsyncGRPO / AsyncDistillation merged refits of a model transformers 5 renamed at load (Mixtral's experts):
-the stream and the manifest the vLLM server sizes its buffers from carry the checkpoint's names and shapes."""
 
 import copy
 import os

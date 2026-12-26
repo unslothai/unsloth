@@ -612,9 +612,7 @@ export function ChatProvidersSettings({
     (!editingProviderId || editingBackendProviderType === "custom");
   const showCustomReasoning =
     isCustomReasoningConnection && apiType === "chat_completions";
-  // Unsloth runs Search, Tools, MCP and RAG on this machine for any provider advertising the
-  // capability, with no extra opt-in. Say so where the connection is created: tool results
-  // also travel back to the provider as the next turn's input.
+  // Warn here: capable providers get local tools with no opt-in, and results go back to the provider.
   const runsStudioToolsLocally =
     !decisionsOnly &&
     providerModelSupportsStudioTools(
@@ -1998,8 +1996,7 @@ export function ChatProvidersSettings({
       toast.info("This provider is shared by the owner. Only they can change it.");
       return;
     }
-    // Switching connections retires an in-flight catalog request, including on the branches
-    // below that never reach applyCodexSubscriptionModels.
+    // Retire any in-flight catalog request, even on branches that never fetch.
     codexCatalogRequestRef.current += 1;
     setModelsLoading(false);
     setEditingProviderId(provider.id);
@@ -2049,8 +2046,7 @@ export function ChatProvidersSettings({
         ? (normalizeCustomReasoningConfig(provider.reasoningConfig) ?? null)
         : null,
     );
-    // Seeded at the floor: parseMaxOutputTokens throws below it, so a row stored under one would
-    // fail every unrelated edit. The resolver already reads it as the floor.
+    // Clamp to the floor, or parseMaxOutputTokens throws on unrelated edits.
     setMaxOutputTokensDraft(
       provider.maxOutputTokens == null
         ? ""
@@ -3404,8 +3400,6 @@ export function ChatProvidersSettings({
               authStatus={editingProvider?.authStatus}
               ensureProvider={ensureCodexProvider}
               onChanged={async () => {
-                // Take a fresh generation: sharing one let an in-flight catalog request clear
-                // the loading flag and re-enable Save mid-sync.
                 const request = ++codexCatalogRequestRef.current;
                 const changedProviderId = editingProviderId;
                 // Save is gated on this, so nothing is saved before the plan's list is read.

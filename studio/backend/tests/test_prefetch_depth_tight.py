@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A memory-tight streamed video request prefetches one group ahead; every other request keeps the built depth."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -43,7 +41,6 @@ def _pipe(pf):
     return SimpleNamespace(transformer = dit)
 
 
-# The G4 measurement: a 6 GiB ballast leaves ~5.2 GiB; the admission need with one group ahead is ~5.8 GiB.
 def test_tight_budget_picks_one():
     assert (
         P.tight_prefetch_depth(available_mib = 5300, required_mib = 5000, largest_group_mib = BLOCK) == 1
@@ -54,7 +51,6 @@ def test_roomy_budget_keeps_two():
     assert (
         P.tight_prefetch_depth(available_mib = 7200, required_mib = 5800, largest_group_mib = BLOCK) == 2
     )
-    # exactly one more group fits
     assert (
         P.tight_prefetch_depth(
             available_mib = 5000 + BLOCK, required_mib = 5000, largest_group_mib = BLOCK
@@ -64,7 +60,6 @@ def test_roomy_budget_keeps_two():
 
 
 def test_short_even_at_one_still_picks_one():
-    # the admission guard refuses this request; the prefetcher must not ask for more than one ahead meanwhile
     assert (
         P.tight_prefetch_depth(available_mib = 4000, required_mib = 5800, largest_group_mib = BLOCK) == 1
     )
@@ -105,10 +100,10 @@ def test_set_depth_shrinks_window_and_restores():
     built = pf.window
     assert P.set_request_prefetch_depth([pf], 1) == 1
     assert pf.depth == 1 and pf.window == built - BLOCK * MIB
-    assert P.set_request_prefetch_depth([pf], 1) == 0  # unchanged
+    assert P.set_request_prefetch_depth([pf], 1) == 0
     assert P.set_request_prefetch_depth([pf], 2) == 1
     assert pf.depth == 2 and pf.window == built
-    P.set_request_prefetch_depth([pf], 5)  # never deeper than built
+    P.set_request_prefetch_depth([pf], 5)
     assert pf.depth == 2 and pf.window == built
 
 
@@ -164,7 +159,6 @@ def test_video_request_without_a_prefetcher_is_a_no_op():
 
 
 def test_measured_peak_can_admit_depth_two():
-    # a recorded peak far below the priced headroom leaves room for the second group ahead
     pf = _prefetcher()
     got = V.apply_request_prefetch_depth(
         _pipe(pf), available_mib = 5300, floor_mib = 3300, denoise_mib = 2600, measured_extra_mib = 400
@@ -198,7 +192,7 @@ def test_a_ring_built_after_a_tight_request_is_sized_for_the_built_depth(monkeyp
     P.set_request_prefetch_depth([pf], 1)
     assert pf.depth == 1
     pf.enable_slots()
-    # the ring runs the built depth: requests never resize a ring, so a depth-1 ring would pin every later one at 1
+    # Requests never resize a slot ring, so a depth-1 ring would pin every later request at 1.
     assert pf.depth == 2 and pf.window == built
     assert len(set(pf.slot_of.values())) == pf.depth + 1
     P.set_request_prefetch_depth([pf], 2)
@@ -215,7 +209,6 @@ def _event_prefetcher(
     nbytes = 10,
     depth = 2,
 ):
-    """A CPU GroupPrefetcher whose copies record events; every wait (compute stream or release) is logged."""
     groups = [_Group(n) for n in names]
     pf = P.GroupPrefetcher.__new__(P.GroupPrefetcher)
     pf.module, pf.device, pf.depth, pf.groups = None, torch.device("cpu"), depth, groups
@@ -271,23 +264,20 @@ def _forward(pf, groups):
 def test_shrinking_with_carried_groups_in_flight_waits_every_copy(monkeypatch):
     monkeypatch.setattr(P, "cross_forward_enabled", lambda: True)
     pf, groups, issued, waited = _event_prefetcher("abcdef", depth = 2)
-    _forward(pf, groups)  # records the order
+    _forward(pf, groups)
     pf.armed = True
     _forward(pf, groups)
-    assert len(pf.carried) == 2  # the next forward's first two groups are already copied
-    # a memory-tight request lands with both carried copies in flight
+    assert len(pf.carried) == 2
     assert P.set_request_prefetch_depth([pf], 1) == 1
     pf.peak_inflight_bytes = pf.inflight_bytes
     for _ in range(2):
         _forward(pf, groups)
         # running group plus one ahead: what the placement floor prices
         assert pf.peak_inflight_bytes <= 2 * max(pf.nbytes.values())
-    pf.armed = False  # the render's last forward carries nothing out
+    pf.armed = False
     _forward(pf, groups)
     assert pf.inflight_bytes == 0 and not pf.ready and not pf.carried
-    assert set(map(id, waited)) >= set(
-        map(id, issued)
-    )  # every queued copy was waited on before its group ran or left
+    assert set(map(id, waited)) >= set(map(id, issued))
     assert pf.peak_inflight_bytes <= 2 * max(pf.nbytes.values())
 
 

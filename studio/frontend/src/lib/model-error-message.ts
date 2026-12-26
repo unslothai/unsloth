@@ -3,7 +3,7 @@
 
 export const MODEL_ERROR_SUMMARY_LIMIT = 240;
 
-// Labels the backend's _with_startup_diagnostics appends after the human-readable message.
+// Match _with_startup_diagnostics labels.
 const DIAGNOSTICS_BOUNDARY = /\r?\n\r?\n(?:llama-server output:|Full log: )/;
 const NEWLINE = /\r?\n/;
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Multi-GPU System tab must show system-wide VRAM on ROCm, since torch readings are process-local."""
-
 from __future__ import annotations
 
 import importlib
@@ -42,7 +40,7 @@ import pytest
 
 import utils.hardware.hardware as hw  # noqa: E402
 
-# The DRM/KFD readers are Linux-only, and the fake sysfs tree needs PCI names Windows forbids.
+# The fake sysfs tree needs PCI names Windows forbids.
 linux_only = pytest.mark.skipif(
     not sys.platform.startswith("linux"),
     reason = "covers Linux-only DRM/KFD sysfs parsing driven by a fake /sys tree",
@@ -72,7 +70,7 @@ def _device(
 
 
 def _fake_drm(tmp_path, monkeypatch, cards):
-    """The fake drm tree returns cards reversed, so the PCI-address sort is what puts them in order."""
+    """Cards come back reversed, so only the PCI-address sort orders them."""
     drivers = tmp_path / "drivers"
     card_paths = []
     for card_no, bdf, driver, vram in cards:
@@ -144,7 +142,7 @@ _NVIDIA = 4318  # 0x10DE; the open kernel module also registers KFD nodes
 
 
 def _fake_kfd(tmp_path, monkeypatch, nodes):
-    """Fake KFD nodes come back out of order, so the test fails unless the node sort is applied."""
+    """Nodes come back out of order, so the test needs the node sort."""
     node_paths = []
     for node_id, simd_count, location_id, domain, vendor_id in nodes:
         d = tmp_path / "kfd" / str(node_id)
@@ -163,7 +161,6 @@ def _fake_kfd(tmp_path, monkeypatch, nodes):
 
 @linux_only
 def test_kfd_lists_gpu_nodes_in_device_order(monkeypatch, tmp_path):
-    # The CPU node (simd_count 0) takes no ordinal; GPU nodes in node-id order are HIP's order.
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
     _fake_kfd(
         tmp_path,
@@ -186,7 +183,6 @@ def test_kfd_decodes_domain_device_and_function(monkeypatch, tmp_path):
 
 @linux_only
 def test_kfd_skips_non_amd_gpu_nodes(monkeypatch, tmp_path):
-    # An NVIDIA KFD node is not a HIP device and must not take an ordinal.
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
     _fake_kfd(
         tmp_path,
@@ -203,7 +199,6 @@ def test_kfd_skips_non_amd_gpu_nodes(monkeypatch, tmp_path):
 
 @linux_only
 def test_kfd_fails_closed_when_a_gpu_has_no_location(monkeypatch, tmp_path):
-    # Dropping an unplaceable AMD GPU shifts later ordinals; fail closed for the whole map.
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
     _fake_kfd(
         tmp_path,
@@ -233,7 +228,7 @@ def test_kfd_fails_closed_when_a_node_is_unreadable(monkeypatch, tmp_path):
 
 @linux_only
 def test_kfd_fails_closed_when_a_node_does_not_decode(monkeypatch, tmp_path):
-    # UnicodeDecodeError is a ValueError, so it slips past `except OSError`.
+    # UnicodeDecodeError is a ValueError, so `except OSError` misses it.
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
     paths = _fake_kfd(
         tmp_path,
@@ -253,7 +248,6 @@ def test_kfd_absent_yields_no_device_order(monkeypatch):
 
 
 def _patch_pci_map(monkeypatch, bdfs):
-    """Declare the ROCm device order by PCI address (index N is device N) and clear the visibility masks."""
     for var in (
         "HIP_VISIBLE_DEVICES",
         "ROCR_VISIBLE_DEVICES",
@@ -265,12 +259,11 @@ def _patch_pci_map(monkeypatch, bdfs):
 
 
 def _pci(n):
-    """A distinct, well-formed PCI address for card n."""
     return f"0000:{n:02x}:00.0"
 
 
 def test_overlay_windows_is_noop_keeps_torch(monkeypatch):
-    # Windows is intentionally not overlaid (perf counters can't map to ROCm ordinals): keep torch.
+    # Windows perf counters can't map to ROCm ordinals, so keep torch.
     monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
     monkeypatch.setattr(
         hw,
@@ -321,7 +314,7 @@ def test_overlay_linux_skips_unified_memory_card(monkeypatch):
 
 
 def test_overlay_linux_skips_partitioned_device(monkeypatch):
-    # Partitioned MI300: the whole-card sysfs total dwarfs the partition, so the overlay must not overwrite it.
+    # Partitioned MI300: the whole-card sysfs total dwarfs the partition.
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
     monkeypatch.setattr(hw, "_rocm_linux_sysfs_vram_by_pci_gb", lambda: {_pci(0): (40.0, 192.0)})
     devices = [_device(0, used = 1.0, total = 24.0)]
@@ -343,7 +336,6 @@ def test_overlay_linux_out_of_range_index_untouched(monkeypatch):
 
 
 def test_overlay_ignores_adapters_rocm_cannot_enumerate(monkeypatch):
-    # A HIP-unenumerable adapter has no KFD node, so device 0 maps to the supported GPU.
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
     monkeypatch.setattr(
         hw,
@@ -372,7 +364,7 @@ def test_overlay_skips_masked_subsets(monkeypatch):
 
 
 def test_overlay_skips_device_cgroup_filtered_container(monkeypatch):
-    # Cgroup-filtered containers have no env var; the torch count mismatch skips the overlay.
+    # Cgroup filtering sets no env var; the torch count mismatch must skip the overlay.
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
     _patch_pci_map(monkeypatch, [_pci(0), _pci(1), _pci(2), _pci(3)])
     monkeypatch.setattr(
@@ -430,7 +422,7 @@ def test_visible_utilization_rocm_fallback_overlays(monkeypatch):
             {"index": 1, "visible_ordinal": 1, "used_gb": 0.01, "total_gb": 8.0},
         ],
     )
-    # Names come from torch's device list, which on this host would be its real cards; CI has no torch.
+    # Torch's device list would name the host's real cards; CI has no torch.
     monkeypatch.setattr(hw, "_torch_get_device_inventory", lambda ids: [])
     overlaid = []
     monkeypatch.setattr(
@@ -510,7 +502,7 @@ def test_any_visibility_mask_is_detected(monkeypatch):
 
 
 def test_overlay_skips_under_gpu_device_ordinal(monkeypatch):
-    # GPU_DEVICE_ORDINAL=1 surfaces GPU 1 as torch ordinal 0, so index 0 is not GPU 0; overlay must not run.
+    # GPU_DEVICE_ORDINAL remaps torch ordinals, so index 0 may not be GPU 0.
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
     _patch_pci_map(monkeypatch, [_pci(0)])
     monkeypatch.setenv("GPU_DEVICE_ORDINAL", "1")
