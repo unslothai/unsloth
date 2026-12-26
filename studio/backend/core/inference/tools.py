@@ -177,7 +177,7 @@ from pathlib import Path
 from utils.paths.storage_roots import RetiredAccountError, ensure_dir, shared_tmp_root, tmp_root
 
 from . import os_sandbox
-from .science_packages import add_what_code_imports
+from .science_packages import add_what_a_run_lacked, add_what_code_imports
 
 from loggers import get_logger
 
@@ -26544,6 +26544,8 @@ def _python_exec(
             result = f"Exit code {proc.returncode}:\n{result}"
         # Detect on full output: truncation may hide it.
         hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
+        if proc.returncode != 0:
+            hint += add_what_a_run_lacked(result, cancel_event)
         # Before the fit: defusing inserts characters, growing the result after measurement.
         result = _defuse_sentinels(result)
         result = (
@@ -26877,6 +26879,8 @@ def _bash_exec(
         if proc.returncode != 0:
             result = f"Exit code {proc.returncode}:\n{result}"
         hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
+        if proc.returncode != 0:
+            hint += add_what_a_run_lacked(result, cancel_event)
         result = _defuse_sentinels(result)
         result = (
             _truncate(

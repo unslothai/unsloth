@@ -117,6 +117,9 @@ if sys.platform == "win32":
     from utils.mcp_without_pywin32 import let_mcp_run_without_pywin32
 
     let_mcp_run_without_pywin32()
+else:
+    from utils.subprocess_compat import run_without_science_packages
+    run_without_science_packages()
 
 _SYSTEM_GPU_CACHE_TTL_SECONDS = 10.0
 _system_gpu_cache_lock = threading.Lock()

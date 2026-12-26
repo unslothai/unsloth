@@ -530,6 +530,10 @@ def _run_security_gates(
             )
             return False
 
+    from core.inference import science_packages
+
+    status = lambda message: _send_response(resp_queue, {"type": "status", "message": message})
+    refusal = None
     # Block CRITICAL/HIGH auto_map code unless pinned-approved; adapter + base share one fingerprint.
     if trust_remote_code:
         from utils.security import evaluate_remote_code_consent_for_targets
@@ -554,19 +558,13 @@ def _run_security_gates(
                 },
             )
             return False
-        from core.inference.science_packages import add_what_model_code_imports
-
-        refusal = add_what_model_code_imports(_rc)
-        if refusal:
-            _send_response(
-                resp_queue,
-                {
-                    "type": "loaded",
-                    "success": False,
-                    "message": refusal,
-                },
-            )
-            return False
+        refusal = science_packages.add_what_model_code_imports(_rc, status)
+    refusal = refusal or science_packages.add_what_model_types_import(
+        scoped_targets, hf_token, status
+    )
+    if refusal:
+        _send_response(resp_queue, {"type": "loaded", "success": False, "message": refusal})
+        return False
 
     return True
 
