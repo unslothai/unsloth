@@ -1,8 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Guards install.sh's shell-rc PATH append (POSIX and fish arms): an unwritable rc must warn,
-# print the manual line and return 0 under `set -e`, written as ONE redirect.
+# An unwritable rc must warn, print the manual line and return 0 under set -e.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

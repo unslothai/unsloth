@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A model split over GPUs (device_map) hands each decoder layer its own card's cos / sin tables.
-
-Before, every layer on a second card received the first card's tables and accelerate's hook copied
-them across on each call (forward and checkpoint recompute). The rotary cache already builds one
-table per card, so `_split_layer_rope_tables` picks that one instead, built once per card per forward.
-"""
+"""On a split model, each decoder layer must get its own card's cos / sin tables."""
 
 import os
 import subprocess
@@ -66,7 +61,7 @@ def test_split_layers_get_their_card_table_once():
     assert out[0] is BASE and out[1] is BASE
     assert out[2] is out[3] and float(out[2][0][0, 0]) == 1.0
     assert float(out[4][0][0, 0]) == 2.0
-    # One build per extra card, not one per layer, with the same row count as the first card's.
+    # One build per extra card, not one per layer.
     assert model.rotary_emb.calls == [(8, 1), (8, 2)]
 
 
@@ -79,7 +74,7 @@ def test_secondary_card_cache_is_refreshed_before_reading():
 
 
 def test_short_packed_tables_get_the_same_padding():
-    # rope_len < rows (packed positions restart): the first card's tables are padded to rows.
+    # rope_len < rows: packed positions restart.
     model = _model("cuda:0", "cuda:1", rows = 4)
     out = _split_layer_rope_tables(model, CUDA0, BASE, 4, 8)
     cos, sin = out[1]
@@ -104,7 +99,6 @@ def test_layers_without_a_published_device_use_the_tables_of_the_hidden_states()
 
 
 def test_cpu_or_block_swap_layers_fall_back():
-    # A CPU layer (offload) keeps the old behaviour: accelerate moves the tables as before.
     model = _model("cuda:0", "cpu")
     assert _split_layer_rope_tables(model, CUDA0, BASE, 8, 8) == [BASE, BASE]
     swapped = _model("cuda:0", "cuda:1")
@@ -197,7 +191,7 @@ GROW_SCRIPT = textwrap.dedent(
 )
 
 
-# has_real_cuda(): the zoo CUDA spoof patches torch.cuda.is_available() True on CPU runners.
+# The zoo CUDA spoof makes torch.cuda.is_available() True on CPU runners.
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 def test_split_model_copies_no_rope_table(tmp_path):
     count = subprocess.run(
@@ -242,6 +236,5 @@ def test_split_model_far_positions_after_a_short_forward(tmp_path):
 
     line = [l for l in proc.stdout.splitlines() if l.startswith("RESULT ")][-1]
     res = json.loads(line[len("RESULT ") :])
-    # The second card's table covers the rows the far positions index, and matches card 0's output.
     assert res["rows"][1] >= 40024 and res["rows"][1] == res["rows"][0]
     assert res["same"]

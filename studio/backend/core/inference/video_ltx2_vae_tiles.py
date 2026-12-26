@@ -45,6 +45,8 @@ CHUNK_WORKSPACE_FRAMES = 12
 # Coefficients already sit ~5% over measured peaks; an OOM still retries in stock-size tiles.
 _MARGIN = 1.05
 _MARGIN_BYTES = 512 * 2**20
+# Smallest batch x frames x tile latents that ran out of Metal memory: that size and larger are not tried again.
+MPS_OOM_ATTR = "_unsloth_ltx2_mps_oom_work"
 # Request admission prices the decode from measured peaks (MiB above the weights, per output frame x latent pixel):
 # stock 0.1024 on the LTX-2.5 VAE (L4, 1280x704x121 at 16x16 and 16x19 tiles, the same on both); fused as the tile
 # planner above (0.071 measured). Plus the live clip buffer the tile path keeps (fp32 when budgeted, else the decoder
@@ -268,6 +270,13 @@ def _plan(
     device = getattr(z, "device", None)
     if free is None:
         free = _free_bytes(device)
+        if free is not None and _is_mps(device):
+            plan = _plan_shape(vae, batch, latent_frames, height, width, free, device = device)
+            if plan == ((height, width), True):
+                return plan
+            from .video_vae_untiled import flushed_mps_free_bytes
+
+            free = flushed_mps_free_bytes(device)
     return _plan_shape(vae, batch, latent_frames, height, width, free, device = device)
 
 
@@ -346,6 +355,18 @@ def _band_accum_and_handoff(
     return band, max(handoff, final)
 
 
+def _is_mps(device: Any) -> bool:
+    return str(getattr(device, "type", device) or "").split(":", 1)[0] == "mps"
+
+
+def _device_margins(device: Any) -> tuple[float, int]:
+    if not _is_mps(device):
+        return _MARGIN, _MARGIN_BYTES
+    # Metal convolutions hold workspace outside torch's allocator: the margins measured for the Wan decode.
+    from .video_vae_seamfree_tiles import _MPS_MARGIN_BYTES, _mps_margin
+    return _mps_margin(), _MPS_MARGIN_BYTES
+
+
 def _plan_shape(
     vae: Any,
     batch: int,
@@ -359,6 +380,7 @@ def _plan_shape(
     frames = output_frames(vae, latent_frames)
     ratio = int(vae.spatial_compression_ratio)
     allow_single = _untiled_allowed()
+    floor = (min(MIN_TILE_LATENTS, height), min(MIN_TILE_LATENTS, width))
     if free is None:
         return choose_tiles(height, width, lambda th, tw: False, allow_single), False
     itemsize = _itemsize(vae)
@@ -366,10 +388,14 @@ def _plan_shape(
     chunked = fused and frame_chunked(vae)
     accum = 4 * batch * 3 * frames * height * ratio * width * ratio
     banded = _banded_price(vae, batch, latent_frames, height, width, ratio, itemsize, device)
+    margin, margin_bytes = _device_margins(device)
+    oom_work = getattr(vae, MPS_OOM_ATTR, float("inf"))
 
     def fits(th: int, tw: int) -> bool:
+        if (th, tw) != floor and max(1, batch) * frames * th * tw >= oom_work:
+            return False
         split = chunked and _final_stage_chunks(vae, batch, frames, th, tw)
-        need = tile_bytes(frames, th, tw, batch, itemsize, fused, split) * _MARGIN + _MARGIN_BYTES
+        need = tile_bytes(frames, th, tw, batch, itemsize, fused, split) * margin + margin_bytes
         if th == height and tw == width:
             return need <= free
         if banded:
@@ -380,7 +406,7 @@ def _plan_shape(
         return need + accum <= free
 
     tile = choose_tiles(height, width, fits, allow_single)
-    if banded and tile == (min(MIN_TILE_LATENTS, height), min(MIN_TILE_LATENTS, width)):
+    if banded and tile == floor:
         # Bands reach no wider tile: re-plan as full-clip (measured 1.5% faster than fp32 bands at the floor tile).
         banded = False
         tile = choose_tiles(height, width, fits, allow_single)
@@ -681,7 +707,7 @@ def _decode_tiles(
                     and not _thread_compiling()
                     and os.environ.get(DEFER_COLUMNS_ENV, "").strip() != "0"
                     and not torch.is_grad_enabled()
-                    and tile.device.type in ("cpu", "cuda")
+                    and tile.device.type in ("cpu", "cuda", "mps")
                     and dtype in (torch.float16, torch.bfloat16)
                     and len(ws) * tw * 5 <= width * 8
                     and tile.shape[2] >= 17
@@ -691,7 +717,7 @@ def _decode_tiles(
                 strips = (
                     fp32_accum
                     and len(hs) > 1
-                    and tile.device.type in ("cpu", "cuda")
+                    and tile.device.type in ("cpu", "cuda", "mps")
                     and dtype in (torch.bfloat16, torch.float16)
                     and not _thread_compiling()
                     and os.environ.get(DEVICE_STRIPS_ENV, "").strip() != "0"
@@ -791,6 +817,9 @@ def tiled_decode(
         import torch
 
         stats["oom_fallback"] += 1
+        if _is_mps(getattr(z, "device", None)):
+            work = max(1, int(z.shape[0])) * output_frames(vae, int(z.shape[2])) * th * tw
+            vae.__dict__[MPS_OOM_ATTR] = min(work, vae.__dict__.get(MPS_OOM_ATTR, work))
         clear_partial_decode(vae, z)
         torch.cuda.empty_cache()
         th, tw = floor
@@ -854,4 +883,5 @@ def uninstall(vae: Any) -> None:
         vae.tiled_decode = own
     vae.__dict__.pop("_unsloth_last_decode_tile", None)
     vae.__dict__.pop(_WEIGHTS_ATTR, None)
+    vae.__dict__.pop(MPS_OOM_ATTR, None)
     vae._unsloth_wide_tiles = False

@@ -12,6 +12,7 @@ import contextlib
 import contextvars
 import copy
 import dataclasses
+import functools
 import math
 import os
 import queue
@@ -4074,6 +4075,9 @@ def _copy_module(module: Any, device: Any) -> Any:
         keep.append(buffer)
     from .diffusion_flux_convrot_fused import is_replica_record as f3_qkv_record
     from .diffusion_flux_convrot_fused import rebuild_replica as f3_qkv_rebuild
+    from .diffusion_int8_lora_columns import before_replica_rebuild as lora_columns_before
+    from .diffusion_int8_lora_columns import is_replica_record as lora_columns_record
+    from .diffusion_int8_lora_columns import rebuild_replica as lora_columns_rebuild
     from .diffusion_moss_fused import is_replica_record as moss_qkv_record
     from .diffusion_moss_fused import rebuild_replica as moss_qkv_rebuild
     from .diffusion_qwenimage21_dense_fused import is_replica_record, rebuild_replica
@@ -4089,6 +4093,7 @@ def _copy_module(module: Any, device: Any) -> Any:
                 or key in _SOURCE_ONLY_ATTRS
                 or is_replica_record(key, value)
                 or f3_qkv_record(key, value)
+                or lora_columns_record(key, value)
                 or moss_qkv_record(key, value)
                 or zimage_qkv_record(key, value)
             ):
@@ -4135,6 +4140,7 @@ def _copy_module(module: Any, device: Any) -> Any:
     param = copied = new = buffer = (
         None  # the copy loop's last parameter, still referenced by these names
     )
+    lora_columns_before(module, replica)
     try:
         rebuild_replica(module, replica)
     except Exception:  # noqa: BLE001 - the replica keeps the stock projections
@@ -4143,7 +4149,8 @@ def _copy_module(module: Any, device: Any) -> Any:
         f3_qkv_rebuild(module, replica)
     except Exception:  # noqa: BLE001 - the replica runs three GEMMs
         pass
-    for rebuild in (moss_qkv_rebuild, zimage_qkv_rebuild):
+    # the LoRA columns last: they widen the weights the others merged
+    for rebuild in (moss_qkv_rebuild, zimage_qkv_rebuild, lora_columns_rebuild):
         try:
             rebuild(module, replica)
         except Exception:  # noqa: BLE001 - the replica runs three GEMMs
@@ -6555,6 +6562,34 @@ def flux3_split_room(pipe: Any, steps: int, kwargs: dict):
 
 
 @contextlib.contextmanager
+def _flux2_encodes_alone(pipe: Any):
+    """Two prompts encoded in one batch round differently from one: each picture of a FLUX.2 pair gets the encoding of
+    its own single render, so its seed gives the same picture again."""
+    encode = getattr(pipe, "encode_prompt", None)
+    if not type(pipe).__name__.startswith("Flux2Klein") or not callable(encode):
+        yield
+        return
+
+    @functools.wraps(encode)
+    def encode_prompt(*args: Any, **kwargs: Any) -> Any:
+        prompts = kwargs.get("prompt")
+        if type(prompts) is not list or len(prompts) < 2 or kwargs.get("prompt_embeds") is not None:
+            return encode(*args, **kwargs)
+        rows = [encode(*args, **{**kwargs, "prompt": prompt}) for prompt in prompts]
+        return tuple(_torch().cat(parts) for parts in zip(*rows))
+
+    had_own = "encode_prompt" in pipe.__dict__
+    pipe.encode_prompt = encode_prompt
+    try:
+        yield
+    finally:
+        if had_own:
+            pipe.encode_prompt = encode
+        else:
+            del pipe.encode_prompt
+
+
+@contextlib.contextmanager
 def flux3_rows_pair_render(pipe: Any, paired: bool):
     """Around one pipeline call: ``paired`` = its two rows are two single renders (a FLUX.3 or FLUX.2 pair), so the
     router splits them one per card from the first step, and runs them one by one on the source if it cannot."""
@@ -6567,7 +6602,8 @@ def flux3_rows_pair_render(pipe: Any, paired: bool):
         return
     router.rows_paired = True
     try:
-        yield
+        with _flux2_encodes_alone(pipe):
+            yield
     finally:
         router.rows_paired = False
 
@@ -7034,6 +7070,11 @@ def mirror_cfg_replica_adapter_scales(pipe: Any, logger: Any = None) -> bool:
     router.warm_primary.clear()
     router.warm_replica.clear()
     router.stats["adapter_scale_mirrors"] = router.stats.get("adapter_scale_mirrors", 0) + 1
+    try:
+        from .diffusion_int8_lora_columns import refit
+        refit(router.replica)  # its own columns, made for the old strength
+    except Exception:  # noqa: BLE001 - half written: drop the replica
+        return False
     if logger is not None:
         logger.info(
             "diffusion.multigpu: CFG-parallel replica kept; LoRA scales mirrored onto it (%d layers)",

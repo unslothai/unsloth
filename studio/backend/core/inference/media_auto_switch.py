@@ -355,7 +355,7 @@ async def _gated_start_load(
             # Ranked once: the check below and the load it starts both use this card.
             planned = media_locality.pin_planned_gpu_ordinal(
                 await bounded(
-                    asyncio.to_thread(media_locality.plan_gpu_ordinal),
+                    asyncio.to_thread(media_locality.plan_gpu_ordinal, owner, pick),
                     deadline,
                     kind = kind,
                     openai_errors = openai_errors,

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fast mode is sent only to Opus 4.6 and 4.7, and a streamed refusal surfaces a notice first."""
-
 import asyncio
 import json
 from types import SimpleNamespace
@@ -57,7 +55,6 @@ def _capture(
     sse: bytes = b"",
     **kwargs,
 ) -> tuple[dict, list[str]]:
-    """Install a MockTransport, drive one streamed call; return body+lines."""
     captured: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:

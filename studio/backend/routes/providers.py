@@ -1696,7 +1696,7 @@ async def _list_model_capabilities(payload: ProviderModelsRequest, via_api_key: 
         timeout = 15.0,
     )
     try:
-        if payload.provider_type == "llama_cpp":
+        if payload.provider_type in ("llama_cpp", "vllm", "unsloth_studio"):
             return await client.served_model_capabilities()
         models = await client.list_models()
     except Exception as exc:
@@ -1710,7 +1710,8 @@ async def _list_model_capabilities(payload: ProviderModelsRequest, via_api_key: 
     finally:
         await client.close()
     capabilities = provider_model_capabilities(payload.provider_type, models)
-    if capabilities:
+    # A self-hosted server can restart with other levels, so a Custom answer is not kept.
+    if capabilities and payload.provider_type != "custom":
         now = time.monotonic()
         for key in [
             key

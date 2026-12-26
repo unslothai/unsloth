@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One-time warning for low-rank LoRA with lora_alpha == r, and its call sites in get_peft_model."""
-
 import ast
 import importlib.util
 import pathlib
@@ -47,7 +45,7 @@ def test_warns_for_low_rank_alpha_equal_r(r, lora_alpha):
 @pytest.mark.parametrize(
     "r, lora_alpha, use_rslora",
     [
-        (16, 16, False),  # the default: rank above the threshold
+        (16, 16, False),  # Default: rank above the threshold.
         (64, 64, False),
         (1, 32, False),  # fixed alpha: scale 32
         (8, 32, False),
@@ -105,5 +103,4 @@ def test_get_peft_model_calls_warning_without_changing_defaults(relative_path, c
     calls, defaults = _get_peft_model_calls(relative_path, class_name)
     assert len(calls) == 1
     assert [ast.unparse(a) for a in calls[0].args] == ["r", "lora_alpha", "use_rslora"]
-    # Defaults stay r = 16, lora_alpha = 16, use_rslora = False: the default config never warns.
     assert (defaults["r"], defaults["lora_alpha"], defaults["use_rslora"]) == (16, 16, False)

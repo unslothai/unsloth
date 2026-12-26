@@ -171,7 +171,10 @@ export function PreferenceSection(): ReactElement | null {
               })
             }
           >
-            <SelectTrigger className="w-48" data-testid="preference-loss-type">
+            <SelectTrigger
+              className="w-fit min-w-48 max-w-full"
+              data-testid="preference-loss-type"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

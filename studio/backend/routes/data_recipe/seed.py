@@ -15,12 +15,13 @@ import json
 import os
 import re
 import shutil
+import threading
 from itertools import islice
 from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import uuid4
 
-from anyio import CancelScope, CapacityLimiter, Lock as _AnyioLock, to_process, to_thread
+from anyio import CancelScope, CapacityLimiter, Lock as _AnyioLock, to_thread
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File as FastAPIFile, Form
 
 from auth.authentication import allow_ambient_hf_token
@@ -36,6 +37,7 @@ from hub.services.datasets.local_options import (
 from hub.utils.dataset_cache import refuse_unauthorized_dataset_preview
 from hub.utils.hf_tokens import HfTokenArg, hf_token_arg
 from loggers import get_logger
+from utils.code_integrity import refused_library_message
 from utils.paths.lazy import LazyPath
 from utils.paths import ensure_dir, seed_uploads_root, unstructured_uploads_root
 from utils.utils import log_and_http_error
@@ -932,7 +934,8 @@ def _read_preview_rows_from_local_file(path: Path, preview_size: int) -> list[di
         raise log_and_http_error(
             exc,
             500,
-            "seed inspect dependencies unavailable",
+            refused_library_message(exc, "The seed preview")
+            or "seed inspect dependencies unavailable",
             event = "data_recipe.seed.dependencies_unavailable",
             log = logger,
         ) from exc
@@ -1110,7 +1113,8 @@ def inspect_seed_dataset(
         raise log_and_http_error(
             exc,
             500,
-            "seed inspect dependencies unavailable",
+            refused_library_message(exc, "The seed preview")
+            or "seed inspect dependencies unavailable",
             event = "data_recipe.seed.dependencies_unavailable",
             log = logger,
         ) from exc
@@ -1226,12 +1230,7 @@ async def _extract_text_from_file_async(file_path: Path, ext: str) -> str:
     if ext in _MUPDF_EBOOK_EXTS:
         from core.rag import parsers
 
-        raw = await to_process.run_sync(
-            parsers.mupdf_document_text,
-            str(file_path),
-            cancellable = True,
-            limiter = _pdf_extraction_limiter,
-        )
+        raw = await _with_pdf_reader(parsers.mupdf_document_text, str(file_path))
         chunking = _chunking()
         return chunking.normalize_unstructured_text(raw) if chunking is not None else raw
     if ext != ".pdf":
@@ -1241,14 +1240,8 @@ async def _extract_text_from_file_async(file_path: Path, ext: str) -> str:
         )
     from core.rag import config, pdf_ocr
 
-    # MuPDF is not thread-safe; each worker owns its document and OCR state.
-    raw = await to_process.run_sync(
-        pdf_ocr.extract_text,
-        str(file_path),
-        config.OCR_SCANNED,
-        config.OCR_MAX_PAGES,
-        cancellable = True,
-        limiter = _pdf_extraction_limiter,
+    raw = await _with_pdf_reader(
+        pdf_ocr.extract_text, str(file_path), config.OCR_SCANNED, config.OCR_MAX_PAGES
     )
     chunking = _chunking()
     return chunking.normalize_unstructured_text(raw) if chunking is not None else raw
@@ -1258,19 +1251,39 @@ async def _extract_text_from_file_async(file_path: Path, ext: str) -> str:
 _BLOCK_UPLOAD_LOCKS: dict[str, _AnyioLock] = {}
 
 
-async def _write_to_completion(write_fn, *args) -> None:
-    """A threaded write that, if cancelled, still waits for the thread so cleanup cannot race it."""
-    write = asyncio.ensure_future(to_thread.run_sync(write_fn, *args))
+async def _with_pdf_reader(read, *args) -> str:
+    from core.rag.pdf_worker import stop_when
+
+    stopped = threading.Event()
+
+    def reading() -> str:
+        with stop_when(stopped.is_set):
+            return read(*args)
+
+    async with _pdf_extraction_limiter:
+        return await _to_completion(reading, stop = stopped.set)
+
+
+async def _to_completion(
+    fn,
+    *args,
+    stop = lambda: None,
+):
+    """``fn(*args)`` in a thread. If cancelled, calls ``stop`` and still waits, so cleanup cannot race the thread."""
+    task = asyncio.ensure_future(to_thread.run_sync(fn, *args))
     try:
-        await asyncio.shield(write)
+        return await asyncio.shield(task)
     except BaseException:
+        stop()
         # Neither a repeated task cancel nor an AnyIO cancel scope may run cleanup before the thread ends.
         with CancelScope(shield = True):
-            while not write.done():
+            while not task.done():
                 try:
-                    await asyncio.wait([write])
+                    await asyncio.wait([task])
                 except asyncio.CancelledError:
                     continue
+        if not task.cancelled():
+            task.exception()  # seen here, or asyncio logs it as never retrieved
         raise
 
 
@@ -1390,7 +1403,7 @@ async def _store_unstructured_raw(file, block_dir: Path, native_path_lease):
     file_id = uuid4().hex
     raw_path = block_dir / f"{file_id}{ext}"
     try:
-        await _write_to_completion(raw_path.write_bytes, content)
+        await _to_completion(raw_path.write_bytes, content)
     except BaseException:
         raw_path.unlink(missing_ok = True)
         raise
@@ -1434,7 +1447,7 @@ async def upload_unstructured_file(
                 status = "error",
                 error = "No extractable text found in file",
             )
-        await _write_to_completion(
+        await _to_completion(
             functools.partial(extracted_path.write_text, extracted_text, encoding = "utf-8")
         )
     except ImportError as e:
@@ -1476,6 +1489,7 @@ async def upload_unstructured_file(
         )
     except Exception as e:
         from core.rag.pdf_ocr import PDFOCRError
+        from core.rag.pdf_worker import PdfStopped
 
         raw_path.unlink(missing_ok = True)
         extracted_path.unlink(missing_ok = True)
@@ -1489,11 +1503,11 @@ async def upload_unstructured_file(
             filename = original_filename,
             size_bytes = size_bytes,
             status = "error",
-            error = str(e) if isinstance(e, PDFOCRError) else "Text extraction failed.",
+            error = str(e) if isinstance(e, (PDFOCRError, PdfStopped)) else "Text extraction failed.",
         )
 
     except BaseException:
-        # Cancellation kills the OCR worker before its input can be removed.
+        # Cancellation ends the PDF reader before its input can be removed.
         raw_path.unlink(missing_ok = True)
         extracted_path.unlink(missing_ok = True)
         raise

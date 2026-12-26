@@ -370,7 +370,7 @@ def torch_compile_runtime_available() -> bool:
     """Triton has no Windows wheel; TORCHDYNAMO_DISABLE is honored on every platform."""
     if os.environ.get("TORCHDYNAMO_DISABLE", "").strip() not in ("", "0"):
         return False
-    from .._triton_guard import triton_off_reason
+    from .._triton_guard import note_refusal, triton_off_reason
 
     if triton_off_reason() is not None:
         return False
@@ -378,7 +378,8 @@ def torch_compile_runtime_available() -> bool:
         return True
     try:
         import triton  # noqa: F401, PLC0415
-    except Exception:  # noqa: BLE001 -- absent or broken Triton means eager, never a failed load
+    except Exception as exc:  # noqa: BLE001
+        note_refusal(exc)
         return False
     try:
         from .._msvc_env import crt_headers_reachable  # noqa: PLC0415
@@ -597,6 +598,29 @@ def step_graph_bakes_eager_w8a8(pipe: Any) -> bool:
         return False
 
 
+def _pad_rocm_weights(
+    pipe: Any,
+    family: Any,
+    logger: Any,
+    *,
+    rearm: bool = False,
+) -> int:
+    try:
+        from . import diffusion_rocm_weight_pitch as rocm_weight_pitch
+        return sum(
+            rocm_weight_pitch.install(
+                getattr(pipe, name, None),
+                logger,
+                family = family if isinstance(family, str) else getattr(family, "name", None),
+                rearm = rearm,
+            )
+            for name in ("transformer", "transformer_2", "unet")
+        )
+    except Exception as exc:  # noqa: BLE001 - contiguous weights stay
+        _warn(logger, "rocm weight pitch", exc)
+        return 0
+
+
 def apply_speed_optims(
     pipe: Any,
     target: Any,
@@ -604,6 +628,7 @@ def apply_speed_optims(
     is_gguf: bool,
     family: Any,
     speed_mode: str = SPEED_OFF,
+    deferred: bool = False,
     cache_active: bool = False,
     offload_active: bool = False,
     cuda_graph_default: bool = True,
@@ -650,8 +675,18 @@ def apply_speed_optims(
     _enable_miopen_immediate(logger)
     if getattr(target, "backend", None) == "rocm":
         try:
+            from . import rocm_conv_pieces
+            applied["rocm_conv_pieces"] = rocm_conv_pieces.install(
+                getattr(pipe, "vae", None), logger
+            )
+        except Exception as exc:  # noqa: BLE001 - PyTorch's own way stays
+            _warn(logger, "rocm conv pieces", exc)
+        # A deferred Auto load (`off` until image 3 compiles) keeps the shipped ROCm tables + Windows conv warm-up;
+        # an explicit `off` (or UNSLOTH_DIFFUSION_ROCM_AUTO_EAGER=0) still uninstalls both.
+        keep_rocm_tables = mode != SPEED_OFF or (deferred and rocm_auto_eager(target))
+        try:
             from . import diffusion_rocm_tunableop as rocm_tunableop
-            if mode == SPEED_OFF:
+            if not keep_rocm_tables:
                 rocm_tunableop.uninstall(pipe)
             else:
                 rocm_tunableop.install_for_pipe(pipe, getattr(target, "device", None), logger)
@@ -659,7 +694,7 @@ def apply_speed_optims(
             _warn(logger, "rocm tunableop", exc)
         try:
             from . import diffusion_rocm_miopen_db as rocm_miopen_db
-            if mode == SPEED_OFF:
+            if not keep_rocm_tables:
                 rocm_miopen_db.uninstall(pipe)
             else:
                 rocm_miopen_db.install_for_pipe(pipe, getattr(target, "device", None), logger)
@@ -670,6 +705,8 @@ def apply_speed_optims(
     # TF32 (max) and cudnn.benchmark (any non-off CUDA load) are process-global; the caller restores them so a later
     # `off` load never inherits them.
     if mode == SPEED_OFF:
+        if getattr(target, "backend", None) == "rocm" and keep_rocm_tables:
+            applied["rocm_weight_pitch"] = _pad_rocm_weights(pipe, family, logger)
         # Bit-identical, so "off" keeps it: torchao's eager int8 Linear is ~3x a bf16 one on sm_120.
         if _install_eager_int8_gemm(
             pipe, logger, offload_active = offload_active, denoiser_offloaded = denoiser_offloaded
@@ -700,18 +737,7 @@ def apply_speed_optims(
             )
         except Exception as exc:  # noqa: BLE001 - optimisation only, MIOpen stays
             _warn(logger, "rocm triton conv3d", exc)
-        try:
-            from . import diffusion_rocm_weight_pitch as rocm_weight_pitch
-            applied["rocm_weight_pitch"] = sum(
-                rocm_weight_pitch.install(
-                    getattr(pipe, name, None),
-                    logger,
-                    family = family if isinstance(family, str) else getattr(family, "name", None),
-                )
-                for name in ("transformer", "transformer_2", "unet")
-            )
-        except Exception as exc:  # noqa: BLE001 - contiguous weights stay
-            _warn(logger, "rocm weight pitch", exc)
+        applied["rocm_weight_pitch"] = _pad_rocm_weights(pipe, family, logger)
     applied["vae_single_frame"] = _vae_single_frame(pipe, logger)
     # Lossless: a channels-last VAE speeds up its convs with no numeric change.
     applied["channels_last"] = _vae_channels_last(
@@ -747,6 +773,9 @@ def apply_speed_optims(
             # A U-Net fuses QKV before its whole-module compile; DiTs fuse on max only.
             if _denoiser_unet(pipe) is not None:
                 applied["fused_qkv"] = _fuse_qkv(pipe, logger)
+                if applied["fused_qkv"] and getattr(target, "backend", None) == "rocm":
+                    # A deferred load padded at picture 1; the fused projections are new, contiguous weights.
+                    _pad_rocm_weights(pipe, family, logger, rearm = True)
             applied["compiled"] = _compile_repeated_blocks(
                 pipe,
                 logger,
@@ -1200,12 +1229,49 @@ def _vae_input_nonfinite_skips_fp32() -> bool:
     )
 
 
-def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> bool:
-    """fp16 channels_last(_3d) decode for fp32-pinned video VAEs (Wan) on NVIDIA sm75+; non-finite output reruns fp32.
+def _keep_attention_fp32(decoder: Any) -> Any:
+    """Metal multiplies queries and keys before it scales them, past fp16's 65504 in a VAE: these blocks run in fp32 as
+    before. Returns the call that puts their fp32 weights back after the decoder's cast."""
+    import torch
 
-    fp16, not bf16: bf16 is 9 dB further from fp32. ``UNSLOTH_VIDEO_VAE_HALF=0`` keeps fp32."""
-    if not getattr(family, "vae_force_fp32", False) or getattr(target, "device", None) != "cuda":
+    from .diffusion_vae_attn_chunked import _is_attention_module
+
+    def _wrap(module: Any) -> None:
+        inner = module.forward
+
+        def forward(x: Any, *args: Any, **kwargs: Any) -> Any:
+            return inner(x.to(torch.float32), *args, **kwargs).to(x.dtype)
+
+        module.forward = forward
+
+    blocks = [m for m in decoder.modules() if _is_attention_module(m)]
+    weights = [(p, p.data) for m in blocks for p in m.parameters()]
+
+    def restore() -> None:
+        for param, data in weights:
+            param.data = data
+        for module in blocks:
+            _wrap(module)
+
+    return restore
+
+
+def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> bool:
+    """fp16 decode where fp32 would run: Wan on NVIDIA and Apple, LTX-2.x on NVIDIA without bf16. bf16 is 9 dB further
+    from fp32."""
+    mps = getattr(target, "device", None) == "mps"
+    if not mps and getattr(target, "device", None) != "cuda":
         return False
+    ltx2 = not getattr(family, "vae_force_fp32", False)
+    if mps and ltx2:
+        return False
+    if ltx2:
+        from .video_ltx2 import ltx2_decoder_wants_fp16, prepare_ltx2_fp16_decoder
+
+        # already fp16 fails the wants check; a dual-DiT's second expert must still pass
+        done = getattr(getattr(pipe, "vae", None), "_unsloth_half_decode", False) is True
+        if not done and not ltx2_decoder_wants_fp16(getattr(pipe, "vae", None), target):
+            return False
     if os.environ.get(VIDEO_VAE_HALF_ENV, "").strip().lower() in _VAE_FALSE_TOKENS:
         if logger is not None:
             logger.info("diffusion.speed: video VAE decode kept in fp32 (%s=0)", VIDEO_VAE_HALF_ENV)
@@ -1218,7 +1284,9 @@ def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> 
     # A dual-DiT family calls apply_speed_optims once per expert over the same VAE.
     if getattr(vae, "_unsloth_half_decode", False):
         return True
-    if getattr(target, "backend", None) != "cuda" or not _fp16_compile_capable(target):
+    if not mps and (
+        getattr(target, "backend", None) != "cuda" or not _fp16_compile_capable(target)
+    ):
         return False
     try:
         import functools
@@ -1226,19 +1294,33 @@ def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> 
         import torch
 
         parts = [m for m in (getattr(vae, "post_quant_conv", None), decoder) if m is not None]
+        if ltx2:
+            prepare_ltx2_fp16_decoder(decoder)
+        restore_attention = _keep_attention_fp32(decoder) if mps else None
         for part in parts:
             part.to(torch.float16)
+            if mps:
+                continue  # Metal has no channels-last Conv3d
             for module in part.modules():
                 weight = getattr(module, "weight", None)
                 if isinstance(module, (torch.nn.Conv2d, torch.nn.Conv3d)) and weight is not None:
                     fmt = torch.channels_last if weight.dim() == 4 else torch.channels_last_3d
                     weight.data = weight.data.contiguous(memory_format = fmt)
+        if restore_attention is not None:
+            restore_attention()
         fell_back: list = []
+
+        def in_fp32(z: Any, *args: Any, **kwargs: Any) -> Any:
+            for part in parts:
+                part.to(torch.float32)  # every call: an OOM mid-move leaves a part half-converted
+            return original(z.to(torch.float32), *args, **kwargs)
 
         @functools.wraps(original)
         def decode(z: Any, *args: Any, **kwargs: Any) -> Any:
-            if fell_back or not torch.is_tensor(z):
+            if not torch.is_tensor(z):
                 return original(z, *args, **kwargs)
+            if fell_back:
+                return in_fp32(z, *args, **kwargs)
             out = original(z.to(torch.float16), *args, **kwargs)
             sample = out[0] if isinstance(out, tuple) else getattr(out, "sample", out)
             if not torch.is_tensor(sample) or bool(torch.isfinite(sample).all()):
@@ -1254,13 +1336,20 @@ def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> 
                 logger.warning(
                     "diffusion.speed: fp16 VAE decode was not finite; decoding in fp32 from now on"
                 )
-            for part in parts:
-                part.to(torch.float32)
             fell_back.append(True)
-            return original(z, *args, **kwargs)
+            del out, sample
+            if mps:
+                torch.mps.empty_cache()  # memory torch keeps counts as used when the fp32 decode picks tiles
+            return in_fp32(z, *args, **kwargs)
 
         vae.decode = decode
         vae._unsloth_half_decode = True
+        if logger is not None:
+            logger.info(
+                "diffusion.speed: %s decodes in fp16 (%s=0 keeps fp32)",
+                type(vae).__name__,
+                VIDEO_VAE_HALF_ENV,
+            )
         return True
     except Exception as exc:  # noqa: BLE001 - optimisation only
         try:
@@ -1414,6 +1503,31 @@ def _dits_merge_streams(dits: list) -> bool:
             if _class_merges_streams(cls, broad):
                 return True
     return False
+
+
+@contextmanager
+def _once_per_prompt_blocks_eager(transformer: Any, logger: Any, *, offloaded: bool) -> Any:
+    """Leaves ``_once_per_prompt_blocks`` uncompiled, unless offloaded: those run every step, so they compile there."""
+    once = set(getattr(transformer, "_once_per_prompt_blocks", None) or ())
+    names = list(getattr(transformer, "_repeated_blocks", None) or ())
+    kept = [name for name in names if name not in once]
+    if offloaded or not kept or len(kept) == len(names):
+        yield
+        return
+    own = "_repeated_blocks" in vars(transformer)
+    transformer._repeated_blocks = kept
+    try:
+        yield
+    finally:
+        if own:
+            transformer._repeated_blocks = names
+        else:
+            del transformer._repeated_blocks
+    if logger is not None:
+        logger.info(
+            "diffusion.speed: %s stays uncompiled (runs once per prompt)",
+            ", ".join(name for name in names if name in once),
+        )
 
 
 def _compile_repeated_blocks(
@@ -1595,7 +1709,9 @@ def _compile_repeated_blocks(
             denoiser_offloaded = denoiser_offloaded,
         )
         try:
-            transformer.compile_repeated_blocks(**dit_kwargs)
+            offloaded = offload_active if denoiser_offloaded is None else denoiser_offloaded
+            with _once_per_prompt_blocks_eager(transformer, logger, offloaded = bool(offloaded)):
+                transformer.compile_repeated_blocks(**dit_kwargs)
             from .diffusion_tp2 import stages_uncompiled
 
             if stages_uncompiled(transformer):
@@ -1847,6 +1963,12 @@ def is_compile_failure(exc: BaseException) -> bool:
         )  # torch 2.7+; older torch wraps it in BackendCompilerFailed
         kinds.append(InductorError)
     except Exception:  # noqa: BLE001
+        pass
+    try:
+        # An AssertionError, which dynamo passes on unwrapped: its second trace of a frame took another path.
+        from torch._dynamo.symbolic_convert import SpeculationLogDivergence
+        kinds.append(SpeculationLogDivergence)
+    except Exception:  # noqa: BLE001 - torch before 2.7
         pass
     return bool(kinds) and isinstance(exc, tuple(kinds))
 

@@ -12,7 +12,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -21,6 +20,7 @@ from typing import Any, Callable, Optional
 
 from loggers import get_logger
 from utils import binary_scan
+from utils.staging_dir import make_staging_dir
 
 logger = get_logger(__name__)
 
@@ -239,10 +239,6 @@ def _verified_library(directory: Path, runtime: CudnnRuntime) -> Optional[str]:
     return str(lib)
 
 
-def installed_library(runtime: CudnnRuntime, root: Optional[Path] = None) -> Optional[str]:
-    return _verified_library((root or managed_root()) / runtime.dirname, runtime)
-
-
 def _uv_executable() -> Optional[str]:
     try:
         from utils.mlx_repair import _uv_executable as find_uv
@@ -446,6 +442,8 @@ def ensure_library(
             found = _verified_library(dest, runtime)
             if found:
                 return found, None
+            if lock is not None:
+                _remove_stale_staging(root)
             try:
                 reason = _install_locked(runtime, root, dest, status_cb, cancel_event)
             except InstallCancelled:
@@ -464,6 +462,13 @@ def ensure_library(
                     lock.release()
                 except Exception:  # noqa: BLE001
                     pass
+
+
+def _remove_stale_staging(root: Path) -> None:
+    """Call only while holding the lock file: then no other install is using a staging dir."""
+    for path in root.glob(".staging-*"):
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors = True)
 
 
 def _install_locked(
@@ -485,7 +490,7 @@ def _install_locked(
     config = _installer_config(uv)
     if not (config.get("mirror") or config.get("unprobed")) and not _reachable(_PYPI_PROBE_URL):
         return _Refused("pypi.org is not reachable")
-    staging = Path(tempfile.mkdtemp(prefix = ".staging-", dir = str(root)))
+    staging = make_staging_dir(root, ".staging-")
     try:
         before = _venv_snapshot()
         msg = f"Installing {', '.join(runtime.requirements())} for sd.cpp cuDNN attention"

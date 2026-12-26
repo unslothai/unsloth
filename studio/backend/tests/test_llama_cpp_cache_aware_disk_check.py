@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The disk preflight must not count cached GGUF bytes as needing download, or cached loads fail."""
-
 from __future__ import annotations
 
 import sys
@@ -12,6 +10,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+
+from ._sparse_file import extend_sparse
 
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
@@ -51,7 +51,7 @@ _httpx_stub.Client = type(
         "__exit__": lambda self, *a: None,
     },
 )
-# only when httpx is absent: a stub without Response breaks starlette.testclient later
+# Stub only if httpx is absent: a stub without Response breaks starlette.testclient.
 try:
     import httpx  # noqa: F401
 except ImportError:
@@ -62,8 +62,6 @@ GIB = 1024**3
 
 
 class _FakePathInfo:
-    """Mimics huggingface_hub's RepoFile-ish return type from get_paths_info."""
-
     def __init__(self, path: str, size: int):
         self.path = path
         self.size = size
@@ -76,20 +74,19 @@ def _preflight(
     hf_repo = "unsloth/Example-GGUF",
     hf_token = None,
 ):
-    """Mirrors the disk preflight over (name, bytes) repo_files and cached_files; returns a dict."""
     import os
     import shutil
 
     path_infos = [_FakePathInfo(name, size) for name, size in repo_files]
 
     with tempfile.TemporaryDirectory() as tmp:
-        # sparse files: exists/getsize pass without allocating multi-GB on disk
+        # Sparse files avoid allocating multi-GB on disk.
         cache_paths = {}
         for name, sz in cached_files.items():
             p = Path(tmp) / name.replace("/", "_")
             with open(p, "wb") as fh:
                 if sz > 0:
-                    fh.truncate(sz)
+                    extend_sparse(fh, sz)
             cache_paths[name] = str(p)
 
         def fake_try_to_load_from_cache(repo_id, filename):
@@ -122,7 +119,6 @@ def _preflight(
 
 class TestCacheAwarePreflight:
     def test_fully_cached_model_does_not_require_disk(self):
-        """MiniMax case: 131 GB weights cached, only 36 GB free; preflight must not raise."""
         shards = [(f"UD-Q4_K_XL/shard-{i}.gguf", 35 * GIB) for i in range(4)]
         cached = {name: size for name, size in shards}
         out = _preflight(
@@ -135,7 +131,6 @@ class TestCacheAwarePreflight:
         assert out["would_raise_disk_error"] is False
 
     def test_partial_cache_only_counts_remaining_bytes(self):
-        """Two of four shards cached: preflight against remaining 70 GB."""
         shards = [(f"UD-Q4_K_XL/shard-{i}.gguf", 35 * GIB) for i in range(4)]
         cached = {
             shards[0][0]: shards[0][1],
@@ -151,7 +146,6 @@ class TestCacheAwarePreflight:
         assert out["would_raise_disk_error"] is False
 
     def test_partial_cache_insufficient_disk_for_rest_still_raises(self):
-        """Two of four shards cached; 70 GB still exceeds free disk, so preflight should raise."""
         shards = [(f"UD-Q4_K_XL/shard-{i}.gguf", 35 * GIB) for i in range(4)]
         cached = {
             shards[0][0]: shards[0][1],
@@ -166,7 +160,6 @@ class TestCacheAwarePreflight:
         assert out["would_raise_disk_error"] is True
 
     def test_nothing_cached_preserves_existing_behavior(self):
-        """Cold-cache path still compares full download vs free disk."""
         shards = [("UD-Q4_K_XL/shard-0.gguf", 40 * GIB)]
         out = _preflight(
             repo_files = shards,
@@ -178,7 +171,6 @@ class TestCacheAwarePreflight:
         assert out["would_raise_disk_error"] is False
 
     def test_incomplete_cached_blob_is_not_credited(self):
-        """A partial file on disk (e.g. an interrupted download) is not credited as cached."""
         shards = [("UD-Q4_K_XL/shard-0.gguf", 40 * GIB)]
         partial = {"UD-Q4_K_XL/shard-0.gguf": 10 * GIB}
         out = _preflight(
@@ -191,7 +183,6 @@ class TestCacheAwarePreflight:
         assert out["would_raise_disk_error"] is False
 
     def test_zero_size_path_infos_do_not_crash(self):
-        """A path_info with size=0 must not be credited or break the arithmetic."""
         shards = [("mmproj.gguf", 0), ("UD-Q4_K_XL/shard-0.gguf", 40 * GIB)]
         out = _preflight(
             repo_files = shards,

@@ -35,8 +35,19 @@ ROCM_IMAGE_HOSTED_INT8_ARCHS = frozenset({"gfx1151"})
 _QWEN21_FAMILY_NAME = "qwen-image-2.1"
 ROCM_HOSTED_INT8_EXTRA_ARCHS: dict[str, frozenset[str]] = {
     _QWEN21_FAMILY_NAME: frozenset({"gfx1200", "gfx1201"}),
-    # Not gfx1201: the first image after a start took 39.5 s there, 30.6 s with bf16.
+    # Not the 32 GB gfx1201 (R9700): the first image after a start took 39.5 s, 30.6 s with bf16.
     "flux.3-klein": frozenset({"gfx1200"}),
+}
+# RX 9070 / 9070 XT (16 GB): the bf16 DiT cannot stay on the card, so AUTO would build the slower weight-only int8.
+# Measured on an R9700 held to 16 GB, not on an RX 9070.
+ROCM_HOSTED_INT8_SMALL_CARD_ARCHS: dict[str, frozenset[str]] = {
+    "flux.3-klein": frozenset({"gfx1201"}),
+}
+ROCM_HOSTED_INT8_SMALL_CARD_GIB = 20
+# An int8 the user picked, any memory size: the weight-only build runs at bf16 speed on the R9700 (6.9 s per image,
+# 4.9 s with the hosted file). AUTO keeps bf16 there for its faster first image.
+ROCM_HOSTED_INT8_PICKED_ARCHS: dict[str, frozenset[str]] = {
+    "flux.3-klein": frozenset({"gfx1201"}),
 }
 
 
@@ -62,16 +73,41 @@ def rocm_hosted_int8_archs_for(family_name: Optional[str] = None) -> frozenset[s
     return ROCM_IMAGE_HOSTED_INT8_ARCHS | ROCM_HOSTED_INT8_EXTRA_ARCHS.get(name, frozenset())
 
 
+def rocm_hosted_int8_card_measured(
+    torch: Any,
+    arch: str,
+    ordinal: Optional[int],
+    family_name: Optional[str],
+    *,
+    picked: bool = False,
+) -> bool:
+    """Whether card ``ordinal`` (current device when None) of ``arch`` is measured for the family's hosted file; a
+    small-card arch also needs that card's own memory. ``picked``: the user chose int8. May raise what torch raises."""
+    if arch in rocm_hosted_int8_archs_for(family_name):
+        return True
+    name = str(family_name or "").strip().lower()
+    if picked and arch in ROCM_HOSTED_INT8_PICKED_ARCHS.get(name, frozenset()):
+        return True
+    if arch not in ROCM_HOSTED_INT8_SMALL_CARD_ARCHS.get(name, frozenset()):
+        return False
+    index = torch.cuda.current_device() if ordinal is None else ordinal
+    total = int(torch.cuda.get_device_properties(index).total_memory)
+    return 0 < total < ROCM_HOSTED_INT8_SMALL_CARD_GIB * 2**30
+
+
 def _target_arch_measured(target: Any, family_name: Optional[str] = None) -> bool:
-    """Whether ``target``'s own card (its ordinal, not the current device) is a measured arch. Never raises."""
+    """Whether ``target``'s own card (its ordinal, not the current device) is measured, an int8 the user picked
+    included: AUTO asks ``rdna_auto_w8a8_reason`` first. Never raises."""
     try:
         import torch
 
         from .rocm_bf16 import _device_gfx_arch
-        return _device_gfx_arch(
-            torch, getattr(target, "ordinal", None)
-        ) in rocm_hosted_int8_archs_for(family_name)
-    except Exception:  # noqa: BLE001 - an unreadable arch keeps the dense shards
+
+        ordinal = getattr(target, "ordinal", None)
+        return rocm_hosted_int8_card_measured(
+            torch, _device_gfx_arch(torch, ordinal), ordinal, family_name, picked = True
+        )
+    except Exception:  # noqa: BLE001 - an unreadable card keeps the dense shards
         return False
 
 

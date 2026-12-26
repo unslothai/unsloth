@@ -14,7 +14,6 @@ import {
 } from "./chat-adapter";
 import { type ChatCountTokensResponse, countChatInputTokens } from "./chat-api";
 
-/** The header recount's payload, split. Null when the model or branch moved while counting. */
 export async function countContext(
   branch: readonly ThreadMessage[],
   threadId: string | undefined,
@@ -73,7 +72,6 @@ export async function countContext(
   return counted;
 }
 
-// Declined like refreshContextUsage: media is not priced, and only GGUF counts the fitted prompt.
 function uncountable(
   branch: readonly ThreadMessage[],
   loadedIsGguf: boolean | null,
@@ -81,7 +79,7 @@ function uncountable(
   if (messagesContainImage(branch)) {
     return "Cannot count tokens for messages containing images.";
   }
-  // A clip still in the composer is not part of the chat being counted.
+  // false skips the composer's pending clip.
   if (hasUncountableChatAudio(branch, false)) {
     return "Cannot count tokens for messages containing audio.";
   }

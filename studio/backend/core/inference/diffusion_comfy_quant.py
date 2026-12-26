@@ -492,12 +492,17 @@ _DTYPE_BYTES = {
     "BF16": 2,
     "F8_E4M3": 1,
     "F8_E5M2": 1,
+    "F8_E4M3FNUZ": 1,
+    "F8_E5M2FNUZ": 1,
     "F8_E8M0": 1,
     "I8": 1,
     "U8": 1,
     "I16": 2,
+    "U16": 2,
     "I32": 4,
+    "U32": 4,
     "I64": 8,
+    "U64": 8,
     "BOOL": 1,
 }
 
@@ -2308,6 +2313,9 @@ def load_comfy_quant_transformer(
                 warm_rotation_cache(model, device, dtype)
             except Exception:  # noqa: BLE001 -- only saves one recompile
                 pass
+    if built[TQ_INT8]:
+        from .diffusion_int8_text_input import unpack_float_inputs
+        unpack_float_inputs(model, TQ_INT8, family, logger = logger)
     native_schemes = {v[3] for v in native.values()} | {
         schemes[v[0]] for v in block_native.values()
     }

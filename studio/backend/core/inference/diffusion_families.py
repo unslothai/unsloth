@@ -235,6 +235,9 @@ class DiffusionFamily:
     filter_reduction_configs: bool = False
     # Eligible for the opt-in fp32 encode (diffusion_te_fp32, UNSLOTH_DIFFUSION_TE_FP32=1).
     te_fp32_compute: bool = False
+    # Encoders (by hidden size) whose dense weights are held as fp16 between fp32 kernels (diffusion_te_fp32): only those
+    # with measured pictures and activation range.
+    te_fp16_weights: tuple[int, ...] = ()
     filter_reduction_configs_archs: tuple[Union[tuple[int, int], str], ...] = field(
         default_factory = tuple
     )
@@ -329,8 +332,8 @@ class DiffusionFamily:
         return self.deploy_base_repo or trained_base
 
 
-# Fresh processes pick near-tied norm-reduction configs, so one seed rendered 2-4 variants.
-_REDUCTION_RACE_ARCHS: tuple[tuple[int, int], ...] = ((8, 0), (8, 9), (12, 0))
+# Fresh processes pick near-tied norm-reduction configs, so one seed rendered 2-4 variants. (8, 6): RTX 30.
+_REDUCTION_RACE_ARCHS: tuple[tuple[int, int], ...] = ((8, 0), (8, 6), (8, 9), (12, 0))
 # FLUX.1 races on B200 too (schnell int8, cold inductor cache): 15 fresh processes denoised one seed into 3 latents; with
 # the filter 12/12 matched bitwise. Kontext runs the same DiT.
 _FLUX1_REDUCTION_RACE_ARCHS: tuple[tuple[int, int], ...] = _REDUCTION_RACE_ARCHS + ((10, 0),)
@@ -412,7 +415,8 @@ _ZIMAGE_RDNA_AUTO_W8A8 = (
     "compiled int8 W8A8 ConvRot g256 (hosted file) measured 16.97 vs 17.30 s/image (Linux) and 17.91 vs 18.61 "
     "(Windows) against compiled bf16 on gfx1151 (1024^2, 8 steps), peak VRAM 6-10 GiB lower"
 )
-# rdna_auto_w8a8 for FLUX.3 Klein: gfx1151 and gfx1200 (ROCM_HOSTED_INT8_EXTRA_ARCHS).
+# rdna_auto_w8a8 for FLUX.3 Klein: gfx1151, gfx1200 (ROCM_HOSTED_INT8_EXTRA_ARCHS), 16 GB gfx1201
+# (ROCM_HOSTED_INT8_SMALL_CARD_ARCHS).
 # gfx1151, ROCm 7.13, 1024^2 edit, compiled,
 # AMD CI Dec 13 (runs 49145791700 Linux, 49145796052 Windows): AUTO reads the hosted INT8-ConvRot file, and cold start
 # (load + first image) is no slower than bf16 AUTO (Linux median 82.8 vs 86.1 s, Windows 95.9 vs 97.5 s), LPIPS 0.005.
@@ -597,6 +601,16 @@ _FLUX2_KLEIN_CONVROT_SUFFIXES = (
     "attn.to_qkv_mlp_proj",
     "attn.to_out",
 )
+_KREA2_CONVROT_SUFFIXES = (
+    "attn.to_q",
+    "attn.to_k",
+    "attn.to_v",
+    "attn.to_gate",
+    "attn.to_out.0",
+    "ff.gate",
+    "ff.up",
+    "ff.down",
+)
 _FLUX3_CONVROT_SUFFIXES = (
     "attn.to_q",
     "attn.to_k",
@@ -714,6 +728,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
                 default_on = True,
                 hosted_plain = True,
             ),
+            # 4B (Qwen3-4B, 3 x 2560) only; the 9B is not measured. BFL's fp8 file and our GGUFs keep this layer in bf16.
+            int8_float_input = (("context_embedder", 7680),),
             preview_factors = "flux2",
             # The KV checkpoint is no base or variant here (its GGUFs take the 9B's companions), but its own repo
             # loads as a pipeline and its quantised files tag it as their base.
@@ -730,6 +746,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         filter_reduction_configs = True,
         # Qwen3 hidden states 9 / 18 / 27 carry ~16k outlier channels: a bf16 encode moves the render off the reference.
         te_fp32_compute = True,
+        te_fp16_weights = (2560,),  # 4B; the 9B's encoder passed only the range check
         # FLUX.2-dev VAE; cudnn.benchmark's per-process conv pick split decodes, so it is off.
         cudnn_benchmark = False,
         uses_negative_prompt = False,
@@ -1082,6 +1099,10 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             ("qwen-image-edit-2509", 3),
             ("qwen-image-edit", 1),
         ),
+        # A further picture only lengthens the denoiser's sequence, it is never decoded. Per 1 MP picture: 420-480 MiB,
+        # 1032 in the first render of a shape (GGUF, INT8 and bf16, gfx1151); at most 1264 on NVIDIA (int8, the edit's
+        # streamed peak less text-to-image's: 3824 - 2560). 1264 x 1.2 / 8192.
+        condition_pixel_weight = 0.19,
         prompt_hint = (
             "Write the change you want as an instruction, not a description of the whole picture."
             " With several input images, refer to them as Image 1, Image 2 and so on."
@@ -1411,6 +1432,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         # No te_quant_auto: 3 of 4 ComfyUI templates keep this encoder bf16; int8/fp8 explicit.
         # Measured closer to fp32 encode; not FLUX.3 klein base or Krea 2.
         te_fp32_compute = True,
+        te_fp16_weights = (2560,),
         aliases = ("zimage", "z_image"),
         # LoRA training via the DiT trainer (bf16); defaults to the prequant nf4 repo for QLoRA
         trainable = True,
@@ -1447,6 +1469,9 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         profile = FamilyProfile(
             rdna_explicit_w8a8 = _KREA2_RDNA_EXPLICIT_W8A8,
             rdna_auto_w8a8 = _KREA2_RDNA_AUTO_W8A8,
+            # ff.gate / ff.up do not change the pictures (0.080 without them) but are faster rotated.
+            int8_rotate_hosted = _KREA2_CONVROT_SUFFIXES,
+            int8_hosted_weight_only = ("text_fusion.", "txt_in."),
         ),
         pipeline_class = "Krea2Pipeline",
         # Every arch: a cold compile cache benchmarks near-tied reduction configs and keeps the winner, so fresh Studio
@@ -1853,7 +1878,7 @@ _EXCLUDED_MODELS: tuple[tuple[str, str], ...] = (
 
 def excluded_model_reason(repo_id: str) -> Optional[str]:
     """The stated reason ``repo_id`` is unsupported, or None when it is simply unknown."""
-    needle = (repo_id or "").lower()
+    needle = model_identity(repo_id).lower()
     for token, reason in _EXCLUDED_MODELS:
         if _token_in_needle(token, needle):
             return reason
@@ -2339,7 +2364,7 @@ def named_variant_base(fam: "DiffusionFamily", *names: Optional[str]) -> Optiona
     ]
     plain = fold((getattr(fam, "base_repo", "") or "").rsplit("/", 1)[-1])
     for name in reversed([n for n in names if n]):
-        identity = fold(name)
+        identity = fold(model_identity(name))
         hits = [b for b, key in variants if key and key in identity]
         if hits:
             return max(hits, key = len)
@@ -2617,7 +2642,7 @@ _GENERATION_DEFAULT_FALLBACK = (9, 0.0)
 def _first_variant(rows: Any, identifiers: tuple[Optional[str], ...]) -> Optional[tuple]:
     """First ``(key, ...)`` row whose key is in an identifier; ``_`` reads as ``-`` (ComfyUI file names)."""
     for identifier in identifiers:
-        needle = (identifier or "").lower().replace("_", "-")
+        needle = model_identity(identifier).lower().replace("_", "-")
         for row in rows or ():
             if row[0] in needle:
                 return row
@@ -2632,7 +2657,7 @@ def family_pipeline_class(fam: Any, *identifiers: Optional[str]) -> Optional[str
     if not rows:
         return default
     for identifier in identifiers:
-        needle = "".join(c for c in (identifier or "").lower() if c.isalnum())
+        needle = "".join(c for c in model_identity(identifier).lower() if c.isalnum())
         for key, pipeline_class in rows:
             if key and key in needle:
                 return pipeline_class
@@ -2683,7 +2708,7 @@ def _first_checkpoint_variant(
 ) -> Optional[str]:
     # flux.1-dev / flux1_dev / FLUX-1-dev all read flux1-dev
     for identifier in identifiers:
-        needle = re.sub(r"(?<=[a-z])-(?=\d)", "", normalize_family_name(identifier or ""))
+        needle = re.sub(r"(?<=[a-z])-(?=\d)", "", normalize_family_name(model_identity(identifier)))
         for key in keys:
             if key in needle:
                 return key
@@ -3782,7 +3807,7 @@ def sd_cpp_text_encoders_for(
             return _with_text_encoder_quant(_FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS, tag)
         if inner_dim == _FLUX2_KLEIN_4B_INNER_DIM:
             return _with_text_encoder_quant(fam.sd_cpp_text_encoders, tag)
-        identity = f"{repo_id or ''}/{gguf_filename or ''}".lower()
+        identity = f"{model_identity(repo_id)}/{gguf_filename or ''}".lower()
         # Match the size token alone: klein-BASE-9B is 9B too.
         if _token_in_needle("9b", identity) or "klein9b" in identity:
             return _with_text_encoder_quant(_FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS, tag)
@@ -3875,6 +3900,8 @@ def _gguf_header_tensors(header: bytes) -> Optional[list]:
         import numpy as np
         from gguf import GGUFReader
 
+        from utils.gguf_dims import drop_padded_dims
+
         class _HeaderOnlyGGUFReader(GGUFReader):  # type: ignore[misc, valid-type]
             """``GGUFReader`` over a file that holds only the header."""
 
@@ -3892,7 +3919,8 @@ def _gguf_header_tensors(header: bytes) -> Optional[list]:
 
             def _build_tensors(self, start_offs, fields):
                 # Belt and braces over the refusing _get: data_offset marks where the table ends, so a table past the prefix gives no shape; header-only files lack padding
-                self.tensors = [_HeaderTensor(field.name, field.parts[3]) for field in fields]
+                shapes = drop_padded_dims([field.parts[3] for field in fields])
+                self.tensors = [_HeaderTensor(f.name, shape) for f, shape in zip(fields, shapes)]
 
         # GGUFReader memory-maps a path, so the prefix must land on disk.
         fd, tmp_path = tempfile.mkstemp(suffix = ".gguf-header")

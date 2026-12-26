@@ -12,13 +12,17 @@ import os
 logger = logging.getLogger(__name__)
 
 _DISK_FULL = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+# Windows says it with 112 (Python: errno 28) or 39 (Python: errno 22).
+_DISK_FULL_WINERRORS = {112, 39}
 _READ_ONLY = {errno.EACCES, errno.EPERM, errno.EROFS}
 
 
 def is_disk_full(error) -> bool:
     # The datasets builder checks the room itself and raises without an errno.
     return isinstance(error, OSError) and (
-        error.errno in _DISK_FULL or "Not enough disk space" in str(error)
+        error.errno in _DISK_FULL
+        or getattr(error, "winerror", None) in _DISK_FULL_WINERRORS
+        or "Not enough disk space" in str(error)
     )
 
 

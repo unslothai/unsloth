@@ -609,10 +609,15 @@ def capture(
             if module is None or type(module).__name__ != cand.class_name:
                 continue
             from .diffusion_te_preload import built_short
+            from .diffusion_te_vision import vision_dropped
 
-            if built_short(module):
-                # Built without its dead tail / lm_head: a cached copy would be short for every other load.
-                _log(logger, "info", f"{cand.component}: not cached (built without its dead tail)")
+            if built_short(module) or vision_dropped(module):
+                # Built without its dead tail / lm_head / vision tower: a cached copy would be short for other loads.
+                _log(
+                    logger,
+                    "info",
+                    f"{cand.component}: not cached (built without its unused submodules)",
+                )
                 continue
             names = _state_names(module)
             if not names:

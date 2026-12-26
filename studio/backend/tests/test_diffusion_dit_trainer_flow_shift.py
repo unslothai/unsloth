@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests for flow_shift resolution, sigma transforms, shifted sampling and bell loss weights."""
-
 from __future__ import annotations
 
 import math
@@ -21,7 +19,6 @@ QWEN_SHIFT_TERMINAL = 0.02
 
 
 def _qwen_scheduler():
-    # The Qwen/Qwen-Image scheduler config: shift=1.0 is SKIPPED at init (use_dynamic_shifting), base_shift = max_shift = log 3, exponential time shift, terminal stretch to 0.02.
     diffusers = pytest.importorskip("diffusers")
     FlowMatchEulerDiscreteScheduler = diffusers.FlowMatchEulerDiscreteScheduler
     return FlowMatchEulerDiscreteScheduler(
@@ -36,7 +33,6 @@ def _qwen_scheduler():
 
 
 def _flux_static_scheduler():
-    # A static-shift scheduler (shift baked into sigmas at init, no dynamic shifting).
     diffusers = pytest.importorskip("diffusers")
     return diffusers.FlowMatchEulerDiscreteScheduler(num_train_timesteps = 1000, shift = 3.0)
 
@@ -82,7 +78,7 @@ def test_flow_shift_explicit_values_and_validation():
         DiffusionLoraConfig(
             base_model = "b", data_dir = "d", output_dir = "o", flow_shift = "bogus"
         ).normalized()
-    # Non-finite must be rejected too: JSON accepts 1e309, which floats to inf, and a positivity-only guard passed it to the sigma table as NaN.
+    # JSON's 1e309 parses to inf; a positivity-only check misses it.
     for bad in (float("inf"), float("-inf"), float("nan"), 1e309):
         with pytest.raises(ValueError, match = "flow_shift"):
             DiffusionLoraConfig(
@@ -137,7 +133,7 @@ def test_auto_table_matches_the_exact_qwen_transform():
     sched = _qwen_scheduler()
     table = _training_sigma_table(sched, "auto")
     base = sched.sigmas
-    # Exponential shift at mu = log 3 with sigma exponent 1 is exp(mu)/(exp(mu) + 1/u - 1) = 3u/(1 + 2u), then the terminal stretch maps the last sigma to 0.02.
+    # mu = log 3 gives 3u/(1 + 2u) before the terminal stretch.
     shifted = 3.0 * base / (1.0 + 2.0 * base)
     scale = (1.0 - shifted[-1]) / (1.0 - QWEN_SHIFT_TERMINAL)
     expected = 1.0 - (1.0 - shifted) / scale
@@ -155,12 +151,10 @@ def test_numeric_table_applies_the_linear_shift():
     table = _training_sigma_table(sched, 2.2)
     base = sched.sigmas
     assert torch.allclose(table, 2.2 * base / (1.0 + 1.2 * base), atol = 1e-6)
-    # u = 0.5 under shift s maps to s/(s+1).
     assert abs(float(table[499]) - 2.2 / 3.2) < 1e-3
 
 
 def test_identity_and_static_families_are_untouched():
-    # None returns the scheduler's own table; "auto" on a static-shift scheduler is a no-op.
     sched = _qwen_scheduler()
     assert _training_sigma_table(sched, None) is sched.sigmas
     assert _training_sigma_table(sched, 1.0) is sched.sigmas
@@ -172,7 +166,7 @@ def test_identity_and_static_families_are_untouched():
 def test_a_numeric_shift_is_the_effective_shift_on_a_static_scheduler():
     import torch
 
-    # Z-Image-Turbo bakes in shift 3: a requested 3 is that schedule (not 9); 1.0 is unshifted.
+    # Z-Image-Turbo bakes in shift 3; requested 3 is not applied again.
     static = _flux_static_scheduler()
     assert torch.allclose(_training_sigma_table(static, 3.0), static.sigmas, atol = 1e-6)
     u = _training_sigma_table(static, 1.0)
@@ -187,12 +181,11 @@ def test_the_resume_identity_keeps_the_default_token_and_drops_min_snr_for_flow_
         base_model = "black-forest-labs/FLUX.1-dev", data_dir = "d", output_dir = "o"
     ).normalized()
     ident = dc.identity_for_config(flux)
-    # Earlier builds recorded the model's own schedule as "1.0", so a default run still resumes their checkpoints.
+    # The default token stays '1.0' so old checkpoints still resume.
     assert ident.flow_shift == "1.0"
     assert ident.snr_gamma is None
     old = dc.CheckpointIdentity.from_dict({**ident.as_dict(), "snr_gamma": "5.0"})
     assert old.mismatch_reason(ident) is None
-    # FLUX.1 shifts dynamically, so older checkpoints still resume.
     flux_shifted = dc.identity_for_config(
         DiffusionLoraConfig(
             base_model = "black-forest-labs/FLUX.1-dev", data_dir = "d", output_dir = "o", flow_shift = 3.0
@@ -201,7 +194,7 @@ def test_the_resume_identity_keeps_the_default_token_and_drops_min_snr_for_flow_
     assert flux_shifted.flow_shift == "3.0"
     legacy = dc.CheckpointIdentity.from_dict({**flux_shifted.as_dict(), "flow_shift": "3.0"})
     assert legacy.mismatch_reason(flux_shifted) is None
-    # Z-Image bakes a static shift in: a number is now effective, not on top of it, so an older run is refused.
+    # Z-Image's static shift: old '3.0' identities are refused.
     zimage_shifted = dc.identity_for_config(
         DiffusionLoraConfig(
             base_model = "Tongyi-MAI/Z-Image-Turbo", data_dir = "d", output_dir = "o", flow_shift = 3.0
@@ -225,7 +218,6 @@ def test_sampled_sigma_distribution_shifts_under_auto():
     _, idx = _sample_timesteps(sched, 4096, "cpu")
     base = _gather_sigmas(sched.sigmas, idx, "cpu", torch.float32, 1)
     shifted = _gather_sigmas(auto_table, idx, "cpu", torch.float32, 1)
-    # Unshifted logit-normal draws center at 0.5; the mu = log 3 shift + terminal stretch push the mass to high noise (mean ~0.72) and raise EVERY sample.
     assert abs(float(base.mean()) - 0.5) < 0.03
     assert float(shifted.mean()) > 0.68
     assert bool((shifted >= base - 1e-6).all())

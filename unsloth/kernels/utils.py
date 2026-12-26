@@ -364,6 +364,26 @@ else:
     Float8Tensor = type(None)
 
 
+def float8_block_linear(
+    X,
+    W,
+    bias = None,
+):
+    """X @ W.t() for a torchao Float8Tensor with 128 x 128 scales (load_in_fp8 = "block") through fp8_linear, as for an
+    FP8 repository, else None. torchao's own kernel compiles and times 48 variants per weight shape and per power of
+    two of rows, minutes in the first step of a model with many layer shapes."""
+    if W.ndim != 2 or tuple(W.block_size) != (128, 128) or W.act_quant_kwargs is None:
+        return None
+    codes, scale = W.qdata, W.scale
+    if _nvfp4_is_transposed_view(codes):
+        # fp8_linear takes the scales in the stored layout and reads the orientation off the codes.
+        scale = scale.t()
+    if X.dtype not in (torch_bfloat16, torch_float16):
+        X = X.to(torch_bfloat16)  # torchao's block kernel answers in bf16 too
+    out = fp8_linear(X, codes, scale)
+    return out if bias is None else out + bias.to(out.dtype)
+
+
 def QUANT_STATE(W):
     return getattr(W, "quant_state", None)
 
@@ -514,10 +534,26 @@ def _has_qat_linear(proj):
     return False
 
 
+_IS_LLM_INT8_LINEAR = {}
+
+
+def is_llm_int8_linear(layer):
+    """bitsandbytes' 8-bit linear: `.weight` holds int8 codes whose row scales are kept beside it (SCB), so only its own
+    forward can use it."""
+    cls = type(layer)
+    is_int8 = _IS_LLM_INT8_LINEAR.get(cls)
+    if is_int8 is None:
+        is_int8 = _IS_LLM_INT8_LINEAR[cls] = any(c.__name__ == "Linear8bitLt" for c in cls.__mro__)
+    return is_int8
+
+
 def _has_packed_qweight(proj):
-    # GPTQ / AWQ keep a packed qweight and no dense .weight tensor: only their own forward can run them.
+    # GPTQ / AWQ keep a packed qweight and no dense .weight tensor: only their own forward can run them. LLM.int8's
+    # .weight is a tensor, of codes.
     # Check the packed base first: reading .weight decodes the whole tensor.
     base_layer = proj._modules.get("base_layer", proj)
+    if is_llm_int8_linear(base_layer):
+        return True
     return _packed_base(base_layer) is None and not isinstance(
         getattr(base_layer, "weight", None), torch_Tensor
     )
@@ -827,6 +863,47 @@ if (
             _ROCM_SKINNY_LINEAR = True
     except Exception:
         pass
+_nf4_lora_linear = _gguf_lora_linear = _gguf_lora_prompt = _fp8_lora_linear = None
+
+
+def _nf4_lora_takes(
+    rows,
+    index,
+    lora = True,
+):
+    return lora and rows <= 16
+
+
+if _is_rocm_torch(torch):
+    try:
+        from .nf4_lora_rows_hip import nf4_lora_linear as _nf4_lora_linear
+        from .gguf_lora_rows_hip import fp8_lora_linear as _fp8_lora_linear
+        from .gguf_lora_rows_hip import gguf_lora_linear as _gguf_lora_linear
+        from .gguf_lora_rows_hip import gguf_lora_prompt as _gguf_lora_prompt
+    except Exception:
+        pass
+elif torch.version.cuda is not None:
+    try:
+        from .nf4_lora_rows_cuda import (
+            nf4_lora_linear as _nf4_lora_linear,
+            takes as _nf4_lora_takes,
+        )
+    except Exception:
+        pass
+# Our own NF4 kernel on a T4: LoRA first, then the base onto it (_nf4_onto_lora). Calls that took it.
+LORA_FIRST_STATS = {"calls": 0}
+
+
+def _lora_first_decode(device, rows):
+    # Only where the one launch kernel is on. An RTX 4060 Ti and an RTX 5060 Ti take 1% more time per one-row step.
+    return (
+        _CAPABILITIES.get(device.index) == (7, 5)
+        and not _is_rocm_torch(torch)
+        and _nf4_lora_takes(rows, device.index)
+    )
+
+
+_NF4_LORA_ROWS = 32
 _INT8_DECODE = False
 try:
     from . import int8_decode as _int8_decode_mod
@@ -1802,7 +1879,9 @@ def _quant_state_dtype(quant_state):
 
 # Max GEMV decode rows per compute capability, from end-to-end decode A/Bs (#2798). Fixed, not timed, so
 # decoding is reproducible; others dequantize. UNSLOTH_GEMV_MAX_ROWS overrides where the Triton GEMV runs.
-_GEMV_ROWS_BY_ARCH = {(7, 5): 4, (8, 0): 2, (8, 9): 4, (12, 0): 4}
+# sm86: measured on an RTX 3070; A10 / A40 / RTX A6000 unmeasured, so GeForce only.
+_GEMV_ROWS_BY_ARCH = {(7, 5): 4, (8, 0): 2, (8, 6): 4, (8, 9): 4, (12, 0): 4}
+_GEMV_ROWS_GEFORCE_ONLY = {(8, 6)}
 _GEMV_ROWS_CAP = {}
 # Rows from which bnb gemm_4bit replaces the GEMV (default: above the cap). T4 used it from 4 rows until the
 # GEMV dequantized each tile once for all rows: Colab T4 Llama-3.2-3B decode at 4 rows, 115 vs 92 tok/s.
@@ -1821,6 +1900,8 @@ def _gemv_rows_cap(device):
             try:
                 # ROCm reports gfx versions here (gfx1200 is (12, 0)), so the table is CUDA only.
                 arch = None if _is_rocm_torch(torch) else torch.cuda.get_device_capability(device)
+                if arch in _GEMV_ROWS_GEFORCE_ONLY and not _is_geforce_device(device):
+                    arch = None
             except Exception:
                 arch = None
             cap = min(_GEMV_MAX_ROWS, _GEMV_ROWS_BY_ARCH.get(arch, 1))
@@ -1837,7 +1918,7 @@ def _gemv_rows_cap(device):
 # to 8 rows and dequantizes the rest about 2x slower than Unsloth, so follow bitsandbytes' choice there.
 # sm89 at <= _BNB_GEMM_4BIT_SM89_MAX_GBS (L4): 2 to 64 rows, bf16 too, only where bitsandbytes' own heuristic
 # fuses (its dequantize fallback is slower than ours). Faster memory loses at more rows: RTX 4090 at 16 rows.
-# sm86 GeForce (RTX 3090): 2 to 16 rows, bf16 too, where bitsandbytes fuses; A10 / A40 / RTX A6000 unmeasured.
+# sm86 GeForce (RTX 3090): above the GEMV cap up to 16 rows, bf16 too, where bitsandbytes fuses; A10 / A40 / RTX A6000 unmeasured.
 # sm120 GeForce (RTX 5090, Qwen3-4B QLoRA decode, bf16): above the GEMV cap up to 8 rows, 6.6% faster end to end at
 # batch 8 and 1.1% slower at 16, where bitsandbytes fuses: smaller cards (RTX 5050 to 5080, <= 84 SMs) dequantize
 # small weights in bitsandbytes (slower than ours); RTX PRO Blackwell unmeasured.
@@ -2051,15 +2132,19 @@ def _gemv_rows(
     out,
     max_rows = None,
     bias = None,
+    add_out = False,
 ):
     """One gemv_nf4_rows launch for 2.._GEMV_MAX_ROWS decode rows (#2798); None = dequantize.
     bias (_fusable_bias): added to the fp32 sums in the kernel, before the cast.
     max_rows (the bitsandbytes stand-in, _shim_rows_linear): that row cap instead of the per-arch one, and
-    programs of up to max_rows rows (a traced dynamic batch launches exactly max_rows per program)."""
+    programs of up to max_rows rows (a traced dynamic batch launches exactly max_rows per program).
+    add_out (eager only, also for 1 row): what out holds is added to the fp32 sums too."""
     M = X.shape[0]
+    least = 1 if add_out else 2
+    key = -M if add_out else M
     # First, so rows above the cap cost the dequantize path nothing.
     if max_rows is None:
-        if not 2 <= M <= _gemv_rows_cap(X.device) or W.device != X.device:
+        if not least <= M <= _gemv_rows_cap(X.device) or W.device != X.device:
             return None
         if not _is_compiling() and _shim_rows_declined(X, W):
             return None
@@ -2073,7 +2158,7 @@ def _gemv_rows(
             return None
         program_rows = None
     else:
-        if not 2 <= M <= max_rows or W.device != X.device:
+        if not least <= M <= max_rows or W.device != X.device:
             return None
         program_rows = max_rows
     eager = (
@@ -2084,7 +2169,7 @@ def _gemv_rows(
     )
     if eager:
         plans = getattr(quant_state, "_unsloth_gemv_rows", None)
-        plan = plans.get(M) if plans is not None else None
+        plan = plans.get(key) if plans is not None else None
         if (
             plan
             and plan[0] == W.data_ptr()
@@ -2113,7 +2198,7 @@ def _gemv_rows(
                     return out
             except Exception:
                 pass
-            plans.pop(M, None)
+            plans.pop(key, None)
     absmax, shape, dtype, blocksize, code, code2, absmax2, offset, blocksize2 = _unpack_quant_state(
         quant_state
     )
@@ -2139,10 +2224,14 @@ def _gemv_rows(
         if out is None:
             out = torch_empty((M, 1, shape[0]), dtype = X.dtype, device = X.device)
         if not eager or out.data_ptr() & 15:
-            return gemv_nf4_rows(X, W, *args, out, max_rows = program_rows, bias = bias)
-        rerun = gemv_nf4_rows_planned(X, W, *args, out, max_rows = program_rows, bias = bias)
+            return gemv_nf4_rows(
+                X, W, *args, out, max_rows = program_rows, bias = bias, add_out = add_out
+            )
+        rerun = gemv_nf4_rows_planned(
+            X, W, *args, out, max_rows = program_rows, bias = bias, add_out = add_out
+        )
         if rerun is not None:
-            _rows_plans(quant_state)[M] = _NF4Plan(
+            _rows_plans(quant_state)[key] = _NF4Plan(
                 [
                     W.data_ptr(),
                     _plan_inputs(quant_state),
@@ -2160,6 +2249,61 @@ def _gemv_rows(
         if not _nf4_kernels_failed(error):
             raise
         return None
+
+
+def _nf4_onto_lora(
+    X,
+    W,
+    quant_state,
+    A,
+    B,
+    scale,
+    bias = None,
+    out = None,
+    temp_lora = None,
+):
+    """X (M, 1, K) @ dequant(W).T + scale * X @ A.T @ B.T + bias as (M, 1, N), or None (out is then undefined).
+    The LoRA part is written first and our NF4 kernel adds it to its fp32 sums: as many launches as adding it to a
+    base output already rounded to 16 bits, which loses updates smaller than half a step of that output."""
+    M, _, in_dim = X.shape
+    if (
+        not _lora_first_decode(X.device, M)
+        or not _USE_NF4_KERNELS
+        or not _TRITON_GEMV_EAGER
+        or M > _gemv_rows_cap(X.device)
+        or W.device != X.device
+        or type(X) is not torch_Tensor
+        or X.dtype not in (torch.float16, torch.bfloat16)
+        or A.dtype is not X.dtype
+        or B.dtype is not X.dtype
+        or in_dim % quant_state.blocksize != 0
+        or X.data_ptr() & 15
+    ):
+        return None
+    N = int(quant_state.shape[0])
+    if out is None:
+        out = torch_empty((M, 1, N), dtype = X.dtype, device = X.device)
+    elif out.dtype is not X.dtype or out.shape != (M, 1, N) or out.stride(-1) != 1:
+        return None
+    if M == 1:
+        temp_lora = torch_mv(A, X.ravel(), out = temp_lora)
+        # Without out=, mv / mm follow a different autocast dtype; the in-place update does not.
+        if temp_lora.dtype is not X.dtype:
+            temp_lora = temp_lora.to(X.dtype)
+        out.view(N).addmv_(B, temp_lora, beta = 0, alpha = scale)
+    else:
+        temp_lora = torch_mm(X.view(M, in_dim), A.t(), out = temp_lora)
+        if temp_lora.dtype is not X.dtype:
+            temp_lora = temp_lora.to(X.dtype)
+        out.view(M, N).addmm_(temp_lora, B.t(), beta = 0, alpha = scale)
+    kernel_bias = _fusable_bias(X, bias, N)
+    out = _gemv_rows(X, W, quant_state, out, bias = kernel_bias, add_out = True)
+    if out is None:
+        return None
+    if bias is not None and kernel_bias is None:
+        out += bias
+    LORA_FIRST_STATS["calls"] += 1
+    return out
 
 
 # Unsloth's bitsandbytes stand-in has no fused small batch 4-bit GEMM (bitsandbytes >= 0.50 runs gemm_4bit for
@@ -2483,6 +2627,51 @@ def _refresh_lora_cast(cache, lora_A, lora_B, dtype):
     return True
 
 
+# =0 turns it off; =all also takes Radeon, where only the layers without a one-launch kernel would use it: not measured.
+_DECODE_LORA_FIRST = os.environ.get("UNSLOTH_DECODE_LORA_FIRST", "1")
+_DECODE_LORA_FIRST = _DECODE_LORA_FIRST == "all" or (
+    _DECODE_LORA_FIRST != "0" and not _is_rocm_torch(torch)
+)
+
+
+def _add_product(update, a, b, scale):
+    """update = out.addmv_ or out.addmm_: out = scale * out + a @ b, one rounding. PyTorch lets cuBLAS add partial sums in
+    bf16: on an RTX 5090 the error is then 1.4 times as large for some layers, at one row as well as at many, and a small
+    LoRA already in `out` counts up to 2.5 times. So that is off for this product."""
+    if torch.version.cuda is None:
+        return update(a, b, beta = scale)
+    before = torch._C._get_cublas_allow_bf16_reduced_precision_reduction()
+    if type(before) is not tuple:
+        before = (before,)  # newer torch adds a second value: whether split K is allowed at all
+    if not before[0]:
+        return update(a, b, beta = scale)
+    set_reduction = torch._C._set_cublas_allow_bf16_reduced_precision_reduction
+    set_reduction(False, *before[1:])
+    try:
+        return update(a, b, beta = scale)
+    finally:
+        set_reduction(*before)
+
+
+def _decode_lora_first_ok(X, W, A, B, out):
+    """One token of a plain bf16 layer, no gradient: the LoRA may be written before the base product. Asked for every
+    layer of every token, so it holds only what can differ here."""
+    return (
+        _DECODE_LORA_FIRST
+        and X.dtype is torch.bfloat16
+        and W.dtype is torch.bfloat16
+        and LORA_FUSED_PASSES
+        and not (
+            torch.is_grad_enabled() and (X.requires_grad or A.requires_grad or B.requires_grad)
+        )
+        and not _is_compiling()
+        and not _functorch_active()
+        and not _lora_subclass(X, W, A, B)
+        and (out is None or (type(out) is torch_Tensor and out.dtype is torch.bfloat16))
+        and W.layout is torch.strided
+    )
+
+
 def fast_linear_forward(
     proj,
     X,
@@ -2532,6 +2721,75 @@ def fast_linear_forward(
             if bias is not None:
                 fused += bias
             return fused
+    if (
+        (lora_A is None) == (lora_B is None)
+        and bsz <= _NF4_LORA_ROWS
+        and not _is_compiling()
+        and X.is_cuda
+        and _dequant_cache._is_bnb_nf4(W_quant)
+        and not (
+            torch.is_grad_enabled()
+            and (
+                X.requires_grad
+                or (bias is not None and bias.requires_grad)
+                or (lora_A is not None and (lora_A.requires_grad or lora_B.requires_grad))
+            )
+        )
+    ):
+        A = B = fused = None
+        if (
+            _nf4_lora_linear is not None
+            and temp_lora is None
+            and _nf4_lora_takes(bsz, X.device.index, lora_A is not None)
+        ):
+            # 4-bit base + LoRA in one launch; a launch costs more than the arithmetic of a few rows.
+            if lora_A is not None:
+                A, B = lora_cast = _fast_lora_weights(lora_A, lora_B, X.dtype)
+            fused = _nf4_lora_linear(X, W, W_quant, A, B, lora_S, bias, out)
+        if (
+            fused is None
+            and lora_A is not None
+            and _lora_first_decode(X.device, bsz)
+            and _USE_NF4_KERNELS
+            and bsz <= _GEMV_MAX_ROWS
+        ):
+            # LoRA first, then the base onto it: one rounding, with the launches of the path below.
+            A, B = lora_cast = lora_cast or _fast_lora_weights(lora_A, lora_B, X.dtype)
+            fused = _nf4_onto_lora(X, W, W_quant, A, B, lora_S, bias, out, temp_lora)
+        if fused is not None:
+            return fused
+    if (
+        _gguf_lora_linear is not None
+        and temp_lora is None
+        and bsz <= 128
+        and (
+            getattr(type(W_quant), "_unsloth_gguf_blocks", False)
+            or (
+                bsz <= 16  # FP8 with more rows is not measured
+                and W.dtype is torch.float8_e4m3fn
+                and isinstance(W_quant, torch_Tensor)
+            )
+        )
+        and (lora_A is None) == (lora_B is None)
+        and not _is_compiling()
+        and not (
+            torch.is_grad_enabled()
+            and (
+                X.requires_grad
+                or (lora_A is not None and (lora_A.requires_grad or lora_B.requires_grad))
+            )
+        )
+    ):
+        # Radeon: the same for a weight that stays packed as GGUF blocks or is FP8, with or without LoRA.
+        A = B = None
+        if lora_A is not None:
+            A, B = lora_cast = _fast_lora_weights(lora_A, lora_B, X.dtype)
+        if W.dtype is torch.float8_e4m3fn:
+            fused = _fp8_lora_linear(X, W, W_quant, A, B, lora_S, bias, out)
+        else:
+            fused = _gguf_lora_linear(X, W_quant, A, B, lora_S, bias, out)
+        if fused is not None:
+            return fused
     if W_quant is None and temp_lora is None and _ROCM_SKINNY_LINEAR and not _is_compiling():
         # gfx11 ROCm / L4: base GEMM + LoRA in one launch (rocBLAS skinny GEMMs, cuBLAS rank-r GEMMs are slow
         # there). Decided before the LoRA cast: other devices cast once below, and trainable adapters under grad
@@ -2552,8 +2810,48 @@ def fast_linear_forward(
                 fused += bias
             return fused
 
+    lora_added = False
     if W_quant is None:
-        out = torch_matmul(X, W.t(), out = out)
+        if (
+            lora_A is not None
+            and lora_B is not None
+            and _decode_lora_first_ok(X, W, lora_A, lora_B, out)
+            # Training and prefill keep the old order for these adapters: decode must sample from the same model.
+            and not _has_lora_dropout_module(proj)
+        ):
+            # The LoRA first, the base GEMM adds onto it: one rounding. Added to a rounded base product, most of a young
+            # adapter is lost, and GRPO samples from nearly the base model.
+            if lora_cast is None:
+                lora_cast = _fast_lora_weights(lora_A, lora_B, X.dtype)
+            A, B = lora_cast
+            # The scale goes into the last step, and nothing is written twice: every torch call here costs CPU time per
+            # layer and token.
+            one = bsz == 1
+            rows = X.view(in_dim) if one else X.view(bsz, in_dim)
+            flat = None if out is None else out.view(-1) if one else out.view(bsz, -1)
+            if one:
+                temp_lora = torch_mv(A, rows, out = temp_lora)
+            else:
+                temp_lora = torch_mm(rows, A.t(), out = temp_lora)
+            if temp_lora.dtype is not X.dtype:  # another autocast
+                temp_lora = temp_lora.to(X.dtype)
+            if one:
+                flat = torch_mv(B, temp_lora, out = flat)
+            else:
+                flat = torch_mm(temp_lora, B.t(), out = flat)
+            if flat.dtype is not X.dtype:
+                flat = flat.to(X.dtype)
+            if one:
+                _add_product(flat.addmv_, W, rows, lora_S)
+            else:
+                _add_product(flat.addmm_, rows, W.t(), lora_S)
+            if out is None:
+                out = flat.view(bsz, 1, -1)
+            lora_added = True
+        elif isinstance(W, Float8Tensor) and (block := float8_block_linear(X, W)) is not None:
+            out = block
+        else:
+            out = torch_matmul(X, W.t(), out = out)
     elif type(W_quant) is NVFP4QuantState:
         # Bias is added once below.
         out = nvfp4_linear(X, W, W_quant.scale, W_quant.global_scale)
@@ -2615,7 +2913,7 @@ def fast_linear_forward(
         # Matmul under another autocast returns that dtype; LoRA and buffers need X.dtype.
         out = out.to(X.dtype)
 
-    if lora_A is not None:
+    if lora_A is not None and not lora_added:
         out_dim = out.shape[2]
         dtype = X.dtype
 
@@ -2967,6 +3265,20 @@ def matmul_lora(
         reshape = True
     else:
         reshape = False
+    if (
+        _gguf_lora_prompt is not None
+        and getattr(type(W_quant), "_unsloth_gguf_blocks", False)
+        and not torch.is_grad_enabled()
+        and not _is_compiling()
+        # The launch reads raw pointers and drops tangents, which no_grad keeps.
+        and not (_functorch_active() or _forward_ad_active())
+        and W.stride(-1) == 1  # the blocks, not their transposed view for a backward
+        and (A is None) == (B is None)
+    ):
+        # Radeon: a short prompt goes through a packed GGUF layer in one launch, the LoRA before the one rounding.
+        done = _gguf_lora_prompt(X, W_quant, A, B, s, out)
+        if done is not None:
+            return done.view(batch, seq_len, -1) if reshape else done
     if XA is not None and XA.dim() == 3:
         XA = XA.reshape(-1, XA.shape[-1])
     # Every branch below writes `out` before the LoRA term reads XA: recompute a caller's XA that shares it.
@@ -2999,12 +3311,16 @@ def matmul_lora(
     )
     if isinstance(W, Float8Tensor):
         assert W.ndim == 2
-        if W.block_size[0] == W.shape[0] and W.block_size[1] == 1:
-            # Rowwise scaling becomes colwise after transpose, so this detects the backward pass.
-            W = W.dequantize()
+        block = float8_block_linear(X, W)
+        if block is not None:
+            out = block
         else:
-            W = W.contiguous()
-        out = torch_matmul(X, W.t(), out = out)
+            if W.block_size[0] == W.shape[0] and W.block_size[1] == 1:
+                # Rowwise scaling becomes colwise after transpose, so this detects the backward pass.
+                W = W.dequantize()
+            else:
+                W = W.contiguous()
+            out = torch_matmul(X, W.t(), out = out)
     elif W.dtype == torch.float8_e4m3fn:
         out = fp8_linear(X, W, W_quant)
     elif type(W_quant) is Int4QuantState and W.stride(-1) == 1:

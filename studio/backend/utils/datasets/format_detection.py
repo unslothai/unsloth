@@ -4,6 +4,7 @@
 """Dataset format detection: Alpaca/ShareGPT/ChatML, multimodal/VLM structures, heuristic column mapping."""
 
 import re
+from itertools import islice
 
 from .cells import typed_csv_columns, wrapped_messages
 
@@ -16,6 +17,10 @@ def _keyword_in_column(keyword: str, col_name: str) -> bool:
 CONVERSATION_COLUMNS = ("messages", "conversations", "texts")
 _CHATML_KEYS = frozenset({"role", "content"})
 _SHAREGPT_KEYS = frozenset({"from", "value"})
+PAIR_KEYS = frozenset({"user", "assistant"})
+_MODEL_IMAGE_TOKEN = re.compile(
+    r"<\|image(_pad|_start)?\|>|<start_of_image>|<image_soft_token>|<IMG_CONTEXT>|\[IMG\]"
+)
 _TRACE_SUFFIXES = ("__trace", "_trace")
 _PLAIN_TEXT_SAMPLE_ROWS = 10
 
@@ -169,7 +174,7 @@ def is_plain_text_dataset(dataset) -> bool:
     for row in _sample_dataset_rows(dataset, limit = _PLAIN_TEXT_SAMPLE_ROWS):
         if not isinstance(row, dict) or len(row) != 1:
             return False
-        value = next(iter(row.values()))
+        col_name, value = next(iter(row.items()))
         if value is not None and not isinstance(value, str):
             return False
         text = (value or "").strip()
@@ -180,7 +185,7 @@ def is_plain_text_dataset(dataset) -> bool:
         if (
             _is_image_value(value)
             or text.lower().endswith(_AUDIO_EXTENSIONS)
-            or _is_video_value(value)
+            or (_is_video_value(value) and not _is_prose_cell(col_name, value))
         ):
             return False
         has_text = True
@@ -597,6 +602,23 @@ def detect_custom_format_heuristic(dataset):
         mapping.update({"prompt": "user", "completion": "assistant"})
         has_user = has_assistant = True
 
+    # A letter answer means nothing without its options, so they join the question's user turn.
+    if mapping.get("question") == "user" and mapping.get("answer") == "assistant":
+        passages = [c for c in ("article", "passage", "context") if isinstance(sample.get(c), str)]
+        choices = [c for c in ("options", "choices") if isinstance(sample.get(c), list)]
+        if len(passages) == len(choices) == 1 and system_col in (passages[0], choices[0]):
+            options, answer = sample[choices[0]], sample["answer"]
+            if (
+                isinstance(sample["question"], str)
+                and isinstance(answer, str)
+                and 2 <= len(options) <= 26
+                and all(isinstance(s, str) and s.strip() for s in options)
+                and len(answer.strip()) == 1
+                and answer.strip() in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[: len(options)]
+            ):
+                mapping[passages[0]] = "system"
+                mapping[choices[0]] = "user"
+
     if has_user and has_assistant:
         return mapping
 
@@ -803,14 +825,38 @@ def _is_image_value(value) -> bool:
         return _has_image_header(value)
 
     _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff", ".svg")
+    # A file name under these keys names another page, not the image this URL serves.
+    _PAGE_QUERY_KEYS = (
+        r"(next|redirect|return|callback|continue|goto|back|dest|destination)([_-]?(to|url|uri|path))?"
+        r"|ref|referr?er|from|to|q|query|search|utm_\w+"
+    )
+    # Only these may be followed by more parameters: "?title=File:a.jpg&action=edit" is a page.
+    _IMAGE_QUERY_KEYS = (
+        r"file|filename|image|img|src|path|asset|photo|picture|attachment|name|key|object|blob|url"
+    )
     if isinstance(value, str) and len(value) < 1000:
         lower = value.strip().lower()
-        if lower.startswith(("http://", "https://")) and any(
-            lower.split("?")[0].endswith(ext) for ext in _IMAGE_EXTS
+        # Local names and prose use "?" and "#" literally: "photo#1.png", "How do I make a .png?".
+        if not lower.startswith(("http://", "https://")) and not re.fullmatch(
+            r"/[^\s?#]*\?[^\s=]+=\S*", lower
         ):
+            return lower.endswith(_IMAGE_EXTS)
+        # Not urlsplit: it raises on text such as "http://[your-host]/docs".
+        # A cell with spaces is text that starts with a link, so its "#" starts no fragment.
+        has_space = re.search(r"\s", lower)
+        url = lower if has_space else lower.partition("#")[0]
+        path, _, query = url.partition("?")
+        if path.endswith(_IMAGE_EXTS):
             return True
-        if any(lower.endswith(ext) for ext in _IMAGE_EXTS):
-            return True
+        if url == lower and url.endswith(_IMAGE_EXTS):
+            last_key = query.rpartition("&")[2].partition("=")[0]
+            return not re.fullmatch(_PAGE_QUERY_KEYS, last_key)
+        from urllib.parse import parse_qsl
+
+        return not has_space and any(
+            re.fullmatch(_IMAGE_QUERY_KEYS, key) and val.partition("?")[0].endswith(_IMAGE_EXTS)
+            for key, val in parse_qsl(query)
+        )
 
     return False
 
@@ -977,9 +1023,39 @@ def video_parts(messages) -> list:
     ]
 
 
+_MEDIA_WORDS = frozenset(
+    "video videos clip clips movie movies media image images img file files filename filepath path paths url urls".split()
+)
+
+
+def _is_prose_cell(col_name, value) -> bool:
+    if not isinstance(value, str) or not _is_video_value(value) or len(value.split()) < 2:
+        return False
+    words = re.findall(r"[A-Z]?[a-z]+|[A-Z]+", str(col_name))
+    if not _MEDIA_WORDS.isdisjoint(word.lower() for word in words):
+        return False
+    import os
+
+    from utils.security.dataset_media import require_readable_media
+
+    from .remote_images import is_network_share
+
+    path = value.strip()
+    # Opening a share signs Windows in to its host (NTLM); training refuses it with its own message.
+    if is_network_share(path):
+        return False
+    try:
+        require_readable_media(path)
+    except (OSError, ValueError):
+        return True
+    return not os.path.isfile(path)
+
+
 def detect_video_columns(sample: dict) -> list:
     columns = []
     for col_name, value in sample.items():
+        if _is_prose_cell(col_name, value):
+            continue
         if _is_video_value(value) or video_parts(value) or _is_hf_video(value):
             columns.append(col_name)
         elif _keyword_in_column("video", col_name) and _is_video_value(
@@ -1070,6 +1146,111 @@ def _has_image_header(data: bytes) -> bool:
     return False
 
 
+def first_cell(
+    dataset,
+    column,
+    rows = None,
+):
+    for row in islice(dataset, rows):
+        cell = row[column]
+        if any(item is not None for item in (cell if isinstance(cell, list) else [cell])):
+            return cell
+    return None
+
+
+def is_text_chat(
+    value,
+    part_types = ("text",),
+    own_tokens = False,
+) -> bool:
+    if not isinstance(value, list) or not value:
+        return False
+    for turn in value:
+        if not isinstance(turn, dict) or not any(
+            keys <= turn.keys() and any(turn[key] is not None for key in keys)
+            for keys in (_CHATML_KEYS, _SHAREGPT_KEYS, PAIR_KEYS)
+        ):
+            return False
+        if not own_tokens and _MODEL_IMAGE_TOKEN.search(str(turn)):
+            return False
+        content = turn.get("content")
+        for part in content if isinstance(content, list) else []:
+            if not isinstance(part, dict) or part.get("type") not in part_types:
+                return False
+            if part.get("image") is not None or part.get("index") is not None:
+                return False
+    return True
+
+
+def is_image_chat(
+    value,
+    image_column,
+    chat_column,
+    part_types = ("text",),
+) -> bool:
+    # The collator itself pairs a model's own token with `images`, for the two chat columns it reads.
+    collated = image_column == "images" and chat_column in ("messages", "conversations")
+    return is_text_chat(value, part_types, own_tokens = not collated)
+
+
+def _image_column(row, columns):
+    def _holds_picture(value):
+        if isinstance(value, dict) and "bytes" in value and not value["bytes"]:
+            return False
+        return _is_image_value(value) and not isinstance(value, str)
+
+    cells = {
+        col: [
+            value
+            for value in (row[col] if isinstance(row[col], list) else [row[col]])
+            if value is not None
+        ]
+        for col in columns
+    }
+    count = len(cells[columns[0]])
+    for col, images in cells.items():
+        # Under any other name it can be another picture, such as a mask.
+        if (
+            col.lower() in ("image", "images", "img")
+            and len(images) == count
+            and all(_holds_picture(value) for value in images)
+        ):
+            return col
+    return columns[0]
+
+
+def _find_image_chat(dataset):
+    def _is_picture(value, named):
+        if named and isinstance(value, str) and value.startswith(("http://", "https://")):
+            return True
+        return _is_image_value(value) and (named or not isinstance(value, dict))
+
+    for row in islice(dataset, 32):
+        if not any(col in row for col in CONVERSATION_COLUMNS):
+            return None
+        chat_col = next(
+            (col for col in CONVERSATION_COLUMNS if is_text_chat(row.get(col), own_tokens = True)),
+            None,
+        )
+        if chat_col is None:
+            continue
+        named = [
+            col
+            for col in row
+            if any(_keyword_in_column(keyword, col) for keyword in ("image", "images", "img"))
+        ]
+        found = []
+        for col in named + [col for col in row if col not in named]:
+            cell = row[col] if isinstance(row[col], list) else [row[col]]
+            images = [value for value in cell if value is not None]
+            if images and all(_is_picture(value, col in named) for value in images):
+                found.append(col)
+        image_col = _image_column(row, found) if found else None
+        if image_col and is_image_chat(row[chat_col], image_col, chat_col):
+            return image_col, chat_col
+    return None
+
+
 def detect_vlm_dataset_structure(dataset):
     """Detect which VLM dataset shape this is: standard VLM messages (image objects in content), Llava format (image indices plus a separate images column), or a simple image + text pair needing conversion."""
     # Imported here: this module is also loaded on its own by file path.
@@ -1154,22 +1335,31 @@ def detect_vlm_dataset_structure(dataset):
         )
         if not has_image_placeholder:
             continue
-        image_col = None
         # Row order, not set order, so the pick is hash-seed independent; the word-boundary match misses plural `images`.
-        for col in sample:
-            if col == chat_col:
-                continue
-            if any(_keyword_in_column(keyword, col) for keyword in ("image", "images", "img")):
-                image_col = col
-                break
-        if image_col:
+        image_cols = [
+            col
+            for col in sample
+            if col != chat_col
+            and any(_keyword_in_column(keyword, col) for keyword in ("image", "images", "img"))
+        ]
+        if image_cols:
             return {
                 "format": "sharegpt_with_images",
                 "needs_conversion": True,
-                "image_column": image_col,
+                "image_column": _image_column(sample, image_cols),
                 "text_column": None,
                 "messages_column": chat_col,
             }
+
+    image_chat = _find_image_chat(dataset)
+    if image_chat:
+        return {
+            "format": "sharegpt_with_images",
+            "needs_conversion": True,
+            "image_column": image_chat[0],
+            "text_column": None,
+            "messages_column": image_chat[1],
+        }
 
     metadata_patterns = {
         "suffixes": [

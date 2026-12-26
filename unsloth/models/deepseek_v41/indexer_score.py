@@ -282,7 +282,7 @@ def indexer_score(
 
 
 def select_candidate_blocks(logits, compress_lens, topk_blocks, block_size):
-    """model.py:584-611 verbatim: keep the ``topk_blocks`` best blocks per query (bool mask shaped like logits)."""
+    """model.py:584-611: keep the ``topk_blocks`` best blocks per query (bool mask shaped like logits)."""
     width = logits.size(-1)
     scores = F.pad(logits, (0, -width % block_size), value = float("-inf"))
     scores = scores.unflatten(-1, (-1, block_size)).amax(dim = -1)
@@ -297,7 +297,9 @@ def select_candidate_blocks(logits, compress_lens, topk_blocks, block_size):
     keep = torch.zeros_like(scores, dtype = torch.bool).scatter_(
         -1, top, scores.gather(-1, top) > float("-inf")
     )
-    return keep.repeat_interleave(block_size, dim = -1)[..., :width]
+    # Not repeat_interleave and a slice: the slice is contiguous only where block_size divides the width, and the layers
+    # that read the mask would compile once for each case.
+    return keep.index_select(-1, torch.arange(width, device = logits.device) // block_size)
 
 
 def indexer_row_ranges(q_len, per_row, budget):
@@ -511,7 +513,9 @@ def _lowest_index_topk(
     if k >= score.shape[-1]:
         return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
     # The key holds fp32 bits: wider dtypes would round, so they take the checked path.
-    if score.numel() <= _UNIQUE_KEY_MAX and score.dtype in _KEY_DTYPES:
+    # ROCm's int64 top-k returns indices past the row's end (torch 2.11 + ROCm 7.13 on gfx1151; float is right).
+    int64_topk_ok = not (score.is_cuda and is_rocm_torch(torch))
+    if int64_topk_ok and score.numel() <= _UNIQUE_KEY_MAX and score.dtype in _KEY_DTYPES:
         return _unique_key_topk(score, k)
     return _checked_topk(score, k, lens)
 
@@ -587,17 +591,22 @@ def _select_rows(
     fused,
     ranges,
     topk_fn = _sorted_topk,
+    first_row = 0,
 ):
     """Score, candidate mask and sorted top-k per query-row chunk; rows are independent, so the result does not
-    depend on the chunking. Returns (int32 indices [b, s, topk], candidate keep mask or None)."""
+    depend on the chunking. ``first_row``: the position of q's first row in the sequence (a context parallel shard).
+    Returns (int32 indices [b, s, topk], candidate keep mask or None)."""
     seqlen, n_comp = q.shape[1], index_k.shape[1]
-    compress_lens = (torch.arange(1, seqlen + 1, device = q.device) // ratio).unsqueeze(-1)
+    rows = torch.arange(first_row + 1, first_row + seqlen + 1, device = q.device)
+    compress_lens = (rows // ratio).unsqueeze(-1)
     visible = torch.arange(n_comp, device = q.device)
     out, picked = [], []
     for start, end in ranges:
         lens = compress_lens[start:end]
         if fused:
-            score = indexer_score(q[:, start:end], index_k, weights[:, start:end], ratio, start)
+            score = indexer_score(
+                q[:, start:end], index_k, weights[:, start:end], ratio, first_row + start
+            )
         else:
             score = torch.einsum("bshd,btd->bsht", q[:, start:end].float(), index_k)
             score = (score.relu() * weights[:, start:end].unsqueeze(-1)).sum(dim = 2)  # [b, c, t]

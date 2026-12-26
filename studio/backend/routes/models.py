@@ -43,6 +43,7 @@ from hub.services.models.common import (
     _is_diffusers_pipeline_dir,
     _is_model_directory,
 )
+from hub.services.models.folder_browser import _is_path_inside_allowlist
 
 # Compat aliases for moved names; assigned via the module to satisfy verify_import_hoist.py.
 _AMBIGUOUS_DIFFUSION_GGUF_ARCHS = _catalog_classification._AMBIGUOUS_DIFFUSION_GGUF_ARCHS
@@ -914,37 +915,6 @@ def _build_browse_allowlist(
     return deduped
 
 
-def _is_path_inside_allowlist(target: Path, allowed_roots: list[Path]) -> bool:
-    """Realpath, so symlinks cannot escape; whole components only; POSIX / covers no descendants"""
-    try:
-        target_real = os.path.normcase(os.path.realpath(str(target)))
-    except OSError:
-        return False
-    for root in allowed_roots:
-        try:
-            root_real = os.path.normcase(os.path.realpath(str(root)))
-        except OSError:
-            continue
-        if target_real == root_real:
-            return True
-        drive, tail = os.path.splitdrive(root_real)
-        if os.path.dirname(root_real) == root_real and not drive:
-            # Bare POSIX root ("/"): equality above is the only match; don't authorize descendants.
-            continue
-        if drive.startswith(("\\\\", "//")) and not tail:
-            # os.path.commonpath raises on a bare UNC share root, so use a boundary-safe prefix test
-            if target_real.startswith(root_real.rstrip("\\/") + os.sep):
-                return True
-            continue
-        try:
-            if os.path.commonpath([target_real, root_real]) == root_real:
-                return True
-        except ValueError:
-            # Different drives / mixed absolute-relative: not contained.
-            continue
-    return False
-
-
 def _normalize_browse_request_path(path: Optional[str]) -> str:
     if path is None or not path.strip():
         return os.path.normpath(str(Path.home()))
@@ -1768,7 +1738,13 @@ async def get_model_config(
                 model_name = resolved
 
             logger.info(f"Getting model config for: {model_name}")
-            from utils.models.model_config import detect_audio_type_checked
+            from utils.models.model_config import (
+                _offline_metadata_target,
+                detect_audio_type_checked,
+            )
+            from core.training.training import should_use_mlx_training_backend
+            from utils.models.unsloth_mirror import unsloth_public_mirror
+            from utils.utils import hf_env_offline
 
             inspection_target = _model_config_inspection_target(
                 model_name,
@@ -1776,6 +1752,11 @@ async def get_model_config(
                 local_path,
                 hf_token,
             )
+            offline_copy = False
+            if inspection_target == model_name and hf_env_offline():
+                # Only the copy Unsloth loads for this name is downloaded: describe the model from that one.
+                inspection_target = _offline_metadata_target(model_name, hf_token)
+                offline_copy = inspection_target != model_name
             config_dict = load_model_defaults(model_name)
             training_gguf_file, training_gguf_quant = _training_gguf_choice(
                 model_name, prefer_local_cache, local_path
@@ -1830,7 +1811,9 @@ async def get_model_config(
             except Exception:
                 pass
 
-            selected_snapshot = prefer_local_cache and inspection_target != model_name
+            selected_snapshot = (
+                prefer_local_cache and inspection_target != model_name and not offline_copy
+            )
             bnb_4bit = False
             config_read = False
             num_params = None
@@ -1841,12 +1824,20 @@ async def get_model_config(
                 from types import SimpleNamespace
 
                 _cfg = _load_config_json(inspection_target, hf_token = hf_token)
+                if _cfg is None:
+                    # The reader above also picks a transformers version, and transformers opens no Mistral release.
+                    from utils.models.model_config import read_mistral_release_config
+                    _cfg = read_mistral_release_config(
+                        inspection_target, hf_token, probe_local_only
+                    )
                 if isinstance(_cfg, dict):
                     config_read = True
                     num_params = language_model_params(_cfg)
                     quant = _cfg.get("quantization_config")
+                    # The picked name is not a 4-bit repo when only its copy is: both load modes stay open.
                     bnb_4bit = (
-                        isinstance(quant, dict)
+                        not offline_copy
+                        and isinstance(quant, dict)
                         and quant.get("quant_method") == "bitsandbytes"
                         and quant.get("load_in_4bit", quant.get("_load_in_4bit")) is True
                     )
@@ -1891,6 +1882,7 @@ async def get_model_config(
                 is_decision = is_decision,
                 num_params = num_params,
             )
+            loads_mapped = not (is_embedding or is_decision or should_use_mlx_training_backend())
             logger.info(
                 f"Model config result for {model_name}: is_vision={is_vision}, is_embedding={is_embedding}, audio_type={audio_type}, audio_type_known={audio_type_definitive}, is_lora={is_lora}, max_position_embeddings={max_position_embeddings}"
             )
@@ -1918,6 +1910,8 @@ async def get_model_config(
                     else _get_model_size_bytes(model_name, hf_token)
                 ),
                 bnb_4bit = bnb_4bit,
+                load_repo_4bit = unsloth_public_mirror(model_name, True) if loads_mapped else None,
+                load_repo_16bit = unsloth_public_mirror(model_name, False) if loads_mapped else None,
                 training_gguf_file = training_gguf_file,
                 training_gguf_quant = training_gguf_quant,
             )
@@ -2688,6 +2682,8 @@ async def scan_diffusion_controlnets(
                 "families": list(e.families),
                 "control_types": list(e.control_types),
                 "is_union": e.is_union,
+                "size_bytes": e.size_bytes,
+                "downloaded": diffusion_controlnet.is_downloaded(e),
             }
             for e in entries
         ],
@@ -2737,12 +2733,13 @@ def _loading_model_matches_deleted_path(loading_model: object, deleted_path: Pat
 
 
 def _active_diffusion_backend():
-    """The live Images engine, or None when this install has no diffusion stack. Fails OPEN on import: a
-    chat-only install (no diffusers) must still be able to delete its fine-tuned models. Reading the
+    """The live Images engine, or None when it was never used or this install has no diffusion stack. Fails
+    OPEN on import: a chat-only install must still be able to delete its fine-tuned models. Reading the
     returned backend's state is what fails closed."""
     try:
-        from core.inference.diffusion_engine_router import get_active_diffusion_engine
-        return get_active_diffusion_engine()
+        from core.inference.gpu_arbiter import DIFFUSION
+        from core.inference.media_keepwarm import engine_if_imported
+        return engine_if_imported(DIFFUSION)
     except Exception as e:
         logger.debug(f"Images engine unavailable during delete guard: {e}")
         return None
@@ -2750,8 +2747,9 @@ def _active_diffusion_backend():
 
 def _active_video_backend():
     try:
-        from core.inference.video import get_video_backend
-        return get_video_backend()
+        from core.inference.gpu_arbiter import VIDEO
+        from core.inference.media_keepwarm import engine_if_imported
+        return engine_if_imported(VIDEO)
     except Exception as e:
         logger.debug(f"Video backend unavailable during delete guard: {e}")
         return None
@@ -3845,11 +3843,15 @@ async def get_kv_cache_estimate(
                     from core.inference.llama_cpp import (
                         _companion_snapshot_sibling,
                         _mmproj_picker,
+                        _resolved_mmproj_offload,
                         _snapshot_dir_of,
                     )
 
                     if _snapshot_dir_of(path) is not None:
-                        mmproj = _companion_snapshot_sibling(path, _mmproj_picker(repo_id, path))
+                        _on_cpu = _resolved_mmproj_offload(_planner_extras) is False
+                        mmproj = _companion_snapshot_sibling(
+                            path, _mmproj_picker(repo_id, path, _on_cpu)
+                        )
                     else:
                         mmproj = detect_mmproj_file(path, search_root = repo_id if is_local else None)
                         if not mmproj and is_local:

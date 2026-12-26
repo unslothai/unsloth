@@ -875,12 +875,47 @@ def warm_media_imports_on_page_open() -> bool:
     return True
 
 
+_media_files_thread: Optional[threading.Thread] = None
+
+
+def read_last_model_on_page_open(kind: str) -> None:
+    """After the page's imports, read the files of the model ``kind`` ("images", "video") loaded last into the file
+    cache (``page_read_ahead``)."""
+    from core.inference import page_read_ahead  # noqa: PLC0415
+
+    global _media_files_thread
+    if _media_load_started or not page_read_ahead.may_start():
+        return
+    # the page asks for its gallery again and again, and a drive may not answer
+    if _media_files_thread is not None and _media_files_thread.is_alive():
+        return
+    from utils.account_context import current_account_id  # noqa: PLC0415
+
+    imports = _media_page_warm_thread
+    account = str(current_account_id())
+
+    def run() -> None:
+        try:
+            if imports is not None:
+                imports.join(_dynamo_gate_timeout())
+            if not _media_load_started:
+                page_read_ahead.page_opened(kind, logger, account)
+        except Exception as exc:  # noqa: BLE001 - only a hint
+            logger.debug("media page read-ahead skipped: %r", exc)
+
+    _media_files_thread = threading.Thread(target = run, name = "media-page-files", daemon = True)
+    _media_files_thread.start()
+
+
 def hand_media_imports_to_load(reason: str, log = None) -> None:
     """Call before a load imports anything: two threads inside transformers can each get a half-initialized module.
     Waits for the import already running and keeps the page from starting another."""
     from utils.lean_media_imports import install_lean_media_imports  # noqa: PLC0415
 
     global _media_load_started
+    from core.inference import page_read_ahead  # noqa: PLC0415
+
+    page_read_ahead.load_started("video" if reason.startswith("video") else "images")
     # Not in gate_torch_stack_import: training and chat workers reach that one too.
     install_lean_media_imports()
     with _media_page_warm_lock:
@@ -915,10 +950,25 @@ def _warm_media_page() -> None:
         # Same order as a load: one finished torch._dynamo import before anything that reaches it.
         join_background_warm()
         install_lean_media_imports()
-        if _media_load_started or not gate_torch_stack_import("media page", logger):
+        from core.inference import page_checks_ahead  # noqa: PLC0415
+
+        # A load that already waits for this thread needs nothing more from it, except on a Radeon: see start_checks
+        if _media_load_started and not page_checks_ahead.radeon_loaded():
             return
+        if not gate_torch_stack_import("media page", logger):
+            return
+        finish_checks = page_checks_ahead.start_checks(logger, lambda: _media_load_started)
         if not _media_load_started:
             prewarm_diffusers_if_image_models_exist(warm_quantization = False)
+        if not _media_load_started:
+            from core.inference import page_read_ahead  # noqa: PLC0415
+            from core.inference.diffusion_rocm_miopen_db import warm_ahead  # noqa: PLC0415
+
+            # Speed off by hand keeps MIOpen's own solver tables; the first conv fixes them for the process.
+            if not page_read_ahead.last_speed_off():
+                warm_ahead(logger = logger)  # Windows Radeon only; on its own thread
+            if finish_checks is not None:
+                finish_checks()
     except Exception as exc:  # noqa: BLE001 -- the load imports the same modules and reports
         logger.debug("media page warm skipped: %r", exc)
 
