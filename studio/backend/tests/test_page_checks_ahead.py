@@ -24,10 +24,14 @@ def radeon(monkeypatch):
     monkeypatch.delenv(ahead.ENV, raising = False)
     monkeypatch.setattr(sys, "platform", "win32" if sys.platform == "win32" else "linux")
     monkeypatch.setattr(ahead, "_started", set())
+    monkeypatch.setattr(ahead, "_compile_check", None, raising = False)
     monkeypatch.setattr(ahead, "_is_radeon", lambda: True)
     monkeypatch.setattr(ahead, "_shares_the_pc_memory", lambda index: True)
     monkeypatch.setattr(page_read_ahead, "_busy", lambda: "")
     monkeypatch.setattr(page_read_ahead, "last_speed_off", lambda account = None: False)
+    monkeypatch.setattr(
+        page_read_ahead, "last_needed_no_checks", lambda account = None: False, raising = False
+    )
     target = types.SimpleNamespace(device = "cuda", ordinal = 0, dtype = torch.bfloat16)
     monkeypatch.setattr(ahead, "_int8_card", lambda: target)
     from core.inference import (
@@ -50,6 +54,7 @@ def radeon(monkeypatch):
         "rocm_sdpa_answer_ahead",
         lambda device, dtype: calls.append((device, dtype)),
     )
+    monkeypatch.setattr(diffusion_rocm_compile, "_stored", lambda index, slot: None)
     monkeypatch.setattr(
         diffusion_rocm_compile,
         "rocm_block_compile_probe",
@@ -60,7 +65,7 @@ def radeon(monkeypatch):
 
 def _settle():
     for thread in threading.enumerate():
-        if thread.name == "unsloth-page-attention-check":
+        if thread.name in ("unsloth-page-attention-check", "unsloth-page-compile-check"):
             thread.join(10)
 
 
@@ -69,6 +74,7 @@ def test_all_three_checks_run_once(radeon):
     _settle()
     assert sorted(map(str, radeon)) == sorted(map(str, ["int8", ("cuda:0", torch.bfloat16)]))
     finish()
+    _settle()
     assert radeon[-1] == ("compile", 0)
     assert ahead.start_checks() is None
 
@@ -95,6 +101,7 @@ def test_no_check_starts_before_the_bitsandbytes_library_is_loaded(
         _settle()
         if finish is not None:
             finish()
+            _settle()
     finally:
         sys.modules.pop("bitsandbytes", None)
     assert radeon[0] == "library" and radeon.count("library") == 1
@@ -342,3 +349,165 @@ def test_an_answering_chat_counts_as_busy(monkeypatch):
     before = ahead._busy()
     monkeypatch.setattr(active_generations, "count", lambda *a, **kw: 1)
     assert not before and ahead._busy()
+
+
+@pytest.fixture
+def slow_compile_check(radeon, monkeypatch):
+    """The page's compile check hangs until ``release`` is set."""
+    from core.inference import diffusion_rocm_compile
+
+    release, began = threading.Event(), threading.Event()
+
+    def check(index):
+        began.set()
+        release.wait(10)
+        radeon.append(("compile", index))
+
+    monkeypatch.setattr(diffusion_rocm_compile, "rocm_block_compile_probe", check)
+    yield types.SimpleNamespace(release = release, began = began, calls = radeon)
+    release.set()
+    _settle()
+
+
+def test_a_load_does_not_wait_for_the_compile_check(slow_compile_check, monkeypatch):
+    from utils import torch_warmup
+
+    page = threading.Thread(target = ahead.start_checks())
+    page.start()
+    assert slow_compile_check.began.wait(60)
+    monkeypatch.setattr(torch_warmup, "_media_load_started", False)
+    monkeypatch.setattr(torch_warmup, "_media_page_warm_thread", page)
+    handed = threading.Thread(target = torch_warmup.hand_media_imports_to_load, args = ("image load",))
+    handed.start()
+    handed.join(5)
+    assert not handed.is_alive() and ("compile", 0) not in slow_compile_check.calls
+
+
+def test_the_load_gets_the_page_only_after_the_compile_imports(radeon):
+    code = (
+        "import sys, types\n"
+        "import torch\n"
+        "from core.inference import diffusion_rocm_compile as rc, page_checks_ahead as ahead\n"
+        "from core.inference import diffusion_attention, diffusion_native_w8a8_rdna as rdna\n"
+        "from core.inference import page_read_ahead\n"
+        "ahead._is_radeon = ahead._shares_the_pc_memory = lambda *a: True\n"
+        "ahead._int8_card = lambda: types.SimpleNamespace(ordinal = 0, dtype = torch.bfloat16)\n"
+        "ahead.enabled = lambda: True\n"
+        "page_read_ahead._busy = lambda: ''\n"
+        "rdna.first_start = lambda device: False\n"
+        "diffusion_attention.rocm_sdpa_answer_ahead = lambda *a: True\n"
+        "rc._stored = lambda index, slot: None\n"
+        "seen = []\n"
+        "rc.rocm_block_compile_probe = lambda index: seen.append('torch._inductor.compile_fx' in sys.modules)\n"
+        "ahead.start_checks()()\n"
+        "assert 'torch._inductor.compile_fx' in sys.modules\n"
+        "ahead.settle()\n"
+        "assert seen == [True], seen\n"
+    )
+    import subprocess
+    from pathlib import Path
+
+    run = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd = Path(__file__).resolve().parents[1],
+        capture_output = True,
+        text = True,
+        timeout = 240,
+    )
+    assert run.returncode == 0, run.stderr[-2000:]
+
+
+@pytest.mark.parametrize("who", ["a render", "a race"])
+def test_nothing_is_timed_or_rendered_beside_the_compile_check(slow_compile_check, who):
+    from core.inference import card_room_ahead, rocm_card_room
+
+    ahead.start_checks()()
+    assert slow_compile_check.began.wait(60)
+    order = slow_compile_check.calls
+
+    def run():
+        if who == "a race":
+            card_room_ahead.settle()
+        else:
+            with rocm_card_room.render_room(None):
+                order.append("started")
+                return
+        order.append("started")
+
+    thread = threading.Thread(target = run)
+    thread.start()
+    thread.join(0.2)
+    assert "started" not in order
+    slow_compile_check.release.set()
+    thread.join(10)
+    assert order[-2:] == [("compile", 0), "started"]
+
+
+def test_a_stored_compile_answer_starts_no_thread(radeon, monkeypatch):
+    from core.inference import diffusion_rocm_compile
+
+    monkeypatch.setattr(diffusion_rocm_compile, "_stored", lambda index, slot: (True, "ok"))
+    ahead.start_checks()()
+    assert radeon[-1] == ("compile", 0) and ahead._compile_check is None
+
+
+@pytest.fixture
+def page_builds(monkeypatch):
+    from core.inference import diffusion_int8_gemm as gemm
+
+    release = threading.Event()
+    builds = threading.Thread(target = release.wait, args = (10,), daemon = True)
+    builds.start()
+    monkeypatch.setattr(ahead, "_compile_check", None, raising = False)
+    monkeypatch.setattr(gemm, "_EARLY_PREWARM", {0: builds})
+    monkeypatch.setattr(gemm, "_EARLY_STOP", {})
+    monkeypatch.setattr(gemm, "_EARLY_AHEAD", {0})
+    yield types.SimpleNamespace(gemm = gemm, release = release, builds = builds)
+    release.set()
+    builds.join(10)
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_only_a_load_that_asked_for_the_int8_check_waits_for_it(page_builds, asked):
+    from core.inference.diffusion import DiffusionBackend
+
+    if asked:  # what _start_rdna_parity_prewarm does for an INT8 load
+        page_builds.gemm._EARLY_AHEAD.discard(0)
+    load = threading.Thread(target = DiffusionBackend()._stop_load_prefetch)
+    load.start()
+    load.join(0.5)
+    assert load.is_alive() is asked
+    page_builds.release.set()
+    load.join(10)
+    assert not load.is_alive()
+
+
+def test_builds_of_a_load_on_another_card_are_still_waited_for(page_builds):
+    release = threading.Event()
+    other = threading.Thread(target = release.wait, args = (10,), daemon = True)
+    other.start()
+    page_builds.gemm._EARLY_PREWARM[1] = other
+    load = threading.Thread(target = ahead.join_builds_of_loads)
+    load.start()
+    load.join(0.2)
+    assert load.is_alive()
+    release.set()
+    load.join(10)
+    assert not load.is_alive() and page_builds.builds.is_alive()
+
+
+def test_a_render_waits_for_the_int8_check_of_the_page(page_builds):
+    render = threading.Thread(target = ahead.settle)
+    render.start()
+    render.join(0.2)
+    assert render.is_alive()
+    page_builds.release.set()
+    render.join(10)
+    assert not render.is_alive()
+
+
+def test_after_a_16_bit_model_the_page_checks_only_what_it_reads(radeon, monkeypatch):
+    monkeypatch.setattr(page_read_ahead, "last_needed_no_checks", lambda account = None: True)
+    assert ahead.start_checks() is None
+    _settle()
+    assert radeon == [("cuda:0", torch.bfloat16)]

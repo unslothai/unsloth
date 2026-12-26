@@ -128,6 +128,9 @@ def settle() -> None:
     miopen = sys.modules.get(f"{__package__}.diffusion_rocm_miopen_db")
     if miopen is not None:
         miopen.join_conv_warmup()
+    page = sys.modules.get(f"{__package__}.page_checks_ahead")
+    if page is not None:
+        page.settle()
 
 
 def hand_over() -> int:

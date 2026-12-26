@@ -562,7 +562,7 @@ from . import diffusion_lora_files as lora_files
 from .diffusion_lora import LORA_RELOAD_REMEDY, LoraReloadRequiredError, LoraSelectionError
 from .diffusion_lora_memory import price_attached_loras
 from . import diffusion_lora_quant_merge as lora_quant_merge
-from . import card_room_ahead, page_read_ahead
+from . import card_room_ahead, page_checks_ahead, page_read_ahead
 from .diffusion_fast_load import _snapshot_dir as _load_snapshot_dir
 from .diffusion_fast_load import (
     start_load_prefetch,
@@ -6657,11 +6657,8 @@ class DiffusionBackend:
         """Kernel timing must run alone; join_probes=False only where a new prefetch starts and no timing follows."""
         stop_prefetch(getattr(self, "_load_prefetch", None))
         self._load_prefetch = None
-        if not join_probes:
-            return
-        from .diffusion_int8_gemm import join_early_probe_prewarm
-
-        join_early_probe_prewarm()
+        if join_probes:
+            page_checks_ahead.join_builds_of_loads()
 
     def _stop_te_prefetch(self) -> None:
         stop_prefetch(getattr(self, "_load_te_prefetch", None))
@@ -12560,9 +12557,8 @@ class DiffusionBackend:
                     self._raise_if_load_cancelled(_load_token)
                     if not (kind == "pipeline" and _pipeline_prequant_planned == "int8"):
                         # A failed int8 load may leave its warm-up running: join it before any non-int8-pipeline load probes or plans.
-                        int8_gemm_mod = sys.modules.get(f"{__package__}.diffusion_int8_gemm")
-                        if int8_gemm_mod is not None:
-                            int8_gemm_mod.join_early_probe_prewarm()
+                        if f"{__package__}.diffusion_int8_gemm" in sys.modules:
+                            page_checks_ahead.join_builds_of_loads()
 
                     self._unload_locked()
                 finally:
@@ -16753,6 +16749,12 @@ class DiffusionBackend:
             "; ".join(plan.reasons),
             plan.estimates,
         )
+        if (
+            state.kind == "pipeline"
+            and state.speed_deferred
+            and not (_reported_transformer_quant(state) or state.text_encoder_quant)
+        ):
+            page_read_ahead.needed_no_checks()
         page_read_ahead.loaded("images")
         finish_encoder_pins_at_load(getattr(state, "pipe", None), logger)
         diffusion_gc_settle.arm_after_load(logger)
