@@ -79,15 +79,20 @@ def hosted_int8_takes_lora_files(
     from .diffusion_lora import lora_file_keys, lora_sources
 
     try:
-        for source in lora_sources(loras, family = fam.name, hf_token = hf_token):
-            seen = _KINDS_SEEN.get(source) if isinstance(source, tuple) else None
+        for lora in loras:
+            spec_id, weight = (lora.id, lora.weight) if hasattr(lora, "id") else lora
+            if not weight:
+                continue
+            seen = _KINDS_SEEN.get(spec_id)
             if seen is None or time.monotonic() - seen[0] > _KINDS_TTL_S:
+                sources = lora_sources([(spec_id, weight)], family = fam.name, hf_token = hf_token)
                 seen = (
                     time.monotonic(),
-                    lora_keys_need_dense(fam, lora_file_keys(source, hf_token)),
+                    any(lora_keys_need_dense(fam, lora_file_keys(s, hf_token)) for s in sources),
                 )
-                if isinstance(source, tuple):
-                    _KINDS_SEEN[source] = seen
+                # A file on disk can be replaced under its name.
+                if all(isinstance(s, tuple) for s in sources):
+                    _KINDS_SEEN[spec_id] = seen
             if seen[1]:
                 if logger is not None:
                     logger.info(

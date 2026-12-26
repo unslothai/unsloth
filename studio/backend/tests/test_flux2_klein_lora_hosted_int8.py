@@ -72,7 +72,10 @@ def _file(folder, name, keys):
 
 
 def _plan(monkeypatch, sources, **kwargs):
-    monkeypatch.setattr(L, "lora_sources", lambda loras, **_k: [sources[i] for i, w in loras if w])
+    if sources is not None:
+        monkeypatch.setattr(
+            L, "lora_sources", lambda loras, **_k: [sources[i] for i, w in loras if w]
+        )
     monkeypatch.setattr(D, "native_quant_scheme", lambda *_a, **_k: None)
     backend = plans._settle_backend(monkeypatch, scheme = "int8")
     return backend._pipeline_planned_denoiser_scheme(
@@ -110,11 +113,25 @@ def test_a_hub_file_is_asked_once_and_only_its_header(monkeypatch):
         return FUSED["bfl"] if source[0] == "a/lokr" else ORDINARY["peft"]
 
     monkeypatch.setattr(L, "lora_file_keys", keys)
-    sources = {"lora": ("a/lora", "x.safetensors"), "lokr": ("a/lokr", "x.safetensors")}
+    listed = []
+
+    def pick(repo, token, **_kwargs):
+        listed.append((repo, token))
+        return "x.safetensors"
+
+    monkeypatch.setattr(L, "_pick_repo_weight_file", pick)
     for _ in range(2):
-        assert _plan(monkeypatch, sources, loras = [("lora", 1.0)], hf_token = "t") == "int8"
-        assert _plan(monkeypatch, sources, loras = [("lokr", 1.0)], hf_token = "t") is None
-    assert asked == [(sources["lora"], "t"), (sources["lokr"], "t")]
+        assert _plan(monkeypatch, None, loras = [("a/lora", 1.0)], hf_token = "t") == "int8"
+        assert _plan(monkeypatch, None, loras = [("a/lora", 1), ("a/lokr", 1)], hf_token = "t") is None
+    assert listed == [("a/lora", "t"), ("a/lokr", "t")]
+    assert asked == [((repo, "x.safetensors"), token) for repo, token in listed]
+
+
+def test_a_file_replaced_on_disk_is_read_again(monkeypatch, tmp_path):
+    sources = {"mine": _file(tmp_path, "mine", ORDINARY["peft"])}
+    assert _plan(monkeypatch, sources, loras = [("mine", 1.0)]) == "int8"
+    _file(tmp_path, "mine", FUSED["bfl"])
+    assert _plan(monkeypatch, sources, loras = [("mine", 1.0)]) is None
 
 
 def test_a_hub_that_does_not_answer_is_asked_again(monkeypatch):
