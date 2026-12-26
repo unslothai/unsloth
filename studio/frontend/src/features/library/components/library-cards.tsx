@@ -5,6 +5,7 @@ import { useTimeFormat } from "@/lib/time-format";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useLocale, useT } from "@/i18n";
 import { useBuilt } from "@/lib/build-later";
+import { intoColumns, tileRatio } from "@/lib/masonry";
 import { cn } from "@/lib/utils";
 import { FolderClosedIcon } from "@/lib/folder-icons";
 import { PauseIcon } from "@/lib/media-control-icons";
@@ -24,7 +25,7 @@ import { currentDay, formatCardTime, formatItemCount } from "../format";
 import { useSeen } from "@/hooks/use-seen";
 import { useColumnCount, useLibraryThumbnail } from "../hooks";
 import { type LibraryTarget, useLibraryActions } from "../actions-context";
-import { CARD_COLUMNS, useLibrarySettingsStore } from "../settings-store";
+import { CARD_COLUMNS, PICTURE_COLUMNS, useLibrarySettingsStore } from "../settings-store";
 import { CARD_MIN_HEIGHT, CARD_SHADOW, GLASS_CONTROL, GLASS_SURFACE, OVERLAY_CONTROL, RAISED_SURFACE, SELECTED_TINT } from "../surface";
 import { useCardSelection } from "./card-selection";
 import { LibraryActionsMenu } from "./library-actions";
@@ -55,8 +56,15 @@ function cardIconClass(item: LibraryItem): string {
   return kind === "audio" || kind === "code" || kind === "web" ? LARGE_CARD_ICON_CLASS : CARD_ICON_CLASS;
 }
 
-const MIN_THUMB_RATIO = 2 / 3;
-const MAX_THUMB_RATIO = 3 / 2;
+// Uploads list no size, so theirs is kept once a picture has loaded.
+const loadedRatios = new Map<string, number>();
+
+/** Width over height of an item's card, as far as it is known. */
+export function cardRatio(item: LibraryItem): number {
+  if (!hasThumbnail(item) || fileKind(item) !== "image") return 1;
+  const { width, height } = item.media ?? {};
+  return width && height ? width / height : (loadedRatios.get(item.id) ?? 1);
+}
 
 function ImageThumb({
   item,
@@ -71,6 +79,7 @@ function ImageThumb({
   const { url, failed } = useLibraryThumbnail(item, useSeen(holder));
   const [ratio, setRatio] = useState<number | null>(null);
   const loaded = ratio !== null;
+  const shape = ratio ?? cardRatio(item);
   const [brokenUrl, setBrokenUrl] = useState<string | null>(null);
   if (failed || (url !== null && url === brokenUrl)) {
     return (
@@ -84,14 +93,10 @@ function ImageThumb({
       ref={holder}
       className={cn("relative overflow-hidden", square && "aspect-square", className)}
       style={
-        loaded && !square
-          ? { aspectRatio: 1 / Math.min(Math.max(ratio, MIN_THUMB_RATIO), MAX_THUMB_RATIO) }
-          : square
-            ? { minHeight: CARD_MIN_HEIGHT }
-            : undefined
+        square ? { minHeight: CARD_MIN_HEIGHT } : { aspectRatio: tileRatio(shape) }
       }
     >
-      {!loaded && <div className="aspect-square w-full animate-pulse bg-muted" />}
+      {!loaded && <div className="absolute inset-0 animate-pulse bg-muted" />}
       {url && (
         <img
           src={url}
@@ -99,13 +104,15 @@ function ImageThumb({
           draggable={false}
           onLoad={(event) => {
             const { naturalWidth, naturalHeight } = event.currentTarget;
-            setRatio(naturalWidth > 0 ? naturalHeight / naturalWidth : 1);
+            const next = naturalHeight > 0 ? naturalWidth / naturalHeight : 1;
+            loadedRatios.set(item.id, next);
+            setRatio(next);
           }}
           onError={() => setBrokenUrl(url)}
           className={cn(
             "absolute inset-0 block size-full object-cover",
             !loaded && "opacity-0",
-            loaded && ratio > MAX_THUMB_RATIO && "object-top",
+            shape < tileRatio(shape) && "object-top",
           )}
         />
       )}
@@ -345,31 +352,56 @@ const FolderCard = memo(function FolderCard({
 });
 
 const CARD_ROW_GAP = "gap-y-6";
-// gap-5 (Masonry) and gap-x-5 (CardGrid) at 100%.
+// gap-5 (Masonry), gap-x-5 (CardGrid) and gap-2 (pictures) at 100%.
 const CARD_COLUMN_GAP_PX = 20;
+const PICTURE_GAP_PX = 8;
 
-function useCardColumns(container: RefObject<HTMLDivElement | null>): number {
-  const { minWidth, max, wideMinWidth } = CARD_COLUMNS[useLibrarySettingsStore((s) => s.cardSize)];
-  return useColumnCount(container, minWidth, max, CARD_COLUMN_GAP_PX, wideMinWidth);
+function useCardColumns(container: RefObject<HTMLDivElement | null>, pictures = false): number {
+  const { minWidth, max, wideMinWidth } = (pictures ? PICTURE_COLUMNS : CARD_COLUMNS)[
+    useLibrarySettingsStore((s) => s.cardSize)
+  ];
+  const gap = pictures ? PICTURE_GAP_PX : CARD_COLUMN_GAP_PX;
+  return useColumnCount(container, minWidth, max, gap, wideMinWidth);
 }
+
+// Only how heights compare matters, so any real card's width and gap will do.
+const USUAL_CARD = { width: 250, gap: 20 };
 
 export function Masonry<T>({
   items,
   getKey,
   render,
+  ratio,
+  pictures = false,
 }: {
   items: T[];
   getKey: (item: T) => string;
   render: (item: T, index: number) => ReactNode;
+  ratio?: (item: T) => number;
+  /** Only pictures: larger and closer together, as on the Images page. */
+  pictures?: boolean;
 }) {
   const container = useRef<HTMLDivElement>(null);
-  const columns = useCardColumns(container);
+  const columns = useCardColumns(container, pictures);
+  const square = useLibrarySettingsStore((s) => s.imageLayout === "square");
+  const keys = items.map(getKey).join("\n");
+  // Kept while a picture loads: a card that changes column is built anew.
+  const spots = useMemo(
+    () =>
+      intoColumns(
+        items.map((item) => USUAL_CARD.width / tileRatio(square ? 1 : (ratio?.(item) ?? 1))),
+        columns,
+        USUAL_CARD.gap,
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [keys, columns, square],
+  );
   const buckets: [T, number][][] = Array.from({ length: columns }, () => []);
-  items.forEach((item, index) => buckets[index % columns]!.push([item, index]));
+  items.forEach((item, index) => buckets[spots[index]!.column]!.push([item, index]));
   return (
-    <div ref={container} className="flex items-start gap-5">
+    <div ref={container} className={cn("flex items-start", pictures ? "gap-2" : "gap-5")}>
       {buckets.map((bucket, column) => (
-        <div key={column} className={cn("flex min-w-0 flex-1 flex-col", CARD_ROW_GAP)}>
+        <div key={column} className={cn("flex min-w-0 flex-1 flex-col", pictures ? "gap-y-2" : CARD_ROW_GAP)}>
           {bucket.map(([item, index]) => (
             <div key={getKey(item)}>{render(item, index)}</div>
           ))}
@@ -422,7 +454,7 @@ export function ItemTile({ item }: { item: LibraryItem }) {
   if (hasThumbnail(item)) {
     return (
       <div className="size-9 shrink-0 overflow-hidden rounded-md border border-border/60 bg-muted [&_img]:size-9 [&_img]:object-cover [&_img]:object-top">
-        <ImageThumb item={item} />
+        <ImageThumb item={item} square={true} />
       </div>
     );
   }

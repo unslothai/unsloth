@@ -27,6 +27,8 @@ test("media header links are the chat header's icon buttons, without a divider",
 
 test("Video has Create and Train, Train being Images' trainer", () => {
   assert.match(VIDEO, /apart: \{\s*\.\.\.TRAIN_TOOL,\s*blocked: canTrain \? undefined :[\s\S]*?onOpen: \(\) => setPageMode\("train"\),/);
+  for (const page of [IMAGES, VIDEO, readSrc("features/audio/audio-page.tsx")])
+    assert.match(page, /<WallControls [^>]*train=\{tools\.apart\} \/>/, "Train opens from the top bar");
   assert.match(VIDEO, /\{trainMounted && \(\s*<div className=\{pageMode === "train" \? "contents" : "hidden"\}[^>]*>\s*<DiffusionTrainPanel/);
   assert.match(VIDEO, /pageMode === "train" \? \(\s*<TrainBaseSelector/);
   assert.match(

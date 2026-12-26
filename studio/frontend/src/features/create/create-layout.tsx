@@ -59,7 +59,7 @@ import { cn } from "@/lib/utils";
 
 import { EVEN_LABELS } from "./composer";
 import { TILE_HEIGHT, useCreateView } from "./create-store";
-import type { ToolList } from "./create-tools";
+import { type ToolList, TrainButton } from "./create-tools";
 import { useLoadedExampleMarks } from "./example-marks";
 import { useWallStacks } from "./use-wall-stacks";
 import { type WallMedia, hasFavoriteImages } from "./wall-items";
@@ -371,16 +371,19 @@ export function WallControls({
   kind,
   wall = true,
   settings = true,
+  train,
 }: {
   kind: MediaRailKind;
   wall?: boolean;
   settings?: boolean;
+  train?: ToolList["apart"];
 }) {
   const open = useCreateView((s) => s.panelOpen);
   return (
     <>
-      {wall && <WallFilter />}
-      {wall ? <WallMenu kind={kind} /> : NO_BUTTON}
+      {wall ? <WallFilter /> : NO_BUTTON}
+      {train && <TrainButton {...train} />}
+      {wall && <WallMenu kind={kind} />}
       {settings ? !open && <SettingsButton /> : NO_BUTTON}
     </>
   );

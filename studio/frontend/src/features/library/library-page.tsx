@@ -65,7 +65,7 @@ import { useFavoriteChatMatches } from "./chats/favorites";
 import { useChatFavoritesStore } from "./chats/favorites-store";
 import { CardSelectionProvider } from "./components/card-selection";
 import { LibraryExamples, useLibraryExamples } from "@/features/create/library-examples";
-import { FolderGrid, ItemCard, Masonry } from "./components/library-cards";
+import { FolderGrid, ItemCard, Masonry, cardRatio } from "./components/library-cards";
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { NameDialog } from "./components/library-dialogs";
 import { LibraryList } from "./components/library-list";
@@ -807,6 +807,8 @@ function LibraryView({
         items={visibleItems}
         getKey={(item) => item.id}
         render={(item, index) => <ItemCard item={item} order={index} />}
+        ratio={cardRatio}
+        pictures={tab === "images" && !folderId}
       />
     );
     if (folderId || tab === "all") {
@@ -908,10 +910,12 @@ function LibraryView({
                       ...visibleItems.map((item, index) => ({
                         key: item.id,
                         node: <ItemCard item={item} order={index} />,
+                        ratio: cardRatio(item),
                       })),
                     ]}
                     getKey={(entry) => entry.key}
                     render={(entry) => entry.node}
+                    ratio={(entry) => ("ratio" in entry ? entry.ratio : 1)}
                   />
                 </CardSelectionProvider>
               </div>
@@ -1106,7 +1110,7 @@ function LibraryView({
         />
         <div className="pl-3 max-md:pl-0">
           {!onlyExamples && renderBody()}
-          {examples.length > 0 && <LibraryExamples examples={examples} />}
+          {examples.length > 0 && <LibraryExamples examples={examples} pictures={tab === "images"} />}
         </div>
 
         {dragging && (

@@ -1,130 +1,105 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-export interface WallRow {
-  from: number;
-  to: number;
+import { intoColumns, tileRatio } from "@/lib/masonry";
+
+/** Where one tile sits on the wall. */
+export interface WallSpot {
+  left: number;
   top: number;
+  width: number;
   height: number;
-  widths: number[];
 }
 
-const MIN_RATIO = 0.5;
-const MAX_RATIO = 2.6;
+const DEFAULT_COLUMNS = 4;
+const NARROW = 600;
 
-export function justifiedRows(
-  ratios: readonly number[],
+/** Four across until the size is changed, and half of that on a phone. */
+export function columnCount(
+  size: number,
+  usual: number,
   width: number,
-  rowHeight: number,
-  gap: number,
-): WallRow[] {
-  const rows: WallRow[] = [];
-  if (width <= 0) return rows;
-  let from = 0;
-  let sum = 0;
-  let top = 0;
-  const shape = (index: number) =>
-    Math.min(MAX_RATIO, Math.max(MIN_RATIO, ratios[index] || 1));
-  const push = (to: number, height: number) => {
-    const widths = Array.from({ length: to - from }, (_, i) =>
-      Math.min(width, shape(from + i) * height),
-    );
-    rows.push({ from, to, top, height, widths });
-    top += height + gap;
-    from = to;
-    sum = 0;
-  };
-  for (let i = 0; i < ratios.length; i += 1) {
-    sum += shape(i);
-    const gaps = gap * (i - from);
-    if (sum * rowHeight + gaps >= width) push(i + 1, (width - gaps) / sum);
-  }
-  if (from < ratios.length) push(ratios.length, rowHeight);
-  return rows;
+): number {
+  const count = (DEFAULT_COLUMNS * usual) / size;
+  return Math.max(1, Math.round(width < NARROW ? count / 2 : count));
 }
 
-export function balancedRows(
+/** Equal columns, each tile in its own shape under the shortest one so far. */
+export function columnSpots(
   ratios: readonly number[],
   width: number,
-  rowHeight: number,
+  count: number,
   gap: number,
-): WallRow[] {
+): WallSpot[] {
   if (width <= 0) return [];
-  const heightOf = (from: number, to: number) =>
-    (width - gap * (to - from - 1)) /
-    ratios.slice(from, to).reduce((sum, ratio) => sum + ratio, 0);
-  const best = [{ cost: 0, from: 0 }];
-  for (let to = 1; to <= ratios.length; to += 1) {
-    best[to] = { cost: Number.POSITIVE_INFINITY, from: 0 };
-    for (let from = 0; from < to; from += 1) {
-      const off = Math.log(heightOf(from, to) / rowHeight);
-      const cost = best[from].cost + off * off;
-      if (cost < best[to].cost) best[to] = { cost, from };
-    }
-  }
-  const rows: WallRow[] = [];
-  for (let to = ratios.length; to > 0; to = best[to].from) {
-    const { from } = best[to];
-    const height = heightOf(from, to);
-    const widths = ratios.slice(from, to).map((ratio) => ratio * height);
-    rows.unshift({ from, to, top: 0, height, widths });
-  }
-  let top = 0;
-  for (const row of rows) {
-    row.top = top;
-    top += row.height + gap;
-  }
-  return rows;
+  const cell = (width - gap * (count - 1)) / count;
+  const heights = ratios.map((ratio) => cell / tileRatio(ratio));
+  return intoColumns(heights, count, gap).map(({ column, top }, index) => ({
+    left: column * (cell + gap),
+    top,
+    width: cell,
+    height: heights[index],
+  }));
 }
 
-export function gridRows(
+export function gridSpots(
   count: number,
   width: number,
   cellWidth: number,
   height: number,
   gap: number,
-): WallRow[] {
+): WallSpot[] {
   if (width <= 0) return [];
   const columns = Math.max(1, Math.floor((width + gap) / (cellWidth + gap)));
-  const cell = (width - gap * (columns - 1)) / columns;
-  return Array.from({ length: Math.ceil(count / columns) }, (_, row) => {
-    const from = row * columns;
-    const to = Math.min(count, from + columns);
-    return {
-      from,
-      to,
-      top: row * (height + gap),
+  return columnSpots(Array(count).fill(1), width, columns, gap).map(
+    (spot, index) => ({
+      ...spot,
+      top: Math.floor(index / columns) * (height + gap),
       height,
-      widths: Array.from({ length: to - from }, () => cell),
-    };
-  });
+    }),
+  );
 }
 
-export function acrossRows(
-  rows: readonly WallRow[],
+export const wallHeight = (spots: readonly WallSpot[]) =>
+  spots.reduce((end, { top, height }) => Math.max(end, top + height), 0);
+
+/** The next tile up or down the column. */
+export function spotInColumn(
+  spots: readonly WallSpot[],
   index: number,
   delta: 1 | -1,
 ): number | null {
-  const at = rows.findIndex(({ from, to }) => index >= from && index < to);
-  const next = rows[at + delta];
-  if (at < 0 || !next) return null;
-  const middle = ({ widths }: WallRow, tile: number) =>
-    widths.slice(0, tile).reduce((sum, width) => sum + width, 0) +
-    widths[tile] / 2;
-  const from = middle(rows[at], index - rows[at].from);
-  const off = next.widths.map((_, tile) => Math.abs(middle(next, tile) - from));
-  return next.from + off.indexOf(Math.min(...off));
+  const { left } = spots[index];
+  for (let at = index + delta; spots[at]; at += delta)
+    if (spots[at].left === left) return at;
+  return null;
 }
 
-export function visibleRows(
-  rows: readonly WallRow[],
+/** The tile most level with this one in the next column over. */
+export function spotBeside(
+  spots: readonly WallSpot[],
+  index: number,
+  delta: 1 | -1,
+): number | null {
+  const from = spots[index];
+  let best: number | null = null;
+  spots.forEach(({ left, top }, at) => {
+    const across = (left - from.left) * delta;
+    if (across <= 0 || across > from.width * 1.5) return;
+    if (
+      best === null ||
+      Math.abs(top - from.top) < Math.abs(spots[best].top - from.top)
+    )
+      best = at;
+  });
+  return best;
+}
+
+export const nearView = (
+  { top, height }: WallSpot,
   scrollTop: number,
   viewport: number,
-): readonly WallRow[] {
-  const min = scrollTop - viewport;
-  const max = scrollTop + viewport * 2;
-  return rows.filter((row) => row.top + row.height >= min && row.top <= max);
-}
+) => top + height >= scrollTop - viewport && top <= scrollTop + viewport * 2;
 
 export const wideScale = (width: number) =>
   Math.min(1.6, Math.max(1, Math.sqrt(width / 1400)));

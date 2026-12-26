@@ -16,8 +16,8 @@ test("only the X hides the side panel card, per account, and its last page opens
 });
 
 test("the card's artwork is a picture, not live blurs, which hold GPU memory in the Linux app", async () => {
-  const source = await readSrcAsync("components/assistant-ui/side-panel-announcement.tsx");
-  const artwork = source.slice(source.indexOf("const Backdrop"), source.indexOf("const Bar"));
+  const source = await readSrcAsync("components/intro-dialog.tsx");
+  const artwork = source.slice(source.indexOf("const Backdrop"), source.indexOf("export const Bar"));
   assert.ok(artwork.includes("backgroundImage"));
   assert.doesNotMatch(artwork, /blur/);
   assert.match(artwork, /forced-colors:hidden/);

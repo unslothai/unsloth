@@ -65,7 +65,8 @@ export function useLibraryExamples(
 
 export function LibraryExamples({
   examples,
-}: { examples: readonly WallExample[] }) {
+  pictures,
+}: { examples: readonly WallExample[]; pictures: boolean }) {
   const navigate = useNavigate();
   const setViewing = useCreateView((s) => s.setViewing);
   useEffect(() => () => setViewing(null), [setViewing]);
@@ -95,6 +96,8 @@ export function LibraryExamples({
       <Masonry
         items={[...examples]}
         getKey={({ id }) => id}
+        ratio={({ size: [width, height] }) => width / height}
+        pictures={pictures}
         render={(example) => (
           <div
             className="relative"

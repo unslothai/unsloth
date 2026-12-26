@@ -69,7 +69,7 @@ import { StarPointedIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 
 import { StopRing } from "./composer";
-import { useCreateView } from "./create-store";
+import { TILE_HEIGHT, useCreateView } from "./create-store";
 import {
   ExampleEntries,
   type ExampleUse,
@@ -103,11 +103,13 @@ import {
 } from "./wall-items";
 import { RunViewer, previewBlur } from "./run-viewer";
 import {
-  acrossRows,
-  gridRows,
-  balancedRows,
-  justifiedRows,
-  visibleRows,
+  columnCount,
+  columnSpots,
+  gridSpots,
+  nearView,
+  spotBeside,
+  spotInColumn,
+  wallHeight,
   wideScale,
 } from "./wall-layout";
 import { WallTileMenu } from "./wall-tile-menu";
@@ -167,7 +169,7 @@ function PendingTile({
       {/* At the top: the tool menu floats over the lower left of the first tile. */}
       <div
         className={cn(
-          "absolute inset-x-4 top-3.5 flex items-center justify-end gap-2 text-ui-12 font-medium",
+          "absolute inset-x-4 top-3.5 flex items-center gap-2 text-ui-12 font-medium",
           tile.preview
             ? "text-white [text-shadow:0_1px_4px_rgb(0_0_0/0.6)]"
             : "text-foreground",
@@ -553,23 +555,17 @@ const WallTile = memo(function WallTile({
 
 const WAITING = [1, 16 / 9, 2 / 3, 1, 4 / 3, 1, 3 / 4, 16 / 9, 1, 4 / 3];
 
-function WaitingTiles({ width, height }: { width: number; height: number }) {
+function WaitingTiles({ width, count }: { width: number; count: number }) {
   return (
     <div aria-hidden="true" className="create-wait relative">
-      {balancedRows(WAITING, width, height, GAP).flatMap((row) => {
-        let left = 0;
-        return row.widths.map((tile, index) => {
-          const style = { left, top: row.top, width: tile, height: row.height };
-          left += tile + GAP;
-          return (
-            <div
-              key={row.from + index}
-              style={style}
-              className="absolute rounded-[14px] bg-muted"
-            />
-          );
-        });
-      })}
+      {columnSpots(WAITING, width, count, GAP).map((spot, index) => (
+        <div
+          // biome-ignore lint/suspicious/noArrayIndexKey: fixed tiles
+          key={index}
+          style={{ ...spot }}
+          className="absolute rounded-[14px] bg-muted"
+        />
+      ))}
     </div>
   );
 }
@@ -897,11 +893,20 @@ export function MediaWall({
       tile.focus({ preventScroll: true });
     });
   useGalleryKeys(active, scroller, {
-    step: (delta) => focusTile(neighbour(places, focusedId(), delta)),
+    step: (delta) => {
+      const at = places.indexOf(focusedId() ?? "");
+      const beside =
+        at < 0 ? null : spotBeside(spots, at + shown.length, delta);
+      focusTile(
+        beside === null
+          ? neighbour(places, focusedId(), delta)
+          : (places[beside - shown.length] ?? null),
+      );
+    },
     row: (delta) => {
       const at = places.indexOf(focusedId() ?? "");
       if (at < 0) return false;
-      const next = acrossRows(rows, at + shown.length, delta);
+      const next = spotInColumn(spots, at + shown.length, delta);
       if (next !== null) focusTile(places[next - shown.length] ?? null);
       return next !== null;
     },
@@ -1011,27 +1016,26 @@ export function MediaWall({
     () => [...order, ...(offered ?? []).map((example) => exampleKey(example))],
     [order, offered],
   );
-  const rows = useMemo(() => {
-    const height = tileHeight * wideScale(view.width);
+  const spots = useMemo(() => {
     const ratios = pendingRatios.split(",").filter(Boolean).map(Number);
-    if (kind === "audio" && items.every(({ id }) => wallMedia(id) === kind))
-      return gridRows(
+    if (kind === "audio" && items.every(({ id }) => wallMedia(id) === kind)) {
+      const height = tileHeight * wideScale(view.width);
+      return gridSpots(
         ratios.length + items.length,
         view.width,
         height * 1.02,
         height * 0.46,
         GAP,
       );
+    }
     const all = [
       ...ratios,
       ...items.map(wallRatio),
       ...(offered ?? []).map(({ size: [w, h] }) => w / h),
     ];
-    return offered && items.length === 0 && !starred
-      ? balancedRows(all, view.width, height * 0.9, GAP)
-      : justifiedRows(all, view.width, height, GAP);
-  }, [pendingRatios, items, offered, starred, kind, view.width, tileHeight]);
-  const last = rows[rows.length - 1];
+    const count = columnCount(tileHeight, TILE_HEIGHT.initial, view.width);
+    return columnSpots(all, view.width, count, GAP);
+  }, [pendingRatios, items, offered, kind, view.width, tileHeight]);
   const nothing = items.length === 0 && shown.length === 0 && !offered;
   const waiting =
     nothing &&
@@ -1079,7 +1083,7 @@ export function MediaWall({
           ) : waiting ? (
             <WaitingTiles
               width={view.width}
-              height={tileHeight * wideScale(view.width)}
+              count={columnCount(tileHeight, TILE_HEIGHT.initial, view.width)}
             />
           ) : narrowed && (all.length > 0 || examples) ? (
             <div className="grid justify-items-center gap-4 pt-[18vh] text-center text-ui-14 text-muted-foreground">
@@ -1114,81 +1118,67 @@ export function MediaWall({
           )
         ) : (
           <>
-            <ul
-              className="relative"
-              style={{ height: last ? last.top + last.height : 0 }}
-            >
-              {visibleRows(rows, view.top, view.height).flatMap((row) => {
-                let left = 0;
-                return row.widths.map((width, offset) => {
-                  const index = row.from + offset;
-                  const tile = shown[index];
-                  const item = items[index - shown.length];
-                  const example =
-                    offered?.[index - shown.length - items.length];
-                  const style = {
-                    left,
-                    top: row.top,
-                    width,
-                    height: row.height,
-                  };
-                  left += width + GAP;
-                  if (example)
-                    return (
-                      <li
-                        key={example.src}
-                        className="absolute"
-                        style={style}
-                        data-wall-id={exampleKey(example)}
-                      >
-                        <ExampleTile
-                          example={example}
-                          active={active}
-                          onUse={onExample as NonNullable<typeof onExample>}
-                          toolStart={toolStart}
-                        />
-                      </li>
-                    );
+            <ul className="relative" style={{ height: wallHeight(spots) }}>
+              {spots.map((style, index) => {
+                if (!nearView(style, view.top, view.height)) return null;
+                const tile = shown[index];
+                const item = items[index - shown.length];
+                const example = offered?.[index - shown.length - items.length];
+                if (example)
                   return (
                     <li
-                      key={tile?.id ?? item.id}
+                      key={example.src}
                       className="absolute"
                       style={style}
-                      data-wall-id={item?.id}
-                      {...(item && dragProps(item.id))}
+                      data-wall-id={exampleKey(example)}
                     >
-                      {item && cue?.id === item.id && (
-                        <span
-                          className={cn(
-                            "pointer-events-none absolute inset-y-0 z-30 w-1 rounded-full bg-control-accent",
-                            cue.after ? "-right-1.5" : "-left-1.5",
-                          )}
-                        />
-                      )}
-                      {tile ? (
-                        <PendingTile
-                          tile={tile}
-                          onOpen={kind === "audio" ? undefined : watch}
-                        />
-                      ) : (
-                        <WallTile
-                          item={item}
-                          versions={
-                            stacks[index - shown.length].versions.length
-                          }
-                          favorite={favorites.has(item.id)}
-                          picking={picked.on}
-                          ticked={picked.ids.has(item.id)}
-                          active={active}
-                          fresh={fresh.has(item.id)}
-                          tileAction={tileAction}
-                          onPress={press}
-                          menuItems={tileMenu}
-                        />
-                      )}
+                      <ExampleTile
+                        example={example}
+                        active={active}
+                        onUse={onExample as NonNullable<typeof onExample>}
+                        toolStart={toolStart}
+                      />
                     </li>
                   );
-                });
+                return (
+                  <li
+                    key={tile?.id ?? item.id}
+                    className="absolute"
+                    style={style}
+                    data-wall-id={item?.id}
+                    {...(item && dragProps(item.id))}
+                  >
+                    {item && cue?.id === item.id && (
+                      <span
+                        className={cn(
+                          "pointer-events-none absolute inset-y-0 z-30 w-1 rounded-full bg-control-accent",
+                          cue.after ? "-right-1.5" : "-left-1.5",
+                        )}
+                      />
+                    )}
+                    {tile ? (
+                      <PendingTile
+                        tile={tile}
+                        onOpen={kind === "audio" ? undefined : watch}
+                      />
+                    ) : (
+                      <WallTile
+                        item={item}
+                        versions={
+                          stacks[index - shown.length].versions.length
+                        }
+                        favorite={favorites.has(item.id)}
+                        picking={picked.on}
+                        ticked={picked.ids.has(item.id)}
+                        active={active}
+                        fresh={fresh.has(item.id)}
+                        tileAction={tileAction}
+                        onPress={press}
+                        menuItems={tileMenu}
+                      />
+                    )}
+                  </li>
+                );
               })}
             </ul>
             {offered && shown.length === 0 && empty}

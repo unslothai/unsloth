@@ -535,7 +535,7 @@ test("only image previews keep their own shape; video and other previews are squ
 
 test("library card columns widen with the interface zoom and text size", () => {
   const cards = readSrc("features/library/components/library-cards.tsx");
-  assert.match(cards, /useColumnCount\(container, minWidth, max, CARD_COLUMN_GAP_PX, wideMinWidth\)/);
+  assert.match(cards, /useColumnCount\(container, minWidth, max, gap, wideMinWidth\)/);
   const hooks = readSrc("features/library/hooks.ts");
   assert.match(hooks, /const scale = baseGap && gap > 0 \? gap \/ baseGap : 1;/);
   assert.match(hooks, /\(width \* scale \+ gap\)/);

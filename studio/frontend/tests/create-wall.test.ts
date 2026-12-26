@@ -5,17 +5,12 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 
-import {
-  acrossRows,
-  balancedRows,
-  gridRows,
-  justifiedRows,
-  visibleRows,
-} from "../src/features/create/wall-layout.ts";
 import type { LibraryItem } from "../src/features/library/api.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 register("./bundler-resolver.mjs", import.meta.url);
+const { columnCount, columnSpots, gridSpots, nearView, spotBeside, spotInColumn, wallHeight } =
+  await import("../src/features/create/wall-layout.ts");
 const { finishedItem, pastPromptItems, tileMembers, tileMoves, wallItems, wallPrompt, wallRatio, wallStacks } =
   await import("../src/features/create/wall-items.ts");
 
@@ -34,56 +29,39 @@ const song = (id: string, extra: Partial<LibraryItem> = {}) =>
   item(id, { audio: { groupId: "song" } as LibraryItem["audio"], ...extra });
 const ids = (items: LibraryItem[]) => items.map(({ id }) => id);
 
-test("every full row fills the width and keeps its shapes; the last row keeps the asked height", () => {
-  const ratios = [1, 16 / 9, 2 / 3, 1, 3 / 2, 1, 1, 2, 1];
-  const rows = justifiedRows(ratios, 900, 240, 8);
-  assert.deepEqual(
-    rows.flatMap(({ from, to }) => ratios.slice(from, to)),
-    ratios,
-  );
-  for (const { from, widths, height } of rows.slice(0, -1)) {
-    const used =
-      widths.reduce((sum, width) => sum + width, 0) + 8 * (widths.length - 1);
-    assert.ok(Math.abs(used - 900) < 0.01 && height <= 240);
-    widths.forEach((width, i) =>
-      assert.ok(Math.abs(width / height - ratios[from + i]) < 0.01),
-    );
-  }
-  assert.equal(justifiedRows([1], 900, 240, 8)[0].height, 240);
-  assert.ok(
-    justifiedRows([40], 300, 240, 8)[0].widths[0] <= 300,
-    "an extreme panorama stays on the page",
-  );
-  assert.deepEqual(justifiedRows(ratios, 0, 240, 8), []);
+test("pictures keep their shapes in four equal columns, each under the shortest", () => {
+  const ratios = [1, 2, 0.5, 1, 1, 1];
+  const spots = columnSpots(ratios, 824, 4, 8);
+  assert.deepEqual(spots.map(({ left, top }) => [left, top]), [[0, 0], [208, 0], [416, 0], [624, 0], [208, 108], [0, 208]]);
+  spots.forEach(({ width, height }, i) => assert.deepEqual([width, height], [200, 200 / ratios[i]]));
+  assert.equal(wallHeight(spots), 408);
+  assert.equal(wallHeight([]), 0);
+  assert.deepEqual(columnSpots(ratios, 0, 4, 8), []);
+  assert.deepEqual([140, 250, 260, 270, 440].map((size) => columnCount(size, 260, 1112)), [7, 4, 4, 4, 2]);
+  assert.equal(columnCount(260, 260, 374), 2, "a phone shows half as many");
 });
 
-test("only the rows near the viewport render", () => {
-  const rows = justifiedRows(Array(400).fill(1), 800, 200, 0);
-  const shown = visibleRows(rows, 10_000, 600);
-  assert.ok(shown.length < 12 && shown.some(({ top, height }) => top <= 10_000 && top + height > 10_000));
+test("a hair's difference in height keeps the order across", () => {
+  const spots = columnSpots([1, 1.001, 1, 1.001, 1, 1], 824, 4, 8);
+  assert.deepEqual(spots.slice(4).map(({ left }) => left), [0, 208]);
 });
 
-test("up and down go to the tile most nearly above or below", () => {
-  const row = (from: number, widths: number[]) =>
-    ({ from, to: from + widths.length, top: 0, height: 100, widths });
-  const rows = [row(0, [100, 100, 400]), row(3, [300, 300]), row(5, [100])];
-  for (const [index, step, expected] of [
-    [0, 1, 3],
-    [2, 1, 4],
-    [3, -1, 1],
-    [1, -1, null],
-    [5, 1, null],
-  ] as const)
-    assert.equal(acrossRows(rows, index, step), expected);
+test("only the tiles near the viewport render", () => {
+  const spots = columnSpots(Array(400).fill(1), 800, 4, 0);
+  const shown = spots.filter((spot) => nearView(spot, 10_000, 600));
+  assert.ok(shown.length < 48 && shown.some(({ top, height }) => top <= 10_000 && top + height > 10_000));
+});
+
+test("arrow keys go along the column and to the tile most level beside it", () => {
+  const spots = columnSpots([1, 2, 0.5, 1, 1, 1], 824, 4, 8);
+  assert.deepEqual([spotInColumn(spots, 0, 1), spotInColumn(spots, 4, -1), spotInColumn(spots, 2, 1)], [5, 1, null]);
+  assert.deepEqual([spotBeside(spots, 0, 1), spotBeside(spots, 5, 1), spotBeside(spots, 4, 1), spotBeside(spots, 3, 1)], [1, 4, 2, null]);
 });
 
 test("sounds sit in even cells", () => {
-  const rows = gridRows(5, 1000, 300, 130, 8);
-  assert.deepEqual(
-    rows.map(({ from, to, top }) => [from, to, top]),
-    [[0, 3, 0], [3, 5, 138]],
-  );
-  assert.equal(rows[0].widths[0] * 3 + 16, 1000);
+  const spots = gridSpots(5, 1000, 300, 130, 8);
+  assert.deepEqual(spots.map(({ top }) => top), [0, 0, 0, 138, 138]);
+  assert.equal(spots[0].width * 3 + 16, 1000);
 });
 
 test("the wall shows generated media, newest first, with a split song as one tile", () => {
@@ -190,19 +168,6 @@ test("a recording picked in the prompt bar goes to a card that exists", () => {
     );
 });
 
-test("the examples fill every row to its end", () => {
-  const ratios = [1.33, 0.75, 1.75, 0.75, 1.75, 1, 1, 0.75, 0.75, 1.75, 1];
-  for (const width of [360, 900, 1400, 2400]) {
-    const rows = balancedRows(ratios, width, 240, 8);
-    assert.deepEqual([rows[0].from, rows.at(-1)?.to], [0, ratios.length]);
-    for (const { widths, height } of rows) {
-      const across = widths.reduce((a, b) => a + b, 8 * (widths.length - 1));
-      assert.ok(Math.abs(across - width) < 0.01);
-      assert.ok(height > 120 && height < 480, `${height} at ${width}`);
-    }
-  }
-});
-
 test("a run opened large turns into its own picture, not one that was there, archived or of another kind", () => {
   const items = [
     item("image:old", { createdAt: 9 }),
@@ -214,3 +179,4 @@ test("a run opened large turns into its own picture, not one that was there, arc
   assert.equal(finishedItem(items, new Set(["image:old"]), "image")?.id, "image:second");
   assert.equal(finishedItem(items.slice(0, 3), new Set(["image:old"]), "image"), undefined);
 });
+
