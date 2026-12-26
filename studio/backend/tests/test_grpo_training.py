@@ -450,9 +450,17 @@ def test_numeric_match_ignores_unit_exponents_next_to_pi_and_tiny_numbers():
 @pytest.mark.parametrize("mode", ["auto", "last_number"])
 def test_numeric_match_distinguishes_secant_from_seconds(mode):
     spec = {"type": "numeric_match", "extract": mode}
-    for expr in ("3 sec^2(x)", "3 sec^2 x", r"3 \mathrm{sec}^{2} x", r"3 sec^2 \theta"):
+    for expr in (
+        "3 sec^2(x)",
+        "3 sec^2 x",
+        r"3 \mathrm{sec}^{2}\ x",
+        r"3 sec^2 \theta",
+        "3 sec^2~x",
+        "3 sec^2 -x",
+    ):
         assert _score(spec, ["3", expr], [expr, expr]) == [0, 1]
-    assert _score(spec, ["3 sec^2", r"3 \mathrm{sec}^2", "3 seconds^2"], ["3"] * 3) == [1] * 3
+    units = ["3 sec^2", r"3 \mathrm{sec}^2", "3 seconds^2", r"$3 \mathrm{sec^2}$."]
+    assert _score(spec, units, ["3"] * len(units)) == [1] * len(units)
 
 
 @pytest.mark.parametrize(
