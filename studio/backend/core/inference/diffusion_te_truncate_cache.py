@@ -1,13 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Disk cache of the dead-tail probe verdict, keyed by all its inputs; UNSLOTH_DIFFUSION_TE_TRUNCATE_CACHE=0: off."""
+"""Cross-process cache of the text-encoder dead-tail probe verdict (diffusion_te_truncate).
+
+The probe runs several encode_prompt forwards on the host before placement (~1-7 s per load). Its verdict is
+structural, so it is stored under the Studio cache keyed by everything it can depend on: the pipeline class and
+the code of every method it can call (instance-level patches included), the encoder classes, their configs,
+module classes and forward code, parameter names / shapes / dtypes plus a sample of the weights, the model path,
+the family, the library versions and this probe's own sources. Any change is a different key, so a stale verdict
+is never read; a miss, an unkeyable pipeline or an unreadable file probes as before.
+UNSLOTH_DIFFUSION_TE_TRUNCATE_CACHE=0 turns it off."""
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
-import marshal
 import os
 import sys
 import threading
@@ -24,6 +32,7 @@ _MAX_ENTRIES = 64
 _SOURCES = (
     "diffusion_te_truncate.py",
     "diffusion_te_truncate_cache.py",
+    "diffusion_code_digest.py",
     "diffusion_text_encoder_trim.py",
     "diffusion_te_preload.py",
 )
@@ -74,8 +83,9 @@ class _Unkeyable(Exception):
 
 
 def _code_digest(code: types.CodeType, h: Any) -> None:
-    # marshal covers bytecode, constants (nested code included), names and the line table.
-    h.update(marshal.dumps(code))
+    # An unidentifiable constant raises TypeError, which makes fingerprint return None: never guess instead.
+    from .diffusion_code_digest import code_digest
+    h.update(code_digest(code).encode())
 
 
 def _callable_digest(
@@ -83,7 +93,7 @@ def _callable_digest(
     h: Any,
     depth: int = 0,
 ) -> None:
-    """Digests fn and everything it wraps; raises _Unkeyable for what it cannot see into."""
+    """Code of ``fn`` and of everything it wraps, plus simple closure values; refuses what it cannot see into."""
     if depth > 8:
         raise _Unkeyable("wrapper chain too deep")
     if isinstance(fn, (staticmethod, classmethod)):
@@ -96,6 +106,13 @@ def _callable_digest(
     if isinstance(fn, types.MethodType):
         _callable_digest(fn.__func__, h, depth + 1)
         return
+    if isinstance(fn, functools.partial):
+        bound = [list(fn.args), sorted(fn.keywords.items())]
+        if not _simple(bound):
+            raise _Unkeyable("partial over an object")
+        h.update(f"partial:{bound!r}".encode())
+        _callable_digest(fn.func, h, depth + 1)
+        return
     if isinstance(fn, types.FunctionType):
         h.update(f"{fn.__module__}.{fn.__qualname__}".encode())
         _code_digest(fn.__code__, h)
@@ -103,7 +120,7 @@ def _callable_digest(
         for cell in fn.__closure__ or ():
             try:
                 value = cell.cell_contents
-            except ValueError:
+            except ValueError:  # an empty cell
                 h.update(b"<empty>")
                 continue
             if callable(value) and not isinstance(value, type):
@@ -119,7 +136,13 @@ def _callable_digest(
     if isinstance(
         fn, (types.BuiltinFunctionType, types.MethodWrapperType, types.WrapperDescriptorType)
     ):
-        h.update(repr(fn).encode())
+        # Not repr: it may hold the address of the owner.
+        owner = getattr(fn, "__self__", None)
+        if not isinstance(owner, (type(None), types.ModuleType, type)):
+            raise _Unkeyable(f"builtin bound to a {type(owner).__name__}")
+        h.update(
+            f"{type(fn).__name__}:{getattr(fn, '__module__', None)}:{fn.__qualname__}".encode()
+        )
         return
     if isinstance(fn, type):
         h.update(f"{fn.__module__}.{fn.__qualname__}".encode())
@@ -147,6 +170,7 @@ def _class_digest(
     *,
     stop: tuple = (),
 ) -> None:
+    """Every function, property and wrapper defined on ``cls`` and its bases (up to ``stop``)."""
     for klass in cls.__mro__:
         if klass is object or klass in stop:
             continue
@@ -167,7 +191,7 @@ def _instance_digest(
     *,
     skip: tuple = (),
 ) -> None:
-    """Callables are digested by code, simple values by repr, the rest by type."""
+    """Instance attributes that can steer the code: callables by code, simple values by repr, the rest by type."""
     import torch
     for name in sorted(getattr(obj, "__dict__", {})):
         if name in skip:
@@ -199,7 +223,7 @@ def _config_digest(config: Any) -> str:
 
 
 def _weights_digest(module: Any, h: Any) -> None:
-    """Samples only the first few values of each tensor through views, never a full copy."""
+    """Names, shapes, dtypes and the first few values of every parameter and buffer: views only, never a full copy."""
     import torch
     with torch.no_grad():
         for kind, items in (("p", module.named_parameters()), ("b", module.named_buffers())):
@@ -229,13 +253,13 @@ def fingerprint(
     family: Optional[str] = None,
     encoder_attrs: tuple = (),
 ) -> Optional[dict]:
-    """Returns None when anything the verdict depends on cannot be identified."""
+    """Everything the probe's verdict on ``pipe`` depends on, or None when any of it cannot be identified."""
     try:
         import torch
 
         cls = type(pipe)
         if "<locals>" in cls.__qualname__:
-            return None  # A function-local class keeps its behaviour in closures.
+            return None  # a function-local stand-in (e.g. a worker's probe shim): its behaviour lives in closures
         pipe_h = hashlib.sha256()
         _class_digest(cls, pipe_h)
         _instance_digest(pipe, pipe_h, skip = encoder_attrs)
@@ -245,13 +269,13 @@ def fingerprint(
             encoder = getattr(pipe, attr, None)
             if not isinstance(encoder, torch.nn.Module):
                 continue
-            classes = sorted(
-                {type(m) for m in encoder.modules()},
-                key = lambda c: f"{c.__module__}.{c.__qualname__}",
-            )
-            code_h = hashlib.sha256()
-            for klass in classes:
-                _class_digest(klass, code_h, stop = (torch.nn.Module,))
+            # Sort by digest, not name: a cut layer's stand-in shares the layer's name, so ties follow set order.
+            digests = []
+            for klass in {type(m) for m in encoder.modules()}:
+                klass_h = hashlib.sha256()
+                _class_digest(klass, klass_h, stop = (torch.nn.Module,))
+                digests.append(klass_h.hexdigest())
+            code_h = hashlib.sha256("".join(sorted(digests)).encode())
             inst_h = hashlib.sha256()
             for name, module in encoder.named_modules():
                 inst_h.update(name.encode())
@@ -357,6 +381,7 @@ def _valid_plan(plan: Any) -> bool:
 
 
 def load(fp: Optional[dict]) -> Optional[dict]:
+    """The stored plan for exactly this fingerprint, or None."""
     if fp is None or not enabled():
         return None
     path = _cache_file()
@@ -370,7 +395,7 @@ def load(fp: Optional[dict]) -> Optional[dict]:
 
 
 def store(fp: Optional[dict], plan: Any) -> bool:
-    """Best-effort; never raises."""
+    """Persist a successful probe's plan. Best-effort; never raises."""
     if fp is None or not enabled() or not _valid_plan(plan):
         return False
     path = _cache_file()

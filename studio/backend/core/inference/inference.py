@@ -176,6 +176,7 @@ def _offload_kwargs_for_fit(
     load_in_4bit: bool,
     hf_token = None,
     mapped: bool = True,
+    lora_base_precision: Optional[str] = None,
 ) -> dict:
     """For a load too big for one GPU; device_map "auto" still loads it all onto the GPU if it fits (#13388)."""
     # "sequential" over several visible cards pools them; "auto" would plan for one.
@@ -189,6 +190,12 @@ def _offload_kwargs_for_fit(
         return {}
     # mapped = False: use_exact_model_name reads `name` verbatim.
     size = _checkpoint_bytes(_loader_repo(name, load_in_4bit) if mapped else name, hf_token)
+    if size and lora_base_precision:
+        from core.training.low_precision import base_precision_weight_share
+        from utils.hardware.hardware import _load_config_for_gpu_estimate
+
+        config = _load_config_for_gpu_estimate(name, hf_token = hf_token)
+        size *= base_precision_weight_share(lora_base_precision, config)
     if not size or size < _OFFLOAD_FIT_FRACTION * free:
         return {}
     logger.info(
@@ -1214,6 +1221,7 @@ class InferenceBackend:
         trust_remote_code: bool = False,
         gpu_ids: Optional[list[int]] = None,
         audio_codec_path: Optional[str] = None,
+        lora_base_precision: Optional[str] = None,
     ) -> bool:
         self._hf_token = hf_token
         # GGUF uses max_seq_length=0 as "model default"; Unsloth crashes on it.
@@ -1437,6 +1445,15 @@ class InferenceBackend:
             logger.info(f"Loading {model_type} model{adapter_info}: {model_name}")
             log_gpu_memory(f"Before loading {model_name}")
 
+            from core.training.low_precision import base_precision_load_kwargs
+
+            precision_kwargs = lora_base_precision and base_precision_load_kwargs(
+                lora_base_precision
+            )
+            if precision_kwargs:
+                load_in_4bit = False
+            else:
+                lora_base_precision, precision_kwargs = None, _load_in_4bit_kwargs(load_in_4bit)
             exact_model_name = _exact_model_name_for_load(config, load_in_4bit)
             use_exact_model_name = exact_model_name is not None
             load_path = exact_model_name or config.path
@@ -1459,6 +1476,7 @@ class InferenceBackend:
                 load_in_4bit,
                 _hf_token_for_loader(hf_token),
                 mapped = not use_exact_model_name,
+                lora_base_precision = lora_base_precision,
             )
             if diffusion_lm_profile:
                 # Text-diffusion LMs need their own sampler; DiffusionGemma's vision tower is not used here.
@@ -1468,7 +1486,7 @@ class InferenceBackend:
                     model_name = load_path,
                     max_seq_length = max_seq_length,
                     dtype = dtype,
-                    **_load_in_4bit_kwargs(load_in_4bit),
+                    **precision_kwargs,
                     device_map = device_map,
                     token = _hf_token_for_loader(hf_token),
                     trust_remote_code = trust_remote_code,
@@ -1497,7 +1515,7 @@ class InferenceBackend:
                     model_name = load_path,
                     max_seq_length = max_seq_length,
                     dtype = dtype,
-                    **_load_in_4bit_kwargs(load_in_4bit),
+                    **precision_kwargs,
                     device_map = device_map,
                     token = _hf_token_for_loader(hf_token),
                     trust_remote_code = trust_remote_code,
@@ -1550,7 +1568,7 @@ class InferenceBackend:
                     auto_model = _audio_chat_auto_model(config),
                     max_seq_length = max_seq_length,
                     dtype = dtype,
-                    **_load_in_4bit_kwargs(load_in_4bit),
+                    **precision_kwargs,
                     device_map = device_map,
                     token = _hf_token_for_loader(hf_token),
                     trust_remote_code = trust_remote_code,
@@ -1576,7 +1594,7 @@ class InferenceBackend:
                     model_name = load_path,
                     max_seq_length = max_seq_length,
                     dtype = dtype,
-                    **_load_in_4bit_kwargs(load_in_4bit),
+                    **precision_kwargs,
                     device_map = device_map,
                     token = _hf_token_for_loader(hf_token),
                     trust_remote_code = trust_remote_code,

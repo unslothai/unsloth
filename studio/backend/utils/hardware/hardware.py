@@ -7201,6 +7201,7 @@ def estimate_required_model_memory_gb(
     gradient_checkpointing: str = "unsloth",
     optimizer: str = "adamw_8bit",
     fp8_experts_keep_sm80: bool = False,
+    lora_base_precision: Optional[str] = None,
 ) -> tuple[Optional[float], Dict[str, Any]]:
     from .vram_estimation import (
         TrainingVramConfig,
@@ -7229,7 +7230,7 @@ def estimate_required_model_memory_gb(
     min_buffer_gb = 2.0
 
     if training_type is None:
-        stored_bytes = bnb_bytes = None
+        config = stored_bytes = bnb_bytes = None
         try:
             estimate_model = _resolve_model_identifier_for_gpu_estimate(
                 model_name, hf_token = hf_token
@@ -7258,6 +7259,12 @@ def estimate_required_model_memory_gb(
                 gpu_bytes = int(bnb_bytes) - table if int(bnb_bytes) > table else int(bnb_bytes)
                 base_4bit_gb = max(base_4bit_gb, gpu_bytes / (1024**3))
             required_gb = base_4bit_gb + max(base_4bit_gb * 0.3, min_buffer_gb)
+        elif lora_base_precision:
+            from core.training.low_precision import base_precision_weight_share
+
+            base_gb = model_size_gb * base_precision_weight_share(lora_base_precision, config)
+            metadata["lora_base_precision"] = lora_base_precision
+            required_gb = base_gb + max(base_gb * 0.3, min_buffer_gb)
         else:
             required_gb = model_size_gb * 1.3
         metadata["required_gb"] = round(required_gb, 3)
@@ -7612,6 +7619,7 @@ def auto_select_gpu_ids(
     required_override_source: str = "override",
     max_gpus: Optional[int] = None,
     fp8_experts_keep_sm80: bool = False,
+    lora_base_precision: Optional[str] = None,
 ) -> tuple[Optional[list[int]], Dict[str, Any]]:
     metadata: Dict[str, Any] = {"selection_mode": "auto"}
 
@@ -7632,6 +7640,7 @@ def auto_select_gpu_ids(
             gradient_checkpointing = gradient_checkpointing,
             optimizer = optimizer,
             fp8_experts_keep_sm80 = fp8_experts_keep_sm80,
+            lora_base_precision = lora_base_precision,
         )
     else:
         required_gb = float(required_override_gb)
@@ -7820,6 +7829,7 @@ def prepare_gpu_selection(
     required_override_source: str = "override",
     max_gpus: Optional[int] = None,
     fp8_experts_keep_sm80: bool = False,
+    lora_base_precision: Optional[str] = None,
 ) -> tuple[Optional[list[int]], Dict[str, Any]]:
     if gpu_ids and get_device() not in (DeviceType.CUDA, DeviceType.XPU):
         raise ValueError(
@@ -7851,6 +7861,7 @@ def prepare_gpu_selection(
         required_override_source = required_override_source,
         max_gpus = max_gpus,
         fp8_experts_keep_sm80 = fp8_experts_keep_sm80,
+        lora_base_precision = lora_base_precision,
     )
     return selected_gpu_ids, metadata
 

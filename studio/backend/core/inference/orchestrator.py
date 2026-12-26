@@ -2339,6 +2339,7 @@ class InferenceOrchestrator:
         engine_options = None,
         n_parallel: Optional[int] = None,
         preserve_mlx_dtype: bool = False,
+        lora_base_precision: Optional[str] = None,
     ) -> bool:
         """Spawns a fresh subprocess per load, except a smaller context on the held MLX load is applied in place."""
         if engine != "auto":
@@ -2419,6 +2420,12 @@ class InferenceOrchestrator:
                 sub_config["anonymous_hf_access"] = True
             if audio_codec_path is not None:
                 sub_config["audio_codec_path"] = audio_codec_path
+            if lora_base_precision is None and getattr(config, "is_lora", False):
+                # `unsloth chat` calls this without the route, with the user's own 4-bit switch.
+                from core.training.low_precision import base_precision_for_chat
+                lora_base_precision = base_precision_for_chat(config, load_in_4bit)
+            if lora_base_precision:
+                sub_config["lora_base_precision"] = lora_base_precision
             audio_cpp_model = getattr(config, "audio_cpp", None) is not None
             if audio_cpp_model:
                 # The worker picks its backend from this: a Hub id alone does not say audio.cpp.
@@ -2439,7 +2446,8 @@ class InferenceOrchestrator:
                     gpu_ids,
                     model_name = model_name,
                     hf_token = hf_token,
-                    load_in_4bit = load_in_4bit,
+                    load_in_4bit = load_in_4bit and not lora_base_precision,
+                    lora_base_precision = lora_base_precision,
                 )
             sub_config["resolved_gpu_ids"] = resolved_gpu_ids
             sub_config["gpu_selection"] = gpu_selection
