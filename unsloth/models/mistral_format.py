@@ -430,7 +430,7 @@ def prepare_mistral_format_checkpoint(
     for name in _TOKENIZER_FILES:
         src = os.path.join(source_dir, name)
         if not os.path.isfile(src):
-            # The shards may sit in a subfolder. snapshot_download already asked the Hub for every name.
+            # The shards may sit in a subfolder.
             src = os.path.join(checkpoint_root, name)
         if os.path.isfile(src):
             import shutil
