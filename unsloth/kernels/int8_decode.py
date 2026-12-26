@@ -353,8 +353,7 @@ def int8_decode_linear(
             _launch(X, h, Q, S, A, B, out, partials, M, N, K, R, k_per_split, scale, inv_norm,
                     has_lora, sk, block_m, bn, block_r, warps, stages)  # fmt: skip
     except _OUT_OF_RESOURCES:
-        # Checked at kernel load, before anything runs. Rank 64+ at 32+ rows overflows sm_89 / sm_120; a smaller
-        # pipeline (or base here plus cuBLAS LoRA) measured slower than W8A8 on L4, so only this shape falls back.
+        # Raised at kernel load, before anything has run.
         _PLANS[key] = _NO_FIT
         raise NoTileFits(key) from None
     STATS["calls"] += 1

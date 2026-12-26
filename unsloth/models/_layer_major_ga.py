@@ -1,36 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Layer-major gradient accumulation for offload_layers (block swap).
-
-Standard gradient accumulation streams every swapped decoder layer from host RAM (or disk) twice per micro-batch, so
-a step with gradient_accumulation_steps = N moves 2N copies of every layer. When the model has an active block swap,
-Trainer.training_step runs the N micro-batches of the step together through unsloth_zoo's layer-major window instead
-(each layer fetched once for the forward and once for the backward of all N), with each micro-batch still going
-through the trainer's own training_step: same shapes, loss, num_items_in_batch normalisation and accumulation order,
-so losses and gradients match standard accumulation bitwise.
-
-Random draws (dropout, lora_dropout, NEFTune) keep standard accumulation's order: each micro-batch's draws are
-learned from a standard step of its shape, the window starts every micro-batch where standard accumulation would and
-checks it (see the random draws section below).
-
-"auto" by default (_DEFAULT_MODE). UNSLOTH_OFFLOAD_LAYER_MAJOR: "1" runs a window whenever eligible, for any
-decoder; "auto" (or unset) for any decoder that passes the structural checks (_structural_blocker), after two steps
-whose swap copies stalled the GPU for more than 5% of the swapped layers' time (on after
-them with UNSLOTH_OFFLOAD_STATS = 0, which removes the stall measurement), and only while the held layer inputs fit on the
-card beside the standard step's peak measured in the second step; "0": never. Every refusal below applies to
-both. Without an active block swap nothing here runs.
-
-Data parallel (torch DDP, 2+ ranks): the window's micro-batches run on the module inside DDP, so DDP's reducer never
-fires, and their gradients are averaged once after the window (_reduce_like_ddp: DDP's pre-scale by 1 / world size,
-then a bucketed sum all-reduce). The ranks agree before every window (one MIN all-reduce of each rank's decision) and
-inside it (unsloth_zoo's forward / commit votes), so either every rank runs a window or every rank runs the step the
-standard way.
-
-Sharded FSDP2 (native, 2+ ranks): the same window over the decoder units, each gathered once per window forward and
-backward. UNSLOTH_FSDP2_LAYER_MAJOR: "auto" (default: sharded layouts, after two standard steps), "1" or "0".
-Every rank votes before and inside each window, so all issue the same collectives.
-"""
+"""Layer-major gradient accumulation for offload_layers: must match standard accumulation bitwise."""
 
 import copy
 import functools
@@ -80,18 +51,15 @@ except ImportError:
     FSDP2LayerMajorProvider = None
 
 _TLS = threading.local()
-# With UNSLOTH_OFFLOAD_LAYER_MAJOR unset: "auto" (after measured copy stalls, when the held layer inputs fit beside the
-# standard step's measured peak); "0" turns windows off, "1" runs them whenever eligible.
+# UNSLOTH_OFFLOAD_LAYER_MAJOR: unset = "auto" (after copy stalls, if inputs fit), "1" if eligible, "0" never.
 _DEFAULT_MODE = "auto"
-# Packages whose module forward hooks are trusted to be deterministic and order-independent across micro-batches
-# (input-grad hooks, block swap, gradient checkpointing owners, transformers' own hooks). A hook from anywhere else (a
-# user's) could draw random numbers or keep state the window would reorder, so it keeps the step standard.
+# Hooks from any other package could draw random numbers or keep state that the window would reorder.
 _TRUSTED_HOOK_PACKAGES = ("unsloth", "unsloth_zoo", "transformers", "peft", "accelerate", "torch")
 _AUTO_STALL = 0.05
 _AUTO_PROBE_STEPS = 2
 _COMPILE_ABORT_MAX = 2
 _COMPILE_RETRY_STEPS = 50
-# Windows can cost more than the reads they save (page cache, fast drive), so auto times them against standard steps.
+# Windows can cost more than the reads they save, so auto times them against standard steps.
 _TIMING_WINDOWS = 3
 _TIMING_CONTROLS = 2
 _TIMING_MARGIN = 0.05
@@ -104,7 +72,7 @@ _DROPOUT_KEYS = (
     "attn_pdrop",
     "embd_pdrop",
 )
-# Expert counts: a mixture-of-experts window also holds every layer's recorded router logits (float32 at most).
+# Expert counts: a mixture-of-experts window also holds every layer's recorded router logits.
 _MOE_KEYS = ("num_experts", "num_local_experts", "n_routed_experts", "moe_num_experts")
 
 
@@ -178,7 +146,6 @@ def _fsdp2_sharded_layout(model):
 
 
 def _fsdp2_candidate(trainer):
-    """Whether this trainer's model could run FSDP2 windows, so its micro-batches are kept."""
     if _world_size() < 2 or not _engine_provider():
         return False
     mode = _fsdp2_mode()
@@ -218,8 +185,7 @@ def _text_config(model):
 
 
 def _audited_trainer_classes():
-    """The exact trainer classes (identity) whose per-micro-batch methods are proven against standard accumulation:
-    TRL's SFTTrainer chain (Unsloth rebinds its generated SFT trainer there) and Unsloth's own UnslothTrainer."""
+    """Trainer classes, matched by identity, whose per-micro-batch methods are proven against standard accumulation."""
     audited = set()
     for module, name in (
         ("trl.trainer.sft_trainer", "SFTTrainer"),
@@ -233,8 +199,7 @@ def _audited_trainer_classes():
 
 
 def _trainer_ok(trainer):
-    """Positive check: every class of the trainer above transformers.Trainer is an audited one (identity), or
-    overrides no Trainer attribute at all except __init__ (it may only add new methods)."""
+    """Every class above transformers.Trainer must be audited or override no Trainer attribute except __init__."""
     import transformers
 
     base = transformers.Trainer
@@ -261,12 +226,18 @@ _INSTANCE_OK = (
     "get_train_dataloader",
     # optimizers/auto_fit.py: builds the optimizer; an in-backward step it engages is refused on its own.
     "create_optimizer",
+    # state_offload.py, cpu_offload_step.py, _async_checkpoint.py, trainer.py's unpacked evaluation batches.
+    "create_scheduler",
+    "_save_checkpoint",
+    "_load_best_model",
+    "_sorted_checkpoints",
+    "get_eval_dataloader",
+    "get_test_dataloader",
 )
 
 
 def _instance_overrides(trainer):
-    """Instance attributes shadowing a Trainer method (assigned wrappers), other than _INSTANCE_OK and read-only
-    training_step observers (UNSLOTH_BATCH_REPORT)."""
+    """Name of an instance attribute that shadows a Trainer method and is not known to be safe, or None."""
     cls = type(trainer)
     for name, value in trainer.__dict__.items():
         attr = getattr(cls, name, None)
@@ -289,7 +260,7 @@ def _instance_overrides(trainer):
 
 
 def _operator_modes_active():
-    """TorchFunctionMode / TorchDispatchMode on the training thread (thread-local: the workers would not see them)."""
+    """These modes are thread-local, so the window's worker threads would not see them."""
     for probe in (
         getattr(torch._C, "_len_torch_function_stack", None),
         getattr(torch._C, "_len_torch_dispatch_stack", None),
@@ -328,9 +299,7 @@ def _dropout_modules(model):
 
 
 def _unsloth_compiled_patch(module):
-    """A forward Unsloth's own temporary patches compiled onto the module's class (patch_function(..., fullgraph =
-    ...), such as Gemma 4's TextMLP): the same compiled function runs in standard accumulation, and a window's
-    recompile-limit error rolls back to it."""
+    """Unsloth's own compiled class patches are safe: standard accumulation runs the same compiled function."""
     if "forward" in module.__dict__:
         return False
     forward = type(module).__dict__.get("forward")
@@ -342,9 +311,7 @@ def _unsloth_compiled_patch(module):
 
 
 def _compiled_in_layers(layers):
-    """torch.compile on a decoder layer or inside one, other than Unsloth's block compile and Unsloth's own compiled
-    patches (proven): module.compile() takes the layer's checkpoint wrapper into the graph, and the window's extra
-    no-grad specialisations can use up the recompile budget the standard retry needs."""
+    """Foreign torch.compile in a layer: the window can use up the recompile budget the standard retry needs."""
     optimized = getattr(getattr(torch, "_dynamo", None), "OptimizedModule", None)
     for module in layers.modules():
         if getattr(module, "_compiled_call_impl", None) is not None:
@@ -359,7 +326,6 @@ def _compiled_in_layers(layers):
 
 
 def _compiled_code(layers):
-    """Whether the decoder layers run torch.compile'd code (Unsloth's block compile, its compiled patches)."""
     for module in layers.modules():
         if getattr(module, "_compiled_call_impl", None) is not None:
             return True
@@ -367,8 +333,7 @@ def _compiled_code(layers):
             return True
         for owner in (module, type(module)):
             forward = getattr(owner, "forward", None)
-            # Unsloth's block compile marks the forward it installs (the compiled call is inside it); generated
-            # compiled-cache forwards call a compiled function by global name.
+            # Unsloth's block compile marks the forward it installs, because the compiled call is inside it.
             if (
                 getattr(forward, "_unsloth_block_compiled", False)
                 or hasattr(forward, "_torchdynamo_orig_callable")
@@ -379,8 +344,7 @@ def _compiled_code(layers):
 
 
 def _calls_compiled(forward):
-    """A plain forward that calls a compiled function by global name (the generated unsloth_compiled_cache modules:
-    `def forward(self, x): return Qwen3_5RMSNorm_forward(self, x = x)`, the callee decorated with torch.compile)."""
+    """Generated compiled-cache modules: `def forward(self, x):` calls a torch.compile'd function by global name."""
     forward = getattr(forward, "__func__", forward)
     code = getattr(forward, "__code__", None)
     names = getattr(forward, "__globals__", None)
@@ -397,10 +361,7 @@ def _calls_compiled(forward):
 
 
 def _compile_settled(trainer, layers):
-    """A window may run only once torch.compile has settled: Dynamo picks a graph from the first shapes and grad mode
-    it sees, so a window that compiles could pick other graphs (and kernels) than standard accumulation for the same
-    call. Settled = the previous step (standard or window) compiled nothing; before any step, = no compiled code in
-    the decoder layers (or no torch.compile in the process)."""
+    """A window that compiles could pick other graphs than standard accumulation, so wait until nothing compiles."""
     state = trainer.__dict__.get("_unsloth_layer_major_compile")
     if state is not None and state.get("settled") is not None:
         return state["settled"]
@@ -422,7 +383,7 @@ def _compile_step_begin(trainer):
 
 
 def _timing_live(trainer, state):
-    """auto with block swap engaged and the timing decision still open: only then do the timing boundaries sync."""
+    """Timing boundaries sync the device only while auto's timing decision is still open."""
     if state["decided"] or trainer.__dict__.get("_unsloth_layer_major_off") or _mode() != "auto":
         return False
     auto = trainer.__dict__.get("_unsloth_layer_major_auto")
@@ -430,7 +391,6 @@ def _timing_live(trainer, state):
 
 
 def _timing_devices(trainer):
-    """The accelerator devices the model's parameters and buffers live on (swapped layers' host copies excluded)."""
     model = getattr(trainer, "model", None)
     if model is None:
         return ()
@@ -444,8 +404,7 @@ def _timing_devices(trainer):
 
 
 def _timing_sync(trainer, state):
-    # training_step returns with kernels still queued: wait for them so each timed step holds its own device work.
-    # Only the model's devices: synchronizing another visible card would create a context (memory) on it.
+    # Sync only the model's devices: synchronizing another visible card would create a context (memory) on it.
     if state.get("devices") is None:
         state["devices"] = _timing_devices(trainer)
     for device in state["devices"]:
@@ -455,8 +414,7 @@ def _timing_sync(trainer, state):
 
 
 def _timing_step_begin(trainer, samples = None):
-    """Files the previous step's training_step time unless torch.compile ran since that step began or it was an
-    epoch's short remainder step (fewer micro-batches, so not comparable)."""
+    """Files the previous step's time unless torch.compile ran or it was an epoch's short remainder step."""
     state = trainer.__dict__.setdefault(
         "_unsloth_layer_major_timing",
         {
@@ -485,8 +443,7 @@ def _timing_step_begin(trainer, samples = None):
     ):
         state["win" if state["kind"] == "win" else "std"].append(state["end"] - state["t"])
     if state["t"] is not None:
-        # The first step pays one-time costs (CUDA and kernel warm-up, cold page cache), so it is not a baseline.
-        # Only that one: a later step that compiles nothing still counts; skipping it forces control steps.
+        # Skip only the first step, which pays one-time costs; skipping later ones forces control steps.
         state["warm"] = True
     state["t"], state["epoch"], state["kind"], state["end"] = now, epoch, "std", None
     ga = getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", None)
@@ -498,7 +455,7 @@ def _timing_step_end(trainer):
     state = trainer.__dict__.get("_unsloth_layer_major_timing")
     if state is not None:
         state["calls"] += 1
-        # Only after the step's last micro-batch: a sync per micro-batch would serialise the standard steps' overlap.
+        # Only after the last micro-batch: a sync per micro-batch would serialise the standard steps' overlap.
         if state["calls"] >= state["n"] and _timing_live(trainer, state):
             _timing_sync(trainer, state)
         state["end"] = time.perf_counter()
@@ -570,7 +527,7 @@ def _compile_abort(trainer, state, why):
 
 def _compiled(module):
     optimized = getattr(getattr(torch, "_dynamo", None), "OptimizedModule", None)
-    # Through attribute lookup: a forward compiled on the instance or on the class.
+    # Attribute lookup finds a forward compiled on the instance or on the class.
     forward = getattr(module, "forward", None)
     return (
         (optimized is not None and isinstance(module, optimized))
@@ -580,8 +537,7 @@ def _compiled(module):
 
 
 def _compiled_around(model, layers):
-    """torch.compile on the model or a module holding the decoder layers (model.compile(), torch.compile(model)):
-    the window's layer interceptor would run inside the compiled graph."""
+    """With torch.compile around the layers, the window's layer interceptor would run inside the compiled graph."""
     if _compiled(model):
         return True
     for name, module in model.named_modules():
@@ -598,8 +554,7 @@ def _compiled_around(model, layers):
 
 
 def _hidden_first(cls):
-    """Whether a decoder layer class's forward takes the hidden states first (positionally or as hidden_states): the
-    window passes every other argument through unchanged and swaps only that one."""
+    """The window swaps only the hidden states and passes every other layer argument through unchanged."""
     forward = getattr(cls, "forward", None)
     try:
         params = list(inspect.signature(forward).parameters.values())[1:]
@@ -615,10 +570,7 @@ def _hidden_first(cls):
 
 
 def _structural_blocker(model, layers):
-    """Why the decoder stack itself cannot run layer by layer, or None. Checked for every decoder (no class list):
-    the window needs each layer to map the hidden states to the next layer's hidden states with no state passed
-    from one layer to another. Everything else (cache, mapping, hidden-state changes between layers, non-hidden
-    inputs needing gradients, output recorders) is checked on every call by unsloth_zoo's window."""
+    """Why the decoder stack cannot run layer by layer, or None; unsloth_zoo's window checks the rest on every call."""
     if not isinstance(layers, torch.nn.ModuleList) or not len(layers):
         return "the block swap is not on a decoder layer list"
     config = _text_config(model)
@@ -629,9 +581,7 @@ def _structural_blocker(model, layers):
         for module in layer.modules():
             if getattr(module, "is_kv_shared_layer", False) is True:
                 return "decoder layers share key / value states (KV sharing)"
-    # Block attention residuals (Inkling-2, Inkling-2-Loop): every layer also takes `block_states`, the stacked
-    # inputs of the earlier block boundary layers. Those carry gradients into trained weights, so unsloth_zoo's
-    # window would only abort at the first layer after the second boundary, after that layer's forwards.
+    # Block attention residuals (Inkling-2): the window would only abort after running several layers' forwards.
     block = getattr(config, "n_layers_per_attn_res_block", None)
     if isinstance(block, int) and not isinstance(block, bool) and block > 0:
         return (
@@ -660,9 +610,7 @@ def _has_visual_inputs(sample):
 
 
 def _between_layers_blocker(model, samples):
-    """Per step: work the model does on the hidden states between two decoder layers for these micro-batches.
-    Qwen3-VL style deepstack adds visual features after the first decoder layers whenever a micro-batch has images
-    or video (text-only micro-batches do not), and the window hands each layer exactly the previous layer's output."""
+    """Deepstack edits hidden states between layers, but the window passes each layer's output on unchanged."""
     if not any(_has_visual_inputs(s) for s in samples):
         return None
     for module in model.modules():
@@ -683,7 +631,6 @@ def _hook_package(fn):
 
 
 def _untrusted_forward_hooks(model):
-    """A module forward (pre-)hook, anywhere in the model, whose function does not come from a trusted package."""
     from torch.nn.modules import module as nn_module
 
     if getattr(nn_module, "_global_forward_pre_hooks", None) or getattr(
@@ -699,9 +646,7 @@ def _untrusted_forward_hooks(model):
 
 
 def _private_generator(model):
-    """A torch.Generator other than torch's default ones held by a module of the model: draws from it are not
-    followed by the window's generator cursors (only the default CPU / CUDA generators are), so the window would
-    reorder them across micro-batches."""
+    """The window's cursors follow only default CPU / CUDA generators, so it would reorder a private one's draws."""
     defaults = {id(torch.default_generator)}
     try:
         defaults.update(id(g) for g in getattr(torch.cuda, "default_generators", ()))
@@ -715,8 +660,7 @@ def _private_generator(model):
 
 
 def _optimizer_train_hook(trainer):
-    """An optimizer with a train() method: Trainer.training_step calls it before every micro-batch's forward
-    (schedule-free optimizers), which under a window runs before the previous micro-batch's decoder gradients."""
+    """Under a window, Trainer's optimizer.train() calls run before the previous micro-batch's decoder gradients."""
     optimizer = getattr(trainer, "optimizer", None)
     for _ in range(4):
         if optimizer is None:
@@ -734,7 +678,7 @@ def _window_blocker(
     layers = None,
     grad_hook_ok = None,
 ):
-    """Per step (they can appear after the first): what makes this step's micro-batches run the standard way."""
+    """Checked every step, because these blockers can appear after the first."""
     control = getattr(trainer, "control", None)
     if control is not None and (
         getattr(control, "should_epoch_stop", False)
@@ -756,8 +700,7 @@ def _window_blocker(
     if device is not None:
         return f"{device} autocast entered around training_step"
     if getattr(trainer, "compute_loss_func", None) is not None:
-        # Called inside each micro-batch's loss part, which under a window runs with the step's first
-        # micro-batch's accelerator sync state (and so on): standard accumulation keeps it exact.
+        # A window would run compute_loss_func with the first micro-batch's accelerator sync state.
         return "a custom compute_loss_func"
     if any(
         p.requires_grad and getattr(p, "_post_accumulate_grad_hooks", None)
@@ -784,8 +727,7 @@ def _window_blocker(
         return "torch.compile over the whole model"
     if layers is not None and _compiled_in_layers(layers):
         return "torch.compile on a decoder layer (other than Unsloth's block compile)"
-    # The window bypasses instance-level wrappers for the micro-batches after the first; only read-only observers
-    # (UNSLOTH_BATCH_REPORT's training_step) are allowed.
+    # The window bypasses instance-level wrappers for the micro-batches after the first.
     name = _instance_overrides(trainer)
     if name is not None:
         return f"an instance-level {name} wrapper"
@@ -799,7 +741,7 @@ def _window_blocker(
         # The method Transformers dispatches: on the instance (an assigned handler), else the class's.
         fn = getattr(callback, "on_substep_end", base)
         if base is not None and getattr(fn, "__func__", fn) is not base:
-            # Called between micro-batches: under a window it would see every micro-batch's gradients at once.
+            # on_substep_end runs between micro-batches: under a window it would see all micro-batches' gradients at once.
             return f"{type(callback).__name__}.on_substep_end"
     return None
 
@@ -812,7 +754,6 @@ def _world_size():
 
 
 def _ddp_of(model):
-    """The torch DDP wrapper training_step got, or None."""
     ddp = getattr(torch.nn.parallel, "DistributedDataParallel", None)
     return model if ddp is not None and isinstance(model, ddp) else None
 
@@ -885,8 +826,7 @@ def layer_major_ineligible(
     ddp = None,
     fsdp = False,
 ):
-    """Why a layer-major window cannot run for this trainer and model, or None. `model` is the module inside DDP
-    when `ddp` (the wrapper) is given; with `fsdp` `model` is the native FSDP2 root and `layers` its decoder units."""
+    """Why a window cannot run, or None. With `fsdp`, `model` is the native FSDP2 root."""
     if fsdp:
         if not _engine_provider() or not _engine_votes():
             return "unsloth_zoo is too old for FSDP2 layer-major windows"
@@ -950,15 +890,14 @@ def layer_major_ineligible(
             if isinstance(value, int) and value > 0:
                 return "a mixture-of-experts model (unsloth_zoo is too old to carry router losses through windows)"
     if not _engine_rng():
-        # An unsloth_zoo window without random-draw plans would draw in another order across micro-batches.
+        # Without random-draw plans, a window would draw in another order across micro-batches.
         why = _random_draws_expected(trainer, model)
         if why is not None:
             return f"{why} (unsloth_zoo is too old to keep random draws in standard order)"
     return None
 
 
-# unsloth_zoo engines without random-draw plans cannot keep undeclared random ops (a custom forward's torch.rand)
-# in standard order: there, auto keeps the decoders that were proven before (class name: model_type).
+# Decoders proven on unsloth_zoo engines without random-draw plans (class name: model_type).
 _LEGACY_AUTO_LAYERS = {
     "LlamaDecoderLayer": ("llama",),
     "Qwen2DecoderLayer": ("qwen2",),
@@ -982,8 +921,7 @@ def _legacy_auto_layers(model, layers):
 
 
 def _random_draws_expected(trainer, model):
-    """Dropout (config, any module, lora_dropout) or NEFTune: the micro-batches draw random numbers. A hint only: a
-    window learns each micro-batch shape's draws from a standard step first (and checks them in any case)."""
+    """A hint only: a window learns each micro-batch shape's draws from a standard step first."""
     config = _text_config(model)
     for key in _DROPOUT_KEYS:
         value = getattr(config, key, 0)
@@ -997,11 +935,7 @@ def _random_draws_expected(trainer, model):
     return None
 
 
-# ---- random draws in standard order ----
-# A window starts micro-batch m where standard accumulation would: where micro-batch m - 1's standard step ends. What
-# each micro-batch draws (dropout masks, NEFTune noise) depends on its shapes, so it is learned from standard steps
-# (every standard micro-batch step while a block swap is active is bracketed by generator snapshots) per micro-batch
-# signature and passed to the window as its plan; the window checks every micro-batch ended where the next started.
+# Draws depend on micro-batch shapes: learned per signature from standard steps, passed to the window as its plan.
 _RNG_VOLATILE_MAX = 2
 
 
@@ -1059,7 +993,6 @@ def _rng_learn(trainer, sig, consumption):
 
 
 def _rng_flush(trainer):
-    """Learn from the standard micro-batch steps recorded since the last step began."""
     state = trainer.__dict__.get("_unsloth_layer_major_rng")
     if not state or not state["records"]:
         return
@@ -1074,7 +1007,6 @@ def _rng_flush(trainer):
 
 
 def _rng_recording(trainer):
-    """Whether this standard micro-batch step is bracketed by generator snapshots."""
     if not _engine_rng():
         return False
     if trainer.__dict__.get("_unsloth_layer_major_fsdp2") is not None:
@@ -1086,7 +1018,7 @@ def _rng_recording(trainer):
 
 
 def _rng_plan(trainer, model, samples):
-    """(plan, None) for a window over `samples`, or (None, message) when a micro-batch shape's draws are unknown."""
+    """(plan, None) for a window over `samples`, or (None, message) when a shape's draws are unknown."""
     state = _rng_state(trainer)
     if state["off"] is not None:
         return None, None
@@ -1122,16 +1054,14 @@ def _cuda_devices(model):
 
 
 def _peak_probe_start(model):
-    """auto's measurement step: the allocation each card starts it from. The peak counters are left alone (they are
-    process-wide and other code reports them)."""
+    """Peak counters are not reset: they are process-wide and other code reports them."""
     if not torch.cuda.is_available():
         return None
     return {device: torch.cuda.memory_allocated(device) for device in _cuda_devices(model)}
 
 
 def _peak_probe_end(start):
-    """Upper bound on what the measured standard step allocated above its start, per card: the process-wide peak
-    since then is at least the step's own (exact when the step set a new peak, larger if an earlier phase did)."""
+    """Upper bound per card on what the step allocated: the process-wide peak may come from an earlier phase."""
     if not start:
         return None
     return {
@@ -1141,8 +1071,7 @@ def _peak_probe_end(start):
 
 
 def _requests_router_logits(trainer, samples):
-    """Router logits recorded this step although the config may say otherwise: TRL turns them on per call
-    (aux_loss_enabled), and a micro-batch can ask for them."""
+    """TRL turns router logits on per call (aux_loss_enabled), and a micro-batch can ask for them."""
     return bool(getattr(trainer, "aux_loss_enabled", False)) or any(
         isinstance(s, Mapping) and s.get("output_router_logits") is True for s in samples
     )
@@ -1172,9 +1101,7 @@ def _fits(
     step_peak = None,
     router_logits = False,
 ):
-    """Whether every micro-batch's layer inputs fit on the card at once (standard checkpointing holds one). With
-    `step_peak` (auto's measured standard step, per card) they must also fit beside that step's own peak: a window
-    holds them on top of what a standard step allocates."""
+    """With `step_peak`, the held layer inputs must also fit beside a standard step's own peak."""
     tokens = [_tokens(s) for s in samples]
     if any(t is None for t in tokens):
         return False, "unknown micro-batch shapes"
@@ -1190,7 +1117,7 @@ def _fits(
     # Qwen4 hyper-connections: layer inputs are hidden_size * hc_count wide.
     need = boundary_bytes(tokens, _residual_stream_width_fn()(config, hidden), len(layers), element)
     if router_logits or getattr(config, "output_router_logits", False):
-        # The router logits of every layer and micro-batch, kept as leaves for the load-balancing loss's gradient.
+        # Router logits of every layer and micro-batch are kept for the load-balancing loss's gradient.
         experts = max(
             [v for v in (getattr(config, k, 0) for k in _MOE_KEYS) if isinstance(v, int)] + [0]
         )
@@ -1202,7 +1129,7 @@ def _fits(
         devices.add(weight.device)
     if not devices:
         devices.add(torch.device("cuda", torch.cuda.current_device()))
-    # Allocator cap (set_per_process_memory_fraction) included; with layers split over cards, the tightest one.
+    # Includes the allocator cap (set_per_process_memory_fraction).
     free = min(_usable_cuda_bytes(device) for device in devices)
     if need > 0.6 * free:
         return (
@@ -1234,9 +1161,7 @@ def _auto_ready(
     swapper,
     model = None,
 ):
-    """auto: two standard steps, then on only if the second one's swap copies stalled the GPU (with
-    UNSLOTH_OFFLOAD_STATS = 0, which removes the stall measurement: on). The second step also measures each card's
-    peak above the step's start; _fits keeps the held layer inputs beside it."""
+    """On after two standard steps if the second's swap copies stalled the GPU, or if stalls are not measured."""
     state = _auto_state(trainer)
     if state["on"] is not None:
         return state["on"]
@@ -1268,8 +1193,7 @@ def _auto_ready(
 def _micro_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
     _TLS.passthrough = True
     try:
-        # The class chain (SFTTrainer and the Trainer patches), not instance-level wrappers such as
-        # UNSLOTH_BATCH_REPORT's: those already saw this micro-batch's outer call and see the others' too.
+        # The class chain: instance-level wrappers already saw this micro-batch's outer call.
         return type(trainer).training_step(
             trainer, model, inputs, num_items_in_batch, *args, **kwargs
         )
@@ -1278,7 +1202,6 @@ def _micro_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
 
 
 def _all_ranks_agree(flag, group, device):
-    """True only if every rank of `group` passes True (one MIN all-reduce)."""
     value = torch.tensor([int(bool(flag))], dtype = torch.int32, device = device)
     torch.distributed.all_reduce(value, op = torch.distributed.ReduceOp.MIN, group = group)
     return bool(value.item())
@@ -1306,9 +1229,7 @@ _OTHER_RANK = (
 
 
 def _reduce_like_ddp(ddp):
-    """Average the gradients DDP owns as its reducer does: each gradient times 1 / world size, then a sum
-    all-reduce, in flat buckets of at most DDP's bucket size per dtype. A weight no rank gave a gradient keeps None
-    (one used anywhere is reduced, with zeros from the ranks that did not use it)."""
+    """Average gradients as DDP's reducer does; a weight no rank gave a gradient keeps None."""
     dist = torch.distributed
     group = ddp.process_group
     ignore = set(getattr(ddp, "parameters_to_ignore", ()) or ())
@@ -1350,13 +1271,12 @@ def _reduce_like_ddp(ddp):
     _DDP_REDUCES[0] += 1
 
 
-# Most DDP-broadcast buffer bytes a window snapshots (rotary tables and the like are KBs).
+# Most DDP-broadcast buffer bytes a window snapshots.
 _BUFFER_SNAPSHOT_MAX = 256 * 2**20
 
 
 def _ddp_buffers(ddp, layers):
-    """The buffers DDP broadcasts before a forward: (buffer, version, copy) (block swap moves weights, not buffers).
-    The copy puts back what an abandoned window's forwards wrote before the standard retry."""
+    """(buffer, version, copy); the copy undoes an abandoned window's writes before the standard retry."""
     if not ddp._check_sync_bufs_pre_fwd():
         return []
     return [(b, b._version, b.detach().clone()) for b in ddp.module.buffers()]
@@ -1449,7 +1369,6 @@ _FSDP2_NOT_STARTED = "the FSDP2 root has not run a forward yet"
 
 
 def _auto_ready_fsdp2(trainer, model):
-    """Two standard steps first; the second measures the peak above its start that _fits must leave room for."""
     state = _auto_state(trainer)
     if state["on"] is not None:
         return state["on"]
@@ -1484,7 +1403,7 @@ def _plan_fsdp2(trainer, model, samples, mode):
             None,
             None,
             None,
-        )  # first step: FSDP2 initialises in its forward; reporting it once would hide later reasons
+        )  # FSDP2 initialises in its first forward; reporting it once would hide later reasons
     if why is not None:
         return None, "why", f"{_FSDP2_PREFIX}: {why}."
     blocker = _window_blocker(trainer, model, layers, grad_hook_ok = fsdp2_replicated_grad_hook)
@@ -1518,10 +1437,10 @@ def _after_rollback(trainer, why, rolled, ddp, fsdp, vetoed):
         and why.startswith("another rank stopped")
         and not vetoed
     ):
-        # Another rank decides for itself whether to stop windows for the run; the next step's agreement follows it.
+        # Another rank decides for itself whether to stop windows; the next step's agreement follows it.
         return None
     if compile_epoch is not None and why.startswith(COMPILED_IN_WINDOW):
-        # Not a protocol break: this step's standard retry compiles in standard order, later steps can window.
+        # Not a protocol break: the standard retry compiles in standard order, later steps can window.
         _say_once(
             trainer,
             "compile-abort",
@@ -1570,15 +1489,14 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
                 (samples, losses, k + 1) if k + 1 < len(samples) else None
             )
             return losses[k]
-        # get_batch_samples clears a window, so this is still its step, but the trainer passed something other
-        # than the micro-batch the window already accumulated: running it would count that data twice.
+        # The window already accumulated this micro-batch: running different inputs would count its data twice.
         trainer._unsloth_layer_major_window = None
         raise RuntimeError(
             "Unsloth: offload_layers layer-major gradient accumulation already ran micro-batch "
             f"{k} of this step, but training_step got different inputs for it. "
             "Set UNSLOTH_OFFLOAD_LAYER_MAJOR=0 to turn it off."
         )
-    # Consumed by the step's first call: the trainer keeps no prefetched batch past it (the window holds its own).
+    # Popped so the trainer keeps no prefetched batch past the step's first call.
     batch = trainer.__dict__.pop("_unsloth_layer_major_batch", None)
     if batch is None:
         return None
@@ -1665,7 +1583,7 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
             if layers is not None:
                 _say_once(trainer, "rank", _OTHER_RANK)
             return None
-        # DDP broadcasts these before a step's first forward; the window's forwards bypass DDP, so do it here.
+        # The window's forwards bypass DDP, which would broadcast these before a step's first forward.
         buffers = _ddp_buffers(ddp, layers)
         if buffers:
             ddp._sync_buffers()
@@ -1673,7 +1591,7 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
 
         def agree(ok, stage):
             if stage == "commit" and ok:
-                # A changed buffer (BatchNorm, dynamic RoPE) would be re-broadcast before the next micro-batch under DDP.
+                # DDP would re-broadcast a changed buffer (BatchNorm, dynamic RoPE) before the next micro-batch.
                 ok = all(b._version == v for b, v, _ in buffers)
                 if not ok:
                     local_veto[0] = True
@@ -1687,7 +1605,7 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
         functools.partial(_micro_step, trainer, inner, s, num_items_in_batch, args, kwargs)
         for s in samples
     ]
-    # The loss parts update TRL's metrics and token count; an abort retries the micro-batches the standard way.
+    # The loss parts update TRL's metrics and token count; an abort retries those micro-batches.
     counters = {
         k: copy.deepcopy(trainer.__dict__[k])
         for k in ("_metrics", "_total_train_tokens")
@@ -1788,7 +1706,6 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
 
 
 def patch_layer_major_gradient_accumulation(Trainer):
-    """Wrap Trainer.get_batch_samples (to see a step's micro-batches) and Trainer.training_step."""
     if getattr(Trainer.training_step, "_unsloth_layer_major", False):
         return
     if not hasattr(Trainer, "get_batch_samples") or run_layer_major is None:
@@ -1803,7 +1720,7 @@ def patch_layer_major_gradient_accumulation(Trainer):
 
     @functools.wraps(train)
     def _train(self, *args, **kwargs):
-        # Per train() call: an abort's switch-off, the auto probe and the pending window do not outlive it.
+        # An abort's switch-off, the auto probe and the pending window must not outlive a train() call.
         _clear_state(self)
         try:
             return train(self, *args, **kwargs)
@@ -1816,9 +1733,7 @@ def patch_layer_major_gradient_accumulation(Trainer):
         _compile_step_begin(self)
         _timing_step_begin(self, out[0] if isinstance(out, tuple) and out else None)
         if "_unsloth_layer_major_rng" in self.__dict__:
-            _rng_flush(
-                self
-            )  # one step's records at a time: draws between steps (optimizer, logging) are not checked
+            _rng_flush(self)  # per step: draws between steps (optimizer, logging) are not checked
         self.__dict__.pop("_unsloth_layer_major_window", None)
         self.__dict__.pop("_unsloth_layer_major_batch", None)
         try:
@@ -1833,8 +1748,7 @@ def patch_layer_major_gradient_accumulation(Trainer):
         ):
             ok = _trainer_ok(self) and _instance_overrides(self) is None
             if _world_size() > 1:
-                # Every rank stashes or none does: a rank-local wrapper (a rank 0 observer) must not leave the
-                # other ranks waiting in the step's window agreement.
+                # Every rank stashes or none does, or some ranks would wait forever in the window agreement.
                 agreed = _all_ranks_agree(ok, None, _collective_device(None))
                 if ok and not agreed:
                     _say_once(self, "rank", _OTHER_RANK)

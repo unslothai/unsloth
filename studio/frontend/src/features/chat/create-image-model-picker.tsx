@@ -22,7 +22,9 @@ import {
   curatedRowLabelFor,
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import { loadPickerGgufVariants } from "@/features/model-picker/components/model-selector/gguf-discovery";
-import { useDenseQuantSchemes, useHostClass } from "@/hooks/use-host-class";
+import { useDenseQuantSchemes, useHostClass, useSlowMediaRows } from "@/hooks/use-host-class";
+import { useMediaLoadCards } from "@/hooks/use-media-load-cards";
+import { cardForRow } from "@/lib/media-load-cards";
 import {
   ChevronLeftStandardIcon,
   ChevronRightStandardIcon,
@@ -320,9 +322,12 @@ function quantPick(
 }
 
 export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
-  const host = useHostClass();
-  const denseQuantSchemes = useDenseQuantSchemes();
   const catalog = useImageCatalog();
+  // Labels only, no sizes, so `open` stays false: it asks just where the cards run different formats.
+  const card = cardForRow(useMediaLoadCards("image", { open: false, catalog: catalog }).answer);
+  const host = useHostClass(card);
+  const denseQuantSchemes = useDenseQuantSchemes(card);
+  const slowRows = useSlowMediaRows(card);
   const navigate = useNavigate();
   const [downloaded, setDownloaded] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -350,11 +355,14 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
     );
     return [
       ...deviceModelChoices(deviceModels, catalog),
-      ...imageModelChoices(catalog, offerable, (id) =>
-        curatedRowLabelFor(id, catalog, host, denseQuantSchemes),
+      ...imageModelChoices(
+        catalog,
+        offerable,
+        (id) => curatedRowLabelFor(id, catalog, host, denseQuantSchemes, slowRows),
+        host,
       ),
     ];
-  }, [catalog, host, denseQuantSchemes, deviceModels]);
+  }, [catalog, host, denseQuantSchemes, slowRows, deviceModels]);
   const isLoaded = (c: ImageModelChoice) =>
     loaded !== null &&
     (c.localLoaded ?? loaded.repoId.toLowerCase() === c.repoId.toLowerCase());

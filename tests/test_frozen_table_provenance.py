@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""frozen_tables.json provenance record: written on adapter save, checked against the base table on load."""
-
 import contextlib
 import json
 import os
@@ -21,8 +19,7 @@ pytestmark = pytest.mark.skipif(ftp.available() is not None, reason = str(ftp.av
 
 @pytest.fixture(autouse = True)
 def _restore_environ():
-    # _base sets UNSLOTH_FROZEN_TABLE / UNSLOTH_ZOO_DISABLE_GPU_INIT for the model it builds; restore them so later
-    # tests (and the subprocesses they spawn) see the session's own environment.
+    # _base sets these env vars; restore them for later tests and their subprocesses.
     saved = {k: os.environ.get(k) for k in ("UNSLOTH_FROZEN_TABLE", "UNSLOTH_ZOO_DISABLE_GPU_INIT")}
     yield
     for k, v in saved.items():
@@ -50,7 +47,6 @@ def checkpoints(tmp_path_factory):
     other = str(tmp_path_factory.mktemp("other"))
     for f in os.listdir(same):
         shutil.copy(os.path.join(same, f), os.path.join(other, f))
-    # one byte of the table changed: same files, sizes and headers, different rows
     key, fname = sorted(ftp.table_files(other).items())[0]
     from unsloth_zoo.frozen_table_store import resolve_tensor_locations
 
@@ -87,7 +83,7 @@ def test_adapter_save_writes_the_table_provenance(checkpoints, adapter):
 
 @contextlib.contextmanager
 def _no_provenance_warning():
-    """Only the provenance warning is an error: transformers / PEFT may warn about their own deprecations."""
+    """Only the provenance warning is an error: transformers or PEFT may warn of deprecations."""
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message = r"Unsloth: .*frozen lookup tables")
         yield
@@ -113,8 +109,7 @@ def test_reload_on_other_tables_warns_or_refuses(checkpoints, adapter, monkeypat
 
 
 def test_reload_with_the_table_resident_is_not_a_mismatch(checkpoints, adapter, monkeypatch):
-    # UNSLOTH_FROZEN_TABLE=gpu (or auto on a large GPU) loads the same table as an ordinary embedding, so no table
-    # is bound to compare against: that is a residence change, not other base tables.
+    # A GPU-resident table is an ordinary embedding: a residence change, not other base tables.
     from peft import PeftModel
 
     monkeypatch.setenv("UNSLOTH_FROZEN_TABLE_PROVENANCE", "strict")
@@ -123,7 +118,6 @@ def test_reload_with_the_table_resident_is_not_a_mismatch(checkpoints, adapter, 
     monkeypatch.setenv("UNSLOTH_FROZEN_TABLE_PROVENANCE", "warn")
     with _no_provenance_warning():
         PeftModel.from_pretrained(_base(checkpoints[0], mode = "gpu"), adapter, torch_device = "cpu")
-    # A saved table the model has no module for at all is still reported.
     provenance = ftp.load_module("frozen_table_provenance")
     with open(os.path.join(adapter, "frozen_tables.json")) as f:
         record = json.load(f)
@@ -153,7 +147,6 @@ def _has_lora(model, name = None):
 
 
 def test_strict_load_adapter_refuses_before_touching_the_model(checkpoints, adapter, monkeypatch):
-    """A refused adapter is never installed: the check runs before PEFT loads it."""
     from peft import LoraConfig, get_peft_model
 
     model = get_peft_model(_base(checkpoints[1]), LoraConfig(r = 2, target_modules = ["o_proj"]))
@@ -164,7 +157,7 @@ def test_strict_load_adapter_refuses_before_touching_the_model(checkpoints, adap
 
 
 def test_strict_from_pretrained_refuses_before_touching_the_base(checkpoints, adapter, monkeypatch):
-    """PeftModel.from_pretrained injects the adapter's layers into the base in place: refused first."""
+    """PeftModel.from_pretrained injects the adapter's layers into the base in place."""
     from peft import PeftModel
 
     base = _base(checkpoints[1])
@@ -175,7 +168,6 @@ def test_strict_from_pretrained_refuses_before_touching_the_base(checkpoints, ad
 
 
 def test_named_adapters_carry_their_own_record(checkpoints, tmp_path):
-    """Every saved adapter gets the record, also when adapters are passed positionally."""
     from peft import LoraConfig, get_peft_model
 
     provenance = ftp.load_module("frozen_table_provenance")
@@ -194,7 +186,6 @@ def test_named_adapters_carry_their_own_record(checkpoints, tmp_path):
 
 
 def test_hub_adapter_is_checked_before_loading(checkpoints, adapter, monkeypatch):
-    """Hub adapter: the record comes via the Hub cache and strict mode refuses before PEFT fetches."""
     import huggingface_hub
     from peft import PeftModel
 
@@ -219,7 +210,6 @@ def test_hub_adapter_is_checked_before_loading(checkpoints, adapter, monkeypatch
 
 
 def test_hub_sidecar_absent_or_unreachable(monkeypatch):
-    """No Hub record: no check; unanswerable: strict refuses, warn goes on; no tables: no Hub call."""
     import huggingface_hub
     from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
 
@@ -247,7 +237,6 @@ def test_hub_sidecar_absent_or_unreachable(monkeypatch):
 def test_native_resume_checks_every_adapter_before_reading(
     checkpoints, tmp_path, monkeypatch, record_at
 ):
-    """native_load_model_checkpoint checks every adapter record before reading any weight."""
     from peft import LoraConfig, get_peft_model
 
     native = ftp.load_module("fsdp2_native")

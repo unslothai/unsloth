@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The expert cache on a memory-mapped (pageable) load, and the load-mode log that matches the argv."""
-
 from __future__ import annotations
 
 import inspect
@@ -56,8 +54,7 @@ def _info_lines(monkeypatch):
 def test_the_load_mode_none_line_is_logged_only_when_the_argv_carries_it(
     tmp_path, _moe_cache_host, monkeypatch, keeps
 ):
-    # The fit's verdict used to be logged before the growth check, so a refused pin printed
-    # "using --load-mode none" and then "keeping mmap" for a launch without --load-mode.
+    # A pin refused by the growth check must not be logged as using --load-mode none.
     monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", lambda self, *a, **k: keeps)
     monkeypatch.setenv(lc._MOE_CACHE_MMAP_ENV, "off")
     lines = _info_lines(monkeypatch)
@@ -81,8 +78,7 @@ def test_the_load_mode_none_line_is_logged_only_when_the_argv_carries_it(
 def test_rocm_takes_the_mapped_expert_cache_only_on_a_prompt_reuse_build(
     tmp_path, _moe_cache_host, monkeypatch, signal, reuse, switch, cached
 ):
-    # HIP never maps the experts for the batched copy: an older libllama re-uploads every
-    # routed expert of every prompt micro-batch (R9700: 16K prompt 12.7 s vs 10.2 s without).
+    # HIP never maps the experts for the batched copy, so older libllama re-uploads them.
     _refuse_pin(monkeypatch)
     _rocm_without_torch(monkeypatch, signal)
     _reuse_build(monkeypatch, reuse)
@@ -106,7 +102,6 @@ def test_rocm_keeps_the_mapped_cache_off_switch(tmp_path, _moe_cache_host, monke
 
 
 def _child_env(monkeypatch):
-    """The env of the last placement._launch, which _spilled_qwen4 drops."""
     seen = {}
     real = placement._launch
 
@@ -120,7 +115,7 @@ def _child_env(monkeypatch):
 
 
 def _lists(monkeypatch, *gpus):
-    """What llama-server --list-devices reports; None stands for a failed probe."""
+    """None stands for a failed --list-devices probe."""
     listed = None if gpus == (None,) else ["CPU", *gpus]
     monkeypatch.setattr(
         LlamaCppBackend, "_enumerated_gpu_devices", classmethod(lambda cls, *a, **k: listed)
@@ -128,7 +123,6 @@ def _lists(monkeypatch, *gpus):
 
 
 def _copy_fits(monkeypatch, fits):
-    """Whether RAM holds llama.cpp's copy of the routed experts beside the planned peak."""
     monkeypatch.setattr(LlamaCppBackend, "_rocm_expert_copy_fits", lambda self, *a, **k: fits)
 
 
@@ -137,9 +131,7 @@ def _copy_fits(monkeypatch, fits):
 def test_rocm_mapped_cache_keeps_the_experts_copy_only_where_ram_holds_it(
     tmp_path, _moe_cache_host, monkeypatch, signal, fits
 ):
-    # A 6900 XT could not register the read-only file mapping, so llama.cpp's materialize_mapped
-    # copied every routed expert into RAM (20,928 MiB). The copy enables GPU lookups (2.3x decode on
-    # an R9700), so it is skipped only when RAM cannot hold it, and priced when it is kept.
+    # The ROCm expert copy enables GPU lookups, so skip it only when RAM cannot hold it.
     monkeypatch.delenv(lc._MOE_CACHE_MATERIALIZE_ENV, raising = False)
     _refuse_pin(monkeypatch)
     _rocm_without_torch(monkeypatch, signal)
@@ -176,9 +168,7 @@ def test_a_kept_copy_is_priced_in_the_host_peak(tmp_path, _rocm_cache_env, monke
         peaks[fits] = backend._host_peak_estimate_bytes
     assert peaks[False] is not None
     added = peaks[True] - peaks[False]
-    # _spilled_qwen4 scans 20 GiB of routed experts. Locked source pages can stay resident beside
-    # the copy; unlocked ones are released per tensor, so the experts the mapped peak already
-    # spills (33 GiB on a 24 GB card) are not paid twice.
+    # Locked source pages can stay resident beside the copy; unlocked ones are released per tensor.
     if locked:
         assert added == 20 * GIB, peaks
     else:
@@ -186,9 +176,7 @@ def test_a_kept_copy_is_priced_in_the_host_peak(tmp_path, _rocm_cache_env, monke
 
 
 def test_the_copy_does_not_charge_the_spilled_experts_twice(tmp_path, _rocm_cache_env, monkeypatch):
-    # 50 GiB available when the copy is judged: the 31.7 GiB mapped peak plus all 20 GiB of experts
-    # and the 2 GiB margin would not fit, but the copy replaces the spilled experts' mapped pages
-    # (materialize_mapped releases each source tensor), so the copy is kept.
+    # The copy replaces the spilled experts' mapped pages, so they are not charged twice.
     backend, cmd = _spilled_qwen4(tmp_path, avail_mib = 50 * 1024)
     assert placement._has_moe_cache(cmd)
     assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env
@@ -204,14 +192,17 @@ def test_argv_locks_pages_reads_the_last_load_mode():
     assert locks(["--mlock"])
     assert not locks(["--load-mode", "mmap+mlock", "--load-mode", "mmap"])
     assert not locks(["-m", "mlock.gguf"])
+    assert locks(["--load_mode", "mlock"])
+    assert not locks(["--mlock", "--no-mmap"])
+    assert not locks(["--mlock", "--direct-io"])
+    assert locks(["--no-mmap", "--mlock"])
 
 
 def test_the_copy_fits_beside_the_peak_with_llama_cpps_margin():
     fits = LlamaCppBackend()._rocm_expert_copy_fits
-    # The peak carries the copy. 20 GiB of experts keep a 2 GiB margin: 62 of 64 GiB fits, 63 does not.
+    # The copy needs a margin of max(2 GiB, 1/16 of the experts).
     assert fits(62 * GIB, 20 * GIB, 64 * 1024)
     assert not fits(63 * GIB, 20 * GIB, 64 * 1024)
-    # 48 GiB of experts keep 1/16 of them (3 GiB).
     assert fits(97 * GIB, 48 * GIB, 100 * 1024)
     assert not fits(98 * GIB, 48 * GIB, 100 * 1024)
     assert not fits(1 * GIB, 0, 100 * 1024)
@@ -394,7 +385,7 @@ def test_cuda_drops_the_cache_when_an_older_build_would_reupload_the_experts(
 def test_windows_cuda_drops_the_pin_only_where_it_would_fill_the_ram(
     tmp_path, _cuda_cache_env, monkeypatch, windows, total_gib, user, expected
 ):
-    # RTX 5090, Windows, b13559: LLAMA_MOE_CACHE_DEVICE=0 alone still pinned every mapped expert.
+    # On Windows, LLAMA_MOE_CACHE_DEVICE=0 alone still pinned every mapped expert (b13559).
     if user:
         monkeypatch.setenv(lc._CUDA_REGISTER_HOST_ENV, user)
     else:
@@ -687,12 +678,11 @@ def _crash_spawns(monkeypatch, outcomes):
 def test_the_22854_retry_chain_runs_the_planned_prompt_cache(
     tmp_path, _rocm_cache_env, monkeypatch
 ):
-    # #22854's log: a warm-up abort, a --flash-attn off retry that also aborts, then no speculative decoding.
     _windows_hip(monkeypatch)
     avail_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
     abort = (-6, "GGML_ASSERT(n_ubatch > n_keep_tail) failed")
     spawned = _crash_spawns(monkeypatch, [abort, abort])
-    # The fake GGUF has no MTP head: mark the launch as an MTP one once it has run.
+    # The fake GGUF has no MTP head, so mark the launch as MTP once it has run.
     monkeypatch.setattr(lc, "_extra_args_requests_mtp", lambda *a, **k: bool(spawned))
     _rocm_cache_env.clear()
     backend, _cmd, _final = _planned(tmp_path, "chain", avail_mib = avail_mib)
@@ -866,7 +856,6 @@ def test_the_planned_prompt_cache_stays_when_no_size_makes_room_for_the_copy(
 ):
     _windows_hip(monkeypatch)
     avail_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
-    # 512 MiB short of the copy with no prompt cache at all.
     avail_mib -= full_mib - full_mib // 2 + 512
     _rocm_cache_env.clear()
     _backend, cmd, kept = _planned(tmp_path, "short", avail_mib = avail_mib)
@@ -1040,7 +1029,6 @@ def test_cuda_pageable_mapped_experts_need_the_prompt_reuse_build(
     if cause == "materialize_off":
         monkeypatch.setenv("LLAMA_MOE_CACHE_MATERIALIZE", "0")
     _backend, cmd = _spilled_qwen4(tmp_path)
-    # Mapped experts llama.cpp can map keep the cache on any build, as measured.
     assert placement._has_moe_cache(cmd) is (cause == "mapped" or reuse), cmd
 
 
@@ -1053,7 +1041,7 @@ def test_the_cuda_pageable_truth_table(monkeypatch):
     # llama.cpp copies the mapped experts into host memory when they plus max(2 GiB, 1/16) fit.
     assert not pageable("/x", 14 * GIB, 17 * GIB)
     assert pageable("/x", 14 * GIB, 15 * GIB)
-    assert pageable("/x", 48 * GIB, 50 * GIB)  # 1/16 of 48 GiB is 3 GiB
+    assert pageable("/x", 48 * GIB, 50 * GIB)
     assert not pageable("/x", 48 * GIB, 52 * GIB)
     assert not pageable("/x", 14 * GIB, None)
     assert not pageable("/x", 0, 1 * GIB)
@@ -1067,13 +1055,12 @@ def test_the_cuda_pageable_truth_table(monkeypatch):
 
 
 def test_vulkan_keeps_its_mapped_cache_plan(monkeypatch):
-    # Vulkan has no batched device copy, so the reuse change never runs there: the gate leaves it.
+    # Vulkan has no batched device copy, so the gate leaves its plan alone.
     monkeypatch.setenv(lc._MOE_CACHE_PAGEABLE_ENV, "off")
     backend = LlamaCppBackend()
     assert backend._moe_cache_pageable_admits(
         "/x", rocm = False, is_vulkan_backend = True, host_expert_bytes = 20 * GIB, growth_bytes = 0
     )
-    # A known non-CUDA build (SYCL here) keeps its plan too.
     monkeypatch.setattr(
         LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda *a: frozenset({"sycl"}))
     )
@@ -1081,7 +1068,6 @@ def test_vulkan_keeps_its_mapped_cache_plan(monkeypatch):
     assert backend._moe_cache_pageable_admits(
         "/x", rocm = False, is_vulkan_backend = False, host_expert_bytes = 20 * GIB, growth_bytes = 0
     )
-    # The same RAM on a CUDA build leaves the experts pageable: off by the switch.
     monkeypatch.setattr(
         LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda *a: frozenset({"cuda"}))
     )
@@ -1108,7 +1094,6 @@ def test_the_prompt_reuse_probe_reads_libllama(tmp_path, monkeypatch):
     assert probe(new) and not probe(old)
     assert not probe(None)
     assert not probe(str(tmp_path / "missing" / "llama-server"))
-    # The user's own LLAMA_MOE_CACHE_PROMPT_REUSE=0 turns the change off, so the cache is not added.
     assert not probe(new, {lc._MOE_CACHE_PROMPT_REUSE_ENV: "0"})
     assert probe(new, {lc._MOE_CACHE_PROMPT_REUSE_ENV: "1"})
     assert probe(new, {lc._MOE_CACHE_PROMPT_REUSE_ENV: ""})
@@ -1125,7 +1110,7 @@ def test_an_explicit_moe_cache_on_rocm_is_kept_on_an_older_build(
 
 
 def test_the_cuda_toolkit_probe_reads_the_nvcc_stamp(tmp_path):
-    # Prebuilt markers record only the runtime line (cuda12 / cuda13), not the toolkit minor.
+    # Prebuilt markers record only the CUDA runtime line, not the toolkit minor.
     for name, payload, expected in (
         ("libggml-cuda.so", b"Cuda compilation tools, release 12.4, V12.4.131", (12, 4)),
         ("ggml-cuda.dll", b"Cuda compilation tools, release 13.3, V.33", (13, 3)),
@@ -1193,7 +1178,6 @@ def test_the_prompt_cache_gives_way_to_the_registered_experts(
     assert (cache, _flag(head, "--moe-cache-mib")) == ("512", _flag(cmd, "--moe-cache-mib"))
     assert backend._sized_cache_ram_flags == ["--cache-ram", "512"]
     assert backend._host_peak_estimate_bytes < peak
-    # A retry without the expert cache registers nothing, so it gets the full prompt cache back.
     assert _flag(backend._drop_moe_cache(head), "--cache-ram") == full
 
 

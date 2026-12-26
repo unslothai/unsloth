@@ -34,7 +34,6 @@ import { toast } from "@/lib/toast";
 type GalleryImageSource = (id: string) => Promise<Blob | null>;
 let gallerySource: GalleryImageSource | null = null;
 
-/** Lets every ImageDropzone on the page accept a tile dragged from this page's gallery strip. */
 export function useGalleryImageDropSource(source: GalleryImageSource) {
   useEffect(() => {
     gallerySource = source;
@@ -52,7 +51,6 @@ function isSlotDrag(event: React.DragEvent): boolean {
   return draggedImageSlot() !== null && event.dataTransfer.types.includes(IMAGE_SLOT_DRAG_TYPE);
 }
 
-/** Shared image picker that returns a data URL. */
 export function ImageDropzone({
   value,
   onChange,
@@ -73,9 +71,8 @@ export function ImageDropzone({
 }) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
-  // Only the newest selection may update the shared field.
   const selection = useRef(0);
-  // `onChange` is shared, so a read outliving this picker would land on whoever holds it.
+  // onChange is shared, so a read outliving this picker would land on whoever holds it.
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -83,7 +80,7 @@ export function ImageDropzone({
       mounted.current = false;
     };
   }, []);
-  // Slots are keyed by index; a `value` this picker did not set invalidates a read in flight.
+  // Slots are keyed by index; a value set elsewhere invalidates a read in flight.
   const seen = useRef(value);
   useEffect(() => {
     if (seen.current === value) return;
@@ -205,8 +202,7 @@ export function ImageDropzone({
         onDragEnd={() => endImageSlotDrag()}
         className={cn("relative overflow-hidden rounded-lg border border-border", className)}
       >
-        {/* Checkerboard behind the preview, so a transparent upload shows its alpha.
-            Not draggable itself, or the OS would read the drag as a dropped file. */}
+        {/* Not draggable, or the OS would read the drag as a dropped file. */}
         <img
           src={value}
           draggable={false}

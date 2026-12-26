@@ -99,11 +99,11 @@ def test_mounted_folder_is_not_mapped_to_workdir(workdir, tmp_path_factory, monk
     mount = tmp_path_factory.mktemp("workspace")
     monkeypatch.setattr(tools, "_MISSING_PATH_PREFIXES", (str(mount),))
     outside = "Error: image is outside this conversation's working directory."
-    assert view_image(f"{mount}/missing.png", str(workdir)) == outside
+    assert view_image(f"{mount}/missing.png", str(workdir)).startswith(outside)
     # Isolated python saved it here because the prefix is absent from its own filesystem.
     assert view_image(f"{mount}/image.png", str(workdir)).startswith("Opened image.")
     (mount / "image.png").write_bytes((workdir / "image.png").read_bytes())
-    assert view_image(f"{mount}/image.png", str(workdir)) == outside
+    assert view_image(f"{mount}/image.png", str(workdir)).startswith(outside)
 
 
 @pytest.mark.parametrize("bypass", [False, True])
@@ -131,6 +131,13 @@ def test_invalid_paths_fail_without_image(workdir, path):
     assert view_image(path, str(workdir)).startswith("Error:")
 
 
+@pytest.mark.parametrize("path", ["image.jpg", "/home/user/image.jpg"])
+def test_a_missing_file_points_at_the_attached_picture(workdir, path):
+    result = tools.execute_tool("view_image", {"path": path})
+    assert result.startswith("Error:")
+    assert "If you meant a picture attached to a message" in result
+
+
 def test_invalid_large_and_pixel_bomb_files(workdir, monkeypatch):
     from core.inference import view_image as module
 
@@ -143,8 +150,7 @@ def test_invalid_large_and_pixel_bomb_files(workdir, monkeypatch):
 
     from core.inference import mcp_images
 
-    # image.png was normalized by earlier tests, and the PNG memo (#18256) answers it without
-    # re-checking a budget that is fixed in production; start from an empty memo.
+    # The PNG memo (#18256) would skip the budget check, so empty it.
     monkeypatch.setattr(mcp_images, "_PNG_MEMO", collections.OrderedDict())
     monkeypatch.setattr(mcp_images, "_png_memo_chars", 0)
     monkeypatch.setattr(mcp_images, "MAX_IMAGE_PIXELS", 100)

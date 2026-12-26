@@ -3,8 +3,7 @@
 
 import { type ConnectionRun, isCloudRun } from "./connection-run.ts";
 
-/** `Model | date time | Seed: N` bar on the exported copy only, so the stored file stays clean and
- *  re-exporting never stacks. */
+/** `Model | date time | Seed: N` bar, on exports only, so stored files stay clean and bars never stack. */
 
 export interface StampSource extends ConnectionRun {
   model: string | null;
@@ -18,7 +17,6 @@ const GGUF_SUFFIX = /(\.gguf|-gguf)$/i;
 const FONT_FAMILY =
   'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
 
-/** Repo or file basename without a trailing -GGUF: `unsloth/FLUX.2-klein-4B-GGUF` -> `FLUX.2-klein-4B`. */
 export function stampModelName(model: string | null | undefined): string {
   const base = (model ?? "").trim().split(PATH_SEP).filter(Boolean).pop() ?? "";
   return base.split(":")[0].replace(GGUF_SUFFIX, "");
@@ -53,7 +51,7 @@ export interface StampContext {
 }
 
 export interface StampLayout {
-  /** Shortened from the model, then the date, so the seed is never clipped. */
+  /** The model, then the date, shrinks so the seed is never clipped. */
   text: string;
   fontPx: number;
   barHeight: number;
@@ -61,7 +59,6 @@ export interface StampLayout {
   showBrand: boolean;
 }
 
-/** Font scales with the short side; a long line shrinks to fit, dropping the brand first. */
 export function layoutInfoStamp(
   ctx: StampContext,
   width: number,

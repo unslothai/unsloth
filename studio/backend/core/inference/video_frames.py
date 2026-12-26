@@ -1,22 +1,140 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""On-device uint8 RGB conversion, bit-identical to np/pil; non-CUDA/CPU or out-of-range falls back."""
-
 from __future__ import annotations
 
+import collections
 import contextlib
+import contextvars
+import functools
 import os
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 _SLICE_BYTES = 64 << 20
-# Elements per finiteness slice: the bool temporary stays at 16 MiB however long the clip.
+# Elements per finiteness slice; keeps the bool temporary at 16 MiB however long the clip.
 _FINITE_SLICE_ELEMS = 16 << 20
-# "0" turns off the in-render NaN / inf refusal (decode output and postprocess input); the encoder's check remains.
+# "0" turns off the in-render NaN / inf refusal; the encoder's check remains.
 NONFINITE_CHECK_ENV = "UNSLOTH_VIDEO_NONFINITE_CHECK"
-# "0" reads clips with non-square pixels in their stored shape (squeezed or stretched).
 PIXEL_ASPECT_ENV = "UNSLOTH_VIDEO_PIXEL_ASPECT"
 _WIDEN_MAX = 4096
+DECODE_THREADS_ENV = "UNSLOTH_VIDEO_DECODE_THREADS"
+_DECODE_THREADS_MAX = 8
+_DECODE_THREADS_MAX_PIXELS = 5120 * 2880
+# Not HEVC: a damaged clip then gives other pixels, and FFmpeg reports nothing.
+_FRAME_THREADED_CODECS = frozenset(("h264", "vp9"))
+_DAMAGED = "damaged clip, decoding it again without frame threads"
+
+
+class _ThreadedDecode:
+    def __init__(self) -> None:
+        from utils.cpu_threads import _usable_cpus
+
+        self.threads = min(_usable_cpus(), _DECODE_THREADS_MAX)
+        self.engaged = False
+        self.damaged = False
+        self.restart()
+
+    def restart(self) -> None:
+        self.started = False
+        self.packets = 0
+        self.waiting: collections.deque = collections.deque(maxlen = 64)
+
+
+_threaded_decode: contextvars.ContextVar[Optional[_ThreadedDecode]] = contextvars.ContextVar(
+    "video_threaded_decode", default = None
+)
+
+
+def decoded_frames(container: Any, stream: Any) -> Iterator[Any]:
+    state = _threaded_decode.get()
+    if state is None:
+        yield from container.decode(stream)
+        return
+    state.restart()
+    packets = container.demux(stream)
+    while True:
+        try:
+            packet = next(packets)
+        except StopIteration:
+            return
+        except Exception:
+            state.damaged = True
+            raise
+        yield from packet_frames(packet)
+
+
+def packet_frames(packet: Any) -> Iterator[Any]:
+    state = _threaded_decode.get()
+    codec = packet.stream.codec_context
+    if state is None or codec is None:
+        yield from packet.decode()
+        return
+    if not codec.is_open:
+        state.engaged = (
+            state.threads > 1
+            and packet.is_keyframe
+            and codec.name in _FRAME_THREADED_CODECS
+            and codec.width * codec.height <= _DECODE_THREADS_MAX_PIXELS
+        )
+    if not state.engaged:
+        yield from packet.decode()
+        return
+    from av.error import FFmpegError
+
+    if not codec.is_open:
+        codec.thread_type = "AUTO"
+        codec.thread_count = state.threads
+        # Errors the plain decode hides must end this one: the hidden pixels differ.
+        codec.options = {**(codec.options or {}), "err_detect": "explode"}
+    # A read that starts between two keyframes begins on made-up pictures.
+    if getattr(packet, "is_corrupt", False) or not (state.started or packet.is_keyframe):
+        state.damaged = True
+        raise RuntimeError(_DAMAGED)
+    state.started = True
+    last = not packet.size
+    if not last and not getattr(packet, "is_discard", False):
+        state.packets += 1
+        state.waiting.append((state.packets, packet.pts))
+    try:
+        frames = packet.decode()
+    except (FFmpegError, MemoryError):
+        state.damaged = True
+        raise
+    for frame in frames:
+        if frame.is_corrupt:
+            state.damaged = True
+            raise RuntimeError(_DAMAGED)
+        for index, (_, pts) in enumerate(state.waiting):
+            if pts == frame.pts:
+                del state.waiting[index]
+                break
+        yield frame
+    # FFmpeg drops errors of packets still in a frame thread at the end.
+    if last and any(n > state.packets - state.threads for n, _ in state.waiting):
+        state.damaged = True
+        raise RuntimeError(_DAMAGED)
+
+
+def frame_threads_first(fn: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(fn)
+    def run(*args: Any, **kwargs: Any) -> Any:
+        if os.environ.get(DECODE_THREADS_ENV, "1") == "0":
+            return fn(*args, **kwargs)
+        state = _ThreadedDecode()
+        token = _threaded_decode.set(state)
+        try:
+            result = fn(*args, **kwargs)
+        except Exception:
+            if not state.damaged:
+                raise
+        finally:
+            _threaded_decode.reset(token)
+        if not state.damaged:
+            return result
+        result = None
+        return fn(*args, **kwargs)
+
+    return run
 
 
 def default_video_track(container: Any, switch: str) -> int:
@@ -30,8 +148,7 @@ def default_video_track(container: Any, switch: str) -> int:
 
 
 def pixel_aspect(stream: Any) -> float:
-    """Shown width over height of one stored pixel (DV, HDV, AVCHD and DVD clips are not square); 1.0 when square,
-    untagged or implausible. Under 1% off counts as square: re-encoded web clips are tagged that way."""
+    """Under 1% off counts as square: re-encoded web clips are tagged that way."""
     ratio = float(getattr(stream, "sample_aspect_ratio", None) or 1.0)
     if os.environ.get(PIXEL_ASPECT_ENV, "1") == "0" or not 0.25 <= ratio <= 4.0:
         return 1.0
@@ -39,12 +156,12 @@ def pixel_aspect(stream: Any) -> float:
 
 
 def square_pixels(image: Any, stream: Any) -> Any:
-    """A decoded PIL frame in the shape a player shows. Call it before any display rotation."""
+    """Call it before any display rotation."""
     aspect = pixel_aspect(stream)
     if aspect == 1.0:
         return image
     width, height = image.width * aspect, float(image.height)
-    if aspect > 1.0 and width > _WIDEN_MAX:  # a large frame loses height instead of growing
+    if aspect > 1.0 and width > _WIDEN_MAX:
         width, height = float(image.width), height / aspect
     from PIL import Image
 
@@ -52,8 +169,7 @@ def square_pixels(image: Any, stream: Any) -> Any:
 
 
 def device_uint8(frames: Any, prepare: Any = None) -> Optional[Any]:
-    """(F, C, H, W) float frames in [0, 1] -> CPU uint8 (F, H, W, C); None when the fast path does not apply.
-    ``prepare(piece, start)`` maps each raw slice first, keeping float temporaries slice-sized."""
+    """(F, C, H, W) floats in [0, 1] to CPU uint8 (F, H, W, C); None when the fast path does not apply."""
     import torch
 
     device = frames.device
@@ -80,7 +196,7 @@ def device_uint8(frames: Any, prepare: Any = None) -> Optional[Any]:
             if prepare is not None:
                 piece = prepare(piece, start)
             piece = piece.to(torch.float32)
-            # Range-checked per slice: a whole-clip reduction over the permuted view copies the clip first.
+            # Per slice: a whole-clip reduction over the permuted view copies the clip first.
             lo, hi = torch.aminmax(piece)
             fits = (lo >= 0) & (hi <= 1)
             in_range = fits if in_range is None else in_range & fits
@@ -89,7 +205,6 @@ def device_uint8(frames: Any, prepare: Any = None) -> Optional[Any]:
         if pinned:
             torch.cuda.current_stream(device).synchronize()
     except torch.cuda.OutOfMemoryError:
-        # np / pil copy straight to host, so fall back rather than fail a render.
         return None
     return host if bool(in_range) else None
 
@@ -102,7 +217,6 @@ NON_FINITE_FRAMES_MSG = "The decoded video holds NaN or infinite values, so it w
 
 
 def require_finite_frames(frames: Any) -> None:
-    """Raise ``NonFiniteFramesError`` when float ``frames`` (np array or tensor) hold NaN / inf; uint8 / PIL pass."""
     import numpy as np
 
     if isinstance(frames, np.ndarray):
@@ -129,7 +243,6 @@ def nonfinite_check_enabled() -> bool:
 
 
 def _tensor_all_finite(frames: Any) -> bool:
-    """Device-side finiteness of a float tensor, reduced in slices (no host copy, bounded temporary); one sync."""
     import torch
 
     if frames.numel() == 0:
@@ -147,12 +260,8 @@ def _tensor_all_finite(frames: Any) -> bool:
 
 
 def refuse_non_finite_tensor(frames: Any) -> None:
-    """Raise ``NonFiniteFramesError`` when ``frames`` is a float tensor holding NaN / inf; anything else passes."""
     import torch
-
-    tensor = getattr(
-        torch, "Tensor", None
-    )  # a stubbed torch (tests) has no Tensor: nothing to check
+    tensor = getattr(torch, "Tensor", None)
     if (
         tensor is not None
         and isinstance(frames, tensor)
@@ -174,10 +283,7 @@ FINITE_DECODE_LAYER = "video_finite_decode"
 
 @contextlib.contextmanager
 def finite_video_decode(pipe: Any, attrs: "tuple[str, ...]" = ("vae",)) -> Iterator[None]:
-    """While active, a ``vae.decode`` whose pixels hold NaN / inf raises ``NonFiniteFramesError``: checked on the
-    device before any pipeline clamp (MiniMax-H3 clamps to [0, 1] first) or PIL / uint8 conversion hides it. The
-    output is returned untouched. A decode layer (decode_layers) over the load-time wrappers, so the fp16 decode's
-    fp32 rerun has run; it carries no below-scope marker, so the OOM scope stays intact (re-asserted after the wrap)."""
+    """vae.decode raises NonFiniteFramesError on NaN / inf, before a pipeline clamp or uint8 conversion can hide it."""
     if not nonfinite_check_enabled():
         yield
         return
@@ -217,7 +323,7 @@ _FRAME_WISE_METHODS = ("postprocess", "_denormalize_conditionally", "denormalize
 
 
 def _frame_wise_prepare(proc: Any, postprocess: Any, frames: Any, kwargs: dict) -> Any:
-    """Per-slice prepare, or None if a VaeImageProcessor method is overridden (may mix frames)."""
+    """None if a VaeImageProcessor method is overridden: it may mix frames."""
     try:
         from diffusers.image_processor import VaeImageProcessor
     except Exception:  # noqa: BLE001
@@ -243,8 +349,6 @@ def _frame_wise_prepare(proc: Any, postprocess: Any, frames: Any, kwargs: dict) 
 
 @contextlib.contextmanager
 def uint8_video_frames(pipe: Any, *, row_cancelled: Any = None) -> Iterator[None]:
-    """While active, ``pipe.video_processor``'s np / pil ``postprocess_video`` returns CPU uint8 (B, F, H, W, C), and
-    refuses a float clip holding NaN / inf (any output type) with ``NonFiniteFramesError``."""
     proc = getattr(pipe, "video_processor", None)
     original = getattr(proc, "postprocess_video", None)
     postprocess = getattr(proc, "postprocess", None)
@@ -262,7 +366,7 @@ def uint8_video_frames(pipe: Any, *, row_cancelled: Any = None) -> Iterator[None
         **kwargs: Any,
     ) -> Any:
         if check:
-            # Before the denormalize clamp (+inf -> 255) and the PIL cast (NaN -> 0) can hide a non-finite decode.
+            # The denormalize clamp (+inf -> 255) and the PIL cast (NaN -> 0) would hide a non-finite decode.
             refuse_non_finite_tensor(video)
         if (
             output_type not in ("np", "pil")
@@ -271,7 +375,7 @@ def uint8_video_frames(pipe: Any, *, row_cancelled: Any = None) -> Iterator[None
         ):
             return original(video, output_type, **kwargs)
         rows = video.shape[0]
-        # Rows stopped mid-denoise were not decoded (video_batch.per_row_decode): zero rows the export discards.
+        # Rows stopped mid-denoise were not decoded: zero rows the export discards.
         from .video_batch import _cancelled_rows
 
         cancelled = _cancelled_rows(row_cancelled, rows)
@@ -280,7 +384,6 @@ def uint8_video_frames(pipe: Any, *, row_cancelled: Any = None) -> Iterator[None
         for batch in range(rows):
             if cancelled[batch]:
                 continue
-            # "pt" stops right after the denormalize the np / pil paths apply, on the same view they use.
             frames = video[batch].permute(1, 0, 2, 3)
             prepare = _frame_wise_prepare(proc, postprocess, frames, kwargs)
             if prepare is not None:
@@ -292,7 +395,7 @@ def uint8_video_frames(pipe: Any, *, row_cancelled: Any = None) -> Iterator[None
                 return original(video, output_type, **kwargs)
             if rows == 1:
                 return clip.unsqueeze(0)
-            # Copy rows as they land (device_uint8 synced): torch.stack kept every pinned clip alive at once.
+            # torch.stack would keep every pinned clip alive at once.
             if joined is None:
                 alloc = torch.zeros if has_cancelled else torch.empty
                 joined = alloc((rows, *clip.shape), dtype = clip.dtype, device = "cpu")

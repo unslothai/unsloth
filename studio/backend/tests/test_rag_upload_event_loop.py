@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Upload routes must not block the event loop; ingestion hashing and nvidia-smi probes run off-loop."""
-
 import asyncio
 import time
 
@@ -22,8 +20,6 @@ SERVED_FLOOR = 20
 
 @pytest.fixture
 def blocking_ingestion(monkeypatch):
-    """start_ingestion stands in for the real re-hash + nvidia-smi probe."""
-
     def slow_start_ingestion(*args, **kwargs):
         time.sleep(BLOCK_SECONDS)
         return "doc-1", "job-1"
@@ -64,7 +60,6 @@ def _app():
 
 
 async def _upload_then_ping(path: str, **post_kwargs) -> tuple[httpx.Response, int, float]:
-    """POST the upload while a trivial request is polled, counting the ones it answers."""
     latencies: list[float] = []
     done = asyncio.Event()
 

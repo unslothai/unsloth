@@ -61,6 +61,17 @@ def test_rollout_prompts_show_each_rows_tools(prompts, kind, form):
         assert sum(f'"name": "{name}"' in text for name in NAMES) == (form != "none")
 
 
+def test_individually_encoded_function_schemas():
+    from unsloth._row_tools import grpo_batch_tools, row_tools
+
+    first, second = _tools("lookup")[0], _tools("search")[0]
+    first["function"]["parameters"]["default"] = None
+    strings = [json.dumps(first["function"]), json.dumps(second)]
+    assert row_tools(strings) == [first, second]
+    assert row_tools(json.dumps(strings)) == [first, second]
+    assert grpo_batch_tools([{"prompt": "query", "tools": strings}]) == [("query", [first, second])]
+
+
 def test_row_tools_reads_lists_and_json_and_ignores_the_rest():
     from unsloth._row_tools import grpo_batch_tools, row_tools
 
@@ -103,3 +114,31 @@ def test_grpo_tools_reach_the_content_blocks_of_a_vision_prompt(images):
     out = grpo_chat_template(trainer, prompts)(conversation = prompts, tools = None)
     assert shown == [_tools("a"), _tools("b"), None]
     assert out == {"input_ids": [[0]] * 3}
+
+
+def test_prompts_rendered_one_by_one_are_left_padded():
+    from types import SimpleNamespace
+
+    import torch
+
+    from unsloth._row_tools import grpo_batch_tools, grpo_chat_template
+
+    def render(
+        conversation,
+        tools = None,
+        **kwargs,
+    ):
+        ids = torch.arange(1, 5 if tools else 3)[None]
+        return {"input_ids": ids, "attention_mask": torch.ones_like(ids)}
+
+    prompts = [[{"role": "user", "content": text}] for text in ("a", "b")]
+    rows = [{"prompt": prompts[0], "tools": _tools("f")}, {"prompt": prompts[1], "tools": None}]
+    trainer = SimpleNamespace(
+        processing_class = SimpleNamespace(apply_chat_template = render, pad_token_id = 9),
+        _unsloth_batch_tools = grpo_batch_tools(rows),
+    )
+    out = grpo_chat_template(trainer, prompts)(
+        conversation = prompts, padding = True, return_tensors = "pt"
+    )
+    assert out["input_ids"].tolist() == [[1, 2, 3, 4], [9, 9, 1, 2]]
+    assert out["attention_mask"].tolist() == [[1, 1, 1, 1], [0, 0, 1, 1]]

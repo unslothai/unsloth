@@ -1,21 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""`gguf_packed = True` on Inkling 2 GGUFs (`inkling2` = Small, `inkling2_loop` = Mini).
-
-The fixtures are written the way llama.cpp's conversion/inkling2.py writes a checkpoint (ggml leaf names, dynamic
-short-conv kernels as `flip(0).T`, static ones squeezed, the relative-bias projection transposed, the padded
-unembedding, the loop message queries per layer), with llama.cpp's optional per-expert `<name>.scale` tensors, and
-split across shards like the Small repos. Every load must give back the transformers model exactly."""
+"""gguf_packed on Inkling 2 GGUFs: `inkling2` is Small, `inkling2_loop` is Mini."""
 
 import os
 import struct
@@ -90,7 +75,7 @@ def _tiny_model(loop):
 
 
 def _gguf_tensors(model):
-    """{gguf name: float32 array in torch order}, the layout llama.cpp's Inkling 2 converter writes."""
+    """Returns float32 arrays in torch order, in the layout of llama.cpp's Inkling 2 converter."""
     config = model.config
     sd = {k: v.detach().float() for k, v in model.state_dict().items()}
     out = {}
@@ -148,7 +133,7 @@ def _gguf_tensors(model):
         for proj in ("k", "v"):
             static = sd.pop(prefix + f"self_attn.{proj}_proj.sconv.static_weight", None)
             if static is not None:
-                # llama.cpp: data_torch.flip(0).T for the dynamic convolution's static kernel
+                # llama.cpp stores the dynamic convolution's static kernel as flip(0).T.
                 put(f"blk.{layer}.attn_{proj}_conv.weight", static.flip(0).t())
             else:
                 put(
@@ -220,7 +205,7 @@ def _metadata(config, loop):
     return kv
 
 
-# A minimal GGUF v3 writer: the gguf package on PyPI does not know every ggml type Inkling 2 ships (NVFP4, Q2_0).
+# The gguf package on PyPI lacks some ggml types Inkling 2 ships, so write GGUF by hand.
 def _kv_bytes(value):
     if isinstance(value, str):
         data = value.encode()
@@ -243,7 +228,7 @@ def _write_gguf(
     tensors,
     shard = None,
 ):
-    """tensors: {name: (ggml type, torch-order shape, raw bytes)}; shard = (index, count) adds split.* keys."""
+    """tensors: {name: (ggml type, torch-order shape, raw bytes)}; shard = (index, count)."""
     kv = dict(kv)
     if shard is not None:
         kv |= {"split.no": np.uint16(shard[0]), "split.count": np.uint16(shard[1])}
@@ -277,7 +262,6 @@ def _f32(array):
 
 
 def _random_blocks(name, rows, cols, seed):
-    """Random blocks of a ggml type with small finite block scales."""
     t = ref.GGML_TYPE_IDS[name]
     elems, size = ref.GGML_BLOCK[t]
     rng = np.random.default_rng(seed)
@@ -297,8 +281,6 @@ def _quantized_file(
     path,
     split = False,
 ):
-    """The model's file with the linears as Q8_0 and the expert stacks as NVFP4 / Q2_0 blocks (llama.cpp's
-    Inkling 2 experts), a per-expert `.scale` on some stacks. Returns (scales, expected dense stacks)."""
     tensors = {name: _f32(value) for name, value in _gguf_tensors(model).items()}
     expected, scales = {}, {}
     plan = {0: ("NVFP4", "Q2_0"), 1: ("Q2_0", "NVFP4"), 2: ("NVFP4", "NVFP4"), 3: ("Q8_0", "Q2_0")}
@@ -334,14 +316,12 @@ def _quantized_file(
         _write_gguf(path, kv, tensors)
         return [path], scales, expected
     if split == "two":
-        # Two shards, every tensor in the second: the one shard that holds tensors is not the first.
         stem = str(path)[: -len(".gguf")]
         paths = [f"{stem}-{i:05d}-of-00002.gguf" for i in (1, 2)]
         for i, (shard_path, shard) in enumerate(zip(paths, ({}, tensors))):
             _write_gguf(shard_path, kv, shard, shard = (i, 2))
         return paths, scales, expected
-    # Three shards as the Small repos ship them: the first holds the metadata only, and each expert stack's `.scale`
-    # sits in a different shard from the stack itself.
+    # As in the Small repos, shard 1 is metadata only; each `.scale` is split from its expert stack.
     second = {
         n: v
         for i, (n, v) in enumerate(tensors.items())
@@ -389,6 +369,31 @@ def test_inkling2_gguf_loads_back_the_model(tmp_path, loop):
         assert torch.equal(loaded(input_ids = ids).logits, model(input_ids = ids).logits)
 
 
+@pytest.mark.parametrize("loop", [True, False], ids = ["inkling2_loop", "inkling2"])
+def test_offloaded_embedding_never_sits_dense_on_the_card(tmp_path, monkeypatch, loop):
+    _skip_unless_supported()
+    model = _tiny_model(loop)
+    tensors = {name: _f32(value) for name, value in _gguf_tensors(model).items()}
+    shape = tensors["token_embd.weight"][1]
+    tensors["token_embd.weight"] = (8, shape, _random_blocks("Q8_0", *shape, 5).tobytes())
+    _write_gguf(tmp_path / "tiny.gguf", _metadata(model.config, loop), tensors)
+    want = _load(tmp_path, "tiny.gguf")
+    decoded, rows_of = [], gp._dequantize_gguf_rows
+
+    def spy(packed, ggml_type, rows, cols, *args, **kwargs):
+        decoded.append((rows, cols, kwargs.get("device")))
+        return rows_of(packed, ggml_type, rows, cols, *args, **kwargs)
+
+    monkeypatch.setattr(gp, "_dequantize_gguf_rows", spy)
+    monkeypatch.setattr(gp, "_on_accelerator", lambda tensor: tensor.device.type != "meta")
+    with gp.gguf_input_embedding_on_host(True):
+        loaded = _load(tmp_path, "tiny.gguf")
+    assert decoded == [(*shape, "cpu")]
+    ids = torch.randint(0, 90, (1, 12))
+    with torch.no_grad():
+        assert torch.equal(loaded(input_ids = ids).logits, want(input_ids = ids).logits)
+
+
 @pytest.mark.parametrize("loop", [False, True])
 def test_packed_weights_name_the_transformers_minimum(monkeypatch, loop):
     if gp.gguf_packed_supported() is not None:
@@ -407,7 +412,7 @@ def test_packed_weights_name_the_transformers_minimum(monkeypatch, loop):
 
 @pytest.mark.parametrize("gguf_packed", [None, False])
 def test_named_minimum_is_not_retried_packed(gguf_packed):
-    # The loaders' minimum check raises from the GGUF refusal: retrying packed would replace it.
+    # The minimum check raises from the GGUF refusal; retrying packed would replace its error.
     kwargs = {"gguf_file": "m.gguf"}
     if gguf_packed is not None:
         kwargs["gguf_packed"] = gguf_packed
@@ -424,7 +429,6 @@ def test_named_minimum_is_not_retried_packed(gguf_packed):
 
 @pytest.mark.parametrize("packed", [None, True, "no_gguf"])
 def test_gguf_wrapper_names_the_minimum_from_a_wrapped_refusal(monkeypatch, tmp_path, packed):
-    # A saved adapter's base config is probed inside the loader, after its own minimum check.
     if gp.gguf_packed_supported() is not None:
         pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
     from transformers.models.auto import configuration_auto
@@ -444,17 +448,17 @@ def test_gguf_wrapper_names_the_minimum_from_a_wrapped_refusal(monkeypatch, tmp_
             raise ValueError("Unsloth: could not load the adapter's base.") from refusal
 
     kwargs = {"gguf_file": "m.gguf", "local_files_only": True}
-    if packed == "no_gguf":  # a safetensors adapter whose base config declares the type
+    if packed == "no_gguf":
         kwargs = {"local_files_only": True}
     elif packed:
         kwargs["gguf_packed"] = True
     with pytest.raises(ImportError, match = r'"transformers>=5\.24\.0"'):
         load(str(tmp_path), **kwargs)
-    assert len(calls) == 1  # named before any packed retry
+    assert len(calls) == 1
 
 
 def test_adapter_reload_names_the_minimum_before_the_recorded_retry(monkeypatch, tmp_path):
-    # The recorded GGUF may be renamed or gone: its retry's own error must not hide the refusal.
+    # The recorded GGUF may be gone; the retry's own error must not hide the refusal.
     if gp.gguf_packed_supported() is not None:
         pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
     from transformers.models.auto import configuration_auto
@@ -484,7 +488,7 @@ def test_adapter_reload_names_the_minimum_before_the_recorded_retry(monkeypatch,
 
 
 def test_dense_refusal_names_the_minimum_without_the_converters(monkeypatch):
-    # 5.23 registers Small but a packed load needs 5.24 too: never tell the user to drop gguf_packed = False.
+    # transformers 5.23 registers Small, but packed loads need 5.24: don't suggest gguf_packed = False.
     from unsloth.models import inkling2
 
     monkeypatch.setattr(inkling2, "inkling2_expert_dequantization_available", lambda: False)
@@ -494,7 +498,7 @@ def test_dense_refusal_names_the_minimum_without_the_converters(monkeypatch):
 
 
 def test_packed_retry_ignores_the_callers_refusal(monkeypatch):
-    # A load inside the caller's handler for an Inkling 2 refusal fails on its own: no Inkling 2 error, no retry.
+    # A load failing inside the caller's handler for an Inkling 2 refusal must not be retried.
     from unsloth.models import inkling2
     monkeypatch.setattr(inkling2, "inkling2_expert_dequantization_available", lambda: False)
     try:
@@ -539,7 +543,7 @@ def test_config_builder_stays_usable_for_the_tokenizer():
 
 
 def test_gguf_without_the_router_bias_is_refused(tmp_path):
-    # e_score_correction_bias is a buffer: leaving it out used to load silently at zero.
+    # e_score_correction_bias is a buffer and could silently load as zero.
     _skip_unless_supported()
     model = _tiny_model(False)
     tensors = {
@@ -553,8 +557,7 @@ def test_gguf_without_the_router_bias_is_refused(tmp_path):
 
 
 def test_bf16_load_keeps_the_float32_modules(tmp_path):
-    # Inkling 2's router, residual queries, short convolutions and message gates are float32 modules
-    # (`_keep_in_fp32_modules_strict`); transformers' GGUF loader would round them to the load dtype.
+    # transformers' GGUF loader would round the `_keep_in_fp32_modules_strict` modules to the load dtype.
     _skip_unless_supported()
     model = _tiny_model(loop = True)
     tensors = {name: _f32(value) for name, value in _gguf_tensors(model).items()}
@@ -599,11 +602,10 @@ def test_inkling2_packed_experts_carry_the_gguf_scales(tmp_path, split):
         )
         assert param.packed_format == "gguf"
         assert (param.packed_scales.numel() > 0) == (name in scales)
-        # float32 decode times the float32 scale, rounded once: the value llama.cpp multiplies the product by.
+        # llama.cpp multiplies by the float32 decode times the float32 scale, rounded once.
         assert torch.equal(param.dequantize(dtype = torch.float32), dense), name
         assert torch.equal(param.dequantize_experts(1, 3, dtype = torch.float32), dense[1:3]), name
         assert torch.equal(param.dequantize(dtype = torch.bfloat16), dense.to(torch.bfloat16)), name
-    # Unscaled weights are untouched: the F32 tensors equal the model's.
     want = model.state_dict()
     for key, value in loaded.state_dict().items():
         if (
@@ -648,7 +650,6 @@ def test_packed_grouped_mm_applies_the_expert_scales(monkeypatch):
         param.packed_grouped_mm(g, counts, False),
         grouped(g, None, t, None, counts, False) * rows[:, None],
     )
-    # The dense decode agrees with the product: x @ (s W)^T.
     dense = param.dequantize(dtype = torch.float32)
     torch.testing.assert_close(dense, plain * scale.view(-1, 1, 1))
 
@@ -662,10 +663,7 @@ def test_split_gguf_needs_every_shard(tmp_path):
 
 
 def test_gguf_tokenizer_splits_text_like_llama_cpp(tmp_path):
-    # Inkling 2 GGUFs say `tokenizer.ggml.pre = inkling2`, which transformers' GGUF reader had no split regex for:
-    # it fell back to GPT-2's byte-level split, which cuts "\n\n" before a word into two tokens, so packed training
-    # and llama.cpp saw different tokens (36850 vs 35914 on tiny-shakespeare's tail). llama.cpp and Inkling 2's
-    # tokenizer.json use the GPT-4o split, which keeps the newline run whole.
+    # Without the GPT-4o split, GPT-2's byte-level fallback cuts " " before a word in two.
     _skip_unless_supported()
     splits = pytest.importorskip(
         "transformers.integrations.gguf.gguf_tokenizer_mapping"
@@ -686,11 +684,10 @@ def test_gguf_tokenizer_splits_text_like_llama_cpp(tmp_path):
     before = dict(splits)
     with gp._extra_gguf_config_archs():
         tokenizer = AutoTokenizer.from_pretrained(str(tmp_path), gguf_file = "tok.gguf")
-    assert dict(splits) == before  # the registration is scoped
+    assert dict(splits) == before
     ids = tokenizer("a.\n\nB", add_special_tokens = False)["input_ids"]
     assert [tokenizer.decode([i]) for i in ids] == ["a", ".", "\n\n", "B"]
-    # llama.cpp's `ignore_merges`: a pre-token in the vocabulary is one token even without merges reaching it
-    # (337 of Inkling 2's, like " Aleksandr" and "による").
+    # llama.cpp's `ignore_merges`: a pre-token in the vocabulary is one token even if merges miss it.
     assert tokenizer.tokenize("xyz") == ["xyz"]
     gguf_tokenizer_mapping = pytest.importorskip(
         "transformers.integrations.gguf.gguf_tokenizer_mapping"

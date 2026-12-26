@@ -14,10 +14,10 @@ from utils.current_date_prompt_settings import CURRENT_DATE_TIMEZONE_HEADER
 
 _REQUESTED: ContextVar = ContextVar("unsloth_tool_time_zone", default = None)
 
-# In a request's scope: the zone was chosen, as a scheduled task's is, so UTC means UTC.
+# Marks a chosen zone, so UTC means UTC.
 CHOSEN_ZONE_SCOPE_KEY = "unsloth_chosen_time_zone"
 
-# Firefox hides the user's zone behind these: never better than the server's own.
+# Firefox reports these to hide the zone.
 _HIDDEN = frozenset({"UTC", "GMT", "Etc/UTC", "Etc/GMT", "Atlantic/Reykjavik"})
 _SYSTEM_ZONES = "/usr/share/zoneinfo"
 
@@ -53,7 +53,7 @@ def time_zone_env() -> dict[str, str]:
         return {}
     if zone not in _iana_zones():
         return {"TZ": zone}
-    # libc reads a name it has no data for as UTC, and an inherited TZDIR may lack this one.
+    # libc reads a name without data as UTC.
     known = os.path.isfile(os.path.join(_SYSTEM_ZONES, zone))
     data = _SYSTEM_ZONES if known else _packaged_zones()
     return {"TZ": zone, "TZDIR": data} if data else {}

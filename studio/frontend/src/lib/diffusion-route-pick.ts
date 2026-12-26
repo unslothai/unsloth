@@ -11,8 +11,7 @@ export function diffusionFileKind(filename?: string | null): DiffusionRoutePick[
   return filename.toLowerCase().endsWith(".safetensors") ? "single_file" : "gguf";
 }
 
-/** Chat-routed picks carry only search params, so recognise bare local single files here (a pipeline
- * load would evict the resident model and fail). `spec` covers curated single-file artifacts. */
+/** A single file loaded as a pipeline evicts the model, then fails. */
 export function diffusionRoutePick(
   model: string,
   quant?: string | null,
@@ -21,7 +20,6 @@ export function diffusionRoutePick(
   if (quant) {
     return { repoId: model, opts: { kind: diffusionFileKind(quant), filename: quant } };
   }
-  // A spec exists only for catalog repo ids, so it beats extension sniffing.
   if (spec) return { repoId: model, opts: { kind: spec.kind, filename: spec.filename } };
   const norm = model.replace(/\\/g, "/");
   const slash = norm.lastIndexOf("/");

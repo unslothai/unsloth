@@ -15,7 +15,7 @@ import { safeMarkdownUrl } from "../src/lib/safe-markdown-url.ts";
 
 import { readText } from "./helpers/kit.ts";
 
-/* Src rewrite and authed fetch must join; the extension list must match _SANDBOX_MEDIA_TYPES. */
+/* The extension list must match _SANDBOX_MEDIA_TYPES. */
 
 const MARKDOWN_TEXT = readText("../src/components/assistant-ui/markdown-text.tsx");
 const HOOK = readText("../src/components/assistant-ui/use-sandbox-image.ts");
@@ -105,7 +105,6 @@ test("the fetch carries the header and gives the object URL back on cleanup", ()
   // The route authenticates via header; a bare <img src> gets a 401.
   assert.ok(/authFetch\(url,\s*\{ signal: controller\.signal \}\)/.test(HOOK), "authenticated fetch");
   assert.ok(HOOK.includes("URL.createObjectURL(blob)"), "into an object URL");
-  // Two assertions, because a comment sits between the two statements in the hook's cleanup.
   assert.ok(HOOK.includes("controller.abort();"), "the in-flight fetch is cancelled");
   assert.ok(
     HOOK.includes("if (objectUrl) URL.revokeObjectURL(objectUrl);"),
@@ -113,7 +112,6 @@ test("the fetch carries the header and gives the object URL back on cleanup", ()
       "for the rest of the session",
   );
 
-  // Single shared hook: duplication is how the markdown path lost it.
   assert.ok(TOOL_UI.includes("const path = pythonToolImagePath(sessionId, filename)"));
   assert.ok(TOOL_UI.includes("useSandboxImage(path)"));
   assert.ok(TOOL_UI.includes("data-chat-sandbox-path={path}"));
@@ -162,7 +160,7 @@ test("a non-image stays a download card, and a scheme-carrying src is left alone
 });
 
 test("the img restatement keeps what the wholesale replacement silently dropped", () => {
-  // Registering img replaces Streamdown's renderer wholesale, so some of its checks live here.
+  // Registering img replaces Streamdown's renderer.
   assert.ok(
     MARKDOWN_TEXT.includes('data-streamdown="image"'),
     "the <img> itself carries the attribute (wrapper and fallback had it; img silently did not)",
