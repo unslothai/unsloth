@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""The text-only Muse Glimmer class. Import it through `muse_glimmer.muse_glimmer_causal_lm()`: transformers must have
-muse_glimmer. The zoo's compiler copies this class into a file of its own to give it the fused loss (no full logits),
-so it stays at the top level and uses only names transformers' muse_glimmer module has too."""
+"""unsloth_zoo's compiler copies this class: keep it top level, using only names in HF's muse_glimmer module."""
 
 import torch
 from torch import nn
@@ -17,7 +15,7 @@ from transformers.models.muse_glimmer.modeling_muse_glimmer import (
 
 class MuseGlimmerForCausalLM(MuseGlimmerPreTrainedModel, GenerationMixin):
     config_class = MuseGlimmerTextConfig
-    # Where the compiler puts its copy of this class (loader._sync_registered_auto_classes looks there).
+    # Where the compiler puts its copy of this class; loader._sync_registered_auto_classes looks there.
     _unsloth_modeling_module = "transformers.models.muse_glimmer.modeling_muse_glimmer"
     _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
@@ -36,8 +34,7 @@ class MuseGlimmerForCausalLM(MuseGlimmerPreTrainedModel, GenerationMixin):
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias = False)
         self.post_init()
 
-    # Same head / scale / softcap / loss lines as transformers' MuseGlimmerForConditionalGeneration: the zoo's fused
-    # loss rewrite matches them.
+    # Keep head / scale / softcap / loss lines as in transformers: the zoo's fused loss rewrite matches them.
     def forward(
         self,
         input_ids = None,

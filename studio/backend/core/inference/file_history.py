@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-chat file history for /rewind; index work always on the tool's worker thread, never the event
-loop; processes and packages not restored"""
+"""/rewind file history (processes, packages not restored); index on the tool's worker thread, not event loop."""
 
 from __future__ import annotations
 
@@ -55,7 +54,6 @@ PACK_AHEAD_BYTES = 32 << 20
 MAX_PLAN_PASSES = 10
 # The coarsest file time step (FAT): a write this soon after the last one can carry the same time.
 FRESH_NS = 2_000_000_000
-# Studio's own trees inside a chat folder: content addressed copies, the scratch dir, spilled output.
 _SKIP_PREFIXES = (".unsloth_attachments/", "unsloth-tmp/", ".unsloth_tool_output/")
 
 # Stands for the digest of a file a move could not copy: it is only there, so no copy may replace it.
@@ -147,7 +145,7 @@ class RewindReport:
 
 
 def set_turn(thread_id: Optional[str], user_message_id: Optional[str]) -> None:
-    """Record which chat turn this request serves. Without both ids nothing is captured."""
+    """Without both ids nothing is captured."""
     _TURN.set((thread_id, user_message_id) if thread_id and user_message_id else None)
 
 
@@ -160,12 +158,12 @@ def tracked(rel: str, exclude: "Iterable[str]") -> bool:
 
 
 def _key(snap_value) -> tuple:
-    # (mtime_ns, size, digest) as `_snapshot_workdir_files` records it; the digest is None off FAT-like volumes.
+    # (mtime_ns, size, digest); the digest is None off FAT-like volumes.
     return (snap_value[0], snap_value[1], snap_value[2] if len(snap_value) > 2 else None)
 
 
 def _probe(workdir: str, rels: "Iterable[str]") -> dict:
-    """Regular files among *rels*, keyed as a walk keys them; one behind a linked folder counts as gone."""
+    """A file behind a linked folder counts as gone."""
     root = os.path.realpath(workdir)
     found = {}
     listings: dict = {}
@@ -209,8 +207,6 @@ class FileHistory:
         self._since_gc = 0
         self._added = 0  # bytes stored since the last gc
         self._edits: dict = {}  # (chat, workdir, rel) -> blob its last edit_file left
-
-    # Blobs
 
     def _blob_path(self, digest: str) -> str:
         return os.path.join(self.objects, digest[:2], digest[2:])
@@ -275,8 +271,6 @@ class FileHistory:
         if hashlib.sha256(data).hexdigest() != digest:
             raise OSError("stored copy is damaged")
         return data
-
-    # Known state
 
     def _load_state(self, workdir: str) -> dict:
         state = self._state.get(workdir)
@@ -383,9 +377,7 @@ class FileHistory:
         complete: bool = True,
         budget: Optional[list] = None,
     ) -> dict:
-        """Bring the known state up to ``snap``: rel -> (old, new), either side None when absent.
-        ``paths`` limits the sync to those names (edit_file knows its one file); ``complete`` says
-        whether a name missing from ``snap`` is really gone (a capped walk cannot say so)."""
+        """rel -> (old, new); complete says whether a name missing from snap is really gone."""
         state = self._load_state(workdir)
         if paths is None and complete:
             # edit_file records files no walk lists, such as .github/workflows/ci.yml.
@@ -513,7 +505,7 @@ class FileHistory:
             return result
         except BaseException:
             self._db.execute("ROLLBACK")
-            self._state.pop(workdir, None)  # rebuilt from the index on next use
+            self._state.pop(workdir, None)
             raise
 
     def needs_baseline(self, workdir: str) -> bool:
@@ -526,8 +518,6 @@ class FileHistory:
                 ).fetchone()
                 is None
             )
-
-    # Hooks around a tool call
 
     def begin(
         self,
@@ -552,8 +542,7 @@ class FileHistory:
                 )
                 changes = self._sync(workdir, snap, paths, complete)
                 if running:
-                    # Another chat's call is writing this folder right now: its writes cannot be told
-                    # apart from ours, so they go to the call that started first and both are flagged.
+                    # Concurrent writes cannot be told apart, so the earliest call owns them and both are flagged.
                     owner = running[0]
                     owner.ambiguous = True
                     others = [call for call in running if call.chat_id != chat_id]
@@ -613,8 +602,7 @@ class FileHistory:
             return checkpoint
 
     def owned_by(self, chat_id, workdir, session_id) -> dict:
-        """Files in ``workdir`` this chat made or brought, and nobody has made anew since -> whether someone
-        else may have made them."""
+        """Files this chat made or brought, not made anew since -> whether someone else may have made them."""
         workdir = os.path.realpath(workdir)
         since, owner, gone = {}, {}, {}
         with self._lock:
@@ -646,7 +634,6 @@ class FileHistory:
         return {rel: unsure for rel, unsure in owner.items() if unsure is not None}
 
     def last_written(self, chat_id, workdir) -> dict:
-        """rel -> digests of what this chat's own calls last left in it."""
         workdir = os.path.realpath(workdir)
         with self._lock:
             last = dict(
@@ -682,9 +669,7 @@ class FileHistory:
             ).fetchone()[0]
 
     def note_moved(self, chat_id, rows, source, since) -> None:
-        """(session, path, digest, name) of each file. A name has one path per session: the path it had
-        before, and one noted without a name, is no longer this chat's. A file kept there is, as another one.
-        *since*: the last checkpoint before the *source* session was looked at."""
+        """since: the last checkpoint before the source session was looked at."""
         with self._lock:
 
             def body():
@@ -704,7 +689,7 @@ class FileHistory:
             self._transaction(None, body)
 
     def moved_files(self, chat_id, session_id) -> dict:
-        """rel -> (digest, name): what this chat last left there, and what it calls the file."""
+        """rel -> (digest of what this chat last left there, the chat's name for the file)"""
         with self._lock:
             return {
                 rel: (digest.removeprefix(OTHERS), name)
@@ -735,8 +720,6 @@ class FileHistory:
                 )
             }
 
-    # Rewind
-
     def rewind(
         self,
         chat_id,
@@ -747,9 +730,7 @@ class FileHistory:
         force = False,
         busy = None,
     ) -> RewindReport:
-        """Put the files ``chat_id`` changed during ``turn_ids`` back to how they were before the
-        first of those turns touched them. ``walk(workdir)`` returns a fresh ``(snapshot, complete)``. Only files
-        this chat changed are touched; one changed since by anything else is skipped as a conflict."""
+        """Only files this chat changed are touched; one changed since by anything else is a conflict."""
         report = RewindReport()
         turn_ids = [t for t in dict.fromkeys(turn_ids) if t]
         if not turn_ids:
@@ -796,8 +777,7 @@ class FileHistory:
                 target.setdefault(rel, (kind, blob, mode))
                 first.setdefault(rel, checkpoint)
         with self._lock:
-            # Edits made since the last call (by the user, or another chat) are stored first, so the
-            # rewind can tell them apart from this chat's own and they stay restorable too.
+            # Store edits by the user or another chat first, to tell them apart from this chat's own.
             self._transaction(
                 workdir,
                 lambda: self._record(
@@ -887,8 +867,6 @@ class FileHistory:
             )
 
     def _folder_stays(self, workdir, rel, version, leaving) -> bool:
-        """Whether a folder is where the file ``rel`` goes and has to stay."""
-
         def unreadable(error):
             raise error
 
@@ -944,7 +922,7 @@ class FileHistory:
         return theirs
 
     def _plan(self, target, theirs, now, last_after, state) -> dict:
-        """rel -> version to leave there. No file loses the last copy of a line this chat did not write."""
+        """No file loses the last copy of a line this chat did not write."""
         goal = {
             rel: version
             if now[rel] == last_after.get(rel) and "untracked" not in (version[0], now[rel][0])
@@ -1029,8 +1007,6 @@ class FileHistory:
             return None
         return Counter(line for line in text.splitlines() if line.strip())
 
-    # Retention
-
     def _trim_chat(self, chat_id) -> None:
         with self._lock:
             count = self._db.execute(
@@ -1075,7 +1051,6 @@ class FileHistory:
             self._db.execute("DELETE FROM chat_files WHERE chat_id=?", (chat_id,))
             self._edits = {key: blob for key, blob in self._edits.items() if key[0] != chat_id}
             self._db.execute("DELETE FROM trimmed_changes WHERE chat_id=?", (chat_id,))
-            # A folder no other chat uses keeps no stored images either.
             for workdir in workdirs:
                 if (
                     workdir not in self._active
@@ -1097,13 +1072,11 @@ class FileHistory:
         self._state.pop(workdir, None)
 
     def gc(self) -> int:
-        """Oldest checkpoints go first while the store is over its cap, then unreferenced blobs."""
         with self._lock:
             self._db.execute(
                 "DELETE FROM checkpoints WHERE kind='external' AND id NOT IN (SELECT checkpoint_id FROM file_versions)"
             )
-            # Counts history only: images of the files folders hold now cannot be freed by dropping
-            # checkpoints, and counting them would drop every checkpoint once they pass the cap.
+            # Counts history only: dropping checkpoints cannot free images of files folders hold now.
             while (
                 self._db.execute(
                     "SELECT COALESCE(SUM(stored),0) FROM blobs b"
@@ -1168,9 +1141,7 @@ def _require_plain_dir(
         raise OSError(f"{name} is no longer a plain folder")
 
 
-# POSIX walks the parents as open folders, so a parent swapped for a link between steps fails
-# instead of carrying the write outside. Windows has no dir_fd and keeps the lstat walk. os.rename
-# stands in for os.replace, which takes the same dir_fd arguments but is not listed.
+# Open folder fds stop a parent swapped for a link; os.rename is checked because os.replace is not listed.
 DIR_FD_WALK = (
     {os.open, os.mkdir, os.stat, os.chmod, os.rename, os.unlink, os.rmdir} <= os.supports_dir_fd
     and hasattr(os, "O_DIRECTORY")
@@ -1179,7 +1150,7 @@ DIR_FD_WALK = (
 
 
 def open_dir_below(root: str, parts: "Iterable[str]", create_dirs: bool) -> int:
-    """Descriptor of ``root/parts...``, never following a link at any step; the caller closes it."""
+    """Never follows a link at any step; the caller closes the descriptor."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     fd = os.open(root, flags)
     try:
@@ -1199,7 +1170,7 @@ def open_dir_below(root: str, parts: "Iterable[str]", create_dirs: bool) -> int:
 
 
 def _open_parent(workdir: str, rel: str, create_dirs: bool) -> "tuple[Optional[int], str, str]":
-    """(folder fd or None, name to use with it, full path) for *rel*."""
+    """(folder fd or None, name to use with it, full path)"""
     if not DIR_FD_WALK:
         path = _resolve_inside(workdir, rel, create_dirs)
         return None, path, path
@@ -1300,8 +1271,7 @@ _stores_lock = threading.Lock()
 
 
 def close_store(root) -> None:
-    """Drop and close an account's history before its folders are moved, since an open
-    index blocks the rename on Windows."""
+    """Call before moving an account's folders: an open index blocks the rename on Windows."""
     root = str(root)
     with _stores_lock:
         found = _stores.pop(root, None)
@@ -1311,9 +1281,7 @@ def close_store(root) -> None:
 
 
 def store() -> FileHistory:
-    """The current account's history."""
     from utils.paths.storage_roots import account_path
-
     root = str(account_path("file_history"))
     with _stores_lock:
         found = _stores.get(root)
@@ -1329,7 +1297,6 @@ def begin_call(
     paths = None,
     complete = True,
 ) -> Optional[CallToken]:
-    """Start tracking a tool call of the current turn. None, and nothing done, outside a chat turn."""
     turn = _TURN.get()
     if turn is None or not session_id or not workdir:
         return None
