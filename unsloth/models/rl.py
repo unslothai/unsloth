@@ -6630,8 +6630,11 @@ def _packing_honored(
                 check = _LayerCheck(backbone, second)
                 three_rows()
                 honored = check.apart()
-            except Exception:
+            except Exception as error:
                 honored = False
+                logger.info(
+                    f"Unsloth: packed-row check of single layers failed ({type(error).__name__}: {error})."
+                )
             finally:
                 for hook in check.hooks if check is not compiled_check else ():
                     hook.remove()

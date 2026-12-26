@@ -161,6 +161,18 @@ def test_learned_positions_do_not_hide_a_leak(name):
     assert verdict == ("mixes" if mixes else "as_is")
 
 
+def test_an_error_in_the_layer_check_refuses_and_is_logged(monkeypatch):
+    lines = []
+    monkeypatch.setattr(rl.logger, "info", lines.append)
+
+    def broken(self):
+        raise RuntimeError("no such argument")
+
+    monkeypatch.setattr(rl._LayerCheck, "apart", broken)
+    assert _honored(documents = "mixed") is False
+    assert [line for line in lines if "RuntimeError: no such argument" in line]
+
+
 @pytest.mark.skipif(not hasattr(transformers, "Gemma4TextConfig"), reason = "needs Gemma 4")
 def test_a_deep_gemma4_mixture_of_experts_in_bf16_keeps_packed_rows():
     from unsloth._packed_rows import _packed_rows_verdict
