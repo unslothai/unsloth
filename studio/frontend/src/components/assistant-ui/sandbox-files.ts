@@ -85,6 +85,20 @@ export function folderSession({ sessionId, folder = 0 }: RanIn): string {
   return sessionId.startsWith("project-") ? `${sessionId}@${folder}` : sessionId;
 }
 
+/** Both sides of a Compare in a project write to one folder: this names the files as one side left them. */
+export function sideSession(sessionId: string, threadId: string): string {
+  return sessionId.startsWith("project-") ? `${sessionId}\u0000${threadId}` : sessionId;
+}
+
+export function isLaterVersion(response: Response): boolean {
+  return response.headers.has("X-Unsloth-File-Changed");
+}
+
+export function splitSideSession(session: string): { sessionId: string; chat?: string } {
+  const [sessionId, chat] = session.split("\u0000");
+  return { sessionId, chat };
+}
+
 export function isSandboxToolResult(
   val: unknown,
 ): val is RanIn & { text: string } {
@@ -154,6 +168,11 @@ export function sandboxRoutePrefix(sessionId: string): {
   prefix: string;
   query: string;
 } {
+  const { sessionId: folder, chat } = splitSideSession(sessionId);
+  if (chat) {
+    const { prefix, query } = sandboxRoutePrefix(folder);
+    return { prefix, query: `${query ? `${query}&` : "?"}chat=${encodeURIComponent(chat)}` };
+  }
   if (PATH_SAFE_SESSION.test(sessionId)) {
     return {
       prefix: `${SANDBOX_ROUTE_PREFIX}${encodeURIComponent(sessionId)}`,
@@ -281,11 +300,10 @@ export function sandboxSessionInSrc(src: string): string | null {
   const [path, ...query] = trimmed.split("#")[0].split("?");
   if (!path.startsWith(SANDBOX_ROUTE_PREFIX)) return null;
   const segment = path.slice(SANDBOX_ROUTE_PREFIX.length).split("/")[0] ?? "";
-  if (query.length > 0) {
-    const session = new URLSearchParams(query.join("?")).get("session");
-    if (session) return session;
-  }
-  return segment ? decodeSegment(segment) : null;
+  const params = new URLSearchParams(query.join("?"));
+  const session = params.get("session") || (segment ? decodeSegment(segment) : null);
+  const chat = params.get("chat");
+  return session && chat ? sideSession(session, chat) : session;
 }
 
 export function markdownSandboxImageSrc(
@@ -304,7 +322,9 @@ type SandboxScope = { threadId: string | undefined; projectId: string | null | u
 function sessionForSrc(src: string, ctx: SandboxScope): string | undefined {
   const scope = sandboxSessionIdFor(ctx.threadId, ctx.projectId);
   const named = sandboxSessionInSrc(src);
-  return named === null || scope?.startsWith(`${named}@`) ? scope : named;
+  if (named === null || ["@", "\u0000"].some((next) => scope?.startsWith(named + next))) return scope;
+  const { chat } = splitSideSession(scope ?? "");
+  return chat && !splitSideSession(named).chat ? sideSession(named, chat) : named;
 }
 
 function sandboxRouteFor(src: string, file: string | null, ctx: SandboxScope): string | null {

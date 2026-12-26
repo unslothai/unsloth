@@ -25,14 +25,15 @@ import { providerCompactionPart } from "./provider-compaction.ts";
 /** Why a turn ended before the model was done. `context_window` is a `length` cut the same
  *  request can never fit into, hence its own reason. `empty` is a clean finish that produced
  *  nothing, which is a failure to report rather than an answer. `quote_cut` flags a
- *  possible mid-quote stop. */
+ *  possible mid-quote stop. `repeating` was ended by Studio: the model wrote the same text over and over. */
 export type IncompleteReason =
   | "length"
   | "cancelled"
   | "interrupted"
   | "context_window"
   | "empty"
-  | "quote_cut";
+  | "quote_cut"
+  | "repeating";
 
 export type IncompleteInfo = {
   reason: IncompleteReason;
@@ -56,6 +57,7 @@ const INCOMPLETE_REASONS: readonly IncompleteReason[] = [
   "context_window",
   "empty",
   "quote_cut",
+  "repeating",
 ];
 
 const MIN_OVERLAP = 12;
@@ -113,6 +115,7 @@ const STATUS_REASON: Record<
   // Not `cancelled` (reload drops the stamped reason) nor `error` (red box over the bar).
   empty: "length",
   quote_cut: "length",
+  repeating: "length",
 };
 
 export function restoredAssistantStatus(
@@ -147,6 +150,7 @@ const INCOMPLETE_LABELS: Record<IncompleteReason, string> = {
   context_window: "Response filled the model's context window",
   empty: "The model returned an empty response",
   quote_cut: "This response may have ended early",
+  repeating: "Stopped because the model kept repeating the same text",
 };
 
 export function incompleteLabel(reason: IncompleteReason): string {
@@ -160,6 +164,7 @@ const INCOMPLETE_NOTICE_KEYS: Record<IncompleteReason, TranslationKey> = {
   context_window: "chatExtras.continuation.notice.contextWindow",
   empty: "chatExtras.continuation.notice.empty",
   quote_cut: "chatExtras.continuation.notice.quoteCut",
+  repeating: "chatExtras.continuation.notice.repeating",
 };
 
 export function incompleteNoticeKey(reason: IncompleteReason): TranslationKey {
@@ -170,6 +175,7 @@ const INCOMPLETE_REMEDY_KEYS: Partial<Record<IncompleteReason, TranslationKey>> 
   context_window: "chatExtras.continuation.remedy.contextWindow",
   empty: "chatExtras.continuation.remedy.empty",
   quote_cut: "chatExtras.continuation.remedy.quoteCut",
+  repeating: "chatExtras.continuation.remedy.repeating",
 };
 
 export function incompleteRemedyKey(
