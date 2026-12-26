@@ -4550,7 +4550,7 @@ def _h3_sink_decode_vae_gb(
     *,
     references: Any = None,
     rows: int = 1,
-    small_cards_only: bool = True,
+    below_gib: Optional[float] = None,
 ) -> Optional[float]:
     """GB for a decode streamed to a host uint8 clip; None means the full-clip price."""
     from .video_minimax_h3 import h3_sink_decode_floor_enabled
@@ -4568,7 +4568,7 @@ def _h3_sink_decode_vae_gb(
 
         # Measured on NVIDIA only, and not for the longer clips that fit from 12 GB on.
         total = trusted_mem_get_info(torch.device(state.device))[1]
-        if _torch_is_rocm(torch) or (small_cards_only and total >= H3_12GB_TIER_GPU_GIB * 1024**3):
+        if _torch_is_rocm(torch) or total >= (below_gib or H3_12GB_TIER_GPU_GIB) * 1024**3:
             return None
         if not h3_decode_streams_to_host(pipe, fps):
             return None
@@ -20222,6 +20222,7 @@ class VideoBackend:
 
                 if state.engine == "diffusers" and fam.modular_workflow and state.device != "cpu":
                     from .video_minimax_h3 import (
+                        H3_SMALL_HOST_CLIP_GPU_GIB,
                         H3_TEXT_ENCODER_BF16_GB,
                         H3MemoryRefusal,
                         estimate_h3_diffusers_vram_gb,
@@ -20269,7 +20270,7 @@ class VideoBackend:
                                 out_fps,
                                 references = references,
                                 rows = batch_rows,
-                                small_cards_only = False,
+                                below_gib = H3_SMALL_HOST_CLIP_GPU_GIB,
                             )
 
                         def host_ram_refusal(
@@ -20321,11 +20322,16 @@ class VideoBackend:
                                 0, _h3_residency_budget_bytes(residency, state.device, **fit)
                             )
                             planned = residency.planned_release_bytes(budget)
-                            streamed = _h3_small_host_clip_budget(
-                                state, residency, streamed_vae_gb, **fit
-                            )
-                            if streamed > budget and host_ram_refusal(planned, clip) is not None:
-                                return streamed, residency.planned_release_bytes(streamed)
+                            # Before any copy was given back, ``planned`` is 0 whatever the budget.
+                            if (
+                                residency.released_bytes
+                                and host_ram_refusal(planned, clip) is not None
+                            ):
+                                streamed = _h3_small_host_clip_budget(
+                                    state, residency, streamed_vae_gb, **fit
+                                )
+                                if streamed > budget:
+                                    return streamed, residency.planned_release_bytes(streamed)
                             return budget, planned
 
                         def clip_that_fits() -> Optional[tuple[int, int, int]]:
@@ -20379,12 +20385,21 @@ class VideoBackend:
                             )
                             available_vram_gb += residency.resident_bytes() / 1_000_000_000
                             required_vram_gb = available_vram_gb - floor_room / 1_000_000_000
-                            # The fit copies blocks that leave the card back into host RAM: refuse before that.
+                            # A refusal comes before the fit moves a block.
                             if available_vram_gb + 0.25 >= required_vram_gb:
-                                budget, planned = plan_clip((width, height, frames))
-                                if planned < residency.released_bytes:
+                                asked = (width, height, frames)
+                                unknown = not residency.released_bytes
+                                budget, planned = plan_clip(asked)
+                                if residency.released_bytes:
                                     check_host_ram(planned)
                                 residency.fit(budget)
+                                if (
+                                    unknown
+                                    and residency.released_bytes
+                                    and host_ram_refusal(residency.released_bytes, asked)
+                                    is not None
+                                ):
+                                    residency.fit(plan_clip(asked)[0])
                         if (
                             available_vram_gb + 0.25 < required_vram_gb
                             and getattr(state, "denoiser_pinned", False)

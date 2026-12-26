@@ -52,11 +52,14 @@ def _render(
     streams = True,
     card_gb = CARD_GB,
     on_card = ON_CARD,
+    given_back = True,
 ):
     """generate() with the real decoder class (tiny) up to the first step; returns the block moves."""
     from diffusers.video_processor import VideoProcessor
 
     residency = _Residency(on_card = on_card)
+    if not given_back:
+        residency.released_bytes = 0
     vae = _vae()
 
     def free(*_a, **_k):
@@ -145,6 +148,30 @@ def test_clips_that_render_today_keep_their_blocks(host, monkeypatch, size, bloc
     assert _render(monkeypatch, size) == [(ON_CARD, blocks)]
 
 
+@pytest.mark.parametrize("size, blocks", [((1024, 768, 124), 11), ((864, 480, 243), 11)])
+def test_a_first_fit_keeps_the_blocks_of_a_clip_that_renders_today(host, monkeypatch, size, blocks):
+    """No block has given its RAM copy back yet, so what the plan gives back is only known after the fit."""
+    _pc(host)
+    assert _render(monkeypatch, size, on_card = 0, given_back = False) == [(0, blocks)]
+
+
+def test_a_first_fit_makes_room_for_a_larger_clip_too(host, monkeypatch):
+    _pc(host)
+    size = (1344, 768, 124)
+    assert _render(monkeypatch, size, on_card = 0, given_back = False) == [(0, 9), (9, 15)]
+
+
+def test_a_refusal_after_a_long_clip_moves_no_block_up(host, monkeypatch):
+    _pc(host)
+    assert "GB available system RAM" in _render(monkeypatch, (1344, 768, 243), on_card = 5)
+
+
+@pytest.mark.parametrize("size", [(1344, 768, 243), (1344, 768, 345)])
+def test_a_24_gb_card_plans_as_before(host, monkeypatch, size):
+    _pc(host, ram_gb = 26.0)
+    assert "GB available system RAM" in _render(monkeypatch, size, card_gb = 24.8, on_card = 50)
+
+
 @pytest.mark.parametrize("size, asked", [((864, 480, 124), 0), ((1344, 768, 124), 1)])
 def test_the_encode_session_is_asked_once_and_not_for_the_default_clip(
     host, monkeypatch, size, asked
@@ -231,7 +258,9 @@ def test_references_and_batches_get_no_lower_price(host, monkeypatch):
     monkeypatch.setattr(hardware, "trusted_mem_get_info", lambda *a, **k: (16 * GB, 16 * GB))
     state = types.SimpleNamespace(pipe = object(), device = "cuda", family = None)
     refs = vmh3.MiniMaxH3References(images = (object(),))
-    price = functools.partial(v._h3_sink_decode_vae_gb, state, 24, small_cards_only = False)
+    price = functools.partial(
+        v._h3_sink_decode_vae_gb, state, 24, below_gib = vmh3.H3_SMALL_HOST_CLIP_GPU_GIB
+    )
     assert price() == VAES_GB
     assert price(references = refs) is None
     assert price(rows = 2) is None

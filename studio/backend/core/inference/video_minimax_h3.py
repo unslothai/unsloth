@@ -647,6 +647,8 @@ H3_DIFFUSERS_CATALOG_TIER_RAM_GIB = 80.0
 # Windows, WSL2 and laptops are unmeasured, so they stay off unless the switch is "1".
 H3_12GB_TIER_ENV = "UNSLOTH_H3_DIFFUSERS_12GB_TIER"
 H3_12GB_TIER_GPU_GIB = 11.5
+# Larger clips in a 32 GB PC were measured on 16 GB cards; a bigger card keeps its plan.
+H3_SMALL_HOST_CLIP_GPU_GIB = 17.0
 # 8 and 10 GB cards render only with the streamed decode's price.
 H3_8GB_TIER_GPU_GIB = 7.5
 # "0" charges every decode as a whole clip on the card and drops the 8 GB row.
