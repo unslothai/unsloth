@@ -27,7 +27,8 @@ With UNSLOTH_PP_SIZE (models/pp_env.py) the model loads in full on every rank an
 Trainer (a checkpoint larger than the GPU loads only each rank's stages: pipeline_sharded_loading, no
 replica for generate / exports): Trainer.__init__ splits it (apply_pipeline_parallel over mesh["pp"], the other stages' weights kept on
 the CPU for the post-training cells), then applies tensor parallel inside the stage, then FSDP2 / DDP-style
-averaging over mesh["dp"], and runs every training step through the pipeline schedule.
+averaging over mesh["dp"], and runs every training step through the pipeline schedule. load_in_fp8 converts and
+loads the whole model on every GPU first, so in FP8 it must still fit on one.
 UNSLOTH_PP_MICROBATCHES (default 2 x pp, lowered to a divisor of the batch) and UNSLOTH_PP_SCHEDULE (gpipe,
 1f1b; default 1f1b, run as gpipe on a step with fewer micro-batches than stages) tune it.
 
@@ -121,12 +122,19 @@ def _rank0():
 
 _REFUSED_LOAD_FLAGS = (
     ("fast_inference", "vLLM (fast_inference = True)"),
-    ("load_in_8bit", "8-bit weights (load_in_8bit = True; load in 4-bit or 16-bit)"),
-    ("load_in_fp8", "fp8 weights (load_in_fp8)"),
+    (
+        "load_in_8bit",
+        "8-bit weights from bitsandbytes (load_in_8bit = True; load in 4-bit or 16-bit)",
+    ),
 )
-# Expert parallel (UNSLOTH_EP_SIZE): 8-bit weights and fp8 training have no ep cell in the capability registry.
+# load_in_8bit = "int8" arrives here as float8_training = "int8_lora" (onthefly_quant), not as load_in_8bit.
+_USE_INT8 = '8-bit weights from bitsandbytes (load_in_8bit = True; use load_in_8bit = "int8", 4-bit or 16-bit)'
+# Tensor parallel cannot cut torchao's Float8Tensor; pipeline stages keep each one whole.
+_REFUSED_TP_LOAD_FLAGS = (
+    ("load_in_fp8", "fp8 weights made while loading (load_in_fp8; use a model stored in FP8)"),
+)
 _REFUSED_EP_LOAD_FLAGS = (
-    ("load_in_8bit", "8-bit weights (load_in_8bit = True; load in 4-bit or 16-bit)"),
+    ("load_in_8bit", _USE_INT8),
     ("float8_training", "fp8 training (float8_training; UNSLOTH_FSDP2=1 trains it data parallel)"),
 )
 _REFUSED_PIPELINE_LOAD_FLAGS = (
@@ -141,6 +149,30 @@ def _int8_training(values):
     from .float8_training import INT8_TRAINING_NAMES
     asked = values.get("float8_training")
     return isinstance(asked, str) and asked.strip().lower() in INT8_TRAINING_NAMES
+
+
+def _int8_lora(values):
+    from .float8_training import is_int8_lora_recipe
+    asked = values.get("float8_training")
+    return isinstance(asked, str) and is_int8_lora_recipe(asked)
+
+
+_INT8_LORA = 'the int8 base (load_in_8bit = "int8"; load in 4-bit or 16-bit)'
+
+
+def _refused_flags(flags, values):
+    """What `values` asks for of `flags`, each in its own words: the int8 base is not fp8 training."""
+    return [
+        _INT8_LORA if key == "float8_training" and _int8_lora(values) else what
+        for key, what in flags
+        if values.get(key)
+    ]
+
+
+def _refused_under_ep(values):
+    """Expert parallel without tensor parallel: the int8 base converts the linear layers around the experts."""
+    flags = _REFUSED_EP_LOAD_FLAGS[:1] if _int8_lora(values) else _REFUSED_EP_LOAD_FLAGS
+    return _refused_flags(flags, values)
 
 
 def _bound(fn, args, kwargs):
@@ -212,7 +244,7 @@ def tensor_parallel_env_load(fn):
 
                 values = _bound(fn, args, kwargs)
                 ep_refuse_fast_inference(values, _four_bit(values, fn))
-                refused = [what_ for key, what_ in _REFUSED_EP_LOAD_FLAGS if values.get(key)]
+                refused = _refused_under_ep(values)
                 if refused:
                     raise NotImplementedError(
                         f"Unsloth: UNSLOTH_EP_SIZE={ep_env_size()} (expert parallel) does not support "
@@ -253,8 +285,9 @@ def tensor_parallel_env_load(fn):
             vllm_problem = vllm_tp_fast_inference_problem(layout, values, _four_bit(values, fn))
             vllm_tp = vllm_problem is None
         refused = [
-            what_
+            _USE_INT8 if key == "load_in_8bit" and layout.pp == 1 else what_
             for key, what_ in _REFUSED_LOAD_FLAGS
+            + (_REFUSED_TP_LOAD_FLAGS if layout.tp > 1 else ())
             if values.get(key) and not (key == "fast_inference" and vllm_tp)
         ]
         if values.get("fast_inference") and not vllm_tp and layout.tp > 1:
@@ -269,7 +302,7 @@ def tensor_parallel_env_load(fn):
         if (
             layout.pp > 1
         ):  # tensor parallel alone trains these; pipeline parallel v1 trains LoRA adapters
-            refused += [what_ for key, what_ in _REFUSED_PIPELINE_LOAD_FLAGS if values.get(key)]
+            refused += _refused_flags(_REFUSED_PIPELINE_LOAD_FLAGS, values)
         if refused:
             raise NotImplementedError(
                 f"Unsloth: {layout.env_vars} ({what}) does not support "
@@ -389,9 +422,7 @@ def _ep_tp_load(fn, args, kwargs, values, layout):
     )
 
     ep_refuse_fast_inference(values, _four_bit(values, fn))
-    refused = [what for key, what in _REFUSED_EP_LOAD_FLAGS if values.get(key)]
-    if values.get("gguf_packed") and values.get("gguf_file"):
-        refused.append("packed GGUF weights (gguf_packed = True; use ep or tp alone)")
+    refused = _refused_flags(_REFUSED_EP_LOAD_FLAGS, values)
     if refused:
         raise NotImplementedError(
             f"Unsloth: {layout.env_vars} with expert parallel (ep) does not support "
