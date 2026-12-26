@@ -8981,11 +8981,13 @@ def _unsloth_grpo_sample_weight(
     if _unsloth_trl_masks_unscorable():
         # TRL >= 1.6 leaves a completion no reward function scored out of its group's statistics; older TRL scores it 0.
         rewards[torch.isnan(rewards_per_func).all(dim = 1)] = torch.nan
-    variance = nan_variance(rewards.view(-1, num_generations), 1).squeeze(1)
-    group_keep = torch.ones_like(variance, dtype = torch.bool)
+    grouped = rewards.view(-1, num_generations)
     if exclude:
-        # TRL's frac_reward_zero_std test, per group.
+        grouped = _unsloth_grpo_zero_constant_objectives(grouped, grouped)
+        variance = nan_variance(grouped, 1).squeeze(1)
         group_keep = ~torch.isclose(variance.sqrt(), torch.zeros_like(variance))
+    else:
+        group_keep = torch.ones(grouped.shape[0], dtype = torch.bool, device = grouped.device)
     keep = group_keep.repeat_interleave(num_generations).to(torch.float32).to(lengths.device)
     if prompt_level:
         group_tokens = (lengths * keep).view(-1, num_generations).sum(dim = 1)
