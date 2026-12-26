@@ -114,25 +114,35 @@ def test_a_failed_encode_does_not_keep_an_unloaded_model(monkeypatch):
         gc.enable()
 
 
-def test_a_hung_encode_gives_up_and_the_next_one_runs(loaded, monkeypatch):
-    release = threading.Event()
-    working = embeddings._model
-    hung = type("_Hung", (), {"encode": lambda *_a, **_k: release.wait(30)})()
-    monkeypatch.setattr(embeddings, "_model", hung)
+def test_a_hung_encode_gives_up_and_the_model_is_used_again_once_it_answers(loaded, monkeypatch):
+    release, busy, ran = threading.Event(), [], []
+
+    def encode(texts, **_kwargs):
+        ran.append(texts[0])
+        busy.append(len(busy))
+        assert len(busy) == 1, "two threads in one model"
+        release.wait(30)
+        busy.pop()
+        return np.zeros((len(texts), 2), dtype = np.float32)
+
+    monkeypatch.setattr(embeddings._model, "encode", encode)
     monkeypatch.setattr(embeddings.config, "EMBED_REQUEST_TIMEOUT_S", 0.2)
     monkeypatch.setattr(
         embeddings, "_switch_to_llama_fallback", lambda *_a: pytest.fail("changed the embedder")
     )
     backend = embeddings._SentenceTransformersBackend()
     try:
-        with pytest.raises(embeddings.EmbedderTimeoutError) as caught:
-            backend.encode(["x"], model_name = "org/embedder")
-        assert caught.value.stopped
-        embeddings._model = working
-        out = _on_new_thread(lambda: backend.encode(["x"], model_name = "org/embedder"))
-        assert out.shape == (1, 2)
+        for text in ("hangs", "waits behind it"):
+            with pytest.raises(embeddings.EmbedderTimeoutError) as caught:
+                backend.encode([text], model_name = "org/embedder")
+            assert caught.value.stopped
+        with pytest.raises(embeddings.EmbedderTimeoutError):
+            embeddings._on_torch_thread(lambda: ran.append("load"))
     finally:
         release.set()
+    out = _on_new_thread(lambda: backend.encode(["next"], model_name = "org/embedder"))
+    assert out.shape == (1, 2)
+    assert ran == ["hangs", "next"]
 
 
 def test_a_slow_encode_that_reaches_layers_is_not_cut_short(loaded, monkeypatch):
@@ -148,7 +158,7 @@ def test_a_slow_encode_that_reaches_layers_is_not_cut_short(loaded, monkeypatch)
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
-def test_each_layer_is_a_sign_of_life(device):
+def test_each_layer_is_a_sign_of_life(monkeypatch, device):
     torch = pytest.importorskip("torch")
 
     class _Encoder(torch.nn.Module):
@@ -164,10 +174,9 @@ def test_each_layer_is_a_sign_of_life(device):
 
     model = _Encoder()
     embeddings._let_forks_wait(model)
-    thread = threading.Thread(target = model.forward, args = (torch.zeros(1),))
-    thread.start()
-    thread.join(10)
-    assert thread.alive_at > 0.0
+    monkeypatch.setattr(embeddings, "_alive_at", 0.0)
+    model.forward(torch.zeros(1))
+    assert embeddings._alive_at > 0.0
 
 
 def test_an_encode_waits_for_a_load_ahead_of_it(loaded, monkeypatch):
