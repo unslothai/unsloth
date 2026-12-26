@@ -59,7 +59,6 @@ interface CompareSettings extends Settings {
   newChat?: NewChat;
   /** An import leaves its instructions out, so a same-named preset here doesn't supply them. */
   imported?: boolean;
-  readAt?: number;
 }
 
 interface Change {
@@ -292,6 +291,7 @@ const rows = new Map<string, Map<string, Row>>();
 /** True when edited, false when it only ran. */
 const unsaved = new Map<string, boolean>();
 const outbox = new Map<string, Outgoing>();
+const appliedReads = new Map<string, number>();
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 let reads = 0;
 let edits = 0;
@@ -487,11 +487,12 @@ async function readCompareSettings(pairId: string): Promise<void> {
   await Promise.all(ids.map(awaitThreadScopedSettingsWrite));
   forgetThreadReads(ids);
   const { getStoredChatThread } = await import("../utils/chat-history-storage");
-  const readAt = ++reads;
+  const turn = ++reads;
   const read = await Promise.all(ids.map((id) => getStoredChatThread(id)));
   const own = fromRows(read.map((thread) => thread?.settings));
   const here = useCompareSettingsStore.getState().byPair[pairId];
-  if (!own || edits !== before || ids.some((id) => outbox.has(id)) || readAt < (here?.readAt ?? 0)) return;
+  if (!own || edits !== before || ids.some((id) => outbox.has(id)) || turn < (appliedReads.get(pairId) ?? 0)) return;
+  appliedReads.set(pairId, turn);
   const models = { ...here?.models, ...own.models };
   known.forEach(([id, asked], index) => {
     const row = rows.get(pairId)?.get(id) ?? asked;
@@ -500,7 +501,7 @@ async function readCompareSettings(pairId: string): Promise<void> {
     if (ranHere) models[row.model as string] = ranHere;
     if (!row.ranSinceSave && row === asked) recall(row, read[index]?.settings);
   });
-  put("byPair", pairId, { ...own, newChat: here?.newChat, models, readAt });
+  put("byPair", pairId, { ...own, newChat: here?.newChat, models });
 }
 
 export function openCompareSettings(pairId: string): void {
