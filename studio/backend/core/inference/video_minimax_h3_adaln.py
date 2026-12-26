@@ -21,7 +21,7 @@ H3_TIME_EMBED_DIM = 2688
 H3_MODULATION_LORA_ENV = "UNSLOTH_H3_INT8_MODULATION_LORA"
 _TIME_EMBEDDER_FILE = "diffusion_pytorch_model-00001-of-00014.safetensors"
 _TIME_EMBEDDER_LAYERS = ("linear_1.weight", "linear_1.bias", "linear_2.weight", "linear_2.bias")
-# A released time embedder fits a hosted table to 2e-5; past 1e-3, the denoiser is one this version does not know.
+# Either released time embedder fits a hosted table to 2e-5, so this cannot tell a wrong ``component``.
 _TIME_BASIS_TOLERANCE = 1e-3
 
 
