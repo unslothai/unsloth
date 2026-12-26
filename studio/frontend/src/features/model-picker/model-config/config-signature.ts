@@ -51,6 +51,7 @@ export function loadedConfigSignature(
     config.engineGpuMemoryUtilization ?? "",
     config.engineMtp ?? "auto",
     config.engineParallelRequests ?? "",
+    config.engineVramReserveMib ?? "",
     config.loadIn4bit === false ? "16" : "4",
     config.customContextLength ?? "",
     config.maxSeqLength ?? "",

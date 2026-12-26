@@ -622,6 +622,12 @@ class Strata(ServerEngine):
                     if "parallel_requests" in launch.options
                     else []
                 ),
+                *(
+                    # Lasts for this start only; Strata does not keep it.
+                    ["--set", f"vram-reserve-mib={launch.options['vram_reserve_mib']}"]
+                    if "vram_reserve_mib" in launch.options
+                    else []
+                ),
             ],
             env = {**env, "STRATA_API_KEY": launch.key, "PYTHONIOENCODING": "utf-8"},
         )

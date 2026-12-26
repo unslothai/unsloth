@@ -494,6 +494,7 @@ test("every PerModelConfig field is either compared or deliberately excluded", (
     // Compared ahead of the table for a Strata resident.
     "engineMtp",
     "engineParallelRequests",
+    "engineVramReserveMib",
     // Compared ahead of the table, against the status's requested load_in_4bit.
     "loadIn4bit",
     // Qualifies selectedGpuIds rather than adding a dimension of its own: it is read, as

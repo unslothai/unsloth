@@ -176,6 +176,7 @@ def test_seed_and_memory_ceiling_share_the_compile_cache():
         ("engine_gpu_memory_utilization", 0.5),
         ("engine_mtp", "off"),
         ("engine_parallel_requests", 4),
+        ("engine_vram_reserve_mib", 2048),
     ],
 )
 def test_a_changed_launch_option_reloads_the_resident_engine(field, value):
@@ -334,9 +335,49 @@ def test_strata_options_reach_only_strata_and_only_when_set(tmp_path, monkeypatc
     assert not {"mtp", "parallel_requests"} & set(options)
 
 
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+def test_strata_launches_with_the_vram_reserve_picked(tmp_path, monkeypatch, system):
+    default = _strata_argv(tmp_path, monkeypatch, system, {})
+    assert "--set" not in default
+    argv = _strata_argv(tmp_path, monkeypatch, system, {"vram_reserve_mib": 2048})
+    assert argv[len(default) :] == ["--set", "vram-reserve-mib=2048"]
+    # 0 is a real reserve, not "unset".
+    argv = _strata_argv(tmp_path, monkeypatch, system, {"vram_reserve_mib": 0})
+    assert argv[len(default) :] == ["--set", "vram-reserve-mib=0"]
+
+
+def test_strata_vram_reserve_reaches_only_strata(tmp_path, monkeypatch):
+    from core.inference.engine_specs import SERVER_ENGINES
+    from core.inference.managed_engine import validate_model
+
+    monkeypatch.setattr(SERVER_ENGINES["strata"], "check_model", lambda *_: None)
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"GGUF")
+    config = SimpleNamespace(
+        is_local = True,
+        path = str(model),
+        is_gguf = True,
+        gguf_file = "m.gguf",
+        identifier = "org/m-GGUF",
+        is_vision = False,
+    )
+    options = validate_model(config, engine = "strata")
+    assert "vram_reserve_mib" not in options
+    options = validate_model(config, engine = "strata", vram_reserve_mib = 0)
+    assert options["vram_reserve_mib"] == 0
+    options = validate_model(_config(tmp_path), engine = "vllm", vram_reserve_mib = 512)
+    assert "vram_reserve_mib" not in options
+
+
 @pytest.mark.parametrize(
     "field, value",
-    [("engine_parallel_requests", 0), ("engine_parallel_requests", 65), ("engine_mtp", "yes")],
+    [
+        ("engine_parallel_requests", 0),
+        ("engine_parallel_requests", 65),
+        ("engine_mtp", "yes"),
+        ("engine_vram_reserve_mib", -1),
+        ("engine_vram_reserve_mib", 131073),
+    ],
 )
 def test_out_of_range_strata_options_are_refused(field, value):
     from models.inference import LoadRequest, ValidateModelRequest
@@ -362,3 +403,20 @@ def test_saved_strata_options_load_back():
     assert normalize_model_override({"engine_parallel_requests": 65}) == {}
     kwargs = model_override_load_kwargs(entry, is_gguf = True)
     assert (kwargs["engine_mtp"], kwargs["engine_parallel_requests"]) == ("off", 8)
+
+
+def test_saved_strata_vram_reserve_loads_back():
+    from utils.openai_auto_switch_settings import (
+        model_override_load_kwargs,
+        normalize_model_override,
+    )
+
+    assert normalize_model_override({"engine": "strata", "engine_vram_reserve_mib": None}) == {
+        "engine": "strata"
+    }
+    entry = normalize_model_override({"engine": "strata", "engine_vram_reserve_mib": 2048})
+    assert entry == {"engine": "strata", "engine_vram_reserve_mib": 2048}
+    for bad in (-1, 1.5):
+        assert normalize_model_override({"engine_vram_reserve_mib": bad}) == {}
+    kwargs = model_override_load_kwargs(entry, is_gguf = True)
+    assert kwargs["engine_vram_reserve_mib"] == 2048

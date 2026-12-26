@@ -38,6 +38,9 @@ export function useActiveModelConfig(): ActiveModelConfigState {
   const engineParallelRequests = useChatRuntimeStore(
     (s) => s.params.engineParallelRequests ?? null,
   );
+  const engineVramReserveMib = useChatRuntimeStore(
+    (s) => s.params.engineVramReserveMib ?? null,
+  );
   const loadIn4bit = useChatRuntimeStore((s) => s.params.loadIn4bit !== false);
   const activeGgufVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
   const activeLoadId = useChatRuntimeStore((s) => s.activeLoadId);
@@ -137,6 +140,7 @@ export function useActiveModelConfig(): ActiveModelConfigState {
       engineParallelism,
       engineMtp,
       engineParallelRequests,
+      engineVramReserveMib,
       customContextLength: customContextLength ?? null,
       // Self-sizing backends carry no pin: this is the resolved length, not the user's choice.
       maxSeqLength: isGgufModel || isMlx || isNpuModelId(checkpoint) ? null : maxSeqLength,
@@ -212,6 +216,7 @@ export function useActiveModelConfig(): ActiveModelConfigState {
     engineGpuMemoryUtilization,
     engineMtp,
     engineParallelRequests,
+    engineVramReserveMib,
     loadIn4bit,
     customContextLength,
     kvCacheDtype,

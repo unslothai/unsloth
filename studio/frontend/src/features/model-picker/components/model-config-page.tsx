@@ -12,7 +12,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { InferenceEnginePicker } from "./inference-engines";
-import { engineForModel, ggufOnManagedEngine, isGgufEngine } from "@/lib/managed-engine";
+import { engineForModel, ggufOnManagedEngine, type InferenceEngineId, isGgufEngine, strataExtendedContext } from "@/lib/managed-engine";
 import { looksLikeLocalPath } from "@/lib/local-path";
 import { modelDisplayName } from "../model-config/model-identity";
 import {
@@ -3946,14 +3946,23 @@ export function ModelConfigPage({
   const activeLoadedContext =
     isActiveModel && target.isGguf ? loadedContextLength : null;
   const minContext = CONTEXT_LENGTH_MIN;
+  const extendedContext = strataExtendedContext(config.engine, target.id, nativeContextLength);
   const maxContext = Math.max(
     minContext,
     Math.max(
-      nativeContextLength ?? 0,
+      extendedContext ?? nativeContextLength ?? 0,
       activeLoadedContext ?? 0,
       config.customContextLength ?? 0,
     ) || 32768,
   );
+  const pastTrainedContext =
+    extendedContext != null && (config.customContextLength ?? 0) > (nativeContextLength ?? 0);
+  const handleEngineChange = (engine: InferenceEngineId) => {
+    // Only Strata extends the model, so its longer context does not follow to another engine.
+    update(
+      pastTrainedContext && engine !== "strata" ? { engine, customContextLength: null } : { engine },
+    );
+  };
   const contextValue = Math.min(
     Math.max(
       config.customContextLength ??
@@ -5082,6 +5091,9 @@ export function ModelConfigPage({
                 )
               }
             />
+            {pastTrainedContext && (
+              <p className="text-ui-11 text-amber-500">{t("managedEngines.strataPastTrained")}</p>
+            )}
 
             <AdvancedSettingsToggle
               checked={advancedExpanded}
@@ -5219,7 +5231,7 @@ export function ModelConfigPage({
           </>
         )}
         {!targetIsMlx && !targetIsNpu && !classifiedIsDiffusion && !target.meta.isLora && !target.meta.audioType && (
-          <InferenceEnginePicker expanded={advancedExpanded} isGguf={target.isGguf} parallelism={config.engineParallelism ?? "tensor"} onParallelismChange={engineParallelism => update({ engineParallelism })} precision={config.enginePrecision ?? "auto"} onPrecisionChange={enginePrecision => update({ enginePrecision })} kvCacheDtype={config.engineKvCacheDtype ?? "auto"} onKvCacheDtypeChange={engineKvCacheDtype => update({ engineKvCacheDtype })} gpuMemoryUtilization={config.engineGpuMemoryUtilization ?? null} onGpuMemoryUtilizationChange={engineGpuMemoryUtilization => update({ engineGpuMemoryUtilization })} seed={config.engineSeed ?? null} onSeedChange={engineSeed => update({ engineSeed })} mtp={config.engineMtp ?? "auto"} onMtpChange={engineMtp => update({ engineMtp })} parallelRequests={config.engineParallelRequests ?? null} onParallelRequestsChange={engineParallelRequests => update({ engineParallelRequests })} value={engineForModel(config.engine, target.isGguf)} onChange={engine => update({ engine })} onReadyChange={setEngineReady} onUse={handleRun} gpuIds={config.selectedGpuIds} onGpuChange={(ids, indexKind) => update({ selectedGpuIds: ids, selectedGpuIndexKind: indexKind ?? "physical" })} />
+          <InferenceEnginePicker expanded={advancedExpanded} isGguf={target.isGguf} parallelism={config.engineParallelism ?? "tensor"} onParallelismChange={engineParallelism => update({ engineParallelism })} precision={config.enginePrecision ?? "auto"} onPrecisionChange={enginePrecision => update({ enginePrecision })} kvCacheDtype={config.engineKvCacheDtype ?? "auto"} onKvCacheDtypeChange={engineKvCacheDtype => update({ engineKvCacheDtype })} gpuMemoryUtilization={config.engineGpuMemoryUtilization ?? null} onGpuMemoryUtilizationChange={engineGpuMemoryUtilization => update({ engineGpuMemoryUtilization })} seed={config.engineSeed ?? null} onSeedChange={engineSeed => update({ engineSeed })} mtp={config.engineMtp ?? "auto"} onMtpChange={engineMtp => update({ engineMtp })} parallelRequests={config.engineParallelRequests ?? null} onParallelRequestsChange={engineParallelRequests => update({ engineParallelRequests })} vramReserveMib={config.engineVramReserveMib ?? null} onVramReserveMibChange={engineVramReserveMib => update({ engineVramReserveMib })} value={engineForModel(config.engine, target.isGguf)} onChange={handleEngineChange} onReadyChange={setEngineReady} onUse={handleRun} gpuIds={config.selectedGpuIds} onGpuChange={(ids, indexKind) => update({ selectedGpuIds: ids, selectedGpuIndexKind: indexKind ?? "physical" })} />
         )}
       </div>
 

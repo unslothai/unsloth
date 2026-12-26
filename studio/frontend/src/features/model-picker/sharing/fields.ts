@@ -75,6 +75,7 @@ export type SharedConfigKey = Exclude<
   | "engineGpuMemoryUtilization"
   | "engineMtp"
   | "engineParallelRequests"
+  | "engineVramReserveMib"
   | "loadIn4bit"
   // A named drafter can be a local directory.
   | "specDraftModel"

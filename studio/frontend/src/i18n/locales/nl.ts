@@ -885,6 +885,9 @@ export const nl = {
     strataMtpHelp: "Raadt meerdere tokens vooruit zodat antwoorden sneller komen. Uit gebruikt ongeveer 1 GB minder GPU-geheugen.",
     strataParallel: "Parallelle verzoeken",
     strataParallelHelp: "Hoeveel verzoeken Strata tegelijk beantwoordt. Automatisch stemt dit af op de GPU. Sommige modellen beantwoorden één verzoek tegelijk.",
+    strataVramReserve: "Vrij te houden GPU-geheugen (MiB)",
+    strataVramReserveHelp: "Hoeveel GPU-geheugen Strata vrijlaat voor andere programma's. Automatisch gebruikt de standaardwaarde van Strata.",
+    strataPastTrained: "Voorbij de getrainde lengte kunnen antwoorden minder betrouwbaar worden.",
     default: "Standaard",
     installRequired: "installatie vereist",
     ownerRequired:

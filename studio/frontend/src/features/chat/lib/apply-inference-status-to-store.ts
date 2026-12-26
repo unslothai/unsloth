@@ -248,6 +248,7 @@ export function engineParamsFrom(
     engineGpuMemoryUtilization: resp.engine_gpu_memory_utilization ?? null,
     engineMtp: resp.engine_mtp ?? "auto",
     engineParallelRequests: resp.engine_parallel_requests ?? null,
+    engineVramReserveMib: resp.engine_vram_reserve_mib ?? null,
     // vLLM / SGLang take engine_precision instead, so they leave the choice alone.
     ...(engine === "auto" ? { loadIn4bit: resp.is_gguf === true || loadIn4bit } : {}),
   };

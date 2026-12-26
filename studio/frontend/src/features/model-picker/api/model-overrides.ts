@@ -35,6 +35,7 @@ export interface ApiModelOverride {
   engine_gpu_memory_utilization?: number | null;
   engine_mtp?: "auto" | "on" | "off";
   engine_parallel_requests?: number | null;
+  engine_vram_reserve_mib?: number | null;
   // biome-ignore lint/style/useNamingConvention: API schema
   llama_extra_args?: string[];
   // biome-ignore lint/style/useNamingConvention: API schema
@@ -396,6 +397,8 @@ export function fromApiOverride(
     engineMtp: override.engine_mtp ?? local.engineMtp ?? "auto",
     engineParallelRequests:
       override.engine_parallel_requests ?? local.engineParallelRequests ?? null,
+    engineVramReserveMib:
+      override.engine_vram_reserve_mib ?? local.engineVramReserveMib ?? null,
     customContextLength: serverStatesPin
       ? (override.custom_context_length ?? null)
       : local.customContextLength,
@@ -469,6 +472,7 @@ export function toApiOverride(config: PerModelConfig | null): ApiModelOverride {
     engine_gpu_memory_utilization: config.engineGpuMemoryUtilization ?? null,
     engine_mtp: config.engineMtp ?? "auto",
     engine_parallel_requests: config.engineParallelRequests ?? null,
+    engine_vram_reserve_mib: config.engineVramReserveMib ?? null,
     // Sent even at Auto: the server keeps a stored knob the payload omits.
     mlx_ple_offload: config.mlxPleOffload ?? null,
     mlx_expert_offload: config.mlxExpertOffload ?? null,

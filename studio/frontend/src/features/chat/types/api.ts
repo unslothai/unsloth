@@ -71,6 +71,7 @@ export interface LoadModelRequest {
   engine_gpu_memory_utilization?: number | null;
   engine_mtp?: "auto" | "on" | "off";
   engine_parallel_requests?: number | null;
+  engine_vram_reserve_mib?: number | null;
   engine?: InferenceEngineId;
   model_path: string;
   load_request_id?: string | null;
@@ -243,6 +244,7 @@ export interface LoadModelResponse {
   engine_gpu_memory_utilization?: number | null;
   engine_mtp?: "auto" | "on" | "off";
   engine_parallel_requests?: number | null;
+  engine_vram_reserve_mib?: number | null;
   engine?: InferenceEngineId;
   is_mlx?: boolean;
   evicted?: string[];
@@ -382,6 +384,7 @@ export interface InferenceStatusResponse {
   engine_gpu_memory_utilization?: number | null;
   engine_mtp?: "auto" | "on" | "off";
   engine_parallel_requests?: number | null;
+  engine_vram_reserve_mib?: number | null;
   engine?: InferenceEngineId;
   is_mlx?: boolean;
   is_npu?: boolean;

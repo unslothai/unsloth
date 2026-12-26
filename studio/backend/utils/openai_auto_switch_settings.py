@@ -412,6 +412,9 @@ def normalize_model_override(
     parallel = _bounded_int(payload.get("engine_parallel_requests"), minimum = 1, maximum = 64)
     if parallel is not None:
         entry["engine_parallel_requests"] = parallel
+    reserve = _bounded_int(payload.get("engine_vram_reserve_mib"), minimum = 0, maximum = 131072)
+    if reserve is not None:
+        entry["engine_vram_reserve_mib"] = reserve
 
     extra_args = payload.get("llama_extra_args")
     if isinstance(extra_args, (list, tuple)) and extra_args:
@@ -652,6 +655,7 @@ def model_override_load_kwargs(override: dict[str, Any], *, is_gguf: bool) -> di
             "engine_gpu_memory_utilization",
             "engine_mtp",
             "engine_parallel_requests",
+            "engine_vram_reserve_mib",
         ):
             if key in override:
                 kwargs[key] = override[key]

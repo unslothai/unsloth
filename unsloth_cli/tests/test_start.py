@@ -13117,6 +13117,7 @@ _VLLM_LAUNCH = {
     "engram_precision": "Q8_0",
 }
 _VLLM_ON = {"engine": "vllm", "engine_precision": "auto"}
+_STRATA_LAUNCH = {"engine": "strata", "engine_vram_reserve_mib": 2048}
 
 
 @pytest.mark.parametrize(
@@ -13134,6 +13135,7 @@ _VLLM_ON = {"engine": "vllm", "engine_precision": "auto"}
         ),
         (_VLLM_LAUNCH, {"engine": "auto"}, {"engram_precision": "Q8_0"}),
         ({"engine": "auto", "engine_precision": "auto"}, {}, {}),
+        (_STRATA_LAUNCH, {"max_seq_length": 8192}, _STRATA_LAUNCH),
         (
             {"engine": "vllm", "requested_gpu_ids": [0]},
             {**_VLLM_ON, "engine_parallelism": "pipeline"},

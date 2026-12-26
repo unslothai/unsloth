@@ -34,6 +34,7 @@ type ResidentRuntime = Pick<
   | "engine_gpu_memory_utilization"
   | "engine_mtp"
   | "engine_parallel_requests"
+  | "engine_vram_reserve_mib"
   | "load_in_4bit"
   | "context_length"
   | "requested_context_length"
@@ -604,7 +605,8 @@ export function residentRuntimeMatchesConfig(
     status.engine === "strata" &&
     ((status.engine_mtp ?? "auto") !== (config.engineMtp ?? "auto") ||
       (status.engine_parallel_requests ?? null) !==
-        (config.engineParallelRequests ?? null))
+        (config.engineParallelRequests ?? null) ||
+      (status.engine_vram_reserve_mib ?? null) !== (config.engineVramReserveMib ?? null))
   )
     return false;
   if (isManagedEngineId(status.engine) && status.is_gguf !== true) {

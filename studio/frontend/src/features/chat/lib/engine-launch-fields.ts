@@ -13,6 +13,7 @@ export type EngineLaunchFields = Required<
     | "engine_gpu_memory_utilization"
     | "engine_mtp"
     | "engine_parallel_requests"
+    | "engine_vram_reserve_mib"
   >
 >;
 
@@ -25,6 +26,7 @@ const STACK_LAUNCH_DEFAULTS = {
 const STRATA_LAUNCH_DEFAULTS = {
   engine_mtp: "auto",
   engine_parallel_requests: null,
+  engine_vram_reserve_mib: null,
 } as const;
 
 export const DEFAULT_ENGINE_LAUNCH_FIELDS: EngineLaunchFields = {
@@ -52,6 +54,7 @@ export function engineLaunchFieldsFromParams(
     | "engineGpuMemoryUtilization"
     | "engineMtp"
     | "engineParallelRequests"
+    | "engineVramReserveMib"
   >,
 ): EngineLaunchFields {
   return {
@@ -60,6 +63,7 @@ export function engineLaunchFieldsFromParams(
     engine_gpu_memory_utilization: params.engineGpuMemoryUtilization ?? null,
     engine_mtp: params.engineMtp ?? "auto",
     engine_parallel_requests: params.engineParallelRequests ?? null,
+    engine_vram_reserve_mib: params.engineVramReserveMib ?? null,
   };
 }
 
@@ -74,5 +78,6 @@ export function engineLaunchFieldsFrom(
       response.engine_gpu_memory_utilization ?? null,
     engine_mtp: response.engine_mtp ?? "auto",
     engine_parallel_requests: response.engine_parallel_requests ?? null,
+    engine_vram_reserve_mib: response.engine_vram_reserve_mib ?? null,
   };
 }

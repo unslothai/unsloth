@@ -1182,6 +1182,7 @@ class TestLoadHubDownloadExclusion:
             "engine_gpu_memory_utilization",
             "engine_mtp",
             "engine_parallel_requests",
+            "engine_vram_reserve_mib",
             "requires_trust_remote_code",
             "speculative_type",
             "requested_parallel_slots",
