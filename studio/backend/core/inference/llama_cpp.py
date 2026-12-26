@@ -16052,7 +16052,6 @@ def _rocm_lend_fit_target_argv(
     arch: Optional[str],
     hidden_mib: int = 0,
 ) -> Optional[list[str]]:
-    """``hidden_mib``: part of the target that covers memory the driver hides, so not a reserve."""
     target = _QWEN4_ROCM_LEND_FIT_TARGET + hidden_mib
     flags = frozenset({"--fit-target", "-fitt"})
     try:
@@ -19785,7 +19784,6 @@ def _info_once_per_load(msg: str, *args) -> None:
 
 # AMD's Windows drivers hide what other processes hold; 0 restores the raw readings.
 _WINDOWS_AMD_COUNTS_OTHERS_ENV = "UNSLOTH_WINDOWS_AMD_COUNTS_OTHERS"
-# Less, with no other model of ours loaded, is the desktop: it counts only for a MoE that spills anyway (#24637).
 _WINDOWS_AMD_OTHERS_MIN_MIB = 3072
 # A second server commits about 2 GiB outside the GPU.
 _WINDOWS_AMD_COMMIT_LEFT_MIB = 3072
@@ -31747,8 +31745,6 @@ class LlamaCppBackend:
         is_vulkan_backend: bool,
         moe_gpu_bytes: int = 0,
     ) -> tuple[list[tuple[int, int, int]], int]:
-        """(rows, MiB taken off): free memory less other processes' share, which llama.cpp's fitter cannot see.
-        ``moe_gpu_bytes``: a MoE's weights without its host tensors, 0 for a dense model."""
         if sys.platform != "win32" or len(gpu_mem) != 1:
             return gpu_mem, 0
         idx, free_mib, total_mib = gpu_mem[0]

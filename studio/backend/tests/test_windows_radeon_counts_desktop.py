@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Launch plans on a Windows Radeon beside other programs, whose VRAM its driver hides (#24637)."""
-
 import _launch_plan_harness as H
 import pytest
 
@@ -50,7 +48,6 @@ def _flag(argv, name):
 def test_a_spilling_moe_stays_inside_the_memory_that_is_left(plans, model, held):
     argv = plans[_cid(model, held)][0]
     _, _, total, free = H.fake_gpu(H.cell_from_id(f"rocm-win|{model}|v16|g4|r64|auto"))
-    # llama.cpp fills the card up to the free memory its driver reports, less the target.
     assert free - _flag(argv, "--fit-target") + held <= total - 512
     assert _flag(argv, "-c") >= 65536
 

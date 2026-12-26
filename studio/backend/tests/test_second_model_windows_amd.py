@@ -198,10 +198,8 @@ def test_a_small_reading_counts_only_beside_a_model_of_ours(
 
 @pytest.mark.parametrize("held, moe_mib, taken", [(1638, 22800, 1509), (2560, 22800, 2431)])
 def test_a_spilling_moe_counts_the_desktop(amd_windows, monkeypatch, held, moe_mib, taken):
-    # #24637: RX 7900 GRE, 16226 of 16368 MiB reported free whatever other programs hold.
     amd_windows["records"] = {0xB: {"dedicated_memory_bytes": 16368 * MIB}}
     amd_windows["read"] = {"Dedicated Usage": held, "Shared Usage": 0, "Total Committed": held}
-    # Commit room belongs to a second model of ours, not to the desktop.
     amd_windows["commit"] = (6000, 0)
     monkeypatch.setattr(B, "_GPU_IDS_ARE_PCI_INDICES", False)
     monkeypatch.setattr(B, "_installed_ggml_backends", staticmethod(lambda binary = None: {"hip"}))
