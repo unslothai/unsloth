@@ -12,15 +12,17 @@ export async function onRemote<T>(
   kind: "push" | "read",
   run: () => Promise<T>,
 ): Promise<T> {
+  // Anyone can read a public repository, so a read says nothing about a refused push.
+  const record = (refused: typeof kind | undefined) => {
+    if (kind === "push" || useSignInRefused.getState()[projectId] !== "push")
+      useSignInRefused.setState({ [projectId]: refused });
+  };
   try {
     const done = await run();
-    // Anyone can read a public repository, so that proves nothing about a refused push.
-    if (kind === "push" || useSignInRefused.getState()[projectId] !== "push")
-      useSignInRefused.setState({ [projectId]: undefined });
+    record(undefined);
     return done;
   } catch (error) {
-    if ((error as { code?: string }).code === "sign_in")
-      useSignInRefused.setState({ [projectId]: kind });
+    if ((error as { code?: string }).code === "sign_in") record(kind);
     throw error;
   }
 }
