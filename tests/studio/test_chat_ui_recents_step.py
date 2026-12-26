@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The soft_fail check must sit outside the try, or STRICT mode's AssertionError is swallowed."""
-
 from __future__ import annotations
 
 import ast
@@ -58,7 +56,7 @@ def test_the_helper_waits_for_the_turns_instead_of_sleeping() -> None:
 
 
 def test_no_soft_fail_in_the_helper_is_swallowed_by_a_broad_except() -> None:
-    """A soft_fail raises in STRICT mode, so one inside `try: ... except Exception` is a no-op."""
+    """soft_fail raises in STRICT mode, so `except Exception` would swallow it."""
     helper = _helper_def()
     for node in ast.walk(helper):
         if not isinstance(node, ast.Try):
@@ -184,7 +182,6 @@ SENT = ["Reply with exactly: rapid-first", "Reply with exactly: hello"]
 
 
 def test_a_thread_that_renders_after_500ms_passes(browser) -> None:
-    """The observed case: the old fixed 500 ms read reported this thread as empty."""
     helper, infos = _load_helper()
     ctx, page = _open(browser, [{**OURS, "loadMs": 1500}])
     try:
@@ -205,7 +202,6 @@ def test_a_thread_that_never_shows_our_prompts_fails(browser) -> None:
 
 
 def test_the_entry_is_chosen_by_title_not_position(browser) -> None:
-    """A newer, unrelated chat at the top of Recents must not be the one checked."""
     helper, infos = _load_helper(timeout_ms = 3000)
     other = {"id": "t-other", "title": "New Chat", "turns": [], "loadMs": 0}
     ctx, page = _open(browser, [other, {**OURS, "loadMs": 200}])
@@ -218,8 +214,7 @@ def test_the_entry_is_chosen_by_title_not_position(browser) -> None:
 
 
 def test_auto_titled_chats_are_searched_past_an_unrelated_newer_one(browser) -> None:
-    """No title matches when chats are auto-titled, so the newest row is tried first. One that
-    loads someone else's turns is not ours, and the next row is tried instead of failing."""
+    """Auto-titled chats match no title, so rows are tried newest first."""
     helper, infos = _load_helper(timeout_ms = 3000)
     other = {
         "id": "t-other",
@@ -248,7 +243,6 @@ def test_auto_titled_chats_are_searched_past_an_empty_newer_one(browser) -> None
 
 
 def test_a_chat_titled_with_our_prompt_must_show_our_turns(browser) -> None:
-    """The title says it is ours, so turns that are not ours fail rather than move on."""
     helper, _ = _load_helper(timeout_ms = 1000)
     wrong = {**OURS, "id": "t-wrong", "loadMs": 50, "turns": [["user", "something else"]]}
     later = {**OURS, "id": "t-later", "title": "Rapid replies", "loadMs": 50}
@@ -262,8 +256,7 @@ def test_a_chat_titled_with_our_prompt_must_show_our_turns(browser) -> None:
 
 
 def test_the_previous_chats_turns_left_on_screen_are_not_read_as_the_next_one(browser) -> None:
-    """The URL changes at once but the previous thread's turns stay until the next one loads, so
-    a candidate must not be judged "someone else's" from what the last candidate left behind."""
+    """The URL changes before the previous thread's turns are replaced."""
     helper, _ = _load_helper(timeout_ms = 3000)
     other = {
         "id": "t-other",
@@ -282,8 +275,6 @@ def test_the_previous_chats_turns_left_on_screen_are_not_read_as_the_next_one(br
 
 
 def test_our_turns_left_on_screen_do_not_pass_a_different_chat(browser) -> None:
-    """The mirror case: the page shows our thread, a different chat is clicked, and our turns
-    are still on screen while it loads. That is not our chat, and the next row must be ours."""
     helper, _ = _load_helper(timeout_ms = 3000)
     other = {
         "id": "t-other",
@@ -304,8 +295,7 @@ def test_our_turns_left_on_screen_do_not_pass_a_different_chat(browser) -> None:
 
 
 def test_this_runs_chat_is_opened_by_id_over_an_earlier_runs_same_titled_chat(browser) -> None:
-    """The prompts are fixed, so a reused Studio home can hold an earlier run's chat with the
-    same title and turns. Given this run's id, that one is not taken for ours."""
+    """Prompts are fixed, so a reused Studio home can hold an earlier run's identical chat."""
     helper, _ = _load_helper(timeout_ms = 3000)
     earlier = {**OURS, "id": "t-earlier", "loadMs": 50}
     ctx, page = _open(browser, [earlier, {**OURS, "title": "Rapid replies", "loadMs": 200}])
@@ -339,7 +329,7 @@ def _capture_js() -> str:
 
 
 def test_the_driver_reads_this_runs_chat_id_from_the_url_or_the_active_row(browser) -> None:
-    """The capture runs in the real driver only, so evaluate its exact source here."""
+    """The capture runs only in the real driver, so evaluate its exact source."""
     js = _capture_js()
     rows = (
         '<button data-testid="recent-thread" data-active="false" data-thread-id="t-a"></button>'
@@ -358,7 +348,7 @@ def test_the_driver_reads_this_runs_chat_id_from_the_url_or_the_active_row(brows
 
 
 def test_a_known_id_is_found_past_the_first_rows(browser) -> None:
-    """Pinned and project chats share the row testid, so ours can sit well down the sidebar."""
+    """Pinned and project chats share the row testid, so ours can sit far down."""
     helper, _ = _load_helper(timeout_ms = 3000)
     pinned = [
         {"id": f"t-pin{k}", "title": f"Pinned {k}", "turns": [["user", f"pinned {k}"]], "loadMs": 0}

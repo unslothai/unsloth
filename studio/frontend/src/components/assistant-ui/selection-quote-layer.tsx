@@ -65,7 +65,7 @@ export function pickReplySelection(
     return null;
   }
   const selected = selection.getRangeAt(0);
-  // A whole-paragraph selection ends inside the next block, often a tool row's button.
+  // A paragraph selection ends inside the next block, often a button.
   const texts = selectedTextNodes(selected).filter(
     (text) => !text.parentElement?.closest(EDITABLE_SELECTOR),
   );
@@ -147,7 +147,7 @@ function selectedTextNodes(range: Range): Text[] {
   return texts;
 }
 
-// Not range.getClientRects(): a triple-click range also reports the next block's element box.
+// Not range.getClientRects(): a triple click also reports the next block's box.
 function textRects(range: Range): DOMRect[] {
   const rects: DOMRect[] = [];
   for (const text of selectedTextNodes(range)) {
@@ -169,7 +169,6 @@ function textRects(range: Range): DOMRect[] {
 }
 
 function markBox(range: Range, viewport: HTMLElement): Box | null {
-  // The passage's last line: the bubble sits at its end and the form opens under it.
   const last = textRects(range).at(-1);
   if (!last) {
     return null;
@@ -222,7 +221,6 @@ export const SelectionQuoteLayer: FC<{
   // biome-ignore lint/correctness/useExhaustiveDependencies: a thread switch drops the offer.
   useEffect(() => setPicked(null), [threadKey]);
 
-  // Keyed by editor session (a new object per opening): a reopen starts from the stored comment.
   const session = useSelectionQuotes((s) => s.editing);
   const [typed, setTyped] = useState<{ session: object; text: string } | null>(
     null,
@@ -246,7 +244,7 @@ export const SelectionQuoteLayer: FC<{
 
   const threadKeyRef = useRef(threadKey);
   threadKeyRef.current = threadKey;
-  // An editor left open by a thread switch or a page change would reopen, focused, on return.
+  // Close the editor on thread or page change, or it would reopen, focused, on return.
   useEffect(
     () => () => {
       const store = useSelectionQuotes.getState();
@@ -293,8 +291,7 @@ export const SelectionQuoteLayer: FC<{
         return;
       }
       saveRef.current();
-      // Only a press in this thread can make a selection here; a click in Settings or another pane
-      // must not re-offer an older selection left in the chat behind it.
+      // A press outside this thread must not re-offer an older selection.
       pointerActive =
         target instanceof Node &&
         Boolean(viewportRef.current?.contains(target));
@@ -305,7 +302,6 @@ export const SelectionQuoteLayer: FC<{
         return;
       }
       pointerActive = false;
-      // After the browser settles a double or triple click's selection.
       window.clearTimeout(timer);
       timer = window.setTimeout(evaluate, 0);
     };
@@ -339,7 +335,6 @@ export const SelectionQuoteLayer: FC<{
         return;
       }
       setPicked(null);
-      // Only this thread's open editor owns Escape; other dialogs and panes keep theirs.
       if (
         useSelectionQuotes.getState().editing?.threadKey ===
         threadKeyRef.current
@@ -351,7 +346,7 @@ export const SelectionQuoteLayer: FC<{
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("pointerup", onPointerUp, true);
     document.addEventListener("selectionchange", onSelectionChange);
-    // Keyboard focus leaving the form keeps the comment too, before a Send it may reach.
+    // Save on focus leaving the form, before a Send it may reach.
     const onFocusIn = (event: FocusEvent) => {
       const target = event.target;
       if (!(target instanceof Element && target.closest(ANNOTATE_UI))) {
@@ -370,7 +365,6 @@ export const SelectionQuoteLayer: FC<{
     };
   }, [viewportRef]);
 
-  // For the document listeners, which outlive renders.
   const saveRef = useRef(saveComment);
   const closeRef = useRef(closeEditor);
   useLayoutEffect(() => {
@@ -412,7 +406,7 @@ export const SelectionQuoteLayer: FC<{
     };
   }, [tracking, viewportRef]);
 
-  // Every render: setFrame re-renders on scroll and the anchor is a live range.
+  // Every render: setFrame re-renders on scroll; the anchor is a live range.
   useLayoutEffect(() => {
     const el = toolbarRef.current;
     const range = picked?.range;
@@ -421,7 +415,6 @@ export const SelectionQuoteLayer: FC<{
       return;
     }
     const first = textRects(range)[0] ?? range.getBoundingClientRect();
-    // Hidden while something covers the passage (Settings, a dialog, another pane).
     const hit = document.elementFromPoint(
       first.left + 1,
       first.top + first.height / 2,
@@ -437,7 +430,7 @@ export const SelectionQuoteLayer: FC<{
 
   const aui = useAui();
   const ttsEnabled = useVoiceSettingsStore((s) => s.ttsEnabled);
-  // The reply's own Read aloud, so its voice routing applies; the adapter swaps in the selection.
+  // Reply's Read aloud keeps voice routing; the adapter reads the selection.
   const readAloud = useCallback(() => {
     if (!picked) {
       return;
@@ -494,7 +487,6 @@ export const SelectionQuoteLayer: FC<{
     <>
       {viewport && layer
         ? createPortal(
-            // In the scroller: marks scroll with the reply and stay under the composer.
             <div className="aui-selection-annotations pointer-events-none absolute top-0 left-0 z-20 size-0 overflow-visible">
               {quotes.map((quote, index) => {
                 const range = liveQuoteRange(quote.id);

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The small-host route pins the leading streamed denoiser groups that fit the host RAM free once the load returns,
-instead of re-reading every streamed group from its memory-mapped storage on each denoise step."""
-
 import inspect
 import types
 
@@ -81,7 +78,6 @@ def _pinned(groups):
 
 def test_resident_groups_spend_none_of_the_cap(budget, fake_pin):
     module, pipe = torch.nn.Module(), types.SimpleNamespace()
-    # two resident groups first (the plan keeps the leading blocks on the card), then four streamed
     groups = _fake_groups([1 << 20] * 6, resident = (0, 1))
     before = [next(iter(g.cpu_param_dict.values())) for g in groups[:2]]
     pinner = dm._GroupPinner(
@@ -92,7 +88,7 @@ def test_resident_groups_spend_none_of_the_cap(budget, fake_pin):
     budget["mib"] = 3
     pinner._run()
     assert _pinned(groups) == [False, False, True, True, True, False]
-    # the resident groups' host copies are untouched (an eviction streams them again from there)
+    # Evictions stream resident groups again from their host copies.
     assert [next(iter(g.cpu_param_dict.values())) for g in groups[:2]] == before
     assert all(pinner._done[id(g)].is_set() for g in groups)
     assert budget["trims"] == 1
@@ -209,14 +205,12 @@ def test_routing_the_kill_switches_keep_the_old_route(budget, monkeypatch, env, 
 
 
 def test_routing_a_plan_time_miss_off_the_small_host_route_defers_too(budget, monkeypatch):
-    # a dense FLUX.3 klein on a 12.7 GB T4: 2.9 GB of its transformer streams, the plan pinned nothing
     pipe, _applied, deferred, waits = _route(monkeypatch, small_host = False)
     assert [m for m, _kw in deferred][:1] == [pipe.transformer]
     assert deferred[0][1]["skip_resident"] and callable(deferred[0][1]["byte_cap"]) and waits
 
 
 def test_routing_whole_pins_video_and_torchao_denoisers_are_unchanged(budget, monkeypatch):
-    # the plan pins the denoiser whole (every high-RAM host): no late cap
     pipe, _applied, deferred, _waits = _route(monkeypatch, small_host = False, plan = (True, True))
     assert pipe.transformer not in [m for m, _kw in deferred]
     # video loads pin the denoiser in their own background pinner
@@ -227,7 +221,7 @@ def test_routing_whole_pins_video_and_torchao_denoisers_are_unchanged(budget, mo
 
 
 def test_outstanding_bytes_skip_resident_groups(budget, fake_pin):
-    # an encoder's late cap subtracts what the denoiser pinner may still place: never its resident groups
+    # An encoder's late cap never counts the denoiser's resident groups.
     groups = _fake_groups([1 << 20] * 4, resident = (0, 1, 2))
     pinner = dm._GroupPinner(torch.nn.Module(), groups, torch.device("cpu"), byte_cap = lambda: 0)
     assert pinner.outstanding_bytes() == 4 << 20
@@ -310,10 +304,8 @@ def test_streaming_route_a_plan_time_miss_pins_late_denoiser_first(budget, monke
 def test_streaming_route_kill_switches(budget, monkeypatch):
     monkeypatch.setenv(dm.LATE_DENOISER_PIN_ENV, "0")
     monkeypatch.setenv(dm.LATE_IMAGE_ENCODER_PIN_ENV, "0")
-    # nothing fit at plan time: both stream from their host copies, as before
     _pipe, applied, deferred, _waits = _stream_route(monkeypatch)
     assert deferred == []
-    # a plan-time encoder prefix: the fixed cap, as before
     pipe, _applied, deferred, _waits = _stream_route(monkeypatch, leftover = 5)
     assert [(m, kw["byte_cap"]) for m, kw in deferred] == [(pipe.text_encoder, 5 << 20)]
 
@@ -321,16 +313,15 @@ def test_streaming_route_kill_switches(budget, monkeypatch):
 def test_streaming_route_whole_pins_small_host_and_video_are_unchanged(budget, monkeypatch):
     pipe, _applied, deferred, _waits = _stream_route(monkeypatch, plan = (True, True))
     assert [(m, kw["byte_cap"]) for m, kw in deferred] == [(pipe.text_encoder, None)]
-    # small host: the encoder keeps its memory-mapped bytes out of host RAM; the denoiser prefix still pins late
+    # Small host: the encoder stays memory-mapped; the denoiser prefix still pins late.
     pipe, _applied, deferred, _waits = _stream_route(monkeypatch, small_host = True)
     assert [m for m, _kw in deferred] == [pipe.transformer]
-    # video loads defer their own pins (request_background_pins): no late denoiser cap
     pipe, _applied, deferred, _waits = _stream_route(monkeypatch, video = True)
     assert all(not callable(kw.get("byte_cap")) for _m, kw in deferred)
 
 
 def test_no_late_denoiser_pin_without_the_registered_pin(budget, monkeypatch):
-    # ROCm or UNSLOTH_VIDEO_FAST_PIN=0: the pin_memory() fallback rounds past the page-rounded byte cap
+    # ROCm or UNSLOTH_VIDEO_FAST_PIN=0: pin_memory() rounds past the page-rounded byte cap.
     module = torch.nn.Linear(2, 2)
     seen = []
     monkeypatch.setattr(dm, "_fast_pin_supported", lambda device = None: seen.append(device) or False)
@@ -340,7 +331,7 @@ def test_no_late_denoiser_pin_without_the_registered_pin(budget, monkeypatch):
 
 @pytest.mark.parametrize("committed", [None, 2048 << 20])
 def test_the_late_denoiser_cap_reserves_a_later_encoder_pin_the_plan_committed(budget, committed):
-    # plan (False, True): the encoder is queued after the denoiser for a whole (or fixed-cap) pin of 2 GiB
+    # Plan (False, True): the encoder is queued after the denoiser with a 2 GiB pin.
     pipe, dit, te = types.SimpleNamespace(), torch.nn.Module(), torch.nn.Module()
     encoder = types.SimpleNamespace(
         module = te, byte_cap = committed, outstanding_bytes = lambda: 2048 << 20

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A CPU-placed audio load must not be charged VRAM it never takes, or the GPU checks refuse it."""
-
 import asyncio
 import sys
 import types
@@ -20,7 +18,6 @@ from routes.training_vram import _stt_sidecar_holds_no_vram  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def _neutral_audio_device_env(monkeypatch):
-    """Clears UNSLOTH_AUDIO_DEVICE so a host-wide placement default cannot change these outcomes."""
     monkeypatch.delenv("UNSLOTH_AUDIO_DEVICE", raising = False)
 
 
@@ -56,7 +53,6 @@ def test_a_chat_model_cannot_skip_the_guards_by_sending_audio_device():
 
 
 def test_a_cpu_audio_load_is_not_refused_while_training_runs(monkeypatch):
-    """Neither the 409 for unsized loads nor the training refusal applies to CPU weights."""
     monkeypatch.setattr(ri, "_diffusion_training_active", lambda: True)
 
     assert (
@@ -80,7 +76,6 @@ def test_a_cpu_audio_load_is_not_refused_while_training_runs(monkeypatch):
 
 
 def test_a_gpu_audio_load_is_still_refused_during_diffusion_training(monkeypatch):
-    """The exemption must be the CPU placement, not the audio type."""
     monkeypatch.setattr(ri, "_diffusion_training_active", lambda: True)
 
     with pytest.raises(HTTPException) as excinfo:
@@ -103,8 +98,6 @@ def test_a_gpu_audio_load_is_still_refused_during_diffusion_training(monkeypatch
 
 
 def test_a_cpu_load_skips_the_vram_preflight_entirely(monkeypatch):
-    """Sizing would refuse a full-GPU load, the case the option is for; the probe must not run."""
-
     def _never():
         raise AssertionError("a CPU load must not size GPU memory")
 
@@ -116,7 +109,6 @@ def test_a_cpu_load_skips_the_vram_preflight_entirely(monkeypatch):
 
 
 def test_minimax_on_cpu_is_refused_before_the_resident_model_is_evicted():
-    """Its runtime needs CUDA; refusing late would evict the resident model before failing."""
     with pytest.raises(HTTPException) as excinfo:
         asyncio.run(
             ri._preflight_native_audio_placement(
@@ -151,7 +143,6 @@ def test_a_model_loaded_before_this_existed_is_read_as_gpu():
 
 
 def test_a_gguf_audio_model_on_a_cpu_only_runtime_is_resident_in_cpu_ram(monkeypatch):
-    """Auto on CPU-only lands in CPU RAM; a repeat Auto load must not reload or take the GPU."""
     import inspect
 
     from core.inference import audio_cpp_server, orchestrator
@@ -166,7 +157,6 @@ def test_a_gguf_audio_model_on_a_cpu_only_runtime_is_resident_in_cpu_ram(monkeyp
 
 
 def test_an_auto_load_on_a_cpu_only_runtime_reaches_the_worker_as_cpu(monkeypatch):
-    """The worker hides accelerators, so Auto must turn into CPU on a CPU-only runtime."""
     import threading
 
     from core.inference import audio_cpp_server
@@ -227,7 +217,6 @@ def test_a_cpu_placed_sidecar_is_left_alone_when_training_claims_vram():
 
 
 def test_anything_that_might_hold_vram_is_still_evicted():
-    """Default-deny: starving the run this makes room for is the worse failure."""
     assert not _stt_sidecar_holds_no_vram(types.SimpleNamespace(device = "cuda"))
     assert not _stt_sidecar_holds_no_vram(types.SimpleNamespace(device = "mps"))
     assert not _stt_sidecar_holds_no_vram(
@@ -244,7 +233,7 @@ def test_anything_that_might_hold_vram_is_still_evicted():
 
 
 def test_the_shortcut_reads_the_resident_model_not_the_requested_config():
-    """Runs before config resolution; reading a config there gave UnboundLocalError and 500s."""
+    """Runs before config resolution, so it must not read a config."""
     import inspect
     assert list(inspect.signature(ri._resident_audio_placement_matches).parameters) == [
         "backend",
@@ -253,14 +242,12 @@ def test_the_shortcut_reads_the_resident_model_not_the_requested_config():
 
 
 def test_a_cpu_placed_audio_model_never_takes_the_arbiter():
-    """It holds no GPU, so acquiring would cancel an image or video run for nothing."""
     assert ri._resident_audio_holds_no_gpu(_backend(audio_cpu = True))
     assert not ri._resident_audio_holds_no_gpu(_backend(audio_cpu = False))
     assert not ri._resident_audio_holds_no_gpu(_backend(audio_cpu = None))
 
 
 def test_a_chat_model_cannot_reach_the_arbiter_skip():
-    """Same audio-type gate as the writer, so a stray marker cannot skip it."""
     assert not ri._resident_audio_holds_no_gpu(_backend(audio_cpu = True, audio_type = None))
 
 
@@ -271,8 +258,6 @@ def test_nothing_resident_reads_as_holding_the_gpu():
 
 def _inference_source() -> str:
     import pathlib
-
-    # Explicit encoding: read_text() defaults to the locale one, cp1252 on Windows,
     return pathlib.Path(ri.__file__).read_text(encoding = "utf-8")
 
 
@@ -282,7 +267,6 @@ def test_the_already_loaded_branch_guards_its_acquire():
 
 
 def test_the_post_load_ownership_check_is_gated_like_the_gguf_one():
-    """Ungated, the CPU load unloads its model and returns 409, since acquire_for is skipped."""
     src = _inference_source()
     assert "if chat_load_needs_gpu and not holds(CHAT):" in src
     assert "\n        if not holds(CHAT):" not in src
@@ -322,7 +306,7 @@ def test_the_mask_runs_before_hardware_detection():
 
 
 def test_a_zero_gpu_standard_load_drops_the_stale_chat_claim():
-    """Leaving the CHAT claim after a load makes the next Images/Video acquire evict a CPU audio model."""
+    """A stale CHAT claim makes an Images/Video acquire evict a CPU audio model."""
     src = _inference_source()
     assert src.count("await asyncio.to_thread(_release_chat_for_zero_vram_primary)") == 2
     assert (
@@ -334,14 +318,13 @@ def test_a_zero_gpu_standard_load_drops_the_stale_chat_claim():
 
 
 def test_the_release_is_gated_on_the_same_flag_as_the_409():
-    """Two if-not sites plus the callback's inline gate, which spells the flag the same way."""
     src = _inference_source()
     assert src.count("if replacing and not chat_load_needs_gpu:") == 2
     assert src.count("if replacing and not chat_load_needs_gpu else None") == 1
 
 
 def test_every_http_device_field_pins_the_three_canonical_values():
-    """A misspelled cpu would fall to auto and silently move to the GPU; 422 rejects it."""
+    """Misspelled cpu falls to auto and moves to GPU; 422 rejects it."""
     import inspect
     import typing
 
@@ -381,7 +364,6 @@ def test_a_gpu_resident_mtmd_server_is_never_reported_as_holding_no_vram():
 
 
 def test_whisper_cpp_still_exempts_a_server_started_with_no_gpu():
-    """ggml has no separate wish: _forced_cpu sits next to the spawned --no-gpu."""
     assert (
         _stt_sidecar_holds_no_vram(types.SimpleNamespace(device = "whisper.cpp", _forced_cpu = True))
         is True
@@ -393,8 +375,6 @@ def test_whisper_cpp_still_exempts_a_server_started_with_no_gpu():
 
 
 def test_a_forced_cpu_native_audio_load_selects_no_gpu():
-    """Selection returns every needed card, which the backend rejects when more than one;
-    required_gb also feeds expected_free_gb, whose settle wait raises if Images holds a card."""
     import inspect
 
     from core.inference.orchestrator import InferenceOrchestrator
@@ -406,7 +386,6 @@ def test_a_forced_cpu_native_audio_load_selects_no_gpu():
 
 
 def test_the_stale_chat_claim_is_dropped_before_the_load_not_only_after():
-    """A chat claim held across a download and load makes an Images acquire cancel that load."""
     import inspect
 
     src = inspect.getsource(ri._load_model_impl)
@@ -415,7 +394,6 @@ def test_the_stale_chat_claim_is_dropped_before_the_load_not_only_after():
 
 
 def test_the_gguf_audio_codec_follows_the_servers_own_placement():
-    """The codec follows the server's placement, so a CPU server's codec never takes VRAM."""
     import inspect
 
     from core.inference.llama_cpp import LlamaCppBackend
@@ -426,7 +404,7 @@ def test_the_gguf_audio_codec_follows_the_servers_own_placement():
 
 
 def test_decoding_happens_where_the_codec_actually_is():
-    """Decode on the codec's recorded device, not the requested one, or SNAC and DAC fail on mismatch."""
+    """Decode on the codec's recorded device, or SNAC and DAC fail."""
     import torch
 
     from core.inference.audio_codecs import AudioCodecManager
@@ -449,15 +427,12 @@ def test_decoding_happens_where_the_codec_actually_is():
 
 
 def test_a_codec_with_no_recorded_placement_still_honours_the_caller():
-    """Unrecorded codecs defer to the caller's device, and every existing caller passes one."""
     from core.inference.audio_codecs import AudioCodecManager
-
     mgr = AudioCodecManager()
     assert mgr._codec_devices == {}
 
 
 def test_a_cpu_load_leaves_a_running_export_alone():
-    """Export teardown exists to free VRAM; a CPU load that masks the accelerators needs none."""
     import inspect
 
     src = inspect.getsource(ri._load_model_impl)
@@ -468,7 +443,6 @@ def test_a_cpu_load_leaves_a_running_export_alone():
 
 
 def test_the_chat_claim_outlives_the_worker_that_earned_it():
-    """Release the chat claim after the old worker exits, or an Images/Video load allocates over it."""
     import inspect
 
     from core.inference.orchestrator import InferenceOrchestrator
@@ -480,14 +454,13 @@ def test_the_chat_claim_outlives_the_worker_that_earned_it():
     assert "on_prior_worker_released" in sig.parameters
 
     load_src = inspect.getsource(InferenceOrchestrator.load_model)
-    # The fresh path's call; a context narrowed in the held worker has no teardown to wait for.
     hook = load_src.rindex("on_prior_worker_released()")
     assert load_src.index("did not exit and still holds GPU") < hook
     assert load_src.index("if expected_free_gb is not None and not settled:") < hook
 
 
 def test_whisper_cpp_publishes_the_load_before_choosing_its_placement():
-    """Publish the load before choosing placement, since training reads is_loading() without the lock."""
+    """Training reads is_loading() unlocked, so publish the load before placement."""
     import inspect
 
     from core.inference.stt_ggml_sidecar import GgmlSttSidecar
@@ -497,7 +470,6 @@ def test_whisper_cpp_publishes_the_load_before_choosing_its_placement():
 
 
 def test_a_model_that_fell_back_to_cpu_is_recorded_as_holding_no_gpu(monkeypatch):
-    """No VRAM counted for it, and a repeat Auto load does not retry the GPU."""
     import inspect
 
     from core.inference import audio_cpp_server, orchestrator

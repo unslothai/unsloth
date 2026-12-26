@@ -1,17 +1,5 @@
-# Unsloth - 2x faster, 60% less VRAM LLM training and finetuning
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Lesser General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Lesser General Public License for more details.
-
-"""Fused-CE's not return_dict path must return EMPTY_LOGITS, since logits is never materialized."""
 
 from __future__ import annotations
 
@@ -25,9 +13,7 @@ _REPO = Path(__file__).resolve().parent.parent
 
 
 def _fused_ce_not_return_dict_return(source: str) -> str:
-    """Return the `output = (...) + outputs[1:]` assignment from the first
-    `if not return_dict:` after the `unsloth_fused_ce_loss(` call. Whitespace-
-    tolerant regexes survive reformatting; the anchor targets the fused branch."""
+    """Anchored on the fused-CE call so the match targets the fused branch."""
     fused = re.search(r"unsloth_fused_ce_loss\s*\(", source)
     if fused is None:
         raise ValueError("unsloth_fused_ce_loss( call not found")

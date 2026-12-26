@@ -1,18 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Render counts in the chat model picker's On Device tab with 600 models.
-
-Chat's picker is the composer's model chip. Each of its rows renders one ModelRowMenu, so that is
-the per-row component counted here.
-
-Each quant probe answer must re-render only the row it describes, and a search keystroke must not
-re-render every row it leaves in place. Then the rows still work: arrow keys move focus between
-them, a row's menu opens, and a click picks the model. Counts come from a React DevTools hook
-installed before the page loads, using DevTools' rule for which fibers rendered (mounts are not
-counted, only re-renders).
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -38,7 +26,7 @@ from _playwright_robust import (  # noqa: E402
 )
 
 PORT = int(os.environ.get("SMOKE_PORT", "5237"))
-# Arrows keep focus in the search field, which names the active option (combobox pattern).
+# Arrows keep focus in the search field, which names the active option.
 ACTIVE_OPTION_JS = """() => {
     const el = document.activeElement;
     return el ? el.getAttribute("aria-activedescendant") || el.id : null;
@@ -177,7 +165,7 @@ class MockApi:
             "/api/chat/projects": {"projects": []},
             "/api/settings/pinned-models": {"pinned": []},
         }
-        # None answers each quant read at once; a list holds them until release_quants().
+        # None answers quant reads at once; a list holds them until release_quants().
         self.held: list | None = None
         self.batched = 0
         self.single = 0
@@ -194,7 +182,7 @@ class MockApi:
     def _quants(self, route) -> None:
         if route.request.method == "POST":
             targets = route.request.post_data_json["targets"]
-            # Models left without an answer make the picker read each on its own.
+            # Models left unanswered make the picker read each on its own.
             results = [
                 None if i % 2 else _variants(target["repo_id"]) for i, target in enumerate(targets)
             ]
@@ -220,11 +208,10 @@ class MockApi:
         route.fulfill(status = 200, content_type = "application/json", body = json.dumps(payload))
 
 
-# One ModelRowMenu per row: the component whose re-renders stand for the row's.
 ROW = "ModelRowMenu"
-# Two passes over the 600 rows; re-rendering every row per quant answer would far exceed it.
+# Two passes over the 600 rows.
 SETTLE_BOUND = 1200
-# Rows that move must re-render (their option id carries the position): at most ~400 here.
+# Moved rows must re-render, since their option id carries the position.
 TYPING_BOUND = 1500
 
 
@@ -232,7 +219,7 @@ def take_counts(page) -> dict:
     counts = page.evaluate(
         "() => { const c = window.__renders; window.__renders = null; return c; }"
     )
-    # A reload mid-measure (vite re-optimizing dependencies) resets the counter to null.
+    # A mid-measure page reload resets the counter to null.
     assert counts is not None, "the page reloaded while it was being measured"
     return counts
 
@@ -243,7 +230,6 @@ def wait_quiet(
     quiet_ms: int = 1500,
     limit_ms: int = 60_000,
 ) -> None:
-    """Waits until no React commit has rendered a row (ROW) for `quiet_ms`."""
     page.evaluate(
         """([quiet, limit, row]) => new Promise((resolve) => {
           const start = performance.now();
@@ -262,7 +248,7 @@ def wait_quiet(
 
 
 def reload(page) -> None:
-    # Vite's own dependency reload can abort ours; the page still ends up loaded.
+    # Vite's dependency reload can abort ours; the page still loads.
     try:
         page.reload(timeout = 120_000)
     except PlaywrightError as error:
@@ -274,13 +260,11 @@ def reload(page) -> None:
 def open_on_device(page) -> None:
     tab = page.get_by_role("tab", name = "On Device").first
     trigger = page.locator('[data-tour="chat-model-selector"]').first
-    # A dependency-optimizing reload can close the picker between the two clicks: reopen once.
     for attempt in range(2):
-        # The trigger toggles: on a slow runner a second click closes a picker that did open.
+        # The trigger toggles: a second click would close an open picker.
         if trigger.get_attribute("aria-expanded") != "true":
             trigger.click()
         try:
-            # The tabs are icons; their names live in aria-label.
             tab.wait_for(timeout = 15_000)
             break
         except PlaywrightTimeoutError:
@@ -317,20 +301,19 @@ def main() -> int:
                 errors: list[str] = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
 
-                # Warm-up, so vite's dependency-optimizing reload cannot land mid-measurement.
+                # Warm up so vite's dependency-optimizing reload cannot land mid-measurement.
                 page.goto(f"{BASE}/chat", timeout = 120_000)
                 for attempt in range(4):
                     try:
                         page.get_by_text("Select model").first.wait_for(timeout = 30_000)
                         break
                     except Exception:
-                        # A first load can lose a lazy section to that reload; load it again.
                         if attempt == 3:
                             raise
                         reload(page)
                 open_on_device(page)
                 page.wait_for_timeout(3000)
-                # The page reads the quants ahead of the first open: held, so they all land on open rows.
+                # Hold quant reads so they all land on open rows.
                 api.hold_quants()
                 reload(page)
                 page.get_by_text("Select model").first.wait_for(timeout = 120_000)
@@ -346,7 +329,6 @@ def main() -> int:
                     "() => document.querySelectorAll('[data-model-picker-option]').length"
                 )
 
-                # A loaded runner can paint the last quant chips after the render counts go quiet.
                 chip_count = "() => (document.body.innerText.match(/\\bQ4_K_M\\b/g) || []).length"
                 with contextlib.suppress(PlaywrightTimeoutError):
                     page.wait_for_function(f"({chip_count})() >= {CACHED}", timeout = 30_000)
@@ -375,7 +357,6 @@ def main() -> int:
                         }
                     )
                 )
-                # Fails the run, not the bound, when nothing was there to measure.
                 assert rows >= 2 * LOCAL, f"only {rows} On Device rows rendered"
                 assert min(api.batched, api.single) >= GGUF_ROWS // 3, (
                     f"{api.batched} batched and {api.single} single quant answers for {GGUF_ROWS} "
@@ -384,7 +365,6 @@ def main() -> int:
                 assert chips >= CACHED, f"only {chips} GGUF rows show their sole quant"
                 assert 0 < matches < rows, f"the search left {matches} of {rows} rows"
 
-                # The rows still work: arrows move the active option and its marker, a menu opens.
                 options = page.locator("[data-model-picker-option]")
                 options.nth(0).focus()
                 page.keyboard.press("ArrowDown")
@@ -404,7 +384,7 @@ def main() -> int:
                 page.wait_for_timeout(300)
             finally:
                 browser.close()
-        # Endpoints this check does not mock answer 404, which the app reports and moves past.
+        # Unmocked endpoints answer 404.
         unexpected = [error for error in errors if "404" not in error]
         assert not unexpected, unexpected
         problems = []

@@ -1,6 +1,4 @@
-"""GPU-free test for the generate-kwarg gate in vision.py
-(_unsloth_generate_accepts_kwarg), covering both logits_to_keep injection and mm_token_type_ids
-stripping, AST-extracted so no unsloth/CUDA import is needed."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast, inspect, os
 
@@ -23,7 +21,6 @@ accepts = _load_helper()
 
 
 class PrepHasKwargs_ForwardHasKey:
-    # **kwargs on prepare unions forward params; key in forward -> ACCEPTED.
     def prepare_inputs_for_generation(self, input_ids, **kwargs): ...
     def forward(
         self,
@@ -34,7 +31,7 @@ class PrepHasKwargs_ForwardHasKey:
 
 
 class PrepNoKwargs_ForwardHasKey:
-    # no **kwargs -> forward not unioned; key only in forward -> REJECTED (gpt-oss shape).
+    # Without **kwargs, forward params are not unioned (gpt-oss shape).
     def prepare_inputs_for_generation(
         self,
         input_ids,
@@ -57,7 +54,6 @@ class PrepHasKeyDirectly:
 
 
 class NoPrepare:
-    # no prepare -> empty args, no union -> REJECTED.
     def forward(
         self,
         input_ids,
@@ -67,7 +63,6 @@ class NoPrepare:
 
 
 class VisionRejectsMM:
-    # Qwen3-VL shape: neither prepare nor forward names mm_token_type_ids -> REJECTED.
     def prepare_inputs_for_generation(
         self,
         input_ids,
@@ -127,12 +122,10 @@ def test_generate_kwarg_gate():
         assert got is expected, f"{name}: got {got}, expected {expected}"
 
 
-# transformers >= 5 injects logits_to_keep=1 only as a default, so popping unconditionally
-# turns an explicit 0 into 1. Strip only values the strict validator rejects.
+# transformers >= 5 defaults logits_to_keep=1, so always popping turns an explicit 0 into 1.
 
 
 def _filter_logits_kwargs(model, kwargs):
-    """The v5 branch of unsloth_base_fast_generate, as a testable function."""
     for key in ("logits_to_keep", "num_logits_to_keep"):
         if key in kwargs and not accepts(model, key):
             kwargs.pop(key, None)
@@ -141,7 +134,6 @@ def _filter_logits_kwargs(model, kwargs):
 
 def test_v5_preserves_a_supported_caller_value():
     model = PrepHasKwargs_ForwardHasKey()
-    # 0 means "all logits": rewriting it to 1 changes the output shape
     assert _filter_logits_kwargs(model, {"logits_to_keep": 0}) == {"logits_to_keep": 0}
     assert _filter_logits_kwargs(model, {"logits_to_keep": 5}) == {"logits_to_keep": 5}
 
@@ -167,7 +159,7 @@ def test_source_has_no_unconditional_pop():
 
 
 def test_the_v5_gate_uses_the_plain_release_sentinel():
-    # unsloth_zoo's Version() maps any suffix to ".1", so a "5.0.0.dev0" sentinel sorts above 5.0.0 final.
+    # unsloth_zoo's Version() sorts "5.0.0.dev0" above 5.0.0 final.
     src = open(VISION, encoding = "utf-8").read()
     assert 'Version(transformers_version) < Version("5.0.0")' in src
     assert 'Version("5.0.0.dev0")' not in src

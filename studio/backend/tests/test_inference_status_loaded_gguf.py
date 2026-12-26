@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The loaded-GGUF branch sits in a try that reports 500, so an undefined name shows only when run."""
-
 import asyncio
 import os
 
@@ -13,7 +11,7 @@ from models.inference import _InferenceRuntimeFields
 
 
 class _StatusBackend:
-    """Runtime fields come from the response model defaults, since a None fallback fails bool validation."""
+    """Runtime fields use model defaults, since a None fallback fails bool validation."""
 
     def __init__(
         self,
@@ -49,7 +47,7 @@ class _StatusBackend:
         self.n_moe_layers = 0
 
     def __getattr__(self, name):
-        # Not a MagicMock on purpose: a bool or int field must fail validation, not pass.
+        # Not a MagicMock: a bool or int field must fail validation.
         if name.startswith("__"):
             raise AttributeError(name)
         return None
@@ -57,7 +55,6 @@ class _StatusBackend:
 
 @pytest.fixture
 def status_route(monkeypatch):
-    """The handler with its filesystem and config lookups stubbed out."""
     monkeypatch.setattr(inference_route, "load_inference_config", lambda *a, **k: None)
     monkeypatch.setattr(
         inference_route, "resolve_effective_chat_template_override", lambda **k: None
@@ -102,7 +99,7 @@ def test_a_local_path_load_without_a_lease_is_still_local(status_route):
 
 
 def test_a_model_cached_behind_the_gguf_is_still_reported(status_route, monkeypatch):
-    # Loading a GGUF unloads only the active model; a cached Transformers model keeps its memory.
+    # Loading a GGUF unloads only the active model; cached Transformers models keep memory.
     monkeypatch.setattr(
         inference_route,
         "_peek_inference_backend",
@@ -130,7 +127,6 @@ def test_no_orchestrator_leaves_the_gguf_alone(status_route, monkeypatch):
 
 
 def test_the_users_chat_template_override_wins_over_the_runtime_projection(status_route):
-    # The field is on shared runtime fields; override it, not pass alongside (TypeError).
     backend = _StatusBackend("org/A-GGUF")
     backend.chat_template_override = "user-template"
     status = status_route(backend)
@@ -138,7 +134,7 @@ def test_the_users_chat_template_override_wins_over_the_runtime_projection(statu
 
 
 def test_an_auto_applied_chat_template_is_not_reported_as_the_users(status_route, monkeypatch):
-    # A bundled family template is not a user override; re-sending pins it on the next model.
+    # A bundled template is not a user override; re-sending pins it on the next model.
     monkeypatch.setattr(
         inference_route,
         "resolve_effective_chat_template_override",
@@ -168,8 +164,6 @@ def test_a_bundled_template_on_a_snapshot_path_load_is_not_reported_as_the_users
 
 
 def test_status_publishes_the_running_pass_through_arguments(status_route):
-    # A tab opened mid-run never saw the load; it learns the server's args only here,
-    # which a rollback after a failed switch needs.
     backend = _StatusBackend("org/A-GGUF")
     backend.requested_extra_args = ["--numa", "distribute"]
     status = status_route(backend)
@@ -177,7 +171,7 @@ def test_status_publishes_the_running_pass_through_arguments(status_route):
 
 
 def test_an_explicit_empty_list_is_not_a_missing_one(status_route):
-    # A model run with no extras must roll back with none, not the failed load's args.
+    # No extras must roll back as none, not the failed load's args.
     backend = _StatusBackend("org/A-GGUF")
     backend.requested_extra_args = []
     assert status_route(backend).requested_llama_extra_args == []

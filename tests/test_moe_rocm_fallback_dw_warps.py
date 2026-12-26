@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""ROCm MoE fallback and UNSLOTH_MOE_DISABLE_AUTOTUNE dW configs run at 4 warps; ROCm is simulated."""
+"""ROCm is simulated."""
 
 import importlib
 import sys
@@ -112,7 +112,6 @@ def test_rocm_disable_autotune_and_tuning_failure_use_4_dw_warps(ac, monkeypatch
 
 
 def test_rocm_tuned_and_cached_configs_keep_their_warps(ac, monkeypatch):
-    # Only the fallbacks change: a tuned or cached dW config keeps the warps it was tuned with.
     _rocm(ac, monkeypatch)
     from unsloth.kernels.moe.grouped_gemm.kernels.tuning import (
         KernelConfigBackward_dW,

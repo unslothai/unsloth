@@ -374,8 +374,7 @@ def test_tune_hooks_survive_a_whole_module_fullgraph_compile(fake, monkeypatch):
 
 
 def test_windows_and_linux_gfx1151_builds_each_get_their_own_table():
-    """Windows Studio ships torch 2.11.0+rocm7.14.0 (multi-arch index), Linux 2.11.0+rocm7.13.0 (gfx1151 index):
-    hipBLASLt differs, so each build reads only the table measured on it and never the other's solution ids."""
+    """Each OS build reads only its own measured table."""
     from pathlib import Path
 
     root = Path(rt.__file__).resolve().parent.joinpath("rocm_gemm_tables")
@@ -579,8 +578,7 @@ def test_only_the_linux_shipped_table_serves_training():
 
 
 def test_a_table_is_never_read_on_an_os_that_did_not_measure_it():
-    """The per-arch gfx1151 torch (hip713) also installs on Windows with the same validator strings as the Linux
-    build, but Windows hipBLASLt lacks the Linux solution ids: reading the Linux table crashed F.linear there."""
+    """Windows hipBLASLt lacks the Linux solution ids; reading that table crashed F.linear."""
     from pathlib import Path
 
     root = Path(rt.__file__).resolve().parent.joinpath("rocm_gemm_tables")

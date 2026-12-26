@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Map delta.reasoning to reasoning_content so Deep Research counts it, without duplicating the block."""
-
 from __future__ import annotations
 
 import asyncio
@@ -76,7 +74,6 @@ def _relay(body: str) -> list[str]:
 
 
 def _consume(lines: list[str]) -> dict:
-    """What Deep Research counts, and what the chat client would render."""
     seen = {"research_reasoning": "", "research_report": "", "rendered": "", "output": False}
     for line in lines:
         if not line.startswith("data: ") or line[6:].strip() in ("", "[DONE]"):
@@ -105,7 +102,6 @@ def _consume(lines: list[str]) -> dict:
 def test_thinking_is_rendered_exactly_once(shape):
     seen = _consume(_relay(SHAPES[shape]() + "".join(_chunk({"content": c}) for c in ANSWER)))
 
-    # doubling here is the thinking block printing every thought twice
     assert seen["rendered"] == "".join(THOUGHT)
     assert seen["research_report"] == "".join(ANSWER)
 
@@ -121,7 +117,7 @@ def test_a_reasoning_only_prefix_is_already_output(shape):
 
 
 def test_openrouter_text_details_stay_the_only_copy():
-    """Leave the alias alone when reasoning_details has the text; renaming it doubles the thinking."""
+    """Renaming the alias when reasoning_details has the text doubles the thinking."""
     seen = _consume(_relay(_openrouter()))
 
     assert seen["rendered"] == "".join(THOUGHT)

@@ -9,7 +9,6 @@ export type PdfWorker = {
   loaded: Set<{ destroy(): Promise<void> }>;
 };
 
-/** Own worker per viewer: unpdf's globalThis.pdfjsWorker is another PDF.js version, which PDF.js would adopt. */
 export function usePdfWorker(enabled: boolean): PdfWorker | null {
   const [state, setState] = useState<PdfWorker | null>(null);
   useEffect(() => {
@@ -25,7 +24,6 @@ export function usePdfWorker(enabled: boolean): PdfWorker | null {
     setState(next);
     return () => {
       setState(null);
-      // PDF.js frees a document's fonts only once the worker answers its Terminate.
       void Promise.allSettled(
         [...next.loaded].map((doc) => doc.destroy()),
       ).then(() => {

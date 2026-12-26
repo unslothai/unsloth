@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Simulate a virgin developer machine on a hosted runner.
-#   mask   Make the toolchain truly absent (scrubbed PATH, --remove moves it aside); no failing
-#          shims, since `command -v` would still find them.
-#   trace  Wrap tools to log each call then exec the real binary.
-# Writes exports to $CLEAN_ENV_FILE (default ./clean-machine.env) for `source`.
-# Usage: bash .github/scripts/clean-machine-env.sh mask [--remove] | trace
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -34,14 +28,13 @@ mkdir -p "$BIN"
 printf '#!/usr/bin/env bash\n# Undo clean-machine-env.sh --remove. Safe to run twice.\nset -uo pipefail\n' > "$RESTORE"
 chmod +x "$RESTORE"
 
-# cctools are included because their /usr/bin shims can trigger the developer-tools dialog.
+# cctools /usr/bin shims can open the developer-tools dialog.
 TOOLS="xcode-select xcrun clang clang++ cc c++ gcc g++ git cmake make brew ninja cargo rustc
 install_name_tool lipo otool objdump vtool strip nm"
 
 note() { echo "[clean-machine] $*"; }
 
-# PATH scrubbing only hides tools (uv and framework lookups still find them), so move them aside.
-# The restore line is guarded: the install may recreate the path, and a bare mv would bury the original in it.
+# Restore is guarded: a bare mv would bury the original in a path the install recreated.
 mask_aside() {
   local src="$1" dst="${2:-$1.masked}" as=""
   [ -e "$src" ] || return 0
@@ -54,8 +47,6 @@ mask_aside() {
   fi
 }
 
-# ── PATH scrub ────────────────────────────────────────────────────────────────
-# Keep only OS-default system dirs.
 scrub_path() {
   local keep out=""
   if [ "$OS" = "Darwin" ]; then
@@ -70,18 +61,16 @@ scrub_path() {
   echo "$out"
 }
 
-# ── mask ──────────────────────────────────────────────────────────────────────
 if [ "$MODE" = "mask" ]; then
   NEWPATH="$(scrub_path)"
   if [ "$OS" = "Darwin" ]; then
-    # Never run /usr/bin/install_name_tool on a CLT-free Mac: it opens the GUI prompt.
-    # install.sh's more local uv guard must win over this sentinel.
+    # Sentinel shadows install_name_tool (GUI prompt on CLT-free Mac); install.sh's local uv guard must still win.
     bash "$INSTALL_NAME_TOOL_HELPER" write sentinel "$BIN/install_name_tool"
     NEWPATH="$BIN:$NEWPATH"
   fi
   {
     echo "export PATH='$NEWPATH'"
-    # Unset, not faked: `xcode-select -p` prints DEVELOPER_DIR verbatim with exit 0 even if missing.
+    # Unset, not faked: `xcode-select -p` prints even a missing DEVELOPER_DIR with exit 0.
     echo "unset DEVELOPER_DIR || true"
     echo "unset SDKROOT CC CXX CFLAGS CXXFLAGS LDFLAGS CMAKE_GENERATOR CMAKE_PREFIX_PATH || true"
     echo "export HOMEBREW_NO_AUTO_UPDATE=1"
@@ -91,7 +80,7 @@ if [ "$MODE" = "mask" ]; then
   } >> "$ENV_FILE"
 
   if [ "$REMOVE" = "1" ] && [ "$OS" = "Darwin" ]; then
-    # Original selection is re-selected LAST in restore.sh, after the directories it names are back.
+    # restore.sh must re-select the original developer dir LAST, after the directories it names are back.
     _orig_dev=""
     if [ -e /var/db/xcode_select_link ]; then
       _orig_dev="$(xcode-select -p 2>/dev/null || true)"
@@ -110,7 +99,7 @@ if [ "$MODE" = "mask" ]; then
         note "WARN could not move CommandLineTools"
       fi
     fi
-    # Xcode.app too, or `xcode-select -p` still succeeds via the image's Xcode bundle.
+    # Xcode.app too, or `xcode-select -p` still succeeds.
     for app in /Applications/Xcode*.app; do
       [ -d "$app" ] || continue
       if sudo mv "$app" "${app}.masked" 2>/dev/null; then
@@ -123,8 +112,7 @@ if [ "$MODE" = "mask" ]; then
     if [ -n "$_orig_dev" ]; then
       echo "sudo xcode-select --switch '$_orig_dev' 2>/dev/null || true" >> "$RESTORE"
     fi
-    # /usr/local exists but is empty on a fresh Mac, so empty it rather than remove it.
-    # Must run before the Homebrew block so /usr/local/Homebrew is stashed once.
+    # Run before the Homebrew block so /usr/local/Homebrew is stashed once.
     if [ -d /usr/local ]; then
       STASH="$WORK/usr-local"
       mkdir -p "$STASH"
@@ -140,7 +128,6 @@ if [ "$MODE" = "mask" ]; then
         fi
       done
     fi
-    # uv probes well-known interpreter locations that a PATH scrub cannot hide.
     mask_aside "${AGENT_TOOLSDIRECTORY:-$HOME/hostedtoolcache}"
     mask_aside /Library/Frameworks/Python.framework
     for d in .cargo .rustup .nvm .rbenv .pyenv .local .cache \
@@ -160,9 +147,7 @@ if [ "$MODE" = "mask" ]; then
   fi
 
   if [ "$REMOVE" = "1" ] && [ "$OS" = "Linux" ]; then
-    # Versioned siblings like gcc-11 survive; installs invoke the unsuffixed names.
     for tool in $TOOLS; do
-      # Repeated: the same name can exist in several PATH dirs.
       for _ in 1 2 3 4; do
         real="$(command -v "$tool" 2>/dev/null || true)"
         [ -n "$real" ] && [ -e "$real" ] || break
@@ -178,16 +163,14 @@ if [ "$MODE" = "mask" ]; then
   fi
 fi
 
-# ── trace ─────────────────────────────────────────────────────────────────────
 if [ "$MODE" = "trace" ]; then
   for tool in $TOOLS; do
     real="$(command -v "$tool" 2>/dev/null || true)"
     [ -n "$real" ] || continue
-    # install_name_tool argv is hex-encoded so the assertion can require exact argument boundaries.
     if [ "$tool" = "install_name_tool" ]; then
       bash "$INSTALL_NAME_TOOL_HELPER" write passthrough "$BIN/$tool" "$real"
     else
-      # git records its cwd: notools must see that `submodule update` ran inside uv's checkout.
+      # git logs cwd so notools sees `submodule update` ran inside uv's checkout.
       cwd_line=""
       [ "$tool" = "git" ] && cwd_line="printf '%s\t%s\n' \"\$PWD\" \"\$*\" >> '$TRACE.git-cwd'"
       cat > "$BIN/$tool" <<WRAP

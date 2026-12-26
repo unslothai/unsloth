@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A thought the window cut off: the model writes down where it is and goes on. Nothing forces it shut."""
-
 import json
 import sys
 from pathlib import Path
@@ -43,7 +41,6 @@ class _Refused:
 
 @pytest.fixture
 def ask(monkeypatch, tmp_path):
-    """Runs a request with scripted replies: its payloads, its events, and the text a reader ends with."""
     monkeypatch.setattr(llama_cpp.LlamaCppBackend, "_resumes_thoughts", True, raising = False)
     monkeypatch.setattr(llama_cpp.LlamaCppBackend, "_thought_close", lambda _self: "\n</think>\n\n")
     monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda thread, *_a, **_k: bool(thread))
@@ -89,7 +86,6 @@ def _cut(
     steps = 220,
     tokens = None,
 ):
-    """A thought cut by the window, and the notes the model then writes of it."""
     usage = _usage(tokens or len(_thought(name, steps)) // 4)
     written = [_sse({"content": f"In part {name} "}), _sse({"content": "seven is the step."})]
     return [
@@ -119,7 +115,6 @@ def _told(
 
 
 def _replies(payloads):
-    """The requests for a reply, and those for notes."""
     asked = [p for p in payloads if "The context is almost full" in str(p["messages"][-1])]
     return [p for p in payloads if p not in asked], asked
 
@@ -129,7 +124,6 @@ def _goes_on(
     name,
     steps = 220,
 ):
-    """The last part of the thought that stands in a request that goes on after ``name``."""
     note, go_on = payload["messages"][-2:]
     assert [note["role"], go_on["role"]] == ["assistant", "user"]
     assert "continue_final_message" not in payload and "add_generation_prompt" not in payload
@@ -215,7 +209,7 @@ def test_a_thought_without_end_is_closed_once_for_the_answer(ask, path, window):
     replies, asked = _replies(payloads)
     budgets = [payload.get("thinking_budget_tokens") for payload in replies]
     assert budgets[-1] and not any(budgets[:-1])
-    # A small window gets as much thought as a larger one spends in the usual two continuations.
+    # Small windows still get at least two continuations.
     assert len(asked) == max(2, -(-llama_cpp._CUT_REPLY_TOKENS // (tokens + 9)))
     assert events[-1]["finish_reason"] == "length"
     assert events[-1]["usage"]["completion_tokens"] == tokens * len(replies) + 9 * len(asked)
@@ -227,7 +221,6 @@ def test_a_thought_that_repeats_itself_is_not_taken_up_again(ask, path):
     loop = [_sse({"reasoning_content": line * 300}), _finish("length"), _usage(3000), _done()]
     payloads, _, text = ask(path, [loop, _ANSWER])
     assert not _replies(payloads)[1] and len(json.dumps(payloads[-1]["messages"])) < 1500
-    # With tools it starts afresh from a short note.
     assert len(payloads) == 1 + (path != "plain") and text.endswith("Finished.") == (
         path != "plain"
     )
@@ -244,7 +237,6 @@ def test_older_turns_make_room_for_it(ask, path):
     payloads, events, text = ask(path, [*_cuts(3, 700), _ANSWER], messages = messages)
     replies, _ = _replies(payloads)
     assert len(replies) == 4 and text.endswith("Finished.")
-    # In the tool loop by a compaction the chat is told of, so what went is archived.
     seen = any(isinstance(event, dict) and event["type"] == "context_truncated" for event in events)
     assert seen or path != "loop"
     for payload in replies[1:]:
@@ -260,7 +252,7 @@ def test_older_turns_make_room_for_it(ask, path):
 
 @_SAVED
 def test_only_what_is_in_the_way_makes_room_on_the_final_pass(ask, thread):
-    """No compaction follows there that would note what the calls had returned."""
+    """No later compaction follows to note what the calls returned."""
     function = {"name": "terminal", "arguments": '{"command":"cat a"}'}
     ran = [
         {
@@ -274,7 +266,7 @@ def test_only_what_is_in_the_way_makes_room_on_the_final_pass(ask, thread):
     before = [_QUESTION, {"role": "assistant", "content": "so " * 1650}, go_on, *ran]
     streams = [*_cut("one", 60), *_cut("two", 170), _ANSWER]
     payloads, _, _ = ask("final", streams, messages = before, thread_id = thread)
-    # What went at the first cut stays away: at the second it would take the result with it.
+    # What went at the first cut stays away; at the second it would take its result.
     for payload in (payloads[2], payloads[4]):
         assert [message["role"] for message in payload["messages"]] == [
             *("user", "assistant", "tool", "assistant", "user")
@@ -520,7 +512,7 @@ def test_a_recall_leaves_the_room_and_the_archive_holds_no_request_of_studio(mon
     ]
     streams = [*_cuts(2, 700), *map(_call, range(5)), *_cuts(2, 700), _call(9), _ANSWER]
     ask("loop", streams, thread_id = "t", messages = [*turns * 6, _QUESTION])
-    # Right after two replies of 700 tokens the recall leaves room for as much again.
+    # Leaves room for as much again as two 700-token replies.
     assert all(4096 - used - room > 1400 for used, room in (budgets[0], budgets[-1]))
     assert archived and not any(map(context_window.goes_on_from_notes, archived))
 
@@ -563,7 +555,6 @@ def test_the_newest_exchange_alone_over_the_line_still_drops_the_older_ones():
     )
     assert report["fits"] and report["prompt_tokens_after"] < report["prompt_tokens_before"]
     assert fitted[-1] is messages[-1] and _count(fitted) < _count(messages) - 200
-    # The record still names them.
     assert "step 0" in json.dumps(fitted)
 
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Only a real dispatch loads command modules lazily; help, version (Desktop's probe) and library imports stay eager."""
-
 from __future__ import annotations
 
 import json
@@ -50,7 +48,6 @@ def _run_console_script(
             "sys.meta_path.insert(0, _Broken())\n"
         )
     if stop_studio_run:
-        # Stop `studio run` at the first statement of its body, before any server work.
         stop = (
             "import unsloth_cli.commands.studio as _s\n"
             "def _stop(*a, **k):\n"
@@ -74,7 +71,7 @@ def _run_console_script(
         [sys.executable, "-c", probe],
         capture_output = True,
         text = True,
-        # The CLI writes UTF-8 on Windows (rich box drawing in help); the locale codec is cp1252 there.
+        # The CLI writes UTF-8 on Windows, but the locale codec there is cp1252.
         encoding = "utf-8",
         errors = "replace",
         cwd = str(_REPO_ROOT),
@@ -164,7 +161,6 @@ def test_a_named_command_loads_only_its_module():
     assert "unsloth_cli.commands.start" not in loaded
 
 
-# What `unsloth -h` listed when every command module was imported up front.
 EAGER_ORDER = [
     "train",
     "inference",
@@ -184,7 +180,7 @@ EAGER_ORDER = [
 
 
 def test_every_registered_command_has_a_fixed_position(lazy_group):
-    """typer lists commands before sub-apps; a new one must be placed in _COMMAND_ORDER."""
+    """typer lists commands before sub-apps; place new ones in _COMMAND_ORDER."""
     group = lazy_group
     names = list(group.commands)
     assert names == EAGER_ORDER
