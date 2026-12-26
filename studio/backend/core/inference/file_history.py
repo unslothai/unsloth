@@ -386,8 +386,7 @@ class FileHistory:
         budget: Optional[list] = None,
         rewritten: Optional[dict] = None,
     ) -> dict:
-        """rel -> (old, new); complete says whether a name missing from snap is really gone;
-        rewritten collects the files written again with the content they had."""
+        """rel -> (old, new); complete says whether a name missing from snap is really gone."""
         state = self._load_state(workdir)
         if paths is None and complete:
             # edit_file records files no walk lists, such as .github/workflows/ci.yml.
@@ -633,7 +632,6 @@ class FileHistory:
             return checkpoint
 
     def note_written(self, chat_id, workdir, turn_id, rels, snap, complete) -> None:
-        """Files a tool without the hooks above wrote: they are this chat's, and a rewind leaves them."""
         workdir = os.path.realpath(workdir)
 
         def body():
@@ -1116,7 +1114,6 @@ class FileHistory:
             " WHERE c.id=? AND 'absent' IN (fv.before_kind, fv.after_kind)",
             (checkpoint,),
         )
-        # And a side of a Compare, that it wrote the file at all.
         for table, blob, wrote in (
             ("file_versions", "after_blob", "v.after_kind<>'absent'"),
             ("rewrites", "blob", "1"),

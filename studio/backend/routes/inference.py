@@ -43892,7 +43892,6 @@ def _chat_file_version(
     sandbox_dir, path = _contained_sandbox_path(session_id, filename)
     rel = os.path.relpath(path, sandbox_dir).replace(os.sep, "/")
     try:
-        # Gone from the project's earlier folder it was written in, a file resolves to the current one.
         version_of = file_history.store().version_of
         named = os.path.realpath(recorded_workdir(session_id) or sandbox_dir)
         kept, changed = version_of(chat, named, rel, path)
