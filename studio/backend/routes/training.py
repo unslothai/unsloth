@@ -4928,10 +4928,12 @@ async def start_diffusion_training(
                 target_steps = await asyncio.to_thread(
                     _diffusion_resume_target_steps, normalized_cfg, pairs
                 )
+                # The fingerprint reads parts of every file of the dataset.
+                fingerprint = await asyncio.to_thread(dataset_fingerprint, pairs)
                 await asyncio.to_thread(
                     _preflight_diffusion_resume,
                     config,
-                    resume_identity.with_dataset(dataset_fingerprint(pairs)),
+                    resume_identity.with_dataset(fingerprint),
                     target_steps,
                 )
             except ResumeError as e:
@@ -4971,7 +4973,8 @@ async def stop_diffusion_training(
     from core.training.diffusion_training_service import get_diffusion_training_service
 
     save = body.save if body is not None else True
-    stopped = get_diffusion_training_service().stop(save = save)
+    # Offloaded: while the base model loads, stop waits seconds for the child to end.
+    stopped = await asyncio.to_thread(get_diffusion_training_service().stop, save = save)
     return {"status": "stopping" if stopped else "idle"}
 
 
@@ -4980,7 +4983,8 @@ async def diffusion_training_status(current_subject: str = Depends(get_current_s
     """Poll the current diffusion training job's status/progress (JSON)."""
     from core.training.diffusion_training_service import get_diffusion_training_service
 
-    snap = get_diffusion_training_service().status()
+    # Offloaded: a stop in progress holds the lock that status takes.
+    snap = await asyncio.to_thread(get_diffusion_training_service().status)
     metric_history = DiffusionMetricHistory(
         steps = snap.pop("metric_steps", []),
         loss = snap.pop("metric_loss", []),

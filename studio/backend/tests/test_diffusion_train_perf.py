@@ -296,6 +296,38 @@ def test_route_stop_save_body(client):
     assert client._fake.stopped_with_save is True
 
 
+def test_a_stop_that_waits_for_the_child_does_not_hold_up_other_requests(monkeypatch):
+    import asyncio
+    import threading
+
+    import routes.training as tr
+
+    service = DiffusionTrainingService(ctx = object(), target = lambda **_: None)
+    stopping, child_ended = threading.Event(), threading.Event()
+
+    def stop(save = True):
+        with service._lock:
+            stopping.set()
+            return child_ended.wait(20)
+
+    monkeypatch.setattr(service, "stop", stop)
+    monkeypatch.setattr(
+        "core.training.diffusion_training_service.get_diffusion_training_service", lambda: service
+    )
+
+    async def run():
+        stopped = asyncio.create_task(tr.stop_diffusion_training(None, current_subject = "u"))
+        while not stopping.is_set():
+            await asyncio.sleep(0.01)
+        status = asyncio.create_task(tr.diffusion_training_status(current_subject = "u"))
+        await asyncio.sleep(0.05)
+        served_meanwhile = not child_ended.is_set() and not status.done() and not stopped.done()
+        child_ended.set()
+        return served_meanwhile, await stopped, (await status).status
+
+    assert asyncio.run(run()) == (True, {"status": "stopping"}, "idle")
+
+
 def test_request_models_new_fields():
     req = DiffusionTrainingStartRequest(base_model = "b", data_dir = "d", output_dir = "o")
     assert req.cache_latents is True

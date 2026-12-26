@@ -31170,7 +31170,14 @@ async def stt_status(
     transformers_downloaded, mtmd_downloaded, gguf_downloaded = await asyncio.to_thread(
         downloaded_ids
     )
-    whisper_cpp_problem = _whisper_cpp_problem()
+    # Offloaded: the first of these checks imports PyAV.
+    whisper_cpp_problem, mtmd_available, audiocpp_available = await asyncio.to_thread(
+        lambda: (
+            _whisper_cpp_problem(),
+            stt_mtmd_sidecar.is_available(),
+            stt_audiocpp_sidecar.is_available(),
+        )
+    )
     response = JSONResponse(
         content = {
             "available": transformers_available,
@@ -31194,7 +31201,7 @@ async def stt_status(
             },
             # llama.cpp (mtmd) engine: non-Whisper ASR models.
             "mtmd": {
-                "available": stt_mtmd_sidecar.is_available(),
+                "available": mtmd_available,
                 "loaded_model": mtmd.loaded_model,
                 "loading": mtmd.is_loading(),
                 "device": mtmd.device,
@@ -31219,7 +31226,7 @@ async def stt_status(
             },
             # models: recommended list plus downloads; downloaded_models: found by GGUF header in the HF cache.
             "audiocpp": {
-                "available": stt_audiocpp_sidecar.is_available(),
+                "available": audiocpp_available,
                 "loaded_model": audiocpp.loaded_model,
                 "loaded_variant": audiocpp.loaded_variant,
                 "loading": audiocpp.is_loading(),
