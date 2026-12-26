@@ -9,6 +9,7 @@ import type {
 } from "../api/keyless-api-access.ts";
 import { isLoopbackHost, normalizeHost } from "./agent-command.ts";
 
+// Mirrors _PRIVATE_LAN_NETWORKS in lan_access_settings.py.
 export function isPrivateLanHost(hostname: string): boolean {
   const host = normalizeHost(hostname).toLowerCase();
   const ipv4 = host.split(".").map(Number);

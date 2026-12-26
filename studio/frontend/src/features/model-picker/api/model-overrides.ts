@@ -116,6 +116,7 @@ export function modelOverrideKey(
   return ggufVariant ? `${modelId}:${ggufVariant}` : modelId;
 }
 
+// Mirrors _fold_case_insensitive_path in openai_auto_switch_settings.py.
 const WINDOWS_DRIVE_PATH = /^[a-zA-Z]:[\\/]/;
 const WSL_DRIVE_PATH = /^\/mnt\/[a-zA-Z](\/|$)/;
 

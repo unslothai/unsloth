@@ -118,6 +118,7 @@ function inHiddenPath(file: File): boolean {
   return relative ? relative.split("/").slice(1).some(isHidden) : false;
 }
 
+// Mirrors _shares_sidecar in routes/training.py.
 function sharesSidecar(other: string, name: string): boolean {
   const otherExt = extensionOf(other);
   if (other === name || !DATASET_MEDIA_EXTS.includes(otherExt)) return false;

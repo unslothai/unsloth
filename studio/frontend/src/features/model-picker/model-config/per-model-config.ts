@@ -155,6 +155,7 @@ export const N_PARALLEL_MAX = 64;
 export const VRAM_BUDGET_PERCENT_MIN = 10;
 export const VRAM_BUDGET_PERCENT_MAX = 100;
 export const VRAM_BUDGET_PERCENT_DEFAULT = 97;
+// Matches VRAM_FRACTION_DECIMALS = 3.
 export const VRAM_BUDGET_PERCENT_STEP = 0.1;
 
 export function vramFractionToPercent(fraction: number): number {

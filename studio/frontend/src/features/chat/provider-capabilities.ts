@@ -544,6 +544,7 @@ const OPENAI_CODE_EXECUTION_MODEL_PREFIXES = [
   "gpt-5.5",
 ] as const;
 
+// Mirrors _is_openai_family_cloud: shell and image tools 400 on custom compat backends.
 function isAzureOpenAICloudHost(host: string): boolean {
   return (
     host.endsWith(".openai.azure.com") ||
@@ -669,6 +670,7 @@ export function providerSupportsBuiltinImageGeneration(
   return false;
 }
 
+// Mirrors is_image_picker_model in external_provider.py.
 function isGeminiImageModel(modelId: string): boolean {
   const m = modelId.toLowerCase();
   return m.includes("-image") || m.includes("nano-banana");

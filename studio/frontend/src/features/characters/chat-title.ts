@@ -5,6 +5,7 @@
 import { getStoredChatThread, updateStoredChatThread } from "@/features/chat/utils/chat-history-storage";
 import type { Character, ChatScene } from "./types";
 
+// Mirrors chat_title in core/characters/chats.py.
 export function castTitle(names: readonly string[]): string {
   if (names.length === 0) return "Character chat";
   if (names.length === 1) return names[0];

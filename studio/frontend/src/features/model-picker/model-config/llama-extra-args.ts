@@ -96,6 +96,7 @@ export function windowsCommandLength(tokens: readonly string[]): number {
   return result.join("").length;
 }
 
+// Mirrors _value_is_attached in llama_server_args.py.
 function valueIsAttached(token: string, flag: string): boolean {
   const raw = token.trim();
   if (raw.includes("=")) {
@@ -115,7 +116,7 @@ function takesNextToken(
   return next !== undefined && extraArgFlagName(next) === null;
 }
 
-/** A flag never outlives its value: an orphan reads as the model path. */
+/** Mirrors drop_managed_flags: a flag never outlives its value, as an orphan reads as the model path. */
 export function sanitizeStoredExtraArgs(
   tokens: readonly string[],
   managed: ReadonlySet<string>,
@@ -348,7 +349,7 @@ const SETTING_DEFAULTS: Partial<PerModelConfig> = {
   reasoningBudgetMessage: "",
 };
 
-/** A context flag equal to the setting stays: it opts out of the memory fit. */
+/** Mirrors strip_args_shadowed_by; a context flag equal to the setting stays, as it opts out of the memory fit. */
 export function dropShadowedExtraArgs(
   tokens: readonly string[],
   config: PerModelConfig,
@@ -466,6 +467,7 @@ export function formatExtraArgs(
     .join(" ");
 }
 
+// Mirrors _flag_name in llama_server_args.py.
 export function extraArgFlagName(token: string): string | null {
   const trimmed = token.trim();
   if (!trimmed.startsWith("-") || trimmed === "-" || trimmed === "--") {
@@ -621,6 +623,7 @@ const NO_RAM_RESERVE_STRIPPED_FLAGS: Record<string, TranslationKey> = {
   "-ndio": "modelConfigPage.extraArgs.diag.noRamReserveSetting",
 };
 
+// Mirrors parse_ctx_override / parse_gpu_layers_override.
 const INTEGER_VALUE_MINIMUM: Record<string, number> = {
   "--ctx-size": 0,
   "-c": 0,
@@ -811,6 +814,7 @@ export function diagnoseExtraArgs(
   const out: ExtraArgsDiagnostic[] = [];
   const { tokens, unterminatedQuote, quotedIndices, droppedBackslashIndices } =
     parseExtraArgs(input);
+  // Mirrors _should_strip_tensor_split.
   const nglOverride = lastGpuLayersValue(tokens);
   const resolvedGpuLayers = nglOverride ?? context.gpuLayers ?? -1;
   const reserializesSplit = manualGpuMemory && resolvedGpuLayers >= 0;

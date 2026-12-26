@@ -15,6 +15,7 @@ const PREPARATION_PHASES = new Set<TrainingPhase>([
   "configuring",
 ]);
 
+// Mirrors core/training/startup_progress.py.
 export function hasTrainingLoopStarted(message: string): boolean {
   return /^(?:starting training loop|running first training step|first training step finished|training in progress)\b/i.test(message.trim());
 }

@@ -32,6 +32,7 @@ function isDefaultLocalHost(host: string): boolean {
   return host === "127.0.0.1";
 }
 
+// Mirrors is_loopback_url in unsloth_cli/_inference.py.
 export function isLoopbackHost(host: string): boolean {
   if (host === "localhost" || host === "::1") return true;
   const octets = host.split(".");

@@ -55,6 +55,7 @@ export function classifyGgufFit(
     budgetFraction <= 1
       ? budgetFraction
       : DEFAULT_VRAM_BUDGET_FRACTION;
+  // Mirrors _vram_usable_mib and _select_gpus in llama_cpp.py.
   const cards =
     typeof gpuCount === "number" && Number.isFinite(gpuCount) && gpuCount >= 1
       ? Math.floor(gpuCount)

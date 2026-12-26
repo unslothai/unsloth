@@ -18,6 +18,7 @@ import {
   isAudioCppFolderId,
 } from "./audio-cpp-catalog.ts";
 
+/** Mirrors the backend's model_runtime_problem. */
 export function audioCppRuntimeProblem(
   id: string | null | undefined,
   runtime: AudioCppRuntimeStatus | null | undefined,
