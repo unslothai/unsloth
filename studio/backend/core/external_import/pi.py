@@ -15,6 +15,7 @@ from core.external_import import (
     SourceProject,
     Transcript,
     clean_text,
+    fenced,
     file_stamp,
     file_times_ms,
     folder_projects,
@@ -129,7 +130,7 @@ def _result(message: dict) -> str | dict:
 def _bash_parts(message: dict) -> list[dict]:
     text = f"Ran `{message.get('command') or ''}`\n"
     output = message.get("output")
-    text += f"```\n{output}\n```" if output else "(no output)"
+    text += fenced(str(output)) if output else "(no output)"
     if message.get("cancelled"):
         text += "\n\n(command cancelled)"
     elif message.get("exitCode") not in (None, 0):
