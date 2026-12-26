@@ -79,8 +79,75 @@ def test_the_factors_of_every_expert_have_the_names_of_the_checkpoint(tmp_path, 
         torch.testing.assert_close(product, change, rtol = 1e-3, atol = 1e-5)
 
 
-def test_a_stack_without_a_known_order_is_left_out(tmp_path, monkeypatch):
-    monkeypatch.setattr(survival, "_expert_projections", lambda model, stack: None)
+OTHERS = {  # model type: (its config, whether the stacks hold their transposed weights)
+    "gemma4_text": (
+        dict(
+            num_experts = 4,
+            num_experts_per_tok = 2,
+            enable_moe_block = True,
+            hidden_size_per_layer_input = 0,
+        ),
+        False,
+    ),
+    "qwen4_moe_text": (dict(num_experts = 4, num_experts_per_tok = 2), False),
+    "qwen4_exp_text": (dict(num_experts = 4, num_experts_per_tok = 2), False),
+    "mixtral": (dict(num_local_experts = 4, num_experts_per_tok = 2, intermediate_size = 32), False),
+    "gpt_oss": (dict(num_local_experts = 4, num_experts_per_tok = 2, intermediate_size = 32), True),
+}
+
+
+@pytest.mark.parametrize("kind", list(OTHERS))
+def test_the_factors_fit_the_weights_llm_compressor_splits_a_stack_into(tmp_path, kind):
+    """It cuts the stack in halves named `gate_proj` and `up_proj` for every model, also where the checkpoint has other
+    names, and transposes the stacks that hold their weights that way."""
+    options, transposed = OTHERS[kind]
+    module = kind.removesuffix("_text")
+    modeling = pytest.importorskip(f"transformers.models.{module}.modeling_{module}")
+    cls = next(
+        value
+        for name, value in vars(modeling).items()
+        if name.endswith("Experts")
+        and isinstance(value, type)
+        and value.__module__ == modeling.__name__
+    )
+    experts = cls(transformers.AutoConfig.for_model(kind, **(SIZES | options)))
+    if not hasattr(experts, "gate_up_proj"):
+        pytest.skip(f"this transformers has other stacks for {kind}")
+    torch.manual_seed(0)
+    for param in experts.parameters():
+        param.data.normal_(0, 0.02)
+    model = torch.nn.Module()
+    model.experts, model.q_proj = experts, torch.nn.Linear(8, 8)
+    before = {name: param.data.clone() for name, param in experts.named_parameters()}
+    config = peft.LoraConfig(
+        r = 4,
+        lora_alpha = 12,
+        target_modules = ["q_proj"],
+        target_parameters = ["experts.gate_up_proj", "experts.down_proj"],
+        init_lora_weights = False,
+    )
+    model = peft.get_peft_model(model, config)
+    path = str(tmp_path / "lora.safetensors")
+    survival.write_lora_factors(model, path)
+    factors = safetensors.load_file(path)
+    merged = model.merge_and_unload().experts
+    change = {
+        name: getattr(merged, name).data - before[name] for name in ("gate_up_proj", "down_proj")
+    }
+    for e in range(4):
+        both, down = (change[name][e] for name in ("gate_up_proj", "down_proj"))
+        if transposed:
+            both, down = both.T, down.T
+        gate, up = both.chunk(2)
+        for name, want in (("gate_proj", gate), ("up_proj", up), ("down_proj", down)):
+            got = factors[f"experts.{e}.{name}.lora_B"] @ factors[f"experts.{e}.{name}.lora_A"]
+            torch.testing.assert_close(got, want, rtol = 1e-3, atol = 1e-5)
+    assert len(factors) == 2 * (1 + 4 * 3)
+
+
+def test_a_stack_of_unknown_layout_is_left_out(tmp_path, monkeypatch):
+    packed = pytest.importorskip("unsloth_zoo.packed_experts")
+    monkeypatch.setattr(packed, "stack_rows_are_transposed", lambda *args: None)
     config = peft.LoraConfig(
         r = 4,
         target_modules = ["q_proj"],
