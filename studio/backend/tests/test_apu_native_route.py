@@ -32,7 +32,8 @@ Z_Q8 = (Z[0], "z-image-turbo-Q8_0.gguf", 6890)
 KLEIN3 = ("unsloth/flux-3-image-klein-GGUF", "flux-3-image-klein-Q4_K_M.gguf", 3497)
 QWEN = ("unsloth/Qwen-Image-2512-GGUF", "qwen-image-2512-Q4_K_M.gguf", 12683)
 QWEN21 = ("unsloth/Qwen-Image-2.1-GGUF", "qwen-image-2.1-Q4_K_M.gguf", 4005)
-PICKS = (QWEN21, KLEIN, KLEIN_BF16, Z, Z_Q8, KLEIN3, QWEN)
+QWEN_Q8 = (QWEN[0], "qwen-image-2512-Q8_0.gguf", 20750)
+PICKS = (QWEN21, KLEIN, KLEIN_BF16, Z, Z_Q8, KLEIN3, QWEN, QWEN_Q8)
 
 
 @pytest.fixture
@@ -141,7 +142,7 @@ def test_the_page_learns_which_files_load(ryzen):
     linux = largest_gguf_gib()
     ryzen(16, windows = True)
     windows = largest_gguf_gib()
-    for repo, name, mib in PICKS[:-1]:
+    for repo, name, mib in PICKS[:-2]:
         if repo.lower() not in linux:
             continue
         for limits, on_windows in ((linux, False), (windows, True)):
@@ -210,6 +211,7 @@ def engine_host(monkeypatch, tmp_path):
     monkeypatch.setattr(sd_cpp_args, "sd_cpp_vae_tile_size_in_pixels", lambda _binary: True)
     monkeypatch.setattr(sd_cpp_backend, "binary_accelerator", lambda _binary: "vulkan")
     monkeypatch.setattr(diffusion_small_host, "host_commit_mib", lambda: None)
+    monkeypatch.setattr(dm, "_apu_dedicated_mib", 0)
     sizes = {"diffusion_model": 2484, "llm": 7678, "vae": 160}
     monkeypatch.setattr(sd_cpp_multigpu, "file_mib", lambda path: sizes.get(path, 0))
 
@@ -320,3 +322,36 @@ def test_16_gb_windows_pcs_take_the_vulkan_build_with_the_hip_sdk_too(
     monkeypatch.setattr(sd_cpp_backend, "sd_cpp_vulkan_fallback_enabled", lambda: True)
     monkeypatch.setattr(sd_cpp_backend, "accelerator_runtime_failed", lambda *_a, **_k: False)
     assert sd_cpp_backend.preferred_accelerator("rocm") == build
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_a_pc_that_gives_the_gpu_most_of_its_memory_keeps_pytorch(ryzen, monkeypatch, windows):
+    # 128 GB with 96 GB set aside for the GPU: the system sees 32.
+    ryzen(32, pool = 96, windows = windows)
+    monkeypatch.setattr(dm, "_apu_dedicated_mib", 96 * 1024)
+    for pick in (QWEN, QWEN_Q8, KLEIN_BF16):
+        assert _outgrows(pick) is False, pick[1]
+
+
+def test_memory_set_aside_for_the_gpu_holds_a_native_load(engine_host, monkeypatch):
+    assert engine_host(12000, gpu_mib = 90000) != ()
+    monkeypatch.setattr(dm, "_apu_dedicated_mib", 96 * 1024)
+    assert engine_host(12000, gpu_mib = 90000) == ()
+    # Another model fills it.
+    assert engine_host(12000, gpu_mib = 2000) != ()
+
+
+@pytest.mark.parametrize(
+    ("card_gib", "ram_gib", "counted"), [(96, 31, 96), (0.5, 15, 0), (4, 28, 0), (None, 15, 0)]
+)
+def test_linux_counts_the_gpus_own_memory_only_where_pytorch_uses_it(
+    monkeypatch, card_gib, ram_gib, counted
+):
+    from core.inference import video_minimax_h3
+
+    size = None if card_gib is None else int(card_gib * 1024**3)
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(dm, "_apu_dedicated_mib", None)
+    monkeypatch.setattr(dm, "_system_memory_mib", lambda: (ram_gib * 1024, 0))
+    monkeypatch.setattr(video_minimax_h3, "amdgpu_vram_reading", lambda: (size, size))
+    assert dm.apu_dedicated_mib() == counted * 1024

@@ -1570,9 +1570,8 @@ def apu_memory_at_best(target: Any) -> Optional[tuple[DeviceMemory, int]]:
             return None
         pool = min(pool, share[1])
     ram = max(0, int(total) - OTHER_USE_MIB)
-    return DeviceMemory(
-        target.backend, target.device, "unified_memory", min(ram, int(pool)), int(pool)
-    ), ram
+    free = min(ram + apu_dedicated_mib(), int(pool))
+    return DeviceMemory(target.backend, target.device, "unified_memory", free, int(pool)), ram
 
 
 # What a 16 GB PC keeps for the desktop while a picture is made there.
@@ -1584,18 +1583,35 @@ _SMALL_WINDOWS_PC_MIB = 20480
 _apu_dedicated_mib: Optional[int] = None
 
 
-def windows_apu_dedicated_mib() -> int:
-    """What the firmware gives a Radeon alone; the RAM Windows reports is without it."""
+def apu_dedicated_mib() -> int:
+    """What the firmware gives a Radeon alone and the RAM is reported without. On Linux only where PyTorch uses it."""
     global _apu_dedicated_mib
-    if _apu_dedicated_mib is None and sys.platform == "win32":
-        try:
+    if _apu_dedicated_mib is not None:
+        return _apu_dedicated_mib
+    size = None
+    try:
+        if sys.platform == "win32":
             from utils.hardware import rocm_windows_apu_card_bytes
             card = rocm_windows_apu_card_bytes(0.0)
-        except Exception:  # noqa: BLE001 - an optional reading
-            card = None
-        if card is not None:
-            _apu_dedicated_mib = card[1] >> 20
+            size = None if card is None else card[1]
+        elif sys.platform.startswith("linux"):
+            from .video_minimax_h3 import amdgpu_vram_reading
+
+            size = amdgpu_vram_reading()[1]
+            total, _free = _system_memory_mib()
+            # The kernel offers the larger of this and the GTT, by default half of the RAM.
+            if size is not None and (total is None or size >> 20 <= total // 2):
+                size = 0
+    except Exception:  # noqa: BLE001 - an optional reading
+        size = None
+    if size is not None:
+        _apu_dedicated_mib = size >> 20
     return _apu_dedicated_mib or 0
+
+
+def free_apu_dedicated_mib() -> int:
+    own = apu_dedicated_mib()
+    return min(own, int(_cuda_memory_reading("rocm")[0] or 0)) if own else 0
 
 
 def small_windows_radeon_pc() -> bool:
@@ -1607,7 +1623,7 @@ def small_windows_radeon_pc() -> bool:
     total, _free = _system_memory_mib()
     if total is None or total > _SMALL_WINDOWS_PC_MIB or not rocm_is_integrated():
         return False
-    return total + windows_apu_dedicated_mib() <= _SMALL_WINDOWS_PC_MIB
+    return total + apu_dedicated_mib() <= _SMALL_WINDOWS_PC_MIB
 
 
 def shared_gpu_room_mib(resident_mib: int, encoder_mib: int) -> Optional[int]:
@@ -1616,10 +1632,10 @@ def shared_gpu_room_mib(resident_mib: int, encoder_mib: int) -> Optional[int]:
     ram = _available_system_memory_mib()
     if free is None or ram is None:
         return None
-    ram -= SHARED_GPU_KEEP_FREE_MIB
+    ram += apu_dedicated_mib() - SHARED_GPU_KEEP_FREE_MIB
     if sys.platform == "win32":
         free = min(free, (windows_apu_share_mib(whole = True) or (free, 0))[0])
-        ram += windows_apu_dedicated_mib() - encoder_mib
+        ram -= encoder_mib
     return max(0, min(int(free), int(ram)) - resident_mib)
 
 

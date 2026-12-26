@@ -3553,7 +3553,7 @@ def _shared_gpu_flags(
     """A Radeon that shares the RAM: sd.cpp's auto-fit counts its memory and the RAM apart and fills both. When they do
     not hold everything, the text encoder runs on the processor and the picture is decoded in tiles that fit beside the
     image model."""
-    from core.inference.diffusion_memory import small_windows_radeon_pc
+    from core.inference.diffusion_memory import free_apu_dedicated_mib, small_windows_radeon_pc
     from core.inference.host_pinning import rocm_is_integrated
 
     if device != "cuda" or not rocm_is_integrated():
@@ -3572,7 +3572,10 @@ def _shared_gpu_flags(
     mapped = _SHARED_GPU_FLAGS + ("--mmap",)
     if not sd_cpp_args_mod.gpu_offload_maps_weights(binary, mapped):
         return ()
-    spare = _settled_host_spare_mib(files, cancel_event, _SHARED_GPU_COMPUTE_MIB)
+    own = free_apu_dedicated_mib()
+    spare = _settled_host_spare_mib(files, cancel_event, _SHARED_GPU_COMPUTE_MIB - own)
+    if spare is not None:
+        spare += own
     if spare is None or spare >= _SHARED_GPU_COMPUTE_MIB:
         return ()
     logger.info(

@@ -166,10 +166,10 @@ def _native_holds(
         need = gguf_bytes // 1024**2 + _ENGINE_COMPUTE_MIB
         if sys.platform == "win32":
             encoder = _windows_encoder_mib(fam, base)
-            room = best[1] + dm.windows_apu_dedicated_mib() - dm.SHARED_GPU_KEEP_FREE_MIB
+            room = best[1] + dm.apu_dedicated_mib() - dm.SHARED_GPU_KEEP_FREE_MIB
             if encoder is None or need + encoder > room:
                 return False
-        return need <= int(best[0].free_mib) - _ENGINE_GPU_MARGIN_MIB
+        return need <= min(int(best[0].free_mib), best[1]) - _ENGINE_GPU_MARGIN_MIB
     total, _free = dm._system_memory_mib()
     if total is None:
         return False
@@ -252,7 +252,7 @@ def largest_gguf_gib() -> dict[str, float]:
     if target.backend != "rocm" or total is None or total > _LISTED_UP_TO_RAM_MIB:
         return {}
     best = dm.apu_memory_at_best(target)
-    if best is None:
+    if best is None or total + dm.apu_dedicated_mib() > _LISTED_UP_TO_RAM_MIB:
         return {}
     if total in _LARGEST:
         return _LARGEST[total]
