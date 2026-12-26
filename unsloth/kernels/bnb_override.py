@@ -333,9 +333,10 @@ def _nf4_forward(self, x: torch.Tensor):
         if picks is not None and picks.get(x.numel()) is True:
             return _FALLBACK["forward"](self, x)
     if not _TRACE and torch.compiler.is_compiling():
-        # Before torch 2.11: keep traceable bitsandbytes (>= 0.46), else one opaque call.
-        if _BNB_OPS:
-            return _FALLBACK["forward"](self, x)
+        # Before torch 2.11, tracing bitsandbytes' Linear4bit.forward (_FALLBACK["forward"])
+        # triggers Dynamo's NO_TENSOR_ALIASING guard failure ("Duplicate tensors found" on
+        # Params4bit.data across sibling projections), forcing _block_compile to fall back
+        # to eager mode. Route through _forward_opaque so the block compiles cleanly.
         return _forward_opaque(self, x)
     return _forward(self, x)
 
