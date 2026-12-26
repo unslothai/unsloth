@@ -18,8 +18,18 @@ from transformers import PreTrainedTokenizerFast, ProcessorMixin
 import unsloth  # noqa: F401
 from unsloth.save import patch_saving_functions
 
-METHODS = ["push_to_hub", "save_pretrained", "original_push_to_hub", "original_save_pretrained"]
-METHODS += ["save_pretrained_merged", "push_to_hub_merged", "save_pretrained_gguf"]
+TOKENIZER_METHODS = [
+    "push_to_hub",
+    "save_pretrained",
+    "original_push_to_hub",
+    "original_save_pretrained",
+]
+METHODS = [("tokenizer", name) for name in TOKENIZER_METHODS]
+METHODS += [("processor", name) for name in TOKENIZER_METHODS]
+METHODS += [
+    ("processor", name)
+    for name in ("save_pretrained_merged", "push_to_hub_merged", "save_pretrained_gguf")
+]
 
 
 class TinyProcessor(ProcessorMixin):
@@ -117,12 +127,10 @@ def test_the_saved_files_do_not_change(processor, tmp_path):
     assert first[name] == stock[name] == _files(tmp_path / "tokenizer")[name]
 
 
-@pytest.mark.parametrize("name", METHODS)
-@pytest.mark.parametrize("what", ["processor", "tokenizer"])
+@pytest.mark.parametrize("what, name", METHODS)
 def test_a_copy_gets_methods_of_its_own(processor, what, name):
     owner = processor if what == "processor" else processor.tokenizer
-    if name not in vars(owner):
-        pytest.skip(f"the {what} has no {name}")
+    assert name in vars(owner)
     twin = copy.deepcopy(owner)
     assert twin is not owner
     assert getattr(twin, name).__self__ is twin
@@ -130,15 +138,22 @@ def test_a_copy_gets_methods_of_its_own(processor, what, name):
     assert getattr(twin, name).__name__ == getattr(owner, name).__name__
 
 
-def test_the_tokenizer_of_a_copied_processor_saves_itself(processor, tmp_path):
-    twin = copy.deepcopy(processor)
-    assert twin.tokenizer is not processor.tokenizer
-    assert twin.tokenizer.save_pretrained.__self__ is twin.tokenizer
-    twin.tokenizer.add_tokens(["again"])
-    twin.save_pretrained(str(tmp_path))
-    saved = PreTrainedTokenizerFast.from_pretrained(str(tmp_path))
-    assert "again" in saved.get_vocab()
-    assert "again" not in processor.tokenizer.get_vocab()
+@pytest.mark.parametrize("what", ["processor", "tokenizer"])
+def test_a_deep_copy_saves_itself_and_not_the_original(processor, what, tmp_path):
+    owner = processor if what == "processor" else processor.tokenizer
+    twin = copy.deepcopy(owner)
+    tokenizer = twin.tokenizer if what == "processor" else twin
+    assert tokenizer is not processor.tokenizer
+    assert tokenizer.save_pretrained.__self__ is tokenizer
+    tokenizer.add_tokens(["again"])
+    twin.save_pretrained(str(tmp_path / "twin"))
+    owner.save_pretrained(str(tmp_path / "owner"))
+    saved = {
+        name: PreTrainedTokenizerFast.from_pretrained(str(tmp_path / name)).get_vocab()
+        for name in ("twin", "owner")
+    }
+    assert "again" in saved["twin"]
+    assert "again" not in saved["owner"]
 
 
 def test_pickled_tokenizer_still_has_the_stock_methods(processor):
