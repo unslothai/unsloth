@@ -41,6 +41,7 @@ from utils.process_lifetime import (
     is_process_shutting_down,
 )
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
+from utils.windows_power import full_speed_without_window
 
 logger = logging.getLogger(__name__)
 
@@ -341,6 +342,7 @@ class SdCppServer:
                     return
                 self._process = proc
                 self.port = port
+                full_speed_without_window(proc)
                 adopt_pid(proc.pid)
                 if is_process_shutting_down():
                     logger.info("shutdown began during the spawn; killing the new sd-server")

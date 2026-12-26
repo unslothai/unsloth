@@ -897,15 +897,13 @@ def _make_forward(mod: Any, stock: Any) -> Any:
                 segments = block_segments,
                 key_valid = block_key_valid,
             )
-            if layer_cache is not None and cache_write_slice is not None and compact_kv:
+            if layer_cache is None or cache_write_slice is None:
+                continue
+            if host_prefix.offload(self, layer_cache):
+                continue
+            if compact_kv:
                 _compact_layer_cache(layer_cache)
-            if (
-                layer_cache is not None
-                and cache_write_slice is not None
-                and not host_prefix.offload(self, layer_cache)
-                and share_kv
-                and _too_large_to_graph(layer_cache, len(self.transformer_blocks))
-            ):
+            if share_kv and _too_large_to_graph(layer_cache, len(self.transformer_blocks)):
                 # Per block, so the prefill never holds n copies of every layer at once.
                 share_prefix_rows((layer_cache,))
 

@@ -200,6 +200,7 @@ _UNKNOWN_LOGIN_USER = "\x00unknown-user"
 _DESKTOP_LOGIN_USER = "\x00desktop-login"
 
 
+# Off by default: a direct caller could spoof X-Forwarded-For.
 def _trust_forwarded_for() -> bool:
     return os.environ.get("UNSLOTH_STUDIO_TRUST_FORWARDED", "").lower() in (
         "1",

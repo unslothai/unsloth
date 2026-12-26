@@ -13,6 +13,7 @@ from auth.authentication import (
     authenticated_via_api_key,
     require_ui_session_for_local_commands,
 )
+from core.data_recipe import packages
 from core.data_recipe.service import (
     build_config_builder,
     create_data_designer,
@@ -181,6 +182,8 @@ def validate(payload: RecipePayload, via_api_key: ViaApiKey = False) -> Validate
         static_errors = _validate_github_seed_static(github_source)
         if static_errors:
             return ValidateResponse(valid = False, errors = static_errors)
+    packages.require()
+    if github_source is not None:
         try:
             build_config_builder(recipe)
         except ModuleNotFoundError as exc:

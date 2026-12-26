@@ -61,6 +61,7 @@ def _namespace(name: str) -> Optional[str]:
 
 def _evaluate(name: str, hf_token: Optional[str], verify_remote: bool, endpoint: str) -> bool:
     try:
+        # A local folder named like a trusted org must not pass as one.
         if is_local_path(name):
             logger.debug("is_trusted_org_repo(%s): local path -> not trusted", name)
             return False

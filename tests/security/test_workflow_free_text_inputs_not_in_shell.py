@@ -12,6 +12,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 
+# Free-text workflow inputs reach run: scripts through env, never ${{ }} (CWE-78).
 _EXPR = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 # Only string inputs can carry shell syntax.
 _SAFE_TYPES = {"choice", "boolean", "number", "environment"}

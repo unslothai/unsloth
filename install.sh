@@ -462,8 +462,8 @@ _gfx906_bnb_prune() {
         || "$_VENV_PY" -m pip uninstall -y bitsandbytes >/dev/null 2>&1 || true
 }
 
-# bnb <= 0.49.2 NaNs on AMD 4-bit (bnb #1887); sync with pyproject.toml, studio/install_python_stack.py.
-_BNB_ROCM_PYPI_FALLBACK="bitsandbytes>=0.50.0"
+# bnb <= 0.49.2 NaNs on AMD 4-bit (bnb #1887); 0.50.2 is the first with the rocm715 library.
+_BNB_ROCM_PYPI_FALLBACK="bitsandbytes>=0.50.2"
 # Intel XPU: 0.50.0 is the first with xpu libs; studio/setup.ps1 uses the same floor.
 _BNB_XPU_SPEC="bitsandbytes>=0.50.0"
 # bnb aarch64 wheels carry no ROCm binary at any version, so messages must not claim 4-bit.
@@ -480,50 +480,24 @@ _warn_bnb_no_rocm_binary() {
 _install_bnb_rocm() {
     _label="$1"
     _venv_py="$2"
-    case "$_ARCH" in
-        x86_64|amd64)
-            _bnb_whl_url="https://github.com/bitsandbytes-foundation/bitsandbytes/releases/download/continuous-release_main/bitsandbytes-1.33.7.preview-py3-none-manylinux_2_24_x86_64.whl"
-            ;;
-        aarch64|arm64)
-            _bnb_whl_url="https://github.com/bitsandbytes-foundation/bitsandbytes/releases/download/continuous-release_main/bitsandbytes-1.33.7.preview-py3-none-manylinux_2_24_aarch64.whl"
-            ;;
-        *)
-            _bnb_whl_url=""
-            ;;
-    esac
-    # uv rejects this pre-release wheel (filename/metadata version mismatch); pip accepts it.
     if ! "$_venv_py" -m pip --version >/dev/null 2>&1; then
         if ! run_maybe_quiet "$_venv_py" -m ensurepip --upgrade; then
             run_maybe_quiet uv pip install --python "$_venv_py" pip || \
                 substep "[WARN] could not bootstrap pip; bitsandbytes install will likely fail" "$C_WARN"
         fi
     fi
-    if [ -n "$_bnb_whl_url" ]; then
-        substep "installing bitsandbytes for AMD ROCm (pre-release, PR #1887)..."
-        _bnb_log=$(mktemp)
-        if "$_venv_py" -m pip install \
-            --disable-pip-version-check \
-            --force-reinstall --no-cache-dir --no-deps \
-            --retries 8 --timeout 90 \
-            "$_bnb_whl_url" >"$_bnb_log" 2>&1; then
-            rm -f "$_bnb_log"
-            _warn_bnb_no_rocm_binary
-            return 0
-        fi
-        _bnb_rc=$?
-        if _is_verbose; then
-            _redact_install_output "$_bnb_log" >&2
-        fi
-        rm -f "$_bnb_log"
-        step "warning" "$_label (pre-release) failed (exit code $_bnb_rc)" "$C_WARN" >&2
-        if _bnb_rocm_arch_has_binary; then
-            substep "[WARN] bnb pre-release install failed; falling back to PyPI $_BNB_ROCM_PYPI_FALLBACK, which carries the ROCm 4-bit fix" "$C_WARN"
-        else
-            substep "[WARN] bnb pre-release install failed; falling back to PyPI $_BNB_ROCM_PYPI_FALLBACK" "$C_WARN"
-        fi
+    # A migrated venv keeps a bnb that meets the floor, except bnb's continuous-release_main (rebuilt per commit).
+    _bnb_force=""
+    if "$_venv_py" -I -c "
+import sys
+from importlib.metadata import distribution
+sys.exit('/releases/download/continuous-release' not in (distribution('bitsandbytes').read_text('direct_url.json') or ''))
+" >/dev/null 2>&1; then
+        _bnb_force="--force-reinstall"
     fi
-    run_install_cmd "$_label (pypi fallback)" "$_venv_py" -m pip install \
-        --force-reinstall --no-cache-dir --no-deps "$_BNB_ROCM_PYPI_FALLBACK"
+    substep "installing bitsandbytes for AMD ROCm ($_BNB_ROCM_PYPI_FALLBACK)..."
+    run_install_cmd "$_label" "$_venv_py" -m pip install \
+        $_bnb_force --no-cache-dir --no-deps "$_BNB_ROCM_PYPI_FALLBACK"
     _bnb_pypi_rc=$?
     _warn_bnb_no_rocm_binary
     return $_bnb_pypi_rc
@@ -1133,6 +1107,11 @@ _start_studio_venv_replacement() {
         _VENV_ROLLBACK_DIR=""
         return 1
     fi
+    for _dd_dist in "$_candidate"/lib/python*/site-packages/data_designer-*.dist-info; do
+        if [ -d "$_dd_dist" ]; then
+            export UNSLOTH_DATA_RECIPES_PREFETCH=1
+        fi
+    done
     # Clear rollback state before deleting so a signal cannot restore a half-deleted backup.
     if [ "${_NO_ROLLBACK:-false}" = true ]; then
         _VENV_ROLLBACK_ACTIVE=false
@@ -5839,8 +5818,7 @@ get_torch_index_url() {
             echo "[WARN] Details: studio/ROCM_RDNA2_APU.md. Override with UNSLOTH_TORCH_INDEX_URL if you want ROCm anyway." >&2
             echo "$_base/cpu"; return
         fi
-        # end of the miscomputing-arch gate -- tests/sh/test_rocm_bad_arch_gate.sh lifts
-        # the block between the header comment above and this line, so keep both exact.
+        # end of the miscomputing-arch gate (tests match these words; keep them)
         # RDNA 1 / Polaris / gfx1153 / gfx90c (Renoir-Barcelo iGPU) read fine and still have no wheels: no pytorch.org tag and no
         # AMD per-arch index carries their kernels (at most the opt-in multi-arch index does), so the generic tag below installed a multi-GB
         # torch that faults on its first GPU op (#8529). Only when EVERY probed arch is one, so

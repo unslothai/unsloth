@@ -3763,7 +3763,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                 if callback is not None:
                     callback(self, i, t, self._step_payload(job, callback_inputs))
         finally:
-            transformer.__dict__.pop(h3_split.SPLIT_ATTR, None)
+            h3_split.disarm(transformer)
             self._release_denoise_keep([job])
             self._leave("transformer")
         return self._render_finish(job, height, width, output_type)
@@ -4219,7 +4219,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                     callback(self, i, t, self._step_payload(jobs[0], callback_inputs))
         finally:
             transformer.__dict__.pop(LOCKSTEP_GATE_ATTR, None)
-            transformer.__dict__.pop(h3_split.SPLIT_ATTR, None)
+            h3_split.disarm(transformer)
             if gate is not None:
                 gate.remove()
             self._release_denoise_keep(jobs)
@@ -6159,9 +6159,13 @@ def load_h3_image_transformer(
             heads_path = root / PDD_HEADS_FILE
             index = root / "model_index.json"
             if index.is_file():
+                from utils.paths.path_utils import is_network_or_device_path
+
                 name = (
                     (_read_json(index).get("_minimax_h3") or {}).get("pdd_fused_heads")
                 ) or PDD_HEADS_FILE
+                if is_network_or_device_path(name):
+                    raise ValueError("This model's index names a file on a network share.")
                 heads_path = root / name
             with safe_open(str(heads_path), framework = "pt", device = "cpu") as f:
                 pdd = {k: f.get_tensor(k) for k in f.keys()}

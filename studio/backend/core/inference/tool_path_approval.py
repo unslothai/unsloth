@@ -539,6 +539,7 @@ def _path_needs_approval(text, *, writing: bool = False) -> bool:
             return True
         if _names_a_managed_account_subtree(resolved):
             return True
+    # The resolved target too: /models/public -> $HF_HOME/token.
     if _credential_under_silent_root(candidate) or (
         resolved != candidate and _credential_under_silent_root(resolved)
     ):

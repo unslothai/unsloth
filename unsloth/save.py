@@ -2930,6 +2930,22 @@ def _convert_into_gguf_directory(
     return moved_files, is_vlm_update
 
 
+_MMPROJ_SUFFIX = re.compile(r"-mmproj(-\d{5}-of-\d{5})?\.gguf$", re.IGNORECASE)
+
+
+def _prefix_mmproj_names(files):
+    """LM Studio only pairs a projector whose name starts with `mmproj`."""
+    renamed = []
+    for path in files:
+        head, name = os.path.split(path)
+        if _MMPROJ_SUFFIX.search(name) and os.path.isfile(path):
+            dst = os.path.join(head, "mmproj-" + _MMPROJ_SUFFIX.sub(r"\1.gguf", name))
+            _place_gguf_output(path, dst)
+            path = dst
+        renamed.append(path)
+    return renamed
+
+
 def _transient_gguf_names(text_files, gguf_directory):
     """One marker for every shard, ahead of the `-0000k-of-0000n` suffix llama-quantize finds the rest by."""
     import uuid
@@ -3517,6 +3533,9 @@ def save_to_gguf(
         print("Unsloth: GPT-OSS model - skipping additional quantizations")
         want_full_precision = True
 
+    if is_vlm:
+        all_saved_locations = _prefix_mmproj_names(all_saved_locations)
+
     print(f"Unsloth: All GGUF conversions completed successfully!")
     print(f"Generated files: {all_saved_locations}")
 
@@ -3849,11 +3868,16 @@ def _refuse_private_push_to_public_repo(
     """create_repo(private=True) leaves an existing public repo public, so refuse before the first upload."""
     if not private:
         return
+    from huggingface_hub.utils import RepositoryNotFoundError
+
     try:
         if api is None:
             api = HfApi(token = token)
         is_private = getattr(api.repo_info(repo_id = repo_id, repo_type = "model"), "private", None)
     except Exception as exc:
+        # A bare name was never resolved to its owner, so its 404 proves nothing.
+        if isinstance(exc, RepositoryNotFoundError) and "/" in str(repo_id):
+            return
         print(f"Unsloth: Could not confirm the visibility of {repo_id} ({exc}); continuing.")
         return
     if is_private is False:
@@ -3862,6 +3886,26 @@ def _refuse_private_push_to_public_repo(
             "public. Refusing to upload so private weights are not published. Make the repo private on the Hub, "
             "push to a new repo id, or pass private=False."
         )
+
+
+def _refuse_private_save_push(model, original, args, kwargs):
+    if isinstance(model, PeftModel):
+        return  # PEFT ignores push_to_hub in save_pretrained
+    import inspect
+
+    try:
+        arguments = inspect.signature(original).bind_partial(*args, **kwargs).arguments
+    except (TypeError, ValueError):
+        arguments = {}
+    # An override may take only *args and **kwargs and forward them to transformers (CSM, Granite Speech).
+    arguments = {"save_directory": args[0] if args else None, **kwargs, **arguments}
+    if not arguments.get("push_to_hub") or arguments["save_directory"] is None:
+        return
+    from .models.speculative import _push_repo_id
+
+    _refuse_private_push_to_public_repo(
+        _push_repo_id(arguments["save_directory"], kwargs), True, token = kwargs.get("token")
+    )
 
 
 def _keep_hub_model_card(
@@ -6900,7 +6944,8 @@ def unsloth_push_to_hub_gguf(
                 quant_suffix = (
                     original_name.split(".", 1)[1] if "." in original_name else original_name
                 )
-                proper_name = f"{model_name}.{quant_suffix}"
+                prefix = "mmproj-" if original_name.startswith("mmproj-") else ""
+                proper_name = f"{prefix}{model_name}.{quant_suffix}"
             else:
                 proper_name = original_name.replace(os.path.basename(save_directory), model_name)
             operations.append(
@@ -9408,12 +9453,22 @@ def unsloth_generic_save(
                 if in_place or _gguf_resolver is not None
                 else lora_relative_to_original_base(model)
             )
+            # Merge into the temporary 16-bit copy itself, then move it: a second full copy needs twice the disk.
+            reuse_gguf = (
+                _gguf_resolver is not None
+                and save_method == "merged_16bit"
+                and dtype is None
+                and not push_to_hub
+                and not os.path.lexists(save_directory)
+                and os.environ.get("UNSLOTH_GGUF_REUSE_MERGE_BASE", "1") != "0"
+            )
+            merge_directory = _gguf_resolver() if reuse_gguf else save_directory
             with relative, _unmerge_flags_on_error(streamed):
                 merge_and_overwrite_lora(
                     _gguf_resolver or _merge_base_resolver(in_place),
                     model = model,
                     tokenizer = tokenizer,
-                    save_directory = save_directory,
+                    save_directory = merge_directory,
                     push_to_hub = push_to_hub,
                     private = private,
                     token = token,
@@ -9422,6 +9477,14 @@ def unsloth_generic_save(
                     low_disk_space_usage = True,
                     use_temp_file = False,
                 )
+            if reuse_gguf:
+                # A new folder, as the temporary one is readable by its owner only.
+                os.makedirs(save_directory, exist_ok = True)
+                for name in os.listdir(merge_directory):
+                    _place_gguf_output(
+                        os.path.join(merge_directory, name), os.path.join(save_directory, name)
+                    )
+                print(f"Unsloth: Saved the merged model to `{save_directory}`")
         finally:
             _merge_stack.close()
         # Pushes with an attached head were rerouted to a local save above.
@@ -10937,9 +11000,9 @@ def _unsloth_save_compressed_tensors(
                 except Exception:
                     ds_to_save = calibration_dataset
                 calib_tmp = tempfile.mkdtemp(prefix = "unsloth-calib-")
-                shutil.rmtree(calib_tmp, ignore_errors = True)  # save_to_disk wants a fresh path
-                ds_to_save.save_to_disk(calib_tmp)
-                calib_kind, calib_value = "disk", calib_tmp
+                # Nested in the 0700 mkdtemp dir, which keeps save_to_disk's umask-driven modes private.
+                calib_kind, calib_value = "disk", os.path.join(calib_tmp, "dataset")
+                ds_to_save.save_to_disk(calib_value)
             else:
                 raise TypeError(
                     "Unsloth: calibration_dataset must be None, a Hugging Face dataset id, a "
@@ -11831,6 +11894,13 @@ class _TokenizerBoundMethod:
         return type(self)(self.__func__, copy.deepcopy(self.__self__, memo), self._unsloth_name)
 
 
+def unsloth_processor_save_pretrained(self, *args, **kwargs):
+    original = self.original_save_pretrained
+    if kwargs.get("private"):
+        _refuse_private_save_push(self, original, args, kwargs)
+    return original(*args, **kwargs)
+
+
 def _bind_saving_method(func, obj, name):
     import types
     if isinstance(obj, (PreTrainedTokenizerBase, ProcessorMixin)):
@@ -11981,6 +12051,11 @@ def patch_saving_functions(model, vision = False):
             "finetuned", "trl", file_location = None,
             old_username = None, private = arguments["private"],
         )
+    elif arguments.get("private"):
+        from unsloth.models.speculative import _push_repo_id
+        _refuse_private_push_to_public_repo(
+            _push_repo_id("", arguments), True, token = arguments.get("token"),
+        )
     pass
 
     try:
@@ -12013,6 +12088,8 @@ def patch_saving_functions(model, vision = False):
         import inspect
 
         original = self.original_model_save_pretrained
+        if kwargs.get("private"):
+            _refuse_private_save_push(self, original, args, kwargs)
         # Adapter saves never write base weights; full saves also need fused 4-bit experts' quant state.
         if isinstance(self, PeftModel):
             quant_state = nullcontext()
@@ -12040,8 +12117,22 @@ def patch_saving_functions(model, vision = False):
             model.save_pretrained = _bind_saving_method(
                 unsloth_tokenizer_save_pretrained, model, "save_pretrained"
             )
+    elif (
+        isinstance(model, ProcessorMixin)
+        # tp_replica's wrapper already holds this one: wrapping it again would recurse.
+        and getattr(model.save_pretrained, "__name__", "")
+        not in ("unsloth_processor_save_pretrained", "unsloth_tp_world_save_pretrained")
+    ):
+        model.original_save_pretrained = model.save_pretrained
+        model.save_pretrained = _bind_saving_method(
+            unsloth_processor_save_pretrained, model, "save_pretrained"
+        )
+
     # Never into a tokenizer's own .tokenizer: MistralCommonBackend's is a raw mistral_common object.
-    elif getattr(model, "tokenizer", None) is not None:
+    if (
+        not isinstance(model, PreTrainedTokenizerBase)
+        and getattr(model, "tokenizer", None) is not None
+    ):
         patch_saving_functions(model.tokenizer)
 
     # A separate attribute name so a tokenizer holder that is also model-like cannot shadow the other.

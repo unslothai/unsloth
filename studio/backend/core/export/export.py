@@ -2881,6 +2881,12 @@ class ExportBackend:
                             )
                         shutil.move(str(src), dest)
                         relocated_ggufs.append(dest)
+                        # Older exports named the projector `X-mmproj.gguf`: this one replaces it.
+                        renamed = re.match(r"mmproj-(.+?)(-\d{5}-of-\d{5})?\.gguf$", src.name)
+                        if renamed:
+                            old = f"{renamed[1]}-mmproj{renamed[2] or ''}.gguf"
+                            with contextlib.suppress(OSError):
+                                Path(abs_save_dir, old).unlink()
                         logger.info(f"Relocated GGUF: {src.name} → {abs_save_dir}/")
                     if not relocated_ggufs:
                         raise RuntimeError(

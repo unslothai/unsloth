@@ -8,6 +8,7 @@ from unsloth import FastLanguageModel
 import torch
 
 import unsloth.models._decode_graphs as G
+from tests.test_decode_cuda_graphs import same_length
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA only")
 # Unset means on for NVIDIA CUDA and gfx1151 ROCm; other ROCm archs need the flag at 1.
@@ -212,7 +213,7 @@ def _gen(
     tok,
     new = 24,
 ):
-    enc = tok(PROMPTS, return_tensors = "pt", padding = True).to("cuda")
+    enc = same_length(tok(PROMPTS, return_tensors = "pt", padding = True).to("cuda"))
     out = model.generate(
         **enc, max_new_tokens = new, min_new_tokens = new, do_sample = False,
         pad_token_id = tok.pad_token_id, output_logits = True, return_dict_in_generate = True,
@@ -374,11 +375,11 @@ def test_training_forward_without_for_training_frees_generate_memory(runtime, vm
     _vmm(runtime, vmm)
     model, tok = _load()
     FastLanguageModel.for_inference(model)
-    enc = tok(PROMPTS, return_tensors = "pt", padding = True).to("cuda")
+    enc = same_length(tok(PROMPTS, return_tensors = "pt", padding = True).to("cuda"))
     model.generate(**enc, max_new_tokens = 8, do_sample = False, pad_token_id = tok.pad_token_id)
     assert _graph_buffers(model) > 0
     model.train()
-    out = model(**enc, labels = enc.input_ids)
+    out = model(**enc, labels = enc["input_ids"])
     out.loss.backward()
     _assert_training_got_the_memory(model, vmm)
     model.zero_grad(set_to_none = True)
@@ -392,7 +393,7 @@ def test_training_forward_without_for_training_frees_generate_memory(runtime, vm
 
 
 def _gen_tokens(model, tok, prompts, new):
-    enc = tok(prompts, return_tensors = "pt", padding = True).to("cuda")
+    enc = same_length(tok(prompts, return_tensors = "pt", padding = True).to("cuda"))
     out = model.generate(
         **enc, max_new_tokens = new, min_new_tokens = new, do_sample = False,
         pad_token_id = tok.pad_token_id,

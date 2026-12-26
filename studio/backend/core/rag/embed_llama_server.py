@@ -32,6 +32,7 @@ from utils import gpu_stop
 from utils.hidden_cuda import hidden_cuda
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
+from utils.windows_power import full_speed_without_window
 from utils.process_lifetime import (
     adopt_pid,
     child_popen_kwargs,
@@ -949,6 +950,7 @@ class LlamaServerBackend:
         )
         self._process = proc
         self._on_gpu = use_gpu
+        full_speed_without_window(proc)
         # macOS child_popen_kwargs() is empty: only the crash record reaps a force-quit child.
         adopt_pid(proc.pid)
         # Recheck after recording the pid: the latch may have been set after the gate above.

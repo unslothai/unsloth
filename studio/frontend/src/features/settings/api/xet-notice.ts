@@ -39,6 +39,7 @@ function isCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+// Fails closed: the browser count would bring the resetting bug back.
 export async function reserveXetNoticeFromServer(): Promise<XetNoticeReservation> {
   const denied: XetNoticeReservation = { granted: false, shown: 0, limit: 0 };
   try {

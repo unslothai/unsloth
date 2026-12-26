@@ -117,7 +117,7 @@ on:
   push:
     branches: [main]
     paths:
-      # Main runs every backend workflow; test_push_filters_match_pull_request_filters.py checks the lists agree.
+      # Main runs every backend workflow; test_push_filters_match_pull_request_filters.py checks the filters match.
       - 'studio/**'
       - 'unsloth/**'
       - 'unsloth_cli/**'
@@ -152,20 +152,18 @@ permissions:
   contents: read
 
 env:
-  # Oldest supported interpreter, checked by scripts/lint_backend_python_floor.py; 3.10, not pyproject's 3.9, because the code needs it.
+  # 3.10, not pyproject's 3.9, because the code needs it; scripts/lint_backend_python_floor.py checks it.
   PYTHON_FLOOR: '3.10'
 
 jobs:
   pytest:
     name: (Python ${{ matrix.python }}, ${{ matrix.shard }})
     runs-on: ubuntu-24.04
-    # Hang backstop, not a performance budget; the per-test --timeout names hangs.
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        # 3.13 runs the full suite, 3.11 only files with a pre-3.12 sys.version_info branch. --ignore=FILE does not
-        # filter explicit arguments, so shards differ only in ignores; rest catches new files (test_ci_backend_pytest_shards.py).
+        # --ignore=FILE does not filter explicit arguments, so shards differ only in their ignores.
         include:
           - python: '3.13'
             scope: full
@@ -275,10 +273,7 @@ jobs:
       - name: Install backend test dependencies (CPU only)
         if: steps.plan.outputs.skip != 'true'
         env:
-          # uv installs exactly what pip installed here (same packages and versions, checked by
-          # comparing pip freeze): unsafe-best-match picks across both indexes the way pip's
-          # --extra-index-url does, and bytecode is compiled like pip's. uv's cache stays in the
-          # runner's temp dir: it is never saved, so the pip cache family keeps what it held.
+          # unsafe-best-match picks across both indexes like pip's --extra-index-url (checked by comparing pip freeze).
           UV_INDEX_STRATEGY: unsafe-best-match
           UV_COMPILE_BYTECODE: '1'
           UV_LINK_MODE: copy
@@ -296,14 +291,12 @@ jobs:
             pyyaml jinja2 mammoth unpdf requests \
             'numpy<3' 'pytest<9.2' pytest-asyncio pytest-xdist pytest-timeout httpx \
             soundfile librosa
-          # pytest 9.2.0 breaks later torch config reads after monkeypatch.setattr undo; without
-          # soundfile and librosa the no-torchcodec decode test silently skips.
+          # pytest 9.2.0 breaks torch config reads after monkeypatch undo; a decode test needs soundfile and librosa.
           "$UV" pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
             'torch>=2.4,<2.15' 'torchaudio<2.12'
           # Tracks pyproject.toml's cap.
           "$UV" pip install --system 'transformers>=4.51,<=5.27.1'
-          # peft is needed or importorskips of core/inference silently skip (a stub breaks find_spec).
-          # Install after CPU torch; version from extras-no-deps.txt.
+          # Without peft, importorskips of core/inference silently skip; install it after CPU torch.
           "$UV" pip install --system "$(grep -m1 -E '^peft==' studio/backend/requirements/extras-no-deps.txt)"
           # torchao: the pre-quant allowlist imports its tensor constructors; CPU-only is fine.
           "$UV" pip install --system torchao
@@ -328,7 +321,7 @@ jobs:
         #
         # -n 4 verified order-independent (same failure set as serial).
         #
-        # test_streaming_stripper is ignored here and run serially below, for the reason
+        # test_streaming_stripper is ignored here and run serially below.
         # Wall-clock-bound files run isolated; the isolation guard catches new tight bounds.
         #
         # Outer `timeout` catches a wedged xdist controller that per-test --timeout cannot; SIGINT dumps the stuck frame.
@@ -437,9 +430,7 @@ jobs:
             tests/test_diffusion_int8_cutlass_priced_race.py
 
       - name: Studio Hub tests
-        # studio/backend/hub/tests is a separate root with its own conftest, so no shard selection
-        # above (all rooted at tests/) collects it. Own process: its conftest falls back to stubs
-        # only for packages that cannot be imported, and must not share a session with tests/.
+        # Own process: the hub conftest may install stubs and must not share a session with tests/.
         if: matrix.scope == 'full' && matrix.shard == 'rest' && !steps.plan.outputs.skip
         working-directory: studio/backend
         run: |
@@ -455,6 +446,5 @@ jobs:
             tests/test_hf_cache_settings.py
 
       - name: Why a failure here might already be fixed on the base branch
-        # Only on failure; the action reports when the base branch moved since the merge ref.
         if: failure() && github.event_name == 'pull_request'
         uses: ./.github/actions/merge-ref-age

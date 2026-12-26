@@ -22,6 +22,9 @@ STACK_SRC = STACK_PY.read_text(encoding = "utf-8")
 EXTRAS_SRC = (REPO_ROOT / "studio" / "backend" / "requirements" / "extras.txt").read_text(
     encoding = "utf-8"
 )
+ON_DEMAND_SRC = (REPO_ROOT / "studio" / "backend" / "requirements" / "on-demand.txt").read_text(
+    encoding = "utf-8"
+)
 
 MAJOR, MINOR = sys.version_info[:2]
 TAG = f"cp{MAJOR}{MINOR}"
@@ -504,9 +507,10 @@ class TestAHostedWheelMustAlsoSatisfyThePin:
 
     def test_the_floors_name_the_pins_they_were_read_from(self, ips):
         for blocker, (specifier, package, version) in ips.WINDOWS_ARM64_BLOCKER_FLOORS.items():
-            assert re.search(rf"(?m)^{re.escape(package)}=={re.escape(version)}\b", EXTRAS_SRC), (
-                f"{blocker}'s floor {specifier} was read from {package}=={version}, which "
-                f"extras.txt no longer pins -- re-read that release's metadata"
+            pin = rf"(?m)^{re.escape(package)}=={re.escape(version)}\b"
+            assert re.search(pin, EXTRAS_SRC + "\n" + ON_DEMAND_SRC), (
+                f"{blocker}'s floor {specifier} was read from {package}=={version}, which neither "
+                f"extras.txt nor on-demand.txt pins now -- re-read that release's metadata"
             )
             assert ips._canonical_dist_name(blocker) == blocker, "keys are canonical"
 

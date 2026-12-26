@@ -39,6 +39,7 @@ _CONTROL_KEYS = (
     "_admissionStatus",
     "_mcp_provenance",
     "quote_cut",
+    "repeating",
 )
 
 _SUBSTANTIVE_KEYS = ("choices", "usage", "error")

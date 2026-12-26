@@ -464,7 +464,15 @@ def test_clearing_one_hugging_face_cache_keeps_the_other_sizes(monkeypatch, clea
     assert walked == ["hf_hub"]
 
 
-MODEL_CACHES = {"hf_xet", "hf_assets", "hf_datasets", "hf_hub", "mlx_diffusion", "npu_models"}
+MODEL_CACHES = {
+    "hf_xet",
+    "hf_assets",
+    "hf_datasets",
+    "hf_hub",
+    "mlx_diffusion",
+    "npu_models",
+    "unsloth_fp8",
+}
 
 
 def _count_walks(monkeypatch, size = lambda key: 1) -> list:

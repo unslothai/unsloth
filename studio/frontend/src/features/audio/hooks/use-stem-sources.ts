@@ -3,8 +3,8 @@
 
 import { BlobUrlCache } from "@/lib/blob-url-cache";
 import { useEffect, useState } from "react";
-import { fetchAudioBlob } from "../api";
-import { computePeaks } from "../components/waveform-peaks";
+import { fetchAudioBlob, fetchAudioPeaks } from "../api";
+import { decodePeaks } from "../components/waveform-decode";
 
 const PEAKS_CAP = 64;
 const peaksByClip = new Map<string, readonly number[]>();
@@ -23,19 +23,6 @@ function cachedPeaks(clipId: string): readonly number[] | undefined {
   const peaks = peaksByClip.get(clipId);
   if (peaks) rememberPeaks(clipId, peaks);
   return peaks;
-}
-
-const PEAKS_DECODE_RATE = 22_050;
-
-// The CSP refuses fetch() on blob: URLs, so read the Blob.
-async function decodePeaks(blob: Blob): Promise<number[]> {
-  const bytes = await blob.arrayBuffer();
-  const context = new OfflineAudioContext(1, 1, PEAKS_DECODE_RATE);
-  const buffer = await context.decodeAudioData(bytes);
-  const channels: Float32Array[] = [];
-  for (let index = 0; index < buffer.numberOfChannels; index += 1)
-    channels.push(buffer.getChannelData(index));
-  return computePeaks(channels);
 }
 
 export interface StemSourceInput {
@@ -110,14 +97,15 @@ export function useStemSources(
       const loads = new Map(
         group.map((stem) => [stem.clipId, loadSrc(stem)] as const),
       );
-      for (const { clipId } of group) {
+      for (const { clipId, url } of group) {
         await loads.get(clipId);
         if (cancelled) return;
         const blob = blobs.get(clipId);
         blobs.delete(clipId);
         if (peaksById[clipId] || !blob) continue;
         try {
-          const peaks = await decodePeaks(blob);
+          const { peaks } = await decodePeaks(blob, () => fetchAudioPeaks(url));
+          if (!peaks) continue;
           rememberPeaks(clipId, peaks);
           if (cancelled) return;
           peaksById[clipId] = peaks;

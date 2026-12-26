@@ -731,7 +731,11 @@ def _clef_complete(folder: Path) -> bool:
         shards = set(json.loads(index.read_text(encoding = "utf-8"))["weight_map"].values())
     except (OSError, ValueError, KeyError, TypeError):
         return False
-    return all((folder / shard).is_file() for shard in shards)
+    from utils.paths.path_utils import is_network_or_device_path
+
+    return all(
+        not is_network_or_device_path(shard) and (folder / shard).is_file() for shard in shards
+    )
 
 
 def _clef_dir(checkpoint: Checkpoint, local_only: bool) -> Path:

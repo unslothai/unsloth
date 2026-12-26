@@ -2554,8 +2554,8 @@ def _unsloth_seq_packing_trusted_bound(model, value):
 
 
 def _unsloth_grpo_packing_leaks(self, unwrapped):
-    """True if a packed document sees an earlier one; None = not checked on purpose. An error counts as True: the
-    self-verify misses such leaks."""
+    """True if a packed document sees an earlier one (the self-verify misses such leaks). None = no answer; an error that
+    stopped the check is left in `unwrapped._unsloth_packing_check_error`."""
     if os.environ.get("UNSLOTH_GRPO_PACKING_LEAK_PROBE", "1").lower() in (
         "0",
         "false",
@@ -2620,12 +2620,8 @@ def _unsloth_grpo_packing_leaks(self, unwrapped):
             )
         return leaks
     except Exception as e:
-        print(
-            f"Unsloth: GRPO does not pack rows for {type(unwrapped).__name__}: the check that packed rows do not see "
-            f"each other could not run ({type(e).__name__}: {e}).",
-            flush = True,
-        )
-        return True
+        unwrapped._unsloth_packing_check_error = e
+        return None
     finally:
         # Restore through train(), since modules may sync state there (Int4PackedLinear).
         for module, training in was_training or ():
@@ -2660,6 +2656,17 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
         unwrapped = self.accelerator.unwrap_model(model, keep_fp32_wrapper = False)
         if getattr(unwrapped, "_unsloth_packing_boundary_checked", False):
             return
+    except Exception:
+        return
+    packing_on = os.environ.get("UNSLOTH_GRPO_SEQ_PACKING", "1").lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+    blocker = leaks = error = None
+    mixers = ()
+    try:
         import contextlib
 
         from unsloth.utils.packing import (
@@ -2674,12 +2681,6 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
         blocker = packing_boundary_blocker(unwrapped, (getattr(config, "model_type", None),))
         mixers = _iter_stateful_mixers(unwrapped) if blocker is None else ()
         wrapped = getattr(unwrapped, "_unsloth_varlen_forward_wrapped", False)
-        packing_on = os.environ.get("UNSLOTH_GRPO_SEQ_PACKING", "1").lower() not in (
-            "0",
-            "false",
-            "no",
-            "off",
-        )
         if mixers and not wrapped and packing_on:
             # Without this shim a stateful mixer carries conv / recurrent state across a packed reset.
             try:
@@ -2690,25 +2691,48 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
             wrapped and all(getattr(m, "_unsloth_varlen_wrapped", False) for m, _ in mixers)
         ):
             blocker = "missing_mixer_boundaries"
-        unwrapped._unsloth_packing_boundary_checked = True
-    except Exception:
-        return
-    if blocker is None:
+        if blocker is None:
+            if packing_on:
+                # Probe with the mask packed forwards use (OPT / AFMoE / XGLM / BioGPT need the position_ids hook).
+                try:
+                    from unsloth.utils.packing import _install_packed_mask_position_ids
+                    _install_packed_mask_position_ids(unwrapped)
+                except Exception:
+                    pass
+            # Hybrid mixers stay compiled: the probe must show that their compiled code keeps documents apart.
+            with contextlib.nullcontext() if mixers else uncompiled():
+                leaks = _unsloth_grpo_packing_leaks(self, unwrapped)
+            error = unwrapped.__dict__.pop("_unsloth_packing_check_error", None)
+        mixes = (
+            blocker is not None
+            or leaks is True
+            or bool(mixers)
+            and not (leaks is False and all(_hybrid_varlen_dispatched(m) for m, _ in mixers))
+        )
+    except Exception as e:
+        error = e
+        mixes = blocker is not None or leaks is True or bool(mixers)
+    unwrapped._unsloth_packing_boundary_checked = True
+    from unsloth._packed_rows import _check_failed, _on_any_rank, _unchecked_packed_rows
+
+    # Every rank gets here, whatever its own check said: a vote that one rank skips would hang the others.
+    failed, mixes = _on_any_rank(error is not None, mixes)
+    reason = None
+    if failed:
+        reason = (
+            "the check for mixed rows failed on another rank"
+            if error is None
+            else _check_failed(error)
+        )
         if packing_on:
-            # Probe with the mask packed forwards use (OPT / AFMoE / XGLM / BioGPT need the position_ids hook).
-            try:
-                from unsloth.utils.packing import _install_packed_mask_position_ids
-                _install_packed_mask_position_ids(unwrapped)
-            except Exception:
-                pass
-        # Hybrid mixers stay compiled: the probe must show that their compiled code keeps documents apart.
-        with contextlib.nullcontext() if mixers else uncompiled():
-            leaks = _unsloth_grpo_packing_leaks(self, unwrapped)
-        if (not mixers and leaks is not True) or (
-            leaks is False and all(_hybrid_varlen_dispatched(m) for m, _ in mixers)
-        ):
-            _unsloth_grpo_enable_packed_varlen(self, unwrapped)
-            return
+            if not mixes:
+                reason = _unchecked_packed_rows(unwrapped, reason)
+            if reason is not None:
+                name = type(unwrapped).__name__
+                print(f"Unsloth: GRPO does not pack rows for {name}: {reason}.", flush = True)
+    if not mixes and reason is None:
+        _unsloth_grpo_enable_packed_varlen(self, unwrapped)
+        return
     unwrapped._unsloth_seq_packing_nograd_ok = False
     unwrapped._unsloth_seq_packing_grad_ok = False
     unwrapped._unsloth_prefix_grouper_nograd_disabled = True
@@ -3617,12 +3641,53 @@ RL_FUNCTIONS["rloo_trainer"].append(grpo_trainer__tokenize_prompts)
 def rl_trainer_row_tools_prompts(function_name, function):
     if function_name == "_generate_and_score_completions":
         batch = 'prompts = [x["prompt"] for x in inputs]'
-        return function.replace(
+        function = function.replace(
             batch,
             f"{batch}\n        self._unsloth_batch_tools = _unsloth_grpo_batch_tools(inputs)",
         )
+        # The text behind the picture token types must be the text the rollout answered.
+        return re.sub(
+            r'^( *)prompts_text = \[(\s*)apply_chat_template\((\s*)\{"prompt": prompt\}',
+            r"\1_unsloth_prompt_text = _unsloth_row_prompt_text(self, prompts)\n"
+            r'\1prompts_text = [\2_unsloth_prompt_text(\3{"prompt": prompt}',
+            function,
+            flags = re.MULTILINE,
+        )
+    if function_name == "_tool_call_loop":
+        # TRL 0.26 to 0.29 renders the unfinished rows again: to measure and cut overlong ones, then to answer.
+        rows = "_unsloth_tool_loop_rows(prompt_completion_tools, idxs_with_tool)"
+        function = re.sub(
+            r"self\.processing_class\.apply_chat_template\((\s*)prompt_completion_tools,",
+            rf"_unsloth_grpo_chat_template(self, {rows})(\1prompt_completion_tools,",
+            function,
+        )
+        function = re.sub(
+            r"(self\._generate_single_turn\(\s*)prompt_completion_tools\b",
+            rf"\1{rows}",
+            function,
+        )
+        return function.replace(
+            "self._get_tool_suffix_ids(tool_messages)",
+            "_unsloth_row_tool_suffix_ids(self, tool_messages, idx_with_tool)",
+        )
     if function_name not in ("_tokenize_prompts", "_generate_single_turn"):
         return function
+    if ".chat(" in function or re.search(
+        r"vllm_generation\.generate\(\s*prompts=prompts,", function
+    ):
+        function = re.sub(
+            r"^( *)if self\.use_vllm:\n",
+            r"\g<0>\1    _unsloth_drop_row_settings(self)\n",
+            function,
+            count = 1,
+            flags = re.MULTILINE,
+        )
+    # TRL with environments renders the batch prompt by prompt.
+    function = re.sub(
+        r"self\.processing_class\.apply_chat_template\((\s*)conversation=\[prompt\],",
+        r"_unsloth_grpo_chat_template(self, prompts, len(prompt_ids))(\1conversation=[prompt],",
+        function,
+    )
     return re.sub(
         r"self\.processing_class\.apply_chat_template\((\s*)conversation=prompts,",
         r"_unsloth_grpo_chat_template(self, prompts)(\1conversation=prompts,",
@@ -3630,15 +3695,63 @@ def rl_trainer_row_tools_prompts(function_name, function):
     )
 
 
+_ROW_TOOLS_IMPORT = (
+    "from unsloth._row_tools import (\n"
+    "    drop_row_settings as _unsloth_drop_row_settings,\n"
+    "    grpo_batch_tools as _unsloth_grpo_batch_tools,\n"
+    "    grpo_chat_template as _unsloth_grpo_chat_template,\n"
+    "    prompts_with_tools as _unsloth_prompts_with_tools,\n"
+    "    row_prompt_text as _unsloth_row_prompt_text,\n"
+    "    row_template_options as _unsloth_row_template_options,\n"
+    "    row_tool_suffix_ids as _unsloth_row_tool_suffix_ids,\n"
+    "    row_tools as _unsloth_row_tools,\n"
+    "    tool_loop_rows as _unsloth_tool_loop_rows,\n"
+    ")\n"
+)
+
 for _row_tools_trainer in ("grpo_trainer", "rloo_trainer", "distillation_trainer"):
     RL_FUNCTIONS[_row_tools_trainer].append(rl_trainer_row_tools_prompts)
-    RL_PRE_ITEMS[_row_tools_trainer].append(
-        "from unsloth._row_tools import (\n"
-        "    grpo_batch_tools as _unsloth_grpo_batch_tools,\n"
-        "    grpo_chat_template as _unsloth_grpo_chat_template,\n"
-        "    row_tools as _unsloth_row_tools,\n"
-        ")\n"
-    )
+    RL_PRE_ITEMS[_row_tools_trainer].append(_ROW_TOOLS_IMPORT)
+
+
+def sdft_trainer_row_options(function_name, function):
+    if function_name == "sample_rollouts":
+        batch = 'prompts = [example["prompt"] for example in inputs]'
+        return function.replace(
+            batch,
+            f"{batch}\n        self._unsloth_batch_tools = _unsloth_grpo_batch_tools(inputs)",
+        )
+    return rl_trainer_row_tools_prompts(function_name, function)
+
+
+RL_FUNCTIONS["sdft_trainer"].append(sdft_trainer_row_options)
+RL_PRE_ITEMS["sdft_trainer"].append(_ROW_TOOLS_IMPORT)
+
+
+def online_dpo_trainer_row_options(function_name, function):
+    """OnlineDPO reads only the prompt column, so a row's tools and template options never reached the template."""
+    if function_name == "training_step":
+        return re.sub(
+            r'^( *)prompts = inputs\["prompt"\]\n(?= *batch_size = len\(prompts\)\n)',
+            r"\g<0>\1self._unsloth_batch_tools = _unsloth_grpo_batch_tools(inputs)\n",
+            function,
+            flags = re.MULTILINE,
+        )
+    if function_name in ("_generate_vllm_server", "_generate_vllm_colocate"):
+        return function.replace(
+            'apply_chat_template({"prompt": p}, self.processing_class)["prompt"] for p in prompts]',
+            'maybe_apply_chat_template(row, self.processing_class)["prompt"] for row in _unsloth_prompts_with_tools(self, prompts)]',
+        )
+    if function_name == "_generate":
+        return function.replace(
+            'inputs = [{"prompt": prompt} for prompt in prompts]',
+            "inputs = _unsloth_prompts_with_tools(self, prompts)",
+        )
+    return function
+
+
+RL_FUNCTIONS["online_dpo_trainer"].append(online_dpo_trainer_row_options)
+RL_PRE_ITEMS["online_dpo_trainer"].append(_ROW_TOOLS_IMPORT)
 
 
 def rloo_trainer_row_tools_text_prompts(function_name, function):
@@ -3651,9 +3764,6 @@ def rloo_trainer_row_tools_text_prompts(function_name, function):
 
 
 RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_row_tools_text_prompts)
-RL_PRE_ITEMS["rloo_trainer"].append(
-    "from unsloth._row_tools import prompts_with_tools as _unsloth_prompts_with_tools\n"
-)
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
 RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
 RL_FUNCTIONS["distillation_trainer"].append(grpo_trainer__tokenize_prompts)
@@ -4181,6 +4291,7 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
         "                        _kw_[_k_] = _inp_[_k_]\n"
         "                if 'tools' in _ct_ and _unsloth_row_tools(_inp_.get('tools')):\n"
         "                    _kw_['tools'] = _unsloth_row_tools(_inp_['tools'])\n"
+        "                _kw_.update(_unsloth_row_template_options(_inp_, _ct_))\n"
         "            self._unsloth_batch_chat_kwargs.append(_kw_)\n"
     )
     _target_line = 'prompts = [x["prompt"] for x in inputs]'
@@ -4662,9 +4773,7 @@ def grpo_trainer_fix_maybe_apply_chat_template(function_name, function):
                     if type(v) is str or (k == "tools" and v):
                         _tokenizer_kwargs_[k] = v
             if _batch_chat_kwargs_ is not None and _idx_ < len(_batch_chat_kwargs_):
-                for _bk_, _bv_ in _batch_chat_kwargs_[_idx_].items():
-                    if _bk_ not in _tokenizer_kwargs_:
-                        _tokenizer_kwargs_[_bk_] = _bv_
+                _tokenizer_kwargs_.update(_batch_chat_kwargs_[_idx_])
             # TRL before 0.26 refuses a prompt that ends on a tool result; later TRL answers it like a user turn.
             if is_conversational(_example_) and _example_["prompt"][-1]["role"] == "tool":
                 _x_ = self.processing_class.apply_chat_template(

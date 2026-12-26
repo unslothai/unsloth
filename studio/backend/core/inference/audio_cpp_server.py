@@ -32,6 +32,7 @@ from utils.process_lifetime import (
     forget_pid,
     is_process_shutting_down,
 )
+from utils.windows_power import full_speed_without_window
 
 logger = get_logger(__name__)
 
@@ -405,7 +406,15 @@ def vulkan_amd_device(binary: str) -> Optional[int]:
 
 def runtime_runs_on_cpu() -> bool:
     binary = find_audio_cpp_server_binary()
-    return bool(binary) and select_backend(binary, False) == "cpu"
+    if not binary:
+        return False
+    backend = select_backend(binary, False)
+    if backend != "vulkan" or (os.environ.get("UNSLOTH_AUDIO_CPP_BACKEND") or "").strip():
+        return backend == "cpu"
+    # A failed listing is not cached and proves nothing.
+    return not _vulkan_device_rows(binary) and (
+        binary_scan.file_identity(binary) in _vulkan_rows_cache
+    )
 
 
 def child_env(binary: str) -> dict[str, str]:
@@ -481,7 +490,7 @@ _START_ATTEMPTS = 3
 # The same pattern as lemonade_server._PORT_TAKEN (a test keeps the two equal).
 _PORT_TAKEN = re.compile(
     r"address already in use|eaddrinuse|only one usage of each socket address|errno 98\b|errno 48\b"
-    r"|(?:winerror|errno|error)\s*:?\s*10048\b",
+    r"|(?:winerror|errno|error)\s*:?\s*100(?:48|13)\b",
     re.IGNORECASE,
 )
 
@@ -647,6 +656,7 @@ class AudioCppServer:
             raise AudioCppUnavailableError(
                 f"The audio runtime could not be started: {exc}"
             ) from exc
+        full_speed_without_window(process)
         adopt_pid(process.pid)
         if on_process is not None:
             on_process(process)

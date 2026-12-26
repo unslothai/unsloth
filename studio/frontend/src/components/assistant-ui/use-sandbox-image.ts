@@ -6,10 +6,11 @@
 import { authFetch } from "@/features/auth";
 import { readLimitedBlob } from "@/lib/read-limited-blob";
 import { type RefObject, useEffect, useRef, useState } from "react";
+import { isLaterVersion } from "./sandbox-files";
 
 export type SandboxImageState =
   | { status: "idle" }
-  | { status: "loaded"; url: string; blob: Blob }
+  | { status: "loaded"; url: string; blob: Blob; later: boolean }
   | { status: "failed"; tooLarge?: boolean };
 
 const IDLE: SandboxImageState = { status: "idle" };
@@ -79,7 +80,7 @@ export function useSandboxImage<T extends Element = HTMLImageElement>(
         objectUrl = URL.createObjectURL(blob);
         setState({
           url,
-          load: { status: "loaded", url: objectUrl, blob },
+          load: { status: "loaded", url: objectUrl, blob, later: isLaterVersion(response) },
           signal: controller.signal,
         });
       })

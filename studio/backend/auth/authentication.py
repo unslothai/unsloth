@@ -290,6 +290,7 @@ async def get_current_subject(credentials: HTTPAuthorizationCredentials = Depend
     return subject
 
 
+# For routes that store a credential: a concurrent reset may have revoked this one.
 async def get_current_credential(
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> Tuple[str, Optional[str]]:

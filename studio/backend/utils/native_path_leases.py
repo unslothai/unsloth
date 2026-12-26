@@ -147,8 +147,12 @@ def run_without_native_path_secret(
             os.environ[key] = value
 
     try:
-        from utils.subprocess_compat import survive_refused_windows_libraries
+        from utils.subprocess_compat import (
+            run_without_science_packages,
+            survive_refused_windows_libraries,
+        )
         survive_refused_windows_libraries()
+        run_without_science_packages()
     except Exception:
         pass
 

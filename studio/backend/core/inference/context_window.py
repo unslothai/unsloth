@@ -265,6 +265,7 @@ class WithoutThought(Shortened):
     def __init__(self, message: dict):
         super().__init__(message)
         self.pop("reasoning_content", None)
+        self.whole = message
 
 
 # Set while counting as if the template drops the thoughts of earlier turns.

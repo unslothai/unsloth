@@ -99,7 +99,7 @@ export function registerNewThreadIdSource(
   };
 }
 
-function isPendingNewThread(threadId: string): boolean {
+export function isPendingNewThread(threadId: string): boolean {
   if (writtenThreadIds.has(threadId)) return false;
   for (const source of newThreadIdSources) {
     if (source() === threadId) return true;

@@ -26,6 +26,12 @@ PROMPTS = [
 ]
 
 
+def same_length(enc):
+    """Cut to the shortest prompt: padded batches attend in kernels/decode_attention.py, which rounds differently."""
+    n = int(enc["attention_mask"].sum(1).min())
+    return {k: v[:, -n:] for k, v in enc.items()}
+
+
 def _load(
     name,
     load_in_4bit,
@@ -114,10 +120,15 @@ def _manual_loop(
 @cuda
 @pytest.mark.parametrize("name", MODELS)
 @pytest.mark.parametrize("load_in_4bit", [False, True])
-@pytest.mark.parametrize("bsz", [1, 4])
-def test_graph_decode_is_bitwise_eager(name, load_in_4bit, bsz, monkeypatch):
+@pytest.mark.parametrize("batch", ["1 row", "4 rows", "4 rows, padding, own kernel off"])
+def test_graph_decode_is_bitwise_eager(name, load_in_4bit, batch, monkeypatch):
     model, tok = _load(name, load_in_4bit)
-    enc = tok(PROMPTS[:bsz], return_tensors = "pt", padding = True).to("cuda")
+    enc = tok(PROMPTS[: int(batch[0])], return_tensors = "pt", padding = True).to("cuda")
+    if "padding" in batch:
+        assert bool((enc.attention_mask == 0).any())
+        monkeypatch.setattr(G, "PADDED_GRAPH", False)
+    else:
+        enc = same_length(enc)
     eager = _generate(model, tok, enc, False, monkeypatch)
     before = G.stats(_causal(model)).get("replays", 0)
     graph = _generate(model, tok, enc, True, monkeypatch)

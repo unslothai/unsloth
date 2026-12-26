@@ -393,6 +393,24 @@ def test_a_worker_engine_counts_a_screenshot_once_per_load_and_never_waits(monke
     assert [(c["width"], c["height"]) for c in sent] == [(64, 64), (32, 32), (32, 32), (64, 64)]
 
 
+def test_a_photo_is_counted_apart_from_a_screenshot_of_its_size():
+    from core.inference.orchestrator import InferenceOrchestrator
+
+    orch = InferenceOrchestrator.__new__(InferenceOrchestrator)
+    orch.models, orch.active_model_name = {"m": {}}, "m"
+    orch._gen_lock, orch._mailbox_lock, orch._mailboxes = threading.Lock(), threading.Lock(), {}
+    orch._worker_released, orch._worker_reserved_for = threading.Condition(), None
+    sent = []
+    orch._direct_reader = lambda _id: (None, None, lambda: None)
+    orch._send_cmd = sent.append
+    orch._await_reply = lambda *_a: {"tokens": 1120 if sent[-1]["screenshot"] else 280}
+
+    for _ in range(2):
+        assert orch.image_tokens(64, 64) == 1120
+        assert orch.image_tokens(64, 64, screenshot = False) == 280
+    assert len(sent) == 2
+
+
 def test_a_screenshot_count_holds_the_worker_against_dispatched_chats():
     from core.inference.orchestrator import InferenceOrchestrator
 

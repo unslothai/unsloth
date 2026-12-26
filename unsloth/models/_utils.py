@@ -226,6 +226,10 @@ try:
 except ImportError:  # unsloth_zoo predates loading any architecture straight to host
     load_layers_to_host = None
 try:
+    from unsloth_zoo.block_swap import _own_bytes as _block_swap_wrapper_bytes
+except ImportError:  # unsloth_zoo predates swapping the tensors inside torchao's FP8 weights
+    _block_swap_wrapper_bytes = None
+try:
     from unsloth_zoo.block_swap import auto_swap_indices, estimate_training_reserve_bytes
 except ImportError:  # unsloth_zoo predates offload_layers = "auto"
     auto_swap_indices = estimate_training_reserve_bytes = None
@@ -7831,8 +7835,18 @@ def _with_pad_target_masking(trainer, args, kwargs):
     return args, kwargs
 
 
+def _leave_generation_mode(trainer):
+    """Undo a callback's for_inference(): Trainer's model.train() does not turn gradient checkpointing back on."""
+    model = getattr(trainer, "model", None)
+    if getattr(model, "_flag_for_generation", False) and hasattr(model, "for_training"):
+        model.for_training(
+            use_gradient_checkpointing = getattr(trainer, "_unsloth_run_checkpointing", None)
+        )
+
+
 def _make_seq2seq_aware_get_batch_samples(original):
     def _unsloth_get_batch_samples_dispatch(self, *args, **kwargs):
+        _leave_generation_mode(self)
         # Seq2Seq labels are unshifted: counting labels[..., 1:] drops one per row and inflates the GA loss.
         if _head_counts_unshifted_labels(getattr(self, "model", None)):
             result = _unsloth_get_batch_samples(self, *args, **kwargs)
@@ -13337,6 +13351,16 @@ def refuse_block_swap_load(offload_layers, reason):
         )
         return 0
     raise ValueError(f"Unsloth: from_pretrained(offload_layers = ...) {reason}")
+
+
+TORCHAO_SWAP_NEEDS_ZOO = (
+    "needs a newer unsloth_zoo for load_in_fp8 and torchao checkpoints "
+    "(`pip install --upgrade unsloth_zoo`)."
+)
+
+
+def block_swap_takes_torchao():
+    return load_layers_to_host is not None and _block_swap_wrapper_bytes is not None
 
 
 def block_swap_load_device(device_map):

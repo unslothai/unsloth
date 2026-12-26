@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
+import { noteLaterVersion } from "@/components/assistant-ui/link-context-menu";
 import { embedSandboxImages, sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
 import { CodeSourceView } from "@/components/code-source-view";
 import { DiffView } from "@/components/diff-view";
@@ -115,7 +116,7 @@ function TextFile({
     if (!origin || text === null) return;
     const controller = new AbortController();
     const { signal } = controller;
-    void embedSandboxImages(text, origin, authFetch, { signal })
+    void embedSandboxImages(text, origin, authFetch, { signal, onLaterVersion: noteLaterVersion })
       .catch(() => text)
       .then((html) => {
         if (!signal.aborted) setResolvedHtml(html);

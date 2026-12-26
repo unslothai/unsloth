@@ -8,6 +8,10 @@ export function carryDraftToProject(projectId: string, nonce?: string): void {
   pick = { projectId, nonce };
 }
 
+export function carryDraftToNewChat(nonce: string): void {
+  pick = { projectId: "", nonce };
+}
+
 export function settleCarriedDraft(projectId: string, nonce: string): void {
   if (pick?.projectId === projectId) pick.nonce = nonce;
 }

@@ -155,6 +155,7 @@ def list_sources() -> list[LogSource]:
     return sources
 
 
+# Matches a rebuilt allowlist, never decodes: caller input must not become a path.
 def resolve_source_id(source_id: str) -> Optional[Path]:
     if not isinstance(source_id, str):
         return None

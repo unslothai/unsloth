@@ -127,7 +127,7 @@ def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
         24,
     ):
         pytest.skip(reason = "GRPO context parallelism needs TRL >= 0.24 and is refused below it")
-    batch = 4
+    batch = run.pop("batch", 4)
     compiled = run.pop("compile", False)
     tmp, one = reference(kind, arch, batch * dp, **run)
     assert max(one["seen"]) > 0 and one["cp_group"] is None and one["exchanges"] == 0
@@ -177,7 +177,8 @@ def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
             assert res["generated"] == [batch // cp] * 2, (rank, res["generated"])
             assert res["rewarded"] == [batch] * 2, (rank, res["rewarded"])
         _close(res, one, (layout, rank), near_zero = arch == "deepseek_v41")
-    if kind == "grpo":
+    # GRPO rewards, and num_tokens of every trainer. In one process TRL also counts the padding of packed rows.
+    if not run.get("args", {}).get("packing"):
         assert results[0]["metrics"] == pytest.approx(one["metrics"], rel = 1e-5)
 
 
@@ -187,8 +188,10 @@ def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
     [
         (2, "cp=2", 2, 1, 1),
         (4, "dp=2,cp=2", 2, 1, 2),
+        (4, "tp=2,cp=2", 2, 2, 1),
+        (8, "dp=2,tp=2,cp=2", 2, 2, 2),
     ],
-    ids = ["cp2", "dp2_cp2"],
+    ids = ["cp2", "dp2_cp2", "cp2_tp2", "dp2_cp2_tp2"],
 )
 def test_rl_layouts_match_one_process(reference, kind, world, layout, cp, tp, dp):
     _check(reference, kind, "Qwen3", world, layout, cp, tp, dp)
@@ -263,3 +266,32 @@ def test_context_parallel_on_vision_language_and_moe_models_matches_one_process(
     ):
         pytest.skip(reason = "SFT and DPO of the families with a router loss")
     _check(reference, kind, arch, 2, "cp=2", 2, 1, 1, **_DEFAULTS[run])
+
+
+@pytest.mark.parametrize("layout, tp", [("cp=2", 1), ("tp=2,cp=2", 2)], ids = ["cp2", "cp2_tp2"])
+def test_dpo_counts_every_token_of_a_last_batch_of_one_row(reference, layout, tp):
+    # 16 rows in batches of 5: accelerate keeps one gathered entry of the last batch.
+    run = dict(batch = 5, args = dict(max_steps = 4))
+    _check(reference, "dpo", "Qwen3", 2 * tp, layout, 2, tp, 1, **run)
+
+
+_RUNS = {
+    "lora-block": dict(compile = True),
+    "qlora-block-unsloth_gc": dict(four = True, compile = True, gc = "unsloth"),
+    "qlora-eager": dict(four = True),
+    "qlora-eager-packed": dict(four = True, args = dict(packing = True)),
+    "qlora-block-packed": dict(four = True, compile = True, args = dict(packing = True)),
+    "full-block": dict(full = True, compile = True),
+    "full-eager-unsloth_gc": dict(full = True, gc = "unsloth"),
+}
+
+
+@pytest.mark.parametrize("run", list(_RUNS))
+@pytest.mark.parametrize("kind", ["sft", "dpo", "grpo"])
+def test_cp_x_tp_training_modes_match_one_process(reference, kind, run):
+    if run.endswith("packed") and kind != "sft":
+        pytest.skip(reason = "TRL packs rows in SFTTrainer only")
+    run = _RUNS[run]
+    if run.get("four"):
+        pytest.importorskip("bitsandbytes")
+    _check(reference, kind, "Qwen3", 4, "tp=2,cp=2", 2, 2, 1, **run)

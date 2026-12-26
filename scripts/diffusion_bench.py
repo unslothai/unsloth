@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GPU benchmark of DiffusionBackend; --compare exits nonzero past latency, VRAM or PSNR thresholds;
-torch and diffusers are imported lazily so --help works without them"""
+"""Imports torch lazily so --help works without it."""
 
 from __future__ import annotations
 

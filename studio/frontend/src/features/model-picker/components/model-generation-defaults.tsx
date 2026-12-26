@@ -27,6 +27,7 @@ import {
 // eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
 import { REMEMBERED_MAX_TOKENS_MAX } from "@/features/chat/lib/per-model-params";
 // eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import { noteSavedSampling } from "@/features/chat/lib/saved-sampling-models";
 import { resolveQwenThinkingParams } from "@/features/chat/utils/qwen-sampling-table";
 // eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
 import type { SavedSampling } from "@/features/chat/lib/sampling-memory";
@@ -201,6 +202,7 @@ export function ModelGenerationDefaults({
       if (minPMode === "server-default") nextSampling.minP = undefined;
       if (Object.keys(sampling).length > 0 || minPMode !== null) {
         await writeSavedSampling(modelId, nextSampling);
+        for (const id of checkpointIds) noteSavedSampling(id, nextSampling);
         setSaved(nextSampling);
       }
       const patch: PersistedInferenceParams = { ...sampling };
@@ -247,6 +249,7 @@ export function ModelGenerationDefaults({
         store.beginForgetRememberedSampling(id);
       }
       await writeSavedSampling(modelId, null);
+      for (const id of checkpointIds) noteSavedSampling(id, null);
       await store.hydratePersistedSettings().catch(() => undefined);
       for (const id of checkpointIds) {
         useChatRuntimeStore

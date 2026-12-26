@@ -667,9 +667,9 @@ def rloo_fused_logps(
     kwargs,
 ):
     """None means the caller runs TRL's body, as for the MoE aux loss or a vision batch split into several chunks."""
+    from ._jit_checkpoint import _world
+
     reason = None
-    if self.__dict__.get("_unsloth_rloo_fused_off"):
-        return None
     vision = {k: v for k, v in kwargs.items() if k in _RLOO_VISION_KEYS and v is not None}
     if vision:
         from unsloth.models.rl_replacements import _unsloth_drop_empty_images
@@ -679,8 +679,6 @@ def rloo_fused_logps(
         del vision["input_ids"]
     if args:
         reason = "positional extras"
-    elif vision and (batch_size or input_ids.size(0)) < input_ids.size(0):
-        reason = "vision inputs over several chunks"
     elif kwargs.get("compute_aux_loss", False):
         reason = "router aux loss needs the stock forward"
     elif set(kwargs) - set(_RLOO_VISION_KEYS) - {"compute_aux_loss"}:
@@ -699,11 +697,22 @@ def rloo_fused_logps(
         head = head_info[0]
         if any(p is not None and p.requires_grad for p in (head.weight, head.bias)):
             reason = "DDP find_unused_parameters with a trainable head"
+    batch_size = batch_size or input_ids.size(0)
+    fused_off = self.__dict__.get("_unsloth_rloo_fused_off")
+    # The packing check votes over the ranks, so on several of them it may not depend on this rank's own batch.
+    pack = reason is None and _rloo_packing_on()
+    if pack and (_world() is not None or not (vision or fused_off)):
+        try:
+            pack = _rloo_packing_allowed(self, model, unwrapped)
+        except Exception:
+            pack = False
+    if fused_off:
+        return None
+    if reason is None and vision and batch_size < input_ids.size(0):
+        reason = "vision inputs over several chunks"
     if reason is not None:
         _note(self, "_unsloth_rloo_fused_fallbacks", reason)
         return None
-
-    batch_size = batch_size or input_ids.size(0)
 
     def padded(input_ids_batch, attention_mask_batch):
         model_inputs = {"input_ids": input_ids_batch, "attention_mask": attention_mask_batch}
@@ -727,14 +736,8 @@ def rloo_fused_logps(
             head_info = head_info,
         )
 
-    pack = not vision and _rloo_packing_on()
-    if pack:
-        try:
-            pack = _rloo_packing_allowed(self, model, unwrapped)
-        except Exception:
-            pack = False
     grad = torch.is_grad_enabled()
-    if grad and getattr(unwrapped, "_unsloth_seq_packing_rloo_ok", None) is not True:
+    if vision or grad and getattr(unwrapped, "_unsloth_seq_packing_rloo_ok", None) is not True:
         pack = False
     all_logps, all_entropies = [], []
     for start in range(0, input_ids.size(0), batch_size):

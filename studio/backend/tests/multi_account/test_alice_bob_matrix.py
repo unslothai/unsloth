@@ -33,6 +33,12 @@ from .support import bearer
 ACTORS = ("owner", "right", "wrong", "unauthenticated", "deactivated")
 
 
+@pytest.fixture(autouse = True)
+def _accounts_may_run_git(monkeypatch):
+    """A runner with an old kernel cannot confine git, and would refuse an account its own history."""
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_UNCONFINED_TOOLS", "1")
+
+
 def matrix_parameters():
     for case in OBJECT_ROUTES:
         if case.key in FACTORIES:

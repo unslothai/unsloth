@@ -560,14 +560,7 @@ def test_tensor_parallel_alone_keeps_what_tp_native_supports():
         (dict(pp = 2, cp = 2), "cp x pp", "drop cp, or drop pp"),
         (dict(pp = 2, tp = 2, cp = 2), "cp x pp", "drop cp, or drop pp"),
         (dict(tp = 2, cp = 2, cp_backend = "ring"), "cp x tp", "cp_backend=ulysses"),
-        (
-            dict(tp = 2, cp = 2, cp_backend = "ulysses", trainer = "grpo"),
-            "cp x tp",
-            "run DPO / GRPO with cp alone",
-        ),
         (dict(tp = 2, cp = 2, cp_backend = "ulysses", hybrid = True), "cp x tp", "drop tp"),
-        (dict(tp = 2, cp = 2, cp_backend = "ulysses", packing = True), "cp x tp", "packing = False"),
-        (dict(tp = 2, cp = 2, cp_backend = "ulysses", mode = "full"), "cp x tp", "use LoRA"),
         (dict(cp = 2, cp_backend = "ring", packing = True), "cp backend", "cp_backend=ulysses"),
         (dict(cp = 2, cp_backend = "ring", hybrid = True), "cp backend", "cp_backend=ulysses"),
         (dict(cp = 2, cp_backend = "ring", trainer = "dpo"), "cp backend", "cp_backend=ulysses"),
@@ -590,6 +583,24 @@ def test_every_refusal_names_its_axis_and_the_alternative(query, axis, instead):
         caps.check(_q(**query))
     message = str(info.value)
     assert message.startswith(f"Unsloth: {axis}: ") and f"Instead: {instead}" in message, message
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        dict(trainer = "dpo"),
+        dict(trainer = "grpo", loss = "fused_rl", dp = 2),
+        dict(packing = True),
+        dict(mode = "full"),
+        dict(mode = "full", packing = True, compile = "block", family = "qwen3"),
+    ],
+)
+def test_cp_x_tp_runs_rl_packed_rows_and_full_finetuning(query):
+    from unsloth import parallel_capabilities as caps
+
+    query = _q(tp = 2, cp = 2, cp_backend = "ulysses", **query)
+    caps.check(query)
+    assert caps.cell_status(query)[0] == "supported"
 
 
 def test_tp_with_a_tensor_parallel_vllm_engine_is_16bit_lora_only():
@@ -849,10 +860,14 @@ def test_supported_cells_and_legacy_layouts(clean_env):
     caps.check(legacy, cells = False)  # the layout-only check at from_pretrained
 
 
-@pytest.mark.parametrize("mode, eager_runs", [("lora", True), ("qlora", False)])
-def test_an_older_torch_refusal_offers_eager_only_where_eager_runs(mode, eager_runs):
+@pytest.mark.parametrize("eager_runs", [True, False])
+@pytest.mark.parametrize("mode", ["lora", "qlora"])
+def test_an_older_torch_refusal_offers_eager_only_where_eager_runs(mode, eager_runs, monkeypatch):
     from unsloth import parallel_capabilities as caps
 
+    if not eager_runs:
+        cells = tuple(c for c in caps.CELLS if "eager" not in c.match.get("compile", ()))
+        monkeypatch.setattr(caps, "CELLS", cells)
     query = _q(tp = 2, cp = 2, cp_backend = "ulysses", mode = mode, compile = "block", torch = (2, 12))
     status, why = caps.cell_status(query)
     assert status == "unverified" and "torch 2.12 < 2.13" in why
@@ -1479,6 +1494,7 @@ def test_pre_init_query_reads_a_pending_peft_config(clean_env):
     import types
 
     from peft import LoraConfig
+    from unsloth import parallel_capabilities as caps
 
     inits = []
     Trainer = _strict_sft(clean_env, inits)
@@ -1491,6 +1507,9 @@ def test_pre_init_query_reads_a_pending_peft_config(clean_env):
         4
     )  # Without peft_config this trainable dense llama counts as full finetuning.
     args = lambda: types.SimpleNamespace(context_parallel_size = 1)
+    clean_env.setattr(  # one mode refused, so the message tells which mode the query read
+        caps, "RULES", (caps.Rule("cp x tp", "full", lambda q: q.mode == "full", "test", "none"),)
+    )
     with pytest.raises(NotImplementedError, match = "cp x tp"):
         Trainer(model = model, args = args())
     with pytest.raises(RuntimeError, match = "stop"):

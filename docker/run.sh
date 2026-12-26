@@ -338,6 +338,7 @@ elif [[ $ROCM -eq 0 && ${#GPU_FLAG[@]} -gt 0 ]] && host_has_nvidia \
     esac
 fi
 
+# Bare -e VAR keeps secrets out of argv; only when set, since empty would shadow the image's.
 declare -a ENV_FORWARD=()
 [[ -n "${HF_TOKEN:-}"          ]] && ENV_FORWARD+=(-e HF_TOKEN)
 [[ -n "${WANDB_API_KEY:-}"     ]] && ENV_FORWARD+=(-e WANDB_API_KEY)
