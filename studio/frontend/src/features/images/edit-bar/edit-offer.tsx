@@ -43,7 +43,6 @@ export function offerFrom(option: StarterOption, body: DiffusionLoadRequest, pla
   };
 }
 
-/** The edit model Unsloth suggests for this computer. */
 export function EditModelOfferCard({ onGet }: { onGet: (offer: EditModelOffer) => void }) {
   const t = useT();
   const option = useStarterCards("image", useHostClass()).find((card) => card.entry.workflow === "edit")?.option;

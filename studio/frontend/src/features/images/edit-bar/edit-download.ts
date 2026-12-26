@@ -24,7 +24,6 @@ export interface EditDownload {
   ready: Promise<LoadedEditModel>;
 }
 
-/** Outside the viewer, so a download outlives it. */
 export const useEditDownload = create<{ now: EditDownload | null }>(() => ({ now: null }));
 
 export const patchEditDownload = (change: Partial<EditDownload>) =>

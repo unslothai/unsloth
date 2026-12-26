@@ -6559,8 +6559,6 @@ class GalleryFlagsPatch(BaseModel):
 
 
 class GalleryCopyRequest(BaseModel):
-    """A picture changed in the browser, to keep beside the one it was made from."""
-
     image: str = Field(
         ..., max_length = 32 * 1024 * 1024, description = "Base64/data-URL picture to save"
     )

@@ -150,7 +150,6 @@ export function ScaleMenu({
   );
 }
 
-/** Room for the thumbnails (`rail`) and the edit tools (`bar`). */
 function lightboxInset(rail: boolean, bar: boolean): MediaInset {
   if (typeof window === "undefined") return { top: 0, right: 0, bottom: 0, left: 0 };
   const root = getComputedStyle(document.documentElement);
@@ -273,7 +272,6 @@ export function MediaViewer({
     return true;
   };
   const editing = lightbox && media && noun === "image" && itemKey !== undefined ? editor : undefined;
-  // A stack keeps one itemKey while the version shown changes.
   const editKey = editing?.galleryId ?? itemKey;
   const tool = useEditSession((state) => (editing ? state.mode : null));
   const shrink = useEditSession((state) => (editing ? state.shrink : 1));

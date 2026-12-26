@@ -104,7 +104,6 @@ export function MediaZoomStage({
 
   function measure(event: SyntheticEvent) {
     const target = event.target;
-    // An edit's preview has a size of its own.
     if (target instanceof Element && target.closest("[data-edit-layer]")) return;
     const size =
       target instanceof HTMLImageElement

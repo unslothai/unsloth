@@ -34,7 +34,6 @@ const shortName = (repo: string) => (repo.split(/[\\/]/).pop() ?? repo).replace(
 
 type EditWorkflow = "edit" | "reference";
 
-/** FLUX.2 klein edits through Reference. */
 export function editWorkflow(workflows: readonly string[] | null | undefined): EditWorkflow | null {
   return workflows?.includes("edit") ? "edit" : workflows?.includes("reference") ? "reference" : null;
 }

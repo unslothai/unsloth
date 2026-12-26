@@ -8725,7 +8725,6 @@ export function ImagesPage({
                 before: originalOf(viewerImage),
                 onEdited: (image, show) => {
                   if (show) {
-                    // Shown from here until the gallery lists it.
                     setOlderVersion(image);
                     showInViewer(image.id);
                   }

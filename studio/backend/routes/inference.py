@@ -59938,7 +59938,6 @@ async def save_gallery_copy(
                 "prompt": request.prompt.strip(),
                 "width": image.width,
                 "height": image.height,
-                # No single run makes it again, so there is no recipe to replay.
                 "steps": 0,
                 "guidance": 0.0,
                 "seed": 0,
