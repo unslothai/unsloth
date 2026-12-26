@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Remove the versions of Unsloth and PyTorch that an update replaced from Studio's own uv cache.
-
-uv keeps every version it ever unpacked, and `uv cache prune` calls none of them unused. The rest of the cache
-stays: the installer first takes the newest version of many packages and then an older one, so a version that no
-environment has is downloaded again by the next update. Each file that is linked outside the cache keeps another
-link in it: Windows can replace a loaded .pyd only while the cache holds a second hard link to it.
-Standard library only.
-"""
+"""Remove replaced Unsloth and PyTorch versions, which `uv cache prune` keeps. Standard library only."""
 
 from __future__ import annotations
 
@@ -25,11 +18,10 @@ from collections import Counter
 from pathlib import Path
 
 KEEP_ENV = "UNSLOTH_STUDIO_KEEP_OLD_DOWNLOADS"
-# Not torchao: the installer takes the newest one and then the one for this torch.
+# Not torchao: the installer takes the newest, then the one for this torch.
 _UNSLOTH_AND_TORCH = re.compile(
     r"unsloth(-zoo)?|torch(vision|audio|codec)?|triton(-windows|-rocm|-xpu)?|pytorch-triton-xpu"
 )
-# What torch brings for CUDA, ROCm and oneAPI.
 _TORCH_RUNTIME = re.compile(
     r"(nvidia|cuda|cupti|rocm|amd-torch|amd-torchvision|intel|dpcpp|impi|onemkl|oneccl)(-.*)?|mkl|tbb|tcmlib|umf"
 )
@@ -65,7 +57,7 @@ def _names(folder: Path) -> list[str]:
 
 
 def _release(version: str) -> tuple[list[int], int] | None:
-    """Without +cu130: PyPI's torch 2.11.0 is not older than the 2.11.0+cu130 that replaces it in the same run."""
+    """Drops +cu130 so PyPI's 2.11.0 isn't older than the replacing 2.11.0+cu130."""
     match = re.match(r"(\d+(?:\.\d+)*)(?:\.post(\d+))?", version)
     if not match or "!" in version:
         return None
@@ -82,7 +74,6 @@ def _older(version: str, others: set[str]) -> bool:
 
 
 def installed_packages(roots: list[Path]) -> tuple[dict[str, set[str]], set[str]]:
-    """name -> versions in every environment under the roots, and the names that came from a folder, git or a URL."""
     found: dict[str, set[str]] = {}
     overlaid: set[str] = set()
 
@@ -112,7 +103,7 @@ def _replaced(
     overlaid: set[str],
     pointers: dict[str, list[Path]],
 ) -> set[Path]:
-    """The archives an update replaced. A newer version stays: the installer went back from it and will again."""
+    """Archives an update replaced. Newer ones stay: the installer went back from them and will again."""
     old = {
         archive
         for name, version, archive in cached
@@ -120,7 +111,7 @@ def _replaced(
         and name in installed
         and _older(version, installed[name])
     }
-    # `install.sh --local` takes the newest release and puts the checkout over it, each time.
+    # `install.sh --local` always installs the newest release, then the checkout over it.
     for wanted in overlaid:
         released = [
             (release, archive)
@@ -135,8 +126,7 @@ def _replaced(
         if released:
             newest = max(release for release, _ in released)
             old -= {archive for release, archive in released if release == newest}
-    # The runtime changes its names (-cu12, -cu13), so there is no newer one to compare with. It may belong to a
-    # torch that stays in the cache without being installed.
+    # Runtime names change (-cu12, -cu13): none newer to compare; it may serve a cached, uninstalled torch.
     torch = installed.get("torch")
     if torch and all(
         version in torch
@@ -166,7 +156,6 @@ def _files(archive: Path) -> list[tuple[int, int, int]]:
 
 
 def _find_inodes(folders: list[Path], wanted: dict[int, int]) -> dict[int, str]:
-    """inode -> path, for the inodes in `wanted` (inode -> size) that the folders hold."""
     found: dict[int, str] = {}
     sizes = set(wanted.values())
     folders = [str(folder) for folder in folders]
@@ -178,7 +167,7 @@ def _find_inodes(folders: list[Path], wanted: dict[int, int]) -> dict[int, str]:
                 elif os.name != "nt":
                     if entry.inode() in wanted:
                         found[entry.inode()] = entry.path
-                # Windows opens the file for its inode, but the folder already tells the size.
+                # Windows opens the file for its inode; the folder already has the size.
                 elif entry.stat(follow_symlinks = False).st_size in sizes:
                     inode = os.lstat(entry.path).st_ino
                     if inode in wanted:
@@ -187,7 +176,7 @@ def _find_inodes(folders: list[Path], wanted: dict[int, int]) -> dict[int, str]:
 
 
 def _pointers(cache: Path) -> dict[str, list[Path]]:
-    """Archive folder -> uv's references to it: links on Linux and macOS, small text files on Windows."""
+    """Archive folder -> uv's references: links on Linux and macOS, small text files on Windows."""
     found: dict[str, list[Path]] = {}
     for bucket in [*cache.glob("wheels-v*"), *cache.glob("sdists-v*")]:
         for folder, folders, files in os.walk(bucket):
@@ -211,7 +200,7 @@ def _pointers(cache: Path) -> dict[str, list[Path]]:
 
 @contextlib.contextmanager
 def _uv_stays_away(cache: Path):
-    """uv holds this lock shared while it works; `uv cache prune` takes it exclusively. False: uv is at work."""
+    """uv holds this lock shared when working, `uv cache prune` exclusive. False: uv is working."""
     with open(cache / ".lock", "a+b") as handle:
         try:
             if os.name == "nt":
@@ -235,7 +224,7 @@ def _uv_stays_away(cache: Path):
 def _remove(
     archive: Path, pointers: list[Path], inodes: Counter[int], objects: dict[int, str]
 ) -> None:
-    # Pointers, then files-v0 links only this archive shares, then the dist-info: a stop is finished by the next run.
+    # Pointers, then files-v0 links only this archive shares, then dist-info: the next run finishes a stop.
     for pointer in pointers:
         pointer.unlink(missing_ok = True)
         for suffix in (".http", ".rev"):
@@ -274,7 +263,7 @@ def clean(
         pointers = _pointers(cache)
         replaced = _replaced(cached, installed, overlaid, pointers)
         old = {archive: _files(archive) for archive in replaced}
-        # From uv 0.14 on, files-v0 holds one more link to each file, and equal files of several archives are one.
+        # Since uv 0.14, files-v0 adds a link per file, and equal files across archives are one.
         linked = {
             inode: size for files in old.values() for inode, links, size in files if links > 1
         }
@@ -289,9 +278,8 @@ def clean(
             if links > known[inode]
         }
         if elsewhere:
-            # Keep an archive whose file is linked from outside unless a kept one holds it (Windows needs that second link).
+            # Keep an archive with a file linked from outside unless a kept one holds it (Windows needs that second link).
             old_names = {name for name, _, archive in cached if archive in old}
-            # The search starts at the end: with the new version, which most likely has it.
             kept = sorted(
                 (name in old_names, archive) for name, _, archive in cached if archive not in old
             )
@@ -306,7 +294,7 @@ def clean(
             return 0, 0
         left = {inode: links for files in old.values() for inode, links, _ in files}
         count = total = 0
-        # Not from the start: a slow disk with a long history would use it all to look, and never remove.
+        # Budget starts here, else a slow disk could spend it all looking, never removing.
         end = time.monotonic() + budget
         for archive, files in sorted(
             old.items(), key = lambda item: -sum(file[2] for file in item[1])

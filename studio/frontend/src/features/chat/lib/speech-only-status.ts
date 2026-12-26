@@ -7,7 +7,7 @@ export type SpeechOnlyStatusInput = {
   audio_type?: string | null;
 };
 
-/** Speech models are answered by synthesis, so chat must never adopt one. */
+/** Speech models answer by synthesis: chat must never adopt one. */
 export function isSpeechOnlyStatus(status: SpeechOnlyStatusInput): boolean {
   return (
     Boolean(status.is_audio) &&

@@ -28,7 +28,7 @@ PINS_PATH = Path(__file__).resolve().parents[1] / "studio" / "lemonade_prebuilt_
 _API = "https://api.github.com"
 _TIMEOUT_S = 60
 _CHUNK = 1 << 20
-# Newest symbol versions Ubuntu 24.04 ships; FastFlowLM's own Linux build already needs glibc 2.39.
+# Newest symbol versions Ubuntu 24.04 ships.
 LINUX_ABI_LIMITS = {
     "GLIBC": (2, 39),
     "GLIBCXX": (3, 4, 33),
@@ -48,14 +48,14 @@ def _lemonade_assets(version: str) -> dict[str, str]:
 
 
 def _fastflowlm_assets(version: str) -> dict[str, str]:
-    # The names lemond builds for its /v1/install download.
+    # Names lemond builds for its /v1/install download.
     return {
         "linux-x64": f"fastflowlm_{version}_linux.tar.gz",
         "windows-x64": f"fastflowlm_{version}_windows_amd64.zip",
     }
 
 
-# section -> (asset names, pin keeps the tag's "v", pin records sizes)
+# section -> (asset names, pin keeps tag's "v", pin records sizes)
 _SECTIONS: dict[str, tuple[Callable[[str], dict[str, str]], bool, bool]] = {
     "lemonade": (_lemonade_assets, False, True),
     "fastflowlm": (_fastflowlm_assets, True, False),
@@ -71,7 +71,7 @@ def _request(url: str) -> urllib.request.Request:
 
 
 def fetch_stable_releases(repo: str) -> list[dict]:
-    # Every page: prerelease candidates can push a compatible stable release past the first one.
+    # All pages: prereleases can push a compatible stable release off page one.
     releases, url = [], f"{_API}/repos/{repo}/releases?per_page=100"
     while url:
         with urllib.request.urlopen(_request(url), timeout = _TIMEOUT_S) as r:
@@ -82,7 +82,6 @@ def fetch_stable_releases(repo: str) -> list[dict]:
 
 
 def tar_abi_needs(fileobj) -> Needs:
-    """Newest symbol version per LINUX_ABI_LIMITS library that any ELF file in a .tar.gz references."""
     newest: Needs = {}
     with tarfile.open(fileobj = fileobj, mode = "r:gz") as archive:
         for member in archive:
@@ -97,7 +96,6 @@ def tar_abi_needs(fileobj) -> Needs:
 
 
 def hash_asset(url: str) -> tuple[str, int, Optional[Needs]]:
-    """sha256, size and, for a Linux tarball, the newest system library versions its binaries need."""
     digest = hashlib.sha256()
     size = 0
     with tempfile.TemporaryFile() as tmp:
@@ -112,7 +110,7 @@ def hash_asset(url: str) -> tuple[str, int, Optional[Needs]]:
 
 
 class AbiTooNew(RuntimeError):
-    """A release whose Linux build cannot start within LINUX_ABI_LIMITS."""
+    """A release whose Linux build can't start within LINUX_ABI_LIMITS."""
 
 
 def _dotted(version: tuple[int, ...]) -> str:
@@ -120,7 +118,6 @@ def _dotted(version: tuple[int, ...]) -> str:
 
 
 def version_key(version: str) -> tuple[int, ...]:
-    """11.9.0 < 2026.41.1 and v1.0.3 < v1.0.7; anything else is not a release version."""
     parts = version.lstrip("v").split(".")
     if not parts or not all(part.isdigit() for part in parts):
         raise ValueError(f"{version!r} is not a numeric release version.")
@@ -147,7 +144,7 @@ def updated_section(
             raise RuntimeError(f"{section['repo']} {tag} has no {asset_name}.")
         sha256, size, needs = hasher(asset["browser_download_url"])
         github_digest = asset.get("digest")
-        # Fail closed: without GitHub's digest the hash proves only what this runner downloaded.
+        # Fail closed: with no GitHub digest, the hash only proves what this runner got.
         if not github_digest:
             raise RuntimeError(f"{asset_name}: GitHub publishes no digest; refusing to pin it.")
         if github_digest != f"sha256:{sha256}":
@@ -170,7 +167,6 @@ def updated_section(
 
 
 def newer_releases(releases: list[dict], pinned: str) -> list[dict]:
-    """Releases with a numeric tag above the pin, newest first."""
     newer = []
     for release in releases:
         try:
@@ -198,7 +194,7 @@ def update_pins(
             try:
                 moved = updated_section(name, section, release, hasher)
             except AbiTooNew as exc:
-                # stderr: the workflow builds the PR title from stdout.
+                # stderr: the workflow's PR title uses stdout.
                 print(f"skipped: {exc}", file = sys.stderr)
                 continue
             changes.append(f"{name}: {section['version']} -> {moved['version']}")

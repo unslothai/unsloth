@@ -132,7 +132,7 @@ function recoveredToolResult(
   return text;
 }
 
-/** Both calls must be idempotent: a card can be re-raised from the seed and its frame. */
+/** Calls must be idempotent: seed and frame can re-raise a card. */
 export type RecoveredToolConfirmations = {
   register: (
     partId: string,
@@ -155,7 +155,7 @@ export function createGenerationToolRecovery(
   const pending = new Map<string, CarriedPart>();
   /** The store is shared: only resolve cards armed here. */
   const armed = new Set<string>();
-  /** Approved calls are never re-armed: a seeded check can predate the frame. */
+  /** Never re-arm approved calls: a seeded check can predate the frame. */
   const approved = new Set<string>();
   const armApproval = (
     entry: CarriedPart,
@@ -195,7 +195,7 @@ export function createGenerationToolRecovery(
     armed.clear();
   };
   const researchHandoff = newDeepResearchHandoff();
-  /** `apply` replaces cards, so object identity implies same sources. */
+  /** `apply` replaces cards, so same object means same sources. */
   const parsedSources = new WeakMap<
     object,
     { result: unknown; sources: ReturnType<typeof parseSourcesFromResult> }
@@ -244,7 +244,7 @@ export function createGenerationToolRecovery(
     const part = record(entry.part);
     return part?.type === "tool-call" && part.result === undefined;
   });
-  // Id-less cards need one slot each, else all but the last stay running forever.
+  // Id-less cards need one slot each, or all but the last stay running forever.
   let savedIdless = 0;
   for (const entry of savedPending) {
     const id = record(entry.part)?.backendToolCallId;
@@ -539,7 +539,7 @@ export function createGenerationToolRecovery(
         event,
         part.toolName,
         sessionId,
-        // A card replayed after it was saved has its row already.
+        // A card replayed after being saved already has its row.
         [...history, { content: carried.filter((card) => card !== entry).map((card) => card.part) }],
         unmarkedFolder,
       ),
@@ -561,7 +561,7 @@ export function createGenerationToolRecovery(
     if (backendId) completed.set(backendId, entry);
     else lastIdless = entry;
   };
-  // Rebuild sources per occurrence, not per url; recovery misses the live yield.
+  // Rebuild sources per occurrence, not url; recovery misses the live yield.
   const withSources = <TPart>(parts: TPart[]): TPart[] => {
     const out: TPart[] = [...parts];
     for (const { part } of carried) {

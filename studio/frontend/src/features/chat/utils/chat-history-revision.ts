@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Publish only that something changed, never ids or text.
+// Publish only that it changed, never ids or text.
 export const CHAT_HISTORY_REVISION_KEY = "unsloth_chat_history_revision";
 
 export const CROSS_TAB_REVISION_DEBOUNCE_MS = 500;
@@ -12,7 +12,6 @@ export function isCoalescedHistoryEvent(event: Event): boolean {
   return (event as CustomEvent<{ coalesce?: boolean }>).detail?.coalesce === true;
 }
 
-/** Chunk saves must not push back a pending structural run. */
 export function createHistoryRefreshDebounce(
   run: () => void,
   structuralMs: number,
@@ -63,7 +62,7 @@ function writeRevision(): void {
   try {
     store.setItem(CHAT_HISTORY_REVISION_KEY, `${Date.now()}.${Math.random()}`);
   } catch {
-    // A full quota costs one stale open, not correctness: other tabs revalidate anyway.
+    // Full quota costs one stale open, not correctness: other tabs revalidate.
   }
 }
 

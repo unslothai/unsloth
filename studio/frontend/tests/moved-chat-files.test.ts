@@ -215,6 +215,7 @@ test("the row of a changed file says so", async () => {
     react: { ...react, memo: (component: unknown) => component },
     "react/jsx-runtime": jsxRuntime,
     "@/components/assistant-ui/sandbox-files": sandboxFiles,
+    "@/components/assistant-ui/use-side-session": { useSideSession: (sessionId: string) => sessionId },
     "./tool-arg-text": toolArgs,
     "@/lib/api-base": { isTauri: false },
     "@/i18n": { useT: () => (key: string) => key },

@@ -14,6 +14,7 @@ export interface SystemGpuDevice {
   pcieLinkGen?: number;
   sharedMemory: boolean;
   sharedMemoryHostBackedGb?: number | null;
+  dedicatedMemoryReported?: boolean;
   unifiedMemory?: boolean;
   pinnable: boolean;
   diffusionPinnable: boolean;
@@ -102,9 +103,8 @@ export function reconcileGpuSelection(
   }
   const expectedIndexKind =
     savedIndexKind === undefined ? "physical" : savedIndexKind;
-  // Namespace knowledge is authoritative even while membership is unavailable.
-  // This is what prevents a saved CUDA/ROCm ID from becoming Vulkan<i>.
-  // A null namespace is only safe while discovery is also unresolved.
+  // Namespace knowledge is authoritative even while membership is unavailable: no saved CUDA/ROCm
+  // ID becomes Vulkan<i>. A null namespace is only safe while discovery is also unresolved.
   if (
     currentIndexKind !== undefined &&
     expectedIndexKind !== currentIndexKind
@@ -123,7 +123,7 @@ export function reconcileGpuSelection(
     : { ids: null, indexKind: null };
 }
 
-/** Pick visible ordinal 0, as CUDA_VISIBLE_DEVICES may reorder. */
+/** Pick visible ordinal 0: CUDA_VISIBLE_DEVICES may reorder. */
 export function pickLoadDevice<
   T extends { index?: number; visible_ordinal?: number },
 >(devices: T[]): T | undefined {

@@ -3138,6 +3138,7 @@ export const en = {
         moreModels: "More models",
         pinMoreModels: "Pin more models",
         defaultTag: "Default",
+        multilingualTag: "Multilingual · More accurate",
         localModel: "Local model",
         switched: "Embedding model set to {model}",
         switchedNeedsDownload: "{model} is not downloaded yet",
@@ -3155,6 +3156,19 @@ export const en = {
         deviceGpu: "GPU",
         deviceLocked: "Set by {name}.",
         deviceSaveError: "Couldn't change the embedding device",
+        rerank: {
+          label: "Rerank results",
+          description:
+            "A second small model puts the best matches first before chat reads them.",
+          hint:
+            "Helps most when your files are not in English or many passages say nearly the same thing. Adds about a second to each question on a GPU and about 10 seconds on a CPU. It loads when you search documents and unloads after a few idle minutes.",
+          downloadSize: "Downloads {size} when turned on",
+          downloading: "Downloading: {done} of {total}",
+          unfinished: "The download did not finish.",
+          retry: "Retry",
+          loadError: "Couldn't load the reranking setting",
+          saveError: "Couldn't save the reranking setting",
+        },
       },
       storage: {
         sectionTitle: "Storage",
@@ -3880,6 +3894,7 @@ export const en = {
             vllm: "vLLM cache",
             unslothCompiled: "Unsloth compiled modules",
             mlxDiffusion: "Image models converted for Mac",
+            unslothFp8: "Models converted to FP8",
             hfXet: "Hugging Face transfer cache",
             hfAssets: "Hugging Face asset cache",
             hfDatasets: "Hugging Face dataset cache",
@@ -9818,6 +9833,13 @@ export const en = {
     failed: "The installation did not finish. The server log has the details.",
     retry: "Try again",
     notInstalled: "The Data Recipes packages are not installed yet.",
+  },
+  recipeCommand: {
+    title: "Run this recipe's command?",
+    body: "This recipe was imported and starts a local MCP server: the command below runs on the computer that runs Unsloth, outside the sandbox. Run it only if you trust where the recipe came from.",
+    env: "Environment variables: {names}",
+    run: "Run",
+    refused: "The command from the imported recipe was not approved.",
   },
   projectDialog: {
     removeItem: "Remove {name}",

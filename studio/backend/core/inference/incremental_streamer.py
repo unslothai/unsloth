@@ -15,7 +15,6 @@ from core.inference.native_tool_tokens import NativeToolTokenDecoder
 
 __all__ = ["IncrementalTextIteratorStreamer"]
 
-# Below this many ids, upstream's whole-line decode is cheaper.
 _MIN_LINE_IDS = 64
 
 

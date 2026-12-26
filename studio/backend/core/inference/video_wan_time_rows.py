@@ -10,7 +10,9 @@ from typing import Any, Optional
 
 WAN_TIME_ROWS_ENV = "UNSLOTH_VIDEO_WAN_TIME_ROWS"
 _PIPE = "_unsloth_wan_pipe"
-_FRAMES = "_unsloth_wan_frames"  # a scalar on the denoiser, as diffusion_multigpu mirrors onto a second card's copy
+_FRAMES = (
+    "_unsloth_wan_frames"  # denoiser scalar: diffusion_multigpu mirrors it to a second card's copy
+)
 _COUNTS = {"frame": 0, "token": 0}
 
 
@@ -61,7 +63,7 @@ for _name in ("to", "float", "squeeze", "unsqueeze", "unflatten"):
 
 
 def _note_frames(dit: Any, _args: tuple, kwargs: dict) -> None:
-    """Note the latent frame count if each frame's tokens share a timestep, else 0; a CUDA graph can't wait here."""
+    """Note the latent frame count, 0 unless each frame's tokens share a timestep; a CUDA graph can't wait here."""
     latents, timestep = kwargs.get("hidden_states"), kwargs.get("timestep")
     frames = 0
     if enabled() and getattr(latents, "ndim", 0) == 5 and getattr(timestep, "ndim", 0) == 2:
@@ -102,7 +104,7 @@ def _frames(embedder: Any) -> tuple:
 
     pipe = embedder.__dict__[_PIPE]()
     dit = getattr(pipe, "transformer", None)
-    # Forward hooks on the embedder: a step split over two cards cuts the table by tokens.
+    # Embedder forward hooks: a step split over two cards cuts the table by tokens.
     if dit is None or is_compiling() or embedder._forward_hooks:
         return 0, ""
     frames = dit.__dict__.get(_FRAMES, 0)
@@ -117,7 +119,7 @@ def _embed(
     encoder_hidden_states_image: Any = None,
     timestep_seq_len: Optional[int] = None,
 ) -> tuple:
-    """Cut timestep outputs to one row per frame; layers run per token, as fewer rows round differently on a card."""
+    """Cut timestep outputs to a row per frame; layers run per token: fewer rows round differently on a card."""
     temb, projected, *text = type(self).forward(
         self,
         timestep,
@@ -132,7 +134,7 @@ def _embed(
         _COUNTS["token"] += 1
         return (temb, projected, *text)
     _COUNTS["frame"] += 1
-    # cloned: a view would keep the whole table
+    # clone: a view would keep the whole table
     each = timestep_seq_len // frames
     temb, projected = temb[:, ::each].clone(), projected[:, ::each].clone()
     return (FrameRows(temb), projected if form == "tensor" else FrameRows(projected), *text)

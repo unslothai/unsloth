@@ -21,7 +21,7 @@ EN_LOCALE_TS = (
 
 _QUOTED = r"""(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`)"""
 
-# A lazy `.*?` in the block comment pattern could swallow code up to a later `*/`.
+# Lazy `.*?` in block comments could eat code up to a later `*/`.
 _TRIVIA = r"(?:\s|//[^\n]*|/\*(?:[^*]|\*(?!/))*\*/)*"
 
 _TOKEN = re.compile(
@@ -43,11 +43,11 @@ _ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0
 
 
 class _Interpolated(str):
-    """A template literal with `${...}` in it: not a label a test can match as written."""
+    """A `${...}` template literal: not a label tests can match as written."""
 
 
 class _Expression(str):
-    """A value built from more than one literal: not something this reader evaluates."""
+    """Joins several literals; not evaluated."""
 
 
 def _decode(literal: str) -> str:
@@ -153,7 +153,7 @@ def _catalog(path: str) -> dict[str, str]:
 
 
 def en_string(key: str, catalog: Path = EN_LOCALE_TS) -> str:
-    """A missing key raises because an empty string matches any locator."""
+    """A missing key raises: an empty string matches any locator."""
     strings = _catalog(str(catalog))
     if key not in strings:
         raise KeyError(f"the en catalog no longer defines {key!r} ({catalog})")
@@ -175,7 +175,7 @@ def aria_label_selector(label: str) -> str:
     quoted = "".join(
         "\\" + char
         if char in '\\"'
-        # CSS reads CR, LF and FF as line breaks that end a string.
+        # CSS ends a string at CR, LF and FF line breaks.
         else f"\\{ord(char):x} "
         if ord(char) < 0x20 or char == "\x7f"
         else char

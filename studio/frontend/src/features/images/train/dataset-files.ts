@@ -12,10 +12,10 @@ const ACCEPTED = new Set([...DATASET_MEDIA_EXTS, ...DATASET_TEXT_EXTS]);
 
 const METADATA_SCAN_BYTES = 1024 * 1024;
 
-// starlette caps a multipart body at 1000 file parts.
+// starlette caps multipart at 1000 file parts.
 export const DATASET_UPLOAD_CHUNK = 500;
 
-/** The backend only compares casefold-equal names within one request. */
+/** Casefold-equal names must share a request. */
 export function chunkDatasetUpload(files: File[], maxBytes: number): File[][] {
   const groups = new Map<string, File[]>();
   for (const file of files) {
@@ -80,7 +80,7 @@ export async function metadataKeyedOnSubfolders(files: File[]): Promise<string |
   return null;
 }
 
-// Matches Python str.strip(), which differs from trim().
+// Matches Python str.strip(), unlike trim().
 const PY_SPACE_CLASS =
   "\\t\\n\\v\\f\\r\\u001c-\\u001f\\u0020\\u0085\\u00a0\\u1680" +
   "\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
@@ -112,13 +112,13 @@ function isHidden(name: string): boolean {
   return name.startsWith(".");
 }
 
-// Skip hidden paths: a dataset folder's .thumbs jpegs would re-upload as training images.
+// Skip hidden paths, else .thumbs jpegs re-upload as training images.
 function inHiddenPath(file: File): boolean {
   const relative = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
   return relative ? relative.split("/").slice(1).some(isHidden) : false;
 }
 
-// Mirrors _shares_sidecar in routes/training.py.
+// Mirrors routes/training.py _shares_sidecar.
 function sharesSidecar(other: string, name: string): boolean {
   const otherExt = extensionOf(other);
   if (other === name || !DATASET_MEDIA_EXTS.includes(otherExt)) return false;
@@ -169,7 +169,7 @@ export function selectDatasetFiles(input: File[]): DatasetFileSelection {
     }
     const isImage = DATASET_IMAGE_EXTS.includes(ext);
     const isClip = DATASET_CLIP_EXTS.includes(ext);
-    // Compare every variant: the exemption is not transitive.
+    // Check all variants: exemption isn't transitive.
     if (isImage || isClip) {
       const key = dest.slice(0, dest.length - ext.length).toLowerCase();
       const variants = mediaStems.get(key) ?? [];
@@ -270,7 +270,7 @@ export async function filesFromDataTransfer(transfer: DataTransfer): Promise<Fil
     const entry = item.webkitGetAsEntry?.();
     if (entry) entries.push(entry);
   }
-  // Run synchronously: drag data is protected once drop yields.
+  // Stay synchronous: drag data is protected once drop yields.
   if (entries.length === 0) return Array.from(transfer.files ?? []);
   if (entries.length < fileItems) {
     throw new Error("Some dropped items could not be read.");

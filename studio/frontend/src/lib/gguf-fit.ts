@@ -18,10 +18,10 @@ export interface GgufFitInput {
   audioCppCardGb?: number;
 }
 
-/** Matches the loader's _CTX_FIT_VRAM_FRACTION (#5106). */
+/** Matches _CTX_FIT_VRAM_FRACTION (#5106). */
 export { DEFAULT_VRAM_BUDGET_FRACTION as VRAM_HEADROOM_RATIO } from "./memory/thresholds.ts";
 import { DEFAULT_VRAM_BUDGET_FRACTION } from "./memory/thresholds.ts";
-/** llama_cpp.py _VRAM_FLOOR_RESERVE_MIB, capped at 3% of the card. */
+/** llama_cpp.py _VRAM_FLOOR_RESERVE_MIB, max 3% of card. */
 const VRAM_RESERVE_FLOOR_GB = 512 / 1024;
 const ACTIVATIONS_RATIO = 0.15;
 const CONTEXT_OVERHEAD_GB = 1.0;
@@ -74,7 +74,7 @@ export function classifyGgufFit(
       ? "marginal"
       : "fits";
   }
-  // Raw card size on purpose: this tier only warns.
+  // Raw card size by design: tier only warns.
   if (required <= gpuGb) return "marginal";
   if (unifiedLoadBudgetGb != null && unifiedLoadBudgetGb >= 0) return "oom";
   const combined = budget + (systemRamGb ?? 0);
@@ -146,7 +146,7 @@ export function classifyGgufFitWithLookupTables(
   const full = fitOf(size);
   const table = ggufVariantLookupTableBytes(variant);
   if (table <= 0) return full;
-  // llama.cpp keeps lookup tables in host memory.
+  // llama.cpp keeps lookup tables in host RAM.
   const rest = fitOf(size - table);
   if (full !== "oom") return rest;
   return rest === "oom" ? full : "streamed";

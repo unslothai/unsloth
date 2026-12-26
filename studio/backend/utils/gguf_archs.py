@@ -40,7 +40,7 @@ DIFFUSION_IMAGE_GGUF_ARCHS = frozenset(
         "moss_image",
     }
 )
-# flux and qwen_image don't name a family: several DiTs ship under them (#14474).
+# flux and qwen_image name no family: several DiTs ship under them (#14474).
 FAMILY_NAMING_DIFFUSION_GGUF_ARCHS = frozenset({"krea2", "moss_image"})
 UNSUPPORTED_DIFFUSION_GGUF_ARCHS = frozenset(
     {"sd1", "sd3", "sdxl", "aura", "hidream", "cosmos", "hyvid"}

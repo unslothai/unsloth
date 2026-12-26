@@ -11,7 +11,7 @@ REDACTED = "<redacted>"
 # Output must match the old lazy regex; fixing truncated cases moved a leak.
 _CSI_7BIT_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _CSI_8BIT_RE = re.compile(r"\x9b[0-?]*[ -/]*[@-~]")
-# Fe also matches the "]" or "P" of an unterminated control string, so try it last.
+# Fe also matches an unterminated control string's "]" or "P", so try it last.
 _FE_RE = re.compile(r"\x1b[@-Z\\-_]")
 _ANSI_INTRODUCER_RE = re.compile(r"[\x1b\x90\x98\x9b\x9d-\x9f]")
 _C1_STRING_INTRODUCERS = "\x9d\x90\x98\x9e\x9f"
@@ -75,7 +75,7 @@ def _strip_ansi(text: str) -> str:
     return "".join(out)
 
 
-# Bare "token" is deliberately absent so n_tokens and token_id survive.
+# Bare "token" is omitted so n_tokens and token_id survive.
 _SECRET_KEYS = (
     "authorization|x-api-key|api[-_]?key|apikey|hf[-_]?token|access[-_]?token|"
     "refresh[-_]?token|auth[-_]?token|bearer[-_]?token|client[-_]?secret|"
@@ -88,7 +88,7 @@ _SECRET_KEYS = (
 _KEY_START = r"(?<![A-Za-z0-9])"
 
 _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    # No \b: an escaped " hf_..." or "Bearer%20hf_..." still carries the token.
+    # No \b: escaped " hf_..." or "Bearer%20hf_..." still has the token.
     (re.compile(r"hf_(?:oauth_[A-Za-z0-9._~+/=-]{20,}|[A-Za-z0-9]{20,})"), "hf_" + REDACTED),
     # No \b before sk-: it fires after a hyphen and eats filenames.
     (
@@ -109,7 +109,7 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), REDACTED),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}"), REDACTED),
     (re.compile(r"://[^/\s:@]+:[^/\s@]+@"), "://" + REDACTED + "@"),
-    # Bare "key" is deliberately absent: in storage URLs it names the object.
+    # Bare "key" is omitted: in storage URLs it names the object.
     (
         re.compile(
             r"(?i)([?&](?:token|api[-_]key|apikey|sig|signature|x-amz-signature|"
@@ -133,7 +133,7 @@ _FLAG_RE = re.compile(
 )
 
 _SCHEMES = ("bearer", "basic", "digest", "token", "apikey")
-# Require an Authorization header: bare "digest sha256:..." is ordinary log content.
+# Require an Authorization header: bare "digest sha256:..." is ordinary.
 _CREDENTIAL = r"[^\s\"',}\]]+"
 _AUTH_HEADER_RE = re.compile(
     r"(?i)((?:proxy-)?authorization[\"']?\s*[:=]\s*[\"']?"
@@ -145,12 +145,12 @@ _COOKIE_RE = re.compile(
     re.MULTILINE,
 )
 
-# Elsewhere a bare number is a count or an id, but a numeric password is still a password.
+# Elsewhere a bare number is a count or id; a numeric password is still secret.
 _NUMERIC_IS_STILL_SECRET = re.compile(r"(?i)pass(word|wd)?$|secret$")
 
 
 def _looks_like_credential(value: str) -> bool:
-    """Spares English such as "Bearer credentials were not accepted"."""
+    """Spares English like "Bearer credentials were not accepted"."""
     if len(value) < 8:
         return False
     if len(value) >= 20:
@@ -194,7 +194,7 @@ def _redact_cookie(match: re.Match[str]) -> str:
     return f"{match.group('key')}{match.group('sep')}{REDACTED}{tail}"
 
 
-# Literals each match of a _PATTERNS rule contains (None = always run); case-sensitive.
+# Case-sensitive literals in each match of a _PATTERNS rule (None = always run).
 _PATTERN_LITERALS: tuple[tuple[str, ...] | None, ...] = (
     ("hf_",),
     ("sk-",),
@@ -247,7 +247,7 @@ def _lowered(text: str) -> str | None:
     return text.lower() if text.isascii() else None
 
 
-# _KV_RE cannot match across escaped quotes, so decode nested JSON strings.
+# _KV_RE can't match across escaped quotes, so decode nested JSON strings.
 _JSON_STRING = re.compile(r'"(?:[^"\\\x00-\x1f]|\\.)*"?')
 _JSON_COLON = re.compile(r"\s*:\s*")
 _JSON_SECRET_KEY = re.compile(_KEY_START + r"(?:" + _SECRET_KEYS + r")$", re.IGNORECASE)
@@ -292,7 +292,7 @@ def _mask_json_strings(text: str, *, inside_message: bool = False) -> str:
                 continue
             masked = _mask_json_strings(message, inside_message = True)
             if masked != message:
-                # Keep non-ASCII raw for redact_native_paths; lone surrogates stay escaped.
+                # Keep non-ASCII for redact_native_paths; lone surrogates stay escaped.
                 encoded = json.dumps(masked, ensure_ascii = token.isascii())
                 if not token.isascii():
                     encoded = _SURROGATE_RE.sub(lambda m: f"\\u{ord(m[0]):04x}", encoded)
@@ -307,7 +307,7 @@ def _mask_json_strings(text: str, *, inside_message: bool = False) -> str:
 def redact_log_text(text: str) -> str:
     if not text:
         return text
-    # Strip ANSI first: escapes between a key and value defeat the rules.
+    # Strip ANSI first: escapes between key and value defeat the rules.
     if _ANSI_INTRODUCER_RE.search(text):
         text = _strip_ansi(text)
     if r"\"" in text and ":" in text:
@@ -316,7 +316,7 @@ def redact_log_text(text: str) -> str:
         if gate is None or gate.search(text) is not None:
             text = pattern.sub(replacement, text)
     lowered = _lowered(text)
-    # Must run before _KV_RE, which would mask "Basic" and leave the credential.
+    # Before _KV_RE, which would mask "Basic" and leave the credential.
     if _has_folded(text, lowered, ("authorization",)):
         text = _AUTH_HEADER_RE.sub(r"\1\2" + REDACTED, text)
         lowered = _lowered(text)

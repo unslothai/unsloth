@@ -3246,6 +3246,7 @@ export const sv = {
         moreModels: "Fler modeller",
         pinMoreModels: "Fäst fler modeller",
         defaultTag: "Standard",
+        multilingualTag: "Flerspråkig · Mer exakt",
         localModel: "Lokal modell",
         switched: "Inbäddningsmodellen är nu {model}",
         switchedNeedsDownload: "{model} är inte nedladdad än",
@@ -3263,6 +3264,20 @@ export const sv = {
         deviceGpu: "GPU",
         deviceLocked: "Anges av {name}.",
         deviceSaveError: "Det gick inte att ändra enheten för inbäddning",
+        rerank: {
+          label: "Rangordna om resultat",
+          description:
+            "En andra liten modell sätter de bästa träffarna först innan chatten läser dem.",
+          hint:
+            "Hjälper mest när filerna inte är på engelska eller många avsnitt säger nästan samma sak. Lägger till ungefär en sekund per fråga på en GPU och ungefär 10 sekunder på en CPU. Modellen laddas när du söker i dokument och frigörs efter några minuters inaktivitet.",
+          downloadSize: "Laddar ner {size} när det slås på",
+          downloading: "Laddar ner: {done} av {total}",
+          unfinished: "Nedladdningen slutfördes inte.",
+          retry: "Försök igen",
+          loadError:
+            "Det gick inte att läsa in inställningen för omrangordning",
+          saveError: "Det gick inte att spara inställningen för omrangordning",
+        },
       },
       storage: {
         sectionTitle: "Lagring",
@@ -4007,6 +4022,7 @@ export const sv = {
             vllm: "vLLM-cache",
             unslothCompiled: "Kompilerade Unsloth-moduler",
             mlxDiffusion: "Bildmodeller konverterade för Mac",
+            unslothFp8: "Modeller konverterade till FP8",
             hfXet: "Hugging Face-överföringscache",
             hfAssets: "Hugging Face-resurscache",
             hfDatasets: "Hugging Face-datauppsättningscache",
@@ -10007,6 +10023,13 @@ export const sv = {
     failed: "Installationen blev inte klar. Detaljerna finns i serverloggen.",
     retry: "Försök igen",
     notInstalled: "Paketen för Data Recipes är inte installerade än.",
+  },
+  recipeCommand: {
+    title: "Köra kommandot i det här receptet?",
+    body: "Det här receptet är importerat och startar en lokal MCP-server: kommandot nedan körs på datorn som kör Unsloth, utanför sandlådan. Kör det bara om du litar på var receptet kommer ifrån.",
+    env: "Miljövariabler: {names}",
+    run: "Kör",
+    refused: "Kommandot från det importerade receptet godkändes inte.",
   },
   projectDialog: {
     removeItem: "Ta bort {name}",

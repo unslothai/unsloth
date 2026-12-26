@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Import only at first launch: this module needs triton."""
-
 import triton
 import triton.language as tl
 
@@ -22,7 +20,7 @@ def _mixing_rounds_kernel(
     at = (row[:, None, None] * HC + cell[None, :, None]) * HC + cell[None, None, :]
     ok = (row < rows)[:, None, None]
     comb = tl.load(COMB + at, mask = ok, other = 1.0)
-    # The operation order of DeepseekV41HyperConnection.forward.
+    # Operation order of DeepseekV41HyperConnection.forward.
     comb = comb / (tl.sum(comb, 1)[:, None, :] + eps)
     for _ in range(0, ROUNDS - 1):
         comb = comb / (tl.sum(comb, 2)[:, :, None] + eps)
@@ -31,7 +29,7 @@ def _mixing_rounds_kernel(
 
 
 def mixing_rounds(comb, rounds, eps):
-    """comb [..., hc, hc]: fp32, after its softmax."""
+    """comb: fp32 [..., hc, hc], after softmax."""
     comb = comb.contiguous()
     out = comb.new_empty(comb.shape)
     hc = comb.shape[-1]

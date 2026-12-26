@@ -37,7 +37,7 @@ export function startDictationLevelMeter(
     }
     levelRaf = 0;
     audioContext?.close().catch(() => {
-      // A closing or already-closed context is harmless.
+      // A closing or closed context is fine.
     });
     audioContext = null;
     publishLevel(0);
@@ -53,7 +53,7 @@ export function startDictationLevelMeter(
     }
     audioContext = new Ctx();
     audioContext.resume().catch(() => {
-      // Some browsers resume automatically after microphone permission.
+      // Browsers may auto-resume on mic grant.
     });
     const node = audioContext.createMediaStreamSource(source);
     const analyser = audioContext.createAnalyser();
@@ -72,7 +72,7 @@ export function startDictationLevelMeter(
       }
       const rms = Math.sqrt(sum / data.length);
       onFrame?.(rms, performance.now());
-      // Perceptual boost so normal speech is visible.
+      // Perceptual boost to show normal speech.
       publishLevel(Math.min(1, rms * 3.2));
       levelRaf = requestAnimationFrame(tick);
     };

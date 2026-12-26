@@ -23,6 +23,7 @@ import types
 import weakref
 from collections import OrderedDict
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
+from . import diffusion_card_trial as card_trial
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 MULTIGPU_ENV = "UNSLOTH_DIFFUSION_MULTIGPU"
@@ -2371,6 +2372,74 @@ def _replica_over_planned_split(
     return fallback, []
 
 
+# True / False: the speed layer was set up for a denoiser cut across cards / whole on the primary. Unset: not previewed.
+SET_UP_FOR_CUT_ATTR = "_unsloth_set_up_for_cut"
+
+
+# Kept whole on one card, measured on two RTX 3060; other models stay cut until a pair has run them.
+_WHOLE_FIRST_DENOISERS = (
+    "Flux3Transformer2DModel",
+    "QwenImage21Transformer2DModel",
+    "ZImageTransformer2DModel",
+)
+
+
+def _whole_denoiser_plan(
+    pipe: Any, plan: Any, sizes: Mapping[str, tuple[int, str]]
+) -> Optional[Any]:
+    """Whole-denoiser plan as a group plan, else None: only the group tier takes parked encoders or a CFG replica."""
+    policy = getattr(plan, "offload_policy", None)
+    if policy not in ("group", "streaming") or getattr(pipe, "transformer_2", None) is not None:
+        return None
+    if type(getattr(pipe, "transformer", None)).__name__ not in _WHOLE_FIRST_DENOISERS:
+        return None
+    if not bool(getattr(plan, "stream_transformer", True)):
+        return None  # never cut: refine_plan_for_layer_split declines it
+    dit = _denoiser_mib(dict(sizes))
+    if dit <= 0 or int(getattr(plan, "resident_transformer_mib", None) or 0) < dit:
+        return None
+    if policy == "group":
+        return plan
+    return dataclasses.replace(plan, offload_policy = "group", stream_text_encoders = True)
+
+
+# A cut costs about 13% for the hop (2x RTX 3060, Z-Image); a card 1.25x as fast earns that back.
+CUT_FASTER_CARD_RATIO = 1.25
+
+
+def _cut_reaches_a_faster_card(selection: Any) -> bool:
+    """Another model of card beside the primary that is clearly faster, or whose speed is unknown."""
+    primary = int(selection.primary)
+    try:
+        torch = _torch()
+        name = str(torch.cuda.get_device_name(primary))
+        others = [
+            int(o) for o in selection.secondaries if str(torch.cuda.get_device_name(int(o))) != name
+        ]
+        if not others:
+            return False
+        from utils.hardware import hardware as hw
+        from utils.hardware import nvidia
+
+        from .diffusion_device import physical_gpu_id_for_ordinal
+
+        if not hw._cuda_order_matches_smi():
+            return True
+        speeds = nvidia.get_cuda_card_speeds(timeout = 5)
+        own = speeds[physical_gpu_id_for_ordinal(primary)][1]
+        return any(
+            speeds[physical_gpu_id_for_ordinal(o)][1] >= CUT_FASTER_CARD_RATIO * own for o in others
+        )
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _cut_refuses_edits(pipe: Any) -> bool:
+    """Qwen-Image-2.1 fits its large edits by keeping the pictures in system memory, which a cut denoiser cannot."""
+    denoiser = getattr(pipe, "transformer", None)
+    return type(denoiser).__name__ == "QwenImage21Transformer2DModel"
+
+
 def refine_plan_for_multigpu(
     pipe: Any,
     plan: Any,
@@ -2469,6 +2538,17 @@ def refine_plan_for_multigpu(
     sizes = _loaded_component_mib(pipe)
     if not sizes:
         return one_card_plan("component sizes are unreadable")
+    single = plan
+    # memory another process holds on the primary was not in the one-card plan's price
+    held = int((card_reserve_mib or {}).get(primary, 0) or 0)
+    set_up_for_cut = getattr(pipe, "__dict__", {}).get(SET_UP_FOR_CUT_ATTR)
+    whole = (
+        _whole_denoiser_plan(pipe, plan, sizes)
+        if held <= 0 and set_up_for_cut is not True
+        else None
+    )
+    if whole is not None:
+        plan = whole
     mode = getattr(plan, "requested_mode", None)
     if plan.estimates.get("fast_fell_back_to_auto"):
         mode = "fast"
@@ -2556,6 +2636,18 @@ def refine_plan_for_multigpu(
             if logger is not None:
                 logger.info("diffusion.multigpu: layer split not used (%s)", hidden)
             return offload_or_park(plan, hidden)
+        if not layer_force and (
+            set_up_for_cut is False
+            or whole is not None
+            and (_cut_refuses_edits(pipe) or not _cut_reaches_a_faster_card(selection))
+        ):
+            stays = f"the whole denoiser stays on cuda:{primary}, so a cut would only add the hop between the cards"
+            if whole is None:
+                stays = f"the speed layer was set up for the denoiser on cuda:{primary} alone"
+            rejected.append(PlacementCandidate("layer_split", stays))
+            if logger is not None:
+                logger.info("diffusion.multigpu: layer split not used (%s)", stays)
+            return offload_or_park(plan, stays)
 
         def split_with(primary_mib: int, card_mib: Callable[[int], Optional[int]], log: Any) -> Any:
             return refine_plan_for_layer_split(
@@ -2643,7 +2735,7 @@ def refine_plan_for_multigpu(
             if park_why:
                 rejected.append(PlacementCandidate("encoder_park", park_why))
             _record_decision(pipe, selection, "offload", summary, rejected)
-            return out
+            return single if out is plan else out
         summary = (
             f"{summary}; {', '.join(names)} resident on cuda:{secondary} beside it ({park_why})"
         )
@@ -2758,7 +2850,7 @@ def refine_plan_for_multigpu(
         reasons = tuple(plan.reasons) + (reason,),
         secondary_ordinal = secondary,
         secondary_components = tuple(moved),
-        fallback_plan = plan,
+        fallback_plan = single,
     )
 
 
@@ -4723,6 +4815,8 @@ class CfgParallelRouter:
         }
         # why this load's calls are never split by tokens (set once a split failed), else None
         self.sequence_split_off: Optional[str] = None
+        self.step_trial = card_trial.StepTrial()
+        self._split_warm: set = set()
         self.edit_split_off: Optional[str] = None
         self._split_skip_logged: Optional[str] = None
         self._uneven_logged: Optional[tuple] = None
@@ -4804,6 +4898,7 @@ class CfgParallelRouter:
         self.shared_states = ()
         self.warm_primary.clear()
         self.warm_replica.clear()
+        self._split_warm.clear()
         self.prefetched.clear()
         self.carry = []
         self.next_carry = []
@@ -5169,6 +5264,13 @@ class CfgParallelRouter:
             return None
         self._drop_pending()
         self.template = None
+        size, work = None, 0
+        if sp.mode() != "force" and card_trial.applies(self.primary):
+            rows = 1 if latent is None else int(latent.shape[0])
+            work = rows * (sp.call_tokens(module, latent, kwargs) or 1)
+            size = (card_trial.near(work), rows, edit)
+            if self.step_trial.wins(size) is False:
+                return self._whole_step(size, work, latent, kwargs)
         if self.replica is None and self.disabled_reason is None:
             self._build_replica(latent)
         if self.replica is None or self.worker is None or self.disabled_reason is not None:
@@ -5199,6 +5301,9 @@ class CfgParallelRouter:
             self.prev_latent = latent
             self.branch = 0
             return None
+        if size is not None and not self.step_trial.share_next(size):
+            return self._whole_step(size, work, latent, kwargs)
+        begin = 0.0 if size is None else card_trial.finished(self.primary)
         self.prefetched.clear()
         _mirror_hook_state(self.pairs)
         try:
@@ -5257,6 +5362,8 @@ class CfgParallelRouter:
             self.prev_latent = latent
             self.branch = 0
             return None
+        if size is not None:
+            self._time_split(size, work, card_trial.finished(self.primary) - begin)
         # a new step's latent is told apart by identity: keep this one
         self.prev_latent = latent
         self.branch = 0
@@ -5279,6 +5386,37 @@ class CfgParallelRouter:
                     sum(uneven),
                 )
         return out
+
+    def _whole_step(self, size: tuple, work: int, latent: Any, kwargs: dict) -> Any:
+        """One card's step where two could share it: timed until this size has a time, then only run."""
+        trial = self.step_trial
+        sig = self._signature((), kwargs)
+        # a first call of these shapes also compiles: no time to compare with
+        timed = trial.whole_s(size) is None and sig in self.warm_primary
+        begin = card_trial.finished(self.primary) if timed else 0.0
+        out = self._primary_noting(sig, (), kwargs)
+        if timed:
+            trial.note_whole(size, card_trial.finished(self.primary) - begin, work)
+        self.stats["sequence_split_skip"] = trial.refusal(size) or "one card's step is timed first"
+        self.prev_latent = latent
+        self.branch = 0
+        self.stats["primary_calls"] += 1
+        return out
+
+    def _time_split(self, size: tuple, work: int, seconds: float) -> None:
+        trial, known = self.step_trial, self.step_trial.wins(size)
+        if size not in self._split_warm:
+            # the first shared step of a size warms the other card up
+            self._split_warm.add(size)
+            return
+        trial.note_shared(size, seconds, work)
+        if trial.wins(size) != known and self.logger is not None:
+            self.logger.info(
+                "diffusion.multigpu: single-branch steps of %s tokens run on %s (%s)",
+                work,
+                "both cards" if trial.wins(size) else self.primary,
+                trial.speeds(size),
+            )
 
     def _split_room_refusal(
         self,
@@ -5560,6 +5698,8 @@ class CfgParallelRouter:
                 )
             self.stats["replica_rebuilds"] += 1
             self.drop_replica()
+            # other weights, another LoRA: other step times
+            self.step_trial = card_trial.StepTrial()
             return
         # A step cache may be installed on the source after the build; the copy would then run uncached.
         hooked = _hooks_present(module)
@@ -6683,7 +6823,11 @@ def invalidate_cfg_replica(
         router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
     except TypeError:
         return False
-    if router is None or router.replica is None:
+    if router is None:
+        return False
+    # before the replica check: a size that lost has none
+    router.step_trial = card_trial.StepTrial()
+    if router.replica is None:
         return False
     if logger is not None:
         logger.info(

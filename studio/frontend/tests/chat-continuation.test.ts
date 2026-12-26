@@ -30,12 +30,14 @@ const {
   incompleteNoticeKey,
   incompleteRemedyKey,
   isContinuableContent,
+  splitInterruptedToolTurn,
   isProviderReportedReason,
   isRestart,
   joinContinuation,
   modeAllowsContinuation,
   noteRunStartedThisSession,
   providerCompactionContinuationFields,
+  CONTINUATION_RUN_CONFIG_KEY,
   readContinuationRequest,
   readIncompleteInfo,
   readTextThoughtSignature,
@@ -2721,4 +2723,38 @@ test("the exact-resume list matches the providers the backend sends the flags to
   for (const name of declared[1].match(/"([^"]+)"/g) ?? []) {
     assert.equal(resumesExactly(name.slice(1, -1)), true, name);
   }
+});
+
+test("an interrupted tool turn resumes after its last finished call", () => {
+  const thought = { type: "reasoning", text: "Look it up." };
+  const read = { type: "tool-call", toolCallId: "a", toolName: "web_search", result: "page" };
+  const cutCall = { type: "tool-call", toolCallId: "b", toolName: "web_search" };
+  const source = { type: "source", url: "https://example.com" };
+  const text = { type: "text", text: "The page says" };
+
+  assert.equal(splitInterruptedToolTurn([thought, text]), null);
+  assert.equal(splitInterruptedToolTurn(undefined), null);
+  assert.deepEqual(splitInterruptedToolTurn([thought, read, source, thought, text]), {
+    finished: [thought, read],
+    tail: [thought, text],
+  });
+  assert.deepEqual(splitInterruptedToolTurn([thought, read, text, cutCall]), {
+    finished: [thought, read],
+    tail: [text],
+  });
+  assert.deepEqual(splitInterruptedToolTurn([thought, cutCall]), {
+    finished: [],
+    tail: [thought],
+  });
+});
+
+test("a resumed tool turn needs no trailing text", () => {
+  const carried = {
+    content: [{ type: "tool-call", toolCallId: "a", toolName: "web_search", result: "page" }],
+    metadata: { custom: {} },
+  };
+  const read = (request: unknown) =>
+    readContinuationRequest({ custom: { [CONTINUATION_RUN_CONFIG_KEY]: request } });
+  assert.deepEqual(read({ partial: "", carried }), { partial: "", carried });
+  assert.equal(read({ partial: "", carried: { content: [] } }), null);
 });
