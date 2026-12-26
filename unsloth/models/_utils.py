@@ -7839,7 +7839,6 @@ def _leave_generation_mode(trainer):
     """Undo a callback's for_inference(): Trainer's model.train() does not turn gradient checkpointing back on."""
     model = getattr(trainer, "model", None)
     if getattr(model, "_flag_for_generation", False) and hasattr(model, "for_training"):
-        # The mode train() started with; None (a plain Trainer) keeps the one chosen at load.
         model.for_training(
             use_gradient_checkpointing = getattr(trainer, "_unsloth_run_checkpointing", None)
         )

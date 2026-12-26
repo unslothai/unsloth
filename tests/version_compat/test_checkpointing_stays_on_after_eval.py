@@ -133,7 +133,6 @@ def test_after_samples_from_a_callback(off_in_the_config, tmp_path, monkeypatch)
         # Full finetuning: loading turned the layers on and recorded no choice, so the config decides.
         model.gradient_checkpointing_enable()
         del model._unsloth_gradient_checkpointing
-    # Loading a model with Unsloth installs this on the Trainer; put the Trainer back afterwards.
     for name in ("get_batch_samples", "compute_loss"):
         monkeypatch.setattr(Trainer, name, getattr(Trainer, name))
     patch_gradient_accumulation_fix(Trainer)
