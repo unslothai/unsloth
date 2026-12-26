@@ -1263,3 +1263,38 @@ def test_a_failed_first_load_and_an_unpriced_one_restore_nothing_stale(cores, mo
     arb.begin_media_load(arb.VIDEO, "fit", ("org/video",), lambda: None)
     arb.restore_media_need(arb.VIDEO)
     assert arb._media_needs[arb.VIDEO] == {0: 2048}
+
+
+@pytest.mark.parametrize("policy", ["fit", "always"])
+def test_named_gpu_chat_has_no_physical_media_fit(cores, policy):
+    cores.no_probe()
+    arb.acquire_for(arb.DIFFUSION, gpu_ids = [1], need_mib = {1: 4096})
+    kwargs = dict(policy = policy, gpu_ids = [0], need_mib = {0: 1024},
+                  unqualified_gpu_mapping = True)
+    if policy == "always":
+        with pytest.raises(arb.MultiModelAlwaysRefusal):
+            arb.acquire_for(arb.CHAT, **kwargs)
+        assert cores.calls == []
+        assert arb.current_owner() == arb.DIFFUSION
+    else:
+        arb.acquire_for(arb.CHAT, **kwargs)
+        assert cores.calls == ["evict-diffusion"]
+        assert arb.residents()[arb.CHAT] is None
+
+
+@pytest.mark.parametrize("policy", ["fit", "always", "off"])
+def test_media_cannot_assume_named_chat_is_on_another_gpu(cores, monkeypatch, policy):
+    from core.inference import llama_cpp
+    named = types.SimpleNamespace(is_active = True, _gpu_offload_active = True,
+        last_load_intent = types.SimpleNamespace(
+            runtime = types.SimpleNamespace(allows_stock_recovery = False)))
+    monkeypatch.setattr(llama_cpp, "_serving_backends_snapshot", lambda: [named])
+    cores.no_probe()
+    arb.acquire_for(arb.CHAT, gpu_ids = [0])
+    if policy == "always":
+        with pytest.raises(arb.MultiModelAlwaysRefusal):
+            arb.acquire_for(arb.DIFFUSION, policy = policy, gpu_ids = [1], need_mib = {1: 1024})
+        assert cores.calls == []
+    else:
+        arb.acquire_for(arb.DIFFUSION, policy = policy, gpu_ids = [1], need_mib = {1: 1024})
+        assert cores.calls == ["evict-chat"]

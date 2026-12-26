@@ -43614,6 +43614,9 @@ class LlamaCppBackend:
                 if intent.expected_gpu_index_kind != "vulkan" or intent.gpu_ids_are_vulkan_ordinals is not True:
                     raise RuntimeError("Selected runtime physical GPU mapping or index namespace is not verified")
                 self.resolve_selected_gpu_pin(selected_runtime, intent.gpu_ids)
+            from core.inference.gpu_arbiter import DIFFUSION, VIDEO, DECISIONS, residents
+            if any(owner in residents() for owner in (DIFFUSION, VIDEO, DECISIONS)):
+                raise RuntimeError("GPU device correspondence is not verified beside a resident media or decision model")
 
         from core.inference.model_slots import unverified_runtime_gpu_conflict
         if any(unverified_runtime_gpu_conflict(selected_named, other)
@@ -65557,7 +65560,11 @@ class LlamaCppBackend:
         # Weights plus generation headroom, the full figure _net_of_held_vram needs (empty under Off).
         from core.inference.gpu_residency import media_held_mib
 
-        for idx, mib in media_held_mib().items():
+        media = media_held_mib()
+        runtime = getattr(getattr(self, "_restart_guard_intent", None), "runtime", None)
+        if media and runtime is not None and not runtime.allows_stock_recovery:
+            raise RuntimeError("GPU device correspondence is not verified beside a resident media model")
+        for idx, mib in media.items():
             held[idx] = held.get(idx, 0) + mib
         return held
 

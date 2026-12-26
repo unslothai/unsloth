@@ -697,6 +697,7 @@ def acquire_for(
     evict_first: bool = False,
     admit: Optional[Callable[[], None]] = None,
     spare_chat: bool = False,
+    unqualified_gpu_mapping: bool = False,
 ) -> Any:
     """Make ``owner`` resident, evicting every other resident under the default policy.
 
@@ -722,6 +723,10 @@ def acquire_for(
     from utils.account_context import current_account_id
 
     acting = account_id or current_account_id()
+    if unqualified_gpu_mapping:
+        # Child ordinals and memory estimates have no proven host correspondence.
+        # Apply the ordinary unpriced/evict-first policy to the whole GPU pool.
+        gpu_ids, need_mib, evict_first = None, None, True
     # The segmenter's VRAM goes to this owner: a mask call arriving before its register returns stays off the card.
     handover = owner != DIFFUSION or register is not None or replacing
     with _lock, _handover_fence() if handover else nullcontext():

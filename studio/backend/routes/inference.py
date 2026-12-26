@@ -24961,6 +24961,8 @@ async def _load_model_impl(
                         restoring_chat_swap = restoring_chat_swap,
                     )
                 )
+                if _requests_named_runtime(request):
+                    handoff_kwargs["unqualified_gpu_mapping"] = True
                 await asyncio.to_thread(
                     acquire_for_request,
                     CHAT,

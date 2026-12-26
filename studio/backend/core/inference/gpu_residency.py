@@ -1797,8 +1797,17 @@ def coreside_locked(
         if gpu_ids is not None
         else (frozenset(need_mib) if need_mib else None)
     )
+    view = arb._view()
+    unqualified_chat = False
+    if owner in MEDIA_OWNERS and arb.CHAT in view:
+        from core.inference import llama_cpp, model_slots
+        unqualified_chat = any(
+            model_slots.unverified_runtime_gpu_conflict(False, backend)
+            for backend in llama_cpp._serving_backends_snapshot()
+        )
     overlap = [
-        name for name, gpus in arb._view().items() if name != owner and _overlaps(gpus, target)
+        name for name, gpus in view.items()
+        if name != owner and (_overlaps(gpus, target) or (name == arb.CHAT and unqualified_chat))
     ]
     for name in [n for n in overlap if n not in arb._KEPT_UNDER_ALWAYS]:
         # A Decision API server is evicted as before.
@@ -1821,6 +1830,12 @@ def coreside_locked(
 
     if not kept:
         return
+    # An otherwise disjoint image/video target cannot prove a fit beside an
+    # unqualified named chat runtime. Preserve Always and non-eviction rules.
+    if unqualified_chat and arb.CHAT in kept:
+        evict_or_refuse([arb.CHAT])
+        if not kept:
+            return
     _release_video_dense_weights(owner)
     if owner in MEDIA_OWNERS and arb.CHAT in kept and chat_load_in_flight():
         # Its size isn't known until it launches.
