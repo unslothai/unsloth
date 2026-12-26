@@ -837,16 +837,14 @@ def _studio_sidecar_alpha(path: str) -> Optional[tuple[int, float]]:
     return (rank, alpha) if rank > 0 and alpha > 0 else None
 
 
-# Header keys of files whose factors already hold alpha / rank.
 _BAKED_ALPHA_KEYS = ("baked_scale", "alpha_tensors", "alpha_normalized")
-# Layouts whose own loaders read alpha beside each layer only, so a file without one runs at alpha = rank there.
+# Foreign loaders ignore the header: without per-layer alpha they run at alpha = rank.
 _H3_FOREIGN_KEYS = ("diffusion_model.", "lora_unet_")
-# LightX2V's first Turbo LoRA states no alpha at all: (rank, alpha) of its recipe. A plain pick of the repo loads it.
+# LightX2V's first Turbo LoRA states no alpha: (rank, alpha) from its recipe.
 _H3_UNSTATED_ALPHA = {"minimax_h3_fl2v_turbo_4step_v0.1.safetensors": (128, 8.0)}
 
 
 def _h3_header_alpha(path: str) -> Optional[tuple[Optional[int], float]]:
-    """(rank or None, alpha) from the file's own header, the only place LightX2V's Turbo LoRAs state it."""
     try:
         from safetensors import safe_open
 
@@ -859,7 +857,7 @@ def _h3_header_alpha(path: str) -> Optional[tuple[Optional[int], float]]:
         alpha = float(header["alpha"])
         rank = header.get("rank") or header.get("lora_rank")
         rank = None if rank is None else int(rank)
-    except Exception:  # noqa: BLE001 - no alpha in the header, or not a number
+    except Exception:  # noqa: BLE001
         return None
     return (rank, alpha) if math.isfinite(alpha) and alpha > 0 else None
 

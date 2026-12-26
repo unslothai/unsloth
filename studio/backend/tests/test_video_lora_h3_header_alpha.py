@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LightX2V's MiniMax-H3 Turbo LoRAs state their alpha in the file's header only (rank 128, alpha 8)."""
-
 from __future__ import annotations
 
 import json
@@ -22,7 +20,6 @@ H3 = "minimax-h3"
 D, RANK = 32, 16
 LAYER = "transformer_blocks.0.attn.to_out.0"
 REQUEST = ("repo", None)
-# As in minimax_h3_fl2v_turbo_4step_v1.3_768p_bf16.safetensors.
 TURBO = {
     "alpha": "1",
     "format": "pt",
@@ -94,7 +91,7 @@ def test_both_files_of_one_lora_change_the_model_alike(tmp_path):
         ({"format": "pt"}, 1.0),
         ({"alpha": str(RANK)}, 1.0),
         ({"alpha": "1", "rank": str(RANK)}, 1 / RANK),
-        # A resized file: its header still names the rank and alpha of its source.
+        # Resized: the header names the source's rank, not the factors'.
         ({"alpha": "256", "rank": "256"}, 1.0),
         ({"alpha": "256", "lora_rank": "256"}, 1.0),
         ({"alpha": "1", "baked_scale": "0.0625"}, 1.0),
@@ -118,7 +115,6 @@ def test_only_a_plain_header_alpha_counts(tmp_path, header, scale):
     ],
 )
 def test_layouts_of_other_loaders_keep_alpha_beside_the_layer(tmp_path, layer):
-    # Their loaders ignore the header, so such a file already runs at alpha = rank elsewhere.
     path = _file(tmp_path / "x.safetensors", TURBO, layer, ".lora_{}.weight")
     assert _scale(path) == 1.0
 
@@ -136,7 +132,6 @@ def test_the_first_turbo_file_states_no_alpha(tmp_path, monkeypatch):
     name = "minimax_h3_fl2v_turbo_4step_v0.1.safetensors"
     assert video_lora._H3_UNSTATED_ALPHA == {name: (128, 8.0)}
     path = _file(tmp_path / name, {"format": "pt"})
-    # Another rank is another file under the same name.
     assert _scale(path) == 1.0
     monkeypatch.setitem(video_lora._H3_UNSTATED_ALPHA, name, (RANK, 1.0))
     assert _scale(path) == 1 / RANK
