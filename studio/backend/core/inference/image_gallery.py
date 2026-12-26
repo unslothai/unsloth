@@ -649,6 +649,10 @@ def _release_sources(directory: Path, removed: Iterable[dict[str, Any]]) -> None
     keys: set[str] = set()
     for meta in removed:
         keys |= image_sources.keys_of(meta.get("sources"))
+    release_uploads(directory, keys)
+
+
+def release_uploads(directory: Path, keys: set[str]) -> None:
     if not keys:
         return
     # Read inside release, under its lock: a save that finishes meanwhile would be in neither list.

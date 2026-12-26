@@ -240,6 +240,7 @@ _GENERIC_SAVE_STUBBED_HELPERS = frozenset(
         "_model_parallel_refuses_save",
         "_untied_trained_vocab",
         "_untie_merged_checkpoint",
+        "_place_gguf_output",
         "_shard_bytes",
     }
 )
@@ -297,6 +298,7 @@ def _routing_environment(monkeypatch, model, **overrides):
         _mtp_head_tensor_names = lambda model: [],
         _untied_trained_vocab = lambda model: None,
         _untie_merged_checkpoint = _not_reached,
+        _place_gguf_output = _not_reached,
         _release_layout_for_merged_save = lambda model, directory, method: False,
         _push_lfm3_audio_release_config = lambda model, save_directory, token = None: False,
         _left_padding_side = lambda tokenizer, model = None: contextlib.nullcontext(),

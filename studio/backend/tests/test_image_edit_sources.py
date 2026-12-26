@@ -169,3 +169,48 @@ def test_an_edit_too_faint_to_tell_from_drift_is_kept():
     ImageDraw.Draw(dotted).line((100, 100, 300, 100), fill = (90, 90, 90), width = 2)
     for edited in (dotted, Image.eval(source, lambda v: v + 10)):
         assert image_snapback.apply(edited, source) is edited
+
+
+def test_a_failed_save_leaves_no_upload_behind(gallery, monkeypatch):
+    stored = gallery / image_sources.SOURCES_DIR
+    shared = _save(1.0, image_sources.record(gallery, init_image = _url("red")))
+
+    def full(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    with pytest.raises(OSError), image_sources.saving(), monkeypatch.context() as patch:
+        sources = image_sources.record(
+            gallery, init_image = _url("red"), reference_images = [_url("blue")]
+        )
+        patch.setattr(image_gallery.os, "replace", full)
+        _save(2.0, sources)
+    assert len(list(stored.iterdir())) == 1
+    assert image_gallery.source_image(shared, "init").is_file()
+
+
+def test_uploads_that_no_recipe_names_are_dropped(gallery, monkeypatch):
+    stored = gallery / image_sources.SOURCES_DIR
+    with image_sources.saving():
+        sources = image_sources.record(
+            gallery, init_image = _url("red"), reference_images = [_url("blue"), "bm90IGEgcGljdHVyZQ=="]
+        )
+        _save(1.0, sources)
+    assert set(sources) == {"init"} and len(list(stored.iterdir())) == 1
+
+    def full(path, data):
+        open(path, "wb").close()
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(image_sources.Path, "write_bytes", full)
+    with image_sources.saving():
+        assert image_sources.record(gallery, init_image = _url("green")) is None
+    assert len(list(stored.iterdir())) == 1
+
+
+def test_only_plain_numbers_name_a_reference(gallery):
+    sources = image_sources.record(
+        gallery, init_image = _url("red"), reference_images = [_url("blue")] * 3
+    )
+    assert image_sources.entry(sources, "references-2")
+    for index in ("\u00b2", "02", "-1", "9" * 5000, ""):
+        assert image_sources.entry(sources, f"references-{index}") is None
