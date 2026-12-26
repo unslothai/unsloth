@@ -32,6 +32,12 @@ _EXPERT_KEY = re.compile(
     r"^(?P<prefix>.+)\.experts\.(?P<idx>\d+)\.(?P<proj>[A-Za-z0-9_]+)\."
     r"(?P<suffix>weight_packed|weight_scale_2|weight_scale|weight_global_scale|weight|input_scale|weight_shape)$"
 )
+# Muse-Spark: a whole layer's experts in one packed tensor, its scales beside it (gate_up_proj holds gate, then up).
+_FUSED_KEY = re.compile(
+    r"^(?P<prefix>.+)\.experts\.(?P<stack>gate_up_proj|down_proj)"
+    r"(?P<suffix>_weight_scale_2|_weight_scale|_input_scale)?$"
+)
+_FUSED_PARTS = {"gate_up_proj": ("gate_proj", "up_proj"), "down_proj": ("down_proj",)}
 _ST_DTYPES = {
     "U8": torch.uint8,
     "F8_E4M3": torch.float8_e4m3fn,
@@ -78,10 +84,13 @@ def _runs_row_scaled_fp8() -> bool:
 
 
 def _scan(checkpoint_files) -> dict:
-    """{ckpt prefix: {(idx, proj, suffix): (file, shape, dtype)}} for per-expert keys, from shard headers."""
+    """{ckpt prefix: {(idx, proj, suffix): (file, shape, dtype, key[, part])}} for per-expert keys, from shard headers.
+    An NVFP4 stack that holds all experts is listed per expert too, each with its `part` of the tensor; a layer whose
+    stacks hold 16-bit weights gets an empty entry: transformers loads it."""
     from safetensors import safe_open
 
     found: dict = {}
+    fused: dict = {}
     for path in checkpoint_files or []:
         path = str(path)
         if not path.endswith(".safetensors"):
@@ -89,17 +98,62 @@ def _scan(checkpoint_files) -> dict:
         with safe_open(path, framework = "pt") as f:
             for key in f.keys():
                 m = _EXPERT_KEY.match(key)
-                if m is None:
+                one = m or _FUSED_KEY.match(key)
+                if one is None:
                     continue
                 piece = f.get_slice(key)
                 dtype = _ST_DTYPES.get(piece.get_dtype())
+                if m is None:
+                    fused.setdefault(one["prefix"], {})[(one["stack"], one["suffix"] or "")] = (
+                        path,
+                        tuple(piece.get_shape()),
+                        dtype,
+                        key,
+                    )
+                    continue
                 found.setdefault(m["prefix"], {})[(int(m["idx"]), m["proj"], m["suffix"])] = (
                     path,
                     tuple(piece.get_shape()),
                     dtype,
                     key,
                 )
+    for prefix, stacks in fused.items():
+        if prefix not in found:
+            found[prefix] = _entries_of_fused(stacks)
     return found
+
+
+def _entries_of_fused(stacks) -> dict:
+    """The per-expert entries of a layer whose experts are packed together; empty if they are 16-bit weights."""
+    out = {}
+    for stack, projs in _FUSED_PARTS.items():
+        weight = stacks.get((stack, ""))
+        if weight is None or len(weight[1]) != 3:
+            return {}
+        if weight[2] is not None and weight[2].is_floating_point and weight[2].itemsize > 1:
+            continue
+        E, rows = weight[1][0], weight[1][1] // len(projs)
+        for (name, suffix), (path, shape, dtype, key) in stacks.items():
+            if name != stack:
+                continue
+            per_row = len(shape) == 3
+            if per_row and shape[:2] != weight[1][:2]:
+                return {}
+            if not per_row and tuple(shape) not in {(E, len(projs))} | (
+                {(E,)} if len(projs) == 1 else set()
+            ):
+                return {}
+            for e in range(E):
+                for p, proj in enumerate(projs):
+                    part = (e, slice(p * rows, (p + 1) * rows)) if per_row else (e, p)[: len(shape)]
+                    out[(e, proj, suffix[1:] or "weight")] = (
+                        path,
+                        (rows, shape[2]) if per_row else (),
+                        dtype,
+                        key,
+                        part,
+                    )
+    return out
 
 
 def _expert_keys(checkpoint_files) -> list:
@@ -119,7 +173,7 @@ def _format_of(entries) -> Optional[str]:
     """nvfp4 (compressed-tensors), nvfp4_modelopt, mxfp8 or fp8_row (one scale per row) when every expert projection of
     the layer is packed alike, else None."""
     by_proj: dict = {}
-    for (idx, proj, suffix), (_, shape, dtype, _) in entries.items():
+    for (idx, proj, suffix), (_, shape, dtype, *_) in entries.items():
         by_proj.setdefault((idx, proj), {})[suffix] = (shape, dtype)
     kinds = set()
     for parts in by_proj.values():
@@ -243,6 +297,8 @@ def _plan(model, checkpoint_files):
         if prefix is None:
             return None
         entries = scanned[prefix]
+        if not entries:
+            continue
         fmt = _format_of(entries)
         stacks = _stacks_of(module)
         first = module._parameters[stacks[0]].shape
@@ -257,6 +313,9 @@ def _plan(model, checkpoint_files):
             return None
         idxs = {idx for idx, _, _ in entries}
         if idxs != set(range(E)):
+            return None
+        fused = len(next(iter(entries.values()))) > 4
+        if fused and (transposed or stacks is not _GATED):
             return None
         plan.append(
             {
@@ -338,7 +397,10 @@ def _ignore_keys(model):
     backup = model.__dict__.setdefault("_unsloth_packed_ignore_backup", {})
     for attr, pattern in (
         ("_keys_to_ignore_on_load_missing", rf"\.{_PLACEHOLDER}"),
-        ("_keys_to_ignore_on_load_unexpected", r"\.experts\.\d+\."),
+        (
+            "_keys_to_ignore_on_load_unexpected",
+            r"\.experts\.(\d+\.|(gate_up|down)_proj(_weight_scale(_2)?|_input_scale)?$)",
+        ),
     ):
         current = getattr(model, attr, None)
         backup.setdefault(
@@ -403,12 +465,14 @@ class _Shards:
 
         from ._windows_safetensors import pread_backend_kwargs
 
-        path, _, _, key = entries[(idx, proj, suffix)]
+        path, _, _, key, *part = entries[(idx, proj, suffix)]
         if path not in self.files:
             # each expert is read once into a preallocated buffer: pread where mmap -> GPU is slow
             self.files[path] = safe_open(
                 path, framework = "pt", device = "cpu", **pread_backend_kwargs()
             )
+        if part:
+            return self.files[path].get_slice(key)[part[0]]
         return self.files[path].get_tensor(key)
 
 
