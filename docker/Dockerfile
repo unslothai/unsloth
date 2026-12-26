@@ -118,6 +118,8 @@ RUN set -eux \
         "torch==2.11.0" "torchvision==0.26.0" "torchaudio==2.11.0" \
         ${XFORMERS_PIN} \
         "triton>=3.6.0" \
+        `# unsloth_zoo does not require it on arm64: PyTorch's CUDA indexes have none` \
+        "torchao>=0.13.0" \
         "bitsandbytes>=0.49.2,!=0.46.0,!=0.48.0" \
         "unsloth_zoo @ git+https://github.com/unslothai/unsloth-zoo@${UNSLOTH_ZOO_REF}" \
         "unsloth[${UNSLOTH_EXTRA}] @ git+https://github.com/unslothai/unsloth@${UNSLOTH_REF}" \
