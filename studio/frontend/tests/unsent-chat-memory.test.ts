@@ -104,6 +104,7 @@ async function openTab({ share = false, ...start }: { link?: string; thread?: st
   };
   await show(start);
   return {
+    drafts,
     show,
     openCompare: async () => {
       compareOverlay = true;
@@ -871,6 +872,32 @@ test("with no file left, Memory goes back on after the read unless it was switch
     assert.equal(tab.isOff(), chosen);
     await tab.switchMemory(false);
   }
+});
+
+test("leaving Temporary adopts the other tab's Memory choice with its newer draft", async () => {
+  const tab = await openTab();
+  await tab.write({ text: "First" });
+  tab.drafts.takeDraftIntoMemory("nonce");
+  await tab.show({ temporary: true, back: true });
+  const other = await openTab();
+  await other.switchMemory(true);
+  await other.write({ text: "Second" });
+  assert.equal(tab.drafts.returnDraftFromMemory("nonce", false), false);
+  await tab.show();
+  assert.deepEqual([tab.text(), tab.isOff()], ["Second", true]);
+});
+
+test("enabling sharing during Temporary restores the question with Memory off", async () => {
+  const tab = await openTab();
+  await tab.switchMemory(true);
+  await tab.write({ text: "Private" });
+  tab.drafts.takeDraftIntoMemory("nonce");
+  await tab.show({ temporary: true, back: true });
+  await tab.setShare(true);
+  assert.equal(tab.drafts.returnDraftFromMemory("nonce", true), true);
+  await tab.show({ back: true });
+  assert.deepEqual([tab.text(), tab.isOff()], ["Private", true]);
+  assert.equal((await openTab({ share: true })).isOff(), true);
 });
 
 test("checking Memory does not claim another tab's draft when starting Temporary chat", async () => {

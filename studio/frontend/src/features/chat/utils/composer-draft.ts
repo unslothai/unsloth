@@ -333,7 +333,7 @@ function dropPerChatDraft(threadId: string): void {
   }
 }
 
-type Draft = { text: string; pastes: string[]; files: Promise<readonly File[]> };
+type Draft = { text: string; pastes: string[]; files: Promise<readonly File[]>; memoryOff: boolean };
 const beforeTemporary = new Map<string, Draft | null>();
 const RETURNED = Symbol("draft of a chat that is no longer temporary");
 
@@ -352,13 +352,16 @@ export function takeDraftIntoMemory(nonce: string): void {
   const pasteKey = composerPasteDraftKey(from);
   const text = latestDraft(textKey);
   const pastes = latestPasteDraft(pasteKey);
-  beforeTemporary.set(nonce, { text, pastes, files: takeDraftFiles(textKey, composerDraftKey(to)) });
+  const off = draftFilesMemoryIsOff(textKey);
+  beforeTemporary.set(nonce, { text, pastes, files: takeDraftFiles(textKey, composerDraftKey(to)), memoryOff: off });
   writeComposerDraft(composerDraftKey(to), text);
   writePasteDraft(composerPasteDraftKey(to), pastes);
   if (slotIsOurs(textKey)) writeComposerDraft(textKey, "");
   else perChatDrafts.delete(textKey);
   if (slotIsOurs(pasteKey)) writePasteDraft(pasteKey, []);
   else perChatPastes.delete(pasteKey);
+  if (off && perChatDrafts.has(textKey) && perChatPastes.has(pasteKey)) keepDraftMemoryOff(textKey, false);
+  else memoryOff.delete(textKey);
   if (lastTypedDraftId === from) lastTypedDraftId = null;
 }
 
@@ -369,13 +372,16 @@ export function returnDraftFromMemory(nonce: string, shared: boolean): boolean {
   const textKey = composerDraftKey(id, shared);
   const pasteKey = composerPasteDraftKey(id, shared);
   const waiting = () => latestDraft(textKey) !== "" || latestPasteDraft(pasteKey).length > 0 || hasDraftFiles(textKey);
-  if (!waiting() && !(slotIsOurs(textKey) && slotIsOurs(pasteKey))) {
+  if (waiting()) return false;
+  memoryOff.delete(textKey);
+  if (!(slotIsOurs(textKey) && slotIsOurs(pasteKey))) {
     if (shared) latest = seeded = latestPastes = null;
     perChatDrafts.delete(textKey);
     perChatPastes.delete(pasteKey);
     forgetDraftFiles(textKey);
   }
   if (waiting()) return false;
+  if (before.memoryOff) keepDraftMemoryOff(textKey, true);
   if (shared) publishDraft(before.text, RETURNED);
   stageComposerDraft(textKey, before.text);
   if (before.text) writeComposerDraft(textKey, before.text);
