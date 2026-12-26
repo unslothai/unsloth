@@ -29,11 +29,18 @@ from transformers import PreTrainedTokenizerFast
 from trl import SFTConfig, SFTTrainer
 path, out, resume, tower = sys.argv[1:5]
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(os.environ["TEST_REPO"]))
+from transformers import AutoModelForImageTextToText
+from unsloth_zoo.cpu import loader as cpu_loader
+# The class a GPU run loads, with its tower: on a CPU the loader prefers a text-only one where it exists.
+cpu_loader._causal_lm_from_pretrained = lambda name, load, kw: cpu_loader._load_with_its_weights(
+    AutoModelForImageTextToText, name, **load, **kw)
 model, _ = FastLanguageModel.from_pretrained(path, max_seq_length = 128, dtype = torch.float32, load_in_4bit = False)
 tok = PreTrainedTokenizerFast.from_pretrained(path)
 model = FastLanguageModel.get_peft_model(
     model, r = 4, lora_alpha = 8, lora_dropout = 0, bias = "none", random_state = 3407,
-    target_modules = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+    # The last three: the layers of Qwen3.5's tower.
+    target_modules = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj",
+                      "qkv", "linear_fc1", "linear_fc2"],
 )
 TOWERS = ("tower", "visual", "embed_vision", "embed_audio")
 if float(tower):  # as after a run on images
@@ -190,8 +197,7 @@ def test_checkpoints_resume_with_and_without_a_pipeline(family, tmp_path):
     tmp = str(tmp_path)
     _checkpoint(family, os.path.join(tmp, "model"))
     one, want = _train(tmp, "one", 1, tower = 0.25)
-    if family != "qwen3_5":  # its tower has other layer names
-        assert _towers(want), "no tower LoRA: the test proves nothing"
+    assert _towers(want), "no tower LoRA: the test proves nothing"
     at_two = os.path.join(tmp, "{}_run", "checkpoint-2")
     # Written by one process, by a pipeline that resumed that file, and by a pipeline from the start.
     for name, stages, source in (

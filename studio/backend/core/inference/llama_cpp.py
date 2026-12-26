@@ -15083,22 +15083,34 @@ def _hip_hc_prompt_fuse_env(
 # faster there. Once the quota covers the poller (1.05-1.13 cores on gfx1151) they cost up to 7%.
 _CUDA_HOST_SYNC_ENV = "GGML_CUDA_HOST_SYNC"
 _HIP_HOST_SYNC_MAX_CPUS = 1.0
+# CUDA polls too, but at 0.7 cores blocking waits already cost a T4 up to 7.6%. Never on WSL2: an RTX 5090 was throttled
+# as often as with polling and read prompts 5% slower.
+_CUDA_HOST_SYNC_MAX_CPUS = 0.5
 
 
-def _hip_host_sync_env(
+def _host_sync_env(
     env: Mapping[str, str],
     *,
     lib_dir: Optional[Path] = None,
     cpu_quota: Union[Optional[float], Callable[[], Optional[float]]] = None,
 ) -> Optional[dict]:
-    """``env`` plus GGML_CUDA_HOST_SYNC=block when the HIP library reads it and the CPU quota is at most
-    ``_HIP_HOST_SYNC_MAX_CPUS``, else None (also when the user set it: "default" keeps polling)."""
-    if _CUDA_HOST_SYNC_ENV in env or not _lib_reads_env(
-        lib_dir, _GGML_GPU_LIB_GLOBS["hip"], _CUDA_HOST_SYNC_ENV
-    ):
+    if _CUDA_HOST_SYNC_ENV in env:
+        return None
+    limits = {"hip": _HIP_HOST_SYNC_MAX_CPUS}
+    if not _is_wsl():
+        limits["cuda"] = _CUDA_HOST_SYNC_MAX_CPUS
+    limit = next(
+        (
+            cpus
+            for backend, cpus in limits.items()
+            if _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS[backend], _CUDA_HOST_SYNC_ENV)
+        ),
+        None,
+    )
+    if limit is None:
         return None
     quota = cpu_quota() if callable(cpu_quota) else cpu_quota
-    if quota is None or not 0 < quota <= _HIP_HOST_SYNC_MAX_CPUS:
+    if quota is None or not 0 < quota <= limit:
         return None
     return {**env, _CUDA_HOST_SYNC_ENV: "block"}
 
@@ -17586,6 +17598,18 @@ _PIN_OPT_INS = (
             hip_archs = _HIP_PROMPT_GFX11_ARCHS,
         )
         for system, archs in _CKPT_MIN_SPAN_ARCHS.items()
+    ),
+    # Spilled Inkling-2-Mini, 16 GB cards: a new short chat's first word takes 0.76x to 0.91x the time. Not with the whole model
+    # on the card, where the next turn takes 1.07x (RTX 5090), and not on Windows (not measured).
+    _PinOptIn(
+        _CKPT_MIN_SPAN_ENV,
+        "UNSLOTH_SERVER_CKPT_MIN_SPAN",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        _INKLING2_ARCHS,
+        when = _moe_cache_on,
+        host = lambda: sys.platform.startswith("linux"),
+        value = "64",
+        gpu_only = True,
     ),
     # Gemma-4-26B-A4B UD-Q4_K_XL whole on one R9700: 8K / 35K / 100K prompts +23% / +75% / +167%, decode level, KLD within
     # today's own spread. The expert types keep the dense Gemma 4 sizes out, which were not measured.
@@ -60739,7 +60763,7 @@ class LlamaCppBackend:
                         _hs_env = (
                             None
                             if _spawn_cpu_only
-                            else _hip_host_sync_env(
+                            else _host_sync_env(
                                 _attempt_env,
                                 lib_dir = _llama_lib_dir(binary) if binary else None,
                                 cpu_quota = _cpu_quota,
@@ -60748,8 +60772,8 @@ class LlamaCppBackend:
                         if _hs_env is not None:
                             _attempt_env = _hs_env
                             logger.info(
-                                "ROCm: blocking host waits, the CPU quota is at most %g CPUs (%s=block; set it to default to keep polling).",
-                                _HIP_HOST_SYNC_MAX_CPUS,
+                                "Blocking host waits: the CPU quota is only %.2g CPUs (%s=block; set it to default to keep polling).",
+                                _cpu_quota() or 0.0,
                                 _CUDA_HOST_SYNC_ENV,
                             )
                         _ka_env = (
@@ -76230,6 +76254,7 @@ _binary_scan.register(
             _CUDA_MMQ_PREC_ENV,
             _CUDA_MOE_REDUCE_INPLACE_ENV,
             _CUDA_MOE_SCALE_REDUCE_ENV,
+            _CUDA_HOST_SYNC_ENV,
             _GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV,
             "GGML_CUDA_KV_RESIDENT",
         )
