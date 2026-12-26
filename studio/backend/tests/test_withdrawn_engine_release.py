@@ -350,6 +350,43 @@ def test_update_goes_back_once_and_the_partner_follows(pc):
         assert again.action["reason"] == "up_to_date" and again.commands == []
 
 
+def test_retry_finishes_a_way_back_whose_whisper_half_failed(pc, monkeypatch):
+    pc.install("llama", BAD)
+    pc.install("whisper", W_BAD, paired_llama_tag = BAD)
+    assert not upd.get_update_status()["whisper"]["update_available"]
+    working = upd._flow.stream_installer
+
+    def whisper_fails(cmd, env, **kwargs):
+        if "install_whisper" in str(cmd[1]):
+            raise upd._flow.InstallerExit(1, "connection reset")
+        return working(cmd, env, **kwargs)
+
+    monkeypatch.setattr(upd._flow, "stream_installer", whisper_fails)
+    assert pc.update().job["state"] == "error"
+    assert (pc.installed("llama"), pc.installed("whisper")) == (GOOD, W_BAD)
+    monkeypatch.setattr(upd._flow, "stream_installer", working)
+    _restart()
+    status = upd.get_update_status()
+    assert status["update_available"] and status["update_component"] == "whisper"
+    assert status["whisper"]["withdrawn"] and status["whisper"]["latest_tag"] == W_GOOD
+    assert pc.update().job["state"] == "success" and pc.installed("whisper") == W_GOOD
+    assert not upd.get_update_status()["update_available"]
+
+
+def test_a_whisper_release_the_user_named_is_not_called_withdrawn_for_its_partner(pc):
+    pc.install("llama", GOOD)
+    pc.install("whisper", W_BAD, paired_llama_tag = BAD, release_pinned = True)
+    assert not upd.get_update_status()["update_available"]
+
+
+def test_a_whisper_with_its_own_ggml_still_gets_its_ordinary_update(pc):
+    pc.install("llama", BAD)
+    pc.install("whisper", "v1.9.6-unsloth.21", install_kind = "fat", backend = "cpu")
+    assert upd.get_update_status()["whisper"]["update_available"]
+    assert pc.update().job["state"] == "success"
+    assert (pc.installed("llama"), pc.installed("whisper")) == (GOOD, W_GOOD)
+
+
 def test_macos_lets_the_installer_choose(pc, monkeypatch):
     monkeypatch.setattr(upd.sys, "platform", "darwin")
     pc.install("llama", BAD)

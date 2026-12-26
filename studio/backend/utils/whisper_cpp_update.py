@@ -18,6 +18,7 @@ from typing import Optional
 import structlog
 
 from utils.prebuilt import update_flow as _flow
+from utils.prebuilt.freshness_flow import is_withdrawn
 from utils.prebuilt.whisper_layout import canonical_install_root
 from utils.update_status import update_checks_disabled
 from utils.whisper_cpp_freshness import (
@@ -206,6 +207,20 @@ def _local_link_status() -> dict:
     return _flow.local_link_status(_job, _job_lock)
 
 
+def _paired_release_withdrawn(marker: Optional[dict]) -> bool:
+    """A slim install still linked to a withdrawn llama.cpp that llama.cpp itself has left: its half of the way back failed."""
+    from utils.llama_cpp_update import _find_binary as find_llama
+    from utils.llama_cpp_freshness import read_install_marker as read_llama_marker
+
+    llama = read_llama_marker(find_llama()) or {}
+    return is_withdrawn(
+        {**(marker or {}), "published_repo": llama.get("published_repo")},
+        (marker or {}).get("paired_llama_tag"),
+        llama.get("release_tag"),
+        pin_vars = PIN_VARS,
+    )
+
+
 def get_update_status(*, force_refresh: bool = False) -> dict:
     """Report whether a newer prebuilt exists plus the current job state. force_refresh bypasses the 24h release cache for an explicit "check now"."""
     binary = _find_binary()
@@ -242,14 +257,19 @@ def get_update_status(*, force_refresh: bool = False) -> dict:
         if (resolved or {}).get("prebuilt_available") and isinstance(compatible_latest, str):
             compatible_override = compatible_latest != latest
             latest = compatible_latest
-    withdrawn = bool(freshness.get("withdrawn"))
+    withdrawn = bool(freshness.get("withdrawn")) or bool(
+        latest and not is_behind(installed, latest) and _paired_release_withdrawn(marker)
+    )
     # `behind` compares the release version with a downgrade guard, so a lagging /releases/latest or lower published tag can't show a false update (whisper_cpp_freshness.is_behind).
     update_available = bool(
         freshness.get("has_marker")
         and (
-            is_behind(installed, latest)
-            if sys.platform == "darwin" and marker is not None and not withdrawn
-            else freshness.get("behind")
+            withdrawn
+            or (
+                is_behind(installed, latest)
+                if sys.platform == "darwin" and marker is not None
+                else freshness.get("behind")
+            )
         )
     )
 

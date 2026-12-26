@@ -1590,7 +1590,8 @@ def _whisper_phase_plan(
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("llama update: whisper follow probe failed", error = str(exc))
             return {}
-        if follow.get("skip_reason") != "not_installed":
+        # Nothing of llama.cpp's to follow: an ordinary first install or update still applies.
+        if follow.get("skip_reason") not in ("not_installed", "self_contained"):
             return follow
     # A migration needs whisper's chained plan; the repair-only branch drops updates.
     if backend_request is None or migration:
