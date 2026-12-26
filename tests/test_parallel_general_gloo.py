@@ -713,12 +713,14 @@ def test_pp_refuses_before_mutation(pp_results, name):
         assert res[name]["unchanged"], name
 
 
-def test_tp_head_norm_names_need_one_head():
-    # A norm across all heads needs the full projection, so it is refused.
+@pytest.mark.parametrize("features, layer_norm", [(32, False), (64, True)])
+def test_tp_head_norm_names_need_one_head(features, layer_norm):
+    # Only an RMSNorm over all 4 heads (64) can be summed over tp.
     model = build("hunyuan_v1_dense", lora = False)
     attn = model.model.layers[0].self_attn
-    attn.query_layernorm = type(attn.query_layernorm)(64)
-    with pytest.raises(ValueError, match = "normalizes 64 features, not one head"):
+    norm = torch.nn.LayerNorm if layer_norm else type(attn.query_layernorm)
+    attn.query_layernorm = norm(features)
+    with pytest.raises(ValueError, match = "features, not one head"):
         tpn.derive_tp_plan(model, 2)
 
 
