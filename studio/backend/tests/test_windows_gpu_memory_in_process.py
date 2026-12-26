@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The GPU memory in use on AMD Windows is read in-process, so a Get-Counter without an answer costs no limit."""
-
 import sys
 import types
 
@@ -20,7 +18,6 @@ ADAPTER = "luid_0x00000000_0x00014d00_phys_0"
 
 @pytest.fixture
 def silent_shell(monkeypatch):
-    """Strix Halo with 512 MiB of its own, 104159 MiB shared; Get-Counter finds nothing, PDH does."""
     state = types.SimpleNamespace(
         dedicated = 400, shared = 35_600, engines = [], pdh = True, paths = [], shells = []
     )
@@ -92,7 +89,7 @@ def test_the_memory_in_use_is_read_without_powershell(silent_shell):
 def test_the_plan_leaves_out_what_a_loaded_model_holds(silent_shell, monkeypatch):
     assert B._windows_hip_apu_shared_cap_free_mib() == _room(36_000)
     monkeypatch.setenv(hw._WINDOWS_GPU_PDH_ENV, "0")
-    assert B._windows_hip_apu_shared_cap_free_mib() is None  # Get-Counter alone: no limit at all
+    assert B._windows_hip_apu_shared_cap_free_mib() is None
     assert silent_shell.shells
 
 

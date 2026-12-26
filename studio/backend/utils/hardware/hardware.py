@@ -3862,7 +3862,7 @@ def _rocm_windows_pdh_samples(pdh, counter) -> list[tuple[str, float]]:
 
 # Get-Counter is slow and times out for some users (#18005), and without a reading the planner has no limit.
 _WINDOWS_GPU_PDH_ENV = "UNSLOTH_WINDOWS_GPU_PDH"
-_ALL_3D_ENGINES = -1  # stands in for a LUID
+_ALL_3D_ENGINES = -1
 
 
 def _windows_gpu_pdh_on() -> bool:
@@ -3870,9 +3870,7 @@ def _windows_gpu_pdh_on() -> bool:
 
 
 def _windows_gpu_memory_samples(counter: str) -> Optional[list[tuple[str, float]]]:
-    """``counter`` of every adapter as (instance, bytes), read in-process; None when it cannot be."""
     from ctypes import byref, wintypes
-
     query = pdh = None
     try:
         pdh = _rocm_windows_pdh()
@@ -3885,7 +3883,7 @@ def _windows_gpu_memory_samples(counter: str) -> Optional[list[tuple[str, float]
         ) or pdh.PdhCollectQueryData(query):
             return None
         return _rocm_windows_pdh_samples(pdh, handle_counter)
-    except Exception as e:  # noqa: BLE001 - Get-Counter is asked next
+    except Exception as e:  # noqa: BLE001
         logger.debug("GPU Adapter Memory counters unreadable in-process: %s", e)
         return None
     finally:
@@ -4528,7 +4526,6 @@ def _rocm_windows_perf_counter_vram_by_adapter(
     try:
         samples = _windows_gpu_memory_samples(counter) if _windows_gpu_pdh_on() else None
         if samples:
-            # Get-Counter prints lower case, and the two sources can be joined by name.
             return [(name.strip().lower(), used) for name, used in samples if used >= 0] or None
         ps = (
             f"$s=(Get-Counter '\\GPU Adapter Memory(*)\\{counter}'"
