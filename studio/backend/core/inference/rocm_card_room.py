@@ -356,9 +356,6 @@ def render_room(
     counts: bool = True,
     clip: bool = False,
 ) -> Iterator[None]:
-    page = sys.modules.get(f"{__package__}.page_checks_ahead")
-    if page is not None:
-        page.settle()
     index = _state_card(state)
     if index is None:
         with shared_ram_room(state):

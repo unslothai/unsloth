@@ -103,12 +103,13 @@ def last_needed_no_checks(account: Optional[str] = None) -> bool:
     account = _account_here() if account is None else account
     said = []
     for kind in ("images", "video"):
-        with contextlib.suppress(FileNotFoundError):
-            try:
-                record = json.loads(_record_path(kind, account).read_text(encoding = "utf-8"))
-                said.append(record.get("no_checks") is True)
-            except (ValueError, AttributeError):
-                said.append(False)
+        try:
+            record = json.loads(_record_path(kind, account).read_text(encoding = "utf-8"))
+            said.append(record.get("no_checks") is True)
+        except FileNotFoundError:
+            continue
+        except Exception:  # noqa: BLE001 - unreadable: run the checks
+            said.append(False)
     return bool(said) and all(said)
 
 
