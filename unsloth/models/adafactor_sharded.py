@@ -238,8 +238,6 @@ def _cut(optimizer):
 
 
 def install_sharded_adafactor():
-    """transformers' Adafactor steps cut weights as above, and a resume keeps their float32 means; every other optimizer
-    as before. Called when a layout cuts the model; idempotent."""
     module = sys.modules.get("transformers.optimization")
     if module is None:
         try:
@@ -339,9 +337,7 @@ def _live_layout(trainer):
 
 
 def refuse_adafactor_on_another_layout(trainer, checkpoint):
-    """Before anything of `checkpoint` loads: Adafactor's row and column means belong to the parts the weights were
-    cut into, and nothing converts them. A checkpoint of whole weights still resumes under native FSDP2, and FSDP2's
-    on another number of GPUs."""
+    """Nothing converts Adafactor's row/column means between layouts; native FSDP2 also resumes whole weights."""
     if not checkpoint or not os.path.isdir(str(checkpoint)):
         return
     optimizer = getattr(trainer, "optimizer", None)
