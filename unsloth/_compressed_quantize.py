@@ -8,8 +8,7 @@ import json
 import os
 import sys
 
-# Python puts the folder of a script it runs first, and transformers >= 5.25 then takes unsloth/kernels for the `kernels` package.
-# It follows links for that, `__file__` does not.
+# As a script, sys.path[0] is unsloth/: transformers >= 5.25 would import our kernels folder as `kernels`.
 if sys.path and os.path.realpath(sys.path[0]) in (
     os.path.dirname(os.path.realpath(__file__)),
     os.path.realpath(os.path.dirname(__file__)),
@@ -402,8 +401,7 @@ def _grid(module, rounding):
 
 
 def _pack_when_saving():
-    """The oneshot option that leaves the weights unpacked until they are saved: `_keep_lora` rounds them before that.
-    llm-compressor before 0.16 always does and has no such option."""
+    """Leaves the weights unpacked until they are saved: `_keep_lora` rounds them before that."""
     try:
         from llmcompressor.args import DatasetArguments
         known = "layerwise_compression" in DatasetArguments.__dataclass_fields__
