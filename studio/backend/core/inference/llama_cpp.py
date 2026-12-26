@@ -705,7 +705,7 @@ from core.inference.tool_call_parser import (
     unfinished_thought_progress as _unfinished_thought_progress,
 )
 from core.inference.passthrough_healing import nudge_enabled as _nudge_enabled
-from core.inference.repetition_guard import is_repetition_dominated
+from core.inference.repetition_guard import ReplyLoopGuard, is_repetition_dominated
 from core.inference.mcp_images import (
     DETACHED_IMAGE_TURN_TEXT as MCP_DETACHED_IMAGE_TURN_TEXT,
     IMAGE_TURN_TEXT as MCP_IMAGE_TURN_TEXT,
@@ -2405,14 +2405,14 @@ _RESUME_HOPS = 8
 _RESUME_SIBLINGS = 16
 
 
-def _max_tokens_cut(message: dict) -> bool:
+def _continuable_cut(message: dict) -> bool:
     metadata = message.get("metadata")
     metadata = metadata if isinstance(metadata, dict) else {}
     custom = metadata.get("custom")
     custom = custom if isinstance(custom, dict) else {}
     incomplete = metadata.get("incomplete") or custom.get("incomplete")
     reason = incomplete.get("reason") if isinstance(incomplete, dict) else incomplete
-    return reason == "length"
+    return reason in ("length", "repeating")
 
 
 def _row_key(row: dict):
@@ -2422,7 +2422,7 @@ def _row_key(row: dict):
 def _resumable_cuts(stored: list[dict]) -> dict:
     cuts: dict = {}
     for position, row in enumerate(stored):
-        if row.get("role") == "assistant" and _max_tokens_cut(row):
+        if row.get("role") == "assistant" and _continuable_cut(row):
             at, rows = cuts.setdefault(row.get("parentId", row.get("parent_id")), ([], []))
             at.append(position)
             rows.append(row)
@@ -3660,6 +3660,10 @@ def _ends_inside_quote(text: str) -> bool:
         )
     )
     return marks % 2 == 1
+
+
+# The model wrote the same text over and over; the reply ends as a "length" cut and is never continued by itself.
+_REPEATING_EVENT = {"type": "repeating"}
 
 
 def _quote_cut_event(
@@ -16370,7 +16374,7 @@ class _MeasuredReserve(NamedTuple):
     quant: str
     ctx: tuple
     ubatch: str
-    mtp: bool
+    mtp: bool  # False: no draft model at all
     lends: bool
     fit_target: int
     grow_floor: Optional[int] = None
@@ -16378,6 +16382,19 @@ class _MeasuredReserve(NamedTuple):
 
 
 _MEASURED_RESERVES = (
+    # On 11 GB, 512 left 126 MiB free and this 266, for 1.1% slower writing.
+    _MeasuredReserve(
+        (10752, 12288),
+        _QWEN4_ARCHS,
+        "35b-a3b-ud-q4_k_xl",
+        (65536, 131072),
+        "1024",
+        False,
+        True,
+        768,
+        344,
+        "q8_0",
+    ),
     # On an RTX 5060 Ti the grow floor alone, without the 576 MiB reserve, slowed 8K prompts by 5%.
     _MeasuredReserve(
         (15872, 16384),
@@ -16426,6 +16443,7 @@ def _measured_reserve(
         return None
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
+    drafts = any(t == "mtp" or t.startswith("draft-") for t in _accumulated_spec_types(cmd, env))
     for row in _MEASURED_RESERVES:
         if (
             arch in row.archs
@@ -16436,6 +16454,7 @@ def _measured_reserve(
             and lends == row.lends
             and (row.kv is None or _effective_main_cache_types(cmd, env) == (row.kv, row.kv))
             and _extra_args_requests_mtp(cmd, env) == row.mtp
+            and drafts == row.mtp
             and _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) == "512"
             and _argv_loads_pinned(cmd, env)
             and _moe_cache_on(cmd, env)
@@ -19194,6 +19213,9 @@ _WINDOWS_AMD_IDLE_MIN_BYTES = 1024**3
 # Past this share of the shared RAM, all processes together, a starting Vulkan server aborts
 # (gfx1151 with 104671 MiB in all: 85063 ran, 88000 failed).
 _WINDOWS_AMD_SHARED_SHARE = 0.81
+# Measured only on 128 GB PCs with little set aside (86227 MiB ran, 86800 aborted).
+_WINDOWS_AMD_SHARED_OF_RAM = 0.66
+_WINDOWS_AMD_MEASURED_RAM_MIB = range(120_000, 136_000)
 
 
 def _windows_amd_others_bytes(card_bytes: Optional[int] = None) -> Optional[int]:
@@ -30605,7 +30627,11 @@ class LlamaCppBackend:
         self, gpu_mem: list[tuple[int, int, int]], binary: Optional[str], is_vulkan_backend: bool
     ) -> tuple[list[tuple[int, int, int]], int]:
         """(rows, MiB taken off): free memory less other processes' share, which llama.cpp's fitter cannot see."""
-        if sys.platform != "win32" or len(gpu_mem) != 1:
+        if (
+            sys.platform != "win32"
+            or len(gpu_mem) != 1
+            or _env_switch_off(_WINDOWS_AMD_COUNTS_OTHERS_ENV)
+        ):
             return gpu_mem, 0
         idx, free_mib, total_mib = gpu_mem[0]
         reserve_mib = 0
@@ -30626,16 +30652,41 @@ class LlamaCppBackend:
             if total_mib > 0
             else None
         )
-        if held is None:
-            return gpu_mem, 0
-        held_mib = held // (1024 * 1024)
-        if held_mib < _WINDOWS_AMD_OTHERS_MIN_MIB and not self._other_servers_running():
-            return gpu_mem, 0
+        held_mib = (held or 0) // (1024 * 1024)
+        beside = held is not None and (
+            held_mib >= _WINDOWS_AMD_OTHERS_MIN_MIB or self._other_servers_running()
+        )
         own_mib, pool_mib = 0, total_mib
+        own, ram_binds = None, False
         if reserve_mib:
-            own_mib = (self._igpu_dedicated_memory_bytes(rocm_fallback = False) or 0) // (1024 * 1024)
-            pool_mib = own_mib + int(max(0, total_mib - own_mib) * _WINDOWS_AMD_SHARED_SHARE)
+            own = self._igpu_dedicated_memory_bytes(rocm_fallback = False)
+            own_mib = (own or 0) // (1024 * 1024)
+            ram_mib = self._total_system_memory_mib()
+            shared_mib = max(0, total_mib - own_mib)
+            ram_binds = (
+                ram_mib in _WINDOWS_AMD_MEASURED_RAM_MIB
+                and own_mib + ram_mib < _WINDOWS_AMD_MEASURED_RAM_MIB.stop
+                and ram_mib * _WINDOWS_AMD_SHARED_OF_RAM < shared_mib
+            )
+            pool_mib = own_mib + int(
+                ram_mib * _WINDOWS_AMD_SHARED_OF_RAM
+                if ram_binds
+                else shared_mib * _WINDOWS_AMD_SHARED_SHARE
+            )
         left_mib = max(0, pool_mib - reserve_mib - held_mib)
+        if not beside:
+            if not own or not ram_binds or left_mib >= free_mib:
+                return gpu_mem, 0
+            logger.info(
+                "Windows keeps at most %d MiB of this GPU's %d MiB resident; planning with %d MiB "
+                "(%d MiB free reported, %s=0 restores the old reading).",
+                pool_mib,
+                total_mib,
+                left_mib,
+                free_mib,
+                _WINDOWS_AMD_COUNTS_OTHERS_ENV,
+            )
+            return [(idx, left_mib, gpu_mem[0][2])], free_mib - left_mib
         if own_mib * 2 > total_mib:
             # Two models share the carve-out; past it they need RAM that Windows fills with the idle one.
             own_left_mib = max(0, own_mib - held_mib)
@@ -67004,6 +67055,7 @@ class LlamaCppBackend:
             ):
                 buffer = ""
                 _degenerate = DegenerateRunDetector()
+                _loops = ReplyLoopGuard()
                 has_content_tokens = False
                 # Track content separately: a literal `</think>` can appear in the answer.
                 answer_text = ""
@@ -67110,6 +67162,36 @@ class LlamaCppBackend:
                                 if _fr:
                                     _metadata_finish_reason = _fr
 
+                                if _loops.trips(
+                                    delta.get("reasoning_content"), delta.get("content")
+                                ):
+                                    if in_thinking and has_content_tokens:
+                                        yield cumulative + "</think>"
+                                    elif in_thinking:
+                                        yield _finalize_reasoning_only_cumulative(
+                                            cumulative,
+                                            reasoning_text,
+                                            "length",
+                                            False,
+                                            resumed_reasoning,
+                                        )
+                                    yield _REPEATING_EVENT
+                                    _metadata_usage = _backfill_usage_from_timings(
+                                        _metadata_usage, _metadata_timings
+                                    )
+                                    _spent = (_metadata_usage or {}).get("completion_tokens") or 0
+                                    yield {
+                                        "type": "metadata",
+                                        "usage": _with_reasoning_tokens(
+                                            _metadata_usage,
+                                            self.reasoning_tokens(reasoning_text, _spent),
+                                        )
+                                        or {},
+                                        "timings": _metadata_timings,
+                                        "finish_reason": "length",
+                                        "stop_sequence": None,
+                                    }
+                                    return
                                 reasoning = delta.get("reasoning_content", "")
                                 if reasoning and _degenerate.feed(reasoning):
                                     self._abort_degenerate_stream(live[0])
@@ -69358,6 +69440,7 @@ class LlamaCppBackend:
                         yield {"type": "context_truncated", **truncation}
                     raw_buf = ""
                     _degenerate = DegenerateRunDetector()
+                    _loops = ReplyLoopGuard()
                     _active_response = [response]
                     # A thoughts-only Marco round must not turn promotion off for later turns.
                     if not payload.get("continue_final_message"):
@@ -69674,6 +69757,20 @@ class LlamaCppBackend:
                                                     }
                                     continue
 
+                                if _loops.trips(
+                                    delta.get("reasoning_content"), delta.get("content")
+                                ):
+                                    if in_thinking and not _suppress_visible_output:
+                                        yield {
+                                            "type": "content",
+                                            "text": cumulative_display + "</think>",
+                                        }
+                                    yield {"type": "status", "text": ""}
+                                    yield _REPEATING_EVENT
+                                    yield _build_metadata_event(
+                                        _iter_usage, _iter_timings, "length"
+                                    )
+                                    return
                                 # Reasoning streams live except while DRAINING; the route resets prev_text on tool_start, keeping think a prefix.
                                 reasoning = delta.get("reasoning_content", "")
                                 if reasoning and _degenerate.feed(reasoning):
@@ -72645,6 +72742,7 @@ class LlamaCppBackend:
                         yield {"type": "context_truncated", **truncation}
                     buffer = ""
                     _degenerate = DegenerateRunDetector()
+                    _loops = ReplyLoopGuard()
                     if not stream_payload.get("continue_final_message"):
                         promote_reasoning_only = _caller_promote_reasoning_only
                     chunks = self._iter_text_cancellable(
@@ -72748,6 +72846,20 @@ class LlamaCppBackend:
                                     if _fr:
                                         _metadata_finish_reason = _fr
 
+                                    if _loops.trips(
+                                        delta.get("reasoning_content"), delta.get("content")
+                                    ):
+                                        if in_thinking:
+                                            yield {
+                                                "type": "content",
+                                                "text": cumulative + "</think>",
+                                            }
+                                        yield {"type": "status", "text": ""}
+                                        yield _REPEATING_EVENT
+                                        yield _build_metadata_event(
+                                            _metadata_usage, _metadata_timings, "length"
+                                        )
+                                        return
                                     reasoning = delta.get("reasoning_content", "")
                                     if reasoning and _degenerate.feed(reasoning):
                                         self._abort_degenerate_stream(live[0])
