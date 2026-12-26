@@ -1125,7 +1125,6 @@ OLLAMA_TEMPLATES["phi-4-mini-reasoning"] = phi_4_mini_reasoning_ollama
 
 # https://ollama.com/library/gemma3/blobs/e0a42594d802
 # https://ollama.com/library/gemma3n/blobs/e0a42594d802
-# The system prompt goes into the first user turn, like the HF chat template.
 gemma3n_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """{{- $systemPromptAdded := false }}
