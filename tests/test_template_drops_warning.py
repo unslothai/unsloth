@@ -152,7 +152,9 @@ def test_the_options_of_the_render_count(warnings_, monkeypatch):
     assert warnings_ == []
     for i in range(2 * drops._MOST_CHECKS):
         tokenizer.apply_chat_template(row, tokenize = False, enable_thinking = True, date = str(i))
-    assert len(drops._dropped) <= drops._MOST_CHECKS + 1
+    assert warnings_ == []
+    assert len(drops._dropped) == drops._MOST_CHECKS
+    monkeypatch.setattr(drops, "_dropped", {})
     drops._warned.clear()
     warnings_.clear()
     tokenizer.apply_chat_template(row, tokenize = False)

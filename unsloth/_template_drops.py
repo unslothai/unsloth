@@ -187,10 +187,12 @@ def _cached_dropped(chat_template, render, arguments):
             if name not in _OWN_ARGUMENTS and isinstance(value, (str, int, float, type(None)))
         ]
     )
-    if (chat_template, options) not in _dropped and len(_dropped) >= _MOST_CHECKS:
-        options = ()
     key = (chat_template, options)
     if key not in _dropped:
+        if len(_dropped) >= _MOST_CHECKS:
+            return (
+                frozenset()
+            )  # An option that differs per row would check the template for each row.
         _dropped[key] = dropped_by_template(chat_template, render, options)
     return _dropped[key]
 
