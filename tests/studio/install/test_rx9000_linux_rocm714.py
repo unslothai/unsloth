@@ -135,22 +135,19 @@ def linux(monkeypatch):
 def test_studio_takes_the_same_wheels(linux, gfx):
     index = stack._amd_arch_index_url(gfx)
     assert index == MULTI and f'_RX9000_INDEX_URL="{index}"' in INSTALL_SH
-    torch, vision, audio = stack._with_device_extras(stack._ROCM_TORCH_PKG_SPECS["rocm7.2"], index)
+    torch, vision, audio = stack._RX9000_TORCH_PKG_SPEC
     assert torch == f"torch[{EXTRAS}]>=2.11.0,<2.12.0" and f'_TORCH_EXTRA="{EXTRAS}"' in INSTALL_SH
     assert vision == f"torchvision[{EXTRAS}]>=0.26.0,<0.27.0"
     assert f'TORCHAUDIO_CONSTRAINT="{audio}"' in INSTALL_SH
 
 
 def test_studio_leaves_the_rest(linux, monkeypatch):
-    specs = stack._ROCM_TORCH_PKG_SPECS["rocm7.2"]
     for gfx, leaf in (("gfx1151", "gfx1151"), ("gfx1100", "gfx110X-all"), ("gfx90a", "gfx90a")):
         index = stack._amd_arch_index_url(gfx)
         assert index == f"https://repo.amd.com/rocm/whl/{leaf}/"
-        assert stack._with_device_extras(specs, index) == specs
     monkeypatch.setenv("UNSLOTH_AMD_ROCM_MIRROR", "https://mirror.example/whl")
     index = stack._amd_arch_index_url("gfx1201")
     assert index == "https://mirror.example/whl/gfx120X-all/"
-    assert stack._with_device_extras(specs, index) == specs
 
 
 @pytest.mark.parametrize(
