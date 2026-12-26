@@ -141,7 +141,8 @@ def _lora_layers(model, packed = False):
 
 
 # The weights llm-compressor splits a fused expert stack of transformers 5 into, in the stack's order. It uses these names
-# for every model, also where the checkpoint has others (Mixtral's w1, w2, w3).
+# for every model, also where the checkpoint has others (Mixtral's w1, w2, w3). From 0.14 on, newer than the one Studio pins,
+# it splits gpt-oss's stack into even and odd columns instead of halves.
 _EXPERT_PROJECTIONS = {
     "gate_up_proj": ("gate_proj", "up_proj"),
     "up_proj": ("up_proj",),
