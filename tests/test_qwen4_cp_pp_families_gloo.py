@@ -139,7 +139,7 @@ def _build_pp_candidate(kind):
             )
             m = qwen4.Qwen4ForConditionalGeneration(
                 qwen4.Qwen4Config(
-                    text_config = c, vision_config = vc, image_token_id = 10, video_token_id = 11
+                    text_config = c, vision_config = vc, image_token_id = 120, video_token_id = 121
                 )
             )
         else:
@@ -185,9 +185,9 @@ def _build_pp_candidate(kind):
                 audio_config = audio,
                 out_hidden_size = 16,
                 projector_hidden_size = 16,
-                image_token_id = 10,
-                video_token_id = 11,
-                audio_token_id = 12,
+                image_token_id = 120,
+                video_token_id = 121,
+                audio_token_id = 122,
             )
         )
         return m, ["q_proj", "o_proj", "gate_proj", "down_proj"], None
