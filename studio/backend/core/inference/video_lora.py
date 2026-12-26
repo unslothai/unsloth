@@ -423,11 +423,10 @@ _H3_CURVE_REPLACED = re.compile(
 )
 
 
-# Of these, the ones a LoRA reaches there too, folded onto the curve (fold_modulation_lora).
 _H3_CURVE_FOLDED = re.compile(
     r"^(?:(?:transformer_)?blocks\.\d+\.adaln_proj|final_layer\.adaln_proj|norm_out)\.linear$"
 )
-# Whole-weight differences, which the LoRA reader skips.
+
 _DIFF_SUFFIXES = (".bias.diff", ".diff", ".diff_b")
 
 

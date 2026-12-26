@@ -187,7 +187,6 @@ def test_side_branch_refuses_a_non_linear_layer(tmp_path):
     ],
 )
 def test_time_embedder_lora_pins_the_released_denoiser(tmp_path, monkeypatch, key):
-    # Hosted int8 H3 has a table in place of the time embedder.
     class H3Fam:
         name, label, modular_workflow = "minimax-h3", "MiniMax-H3", "fl2va"
 

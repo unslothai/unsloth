@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A MiniMax-H3 LoRA on the modulation layers runs beside the hosted int8 denoiser, whose modulation is a curve."""
-
 from __future__ import annotations
 
 import copy
@@ -22,7 +20,6 @@ H3 = "minimax-h3"
 FAM = types.SimpleNamespace(name = H3, label = "MiniMax-H3", modular_workflow = "fl2va")
 GRID = 1025
 LAYOUTS = {
-    # (block layer, output layer, factor suffix)
     "diffusers": ("transformer_blocks.0.adaln_proj.linear", "norm_out.linear", ".lora_{}.default"),
     "comfyui": (
         "diffusion_model.blocks.0.adaln_proj.linear",
@@ -57,7 +54,6 @@ def _silu_temb(dense, t):
 
 
 def _curve_twin(dense):
-    """The dense model in the hosted file's form, with the basis its time embedder gives."""
     with torch.no_grad():
         s = _silu_temb(dense, torch.linspace(0, 1, GRID)).double()
         mean = s.mean(0)
@@ -142,7 +138,6 @@ def test_the_curve_denoiser_with_the_lora_is_the_released_one_with_it(
     moved = (want - plain).norm()
     assert moved > 0.05 * plain.norm()
     assert (_render(curve) - want).norm() < 0.02 * moved
-    # A new strength in place, there and back, and off.
     for weight in (0.2, 0.7):
         for model in (dense, curve):
             video_lora.rescale_side_branch_(model, [(path, weight)], family = H3)
@@ -201,7 +196,6 @@ def test_a_lora_already_in_curve_form_is_refused(tmp_path, monkeypatch):
 
 
 def _embedder(seed, width):
-    """Smooth in time, like the released ones."""
     g = torch.Generator().manual_seed(seed)
     return {
         "linear_1.weight": torch.randn(width, 256, generator = g).double() * 0.02,
@@ -246,7 +240,6 @@ def test_the_time_basis_is_computed_once_per_denoiser_and_kept(tmp_path, monkeyp
         assert torch.equal(adaln.h3_time_basis(table, component), basis)
     assert read == ["transformer", "transformer_ref"]
 
-    # A damaged file is computed again, an unknown table is refused, and so is a load without the Hub.
     for kept in tmp_path.rglob("transformer_ref-*.npy"):
         kept.write_bytes(b"x")
     assert torch.equal(adaln.h3_time_basis(table, "transformer_ref"), basis)

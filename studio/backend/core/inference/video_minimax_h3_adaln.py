@@ -17,13 +17,11 @@ CURVE_DIM_KEY = "curve_dim"
 CURVE_GRID_KEY = "curve_grid"
 ADALN_OUT_DTYPE_KEY = "adaln_out_dtype"
 
-# Width of the released time embedding, which a LoRA on the modulation layers takes in.
 H3_TIME_EMBED_DIM = 2688
-# 0: a LoRA on the modulation layers loads the released denoiser.
 H3_MODULATION_LORA_ENV = "UNSLOTH_H3_INT8_MODULATION_LORA"
 _TIME_EMBEDDER_FILE = "diffusion_pytorch_model-00001-of-00014.safetensors"
 _TIME_EMBEDDER_LAYERS = ("linear_1.weight", "linear_1.bias", "linear_2.weight", "linear_2.bias")
-# A released time embedder fits a hosted table to 2e-5, even the one of the other denoiser, so the caller names it.
+# A released time embedder fits a hosted table to 2e-5; past 1e-3, the denoiser is one this version does not know.
 _TIME_BASIS_TOLERANCE = 1e-3
 
 
@@ -54,7 +52,6 @@ def h3_modulation_lora_enabled() -> bool:
 
 
 def h3_curve_table(transformer: Any) -> Any:
-    """The curve-form denoiser's time table; None for the released form."""
     return getattr(getattr(transformer, "time_embedder", None), "table", None)
 
 
@@ -70,7 +67,6 @@ def _time_basis_path(table_bytes: bytes, component: str) -> Optional[Path]:
 
 
 def _released_time_embedder(component: str) -> dict:
-    """Four tensors (32 MB) of the released denoiser: from its cached first file, else by range from the Hub."""
     import json
     import struct
 
@@ -106,7 +102,6 @@ def _released_time_embedder(component: str) -> dict:
 
 
 def _fit_time_basis(table: Any, embedder: dict) -> tuple:
-    """Least squares over the table's own times: the rows, and the relative error."""
     import torch
     from diffusers.models.embeddings import Timesteps
 
@@ -121,10 +116,7 @@ def _fit_time_basis(table: Any, embedder: dict) -> tuple:
 
 
 def h3_time_basis(table: Any, component: str) -> Any:
-    """[9, 2688] rows X with silu(time embedding) = [table row, 1] @ X, computed once per hosted table and kept.
-
-    ``component``: "transformer" (FL2VA) or "transformer_ref" (Ref2VA), each with its own time embedder.
-    """
+    """Rows X with silu(time embedding) = [table row, 1] @ X, for the released embedder of ``component``."""
     import numpy as np
     import torch
 
@@ -170,12 +162,10 @@ def _keep_time_basis(path: Optional[Path], basis: Any) -> None:
             np.save(f, basis)
         os.replace(part, path)
     except OSError:
-        # Read again at the next load.
         part.unlink(missing_ok = True)
 
 
 def fold_modulation_lora(a: Any, basis: Any) -> Any:
-    """``A @ silu(temb)`` as ``out[:, :-1] @ table_row + out[:, -1]``: A on the curve form's inputs, then its bias."""
     return a.float() @ basis.t()
 
 
