@@ -2333,6 +2333,30 @@ def _decode_tool_schemas(tools):
     return decoded
 
 
+_MISTRAL_SYSTEM_GUARD = "loop.last and system_message is defined"
+_MISTRAL_TURNS_LOOP = "{%- for message in loop_messages %}"
+
+
+@functools.lru_cache(maxsize = 64)
+def _mistral_system_in_last_user_turn(template):
+    """Mistral 7B v0.3, Nemo, Mixtral 8x22B and Codestral write the system message into the last user turn, but only
+    when that turn ends the chat: a training row ends in an answer and lost it. Mistral's own encoder has no such rule."""
+    start = template.rfind(_MISTRAL_TURNS_LOOP, 0, max(template.find(_MISTRAL_SYSTEM_GUARD), 0))
+    if start < 0 or template.count(_MISTRAL_SYSTEM_GUARD) != 1:
+        return template
+    find_last_user = (
+        "{%- if system_message is defined %}\n"
+        "    {%- set last_user = namespace(index = -1) %}\n"
+        "    {%- for message in loop_messages %}\n"
+        "        {%- if message['role'] == 'user' %}{%- set last_user.index = loop.index0 %}{%- endif %}\n"
+        "    {%- endfor %}\n"
+        "{%- endif %}\n"
+    )
+    return (template[:start] + find_last_user + template[start:]).replace(
+        _MISTRAL_SYSTEM_GUARD, "system_message is defined and loop.index0 == last_user.index"
+    )
+
+
 def fix_gemma4_string_tool_arguments():
     try:
         from jinja2.exceptions import UndefinedError
@@ -2352,6 +2376,13 @@ def fix_gemma4_string_tool_arguments():
         elif tools is not None:
             kwargs["tools"] = tools
         chat_template = kwargs.get("chat_template", args[3] if len(args) > 3 else None)
+        if isinstance(chat_template, str) and _MISTRAL_SYSTEM_GUARD in chat_template:
+            # Also TRL's training copy of these templates; the loaded tokenizer is repaired once at load.
+            chat_template = _mistral_system_in_last_user_turn(chat_template)
+            if len(args) > 3:
+                args = (*args[:3], chat_template, *args[4:])
+            else:
+                kwargs["chat_template"] = chat_template
         conversations = args[0] if args else kwargs.get("conversations")
         if isinstance(conversations, (list, tuple)):
             conversations = _without_null_tool_fields(conversations)
