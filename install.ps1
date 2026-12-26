@@ -10230,6 +10230,7 @@ print(*pair)
             $_pinVisionSpec = $script:Cu130NewInstallVisionSpec
             substep "cu130 + Python 3.13: installing torch 2.14, which the prebuilt flash-attn / causal-conv1d / mamba-ssm wheels are built for"
         }
+        # Torch goes first: `uv pip install unsloth --torch-backend=cpu` resolves to the old unsloth==2024.8.
         if ($SkipTorch) {
             if ($TauriMode) {
                 substep "Chat only (no training) install: skipping PyTorch. Use Upgrade to full install in Settings to add training." "Yellow"
