@@ -773,6 +773,10 @@ class ChatSettingsPayload(BaseModel):
     artifactsEnabled: Optional[bool] = None
     showCanvasMenuItem: Optional[bool] = None
     mcpEnabledForChat: Optional[bool] = None
+    # The apps new chats start with; [] means every enabled one.
+    mcpChatServerIds: Optional[list[Annotated[str, Field(max_length = 256)]]] = Field(
+        default = None, max_length = 64
+    )
     confirmToolCalls: Optional[bool] = None
     # "full" (Full access) is session-only by design and never persisted.
     permissionMode: Optional[Literal["ask", "auto", "off"]] = None
