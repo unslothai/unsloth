@@ -916,6 +916,16 @@ def _last_token_of_every_layer(model, layers, **inputs):
     return torch.stack(last)
 
 
+def _input_device(model):
+    """The device of the token ids. An embedding kept in RAM (offload_embedding) hands its output to the GPU itself."""
+    device = model.get_input_embeddings().weight.device
+    if device.type != "cpu":
+        return device
+    return next(
+        (p.device for p in model.parameters() if p.device.type not in ("cpu", "meta")), device
+    )
+
+
 def packed_rows_keep_window(model) -> bool:
     """True when a document in a packed row sees exactly the model's sliding window, in every layer."""
     driver = sys.modules.get("unsloth.models.pp_driver")
@@ -938,7 +948,7 @@ def packed_rows_keep_window(model) -> bool:
     if not layers or len(kinds) != len(layers):
         return False
     embedding = model.get_input_embeddings().weight
-    vocab, device = int(embedding.shape[0]), embedding.device
+    vocab, device = int(embedding.shape[0]), _input_device(model)
     if vocab < 16 or device.type == "meta":
         return False
     first, outside, edge = 8, 64, 8
@@ -1021,9 +1031,10 @@ def pack_rows_past_window(model, trainer) -> None:
         weight = model.get_input_embeddings().weight
         dtype = getattr(trainer, "_autocast_dtype", torch.bfloat16)
         enabled = bool(getattr(trainer, "_autocast_enabled", False))
-        with torch.autocast(weight.device.type, dtype = dtype, enabled = enabled):
+        device = _input_device(model)
+        with torch.autocast(device.type, dtype = dtype, enabled = enabled):
             if _flash_takes_window(
-                model.config, weight.device, dtype if enabled else weight.dtype
+                model.config, device, dtype if enabled else weight.dtype
             ) and packed_rows_keep_window(model):
                 keeps = model.config._attn_implementation
     except Exception as exc:

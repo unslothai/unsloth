@@ -95,6 +95,23 @@ def _packing():
     return sys.modules["unsloth.utils.packing"]
 
 
+@pytest.mark.parametrize(
+    "table, layers, expected",
+    [("cpu", "cuda:1", "cuda:1"), ("cuda:0", "cuda:1", "cuda:0"), ("cpu", "cpu", "cpu")],
+)
+def test_the_check_runs_on_the_gpu_when_the_embedding_is_in_ram(
+    table, layers, expected, packing_module
+):
+    weight, *others = (
+        types.SimpleNamespace(device = torch.device(d)) for d in (table, "meta", layers)
+    )
+    model = types.SimpleNamespace(
+        get_input_embeddings = lambda: types.SimpleNamespace(weight = weight),
+        parameters = lambda: iter([weight, *others]),
+    )
+    assert _packing()._input_device(model) == torch.device(expected)
+
+
 @pytest.mark.parametrize("fault", ["no window", "window too short"])
 def test_a_packed_row_with_another_window_is_refused(fault, packing_module, monkeypatch):
     from transformers.models.gemma3 import modeling_gemma3
