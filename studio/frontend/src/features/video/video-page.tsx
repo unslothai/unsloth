@@ -503,7 +503,7 @@ function showVideoFailureToast(error: string | null | undefined): boolean {
           )}
         </span>
       ) : undefined,
-      duration: hasReason ? FAILURE_WITH_REASON_TOAST_MS : undefined,
+      duration: hasReason || title === error?.trim() ? FAILURE_WITH_REASON_TOAST_MS : undefined,
       action: generationFailureLogsAction(title),
     },
     longReason ? reason : undefined,
@@ -3472,7 +3472,7 @@ function VideoGenerator({
     },
     [ensureSrc, ensureThumbnail],
   );
-  const { clips: moreClips, add: addMoreClip, takeNext: takeNextClip, cancel: cancelMoreClip } = useMoreClips({
+  const { clips: moreClips, add: addMoreClip, takeNext: takeNextClip, cancel: cancelMoreClip, cancelAll: cancelAllMoreClips } = useMoreClips({
     onCompleted: showNewClip,
     onFailed: showVideoFailureToast,
   });
@@ -4740,7 +4740,11 @@ function VideoGenerator({
       clips.map((clip) => ({ ...clip, waiting: clip.status === "waiting" })),
       () => {
         // Also the ones still on their way to the queue.
-        if (all) allStopped.current += 1;
+        if (all) {
+          allStopped.current += 1;
+          void cancelAllMoreClips();
+          return;
+        }
         for (const clip of clips) void cancelMoreClip(clip.videoId);
       },
     );
