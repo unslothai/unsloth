@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import itertools
+import json
 import sqlite3
 
 import pytest
@@ -5198,3 +5199,29 @@ def test_initial_checkpoint_compaction_never_recounts_the_untrimmed_long_history
     assert truncation["fits"] is True
     assert truncation["checkpoint_started"] is True
     assert truncation["prompt_tokens_before"] > truncation["prompt_tokens_after"]
+
+
+def test_a_fit_measures_each_message_once():
+    messages = []
+    for at in range(200):
+        messages.append({"role": "user", "content": f"Question {at} about item {at * 7}?"})
+        messages.append({"role": "assistant", "content": f"Answer {at}. " * 20})
+    messages.append({"role": "user", "content": "The last question?"})
+    given = {id(message) for message in messages}
+    measured = []
+
+    def estimate(message):
+        if id(message) in given:
+            measured.append(id(message))
+        return len(json.dumps(message)) // 4
+
+    _, truncation = checkpoint.fit_checkpoint_context(
+        messages,
+        context_length = 2048,
+        max_tokens = None,
+        count_tokens = lambda kept: sum(len(json.dumps(m)) // 4 for m in kept),
+        can_reset = True,
+        estimate_message = estimate,
+    )
+    assert truncation["dropped_messages"]
+    assert len(measured) == len(set(measured)) == len(messages)

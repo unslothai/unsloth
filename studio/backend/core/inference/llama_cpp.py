@@ -12696,7 +12696,7 @@ _QWEN4_RESIDENT_N_UBATCH = 2048
 _RESIDENT_MOE_UBATCH_MIN_FREE_MIB = 256
 _RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE = 0.9
 # From this context on, 2048 with the one-bit mask needs less VRAM than 512 with the fp16 mask.
-_HIP_BIT_MASK_UBATCH_MIN_CTX = 190720
+_HIP_BIT_MASK_UBATCH_MIN_CTX = 184320
 # An Auto context may shrink for the resident micro-batch, but keeps this share of itself and the floor.
 _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE = 0.75
 _RESIDENT_MOE_UBATCH_CTX_FLOOR = 262144
@@ -15438,6 +15438,7 @@ class _PinOptIn:
     markers: tuple = ()
     hip_archs: frozenset = frozenset()
     cuda_sms: frozenset = frozenset()
+    min_link_gbps: Optional[float] = None
     # byte strings none of the globs libraries may contain; =on never lifts it
     absent: tuple = ()
 
@@ -16624,6 +16625,26 @@ def _prompts_from_ram_with_room(cmd: Sequence[str], env: Mapping[str, str]) -> b
         return False
 
 
+_PCIE_4_X8_GBPS = 15.7
+
+
+def _x86_64_windows() -> bool:
+    return sys.platform == "win32" and _x86_64_linux_or_windows()
+
+
+def _qwen4_iq3_16gb_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The one launch these were timed on; UD-Q4_K_XL there missed a limit of the test."""
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[1])
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1024"
+        and _argv_moe_cache_auto(cmd)
+        and _argv_loads_pinned(cmd, env)
+        and _extra_args_requests_dflash(cmd, env)
+        and "LLAMA_KV_LEND" not in env
+    )
+
+
 def _moe_cache_near_compute(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return env.get(_KV_LEND_KEEP_ENV, "0").strip() in ("", "0")
 
@@ -17519,6 +17540,25 @@ _PIN_OPT_INS = (
         cuda_sms = frozenset({89}),
         markers = (_MOE_CACHE_PLACED_MARKER,),
     ),
+    *(
+        _PinOptIn(
+            name,
+            name.replace("LLAMA_", "UNSLOTH_", 1),
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            requires = requires,
+            when = _qwen4_iq3_16gb_prompts,
+            host = _x86_64_windows,
+            free_mib = _KV_LEND_FREE_MIB_16,
+            cuda_sms = frozenset({120}),
+            # On an RTX 5060 Ti behind PCIe 3 x8, UD-Q4_K_XL wrote 7% slower.
+            min_link_gbps = _PCIE_4_X8_GBPS,
+        )
+        for name, requires in (
+            ("LLAMA_MOE_PROMPT_CHAIN", ()),
+            ("LLAMA_MOE_EXPERTS_AT", ("LLAMA_MOE_PROMPT_CHAIN",)),
+        )
+    ),
     # Measured a win on ROCm Gemma 4 only: Qwen4 was slower, CUDA is unmeasured (#24831).
     _PinOptIn(
         "LLAMA_KV_LEND_CARRY",
@@ -18165,6 +18205,7 @@ def _pin_opt_in_env(
     gpu_free_mib: Optional[Sequence[int]] = None,
     hip_arch: Union[Optional[str], Callable[[], Optional[str]]] = None,
     cuda_sm: Union[Optional[int], Callable[[], Optional[int]]] = None,
+    link_gbps: Union[Optional[float], Callable[[], Optional[float]]] = None,
 ) -> list:
     binary = binary or (cmd[0] if cmd else None)
     if not architecture or not binary:
@@ -18231,6 +18272,10 @@ def _pin_opt_in_env(
             if switch != "on" and row.cuda_sms:
                 sm = cuda_sm() if callable(cuda_sm) else cuda_sm
                 if sm not in row.cuda_sms:
+                    continue
+            if switch != "on" and row.min_link_gbps is not None:
+                link = link_gbps() if callable(link_gbps) else link_gbps
+                if link is None or link < row.min_link_gbps:
                     continue
             if row.cpu_only and not (_args_keep_target_on_cpu(cmd, env) or _weights_on_cpu()):
                 continue
@@ -42477,6 +42522,13 @@ class LlamaCppBackend:
                 ids = tuple(self._cuda_compute_caps())
             return self._single_cuda_gpu_sm(ids[0]) if len(ids) == 1 else None
 
+        def _pin_link_gbps() -> Optional[float]:
+            links = self._nvidia_host_links()
+            ids = child_gpu_physical_ids
+            if ids is None or self._GPU_IDS_ARE_PCI_INDICES is not True:
+                ids = tuple(self._cuda_compute_caps()) or tuple(links)
+            return links.get(ids[0]) if len(ids) == 1 else None
+
         _env = dict(env)
         margin = fit_target_margin_in(user_args or (), os.environ)
         if (
@@ -42504,6 +42556,7 @@ class LlamaCppBackend:
             gpu_free_mib = getattr(self, "_detected_gpu_free_mib", None),
             hip_arch = _pin_hip_arch,
             cuda_sm = _pin_cuda_sm,
+            link_gbps = _pin_link_gbps,
         )
         row = _measured_reserve(cmd, _env, _arch, getattr(self, "_detected_gpu_total_mib", None))
         floor = row.grow_floor if row is not None else None
@@ -44547,6 +44600,7 @@ class LlamaCppBackend:
                 _one_chat_bytes = 0
                 _size_win_full_cache = False
                 _win_full_cache_ram: Optional[int] = None
+                _win_radeon_one_chat = False
                 _win_radeon_parks = False
                 # Set by the except arm below if the placement threw, so nothing was priced.
                 _placement_unpriced = False
@@ -54524,24 +54578,28 @@ class LlamaCppBackend:
                             _raised_from or "default",
                             n_ubatch,
                         )
-                    # ROCm reads every chat's cells, so idle chats go to RAM.
-                    _win_radeon_parks = (
+                    _win_radeon_cache = (
                         sys.platform == "win32"
                         and not is_vulkan_backend
                         and gpu_indices is not None
-                        and (_extra_args_n_parallel(extra_args, os.environ) or n_parallel) > 1
                         and not self._sysmem_fallback_risk()  # a CUDA build beside a ROCm torch
                         and self._llama_server_runs_on_rocm(binary)
                         and not self._rocm_unified_memory_gpu_ids().intersection(gpu_indices)
                     )
+                    # ROCm reads every chat's cells, so with several slots idle chats go to RAM.
+                    _win_radeon_parks = (
+                        _win_radeon_cache
+                        and (_extra_args_n_parallel(extra_args, os.environ) or n_parallel) > 1
+                    )
+                    _win_radeon_one_chat = _win_radeon_cache and not _win_radeon_parks
                     _size_win_full_cache = (
                         sys.platform == "win32"
                         and not use_fit
                         and gpu_indices is not None
                         and not (gpu_memory_mode == "manual" and gpu_layers >= 0)
                         and _moe_switch(_WIN_FULL_PROMPT_CACHE_ENV) != "off"
-                        # Never measured: a Radeon with one slot, and Vulkan.
-                        and (self._sysmem_fallback_risk() or _win_radeon_parks)
+                        # Never measured: Vulkan.
+                        and (self._sysmem_fallback_risk() or _win_radeon_cache)
                         and not is_vulkan_backend
                         # Excludes an RTX Spark, which charges GPU memory and this cache to the same Windows commit.
                         and not (
@@ -57734,7 +57792,12 @@ class LlamaCppBackend:
                     binary = binary,
                     n_parallel = n_parallel,
                     one_chat_bytes = _one_chat_bytes,
-                    checkpoints = _auto_ctx_checkpoints,
+                    # The cache of a one-slot Radeon takes no rewind points from the live chat.
+                    checkpoints = (
+                        None
+                        if _win_full_cache_ram is not None and _win_radeon_one_chat
+                        else _auto_ctx_checkpoints
+                    ),
                     checkpoint_flags = _auto_ckpt_emitted,
                 )
                 if _hybrid_keep_checkpoints is not None:
