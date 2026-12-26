@@ -71774,6 +71774,7 @@ class LlamaCppBackend:
                     if (
                         not self._effective_context_length
                         or estimate_messages_tokens_dense(self._countable_messages(conversation))
+                        + estimate_messages_tokens_dense(safe_tools or [])
                         <= 0.7 * _receipts_past
                     ):
                         return False
@@ -72614,7 +72615,7 @@ class LlamaCppBackend:
                                 ):
                                     _compact_after = _result_budget < _MIN_USEFUL_RESULT_TOKENS
                                     _every, _n_every = compact_completed_tool_arguments(
-                                        conversation, protect_last = 1
+                                        conversation, protect_last = 1, declined = True
                                     )
                                     _spent_every = None
                                     if _n_every:
@@ -72881,7 +72882,7 @@ class LlamaCppBackend:
                         if _with_result_tokens is None:
                             # Unverified, so apply the compaction the budget assumed rather than overflow the next fit.
                             _fitted, _n_fitted = compact_completed_tool_arguments(
-                                conversation, protect_last = 1
+                                conversation, protect_last = 1, declined = True
                             )
                             _why = "its prompt could not be counted"
                         elif _with_result_tokens > _result_ceiling:

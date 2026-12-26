@@ -1843,6 +1843,7 @@ class ToolLoopController:
     def record_result(self, decision: ToolCallDecision, result: Any) -> ToolCallCompletion:
         result_text = result if isinstance(result, str) else str(result)
         failed = is_tool_error(result_text)
+        self._declined.pop(decision.key, None)
         self._wrong_name_replies = 0
         # Sticky for the batch: a parallel call that succeeds does not unblock the user.
         self._awaiting_user = self._awaiting_user or awaits_user(result_text)
@@ -1998,9 +1999,10 @@ class ToolLoopController:
     ) -> None:
         from state.tool_approvals import DECISION_UNATTENDED
 
-        self._declined[key] += bool(key)
-        if self._declined[key] >= _SAME_FAILURES:
-            self._force_final_answer = True
+        if key and reason != DECISION_UNATTENDED:
+            self._declined[key] += 1
+            if self._declined[key] >= _SAME_FAILURES:
+                self._force_final_answer = True
         if reason != DECISION_UNATTENDED or self._refused_batch or self._force_final_answer:
             return
         self._refused_batch = True
