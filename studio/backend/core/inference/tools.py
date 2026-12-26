@@ -26176,11 +26176,10 @@ def _history_file_snapshot(workdir: str, rel: str) -> dict:
 
 
 def _history_end_file(history: dict) -> None:
+    wrote = hashlib.sha256(history["written"]).hexdigest() if "written" in history else None
     if "attachment" in history:
-        if "written" in history:
-            _note_attachment_edit(
-                history["attachment"], hashlib.sha256(history["written"]).hexdigest()
-            )
+        if wrote:
+            _note_attachment_edit(history["attachment"], wrote)
         _call_finished(history["call"])
         return
     if history.get("token") is None:
@@ -26189,6 +26188,7 @@ def _history_end_file(history: dict) -> None:
         history["token"],
         _history_file_snapshot(history["workdir"], history["rel"]),
         paths = {history["rel"]},
+        wrote = wrote,
     )
 
 

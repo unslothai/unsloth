@@ -668,6 +668,36 @@ def test_an_edit_another_chat_makes_meanwhile_is_not_this_chats(chats, monkeypat
     assert _files_in(prompts) == ARTICLE.strip()
 
 
+@pytest.mark.parametrize("found", [True, False])
+def test_a_report_another_chat_writes_before_the_edit_ends_is_not_this_chats(
+    chats, monkeypatch, found
+):
+    from core.inference import file_history, tools
+
+    chats.project("p1")
+    chats.chat("thread-2", "p1")
+    chats.move("thread-1", "p1")
+    chats.edit("thread-1" if found else "thread-2", "report.md", ARTICLE)
+    ended, late = tools._history_end_file, []
+
+    def after_the_other_chat(history):
+        late.append(history)
+        if len(late) == 1:
+            contextvars.copy_context().run(
+                chats.edit, "thread-2", "report.md", "LOTUS-184", old = "BIRCH-114"
+            )
+            for one in late:
+                ended(one)
+
+    monkeypatch.setattr(tools, "_history_end_file", after_the_other_chat)
+    chats.edit("thread-1", "report.md", "Paul", old = "Peter" if found else "Nobody")
+    assert "LOTUS-184" in (chats.folder("project-p1") / "report.md").read_text()
+    file_history.store().delete_chat("thread-2")
+    prompts, _ = _research(monkeypatch, _made("report.md", session = "project-p1"))
+
+    assert _files_in(prompts) == ""
+
+
 def test_an_attachment_written_anew_in_a_project_is_read(chats, monkeypatch):
     chats.project("p1")
     chats.move("thread-1", "p1")

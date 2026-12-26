@@ -567,6 +567,7 @@ class FileHistory:
         paths = None,
         complete = True,
         still_running = False,
+        wrote = None,
     ) -> Optional[int]:
         if token.done:
             return None
@@ -598,8 +599,9 @@ class FileHistory:
                 # edit_file writes only the file it names, whoever else runs in the folder.
                 for rel in paths or ():
                     entry = self._load_state(token.workdir).get(rel)
-                    if entry is not None:
-                        self._edits[token.chat_id, token.workdir, rel] = entry.blob
+                    if entry is not None and wrote:
+                        # Not entry.blob: another chat can have written since.
+                        self._edits[token.chat_id, token.workdir, rel] = entry.blob and wrote
                 self._trim_chat(token.chat_id)
             return checkpoint
 
@@ -1360,10 +1362,11 @@ def end_call(
     paths = None,
     complete = True,
     still_running = False,
+    wrote = None,
 ) -> None:
     if token is None:
         return
     try:
-        store().end(token, snap, paths, complete, still_running)
+        store().end(token, snap, paths, complete, still_running, wrote)
     except Exception:
         logger.warning("file history: could not record a tool call", exc_info = True)
