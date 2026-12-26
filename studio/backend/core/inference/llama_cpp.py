@@ -18302,7 +18302,7 @@ _PIN_OPT_INS = (
         requires = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"),
         when = _qwen4_q4_k_xl_prompts,
         host = _x86_64_linux,
-        free_mib = _KV_LEND_FREE_MIB_16,
+        free_mib = (_FREE_MIB_16_DESKTOP[0], _KV_LEND_FREE_MIB_16[1]),
         cuda_sms = frozenset({89}),
     ),
     # A 16 GB card held to 11,916 MiB free, 32K prompts 1.18x (2026-12-25).
@@ -18327,7 +18327,7 @@ _PIN_OPT_INS = (
         when = _qwen4_q4_k_xl_prompts,
         value = "3",
         host = _x86_64_linux,
-        free_mib = _KV_LEND_FREE_MIB_16,
+        free_mib = (_FREE_MIB_16_DESKTOP[0], _KV_LEND_FREE_MIB_16[1]),
         cuda_sms = frozenset({89}),
     ),
     # Measured a win on ROCm Gemma 4 only: Qwen4 was slower, CUDA is unmeasured (#24831).
