@@ -15,8 +15,6 @@ CITE_DELIM = ""
 
 
 def _marker(*source_ids: str, locator: str | None = None) -> str:
-    """Build a ``\\ue200cite\\ue202<sid>[\\ue202<sid>...][\\ue202<loc>]\\ue201``
-    marker from one or more ``source_ids`` plus an optional ``locator``."""
     payload = f"{CITE_START}cite{CITE_DELIM}" + CITE_DELIM.join(source_ids)
     if locator:
         payload = f"{payload}{CITE_DELIM}{locator}"
@@ -44,7 +42,7 @@ def _simulate_delta_stream(
             if head:
                 emitted.append(head)
     if flush and pending:
-        # Drop the tail if no stop byte arrived, else the literal cite<sid> leaks.
+        # Drop a tail with no stop byte, else the literal cite<sid> leaks.
         if CITE_STOP not in pending:
             rendered = ""
         else:
@@ -60,7 +58,6 @@ def _simulate_delta_stream(
 
 
 def test_multi_source_marker_all_resolve():
-    """Multi-source marker gives a link per id when all resolve; old regex captured only id1."""
     text = f"All three: {_marker('id1', 'id2', 'id3')}"
     citations = [
         {"source_id": "id1", "url": "https://example.com/1"},
@@ -75,7 +72,6 @@ def test_multi_source_marker_all_resolve():
 
 
 def test_multi_source_marker_partial_resolution():
-    """Known ids render, unknown ids drop silently, no glyph leaks."""
     text = f"Mixed: {_marker('known', 'unknown', 'also_known')}"
     citations = [
         {"source_id": "known", "url": "https://k.example"},
@@ -107,9 +103,6 @@ def test_marker_with_range_locator():
 
 
 def test_marker_split_in_source_id():
-    """Delta-1 ends mid-source-id (``\\ue200cite\\ue202tu``), delta-2 has the
-    rest (``rn0view0\\ue201``). The buffer stitches the halves so they resolve
-    to one link instead of leaking."""
     full = f"See {_marker('turn0view0')} now."
     cut = full.index("tu", full.index(CITE_START)) + len("tu")
     d1, d2 = full[:cut], full[cut:]
@@ -122,7 +115,6 @@ def test_marker_split_in_source_id():
 
 
 def test_marker_split_at_start_byte():
-    """A split right after the opening byte must buffer that byte until the rest arrives."""
     full = f"Text {_marker('sid')} done"
     cut = full.index(CITE_START) + 1
     d1, d2 = full[:cut], full[cut:]
@@ -133,7 +125,6 @@ def test_marker_split_at_start_byte():
 
 
 def test_marker_split_across_three_deltas():
-    """Worst case: marker chopped into three pieces across three deltas."""
     full = f"A {_marker('threesplit')} B"
     open_pos = full.index(CITE_START)
     stop_pos = full.index(CITE_STOP)
@@ -147,7 +138,6 @@ def test_marker_split_across_three_deltas():
 
 
 def test_marker_split_with_trailing_text_after_close():
-    """Delta-2 closes the marker AND carries trailing prose; both emit cleanly."""
     full = f"X {_marker('sid')} after"
     cut = full.index("cite") + len("ci")
     d1, d2 = full[:cut], full[cut:]
@@ -158,7 +148,6 @@ def test_marker_split_with_trailing_text_after_close():
 
 
 def test_split_marker_unknown_source_is_dropped_cleanly():
-    """Split marker for an unknown source drops silently on flush."""
     full = f"Pre {_marker('never_seen')} post"
     cut = full.index(CITE_START) + 3
     d1, d2 = full[:cut], full[cut:]
@@ -168,7 +157,6 @@ def test_split_marker_unknown_source_is_dropped_cleanly():
 
 
 def test_unterminated_marker_at_stream_end_dropped_on_flush():
-    """Stream ending mid-marker: flush strips private-use bytes, so no E202 text leaks."""
     deltas = ["Some text ", f"{CITE_START}citetu", "rn0view0"]
     out = _simulate_delta_stream(deltas, [], flush = True)
     assert _no_private_use(out)
@@ -177,9 +165,7 @@ def test_unterminated_marker_at_stream_end_dropped_on_flush():
 
 
 def test_flush_resolves_marker_when_late_annotation_arrives():
-    """Marker in a delta; the matching annotation arrives later (on
-    response.output_text.annotation.added after the final delta). The rewriter
-    reads ``all_url_citations`` LIVE at flush, so the buffered marker resolves."""
+    """Annotations can arrive after the final delta; flush reads citations live."""
     deltas = ["Look ", f"{CITE_START}cite{CITE_DELIM}late_sid"]
     pending = ""
     citations: list[dict] = []
@@ -216,7 +202,6 @@ def test_three_markers_in_one_delta_resolve_independently():
 
 
 def test_rewriter_idempotent_on_already_rewritten_text():
-    """Running the rewriter twice does not double-link or corrupt brackets."""
     text = f"alpha {_marker('a')} omega"
     citations = [{"source_id": "a", "url": "https://example.com/a"}]
     once = _replace_openai_citation_markers(text, citations)
@@ -226,14 +211,13 @@ def test_rewriter_idempotent_on_already_rewritten_text():
 
 
 def test_rewriter_idempotent_on_marker_free_text():
-    """No-op when there is nothing to rewrite."""
     text = "Plain prose with no citations and no private-use bytes."
     out = _replace_openai_citation_markers(text, [])
     assert out is text or out == text
 
 
 def test_only_marker_no_surrounding_text():
-    """Marker-only delta renders correctly; it leaked before the empty-string short-circuit."""
+    """A marker-only delta once leaked before the empty-string short-circuit."""
     text = _marker("solo")
     citations = [{"source_id": "solo", "url": "https://solo.example"}]
     out = _replace_openai_citation_markers(text, citations)
@@ -241,7 +225,6 @@ def test_only_marker_no_surrounding_text():
 
 
 def test_back_to_back_markers_with_no_separator():
-    """Adjacent markers resolve to concatenated links, no joining whitespace."""
     text = f"{_marker('x')}{_marker('y')}"
     citations = [
         {"source_id": "x", "url": "https://x.example"},
@@ -252,7 +235,6 @@ def test_back_to_back_markers_with_no_separator():
 
 
 def test_split_helper_buffers_only_after_last_open_byte():
-    """Only the trailing unterminated marker is buffered; complete markers go to the head."""
     complete = _marker("done")
     partial = f"{CITE_START}cite{CITE_DELIM}half"
     text = f"pre {complete} mid {partial}"
@@ -274,14 +256,12 @@ def test_split_helper_no_open_byte():
 
 
 def test_split_helper_complete_marker_only():
-    """A delta ending with a closed marker leaves the buffer empty."""
     text = f"alpha {_marker('a')}"
     head, tail = _split_pending_citation_tail(text)
     assert head == text and tail == ""
 
 
 def test_unknown_marker_does_not_perturb_citation_indexing():
-    """Unknown source_id markers drop without consuming an index slot."""
     text = f"A {_marker('unknown')} B {_marker('real_a')} C {_marker('real_b')}"
     citations = [
         {"source_id": "real_a", "url": "https://example.com/a"},
@@ -294,7 +274,7 @@ def test_unknown_marker_does_not_perturb_citation_indexing():
 
 
 def test_unterminated_marker_does_not_leak_cite_residue():
-    """Drop the whole unterminated tail; stripping codepoints would leave cite<sid> residue."""
+    """Stripping only codepoints would leave cite<sid> residue."""
     half = f"Hi there {CITE_START}cite{CITE_DELIM}turn0view0"
     out = _simulate_delta_stream([half], [], flush = True)
     assert "Hi there" in out
@@ -304,21 +284,18 @@ def test_unterminated_marker_does_not_leak_cite_residue():
 
 
 def test_unterminated_marker_only_no_prefix_drops_entirely():
-    """A delta that is purely an unterminated marker flushes to ""."""
     half = f"{CITE_START}cite{CITE_DELIM}turn0view0"
     out = _simulate_delta_stream([half], [], flush = True)
     assert out == ""
 
 
 def test_unterminated_marker_with_prefix_emits_only_prefix():
-    """Prose then unterminated marker: prose emits, marker remnant drops."""
     half = f"prefix prose {CITE_START}cite{CITE_DELIM}abc"
     out = _simulate_delta_stream([half], [], flush = True)
     assert out == "prefix prose "
 
 
 def test_closing_byte_arrives_after_pending_buffered_split():
-    """A closing byte in a later delta still resolves the buffered marker cleanly."""
     cuts = [
         f"a {CITE_START}cite{CITE_DELIM}",
         f"sid{CITE_STOP} b",

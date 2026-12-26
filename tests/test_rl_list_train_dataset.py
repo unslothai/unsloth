@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL 1.10+ rejects a plain list train_dataset, which every vision notebook passes
-(list of PIL conversations + skip_prepare_dataset=True). The compiled SFT / GRPO / RLOO
-trainers must accept it again, while DPO / KTO / Reward keep TRL's check."""
+"""TRL 1.10+ rejects the plain list train_dataset that vision notebooks pass; DPO/KTO/Reward keep the check."""
 
 import ast
 import importlib.util

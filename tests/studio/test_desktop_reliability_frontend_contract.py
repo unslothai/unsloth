@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Static contracts for focused packaged-desktop reliability behavior."""
-
 import functools
 import re
 from pathlib import Path
@@ -77,8 +75,7 @@ AUDIO_PLAYER = FRONTEND / "components/assistant-ui/audio-player.tsx"
 
 
 def _scale_constants() -> dict[str, str]:
-    """Reads the mac chrome constants from their one source, so 34px is not repeated here."""
-    # Raw: native chrome is not UI-scaled, so a respelled 34px must not collapse back here.
+    # Read raw: native chrome is not UI-scaled.
     source = _window_chrome_source(INTERFACE_SCALE_RUNTIME)
     numbers = dict(re.findall(r"export const (\w+_PX) = (\d+);", source))
     return {
@@ -88,7 +85,6 @@ def _scale_constants() -> dict[str, str]:
 
 
 def _chrome_style_blocks(source: str) -> dict[str, dict[str, str]]:
-    """Resolves template and imported constant values, which would otherwise silently read as absent."""
     constants = _scale_constants()
 
     def resolve(raw: str) -> str:
@@ -111,7 +107,6 @@ def _chrome_style_blocks(source: str) -> dict[str, dict[str, str]]:
 
 
 def _titlebar_nav_button_px(source: str) -> int | None:
-    """The navigation button's box, read off the class string that sizes it."""
     match = re.search(r"const buttonClass =\s*\n?\s*\"[^\"]*?size-\[(\d+)px\]", source, re.S)
     return int(match.group(1)) if match else None
 
@@ -162,7 +157,6 @@ def test_desktop_update_search_has_a_stable_general_tab_destination():
 
 
 def test_desktop_update_keeps_the_in_app_path_on_a_guessed_policy():
-    """A guessed policy must keep the in-app path, or Settings reports up to date while one waits."""
     hook = _ui_source(TAURI_UPDATE_HOOK)
     policy = _ui_source(DESKTOP_UPDATE_POLICY)
 
@@ -177,7 +171,6 @@ def test_desktop_update_keeps_the_in_app_path_on_a_guessed_policy():
     assert "if (resolved) {" in give_up
     assert 'updateStatus("idle");' in give_up
     assert "await checkDesktopUpdate();" in manual_branch
-    # The Rust command self-gates on the real OS, so it is safe to consult first.
     manual_cmd = policy.split("async fn check_desktop_manual_update", 1)[1]
     assert "ManualLinuxPackage" in manual_cmd.split("{", 1)[1][:400]
 
@@ -211,7 +204,6 @@ def test_desktop_update_check_failures_are_retryable():
 def test_file_actions_route_through_native_commands_only_in_tauri():
     helper = _ui_source(NATIVE_FILES)
     history = _ui_source(CHAT_EXPORT)
-    # Chat import moved from the Data page to Import & export (#21956), as a file or folder batch.
     import_tab = _ui_source(IMPORT_EXPORT_TAB)
     prompt_storage = _ui_source(PROMPT_STORAGE)
 
@@ -228,7 +220,6 @@ def test_file_actions_route_through_native_commands_only_in_tauri():
     assert "return savedPath !== null" not in helper
 
     assert helper.index("if (isTauri)") < helper.index("  const blob =")
-    # Chat backups stream through bounded IPC chunks (#19372); either native-files helper is the native boundary.
     assert 'from "@/lib/native-files"' in history
     assert "downloadFile(" in history or "downloadBlobStreaming(" in history
     assert 'invoke<string | null>("begin_native_file_save"' in helper
@@ -248,7 +239,6 @@ def test_file_actions_route_through_native_commands_only_in_tauri():
     native = re.search(r"CHAT_IMPORT_EXTENSIONS: &\[&str\] =\s*&\[([^\]]+)\]", native_dialogs)
     assert web and native
     web_exts = {ext.lstrip(".") for ext in web.group(1).split(",")}
-    # The browser picker and the native dialog accept the same files; #21957 added .zip to both.
     assert web_exts == set(re.findall(r'"([a-z0-9]+)"', native.group(1)))
     assert {"json", "jsonl", "ndjson", "csv", "md", "markdown"} <= web_exts
     assert "InvokeBody::Raw" in native_dialogs
@@ -302,7 +292,6 @@ def test_audio_clips_and_stems_save_natively():
     assert "savedFileName = await downloadUrl(url, filename);" in save_audio
     assert 'toast.success("Audio saved", { description: savedFileName });' in save_audio
     assert "if (isDownloadCancelled(error)) return;" in save_audio
-    # tests/audio-stem-mixer-state.test.ts forbids raw anchors in features/audio
     for page in ("hooks/use-audio-gallery.tsx", "pages/separate-page.tsx"):
         assert "saveAudio(" in _ui_source(FRONTEND / "features/audio" / page)
 
@@ -336,7 +325,6 @@ def test_chat_exports_await_native_saves_and_markdown_uses_shared_helper():
     assert "catch (error)" not in download_blob
     assert "isDownloadCancelled(error)" in prompt_storage
 
-    # #12122 moved chat export into the Library and project menu
     chats_library = _ui_source(FRONTEND / "features/library/chats/chats-library.tsx")
     project_menu = _ui_source(FRONTEND / "features/chat/components/project-menu-items.tsx")
     for source in (thread, shared_composer, data_tab, projects):
@@ -373,7 +361,6 @@ def test_generated_download_buttons_use_the_native_save_boundary():
     assert "if (!isTauri)" in helper
     assert "downloadFile(yaml, filename" in training
     assert "downloadFile(text, filename" in markdown
-    # Snippet names are shared with the chat Files menu, so they live in code-filename.ts.
     code_filename = _ui_source(CODE_FILENAME)
     assert 'import { getCodeFilename } from "./code-filename";' in markdown
     assert "getCodeFilename(language)" in markdown
@@ -402,8 +389,7 @@ def test_gallery_video_links_are_absolute_and_saved_natively():
     assert 'from "@/lib/api-base"' in video_api
     assert "return apiUrl(data.url);" in rag_api
 
-    # Cross-origin links disable the download attribute. Streaming, not downloadUrl: clips
-    # are too big to buffer for IPC.
+    # Streaming, not downloadUrl: clips are too big to buffer for IPC.
     helper = _ui_source(NATIVE_FILES)
     assert "downloadUrlStreaming(src, exportFilename(video, format))" in video_page
     assert '"save_native_file_from_url"' in helper
@@ -425,11 +411,9 @@ def test_gallery_video_links_are_absolute_and_saved_natively():
     assert "reqwest::Url::parse(url)" in dialogs
     assert "parsed.username().is_empty()" in dialogs
     assert "parsed.password().is_some()" in dialogs
-    # The chooser comes first, or the user waits on the body before being asked where.
     streaming = dialogs[dialogs.index("pub async fn save_native_file_from_url") :]
     assert streaming.index(".save_file(") < streaming.index("stream_url_to_path(&url")
-    # No proxy and no redirects (would leave loopback). read_timeout bounds each chunk, so a
-    # quiet backend cannot hang the save but a large clip finishes.
+    # No redirects, as they would leave loopback; read_timeout bounds each chunk, not the whole save.
     loopback = (REPO / "studio/src-tauri/src/loopback_http.rs").read_text(encoding = "utf-8")
     assert "fn streaming_client" in loopback
     assert "redirect(reqwest::redirect::Policy::none())" in loopback
@@ -529,7 +513,6 @@ def test_mac_dock_reopens_hidden_main_window():
 
 
 def test_windows_browser_guard_runs_only_in_release_builds():
-    # WebView2 is not reachable from Python, so pin the release-only call.
     source = _ui_source(TAURI_MAIN)
 
     assert "fn setup_windows_browser_guards" in source
@@ -569,7 +552,7 @@ def test_desktop_manages_the_remote_password_through_the_account_dialog():
 def test_desktop_startup_waits_for_auth_without_intermediate_handoff():
     source = _ui_source(APP_PROVIDER)
 
-    # Pin the condition (desktopAuthReady), not the gate's name, which has been renamed.
+    # Pin the condition (desktopAuthReady), not the gate's name.
     gate = binding_joining(source, "&&", {'status === "running"', "desktopAuthReady"})
     assert gate, "no binding requires both a running status and desktopAuthReady"
     assert gates_the_markup(
@@ -625,8 +608,7 @@ def test_first_app_layout_survives_a_stale_setup_window_size():
 def test_expanded_titlebar_button_and_corner_match_sidebar_edge():
     source = _ui_source(TITLEBAR)
 
-    # Read raw: the slot must stay `max(7rem, calc(7rem * scale))`; a bare 7rem is overrun
-    # by the scaling buttons at larger settings.
+    # Read raw: a bare 7rem slot is overrun by the scaling buttons at larger settings.
     assert re.search(
         r"showSidebarSurface && !pinned\s*\?\s*"
         r'"max\(\s*7rem\s*,\s*calc\(\s*7rem\s*\*\s*var\(\s*--ui-space-scale\s*,\s*1\s*\)\s*\)\s*\)"'
@@ -648,10 +630,8 @@ def test_expanded_titlebar_button_and_corner_match_sidebar_edge():
         '"absolute top-0 right-0 h-[12px] border-t border-sidebar-edge dark:border-transparent",'
         in decoration
     )
-    # A border lighter than both surfaces reads as a white line on Windows.
     assert "dark:border-white" not in decoration
     assert "dark:border-t-white" not in decoration
-    # Pinned, it is the sidebar's full-height edge: dark has no sidebar border-r to continue it.
     assert re.search(r'pinned &&\s*"rounded-tl-md border-l"', decoration)
     assert re.search(
         r'className="absolute top-\[12px\] '
@@ -662,7 +642,6 @@ def test_expanded_titlebar_button_and_corner_match_sidebar_edge():
     )
     assert "style={{ left: pinned ? cornerLeft : 0 }}" in decoration
     assert "style={{ left: cornerLeft }}" in decoration
-    # The sidebar-coloured mask outside the corner only appears when pinned.
     assert decoration.count("{pinned && (") == 2
     assert "transparent_11px,var(--color-sidebar)_12px" in decoration
 
@@ -708,7 +687,6 @@ def _new_chat_button_class_tokens(chat_page: str) -> list[str]:
 
 
 def _aria_label_count(source: str, label: str) -> int:
-    """aria-labels reading `label`, written literally or as a t("key") call en.ts maps to it."""
     count = source.count(f'aria-label="{label}"')
     for call in re.finditer(r"""aria-label=\{t\(\s*["']([\w.]+)["']\s*\)\}""", source):
         try:
@@ -745,7 +723,6 @@ def test_collapsed_tauri_keeps_history_arrows_and_adds_new_chat_by_model_picker(
     assert "window.setTimeout(() =>" in titlebar
     assert "scheduleMaximizedRefresh();" in titlebar
 
-    # The navigation inset is a computed style not decidable from source; not asserted here.
     assert 'isTauri && !isMobile && !pinned && view.mode !== "compare"' in chat_page
 
     assert "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]" in chat_page
@@ -762,7 +739,6 @@ def test_collapsed_tauri_keeps_history_arrows_and_adds_new_chat_by_model_picker(
     assert "!size-[30px]" in new_chat_tokens, new_chat_tokens
     assert "rounded-full" in new_chat_tokens, new_chat_tokens
     assert "text-muted-foreground" in new_chat_tokens, new_chat_tokens
-    # The model picker moved into the composer; New chat leads the header's model controls.
     new_chat_click = chat_page.index("onClick={handleDesktopNewChat}")
     controls = chat_page.index('data-chat-model-controls=""')
     assert controls < new_chat_click < chat_page.index("<ChatModelNotice", new_chat_click)
@@ -810,13 +786,10 @@ def test_tauri_collapse_removes_the_icon_rail_but_web_keeps_it():
         assert offset is not None and offset > 0, (name, values)
         assert titlebar is not None, (name, values)
         assert offset + button <= titlebar, (name, offset, button, titlebar)
-    # Read the condition, not its spelling: the panel must leave the a11y tree and go inert
-    # on the same condition.
     hidden = attribute_expressions(primitive, "aria-hidden")
     inert = attribute_expressions(primitive, "inert")
     assert len(hidden) == 1 and len(inert) == 1, (hidden, inert)
     assert hidden == inert, (hidden, inert)
-    # A peeked sidebar is on screen, so check aria-hidden over every input combination.
     inputs = ("hasPinMode", "pinned", "collapseToZero", "peeking")
     table = boolean_table(expand_bindings(primitive, hidden[0], stop = inputs), inputs)
     for combination, removed in table.items():
@@ -833,9 +806,6 @@ _TITLEBAR_MIRROR = re.compile(
 
 
 def _mirrored_titlebar_heights(provider: str) -> set[str]:
-    """The values the <html> mirror gives --studio-custom-titlebar-height for a custom titlebar.
-
-    A literal is read as is; a local (fullscreen picks `customTop`) is read from its `const`."""
     m = _TITLEBAR_MIRROR.search(provider)
     if m is None:
         return set()
@@ -861,8 +831,7 @@ def test_fixed_sheets_start_below_the_custom_titlebar():
     provider = _window_chrome_source(APP_PROVIDER)
     sheet = _ui_source(SHEET)
 
-    # Portalled sheets read the height off <html>, so the mirror has to stay, and give the 34px
-    # titlebar band whenever the titlebar shows (fullscreen hides it, so 0px is allowed too).
+    # Fullscreen hides the titlebar, so 0px is allowed besides 34px.
     heights = _mirrored_titlebar_heights(provider)
     assert "34px" in heights, f"the <html> titlebar-height mirror is gone or changed: {heights}"
     assert heights <= {"34px", "0px"}, heights
@@ -872,12 +841,11 @@ def test_fixed_sheets_start_below_the_custom_titlebar():
         assert f"data-[side={side}]:top-[var(--studio-custom-titlebar-height,0px)]" in sheet
         assert f"data-[side={side}]:top-0" in sheet
 
-    # Anchor both edges so the inset shrinks the sheet; h-full would push it past the viewport.
+    # Anchor both edges; h-full would push the inset sheet past the viewport.
     for side in ("left", "right"):
         assert f"data-[side={side}]:bottom-0" in sheet
         assert f"data-[side={side}]:h-full" not in sheet
 
-    # The shared class is the only sheet offset; a local one would double up.
     for portalled in (
         RESEARCH_ACTIVITY_PANEL,
         RESPONSE_DETAILS_SHEET,
@@ -946,7 +914,7 @@ def test_chat_sidebar_rows_are_compact_without_vertical_padding():
 
 
 def _resolve_classes(source: str, expression: str, variant: str) -> str | None:
-    """Every argument must resolve: ignoring unreadable ones hid a constant's classes from the check."""
+    """Every argument must resolve, or a constant's classes are hidden from the check."""
     expression = expression.strip().rstrip(",").strip()
     if not expression or expression == "undefined":
         return ""
@@ -981,8 +949,6 @@ def _resolve_classes(source: str, expression: str, variant: str) -> str | None:
 
 
 def _spread_may_supply(tag: str, attribute: str = "className") -> bool:
-    """With no explicit className, any spread may supply one; with one, only a later spread can
-    override it."""
     spreads, depth = [], 0
     for index, char in enumerate(tag):
         if char == "{":
@@ -998,10 +964,8 @@ def _spread_may_supply(tag: str, attribute: str = "className") -> bool:
 
 
 def _button_classes(source: str, tag: str, variant: str) -> str | None:
-    """The classes a `<button>` tag ends up with for `variant`, or None if unreadable."""
     if _spread_may_supply(tag):
         return None
-    # A suffixed lookalike like `data-className=` is refused, not read as having no classes.
     lookalike = re.search(r"[\w-]className=", tag)
     assert not lookalike, (
         f"a button in renderChatSidebarItem carries {lookalike.group(0)!r} rather than a "
@@ -1017,14 +981,12 @@ def _button_classes(source: str, tag: str, variant: str) -> str | None:
     return _resolve_classes(source, value[1:-1], variant)
 
 
-# Spacing lengths are spelled `calc(<len> * var(--ui-space-scale, 1))`; resolve them back.
-# Only --ui-space-scale: --ui-font-scale defaults to 0.9375, not 1.
+# Only --ui-space-scale is resolved: --ui-font-scale defaults to 0.9375, not 1.
 _SCALED_LENGTH = re.compile(
     r"calc\(\s*(-?[\d.]+(?:px|rem|em))\s*\*\s*var\(\s*--ui-space-scale\s*,\s*1\s*\)\s*\)"
 )
 
-# Gains default to 1 here. Surfaces take the wash gain; borders, rings and outlines the
-# edge gain; each resolves only under its own.
+# Surfaces take the wash gain; borders, rings and outlines take the edge gain.
 _SCALED_AMOUNT = re.compile(
     r"calc\(\s*([\d.]+%?)\s*\*\s*var\(\s*--contrast-(edge|wash)-gain\s*,\s*1\s*\)\s*\)"
 )
@@ -1035,7 +997,6 @@ _COLOUR_ROLE = re.compile(
 
 
 def _gain_owed_to(preceding: str) -> str | None:
-    """The gain the colour written after *preceding* is entitled to, if that role is readable."""
     roles = _COLOUR_ROLE.findall(preceding[-200:])
     if not roles:
         return None
@@ -1043,14 +1004,11 @@ def _gain_owed_to(preceding: str) -> str | None:
 
 
 def _resolve_amount(source: str, match: "re.Match[str]") -> str:
-    """A gain-scaled colour amount, read back only where the gain matches the colour's role."""
     if _gain_owed_to(source[: match.start()]) != match.group(2):
         return match.group(0)
     return match.group(1)
 
 
-# Gain-scaled color-mix/rgb spellings read back as the opacity shorthand; without the
-# gain they are not equivalent.
 _MIXED_TOKEN = re.compile(
     r"\[color-mix\(in_oklab,\s*var\(--([\w-]+)\)_"
     r"calc\(([\d.]+)%\*var\(--contrast-(edge|wash)-gain,\s*1\)\)\s*,\s*transparent\)\]"
@@ -1061,7 +1019,6 @@ _WHITE_ALPHA = re.compile(
 
 
 def _resolve_mix(source: str, match: "re.Match[str]") -> str:
-    """A gain-scaled `color-mix`, read back as its shorthand under its own gain."""
     if _gain_owed_to(source[: match.start()]) != match.group(3):
         return match.group(0)
     amount = match.group(2)
@@ -1069,14 +1026,12 @@ def _resolve_mix(source: str, match: "re.Match[str]") -> str:
 
 
 def _resolve_white_alpha(source: str, match: "re.Match[str]") -> str:
-    """A gain-scaled white lift, read back as its shorthand under its own gain."""
     if _gain_owed_to(source[: match.start()]) != match.group(2):
         return match.group(0)
     return f"white/[{match.group(1)}]"
 
 
 def _at_default_scale(source: str) -> str:
-    """*source* with every scale-wrapped length and gain-wrapped colour read back as itself."""
     resolved = _SCALED_LENGTH.sub(r"\1", source)
     resolved = _MIXED_TOKEN.sub(lambda m: _resolve_mix(resolved, m), resolved)
     resolved = _WHITE_ALPHA.sub(lambda m: _resolve_white_alpha(resolved, m), resolved)
@@ -1089,18 +1044,15 @@ RAIL_WIDTH_SCALED = (
     "@[50rem]:w-[min(var(--media-rail-width,calc(408px*var(--ui-space-scale,1))),calc(100%-13rem))]"
 )
 HEADER_COLUMNS = "grid-cols-[minmax(0,var(--media-rail-width,408px))_minmax(13rem,1fr)]"
-# Images and Video reserve a UI-scaled minimum (index.css `.media-header-layout`); Audio keeps 13rem.
 MEDIA_MIN = "var(--media-header-min-width)"
 IMAGE_RAIL_WIDTH = RAIL_WIDTH.replace("13rem", MEDIA_MIN)
 IMAGE_RAIL_WIDTH_SCALED = RAIL_WIDTH_SCALED.replace("13rem", MEDIA_MIN)
 IMAGE_HEADER_COLUMNS = HEADER_COLUMNS.replace("13rem", MEDIA_MIN)
 MEDIA_HEADER_ACTIONS = FRONTEND / "components/media-header-actions.tsx"
-# Since #15919 the preview column is pill | links, the links' column never narrower than the links.
 MEDIA_HEADER_ROW = "grid h-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)]"
 
 
 def _media_header_actions(header: str) -> str:
-    """The children a page hands MediaHeaderActions, which places them in the row's third column."""
     opened = header.split("<MediaHeaderActions", 1)
     assert (
         len(opened) == 2
@@ -1111,35 +1063,30 @@ def _media_header_actions(header: str) -> str:
 
 
 def _assert_media_header_row(header: str) -> str:
-    """Create / Train centred in column 2, the links in column 3; returns the links."""
     assert MEDIA_HEADER_ROW in header
     assert "data-media-header-centre" in header
     assert "pointer-events-auto col-start-2 justify-self-center pt-" in header
     actions = _ui_source(MEDIA_HEADER_ACTIONS)
-    # The slot is click-through like the band; only the links' own group takes clicks.
     assert "pointer-events-none col-start-3 row-start-1" in actions
     assert '"pointer-events-auto flex shrink-0 items-center' in actions
     return _media_header_actions(header)
 
 
 def _ui_source(path) -> str:
-    """Reads at the default UI scale, where the calc() length wrappers render as the fixed lengths."""
     return _at_default_scale(path.read_text(encoding = "utf-8"))
 
 
 def _window_chrome_source(path) -> str:
-    """Window chrome does not scale with UI font size, so it is read raw; a scale wrapper fails here."""
+    """Window chrome does not scale with UI font size, so a scale wrapper must fail here."""
     return path.read_text(encoding = "utf-8")
 
 
 def _spacing_rem(live_css: str) -> float | None:
-    """Read from the theme's --spacing; None when declarations disagree, since the theme block decides."""
     stated = {match.group(1) for match in re.finditer(r"--spacing:\s*([\d.]+)rem\s*;", live_css)}
     return float(stated.pop()) / 1 if len(stated) == 1 else None
 
 
 def _as_spacing_units(cls: str, spacing: float) -> str:
-    """Converts pr-[Npx] and pr-[Nrem] to spacing units, leaving other values for the refusal check."""
     match = re.fullmatch(r"((?:\S*:)?pr)-\[(\d+(?:\.\d+)?)(px|rem)\]", cls)
     if not match:
         return cls
@@ -1149,13 +1096,11 @@ def _as_spacing_units(cls: str, spacing: float) -> str:
 
 
 def _own_declarations(live_css: str, selector: str) -> str | None:
-    """Brace-matched, since a lazy [^}]* stops at a nested rule's } and mixes its declarations in."""
     start = re.search(rf"{re.escape(selector)}\s*\{{", live_css)
     return None if not start else _declarations_at(live_css, start.end() - 1)
 
 
 def _declarations_at(live_css: str, brace: str | int) -> str | None:
-    """The body of the rule whose opening brace is at *brace*, minus any nested rule."""
     depth = 0
     for index in range(brace, len(live_css)):
         if live_css[index] == "{":
@@ -1168,7 +1113,6 @@ def _declarations_at(live_css: str, brace: str | int) -> str | None:
 
 
 def _modifier_rules(live_css: str) -> dict[str, str]:
-    """Every `.sidebar-row-action.is-*` rule the stylesheet defines, as its own declarations."""
     rules: dict[str, str] = {}
     for match in re.finditer(r"\.sidebar-row-action\.(is-[\w-]+)\s*\{", live_css):
         body = _declarations_at(live_css, match.end() - 1)
@@ -1188,13 +1132,12 @@ _SHORTHANDS = {
 
 
 def _sole_measure(body: str, utility: str, prop: str, spacing: float) -> float | None | str:
-    """Refuses two readable values rather than picking one: specificity and emit order decide the winner."""
+    """Refuses two readable values: specificity and emit order decide the winner."""
     properties, utilities = _SHORTHANDS[utility]
     shorthand = [
         name for name in properties if re.search(rf"(?<![\w-]){re.escape(name)}:", body)
     ] + [name for name in utilities if re.search(rf"(?<![\w-])@?{re.escape(name)}-\S", body)]
     if shorthand:
-        # Unreadable rather than absent: the shorthand renders.
         return None
     values = _stated_units(body, utility, prop, spacing)
     if not values:
@@ -1205,7 +1148,7 @@ def _sole_measure(body: str, utility: str, prop: str, spacing: float) -> float |
 
 
 def _stated_units(body: str, utility: str, prop: str, spacing: float) -> list[float | None]:
-    """Every stated value, not the first, since CSS takes the last; None means unreadable, not unstated."""
+    """CSS takes the last value; None means unreadable, not unstated."""
     found: list[float | None] = []
     for match in re.finditer(rf"(?<![\w-]){re.escape(utility)}-(\S+?)(?=[\s;]|$)", body):
         raw = match.group(1)
@@ -1226,7 +1169,6 @@ def _stated_units(body: str, utility: str, prop: str, spacing: float) -> list[fl
 
 
 def _base_row_action_offset(live_css: str, spacing: float) -> float | None:
-    """Reads every right declaration in the rule, since a later `right:` overrides an earlier @apply."""
     body = _own_declarations(live_css, ".sidebar-row-action")
     if body is None:
         return None
@@ -1235,7 +1177,6 @@ def _base_row_action_offset(live_css: str, spacing: float) -> float | None:
 
 
 def _row_action_offsets(live_css: str, base: float, spacing: float) -> dict[str, float | None]:
-    """Read from CSS, not a list, so an unknown modifier is refused; one with no edge inherits the base."""
     return {
         name: base
         if (measure := _sole_measure(body, "right", "right", spacing)) == ""
@@ -1247,7 +1188,6 @@ def _row_action_offsets(live_css: str, base: float, spacing: float) -> dict[str,
 def _row_action_left_paddings(
     live_css: str, base: float, spacing: float
 ) -> dict[str, float | None]:
-    """Left padding is inside the button, so it is part of what a tap hits; the pin sets it to zero."""
     return {
         name: base
         if (measure := _sole_measure(body, "pl", "padding-left", spacing)) == ""
@@ -1257,7 +1197,6 @@ def _row_action_left_paddings(
 
 
 def _row_action_paddings(live_css: str, base: float, spacing: float) -> dict[str, float | None]:
-    """The base pr-1.5 is not universal: `.is-unpin-action` overrides it to 0.125rem for the pin."""
     return {
         name: base
         if (measure := _sole_measure(body, "pr", "padding-right", spacing)) == ""
@@ -1278,7 +1217,6 @@ def _labelled_actions(
     base_offset: float,
     live_css: str,
 ) -> dict[int, tuple[str, float]]:
-    """Per variant, since the pin sits in a variant gate while the options button renders on every row."""
     gates = []
     for match in re.finditer(r'\{\s*variant\s*===\s*"(\w+)"\s*&&\s*\(', block):
         depth = 0
@@ -1308,28 +1246,23 @@ def _labelled_actions(
         owners = [name for name, start, stop in gates if start <= at <= stop]
         if owners and variant not in owners:
             continue
-        # Keyed by position, not aria-label: actions may label themselves via aria-labelledby.
+        # Keyed by position: actions may label themselves via aria-labelledby.
         labels = re.findall(r"aria-label=\{?([^\n]{0,60})", tag)
         name = labels[0] if labels else f"<unlabelled at {at}>"
-        # Whole token: a renamed `sidebar-touch-reveal-*` would leave the action inert on touch.
         assert "sidebar-touch-reveal" in worn, (
             f"the {name} action on the {variant} row no longer carries sidebar-touch-reveal, "
             f"so it is invisible and inert on a coarse pointer however much room the row "
             f"reserves for it (#7276). It carries {worn}"
         )
-        # An inline style outranks the class list and index.css the reach is computed from.
         escape = _escapes_the_model(tag)
         assert escape is None, (
             f"the {name} action {escape}, which outranks the classes and the CSS rules this "
             f"guard measures it by, so the reach it computes is not the reach that renders: "
             f"{tag!r}"
         )
-        # The reach model reads only `right` and `padding-right`; any other horizontal positioning
-        # (any variant, transforms, padding utilities) is refused.
         utility = [
             token
             for token in worn
-            # `!right-*` and `md:!right-*` too.
             if re.fullmatch(rf"(?:\S*:)?!?right-\S+?!?|{_MOVES_HORIZONTALLY}", token)
             or re.fullmatch(r"(?:\S*:)?!?(?:p|px|pe|pr)-\S+", token)
         ]
@@ -1357,7 +1290,6 @@ def _labelled_actions(
             f"the {name} action carries {unknown}, which index.css does not define for "
             f".sidebar-row-action, so this guard cannot tell how far that action reaches"
         )
-        # An unreadable `right` is not zero; refuse it.
         unreadable = [token for token in modifiers if offsets[token] is None]
         assert not unreadable, (
             f"the {name} action carries {unreadable}, whose right edge index.css states in a "
@@ -1366,7 +1298,6 @@ def _labelled_actions(
         )
         if not owners:
             shared.append(name)
-        # A modifier may override the padding (`is-unpin-action` does).
         stated = [token for token in modifiers if token in paddings]
         unreadable_padding = [token for token in stated if paddings[token] is None]
         assert not unreadable_padding, (
@@ -1374,7 +1305,6 @@ def _labelled_actions(
             f"states in a spelling this guard cannot read. It reads a bare rem value or an "
             f"@apply pr-N, so state it that way or teach this guard the other one"
         )
-        # More than one modifier stating a padding is an order question; refused.
         assert len(stated) <= 1, (
             f"the {name} action carries {stated}, more than one of which sets a right "
             f"padding. Which one applies is a question of source order in index.css, and "
@@ -1407,7 +1337,6 @@ def _labelled_actions(
 
 
 def _opening_jsx_tags(source: str, marker: str) -> list[str]:
-    """Depth is tracked, since a `>` inside an attribute expression does not end the tag."""
     tags, start = [], source.find(marker)
     while start != -1:
         depth = 0
@@ -1425,7 +1354,6 @@ def _opening_jsx_tags(source: str, marker: str) -> list[str]:
 
 
 def _operators(text: str) -> list[tuple[int, str]]:
-    """`?.` and `??` are skipped because they are not part of this grammar."""
     found, depth, quoted, index = [], 0, False, 0
     while index < len(text):
         char = text[index]
@@ -1453,7 +1381,7 @@ def _operators(text: str) -> list[tuple[int, str]]:
 
 
 def _branches(argument: str) -> list[tuple[tuple[tuple[str, bool], ...], str]]:
-    """Conditions are kept so arguments on the same expression are not combined into an impossible row."""
+    """Conditions are kept so branches cannot be combined into an impossible row."""
     text = argument.strip()
     marks = _operators(text)
     opened = next((index for index, (_, token) in enumerate(marks) if token == "?"), None)
@@ -1495,7 +1423,6 @@ def _branches(argument: str) -> list[tuple[tuple[tuple[str, bool], ...], str]]:
 
 
 def _values_are_readable(argument: str) -> bool:
-    """Only operands that can become the class string count; their guarding conditions may be anything."""
     return all(
         value.strip() in ("", "undefined") or re.fullmatch(r'"[^"]*"', value.strip())
         for _, value in _branches(argument)
@@ -1503,12 +1430,11 @@ def _values_are_readable(argument: str) -> bool:
 
 
 def _tokens(value: str) -> list[str]:
-    """The classes a branch value contributes, in order. `undefined` contributes none."""
     value = value.strip()
     return value.strip('"').split() if re.fullmatch(r'"[^"]*"', value) else []
 
 
-# Horizontal movers the reach model ignores. translate-y is vertical and used by the spinner.
+# translate-y is left out: it is vertical and the spinner uses it.
 _MOVES_HORIZONTALLY = (
     r"(?:\S*:)?(?:-?translate-x|-?translate-(?!y)|inset-x|inset|left|-?mr|-?me)-\S+"
     r"|(?:\S*:)?transform"
@@ -1529,7 +1455,6 @@ _DECLARES_RIGHT_EDGE = (
 
 @functools.lru_cache(maxsize = 4)
 def _css_rules(live_css: str) -> tuple[tuple[str, str], ...]:
-    """Cached and shared, since re-scanning the stylesheet per class was too slow to run in tests."""
     rules = []
     for match in re.finditer(r"([^{}]*)\{", live_css):
         body = _declarations_at(live_css, match.end() - 1)
@@ -1539,7 +1464,6 @@ def _css_rules(live_css: str) -> tuple[tuple[str, str], ...]:
 
 
 def _classes_setting(live_css: str, classes: set[str], declares: str) -> list[str]:
-    """Finds project classes that set the same property, since they override the utility the row reads."""
     offenders = []
     for name in sorted(classes):
         mentions = re.compile(rf"\.{re.escape(name)}(?![\w-])")
@@ -1560,7 +1484,6 @@ def _classes_setting(live_css: str, classes: set[str], declares: str) -> list[st
 
 
 def _escapes_the_model(tag: str) -> str | None:
-    """Names why a tag's position cannot be read from its classes: an inline style or a spread."""
     if re.search(r"(?:^|[\s{])style=", tag):
         return "sets an inline style"
     if any(_spread_may_supply(tag, name) for name in ("className", "style")):
@@ -1570,8 +1493,6 @@ def _escapes_the_model(tag: str) -> str | None:
 
 
 def _touch_spinner_reach(block: str, spacing: float) -> tuple[str, float] | None:
-    """The spinner must clear the title too, not just the actions, or the touch gutter is too narrow."""
-
     def branch_end(gate: re.Match) -> int | None:
         depth = 0
         for index in range(gate.end() - 1, len(block)):
@@ -1583,7 +1504,7 @@ def _touch_spinner_reach(block: str, spacing: float) -> tuple[str, float] | None
                     return index
         return None
 
-    # The span gate that renders the spinner: the row also has span gates for its screen-reader labels.
+    # The row also has span gates for screen-reader labels, so require a <Spinner.
     gate, end = None, None
     for found in re.finditer(r"\{\s*([A-Za-z_$][\w$]*)\s*\?\s*\(", block):
         if not re.match(r"\s*<span", block[found.end() :]):
@@ -1595,7 +1516,6 @@ def _touch_spinner_reach(block: str, spacing: float) -> tuple[str, float] | None
     if gate is None:
         return None
     rendered = block[gate.end() : end]
-    # An inline style or transform on the positioning span changes the reach without `right`.
     positioning = [tag for tag in _opening_jsx_tags(rendered, "<span") if "absolute" in tag]
     for tag in positioning + _opening_jsx_tags(rendered, "<Spinner"):
         if _escapes_the_model(tag):
@@ -1620,17 +1540,14 @@ def _touch_spinner_reach(block: str, spacing: float) -> tuple[str, float] | None
     ]
     if len(offsets) != 1 or len(widths) != 1:
         return None
-    # The gate's condition is returned so the caller correlates on it, not on a literal name.
     return gate.group(1), offsets[0] + widths[0]
 
 
 def _rendered_class_lists(arguments: list[str]) -> list[list[str]]:
-    """Combinations that would need one condition to be true and false at once are dropped, not checked."""
     return [classes for _, classes in _rendered_with_conditions(arguments)]
 
 
 def _rendered_with_conditions(arguments: list[str]) -> list[tuple[dict[str, bool], list[str]]]:
-    """Conditions tie each rendering to the row, so the spinner checks the gutter it is shown with."""
     lists: list[tuple[dict[str, bool], list[str]]] = [({}, [])]
     for argument in arguments:
         grown = []
@@ -1645,7 +1562,6 @@ def _rendered_with_conditions(arguments: list[str]) -> list[tuple[dict[str, bool
 
 
 def _cn_arguments(body: str) -> list[str]:
-    """`body` split on top-level commas, ignoring those inside brackets or strings."""
     parts, depth, quoted, current = [], 0, False, []
     for char in body:
         if quoted:
@@ -1670,7 +1586,6 @@ def _cn_arguments(body: str) -> list[str]:
 
 
 def test_chat_sidebar_row_actions_visible_on_coarse_pointers():
-    """unslothai/unsloth#7276: Recents chat kebab must be tappable on iPad."""
     sidebar_source = _ui_source(APP_SIDEBAR)
     css_source = _ui_source(INDEX_CSS)
     assert "renderChatSidebarItem" in sidebar_source
@@ -1683,8 +1598,7 @@ def test_chat_sidebar_row_actions_visible_on_coarse_pointers():
         f"reading a fragment rather than the row. Widen the bound before trusting anything "
         f"it says about the row's classes"
     )
-    # Per variant, the coarse-pointer gutter must be at least the hover gutter. Anything this
-    # cannot read plainly is refused. Comments (incl. JSX `{/* */}`) are stripped first.
+    # Per variant, the coarse-pointer gutter must be at least the hover gutter.
     applied = re.sub(r"\{?\s*/\*.*?\*/\s*\}?", " ", block, flags = re.S)
     applied = "\n".join(re.sub(r"(?<!:)//.*$", "", line) for line in applied.splitlines())
     builder = re.search(r"const buttonClass = cn\(", applied)
@@ -1702,14 +1616,12 @@ def test_chat_sidebar_row_actions_visible_on_coarse_pointers():
                 builder_end = index
                 break
     assert builder_end is not None, "unbalanced `const buttonClass = cn(` in the sidebar"
-    # The row also renders a pin, so buttonClass must reach the row button itself: if the button
-    # went without it, padding checks would measure classes that reach nothing.
+    # The row also renders a pin, so buttonClass must reach the row button itself.
     carriers = [
         tag
         for tag in _opening_jsx_tags(applied, "<SidebarMenuButton")
         if re.search(r"(?:^|[\s{])className=\{buttonClass\}", tag)
     ]
-    # Inline styles and spreads (anywhere) could override every pr-N gutter via `style`.
     escaped = [(tag, _escapes_the_model(tag)) for tag in carriers]
     offending = [(tag, why) for tag, why in escaped if why]
     assert not offending, (
@@ -1741,7 +1653,6 @@ def test_chat_sidebar_row_actions_visible_on_coarse_pointers():
         re.sub(r"(?<!:)//.*$", "", line)
         for line in applied[builder.end() : builder_end].splitlines()
     )
-    # Values must be literals or undefined: an identifier holding classes is invisible here.
     unresolved = [
         argument for argument in _cn_arguments(row_classes) if not _values_are_readable(argument)
     ]
@@ -1751,7 +1662,6 @@ def test_chat_sidebar_row_actions_visible_on_coarse_pointers():
         f"here, so keep the row's classes as literals"
     )
 
-    # Padding is read per branch: a literal under a condition does not reach every row.
     live_css = _at_default_scale(re.sub(r"/\*.*?\*/", " ", css_source, flags = re.S))
     spacing = _spacing_rem(live_css)
     assert spacing is not None, (
@@ -1759,11 +1669,7 @@ def test_chat_sidebar_row_actions_visible_on_coarse_pointers():
         "pin's fixed rem offset and padding into the pr-N units the row's gutters are in, and "
         "the two sides of every comparison below would be in different scales"
     )
-    # The open-menu / focused-action gutters key on the row's own later sibling,
-    # `[&:has(~.sidebar-row-action...)]:pr-N`, instead of a `group-has-*/<variant>` class (a style
-    # after a :has() restyles the whole thread). They carry no variant name, so read the variant
-    # from the branch that renders them, `variant === "project"`, and name it the way the
-    # group-scoped classes did, so every check below still knows which row it is reading.
+    # has(~) gutters name no variant, so it is read from the `variant === "project"` branch.
     sibling_gutter = re.compile(r"\[&:has\(~\.sidebar-row-action[^\s]*\)\]:(pr-\d+(?:\.\d+)?)")
 
     def _named_variant(constraints: dict[str, bool], cls: str) -> str:
@@ -1782,7 +1688,6 @@ def test_chat_sidebar_row_actions_visible_on_coarse_pointers():
     ]
     renderings = [classes for _, classes in rendered]
     every_class = [cls for rendering in renderings for cls in rendering]
-    # `!` utilities anywhere in the builder are refused: `!pr-0` beats every gutter.
     marked = [
         cls for cls in every_class if re.fullmatch(r"(?:\S*:)?!p\w*-\S+|(?:\S*:)?p\w*-\S+!", cls)
     ]
@@ -1863,7 +1768,6 @@ def test_chat_sidebar_row_actions_visible_on_coarse_pointers():
         "has to reserve beyond its actions"
     )
     spinner_gate, spinner_reach = spinner
-    # Correlated or refused: "not a working row" and "could not tell" must not merge.
     showing = [
         (constraints, rendering)
         for constraints, rendering in rendered
@@ -1895,7 +1799,6 @@ def test_chat_sidebar_row_actions_visible_on_coarse_pointers():
         )
 
     variants = ("project-chat-item", "recent-item")
-    # A rendering that claims no gutter cannot be identified, so it is refused, not skipped.
     for rendering in renderings:
         if not any(
             re.fullmatch(rf"\S*/{re.escape(name)}:pr-\d+(?:\.\d+)?", cls)
@@ -1910,14 +1813,12 @@ def test_chat_sidebar_row_actions_visible_on_coarse_pointers():
                 f"it unidentifiable"
             )
 
-    # Floor: both sides shrinking together would pass a relative check. Comments are stripped
-    # so an old commented-out rule is not the one found.
+    # An absolute floor, since both sides shrinking together would pass a relative check.
     glyph_rule = _own_declarations(live_css, ".sidebar-row-action-glyph")
     assert glyph_rule is not None, (
         "index.css no longer has a .sidebar-row-action-glyph rule, so this guard cannot tell "
         "how much room one action needs"
     )
-    # Only `size-*` and `width` are read, so any other width route is refused.
     other_width = re.search(
         r"(?<![\w-])(?:min-width|max-width|inline-size|block-size):"
         r"|@apply[^;]*(?<![\w-])(?:w|min-w|max-w|basis)-",
@@ -1927,7 +1828,6 @@ def test_chat_sidebar_row_actions_visible_on_coarse_pointers():
         f"the glyph's rule sets its width through {other_width.group(0)!r} as well as the "
         f"size this guard reads, so the box that renders is wider than the one it measures"
     )
-    # Per rendered glyph too: an instance-level `min-w-20` would be wider than credited.
     for tag in _opening_jsx_tags(applied, "<span"):
         if not re.search(r"(?<![\w-])sidebar-row-action-glyph(?![\w-])", tag):
             continue
@@ -1955,7 +1855,6 @@ def test_chat_sidebar_row_actions_visible_on_coarse_pointers():
         "index.css no longer has a .sidebar-row-action rule, so this guard cannot tell where "
         "inside its container the glyph sits"
     )
-    # Through _sole_measure so the shorthand refusal applies here too.
     base_padding = _sole_measure(base_rule, "pr", "padding-right", spacing)
     assert isinstance(base_padding, float), (
         f"the base action's right padding is not one value this guard can read "
@@ -1964,7 +1863,7 @@ def test_chat_sidebar_row_actions_visible_on_coarse_pointers():
         f"stayed put"
     )
     inner_padding = base_padding
-    # `pl` is part of the reach: the touch-revealed button takes taps on its padding too.
+    # `pl` is part of the reach: the touch-revealed button takes taps on its padding.
     base_left_measure = _sole_measure(base_rule, "pl", "padding-left", spacing)
     assert isinstance(base_left_measure, float), (
         f"the base action's left padding is not one value this guard can read "
@@ -2006,7 +1905,7 @@ def test_chat_sidebar_row_actions_visible_on_coarse_pointers():
     floors = {"project-chat-item": reach["project"], "recent-item": reach["recent"]}
 
     for variant in variants:
-        # Hover, open menu and focus gutters all count: touch is permanently in those states.
+        # Hover, open-menu and focus gutters count: touch is permanently in those states.
         qualified = re.compile(rf"\S*/{re.escape(variant)}:pr-(\d+(?:\.\d+)?)$")
         assert any(qualified.fullmatch(cls) for cls in every_class), (
             f"no {variant} row left that widens its padding to make room for the action, so "
@@ -2035,7 +1934,6 @@ def test_chat_sidebar_row_actions_visible_on_coarse_pointers():
             # Coarse-pointer utilities outrank unqualified ones regardless of order.
             reserved = touch[-1] if touch else (plain[-1] if plain else None)
             needed = max(claimed)
-            # EVERY claimed state must hold at least the floor, not just the largest.
             assert min(claimed) >= floors[variant], (
                 f"a {variant} row states an action gutter of {min(claimed)} among {claimed}, "
                 f"under the {floors[variant]} its furthest action reaches. The state that "
@@ -2058,7 +1956,6 @@ def test_chat_sidebar_row_actions_visible_on_coarse_pointers():
                 f"sits over the title (#7276)"
             )
     assert "sidebar-touch-reveal" in block
-    # Coarse-pointer visibility must come after .sidebar-row-action { opacity-0 }.
     coarse_idx = css_source.index("@media (pointer: coarse)")
     base_idx = css_source.index(".sidebar-row-action {")
     assert coarse_idx > base_idx
@@ -2072,7 +1969,6 @@ def test_chat_sidebar_row_actions_visible_on_coarse_pointers():
 
 
 def test_media_pages_clear_the_custom_titlebar():
-    """The chat-style layout gives the media pages no outer inset, so each applies its own."""
     root = _ui_source(ROOT_ROUTE)
 
     assert re.search(
@@ -2091,7 +1987,6 @@ def test_image_page_structural_panes_share_the_container_breakpoint():
 
     assert "@container" in shell
     assert "@[50rem]:flex-row @[50rem]:overflow-hidden" in section
-    # Clamped so the canvas keeps the minimum its header column reserves.
     assert IMAGE_RAIL_WIDTH in section
     assert IMAGE_RAIL_WIDTH_SCALED in IMAGES_PAGE.read_text(
         encoding = "utf-8"
@@ -2117,9 +2012,7 @@ def test_audio_page_matches_the_image_rail_header_and_action_footer():
     assert "relative" in header_opening
     assert "z-40" in header_opening
     assert "@[50rem]:border-r @[50rem]:border-border/60" in header
-    # The media model picker shares Chat's control height (scaled in index.css), see _MEDIA_PICKER_CLASS.
     assert _MEDIA_PICKER_CLASS in header
-    # No label override: the trigger reads exactly like Chat's.
     assert "triggerLabelClassName" not in header
     links = _assert_media_header_row(header)
     assert "<LibraryPageLink" in links
@@ -2158,8 +2051,7 @@ def test_image_train_rail_matches_create_and_header():
     layout = source.split("overflow-x-hidden: an unset overflow-x", 1)[1]
 
     assert "@[50rem]:flex-row @[50rem]:overflow-hidden" in layout
-    # The Train clamp adds back the scroller's right padding; both must be the same spacing step.
-    # Canonical Tailwind v4 steps only: `8.0` or `08` emit no pr- rule.
+    # Canonical Tailwind v4 spacing steps only: `8.0` or `08` emit no pr- rule.
     step = r"(?:0|[1-9]\d*)(?:\.(?:25|5|75))?"
     rail = re.search(
         r"(?<=[\s\"])pl-10 max-sm:pl-5 @\[50rem\]:w-\[min\(var\(--media-rail-width,408px\),"
@@ -2169,13 +2061,11 @@ def test_image_train_rail_matches_create_and_header():
     assert rail, "the Train rail no longer uses the Create rail's width variable and clamp"
     classes = re.search(r'className="([^"]*overflow-y-auto overflow-x-hidden[^"]*)"', layout)
     assert classes, "the Train scroller moved; the rail clamp depends on its padding"
-    # No other attribute may set padding the class list does not show.
     opening = layout[layout.rfind("<", 0, classes.start()) : classes.start()]
     assert re.fullmatch(r"<div\s+", opening) and re.match(r"\s*>", layout[classes.end() :]), (
         "the Train scroller's opening tag carries more than its className, which could override "
         "the right padding the rail clamp adds back"
     )
-    # Every other scroller class is pinned: anything re-boxing it changes what 100% measures.
     tokens = classes.group(1).split()
     below = [t for t in tokens if re.fullmatch(rf"pr-{step}", t)]
     at_rail = [t for t in tokens if re.fullmatch(rf"sm:pr-{step}", t)]
@@ -2197,7 +2087,6 @@ def test_image_train_rail_matches_create_and_header():
 
 def test_compact_media_link_keeps_accessible_name_and_truncation():
     source = _ui_source(MEDIA_PAGE_LINK)
-    # Two variants since #15520: the header icon button (`iconOnly`) and the labelled link.
     buttons = [part.split("</button>", 1)[0] for part in source.split("<button")[1:]]
     assert len(buttons) == 2, "expected the icon button and the labelled link"
     for button in buttons:
@@ -2208,8 +2097,6 @@ def test_compact_media_link_keeps_accessible_name_and_truncation():
     assert 'cn("min-w-0 truncate", labelClassName)' in labelled[0]
     assert "arrowClassName" in labelled[0]
 
-    # The icon button's own label (`iconArrow`, the sibling media page) truncates and only
-    # shows on a wide header, which the header used to pass in as labelClassName.
     icon_button = next(button for button in buttons if button is not labelled[0])
     icon_label = icon_button.split("{iconArrow && (", 1)[1]
     assert "min-w-0 truncate" in icon_label
@@ -2219,8 +2106,7 @@ def test_compact_media_link_keeps_accessible_name_and_truncation():
 
 
 def test_media_page_link_tooltip_drops_below_titlebar_controls():
-    """unslothai/unsloth#10226: Images/Video park this link in the top-right header beside
-    Windows controls; a top tooltip blocks minimize/maximize/close."""
+    """unslothai/unsloth#10226: a top tooltip here blocks Windows minimize/maximize/close."""
     source = _ui_source(MEDIA_PAGE_LINK)
     tooltip = source.split("<TooltipContent", 1)[1].split("</TooltipContent>", 1)[0]
 
@@ -2229,11 +2115,8 @@ def test_media_page_link_tooltip_drops_below_titlebar_controls():
 
 
 def test_media_page_headers_out_stack_the_mac_drag_region():
-    """macOS insets the media pages 0px, so their 44px header overlaps the navbar's 34px drag
-    strip: the band must out-stack it yet stay click-through (controls click, gaps drag)."""
     navbar = _ui_source(NAVBAR)
 
-    # The strip to beat: same z-40, but earlier in DOM order.
     assert f"pointer-events-none absolute inset-x-0 top-0 z-40 {_BAR_HEIGHT}" in navbar
     assert "data-tauri-drag-region" in navbar
 
@@ -2243,7 +2126,6 @@ def test_media_page_headers_out_stack_the_mac_drag_region():
         (AUDIO_PAGE, "PillTabs", 2),
     ):
         source = _ui_source(page)
-        # Matched on size alone: Images uses a grid and Video a flex row.
         before, marker, band = source.partition(f"{_BAR_HEIGHT} shrink-0")
         assert marker, page.name
         opening = before.rsplit('<div className="', 1)[1]
@@ -2253,7 +2135,6 @@ def test_media_page_headers_out_stack_the_mac_drag_region():
         band = band.split(band_end, 1)[0]
         groups = re.findall(r'"([^"]*pointer-events-auto[^"]*)"', band)
         if "<MediaHeaderActions" in band:
-            # The links' clickable group is drawn by the component, inside its click-through slot.
             groups += re.findall(
                 r'"([^"]*pointer-events-auto[^"]*)"', _ui_source(MEDIA_HEADER_ACTIONS)
             )
@@ -2275,39 +2156,30 @@ def test_images_header_tracks_preview_and_preserves_titlebar_controls():
     assert "isMobile" in header and "pl-12" in header
     assert "!pinned && isTauri" in header
     assert "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]" in header
-    # The media model picker shares Chat's control height (scaled in index.css), see _MEDIA_PICKER_CLASS.
     assert _MEDIA_PICKER_CLASS in header
-    # No label override: the trigger reads exactly like Chat's.
     assert "triggerLabelClassName" not in header
     links = _assert_media_header_row(header)
-    # Header icon buttons since #15520; the sibling link hides its name on a narrow header
-    # itself (checked in test_compact_media_link_keeps_accessible_name_and_truncation).
     assert '<LibraryPageLink tab="images" iconOnly={true} />' in links
     assert '<SiblingMediaPageLink to="/video" />' in links
     assert "absolute" not in header.split("<PillTabs", 1)[0]
 
 
 def test_a_stopped_repair_update_is_recorded_as_canceled_not_failed():
-    """unslothai/unsloth#7793: the support report prints final_status verbatim, so a
-    user quitting mid-update must not read as a failed repair."""
+    """unslothai/unsloth#7793: a user quitting mid-update must not read as a failed repair."""
     source = _ui_source(TAURI_COMMANDS)
     stopped_arm = source.split("if msg == update::UPDATE_STOPPED", 1)[1].split(
         "return Err(msg);", 1
     )[0]
-    # The call's argument, so the surrounding comment cannot satisfy this.
     call = stopped_arm.split("finish_repair_group(", 1)[1].split(");", 1)[0]
     assert '"canceled"' in call
     assert '"failed"' not in call
 
 
-# _ui_source hides whether a length still scales, so scaling is asserted per variant (h-[...] and
-# hover:h-[...] differ); Images, Audio and Video match Chat's picker inset and height.
 _MEDIA_PICKER_CLASS = (
     'className="ml-1.5 max-w-full overflow-hidden !pl-2.5 !pr-1.5 '
     '!h-[var(--studio-chat-control-height,34px)]"'
 )
 
-# The top bar's height on every page; test_the_top_bar_height_follows_the_ui_scale checks the token.
 _BAR_HEIGHT = "h-[var(--studio-chat-header-height,48px)]"
 
 _LENGTHS_THAT_MUST_KEEP_THE_SCALE = (
@@ -2318,8 +2190,6 @@ _LENGTHS_THAT_MUST_KEEP_THE_SCALE = (
     (APP_SIDEBAR, "", "min-h", "30px", 1),
     (APP_SIDEBAR, "", "gap", "8.5px", 6),
     (APP_SIDEBAR, "", "pl", "39px", 1),
-    # The 34px pill controls in the media headers are checked in all three spellings, since a
-    # control left fixed would not scale with the band and would crowd its label.
     (IMAGES_PAGE, "", "h", "34px", 1),
     (IMAGES_PAGE, "[&>button]:", "h", "34px", 1),
     (AUDIO_PAGE, "!", "h", "34px", 0),
@@ -2333,22 +2203,17 @@ _LENGTHS_THAT_MUST_KEEP_THE_SCALE = (
 
 # `:` is not a word character, so `\b` would let `hover:h-[...]` answer for `h-[...]`.
 _CLASS_STARTS = r"(?:(?<=[\s\"'`])|^)"
-# A trailing `:broken` makes a different candidate Tailwind emits nothing for.
 _CLASS_ENDS = r"(?=[\s\"'`]|$)"
 
 
-# `_MIXED_TOKEN` cannot tell a gain-scaled colour from a bare one, so the gain is stated here.
 _COLOURS_THAT_MUST_KEEP_THEIR_GAIN = ((IMAGES_PAGE, "border", "--foreground", "10", "edge", 1),)
 
 
-# The pin's `right` and `padding-right` must keep the scale wrapper; read by property, not
-# pinned to a length.
 _PIN_SELECTOR = ".sidebar-row-action.is-unpin-action"
 _CSS_DECLARATIONS_THAT_MUST_KEEP_THE_SCALE = ("right", "padding-right")
 
 
 def _css_rule_body(source: str, selector: str) -> str:
-    """The declarations of the one top-level `selector { ... }` rule, nested braces included."""
     starts = [m.end() for m in re.finditer(rf"(?<![\w.-]){re.escape(selector)}\s*\{{", source)]
     assert len(starts) == 1, f"index.css states `{selector} {{` {len(starts)} times, not once"
     depth, i = 1, starts[0]
@@ -2359,7 +2224,6 @@ def _css_rule_body(source: str, selector: str) -> str:
 
 
 def _declared_values(body: str, prop: str) -> list[str]:
-    """Values of `prop` declared directly in a rule body, ignoring comments and nested rules."""
     body = re.sub(r"/\*.*?\*/", "", body, flags = re.S)
     while True:
         nested = re.sub(r"\{[^{}]*\}", "", body)
@@ -2369,7 +2233,6 @@ def _declared_values(body: str, prop: str) -> list[str]:
     return re.findall(rf"(?<![\w-]){re.escape(prop)}:\s*([^;]+);", body)
 
 
-# Every per-chrome declaration is checked: `_ui_source` hides a bare 44px header.
 _CHAT_GEOMETRY_THAT_MUST_KEEP_THE_SCALE = (
     "--studio-chat-header-height",
     "--studio-chat-header-padding-top",
@@ -2381,7 +2244,7 @@ def test_every_platform_chat_header_geometry_still_follows_the_ui_scale():
     source = APP_PROVIDER.read_text(encoding = "utf-8")
     blocks = dict(re.findall(r"const (\w+_CHROME_STYLE) = \{(.*?)\n\}", source, re.S))
     assert len(blocks) >= 2, f"the provider states {sorted(blocks)}, so a chrome has gone missing"
-    # Per block: the chromes are alternatives, so a global search lets one answer for another.
+    # Check per block: chromes are alternatives, so one must not answer for another.
     for chrome, body in blocks.items():
         for name in _CHAT_GEOMETRY_THAT_MUST_KEEP_THE_SCALE:
             stated = re.findall(rf'"{re.escape(name)}":\s*"([^"]+)"', body)
@@ -2436,7 +2299,6 @@ def test_the_lengths_these_contracts_measure_still_follow_the_ui_scale():
                 source,
             )
         )
-        # One more scaled control is fine; the check below refuses a fixed one.
         assert scaled >= expected, f"{path.name} states {scaled} scaled {named}, not {expected}"
         assert not re.search(
             _CLASS_STARTS + re.escape(f"{variant}{utility}-[{length}]") + _CLASS_ENDS, source
@@ -2444,7 +2306,6 @@ def test_the_lengths_these_contracts_measure_still_follow_the_ui_scale():
 
 
 def test_the_top_bar_height_follows_the_ui_scale():
-    """Every page takes the bar's height from one token, which has to be set and scaled on web, Mac and custom chrome."""
     scaled = r"calc\(\d+px \* var\(--ui-space-scale, 1\)\)"
     css = INDEX_CSS.read_text(encoding = "utf-8")
     web = re.search(r"--studio-chat-header-height:\s*([^;]+);", css)
@@ -2463,8 +2324,6 @@ def test_the_top_bar_height_follows_the_ui_scale():
 
 
 def test_the_media_pickers_take_chats_scaled_control_height():
-    """The picker height moved from a scaled 34px literal to Chat's control-height token; the token
-    itself must still scale, or the pill stays put while its text grows."""
     css = (FRONTEND / "index.css").read_text(encoding = "utf-8")
     assert re.search(
         r"--studio-chat-control-height:\s*calc\(\d+px \* var\(--ui-space-scale, 1\)\);", css
@@ -2472,12 +2331,10 @@ def test_the_media_pickers_take_chats_scaled_control_height():
     for page in (IMAGES_PAGE, AUDIO_PAGE, VIDEO_PAGE):
         source = page.read_text(encoding = "utf-8")
         assert _MEDIA_PICKER_CLASS in source, page
-        # The Load button beside the picker takes the same token.
         assert not re.search(r"!h-\[(?:calc\()?34px", source), page
 
 
 def test_the_media_rail_fallback_is_the_width_hook_fallback():
-    """The CSS fallback must equal the hook's fallback, or the divider jumps on first paint."""
     hook = (FRONTEND / "hooks/use-media-rail-width.ts").read_text(encoding = "utf-8")
     for kind, page in (("images", IMAGES_PAGE), ("audio", AUDIO_PAGE)):
         block = hook.split(f"  {kind}: createPanelWidthStore(", 1)[1].split("}),", 1)[0]

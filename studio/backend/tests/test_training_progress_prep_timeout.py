@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stall timeout applies only once stepping; a long load at step 0 must not end the live stream."""
+"""Stall timeout applies only once stepping; a long load at step 0 must not end the stream."""
 
 import asyncio
 import sys
@@ -89,8 +89,6 @@ def _raw(response):
 
 @pytest.fixture
 def _fast_short_timeout(monkeypatch):
-    """Make the poll loop instant and the stall timeout tiny."""
-
     async def _no_sleep(*_a, **_k):
         return None
 
@@ -99,7 +97,6 @@ def _fast_short_timeout(monkeypatch):
 
 
 def test_prep_phase_does_not_time_out_before_first_step(monkeypatch, _fast_short_timeout):
-    # Pre-step, a long step 0 is preparation, not a stall.
     backend = _Backend(active_polls = 20, step_history = [], live_step = 0)
     monkeypatch.setattr(rt, "get_training_backend", lambda: backend)
 

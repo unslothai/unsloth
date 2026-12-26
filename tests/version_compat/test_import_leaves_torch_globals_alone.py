@@ -75,8 +75,6 @@ def test_importing_the_cpu_modules_leaves_torch_globals_alone():
 
 
 def _module_level_nodes(node):
-    """Everything that runs on import: loops and try blocks included, function
-    and class bodies excluded, since those only run when something calls them."""
     for child in ast.iter_child_nodes(node):
         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
             continue
@@ -91,7 +89,6 @@ def _rooted_at_torch(node):
 
 
 def test_no_version_compat_module_patches_torch_at_import_time():
-    """Static check of every version_compat module, so a new file cannot reintroduce the leak."""
     offenders = []
     for path in sorted(_HERE.glob("test_*.py")):
         if path.name == Path(__file__).name:

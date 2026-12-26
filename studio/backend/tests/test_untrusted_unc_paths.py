@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Paths picked by a Hub repo, a dataset row or an unauthenticated URL must not reach a filesystem
-call as a Windows network share: touching one makes Windows sign in to that host (NTLM)."""
+"""Touching a UNC path makes Windows sign in (NTLM)."""
 
 from __future__ import annotations
 

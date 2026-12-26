@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests for core.inference.diffusion_ref_preprocess (GPU reference preprocessing for FLUX.2 edits)."""
-
 import os
 import sys
 from pathlib import Path
@@ -73,7 +71,6 @@ def test_deferred_resize_matches_pillow():
 
 
 def test_installed_without_device_is_stock(monkeypatch):
-    """Installed, but no CUDA execution device: both patched calls give the stock result exactly."""
     monkeypatch.setattr(rp, "_cuda_ok", lambda: True)
     pipe = _Pipe(device = None)
     stock_proc = flux2_ip.Flux2ImageProcessor(vae_scale_factor = 16)
@@ -89,7 +86,6 @@ def test_installed_without_device_is_stock(monkeypatch):
 @pytest.mark.parametrize("size", [(640, 480), (1023, 1023), (1000, 999), (513, 1025)])
 @pytest.mark.parametrize("mode", ["RGB", "RGBA", "L"])
 def test_crop_branch_equal_on_cpu(size, mode):
-    """Images at or under 1 MP take no resize: the crop + table path equals the stock tensor bit for bit."""
     proc = flux2_ip.Flux2ImageProcessor(vae_scale_factor = 16)
     img = _img(*size, seed = size[0], mode = mode)
     w, h = img.size
@@ -115,8 +111,7 @@ def test_config_gate():
 
 @pytest.mark.parametrize("mode", ["RGBA", "LA", "P", "CMYK", "L"])
 def test_non_rgb_resize_stays_stock(monkeypatch, mode):
-    """Pillow resizes RGBA / LA premultiplied, P with NEAREST and CMYK in its own space before preprocess converts: only
-    RGB sources may defer to the RGB Lanczos kernel; the rest must get the stock resized image."""
+    """Pillow resizes RGBA, LA, P and CMYK differently from RGB, so only RGB may defer to Lanczos."""
     monkeypatch.setattr(rp, "_cuda_ok", lambda: True)
     pipe = _Pipe(device = torch.device("cuda"))
     stock_proc = flux2_ip.Flux2ImageProcessor(vae_scale_factor = 16)
@@ -143,7 +138,7 @@ def test_non_rgb_resize_stays_stock(monkeypatch, mode):
 
 
 def test_kernel_launches_on_operand_device(monkeypatch):
-    """Triton launches on the current device: the resize must run under torch.cuda.device(image.device)."""
+    """Triton launches on the current device, so the resize must run under the image's CUDA device."""
     pytest.importorskip("triton")
     from core.inference import diffusion_lanczos_triton as K
 
@@ -176,7 +171,6 @@ def test_kernel_launches_on_operand_device(monkeypatch):
 
 
 def _emulate(arr, w, h, vertical_first):
-    """The kernel's integer math in numpy (Pillow 8 bpc rounding), in the given pass order."""
     from core.inference import diffusion_lanczos_triton as K
 
     def one(a, axis, n):
@@ -199,8 +193,7 @@ def _emulate(arr, w, h, vertical_first):
     [((60, 200), (30, 70)), ((200, 60), (70, 30)), ((40, 130), (37, 64)), ((97, 13), (11, 31))],
 )
 def test_pass_order_matches_installed_pillow(src, dst):
-    """Pillow >= 13 runs the vertical pass first when the height shrinks by more than twice the width; the GPU path must
-    pick the same order or tall references (phone screenshots, > 2:1) stop being byte-identical."""
+    """Pillow >= 13 may run the vertical pass first; the GPU path must match its order to stay byte-identical."""
     pytest.importorskip("triton")
     (sw, sh), (w, h) = src, dst
     arr = np.random.default_rng(sw * sh).integers(0, 256, (sh, sw, 3), dtype = np.uint8)
@@ -218,7 +211,6 @@ def _flux2_request(pipe, img):
 
 
 def test_warm_probes_at_load_not_on_the_first_request(monkeypatch):
-    """warm() after placement runs the device probe; the first edit request then pays no probe / Triton compile."""
     monkeypatch.setattr(rp, "_cuda_ok", lambda: True)
     monkeypatch.setattr(rp, "_PROBED", {})
     calls = []
@@ -227,7 +219,7 @@ def test_warm_probes_at_load_not_on_the_first_request(monkeypatch):
     monkeypatch.setattr(rp, "_gpu_preprocess", lambda *a, **k: sentinel)
     pipe = _Pipe(device = None)
     assert rp.install(pipe) is True
-    assert rp.warm(pipe) is None and calls == []  # not placed yet: nothing to probe
+    assert rp.warm(pipe) is None and calls == []
     pipe._execution_device = torch.device("cuda:0")
     assert rp.warm(pipe) is True
     assert calls == ["cuda:0"] and rp._PROBED == {"cuda:0": True}
@@ -237,7 +229,7 @@ def test_warm_probes_at_load_not_on_the_first_request(monkeypatch):
 
     monkeypatch.setattr(rp, "_probe", _no_probe)
     assert _flux2_request(pipe, _img(1500, 900, 3)) is sentinel
-    assert rp.warm(pipe) is True  # a second warm is a dict hit
+    assert rp.warm(pipe) is True
 
 
 def test_request_on_an_unwarmed_device_still_probes(monkeypatch):
@@ -273,16 +265,16 @@ def test_load_warms_after_placement():
 
 
 def test_lanczos_refuses_sizes_past_int32_offsets():
-    """The kernels use 32-bit flat offsets per image: any buffer of 2**31 elements or more must be refused."""
+    """The kernels use 32-bit flat offsets per image, so buffers of 2**31 elements or more are refused."""
     pytest.importorskip("triton")
     from core.inference import diffusion_lanczos_triton as K
 
     assert K.fits_int32(4000, 6000, 1024, 1536)
     side = 26755  # 3 * 26755**2 = 2147490075 >= 2**31
     assert not K.fits_int32(side, side, 1024, 1024)
-    assert not K.fits_int32(1024, 1024, side, side)  # an upscale's output counts too
-    assert not K.fits_int32(side, 100, 100, side)  # either pass order's intermediate
-    assert K.fits_int32(26754, 26754, 1024, 1024)  # 3 * 26754**2 = 2147329548 < 2**31
+    assert not K.fits_int32(1024, 1024, side, side)
+    assert not K.fits_int32(side, 100, 100, side)
+    assert K.fits_int32(26754, 26754, 1024, 1024)
 
     class _Huge:
         is_cuda = True
@@ -301,7 +293,6 @@ def test_lanczos_refuses_sizes_past_int32_offsets():
 
 
 def test_huge_reference_is_refused_before_the_upload():
-    """A > 715 MP reference takes the CPU path: _gpu_preprocess raises before it copies the pixels to the GPU."""
     pytest.importorskip("triton")
     side = 26755
 
@@ -319,8 +310,7 @@ def test_huge_reference_is_refused_before_the_upload():
 
 
 def test_batched_normalize_uses_64_bit_offsets():
-    """The guard bounds one image; the normalize kernel runs flat over the whole NHWC batch, so a [24, 8192, 8192, 3]
-    batch (4.8e9 elements) must not wrap: the program offset is widened to i64 before the multiply."""
+    """The normalize kernel runs flat over the whole batch, so its offset is widened to i64."""
     import re
 
     triton = pytest.importorskip("triton")
@@ -344,8 +334,6 @@ def test_batched_normalize_uses_64_bit_offsets():
 
 
 def test_probe_oom_is_not_cached(monkeypatch):
-    """An OOM during the load-time probe takes the CPU path for now and probes again on the next request; a real
-    probe failure is still cached."""
     monkeypatch.setattr(rp, "_cuda_ok", lambda: True)
     monkeypatch.setattr(rp, "_PROBED", {})
     results = [torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB"), True]

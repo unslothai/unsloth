@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""studio-tauri-native-ci.yml runs only on what the Windows/macOS Rust jobs compile or read, so every
-file the Rust code embeds or opens outside studio/src-tauri must match its path filters."""
+"""Rust inputs outside studio/src-tauri must match the workflow path filters."""
 
 import ast
 import json
@@ -14,10 +13,7 @@ REPO = Path(__file__).resolve().parents[2]
 TAURI = REPO / "studio" / "src-tauri"
 WORKFLOW = REPO / ".github" / "workflows" / "studio-tauri-native-ci.yml"
 
-# include_str!("..") / include_bytes!("..") are relative to the source file; a literal may sit on
-# the line after the macro's opening parenthesis.
 _INCLUDE = re.compile(r'include_(?:str|bytes)!\s*\(\s*"([^"]+)"', re.S)
-# Path::new(env!("CARGO_MANIFEST_DIR")).join("..") reads relative to studio/src-tauri.
 _MANIFEST_JOIN = re.compile(r'env!\("CARGO_MANIFEST_DIR"\)\s*\)\s*\.join\(\s*"([^"]+)"', re.S)
 
 
@@ -26,7 +22,6 @@ def _glob(pattern: str) -> re.Pattern:
 
 
 def _covered(path: str, patterns) -> bool:
-    """GitHub path filters: the last pattern that matches decides, and `!` excludes."""
     covered = False
     for pattern in patterns:
         negated = pattern.startswith("!")
@@ -37,7 +32,6 @@ def _covered(path: str, patterns) -> bool:
 
 def _outside_inputs() -> set[str]:
     found = set()
-    # Every crate target cargo test / check builds: src/, tests/, examples/, benches/, build.rs.
     sources = [p for p in TAURI.rglob("*.rs") if "target" not in p.relative_to(TAURI).parts]
     for source in sources:
         text = source.read_text(encoding = "utf-8")
@@ -45,26 +39,22 @@ def _outside_inputs() -> set[str]:
             found.add((source.parent / rel).resolve())
         for rel in _MANIFEST_JOIN.findall(text):
             found.add((TAURI / rel).resolve())
-    # Bundle resources ("../../install.ps1": "install.ps1") are copied by `tauri build`, relative
-    # to studio/src-tauri.
     for conf in TAURI.glob("tauri*.conf.json"):
         resources = json.loads(conf.read_text(encoding = "utf-8")).get("bundle", {}).get("resources")
         if isinstance(resources, dict):
             resources = list(resources)
         for rel in resources or []:
             found.add((TAURI / rel).resolve())
-    # `npm run build` (the frontendDist both jobs build) runs scripts/<name>.mjs first.
+    # `npm run build` runs scripts/<name>.mjs first.
     frontend = REPO / "studio" / "frontend"
     build = json.loads((frontend / "package.json").read_text(encoding = "utf-8"))["scripts"]["build"]
     for rel in re.findall(r"node\s+(\S+\.mjs)", build):
         found.add((frontend / rel).resolve())
-    # Modules the vite config files import from outside themselves run in `vite build` too.
     for config in frontend.glob("vite*.ts"):
         for rel in re.findall(r'from\s+"(\./[^"]+)"', config.read_text(encoding = "utf-8")):
             target = (frontend / rel).resolve()
             if not target.name.startswith("vite"):
                 found.add(target if target.suffix else target.with_suffix(".ts"))
-    # The pre-install lockfile audit both jobs run reads its default lockfiles.
     audit = REPO / "scripts" / "lockfile_supply_chain_audit.py"
     for node in ast.walk(ast.parse(audit.read_text(encoding = "utf-8"))):
         if isinstance(node, ast.Assign) and any(
@@ -80,14 +70,13 @@ def _outside_inputs() -> set[str]:
             continue
         except ValueError:
             pass
-        # A referenced file that was deleted still has to trigger: the deleting commit breaks the build.
+        # A deleted referenced file must still trigger, since deleting it breaks the build.
         if not path.is_dir():
             outside.add(path.relative_to(REPO.resolve()).as_posix())
     return outside
 
 
 def test_the_scan_finds_the_known_outside_inputs():
-    """A scan that matched nothing would pass the check below."""
     inputs = _outside_inputs()
     for expected in (
         "studio/frontend/src/features/auth/api.ts",
@@ -114,7 +103,6 @@ def test_every_file_the_rust_code_reads_outside_src_tauri_triggers_the_workflow(
 
 
 def test_a_later_exclusion_uncovers_a_path():
-    """GitHub applies the last matching pattern, so a trailing `!x` removes x."""
     assert _covered("a/b.css", ["a/**"])
     assert not _covered("a/b.css", ["a/**", "!a/b.css"])
     assert _covered("a/b.css", ["a/**", "!a/b.css", "a/b.css"])

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Unsloth trains some models with a compiled copy of their Transformers file. Packing finds the convolution and
-recurrent kernels of a layer by name, so every name such a layer uses must still be found once the copy is in place.
-Covers every model file of the installed Transformers that has these kernels, so a new release is checked too."""
-
 import json
 import os
 import subprocess

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 
-// network.ts imports the "@/lib/hf-endpoint" alias, so import dynamically after register().
+// network.ts imports an "@/lib" alias, so import it dynamically after register().
 register("./store-stub-resolver.mjs", import.meta.url);
 const {
   classifyFetchFailure,
@@ -53,8 +53,7 @@ function reset() {
   markRemoteNetworkOnline();
 }
 
-// network.ts reads Date.now(). A real sleep raced the 10 ms window: on a loaded runner (Windows ticks
-// about every 15 ms) the window lapsed before the first assert, so the clock is driven by hand.
+// A real sleep raced the 10 ms window on slow Windows runners, so the clock is driven by hand.
 function manualClock() {
   const real = Date.now;
   let now = real();

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""POST /video/generate/cancel with a ``video_id``: only that render stops, any other id is a 409."""
-
 from __future__ import annotations
 
 import threading
@@ -19,7 +17,6 @@ CANCEL = "/api/inference/video/generate/cancel"
 
 @pytest.fixture
 def rendering(client, monkeypatch):  # noqa: F811
-    """A render of /v1 job ``vid-1`` that runs until it is cancelled."""
     backend = video_module.get_video_backend()
     backend.loaded = True
     started = threading.Event()
