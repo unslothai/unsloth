@@ -109,6 +109,90 @@ def test_only_the_files_of_the_checkpoint_are_read(tmp_path):
         shards._Files(str(folder))
 
 
+@pytest.mark.parametrize(
+    "name", ["../x.safetensors", "a/x.safetensors", "a\\x.safetensors", "..", "", "C:x", "gone"]
+)
+def test_an_index_cannot_name_a_file_elsewhere(tmp_path, name):
+    folder = tmp_path / "m"
+    (folder / "a").mkdir(parents = True)
+    for place in (tmp_path, folder / "a"):
+        save_file({"w": torch.ones(1)}, place / "x.safetensors")
+    index = folder / "model.safetensors.index.json"
+    for bad in (name, str(tmp_path / "x.safetensors")):
+        index.write_text(json.dumps({"weight_map": {"w": bad}}))
+        with pytest.raises(shards.CannotStream, match = "not a file of"):
+            shards._Files(str(folder))
+    index.write_text(json.dumps({"weight_map": {"w": 1}}))
+    with pytest.raises(shards.CannotStream, match = "damaged"):
+        shards._Files(str(folder))
+
+
+def _link(link, target):
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("no links here")
+
+
+@pytest.mark.parametrize("name", ["model.safetensors", "part.safetensors"])
+def test_a_link_out_of_the_folder_is_not_followed(tmp_path, name):
+    folder = tmp_path / "m"
+    folder.mkdir()
+    save_file({"w": torch.ones(1)}, tmp_path / "x.safetensors")
+    _link(folder / name, tmp_path / "x.safetensors")
+    (folder / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {"w": name}}))
+    with pytest.raises(shards.CannotStream, match = "not a file of"):
+        shards._Files(str(folder))
+
+
+_A = {"dtype": "F32", "shape": [2], "data_offsets": [0, 8]}
+_B = {"dtype": "F32", "shape": [1], "data_offsets": [8, 12]}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"data_offsets": [8, 1 << 50]},
+        {"data_offsets": [4, 8]},
+        {"data_offsets": [12, 16]},
+        {"data_offsets": [8, 4]},
+        {"data_offsets": [-4, 0]},
+        {"data_offsets": [8.0, 12]},
+        {"data_offsets": [8]},
+        {"shape": [1 << 60]},
+        {"shape": [-1]},
+        {"shape": [True]},
+        {"shape": None},
+        {"dtype": "F64"},
+        {"dtype": "X"},
+        {"dtype": []},
+    ],
+)
+def test_a_header_that_does_not_fit_its_file_is_refused(tmp_path, change):
+    def write(
+        header,
+        size = None,
+        data = b"0" * 12,
+    ):
+        text = header if isinstance(header, bytes) else json.dumps(header).encode()
+        size = len(text) if size is None else size
+        (tmp_path / "model.safetensors").write_bytes(size.to_bytes(8, "little") + text + data)
+
+    write({"a": _A, "b": _B, "__metadata__": {"format": "pt"}})
+    assert shards._Files(str(tmp_path)).read("b").shape == (1,)
+    write({"a": _A, "b": _B | change})
+    with pytest.raises(shards.CannotStream):
+        shards._Files(str(tmp_path))
+    for bad in (dict(size = 1 << 62), dict(size = 0), dict(data = b"0" * 11), dict(data = b"0" * 13)):
+        write({"a": _A, "b": _B}, **bad)
+        with pytest.raises(shards.CannotStream, match = "damaged"):
+            shards._Files(str(tmp_path))
+    for bad in (b"[]", b"{", b"\xff\xff", b"[" * 100000, b'{"a": 1}'):
+        write(bad)
+        with pytest.raises(shards.CannotStream, match = "damaged"):
+            shards._Files(str(tmp_path))
+
+
 def test_files_are_split_and_named_like_a_checkpoint(tmp_path, monkeypatch):
     monkeypatch.setattr(shards, "SHARD_BYTES", 100)
     tensors = {f"w{i}": torch.full((10,), float(i)) for i in range(5)}
@@ -429,3 +513,14 @@ def test_gpt_oss_with_calibration_samples(version, refused):
     assert child.gpt_oss_needs_its_stacks("gpt_oss", version) is refused
     assert not child.gpt_oss_needs_its_stacks("qwen3", version)
     assert not child.gpt_oss_needs_its_stacks(None, version)
+
+
+def test_only_code_of_the_folder_itself_is_copied(tmp_path, monkeypatch):
+    pytest.importorskip("llmcompressor")
+    _tiny(tmp_path / "m", "qwen3")
+    (tmp_path / "secret.txt").write_text("private")
+    (tmp_path / "m" / "modeling_x.py").write_text("x = 1")
+    (tmp_path / "m" / "folder.py").mkdir()
+    _link(tmp_path / "m" / "linked.py", tmp_path / "secret.txt")
+    _run(monkeypatch, tmp_path / "m", tmp_path / "o", "FP8_DYNAMIC", "--trust-remote-code")
+    assert {p.name for p in (tmp_path / "o").glob("*.py")} == {"modeling_x.py"}

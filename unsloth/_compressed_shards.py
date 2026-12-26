@@ -6,13 +6,15 @@ from the model class on the meta device, so the files are those of an export of 
 
 Loaded by path from `_compressed_quantize.py`, whose process must not import unsloth."""
 
-import glob
 import json
+import math
 import os
 import re
 import shutil
 
 SHARD_BYTES = 4 << 30
+# The limit of the safetensors library.
+MAX_HEADER_BYTES = 100_000_000
 
 
 class CannotStream(Exception):
@@ -35,6 +37,54 @@ _DTYPES = {
 }
 
 
+def _inside(folder, name):
+    """The path of `name`, a plain name of a file in `folder`. A link to a place outside is refused too."""
+    path = os.path.join(folder, str(name))
+    if (
+        re.fullmatch(r"[^/\\:\0]+", str(name)) is None
+        or os.path.dirname(os.path.realpath(path)) != os.path.realpath(folder)
+        or not os.path.isfile(path)
+    ):
+        raise CannotStream(f"{name!r} is not a file of the merged checkpoint's folder")
+    return path
+
+
+def _entries(path):
+    """[(name, dtype, shape, first byte, bytes)] of a safetensors file, in the order of the file. A header that does not
+    describe exactly the bytes of this file is refused before anything is allocated."""
+    import torch
+
+    damaged = CannotStream(f"{path} is damaged: its header does not fit the file")
+    total, entries, last = os.path.getsize(path), [], 0
+    with open(path, "rb") as file:
+        size = int.from_bytes(file.read(8), "little")
+        if not 2 <= size <= min(total - 8, MAX_HEADER_BYTES):
+            raise damaged
+        header = file.read(size)
+    try:
+        header = json.loads(header)
+        header.pop("__metadata__", None)
+        for name, entry in sorted(header.items(), key = lambda x: x[1]["data_offsets"]):
+            (start, end), shape, dtype = (
+                entry["data_offsets"],
+                tuple(entry["shape"]),
+                entry["dtype"],
+            )
+            if any(type(x) is not int or x < 0 for x in (start, end, *shape)) or start != last:
+                raise damaged
+            if dtype not in _DTYPES:
+                raise CannotStream(f"{name} is stored as {dtype}")
+            if end - start != math.prod(shape) * getattr(torch, _DTYPES[dtype]).itemsize:
+                raise damaged
+            entries.append((name, dtype, shape, 8 + size + start, end - start))
+            last = end
+    except (AttributeError, KeyError, RecursionError, TypeError, ValueError):
+        raise damaged from None
+    if 8 + size + last != total:
+        raise damaged
+    return entries
+
+
 class _Files:
     """The tensors of a checkpoint folder, read one at a time. As Transformers does, it takes `model.safetensors` or what the
     index names: an adapter or an older shard can lie beside them. Plain reads, no mapped file: its pages would count as
@@ -43,29 +93,23 @@ class _Files:
     def __init__(self, folder):
         self.where, self.shapes, self.at, self.parts, self.open = {}, {}, {}, {}, None
         places = {}
-        if os.path.exists(os.path.join(folder, "model.safetensors")):
-            paths = ["model.safetensors"]
-        elif os.path.exists(os.path.join(folder, "model.safetensors.index.json")):
-            index = os.path.join(folder, "model.safetensors.index.json")
-            with open(index, encoding = "utf-8") as file:
-                places = json.load(file)["weight_map"]
-            paths = sorted(set(places.values()))
+        if os.path.lexists(os.path.join(folder, "model.safetensors")):
+            shards = ["model.safetensors"]
+        elif os.path.lexists(os.path.join(folder, "model.safetensors.index.json")):
+            with open(_inside(folder, "model.safetensors.index.json"), encoding = "utf-8") as file:
+                index = json.load(file)
+            places = index.get("weight_map") if isinstance(index, dict) else None
+            if not isinstance(places, dict) or not all(isinstance(x, str) for x in places.values()):
+                raise CannotStream("the index of the merged checkpoint is damaged")
+            shards = sorted(set(places.values()))
         else:
             raise CannotStream("the merged checkpoint has no safetensors files")
-        for shard in paths:
-            path = os.path.join(folder, shard)
-            with open(path, "rb") as file:
-                size = int.from_bytes(file.read(8), "little")
-                header = json.loads(file.read(size))
-            header.pop("__metadata__", None)
-            for name, entry in sorted(header.items(), key = lambda x: x[1]["data_offsets"]):
-                if places.get(name, shard) != shard:
-                    continue
-                if entry["dtype"] not in _DTYPES:
-                    raise CannotStream(f"{name} is stored as {entry['dtype']}")
-                self.where[name], self.shapes[name] = path, tuple(entry["shape"])
-                start, end = entry["data_offsets"]
-                self.at[name] = (8 + size + start, end - start, entry["dtype"], self.shapes[name])
+        paths = {shard: _inside(folder, shard) for shard in shards}
+        for shard, path in paths.items():
+            for name, dtype, shape, start, size in _entries(path):
+                if places.get(name, shard) == shard:
+                    self.where[name], self.shapes[name] = path, shape
+                    self.at[name] = (start, size, dtype, shape)
         if places.keys() - self.where.keys():
             raise CannotStream(
                 "the index of the merged checkpoint names tensors its files do not have"
@@ -564,10 +608,11 @@ def export(
         _write_config(model, files, folder, out, todo, more_ignore)
         copies = ["generation_config.json"]
         if trust_remote_code:
-            copies += [os.path.basename(path) for path in glob.glob(os.path.join(folder, "*.py"))]
+            copies += [name for name in os.listdir(folder) if name.endswith(".py")]
         for name in copies:
-            if os.path.exists(os.path.join(folder, name)):
-                shutil.copyfile(os.path.join(folder, name), os.path.join(out, name))
+            path = os.path.join(folder, name)
+            if os.path.isfile(path) and not os.path.islink(path):
+                shutil.copyfile(path, os.path.join(out, name))
         writer.finish()
     except BaseException:
         writer.abandon()
