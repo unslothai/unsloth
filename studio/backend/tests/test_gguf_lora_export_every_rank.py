@@ -66,6 +66,10 @@ def core_layout(monkeypatch):
         ("unsloth.models.fsdp2_save", fsdp2),
     ):
         monkeypatch.setitem(sys.modules, name, module)
+    # Ranks share a process, so the real per-process converter lock would stall the collective save.
+    export = types.ModuleType("core.export.export")
+    export._llama_cpp_scripts_pin = contextlib.nullcontext
+    monkeypatch.setitem(sys.modules, "core.export.export", export)
     return layout
 
 
