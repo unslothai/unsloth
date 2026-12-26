@@ -150,7 +150,7 @@ _STYLES = {
     "local_colwise": COLWISE,
     "colwise_rep": COLWISE,
     "colwise_gather_output": COLWISE,
-    "unit_colwise": COLWISE,  # transformers 5.27+: whole heads, repeated over ranks when there are fewer
+    "unit_colwise": COLWISE,
     "packed_colwise": COLWISE,
     "local_packed_colwise": COLWISE,
     "rowwise": ROWWISE,
@@ -215,9 +215,7 @@ _MLA_KV_NAMES = ("kv_a_proj_with_mqa", "kv_b_proj", "kv_a_layernorm")
 _LATENT_MQA_REPLICATED = ("q_a_proj", "q_a_norm", "kv_proj", "kv_norm", "compressor", "indexer")
 _LATENT_MQA_COL = ("q_b_proj", "o_a_proj")
 _LATENT_MQA_ROW = ("o_b_proj",)
-# Multi-head latent attention (DeepSeek-V2 / V3 and its descendants): queries and keys / values are expanded per head
-# out of small latents, so the expansions and the output shard by heads and the latents are computed whole on every
-# rank (their gradients are partial sums over the local heads, summed over tp).
+# Multi-head latent attention: latents are whole on every rank (partial-sum grads), per-head expansions shard by heads.
 _MLA_REPLICATED = (
     "q_a_proj",
     "q_a_layernorm",
@@ -293,7 +291,7 @@ class _Region:
     )
     # (child module, parameter name, parts[, dim]) sharded on dim (default 0) outside projections.
     child_params: list = dataclasses.field(default_factory = list)
-    # (RMSNorm over every head's features, their number): computed from each rank's heads.
+    # (RMSNorm over every head, its feature count).
     wide_norms: list = dataclasses.field(default_factory = list)
     # Read whole per local head (Inkling 2 position bias): replicated, grads summed over tp.
     replicated_params: list = dataclasses.field(default_factory = list)
@@ -485,13 +483,11 @@ def _is_latent_mqa(module, text = None):
 
 
 def _is_mla(module):
-    """Multi-head latent attention: per-head keys / values expanded from one shared latent."""
     names = set(module._modules)
     return {"kv_a_proj_with_mqa", "kv_b_proj", "o_proj"} <= names
 
 
 def _refuse_latent(layers, text):
-    """Latent projections outside the two layouts tensor parallelism shards (_is_mla, _is_latent_mqa)."""
     known = [
         name + "."
         for name, module in layers.named_modules()
@@ -606,7 +602,7 @@ def _config_value(config, name):
 
 def _attention_sizes(module, projs, text):
     heads_cfg = _config_value(text, "num_attention_heads")
-    if _is_mla(module):  # one key / value head per query head, expanded from the latent
+    if _is_mla(module):
         return _mla_sizes(module, projs, heads_cfg)
     kv_cfg = _config_value(text, "num_key_value_heads") or heads_cfg
     head_dim = getattr(module, "head_dim", None)
@@ -763,7 +759,6 @@ def _region(path, module, kind, compiled, text, tp):
     mla = kind == "attention" and _is_mla(module)
     for name, param in module.named_parameters(recurse = False):
         key, style = _style_for(f"{path}.{name}", compiled) if compiled else (None, None)
-        # Per head only if the plan says so or for attention sinks (one per head); any other direct parameter is refused.
         per_head = kind == "attention" and (
             (style is not None and _STYLES.get(style) == COLWISE)
             or (style is None and name in _HEAD_PARAMS)
@@ -837,8 +832,7 @@ def _region(path, module, kind, compiled, text, tp):
             )
             wide = heads if "q" in name.split("_")[0] else kv_heads
             if numel == wide * head_dim and _is_rms_norm(norm) and not region.kv_replicated:
-                # One norm over every head (OLMo 2 / 3, OLMoE, MiniMax-M2): its weight shards with the heads, its
-                # mean square is summed over tp (_WideRMSNorm).
+                # One norm over all heads: its weight shards with the heads, its mean square is summed over tp.
                 norms.remove((name, norm))
                 region.child_params.append((norm, "weight", (numel,)))
                 region.wide_norms.append((norm, numel))
@@ -888,7 +882,7 @@ def _region(path, module, kind, compiled, text, tp):
 
 
 def _is_rms_norm(norm):
-    """x * rsqrt(mean(x^2) + eps) * weight in float32, the RMSNorm every transformers model copies."""
+    """Whether the forward is x * rsqrt(mean(x^2) + eps) * weight in float32."""
     if set(norm._parameters) != {"weight"} or norm._modules:
         return False
     if type(getattr(norm, "variance_epsilon", None)) is not float:
@@ -929,7 +923,6 @@ class _SumOverTP(torch.autograd.Function):
 
 
 def _wide_rms_norm_forward(self, hidden_states):
-    """RMSNorm over all heads from this rank's heads: the mean square of the whole row, this rank's weights."""
     wide = self.__dict__["_unsloth_tp_wide_norm"]
     if wide["region"]().__dict__.get("_unsloth_tp_gathered"):
         return type(self).forward(self, hidden_states)  # tp_replica: whole rows, whole weight

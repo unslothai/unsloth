@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel on attention that is more than q / k / v / o projections, two gloo CPU ranks vs one process:
-attention sinks (one learned value per head, owned by the attention module itself), multi-head latent attention
-(queries, keys and values expanded per head out of small latents every rank computes whole) and a query / key norm
-over all heads at once (its mean square is summed over the ranks). Loss, every gradient (LoRA and full finetuning)
-and the logits generate() starts from."""
+"""Attention sinks, latent attention and q / k norms over all heads: tp 2 on gloo CPU ranks against one process."""
 
 import multiprocessing
 import importlib.metadata
@@ -232,7 +228,7 @@ def test_attention_layouts_under_tp2_match_one_process(group, mode):
             res, what = out[family], (family, mode, rank)
             assert res["attention"] == 2, what
             if family in SINKS:
-                assert res["sinks"] in (2, 4), what  # half of 4 heads in every layer that has them
+                assert res["sinks"] in (2, 4), what
             if family in WIDE_NORM:
                 assert res["wide"] == 4, what
             (loss, grads), (tp_loss, tp_grads) = res["one"], res["tp"]

@@ -399,7 +399,7 @@ def test_unknown_module_inside_region_is_refused():
 def test_unknown_latent_layout_refused():
     model = build(LLAMA, lora = False)
     attention = model.model.layers[0].self_attn
-    attention.kv_b_proj = torch.nn.Linear(4, 4)  # an expansion without its latent
+    attention.kv_b_proj = torch.nn.Linear(4, 4)
     with pytest.raises(ValueError, match = "latent attention layout"):
         tpn.derive_tp_plan(model, 2)
 

@@ -1377,7 +1377,6 @@ _MOE_EVIDENCE = {
     + ("eager: no compiled region",),
     ("qwen3_moe", "full", True, "cp"): (_MOE_CP_AUX + "[full-cp2-right_pad]",) * 2
     + ("eager: no compiled region",),
-    # Attention sinks, latent attention and all-head q / k norms under tp 2.
     **{
         (family, precision, False, "tp"): (f"{_TP_LAYOUTS}[{group}-{precision}]",) * 2
         + ("eager: no compiled region",)
@@ -2459,7 +2458,6 @@ def _direct_params(model) -> bool:
                 not attention and tp_native._is_moe_block(child)
             ):
                 continue
-            # tp_native._region shards attention sinks with their heads (gpt-oss, DeepSeek-V4.1).
             for name, param in child.named_parameters(recurse = False):
                 if not (attention and name in tp_native._HEAD_PARAMS and param.ndim == 1):
                     return True

@@ -41,7 +41,6 @@ def _check(model, **sizes):
 
 
 def _own_parameter(model):
-    """A per-token gate the attention module owns itself: no known split over heads."""
     for layer in model.model.layers:
         layer.self_attn.gate = torch.nn.Parameter(
             torch.zeros(4, device = layer.self_attn.sinks.device)

@@ -21,7 +21,6 @@ def clean_env(monkeypatch):
         monkeypatch.delenv(key, raising = False)
 
 
-# transformers 4.x keeps one module per expert here, which its tensor parallel plan styles "local".
 STACKED_EXPERTS = pytest.mark.skipif(
     int(importlib.metadata.version("transformers").split(".")[0]) < 5,
     reason = "tensor parallel shards this family from transformers 5.0",
@@ -64,7 +63,6 @@ def _meta(family):
 
 
 def _blocked(family, name):
-    """`family` with a projection inside its attention that no rule covers."""
     model = _meta(family)
     for layer in model.model.layers:
         setattr(layer.self_attn, name, torch.nn.Linear(4, 4, device = "meta"))
@@ -106,9 +104,7 @@ def test_models_tp_native_cannot_shard_are_refused_by_the_registry(family, name)
 
 
 @STACKED_EXPERTS
-@pytest.mark.parametrize(
-    "family", ["olmoe", "deepseek_v3"]
-)  # a norm over all heads, latent attention
+@pytest.mark.parametrize("family", ["olmoe", "deepseek_v3"])
 def test_layouts_tp_native_learned_are_not_refused(family):
     _check(_meta(family))
 
