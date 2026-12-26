@@ -195,6 +195,7 @@ from ..kernels import (
 from ..kernels.bnb_override import install_bnb_nf4_override as _install_bnb_nf4_override
 from ..kernels.rocm_patch_conv import install_patch_conv_matmul
 from ..kernels.rope_embedding import register_split_model
+from ..kernels.utils import invalidate_lora_casts
 from ._compute_device import compute_device
 from ._cache_kwarg import get_cache_kwarg
 from ..utils.per_layer_config import kv_heads_and_head_dim
@@ -8033,6 +8034,7 @@ class FastBaseModel:
         from ..kernels.dequant_cache import clear_dequant_cache
 
         clear_dequant_cache()
+        invalidate_lora_casts()
         from ..kernels.nf4_generic_decode import install_lora_decode
         from ..kernels.radeon_generic_decode import install_radeon_lora_decode
 

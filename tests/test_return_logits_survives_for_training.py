@@ -119,6 +119,7 @@ def _fast_base_model():
         "_pipeline_keeps_replica": lambda model: False,
         "enable_fp8_lora_for_training": lambda model: [],
         "restore_fp8_lora_for_inference": lambda model, **kwargs: None,
+        "invalidate_lora_casts": lambda: None,
         "_decode_graphs": types.SimpleNamespace(release_for_training = lambda model: None),
         "demote_for_training": lambda model: (0, 0),
     }
