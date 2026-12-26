@@ -1990,6 +1990,45 @@ def test_grpo_after_sft_goes_back_to_the_cautious_rule(monkeypatch, fake, capsys
     assert _first_step(_trainer(model)) == 1
 
 
+@pytest.mark.parametrize("room", ["plenty", "tight"])
+def test_fastmodel_layers_stay_packed_while_a_trainer_generates(monkeypatch, fake, room, capsys):
+    from unsloth.models import _utils
+
+    model, base = _tight(monkeypatch)
+    if room == "plenty":
+        _auto(monkeypatch, (12, 0), 1 << 40, total = 32 << 30)
+    before = base.dequantize_weight(torch.float32).clone()
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: set())
+    marked = {id(base)}
+    monkeypatch.setattr(gp, "_marked_gguf_bases", lambda model: marked)
+
+    def step(name):
+        trainer = _trainer(model, name)
+        gp.settle_gguf_int8_rollouts(
+            model,
+            any(c.__name__.endswith(_utils._MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__),
+        )
+        _first_step(trainer)
+        gp.drop_gguf_int8_codes(model)
+        gp.prepare_gguf_int8(model)
+        return "_unsloth_gguf_int8_codes" in base.__dict__
+
+    assert gp.prepare_gguf_int8(model) == (room == "plenty")
+    assert [step(n) for n in ("GRPOTrainer", "SFTTrainer", "RLOOTrainer", "DPOTrainer")] == [
+        False,
+        True,
+        False,
+        True,
+    ]
+    out = capsys.readouterr().out
+    assert out.count("writes its answers inside the step") == (2 if room == "plenty" else 1)
+    assert "would train faster" not in out
+    assert torch.equal(base.dequantize_weight(torch.float32), before)
+    marked.clear()
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(base)})
+    assert step("GRPOTrainer") == (room == "plenty")
+
+
 @pytest.mark.parametrize("mode", ["auto", "1", "GRPOTrainer"])
 def test_an_oom_step_goes_back_to_the_packed_blocks(monkeypatch, fake, mode, capsys):
     from unsloth.models import _utils
