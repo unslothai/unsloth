@@ -135,6 +135,12 @@ def host_device() -> str:
     return accelerator if accelerator in ("cuda", "vulkan", "rocm") else "cpu"
 
 
+def h3_target(target: Any) -> Any:
+    """Without PyTorch its answer is always the processor; MiniMax-H3 renders on the card the engine can use."""
+    device = host_device() if torch_absent() else "cpu"
+    return replace(target, device = device, backend = device) if device in ("cuda", "mps") else target
+
+
 def takes_gpu_pick() -> bool:
     return torch_absent() and host_device() in ("cuda", "rocm")
 

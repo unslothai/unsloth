@@ -10428,7 +10428,7 @@ class VideoBackend:
 
         if cancel_event.is_set():
             raise RuntimeError(VIDEO_CANCELLED_MSG)
-        target = self._device_target(gpu_ordinal)
+        target = video_sd_cpp.h3_target(self._device_target(gpu_ordinal))
         allow_install = _install_allowed() and not local_files_only
         # Failures are read back per card, as recorded, so one card's failure does not divert another.
         selected_card = selected_card_identity(gpu_ordinal)

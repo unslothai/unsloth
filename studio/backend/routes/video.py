@@ -568,7 +568,9 @@ async def load_video_model_gated(
         device = await asyncio.to_thread(
             lambda: video_sd_cpp.host_device()
             if video_sd_cpp.runs_natively(fam, kind)
-            else resolve_diffusion_device_target().device
+            else (video_sd_cpp.h3_target if is_h3_native(fam, kind) else lambda target: target)(
+                resolve_diffusion_device_target()
+            ).device
         )
 
         def _start_load():
