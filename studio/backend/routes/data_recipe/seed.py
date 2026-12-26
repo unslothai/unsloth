@@ -25,6 +25,7 @@ from anyio import CancelScope, CapacityLimiter, Lock as _AnyioLock, to_thread
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File as FastAPIFile, Form
 
 from auth.authentication import allow_ambient_hf_token
+from core.data_recipe import packages
 from core.data_recipe.jsonable import to_preview_jsonable
 from hub.services.datasets.local_options import (
     _sharded_splits,
@@ -68,10 +69,12 @@ _CHUNKING: Any = None
 def _chunking() -> Any:
     global _CHUNKING
     if _CHUNKING is None:
+        final = packages.installed()
         try:
             from data_designer_unstructured_seed import chunking
         except ImportError:
-            _CHUNKING = False
+            if final:
+                _CHUNKING = False
         else:
             _CHUNKING = chunking
     return _CHUNKING or None
@@ -1569,6 +1572,7 @@ def inspect_seed_upload(payload: SeedInspectUploadRequest) -> SeedInspectRespons
         _validate_safe_id(payload.block_id, "block_id")
         for fid in payload.file_ids:
             _validate_safe_id(fid, "file_id")
+        packages.require()
         preview_rows, total_rows = _read_preview_rows_from_multi_files(
             block_id = payload.block_id,
             file_ids = payload.file_ids,
@@ -1603,6 +1607,7 @@ def inspect_seed_upload(payload: SeedInspectUploadRequest) -> SeedInspectRespons
                 status_code = 400,
                 detail = f"unsupported file type: {ext}. allowed: {allowed}",
             )
+        packages.require()
     else:
         if ext not in LOCAL_UPLOAD_EXTS:
             allowed = ", ".join(sorted(LOCAL_UPLOAD_EXTS))
