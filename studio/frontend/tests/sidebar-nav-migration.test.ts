@@ -189,3 +189,27 @@ test("Appearance joins the account menu once, then a hidden one stays hidden", a
   assert.equal(visible(migrateAppearanceMenuDefault(hidden, version - 1, version)), true);
   assert.equal(visible(migrateAppearanceMenuDefault(hidden, version, version)), false);
 });
+
+const V9_LAYOUT = sanitizeCustomization({
+  sidebarNav: ["hub", "projects", "library", "images", "video", "audio", "train", "recipes", "export", "api"].map((id) => ({
+    id,
+    pinned: ["hub", "projects", "library", "images", "train"].includes(id),
+  })),
+}).sidebarNav;
+
+test("an untouched sidebar takes the new More order, and keeps a choice made for Projects", () => {
+  for (const auto of [["projects"], []]) {
+    const stored = sanitizeCustomization({ sidebarNav: V9_LAYOUT, sidebarNavAuto: auto });
+    const migrated = migrateShippedSidebarNavDefault(stored, 9, 10);
+    assert.deepEqual(migrated.sidebarNav, DEFAULT_CUSTOMIZATION.sidebarNav);
+    assert.deepEqual(migrated.sidebarNavAuto, auto);
+  }
+});
+
+test("an arranged sidebar keeps every row it had", () => {
+  const arranged = V9_LAYOUT.map((item) => (item.id === "video" ? { ...item, pinned: true } : item));
+  const stored = sanitizeCustomization({ sidebarNav: arranged, sidebarNavAuto: ["projects"] });
+  const migrated = migrateShippedSidebarNavDefault(stored, 9, 10);
+  assert.deepEqual(migrated.sidebarNav, arranged);
+  assert.deepEqual(migrated.sidebarNavAuto, ["projects"]);
+});

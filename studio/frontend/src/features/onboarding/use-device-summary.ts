@@ -3,11 +3,14 @@
 
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
 import { authFetch } from "@/features/auth";
+import { useInferenceGpuInfo } from "@/hooks/use-gpu-info";
 import {
   refreshHardwareInfo,
   useHardwareInfo,
 } from "@/hooks/use-hardware-info";
+import { systemUrl } from "@/hooks/use-system";
 import { useEffect, useState } from "react";
+import { onboardingAccelerator } from "./lib/accelerator";
 import { videoAvailable } from "./lib/pages";
 
 export type DeviceSummary =
@@ -28,7 +31,7 @@ export type DeviceSummary =
 
 async function readRamGb(): Promise<number | null> {
   try {
-    const res = await authFetch("/api/system");
+    const res = await authFetch(systemUrl(false));
     if (!res.ok) return null;
     const data = (await res.json()) as { memory?: Record<string, unknown> };
     const total = data.memory?.total_gb;
@@ -41,9 +44,10 @@ async function readRamGb(): Promise<number | null> {
 const DETECT_POLL_MS = 1500;
 const DETECT_TIMEOUT_MS = 60_000;
 
-// Reactive, not a snapshot: on a first run the verdict is still a guess when the dialog mounts.
+// Reactive: on first run the verdict is still a guess at mount.
 export function useDeviceSummary(): DeviceSummary {
   const hardware = useHardwareInfo();
+  const inference = useInferenceGpuInfo();
   const unknown = usePlatformStore((s) => s.capabilitiesUnknown());
   const appleSilicon = usePlatformStore((s) => s.appleSilicon);
   const chatOnly = usePlatformStore((s) => s.isChatOnly());
@@ -81,13 +85,9 @@ export function useDeviceSummary(): DeviceSummary {
 
   if (failed) return { status: "error" };
   if (unknown || !hardware.loaded) return { status: "checking" };
-  const primary = hardware.gpus[0];
   return {
     status: "ready",
-    gpuName: hardware.gpuName ?? primary?.name ?? null,
-    gpuCount: hardware.gpus.length,
-    vramGb: hardware.vramTotalGb ?? primary?.vramTotalGb ?? null,
-    unifiedMemory: appleSilicon || primary?.unifiedMemory === true,
+    ...onboardingAccelerator(hardware, inference, appleSilicon),
     appleSilicon,
     ramGb,
     train: !trainUnavailable,

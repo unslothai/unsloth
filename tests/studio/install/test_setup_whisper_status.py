@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Contract checks for actionable whisper prebuilt setup outcomes."""
 
 from pathlib import Path
 

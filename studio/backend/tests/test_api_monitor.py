@@ -16,7 +16,6 @@ import routes.inference as inference_route
 
 
 def _start(monitor, **overrides):
-    """Begin a monitored request, defaulting the fields a test does not vary."""
     return monitor.start(
         **{
             "endpoint": "/v1/chat/completions",
@@ -82,7 +81,6 @@ def test_partial_terminal_api_usage_is_emitted_once(terminal, status):
 
 def test_terminal_callback_runs_outside_monitor_lock():
     lock_was_free = []
-    monitor = ApiMonitor()
 
     def callback(_receipt):
         acquired = monitor._lock.acquire(blocking = False)
@@ -91,7 +89,7 @@ def test_terminal_callback_runs_outside_monitor_lock():
             monitor._lock.release()
         assert monitor.snapshot()
 
-    monitor.set_terminal_callback(callback)
+    monitor = ApiMonitor(terminal_callback = callback)
     entry_id = _start(
         monitor,
         endpoint = "/v1/messages",
@@ -195,7 +193,7 @@ def test_non_external_and_non_request_rows_never_emit_usage_receipts():
 
 
 def _get_monitor(monkeypatch, *, enabled: bool):
-    """Swaps in a fresh monitor, since snapshot() ignores _enabled and a shared one leaks earlier rows."""
+    """A fresh monitor: snapshot() ignores _enabled, and a shared one leaks earlier rows."""
     monkeypatch.setattr(inference_route, "api_monitor", ApiMonitor(enabled = enabled))
     app = FastAPI()
     app.include_router(inference_route.studio_router)
@@ -253,6 +251,24 @@ def test_anthropic_monitor_counts_cache_reads_and_creation_in_context(monkeypatc
     assert row["cached_prompt_tokens"] == 4130
     assert row["total_tokens"] == 4370
     assert row["context_usage"] == 4370 / 16_384
+
+
+@pytest.mark.parametrize("prefix", ["prompt", "input"])
+@pytest.mark.parametrize(
+    "cached, expected", [(0, 0), (70, 70), (101, None), (-1, None), (True, None)]
+)
+def test_cache_hits_are_part_of_openai_input(monkeypatch, prefix, cached, expected):
+    monitor = ApiMonitor()
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
+    entry_id = _start(monitor)
+    inference_route._monitor_usage(
+        entry_id,
+        {f"{prefix}_tokens": 100, f"{prefix}_tokens_details": {"cached_tokens": cached}},
+    )
+    inference_route._monitor_usage(entry_id, {"output_tokens": 5})
+    row = monitor.get(entry_id)
+    assert row["prompt_tokens"] == 100 and row["total_tokens"] == 105
+    assert row["cached_prompt_tokens"] == expected
 
 
 def test_api_monitor_summary_omits_full_prompt_and_reply():
@@ -409,8 +425,7 @@ def test_api_monitor_append_reply_exact_cap_then_more_marks_truncated():
 
 
 def test_clear_keeps_the_callers_own_request_that_is_still_running():
-    """Clear keeps an in-flight request, since dropping it zeroes the active count and the later
-    finish then has no entry to land on."""
+    """Dropping an in-flight row zeroes the active count; its finish would then land nowhere."""
     monitor = ApiMonitor(max_entries = 4)
     done = _start(monitor, prompt = "finished", subject = "alice")
     monitor.finish(done)
@@ -579,7 +594,7 @@ def test_request_rows_report_kind_request():
 
 
 def test_clear_hides_shared_lifecycle_rows_for_that_caller_only():
-    """Clear hides shared lifecycle rows for that caller only; deleting them would erase others' history."""
+    """Hide shared rows rather than delete them: deleting would erase others' history."""
     monitor = ApiMonitor(max_entries = 10)
     mine = _start(monitor, model = "org/A", prompt = "user: hi", subject = "alice")
     monitor.finish(mine)
@@ -597,7 +612,6 @@ def test_clear_hides_shared_lifecycle_rows_for_that_caller_only():
 
 
 def test_clear_leaves_a_running_shared_row_visible():
-    """A load still running is live state, so clearing the log must not hide its row."""
     monitor = ApiMonitor(max_entries = 10)
     running = monitor.record_lifecycle(event = "load", model = "org/A", running = True)
     monitor.clear(subject = "alice")
@@ -605,7 +619,6 @@ def test_clear_leaves_a_running_shared_row_visible():
 
 
 def test_hidden_shared_ids_do_not_outlive_their_entries():
-    """The hidden set names only rows that exist, so it stays bounded by the ring buffer."""
     monitor = ApiMonitor(max_entries = 2)
     monitor.record_lifecycle(event = "unload", model = "org/A")
     monitor.clear(subject = "alice")
@@ -639,7 +652,6 @@ def test_an_api_triggered_lifecycle_row_carries_the_attribution():
 
 
 def test_an_api_lifecycle_row_pops_the_overlay_only_for_its_own_caller():
-    """The row is shared, but via_api_key only opens the overlay for the caller that made the request."""
     monitor = ApiMonitor(max_entries = 5)
 
     row = monitor.record_lifecycle(
@@ -662,9 +674,6 @@ def test_an_api_lifecycle_row_pops_the_overlay_only_for_its_own_caller():
 
 
 def test_clearing_hides_a_shared_row_this_caller_owns_rather_than_deleting_it():
-    """An API-key load now owns its shared row. A subject-scoped clear drops that
-    subject's rows, so without this the owner's Clear would delete a row every
-    other caller can still see and wipe it out of their history too."""
     monitor = ApiMonitor(max_entries = 10)
     row = monitor.record_lifecycle(
         event = "unload", model = "org/Repo-GGUF", via_api_key = True, subject = "alice"
@@ -687,7 +696,7 @@ def test_sse_done_detection_accepts_both_spacings():
 
 
 def test_sse_done_detection_is_independent_of_the_monitor():
-    """The proxy sets sent_done from the line itself, so a logging flag cannot add a second [DONE]."""
+    """Done detection reads only the line, so the monitor can be None."""
     line = "data: [DONE]"
     assert inference_route._monitor_openai_sse_line(None, line) is None
     assert inference_route._is_openai_sse_done(line) is True
@@ -710,7 +719,6 @@ def test_monitor_route_reports_disabled(monkeypatch):
 
 
 def test_monitor_route_disabled_still_hides_recorded_rows(monkeypatch):
-    """A disabled monitor records nothing and the route hides already-recorded rows too."""
     monkeypatch.setattr(inference_route, "api_monitor", ApiMonitor(enabled = False))
     _start(inference_route.api_monitor, subject = "test-user")
     app = FastAPI()
@@ -883,7 +891,7 @@ def test_parked_tool_resume_counts_as_queued():
 
 
 def test_free_never_reports_a_slot_admission_would_refuse():
-    """free must match _can_admit_locked, since a resume ticket holds a slot back from new arrivals."""
+    """free must match _can_admit_locked: a resume ticket holds a slot back."""
     from core.inference.llama_admission import LlamaAdmissionQueue
     for capacity, held, tickets in itertools.product(range(1, 5), range(0, 5), range(0, 3)):
         if held > capacity:
@@ -905,7 +913,6 @@ def test_free_never_reports_a_slot_admission_would_refuse():
 
 
 def test_queue_panel_never_shows_a_free_slot_next_to_a_resume(monkeypatch):
-    """The panel derives free from the snapshot, so it inherits that invariant."""
     from types import SimpleNamespace
 
     import routes.inference as inf
@@ -930,7 +937,7 @@ def test_queue_panel_never_shows_a_free_slot_next_to_a_resume(monkeypatch):
 
 
 def test_set_perf_survives_an_out_of_range_engine_number():
-    """float() of a huge int raises OverflowError, which a ValueError handler misses, inside a stream."""
+    """float() of a huge int raises OverflowError, which a ValueError handler misses."""
     monitor = ApiMonitor(max_entries = 3)
     entry_id = _start(monitor, model = "local-model", prompt = "user: hello")
     huge = int("9" * 400)
@@ -968,7 +975,7 @@ def test_monitor_chunk_never_raises_on_a_malformed_upstream_chunk(monkeypatch, c
 
 
 def test_direct_llama_counter_is_started_last_before_its_guarding_try():
-    """started() must come last before the try, since anything raised between them leaks a busy slot."""
+    """started() must directly precede the try: anything raised between leaks a busy slot."""
     import ast
     import inspect
     import textwrap
@@ -1005,7 +1012,6 @@ def _llama_slot_readout(
     is_audio = False,
     slots = 4,
 ):
-    """Point the slot readout at a loaded llama-server with ``slots`` free slots."""
     from types import SimpleNamespace
 
     import routes.inference as inf
@@ -1029,7 +1035,6 @@ def _llama_slot_readout(
 
 
 def test_queue_state_counts_rag_vision_captioning(monkeypatch):
-    """RAG captioning reaches llama-server with no lease, so the panel must count it directly."""
     import routes.inference as inf
     from core.rag import captioner
 
@@ -1058,8 +1063,7 @@ def test_queue_state_counts_rag_vision_captioning(monkeypatch):
 
 @pytest.mark.parametrize("fails", [False, True])
 def test_rag_vision_call_balances_the_direct_counter(monkeypatch, fails):
-    """Both outcomes must return the active count to zero, since a failed vision call is swallowed
-    as non-fatal and a leak would pin the panel at busy for the whole session."""
+    """Failures are swallowed as non-fatal, so a leak would pin the panel busy."""
     import routes.inference as inf
     from core.rag import captioner
 
@@ -1086,7 +1090,6 @@ def test_rag_vision_call_balances_the_direct_counter(monkeypatch, fails):
 
 
 def _run_gguf_tts(monkeypatch, backend, generate):
-    """Drive POST /audio/generate onto the GGUF (llama-server) branch."""
     import asyncio
 
     import routes.inference as inf
@@ -1107,7 +1110,6 @@ def _run_gguf_tts(monkeypatch, backend, generate):
 
 
 def test_queue_state_counts_gguf_tts(monkeypatch):
-    """GGUF TTS holds a llama-server slot for the whole request without a lease."""
     import routes.inference as inf
 
     backend = _llama_slot_readout(monkeypatch, is_audio = True)
@@ -1124,7 +1126,7 @@ def test_queue_state_counts_gguf_tts(monkeypatch):
 
 @pytest.mark.parametrize("outcome", ["completed", "raised", "disconnected"])
 def test_gguf_tts_balances_the_direct_counter(monkeypatch, outcome):
-    """Every exit from the TTS branch gives the slot back; the counter has no reset hook."""
+    """The counter has no reset hook, so every exit path must release the slot."""
     from fastapi import HTTPException
 
     import routes.inference as inf
@@ -1418,7 +1420,7 @@ def test_direct_busy_reads_the_live_counter(monkeypatch):
 
 
 def test_the_decode_span_comes_only_from_engine_timings(monkeypatch):
-    """duration_ms carries the queue wait, which read a 50 tok/s model as 5. decode_ms must not."""
+    """decode_ms must not come from duration_ms, which includes the queue wait."""
     monitor = ApiMonitor(max_entries = 3)
     monkeypatch.setattr(inference_route, "api_monitor", monitor)
     entry_id = _start(monitor, model = "local-model", prompt = "user: hello")
@@ -1766,7 +1768,6 @@ def test_mistral_thinking_part_starts_token_generation(monkeypatch):
 
 
 def test_remove_drops_one_own_row_and_keeps_others_and_running():
-    """Per-row delete follows clear's scoping: own finished rows go, running and foreign rows stay."""
     monitor = ApiMonitor(max_entries = 10)
     first = _start(monitor, prompt = "one", subject = "alice")
     monitor.finish(first)

@@ -83,28 +83,18 @@ SRC_DIR="$(dirname "$SRC")"
 SRC_INSTALL="$STUDIO_HOME/src"
 [ -e "$SRC_INSTALL" ] || SRC_INSTALL="$SRC"
 
-# From /: `python -` and `python -c` put the caller's cwd first on sys.path (python -m pip
-# drops it itself), so a checkout there with its own unsloth.egg-info would answer for
-# the venv's installed distribution.
 version_of() { (cd / && "$PY" -c "from importlib.metadata import version; print(version('unsloth'))") 2>/dev/null || echo "unknown"; }
 
 log() { echo "[studio-update] $*"; }
 
-# Package record and dependency snapshot of the install being replaced, kept beside the
-# tree from the first pip call until the commit, so a killed run can be finished later.
 KEEP_ROLLBACK="$SRC_DIR/.src-update.rollback"
 KEEP_FREEZE="$SRC_DIR/.src-update.freeze"
 
-# Puts recorded packages back: the snapshot as pinned, the packages by force (pip takes
-# a same-version editable tree as already satisfied), what the update added taken out.
-# Returns 1 when pip could not do all of it.
 reinstall_recorded() {
     local rollback="$1" freeze="$2" ok=0 _absent _added _now
     if [ -n "$freeze" ] && [ -s "$freeze" ]; then
         "$PY" -m pip install --no-deps -r "$freeze" >/dev/null \
             || { log "CRITICAL: pip could not put the previous dependency set back; re-run with --with-deps once the cause is fixed"; ok=1; }
-        # -r reinstalls what was there; what the update pulled in on top is taken out too.
-        # A failed listing is a failed restore: with an empty list nothing would be removed.
         if _now="$("$PY" -m pip freeze --exclude-editable 2>/dev/null)"; then
             _added="$(printf '%s\n' "$_now" | sed -E 's/[=<>!~ @].*//' | sort -u \
                 | comm -23 - <(sed -E 's/[=<>!~ @].*//' "$freeze" | sort -u) | tr '\n' ' ')"
@@ -131,9 +121,6 @@ reinstall_recorded() {
     return "$ok"
 }
 
-# Sets SUPCTL and _st: 0 when supervisord runs studio, 3 when it manages a program that
-# is not running (STOPPED, EXITED, FATAL: what a failed earlier update leaves behind),
-# 4 when nothing here manages it.
 find_supctl() {
     SUPCTL="$(command -v supervisorctl || true)"
     [ -n "$SUPCTL" ] || SUPCTL="/opt/unsloth-venv/bin/supervisorctl"
@@ -144,9 +131,6 @@ find_supctl() {
 log "Unsloth Studio venv: $PY"
 log "before: unsloth $(version_of)"
 
-# One updater at a time: two would take each other's trees for leftovers. Held on an
-# open fd, so the kernel drops it however the run ends; the name matches the linker's
-# scratch pattern so it is never linked into the home.
 LOCK="$SRC_DIR/.src-update.lock"
 command -v flock >/dev/null 2>&1 || { echo "unsloth-studio-update: flock (util-linux) is missing; refusing to run unlocked." >&2; exit 1; }
 exec 9>>"$LOCK" || { echo "unsloth-studio-update: cannot open $LOCK" >&2; exit 1; }
@@ -155,8 +139,6 @@ if ! flock -n 9; then
     exit 1
 fi
 
-# Leftovers of a killed run: with the kept record, restore the previous tree and
-# packages; without it, previous trees are scratch. No src means restore either way.
 shopt -s nullglob
 _prev=("$SRC_DIR"/.src-prev.*)
 if [ "${#_prev[@]}" = "1" ] && [ -d "${_prev[0]}" ]; then
@@ -179,8 +161,6 @@ if [ -s "$KEEP_ROLLBACK" ]; then
         rm -f "$KEEP_ROLLBACK" "$KEEP_FREEZE"
         log "the previous packages are back"
         _recovered=1
-        # The service may still be running the unverified code, or be FATAL from the
-        # interrupted restart: put it on the restored install before anything else.
         if [ "$RESTART" = "1" ]; then
             find_supctl
             if [ "$_st" = "0" ] || [ "$_st" = "3" ]; then
@@ -208,9 +188,6 @@ if [ -d "$SRC" ]; then
     done
 fi
 shopt -u nullglob
-# --recover: the container start (studio_home.sh) runs the recovery above before
-# supervisord starts Studio, so a kill that no trap could answer never boots the
-# unverified tree; nothing else is done.
 if [ "$RECOVER_ONLY" = "1" ]; then
     DONE=1
     if [ "${_recovered:-0}" = "1" ]; then log "recovery done"; else log "nothing to recover"; fi
@@ -230,8 +207,6 @@ update_llama_cpp() {
     fi
 }
 
-# The tree must import AND have studio/frontend/dist: without it `unsloth studio` exits
-# and supervisord parks it FATAL. From /, so a `studio` dir in the cwd cannot answer.
 studio_tree_ok() {
     (cd / && "$PY" -) <<'PY'
 import os, sys
@@ -258,12 +233,8 @@ ROLLBACK=""
 FREEZE=""
 CONSTRAINTS=""
 RESTORE_FAILED=0
-# Returns 1 when the previous install is not fully back; the kept record then stays
-# for the next run to finish from.
 restore() {
     log "restoring the previous install"
-    # a restore runs to completion: a signal now would leave a half-restored install,
-    # and the exit trap must not run it a second time
     trap '' INT TERM
     INSTALLING=0
     if [ "$SWAPPED" = "1" ] && [ -d "$PREV_SRC" ]; then
@@ -280,7 +251,6 @@ restore() {
     rm -f "$KEEP_ROLLBACK" "$KEEP_FREEZE"
     return 0
 }
-# A failed install ends here: exit 1, saying how far the restore got.
 fail_after_restore() {
     if restore; then
         echo "unsloth-studio-update: $1; the previous install is back in place." >&2
@@ -289,23 +259,15 @@ fail_after_restore() {
     fi
     exit 1
 }
-# Kept from the moment pip can change the venv until commit_update or a finished restore.
 keep_record() {
     cp -- "$ROLLBACK" "$KEEP_ROLLBACK"
     if [ -n "$FREEZE" ] && [ -s "$FREEZE" ]; then cp -- "$FREEZE" "$KEEP_FREEZE"; else rm -f "$KEEP_FREEZE"; fi
 }
-# Runs on every exit. An interrupt (Ctrl-C, or a TERM) after the swap started would
-# otherwise leave the half-installed tree in place and the previous one beside it.
 cleanup() {
-    # a second signal while the cleanup itself restores must not cut it short
     trap '' INT TERM
-    # a release-path pip that was interrupted can have replaced the packages half-way:
-    # the recorded previous pins go back the same as after a swap
     if [ "$DONE" != "1" ] && { [ "$SWAPPED" = "1" ] || [ "$INSTALLING" = "1" ]; }; then
         log "interrupted after the install started; putting the previous install back"
         restore || log "the previous install is not fully back; the next run finishes the restore first"
-        # a service this run already restarted is running the unverified code over
-        # the restored files: put it on the restored install too, as back_out does
         if [ "$RESTARTED" = "1" ]; then
             if { "$SUPCTL" restart studio >/dev/null 2>&1 || "$SUPCTL" start studio >/dev/null 2>&1; } \
                 && "$SUPCTL" status studio >/dev/null 2>&1; then
@@ -319,17 +281,12 @@ cleanup() {
     [ -n "$ROLLBACK" ] && rm -f "$ROLLBACK"
     [ -n "$FREEZE" ] && rm -f "$FREEZE"
     [ -n "$CONSTRAINTS" ] && rm -f "$CONSTRAINTS"
-    # the lock file stays: unlinking it would let a run that opened this inode lock it
-    # after we exit while a later run locks a fresh file at the same path
     return 0
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# How each package is installed now (editable tree, commit or release), so a failed
-# update can put it back exactly; a --packages target not installed yet is noted so a
-# restore can take it out again.
 ROLLBACK="$(mktemp)"
 _names="unsloth unsloth_zoo"
 for _p in $PACKAGES; do _names="$_names ${_p%%[<>=!~\[@ ]*}"; done
@@ -360,9 +317,6 @@ for name in dict.fromkeys(sys.argv[2:]):
 open(sys.argv[1], "w").write("\n".join(out) + "\n")
 PY
 
-# --with-deps moves dependencies too, so snapshot them for the restore (editable trees
-# are in ROLLBACK). The torch/CUDA stack is pinned as constraints: the image links the
-# venv's nvidia libraries into the base venv, and a re-resolved torch would overwrite them.
 if [ -z "$NO_DEPS" ]; then
     FREEZE="$(mktemp)"
     if ! "$PY" -m pip freeze --exclude-editable > "$FREEZE" 2>/dev/null; then
@@ -377,9 +331,6 @@ if [ -z "$NO_DEPS" ] && [ -s "$CONSTRAINTS" ]; then
     DEP_ARGS=(-c "$CONSTRAINTS")
 fi
 
-# --ref installs the same shape the image was built with: an editable source tree whose
-# frontend is built here with the bundled Node. A plain `pip install git+...` has no
-# studio/frontend/dist (only release wheels ship one) and no oxc-validator runtime.
 NPM_REGISTRY_ARGS=()
 [ -n "${UNSLOTH_NPM_REGISTRY:-}" ] && NPM_REGISTRY_ARGS=(--registry "$UNSLOTH_NPM_REGISTRY")
 build_source_tree() {
@@ -387,17 +338,14 @@ build_source_tree() {
     if [ -x "$STUDIO_HOME/node/bin/npm" ]; then
         npm_bin="$STUDIO_HOME/node/bin/npm"
     else
-        # the installer uses the system Node when it is new enough and installs none of its own
         npm_bin="$(command -v npm || true)"
     fi
     [ -n "$npm_bin" ] || { log "ERROR: no npm (neither $STUDIO_HOME/node/bin/npm nor one on PATH); cannot build the frontend for --ref"; return 1; }
-    # errexit is ignored inside a `( ... ) || return` list, so each step fails explicitly
     (
         export PATH="$(dirname "$npm_bin"):$PATH"
         cd "$tree/studio/frontend" || exit 1
         log "installing frontend dependencies"
         if [ -f package-lock.json ]; then
-            # the lockfile is the build's contract (.npmrc: `npm ci`, never `npm install`)
             npm ci --no-fund --no-audit --loglevel=error ${NPM_REGISTRY_ARGS[@]+"${NPM_REGISTRY_ARGS[@]}"} \
                 || { log "ERROR: npm ci failed (lockfile drift or the registry; UNSLOTH_NPM_REGISTRY=<url> for a mirror)"; exit 1; }
         else
@@ -410,7 +358,6 @@ build_source_tree() {
         if [ -f "$oxc/package.json" ]; then
             cd "$oxc" || exit 1
             log "installing the oxc validator runtime"
-            # the same lockfile rule as the frontend
             if [ -f package-lock.json ]; then
                 npm ci --no-fund --no-audit --loglevel=error ${NPM_REGISTRY_ARGS[@]+"${NPM_REGISTRY_ARGS[@]}"} \
                     || { log "ERROR: npm ci failed for the oxc validator (lockfile drift or the registry)"; exit 1; }
@@ -424,12 +371,8 @@ build_source_tree() {
 }
 
 if [ -n "$REF" ]; then
-    # unsloth-zoo does NOT track unsloth's tags
     _zoo_ref="$ZOO_REF"
     if [ -z "$_zoo_ref" ]; then
-        # git documents status 2 for "reached the remote, no matching ref"; any other
-        # non-zero means the lookup never happened, and falling through to main pairs
-        # the requested unsloth revision with an unrelated zoo one across a private API
         _ls_rc=0
         git ls-remote --exit-code https://github.com/unslothai/unsloth-zoo.git \
             "$REF" >/dev/null 2>&1 || _ls_rc=$?
@@ -449,7 +392,6 @@ if [ -n "$REF" ]; then
         exit 1
     fi
     log "installing from git: unsloth @${REF}, unsloth-zoo @${_zoo_ref}"
-    # a sibling of the real src, so the swap below is a same-filesystem rename
     STAGE="$(mktemp -d "$SRC_DIR/.src-update.XXXXXX")"
     if ! { git -C "$STAGE" init -q \
             && git -C "$STAGE" remote add origin https://github.com/unslothai/unsloth \
@@ -464,10 +406,7 @@ if [ -n "$REF" ]; then
         exit 1
     fi
     update_llama_cpp
-    # a fresh name (mktemp) and -T: an existing directory of the same name would make mv
-    # nest the tree inside it, and restore would then move that wrapper over src
     PREV_SRC="$(mktemp -d "$SRC_DIR/.src-prev.XXXXXX")" && rmdir "$PREV_SRC"
-    # SWAPPED before the first move: a signal between the two moves must still restore
     keep_record
     SWAPPED=1
     mv -T "$SRC" "$PREV_SRC"
@@ -478,7 +417,6 @@ if [ -n "$REF" ]; then
     fi
     STAGE=""
     _spec="$SRC_INSTALL"
-    # with dependencies: the backend's own requirement set is the `studio` extra
     [ -z "$NO_DEPS" ] && _spec="${SRC_INSTALL}[studio]"
     INSTALLING=1
     # shellcheck disable=SC2086
@@ -489,8 +427,6 @@ if [ -n "$REF" ]; then
 else
     _pkgs="$PACKAGES"
     if [ -z "$NO_DEPS" ]; then
-        # a release update with dependencies must bring the backend's requirement set too
-        # whatever qualifies the unsloth spec (extras, a version, a marker) is kept
         _pkgs="$(printf '%s\n' $PACKAGES \
             | sed -E 's/^unsloth\[([^]]*)\]/unsloth[studio,\1]/; t; s/^unsloth([=<>!~;@ ]|$)/unsloth[studio]\1/' \
             | tr '\n' ' ')"
@@ -507,8 +443,6 @@ fi
 
 log "after:  unsloth $(version_of)"
 
-# Restarting into a tree that cannot start kills a Studio that is serving fine and
-# parks supervisord's program in FATAL, so check first and put the old one back.
 if ! studio_tree_ok; then
     if restore && studio_tree_ok; then
         log "the update could not start Unsloth Studio, so the previous install was restored and Unsloth Studio was not restarted."
@@ -518,14 +452,12 @@ if ! studio_tree_ok; then
     log "If a new dependency is missing, re-run with --with-deps."
     exit 1
 fi
-# Move the image's managed Node (never a user's) to the new pin; failure keeps the old Node.
 refresh_managed_node() {
     local node_dir="$STUDIO_HOME/node" installer out
     [ "${UNSLOTH_SKIP_NODE_INSTALL:-0}" = "1" ] && return 0
     [ -f "$node_dir/UNSLOTH_NODE_PREBUILT_INFO.json" ] || return 0
     installer="$( (cd / && "$PY" -c 'import os, studio; print(os.path.join(os.path.dirname(studio.__file__), "install_node_prebuilt.py"))') 2>/dev/null)" || return 0
     [ -f "$installer" ] || return 0
-    # The installer exits 0 when it keeps a usable old Node after a failed download (as setup.sh reads it).
     if out="$( (cd / && "$PY" "$installer" --install-dir "$node_dir") 2>&1)" \
         && ! printf '%s\n' "$out" | grep -Fq "keeping existing isolated Node"; then
         log "managed Node matches the new pin"
@@ -534,23 +466,16 @@ refresh_managed_node() {
     fi
 }
 refresh_managed_node
-# The previous tree stays until the restarted service proves it can serve. The record
-# is unlinked first: a kill before that leaves a full recovery for the next run, after
-# it only scratch. Signals held off, so the exit trap cannot restore over the commit.
 commit_update() {
     trap '' INT TERM
     rm -f "$KEEP_ROLLBACK" "$KEEP_FREEZE"
     DONE=1
     if [ "$SWAPPED" = "1" ]; then
-        # renamed before it is deleted: a kill during the delete must not leave a half
-        # tree that the next run takes for the previous one and puts back
         _gone="$(mktemp -d "$SRC_DIR/.src-update.XXXXXX")" && rmdir "$_gone"
         mv -T "$PREV_SRC" "$_gone" || _gone="$PREV_SRC"
         rm -rf "$_gone"
     fi
 }
-# The restarted service did not come up: put the previous install back and start that,
-# so the container is not left without a Studio.
 back_out() {
     log "ERROR: $1; putting the previous install back"
     local _clean=1
@@ -572,13 +497,9 @@ back_out() {
 if [ "$RESTART" = "1" ]; then
     find_supctl
     if [ "$_st" = "0" ] || [ "$_st" = "3" ]; then
-        # a program that is not running gets `start`: `restart` first stops it, which
-        # supervisorctl reports as an error
         _cmd=restart
         [ "$_st" = "3" ] && _cmd=start
         log "${_cmd}ing the studio service"
-        # from here the service may be on the new code: a signal before commit_update
-        # has to move it back as well as the files (cleanup)
         RESTARTED=1
         if ! "$SUPCTL" "$_cmd" studio; then
             back_out "supervisorctl $_cmd studio failed"
@@ -586,22 +507,15 @@ if [ "$RESTART" = "1" ]; then
         _wait="${UNSLOTH_STUDIO_UPDATE_HEALTH_WAIT:-180}"
         case "$_wait" in ''|*[!0-9]*) log "ignoring UNSLOTH_STUDIO_UPDATE_HEALTH_WAIT='${_wait}' (not a number of seconds); using 180"; _wait=180;; esac
         if [ "$_wait" -eq 0 ]; then
-            # no validation asked for: the restart command succeeded, and that is all
-            # this run knows
             commit_update
             log "health check skipped (UNSLOTH_STUDIO_UPDATE_HEALTH_WAIT=0); the update is committed"
         else
             _deadline=$(( $(date +%s) + _wait ))
             _port="${UNSLOTH_STUDIO_PORT:-8000}"
-            # Both TLS variables set: Studio serves HTTPS on the port (-k: the cert names the host, not 127.0.0.1).
             _scheme=http
             [ -n "${UNSLOTH_STUDIO_SSL_CERTFILE:-}" ] && [ -n "${UNSLOTH_STUDIO_SSL_KEYFILE:-}" ] && _scheme=https
             _up=0
-            # probe before reading the clock: date +%s has whole-second steps, so a
-            # short wait could expire before the first check and roll back a Studio
-            # that was never asked
             while :; do
-                # --noproxy: a container-wide HTTP_PROXY must not answer for the loopback
                 curl -skf -o /dev/null --max-time 3 --noproxy '*' "${_scheme}://127.0.0.1:${_port}/api/health" && { _up=1; break; }
                 [ "$(date +%s)" -lt "$_deadline" ] || break
                 sleep 2
@@ -614,8 +528,6 @@ if [ "$RESTART" = "1" ]; then
             fi
         fi
     else
-        # nothing here can start Studio, so the import and frontend checks above are
-        # the whole validation
         commit_update
         log "supervisor not managing 'studio' here; restart Unsloth Studio yourself"
         log "  (e.g. 'docker restart <container>')"

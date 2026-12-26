@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""vram_fit_context_length only reports fits priced inside the budget, not unmeasured anchors."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -22,7 +20,7 @@ if str(_TESTS_DIR) not in sys.path:
 def _load(module_name: str, file_name: str):
     spec = importlib.util.spec_from_file_location(module_name, _TESTS_DIR / file_name)
     module = importlib.util.module_from_spec(spec)
-    # The matrix module declares dataclasses, which look their module up by name.
+    # The matrix module's dataclasses look their module up in sys.modules.
     sys.modules[module_name] = module
     spec.loader.exec_module(module)
     return module
@@ -52,7 +50,6 @@ def test_a_model_that_fits_publishes_its_fitted_ceiling(
         assert backend.vram_fit_context_length == backend.max_context_length
         assert backend.vram_fit_context_length > _AUTO_OFFLOAD_CTX
     else:
-        # No device and no Metal budget: nothing was fitted, so nothing is claimed.
         assert backend.vram_fit_context_length is None
 
 
@@ -219,7 +216,7 @@ def test_a_user_placement_override_claims_no_fit(tmp_path, monkeypatch, extra_ar
     assert backend.vram_fit_context_length is None
 
 
-# Needs both cards, so a selection or split that leaves one empty strands half the credit.
+# Needs both cards, so a selection or split leaving one empty strands half the credit.
 _TWO_CARD_FRACTION = 0.7
 
 
@@ -279,7 +276,7 @@ def test_a_gpu_ids_pin_ignores_the_device_env_it_clears(tmp_path, monkeypatch):
 
 
 def test_a_one_card_device_pin_under_a_two_card_cap_claims_no_fit(tmp_path, monkeypatch):
-    # The explicit context fits one card, so the selection credits one; the cap pooled two.
+    # The explicit context fits one card, so selection credits one; the cap pooled two.
     backend = _two_card_load(tmp_path, monkeypatch, n_ctx = 2048, extra_args = ("--device", "CUDA0"))
     assert backend.vram_fit_context_length is None
 
@@ -295,8 +292,7 @@ def test_an_auto_discovered_projector_claims_no_fit(tmp_path, monkeypatch):
 
 
 def test_a_metal_fit_is_clamped_to_the_wired_limit(tmp_path, monkeypatch):
-    # The free budget holds native; 128 MiB of wired room past the ~5 GiB of weights
-    # holds about half of it at 1 KiB per token, and a wired limit under the weights none.
+    # 128 MiB of wired room past ~5 GiB weights holds about half of native at 1 KiB per token.
     def load(sub, wired_mib):
         (tmp_path / sub).mkdir()
         return _metal._launch(
@@ -341,7 +337,6 @@ def test_a_tts_codec_drops_the_fit(monkeypatch, cuda):
 
     class _Codecs:
         def load_codec(self, *_a, **_kw):
-            # The field is already gone while the codec allocates.
             seen.append(backend.vram_fit_context_length)
 
     monkeypatch.setattr(LlamaCppBackend, "_codec_mgr", _Codecs())

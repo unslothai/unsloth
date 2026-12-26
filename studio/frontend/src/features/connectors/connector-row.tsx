@@ -15,14 +15,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Login03Icon, MoreHorizontalIcon, Settings01Icon, Wifi02Icon } from "@hugeicons/core-free-icons";
+import { CleanIcon, Login03Icon, MoreHorizontalIcon, Settings01Icon, Wifi02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { AppIcon } from "./connector-layout";
 import type { ConnectorStatus } from "./connector-model";
 
 export function ConnectorRow({
   server, connectorId, status, source, busy, checking, signingIn, onOpen, onSignIn, onCheck,
-  onDelete, onEnabledChange,
+  onDelete, onClearData, onEnabledChange,
 }: {
   server: McpServerConfig;
   connectorId: string | null;
@@ -35,6 +35,7 @@ export function ConnectorRow({
   onSignIn: () => void;
   onCheck: () => void;
   onDelete: () => void;
+  onClearData: () => void;
   onEnabledChange: (enabled: boolean) => void;
 }) {
   const t = useT();
@@ -55,7 +56,7 @@ export function ConnectorRow({
         aria-label={`${t("shell.search.footer.open")} ${server.display_name}`}
         className="flex min-w-0 flex-1 items-center gap-4 rounded-xl py-[calc(15px*var(--ui-space-scale,1))] ps-1.5 text-start focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       >
-        <AppIcon connectorId={connectorId} name={server.display_name} />
+        <AppIcon connectorId={connectorId} name={server.display_name} serverId={server.id} />
         <div className="flex min-w-0 flex-1 flex-col gap-[calc(2px*var(--ui-space-scale,1))]">
           <span className="truncate text-ui-15 leading-ui-20 font-medium" title={server.display_name}>
             {server.display_name}
@@ -82,13 +83,15 @@ export function ConnectorRow({
       {status.action === "check" && (
         <Button
           type="button"
-          size="sm"
+          size="icon-sm"
           variant="outline"
-          className="h-8 px-3 text-xs @max-[430px]:hidden"
+          className="size-8 rounded-full text-muted-foreground hover:text-foreground @max-[430px]:hidden"
           disabled={busy || checking}
           onClick={onCheck}
+          aria-label={`${t("settings.connectors.check")} · ${server.display_name}`}
+          title={t("settings.connectors.check")}
         >
-          {t("settings.connectors.check")}
+          {checking ? <Spinner className="size-4" /> : <HugeiconsIcon icon={Wifi02Icon} className="size-4" />}
         </Button>
       )}
       <Switch
@@ -108,7 +111,11 @@ export function ConnectorRow({
             disabled={busy}
             aria-label={`${t("library.menu.moreActions")} · ${server.display_name}`}
           >
-            {checking ? <Spinner className="size-4" /> : <HugeiconsIcon icon={MoreHorizontalIcon} className="size-5" />}
+            {checking && status.action !== "check" ? (
+              <Spinner className="size-4" />
+            ) : (
+              <HugeiconsIcon icon={MoreHorizontalIcon} className="size-5" />
+            )}
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" sideOffset={4}>
@@ -127,6 +134,10 @@ export function ConnectorRow({
               {t("settings.connectors.check")}
             </DropdownMenuItem>
           )}
+          <DropdownMenuItem onSelect={onClearData}>
+            <HugeiconsIcon icon={CleanIcon} />
+            {t("settings.connectors.clearData")}
+          </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" onSelect={onDelete}>
             <HugeiconsIcon icon={TrashIcon} />

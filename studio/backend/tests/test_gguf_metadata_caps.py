@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A GGUF is the publisher's file: the counts and lengths its header declares must not size what
-Studio builds in memory while reading it."""
-
 import struct
 import tracemalloc
 
@@ -87,7 +84,6 @@ def test_declared_array_length_does_not_size_a_list(tmp_path):
     )
     probe, peak = _read(path)
     assert peak < PEAK_LIMIT, f"reading the header held {peak / 2**20:.0f} MiB"
-    # The read stays aligned past the skipped array.
     assert probe._context_length == 4096
 
 

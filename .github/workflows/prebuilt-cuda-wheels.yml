@@ -16,24 +16,20 @@
 # smoke tests and signs, and leaves everything as artifacts to inspect. Nothing here is reachable
 # from a pull request, because the publish job writes a release under our name.
 #
-# What is signed and how, in the same shape release-desktop.yml and woa-wheelhouse.yml sign their
-# binaries: a `release-signing` environment so the job is gateable, and no key material we own.
-# For a Python wheel the mechanism is Sigstore rather than Authenticode -- a .whl is a zip and has
-# no Authenticode subject interface package, and unlike the win_arm64 wheelhouse there are no PE
-# images inside these to sign individually. Sigstore signs with an ephemeral, GitHub-OIDC-issued
-# certificate, so what a consumer verifies is "this workflow, in this repository, produced this
-# file", which is the claim worth making and needs no long-lived private key to make it.
+# Signed twice, both in the `release-signing` environment. The .pyd inside every Windows wheel gets our Authenticode
+# signature, which is what Smart App Control judges. Every wheel gets a Sigstore signature from an ephemeral,
+# GitHub-OIDC-issued certificate: "this workflow, in this repository, produced this file".
 name: Prebuilt CUDA wheels
 
 on:
   workflow_dispatch:
     inputs:
       torch_versions:
-        description: 'torch versions to build for, comma separated (2.13.0, 2.14.0; 2.10.0, 2.11.0 and 2.12.0: every package on win_amd64, causal-conv1d and mamba-ssm on Linux; 2.15.0: causal-conv1d and mamba-ssm on win_arm64)'
+        description: 'torch versions to build for, comma separated (2.13.0, 2.14.0; 2.10.0, 2.11.0 and 2.12.0: every package on win_amd64, causal-conv1d and mamba-ssm on Linux; 2.15.0: win_arm64)'
         type: string
         default: '2.13.0,2.14.0'
       python_versions:
-        description: 'interpreters, comma separated (3.11, 3.12, 3.13). Each one is a full extra build'
+        description: 'interpreters, comma separated (3.11, 3.12, 3.13; 3.14: flash-attn on win_arm64). Each one is a full extra build, except flash-attn on win_arm64, which compiles its device code once per torch'
         type: string
         default: '3.13'
       packages:
@@ -190,6 +186,16 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ matrix.python }}
+
+      # Same torch path for every interpreter: ccache hashes the c10 header's path, or each one recompiles.
+      - name: Use one path for every interpreter (Windows ARM64)
+        if: matrix.platform == 'win_arm64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m venv 'C:\buildenv'
+          if ($LASTEXITCODE -ne 0) { throw "venv exited $LASTEXITCODE" }
+          'C:\buildenv\Scripts' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
       # From NVIDIA's apt repo, not a third-party action: this compiler builds binaries we sign.
       - name: Install the CUDA ${{ matrix.cuda_tag }} toolkit
@@ -448,14 +454,12 @@ jobs:
         if: matrix.package == 'flash-attn'
         run: python unsloth/.github/scripts/patch_flash_attn_varlen_compat.py src
 
-      # Drop causal-conv1d's and mamba-ssm's -lineinfo (same SASS, half the size), their SASS for
-      # the integrated Arm GPUs on x86 wheels (sm_87 / 110 / 121), and flash-attn's PTX copy of its
-      # newest arch. Asserts on the text it edits, like the mamba patches above.
       - name: Trim the CUDA targets
         env:
           PACKAGE: ${{ matrix.package }}
           CUDA_ARCHS: ${{ matrix.cuda_archs }}
-        run: python unsloth/.github/scripts/patch_cuda_targets.py --package "$PACKAGE" --archs "$CUDA_ARCHS" src/setup.py
+          CUDA_PTX: ${{ matrix.cuda_ptx }}
+        run: python unsloth/.github/scripts/patch_cuda_targets.py --package "$PACKAGE" --archs "$CUDA_ARCHS" --ptx "$CUDA_PTX" src/setup.py
 
       - name: Restore this slice's ccache from earlier runs
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -503,7 +507,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: ccache-${{ matrix.platform }}-${{ matrix.dist }}-torch${{ matrix.torch_mm }}-${{ matrix.python_tag }}-shard${{ matrix.shard }}
+          name: ccache-${{ matrix.platform }}-${{ matrix.dist }}-torch${{ matrix.torch_mm }}-${{ matrix.warm_python_tag }}-shard${{ matrix.shard }}
           path: ccache
           if-no-files-found: warn
           compression-level: 0
@@ -596,6 +600,16 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ matrix.python }}
+
+      # Same torch path for every interpreter: ccache hashes the c10 header's path, or each one recompiles.
+      - name: Use one path for every interpreter (Windows ARM64)
+        if: matrix.platform == 'win_arm64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m venv 'C:\buildenv'
+          if ($LASTEXITCODE -ne 0) { throw "venv exited $LASTEXITCODE" }
+          'C:\buildenv\Scripts' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
       - name: Install the CUDA ${{ matrix.cuda_tag }} toolkit
         if: runner.os == 'Linux'
@@ -849,20 +863,18 @@ jobs:
         if: matrix.package == 'flash-attn'
         run: python unsloth/.github/scripts/patch_flash_attn_varlen_compat.py src
 
-      # Drop causal-conv1d's and mamba-ssm's -lineinfo (same SASS, half the size), their SASS for
-      # the integrated Arm GPUs on x86 wheels (sm_87 / 110 / 121), and flash-attn's PTX copy of its
-      # newest arch. Asserts on the text it edits, like the mamba patches above.
       - name: Trim the CUDA targets
         env:
           PACKAGE: ${{ matrix.package }}
           CUDA_ARCHS: ${{ matrix.cuda_archs }}
-        run: python unsloth/.github/scripts/patch_cuda_targets.py --package "$PACKAGE" --archs "$CUDA_ARCHS" src/setup.py
+          CUDA_PTX: ${{ matrix.cuda_ptx }}
+        run: python unsloth/.github/scripts/patch_cuda_targets.py --package "$PACKAGE" --archs "$CUDA_ARCHS" --ptx "$CUDA_PTX" src/setup.py
 
       - name: Download the warm slices
         if: matrix.shards > 0
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          pattern: ccache-${{ matrix.platform }}-${{ matrix.dist }}-torch${{ matrix.torch_mm }}-${{ matrix.python_tag }}-shard*
+          pattern: ccache-${{ matrix.platform }}-${{ matrix.dist }}-torch${{ matrix.torch_mm }}-${{ matrix.warm_python_tag }}-shard*
           path: ccache-slices
 
       - name: Merge the warm slices into the ccache
@@ -950,15 +962,14 @@ jobs:
           WHEEL_NAME: ${{ matrix.wheel_name }}
         run: python ../unsloth/.github/scripts/prebuilt_wheels.py size-gate --package "$PACKAGE" "dist/${WHEEL_NAME}"
 
-      # The trim above only edits text; this proves the binary. Every target sm_XX has SASS, none
-      # other does, and there is no PTX: a missing cubin would fail at the first kernel launch on
-      # that GPU, which neither a CPU runner nor the single-GPU gpu-smoke job would notice.
+      # The trim only edits text: a missing cubin passes CPU and 1-GPU smoke tests, so check the binary.
       - name: Check the device code targets
         working-directory: src
         env:
           CUDA_ARCHS: ${{ matrix.cuda_archs }}
+          CUDA_PTX: ${{ matrix.cuda_ptx }}
           WHEEL_NAME: ${{ matrix.wheel_name }}
-        run: python ../unsloth/.github/scripts/prebuilt_wheels.py targets-gate --archs "$CUDA_ARCHS" "dist/${WHEEL_NAME}"
+        run: python ../unsloth/.github/scripts/prebuilt_wheels.py targets-gate --archs "$CUDA_ARCHS" --ptx "$CUDA_PTX" "dist/${WHEEL_NAME}"
 
       # The whole reason this release exists, so it is a gate and not a report. A fresh venv with
       # the matching torch, the wheel installed from the file, and the compiled extension
@@ -1235,12 +1246,58 @@ jobs:
           ./gpu-smoke-venv/bin/python -m pip install --quiet --no-deps "dist/${WHEEL_NAME}"
           ./gpu-smoke-venv/bin/python .github/scripts/prebuilt_wheels_forward.py "$PACKAGE"
 
+  sign-windows:
+    name: Sign the Windows libraries
+    needs: [plan, build]
+    # The resolved plan, not the input: an empty input builds Windows wheels too.
+    if: ${{ !cancelled() && needs.build.result == 'success' && contains(needs.plan.outputs.matrix, 'win_') }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    environment: release-signing
+    steps:
+      - name: Harden runner (audit)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/sign-windows-wheels
+            .github/scripts/sign_wheel_binaries.py
+            studio/src-tauri/windows/sign-with-trusted-signing.ps1
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: wheel-win_*
+          merge-multiple: true
+          path: wheels
+
+      - uses: ./.github/actions/sign-windows-wheels
+        with:
+          wheels: wheels
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-account-name: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+          azure-profile-name: ${{ secrets.AZURE_CERTIFICATE_PROFILE_NAME }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: signed-windows-wheels
+          path: wheels/*.whl
+          if-no-files-found: error
+          compression-level: 0
+
   sign:
     name: Sign and attest
-    needs: [plan, build, pure, pure-windows]
+    needs: [plan, build, sign-windows, pure, pure-windows]
     # Extension-free wheel is skipped unless mamba-ssm is built; then both its jobs must pass.
     if: >-
       ${{ !cancelled() && needs.build.result == 'success'
+      && (needs.sign-windows.result == 'success' || !contains(needs.plan.outputs.matrix, 'win_'))
       && (needs.plan.outputs.pure_count == '0'
       || (needs.pure.result == 'success' && needs.pure-windows.result == 'success')) }}
     runs-on: ubuntu-latest
@@ -1271,6 +1328,16 @@ jobs:
           pattern: wheel-*
           merge-multiple: true
           path: wheels
+
+      # Over the unsigned copies of the same name.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        if: ${{ needs.sign-windows.result == 'success' }}
+        with:
+          name: signed-windows-wheels
+          path: wheels
+
+      - name: No unsigned Windows library is left
+        run: python .github/scripts/sign_wheel_binaries.py --check wheels/*.whl
 
       # Assert every planned wheel arrived, so a partial set is never published.
       - name: Every planned wheel arrived

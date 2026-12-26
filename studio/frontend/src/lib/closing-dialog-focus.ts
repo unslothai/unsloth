@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Blur on exit start: a focused element in the fading dialog makes WebKit restyle the whole page
- * (about 2 s at 100 turns); Radix still returns focus to the trigger, so landing is unchanged
- */
+/** Blur: focus in fading dialogs slows WebKit */
 
 type ClosingTarget = {
   getAttribute(name: string): string | null;
@@ -16,7 +13,6 @@ type Focusable = { blur(): void };
 
 const DIALOG = '[role="dialog"], [role="alertdialog"]';
 
-/** True when `target` is a dialog in its closing state that holds `active`, which was then blurred. */
 export function blurInsideClosingDialog(
   target: ClosingTarget | null,
   active: Focusable | null,
@@ -34,7 +30,6 @@ function onAnimationStart(event: Event): void {
   blurInsideClosingDialog(target, active instanceof HTMLElement ? active : null);
 }
 
-/** Idempotent: one capture listener per document. */
 export function watchClosingDialogFocus(doc: Document): void {
   doc.addEventListener("animationstart", onAnimationStart, true);
 }

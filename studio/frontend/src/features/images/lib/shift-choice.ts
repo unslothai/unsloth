@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Shift override (core/inference/diffusion_flow_shift.py): sd3 one shift; flux base/max shift. */
+import { normalizeTypedNumber } from "../../../lib/typed-number.ts";
+
+/** Mirrors diffusion_flow_shift.py. */
 export interface ShiftControl {
   node: "sd3" | "flux";
-  // sd3: the loaded value, null when the model's schedule depends on resolution.
+  // sd3: null when the model's schedule depends on resolution.
   shift?: number | null;
   base_shift?: number;
   max_shift?: number;
@@ -23,13 +25,12 @@ export const SHIFT_MAX = 100;
 function parse(text: string, min: number, exclusiveMin: boolean): number | undefined {
   const trimmed = text.trim();
   if (!trimmed) return undefined;
-  const value = Number(trimmed);
+  const value = Number(normalizeTypedNumber(trimmed));
   if (!Number.isFinite(value) || value > SHIFT_MAX) return undefined;
   if (exclusiveMin ? value <= min : value < min) return undefined;
   return value;
 }
 
-/** Request fields for the typed values; nothing when the model offers no Shift or the boxes are empty/invalid. */
 export function shiftRequestFields(
   control: ShiftControl | null | undefined,
   value: ShiftValue,
@@ -57,7 +58,6 @@ export function withEmbeddingTrigger(prompt: string, trigger: string): string {
   return /[,(]$/.test(trimmed) ? `${trimmed} ${trigger}` : `${trimmed}, ${trigger}`;
 }
 
-/** The Shift boxes a gallery record or imported recipe restores; absent values leave the model's schedule. */
 export function shiftFromRecipe(r: {
   shift?: number | null;
   base_shift?: number | null;
@@ -67,7 +67,6 @@ export function shiftFromRecipe(r: {
   return { shift: text(r.shift), baseShift: text(r.base_shift), maxShift: text(r.max_shift) };
 }
 
-/** Imported Shift values the loaded model cannot take (no Shift control, or the other ComfyUI node's fields). */
 export function shiftNotApplied(
   r: Readonly<Record<string, unknown>>,
   control: ShiftControl | null | undefined,
@@ -77,7 +76,7 @@ export function shiftNotApplied(
   const shift = num(r.shift);
   const base = num(r.base_shift);
   const max = num(r.max_shift);
-  // The request's bounds: shift in (0, SHIFT_MAX], base / max shift in [0, SHIFT_MAX].
+  // Request bounds: shift in (0, SHIFT_MAX], base / max shift in [0, SHIFT_MAX].
   const name = (label: string, v: number, ok: boolean) =>
     out.push(ok ? `${label} ${v}` : `${label} ${v} (out of range)`);
   if (shift !== undefined && !(control?.node === "sd3" && shift > 0 && shift <= SHIFT_MAX))
@@ -89,7 +88,6 @@ export function shiftNotApplied(
   return out;
 }
 
-/** Split imported textual-inversion names by whether an installed embedding (its trigger, any case) matches. */
 export function splitInstalledEmbeddings(
   names: readonly string[],
   triggers: readonly string[],

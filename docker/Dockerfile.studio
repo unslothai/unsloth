@@ -61,12 +61,14 @@ USER root
 # UNSLOTH_ALLOW_CPU=1 only when no GPU is visible, since that one disables the TRL patches. :core never opts in.
 # UV_CACHE_DIR in the app dir: install.sh, setup.sh and Studio default it to $UNSLOTH_STUDIO_HOME/cache/uv,
 # which would fill a volume on the home with wheels; cache/ there stays runtime data.
+# UNSLOTH_DATA_RECIPES_PREFETCH=1 builds the Data Recipes packages in: a container may run offline.
 ENV UNSLOTH_STUDIO_HOME=/opt/unsloth-studio \
     UNSLOTH_STUDIO_APP=/opt/unsloth-studio-app \
     UNSLOTH_STUDIO_DOCUMENTS_HOME=/opt/unsloth-studio/documents \
     UNSLOTH_STUDIO_SKILLS_HOME=/opt/unsloth-studio/skills \
     UV_CACHE_DIR=/opt/unsloth-studio-app/uv-cache \
     UNSLOTH_IMAGE_ALLOW_CPU=1 \
+    UNSLOTH_DATA_RECIPES_PREFETCH=1 \
     JUPYTER_PORT=8888 \
     UNSLOTH_STUDIO_PORT=8000 \
     UNSLOTH_ENABLE_SSHD=false \
@@ -205,6 +207,10 @@ COPY supervisord.conf /etc/supervisor/supervisord.conf
 COPY studio_launch.sh /usr/local/bin/unsloth-studio-launch
 COPY studio_password.sh /usr/local/bin/unsloth-studio-password
 COPY studio_run.sh /usr/local/bin/unsloth-studio-run
+# Vast.ai / RunPod start /usr/sbin/sshd themselves: the wrapper mints missing host keys first.
+COPY sshd_host_keys.sh /usr/local/lib/unsloth/sshd_host_keys.sh
+RUN dpkg-divert --local --rename --divert /usr/sbin/sshd.real --add /usr/sbin/sshd \
+ && install -m 0755 /usr/local/lib/unsloth/sshd_host_keys.sh /usr/sbin/sshd
 # In-place updaters (no image pull):
 #   unsloth-studio-update  refresh Studio packages (backend + frontend) and llama.cpp, then restart
 #   unsloth-llama-update   swap the baked llama.cpp prebuilt to the latest release

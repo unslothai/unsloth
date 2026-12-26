@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows backs every GPU allocation with system commit the process never touches (#16015). A load
-whose GPU share would leave the system nearly out of commit is warned about before llama-server
-starts, not only after the load; the load still goes ahead, and the advice is given once."""
-
 from __future__ import annotations
 
 import inspect
@@ -23,13 +19,12 @@ from core.inference.llama_cpp import (
 
 _GB = 1024**3
 _MIB = 1024
-# The report: a 16 GB card with about 15.5 GiB free, a spilled MoE GGUF memory-mapped from disk.
 _CARD = [(0, int(15.5 * _MIB))]
 
 
 @pytest.fixture(autouse = True)
 def _legacy_warn_threshold(monkeypatch):
-    # These scenarios were written against the 4 GiB threshold; the shipped 1 GiB one is pinned below.
+    # These tests assume a 4 GiB threshold; the shipped 1 GiB one is pinned below.
     monkeypatch.setattr(llama_cpp_module, "_WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB", 4096)
 
 
@@ -67,7 +62,6 @@ def windows(monkeypatch):
     monkeypatch.setattr(
         LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: set())
     )
-    # A fixed page file unless a test says otherwise.
     monkeypatch.setattr(
         llama_cpp_module, "_windows_pagefile_state", lambda: _WindowsPagefile("custom", 0)
     )
@@ -92,9 +86,7 @@ def _notice(
 
 class TestPreLaunchWarning:
     def test_gpu_share_that_exhausts_the_headroom_is_warned_before_launch(self, windows):
-        # The GPU fills to its budget (15.5 GiB free less the 1 GiB fit margin = 14.5 GiB); with the
-        # small host KV share, 15 GiB of commit headroom would leave about 0.2 GiB: the reported
-        # state, now said before the load.
+        # 15.5 GiB free less the 1 GiB fit margin puts 14.5 GiB on the GPU.
         msg = _notice(_backend(), 15 * _MIB)
         assert msg is not None
         assert "14.5 GiB on the GPU" in msg
@@ -105,14 +97,13 @@ class TestPreLaunchWarning:
         assert "\u2014" not in msg
 
     def test_fully_resident_load_is_priced_by_what_it_puts_on_the_gpu(self, windows):
-        # 8 GB of weights, 1.5 GiB KV, 0.5 GiB compute on a 32 GB card: about 10 GiB, not the card.
         backend = _backend(model_gb = 8.0)
         msg = _notice(backend, 12 * _MIB, gpus = [(0, 31 * _MIB)])
         assert msg is not None and "10.0 GiB on the GPU" in msg
         assert _notice(backend, 15 * _MIB, gpus = [(0, 31 * _MIB)]) is None
 
     def test_private_host_bytes_count_too(self, windows):
-        # --no-mmap copies the 5.5 GiB the card cannot hold (plus its KV share) into private memory.
+        # --no-mmap copies what the card cannot hold into private memory.
         msg = _notice(_backend(), 22 * _MIB, cmd = _cmd("--no-mmap"))
         assert msg is not None and "in system RAM" in msg
         assert _notice(_backend(), 22 * _MIB) is None
@@ -268,11 +259,10 @@ class TestPageFile:
     ):
         monkeypatch.setattr(sys, "platform", "win32")
         self._registry(monkeypatch, ["?:\\pagefile.sys"])
-        # 32 GiB RAM: max 96 GiB, but a 1 TB volume caps it at total / 8 = 128 GiB; 4 GiB now.
+        # 32 GiB of RAM gives a 96 GiB maximum, under the volume's total / 8; 4 GiB is used.
         self._disk(monkeypatch, 4 * _MIB, 1024 * _MIB, 500 * _MIB)
         state = llama_cpp_module._windows_pagefile_state()
         assert state == _WindowsPagefile("system", 92 * _MIB)
-        # A small volume: total / 8 = 32 GiB caps it.
         self._disk(monkeypatch, 4 * _MIB, 256 * _MIB, 500 * _MIB)
         assert llama_cpp_module._windows_pagefile_state().growth_mib == 28 * _MIB
         # Free disk space caps it, keeping 1 GB free.
@@ -356,7 +346,7 @@ class TestAdviceOnce:
         assert backend._last_load_warning == self._PRE
 
     def test_a_cleared_prelaunch_warning_does_not_mute_the_advice(self, monkeypatch):
-        # A respawn cleared the notices: the measured notice gives the advice again.
+        # A respawn cleared the notices, so the measured notice repeats the advice.
         backend = self._loaded(monkeypatch, (14_950, 600))
         backend._settle_gpu_commit_notices(self._PRE, 1234, "llama-server.exe")
         assert "raise it by at least 15 GiB" in backend._last_load_warning
@@ -400,7 +390,6 @@ def test_load_model_records_the_prelaunch_warning_and_settles_it(tmp_path, monke
 
     captured = _launch(backend, gguf)
 
-    # Priced on the argv that spawns, and the recorded notice reaches the post-load settle.
     assert seen["cmd"] == captured["cmd"]
     assert seen["binary"] == "/fake/llama-server"
     assert seen["settled"] == (warning, 2**31 - 1, "/fake/llama-server")
@@ -453,9 +442,6 @@ def test_load_progress_carries_the_prelaunch_warning_while_loading(
 
 
 class TestDiscreteCommitCap:
-    """The report: a 16 GB card, a fixed page file and about 15.2 GiB of commit before the load. The
-    load took 14.6 GiB of GPU memory and left 0.6 GiB; the cap keeps 1 GiB of commit free instead."""
-
     def _cap(
         self,
         monkeypatch,
@@ -491,7 +477,6 @@ class TestDiscreteCommitCap:
     def test_room_or_page_file_growth_leaves_the_rows_alone(self, monkeypatch):
         assert self._cap(monkeypatch, [(0, 15_872, 16_303)], 17_000) == [(0, 15_872, 16_303)]
         assert LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB == {}
-        # A system managed page file that can still grow counts as room.
         rows = self._cap(monkeypatch, [(0, 15_872, 16_303)], int(15.2 * _MIB), growth = 20_000)
         assert rows == [(0, 15_872, 16_303)]
 

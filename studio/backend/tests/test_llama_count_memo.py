@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A tool round near the window recounts the prompt it just fitted; one llama-server render serves both."""
-
 import json
+import random
+import re
 from types import MethodType, SimpleNamespace
 
 import pytest
@@ -106,7 +106,7 @@ def test_a_failed_render_is_not_remembered(monkeypatch):
     backend, paths = _setup(monkeypatch, status = 503)
     with pytest.raises(RuntimeError):
         backend.count_chat_tokens(_MESSAGES, None, _TOOLS, strict = True)
-    # The non-strict text fallback is an approximation and must not be served later as a count.
+    # The non-strict text fallback is approximate and must not be memoised.
     assert backend.count_chat_tokens(_MESSAGES, None, _TOOLS) > 0
     before = paths.count("/apply-template")
     backend.count_chat_tokens(_MESSAGES, None, _TOOLS)
@@ -121,7 +121,6 @@ def test_admission_counts_are_not_memoised(monkeypatch):
 
 
 def test_a_caller_wanting_the_prompt_gets_a_render(monkeypatch):
-    # /context's breakdown follows the header ring's identical plain count and shows the prompt it priced.
     backend, paths = _setup(monkeypatch)
     count = backend.count_chat_tokens(_MESSAGES, None, _TOOLS, strict = True)
     for _ in range(2):
@@ -141,3 +140,139 @@ def test_memo_stays_bounded(monkeypatch):
     for i in range(3 * llama_cpp._COUNT_MEMO_SIZE):
         backend.count_chat_tokens([{"role": "user", "content": f"turn {i}"}], strict = True)
     assert len(llama_cpp._count_memo(backend)[1]) == llama_cpp._COUNT_MEMO_SIZE
+
+
+_CONTROL = {"<s>": 1, "<|turn|>": 2, "<|end|>": 3, "<|end|>!": 4, "<mask>": 5}
+_TURNS = [f"<|turn|>user\n{'word ' * n}<|end|>{'!' * (n % 2)} \n" for n in range(12)]
+
+
+def _tokenizer(
+    *,
+    front = (),
+    end = (),
+    named = True,
+):
+    """Like llama-server, cuts at control tokens first, longest first."""
+
+    def tokens(
+        text,
+        add_special = True,
+        parse_special = True,
+        with_pieces = False,
+    ):
+        marks = "|".join(map(re.escape, sorted(_CONTROL, key = len, reverse = True)))
+        pieces = list(front) * add_special
+        cut = re.split(f"({marks})", text) if parse_special else [text]
+        for part, after in zip(cut, [*cut[1:], ""]):
+            if after == "<mask>":
+                part = part.rstrip()  # it takes the space before it
+            # Two letters a token from the run's start, so a cut elsewhere changes the count.
+            known = part in _CONTROL and parse_special
+            pieces += [part] if known else re.findall(r"(?s).{1,2}", part)
+        pieces += list(end) * add_special
+        ids = [_CONTROL.get(p, 9 + len(p)) for p in pieces]
+        return (
+            [{"id": i, "piece": p} for i, p in zip(ids, pieces)] if with_pieces and named else ids
+        )
+
+    return tokens
+
+
+def _cut_backend(template = "{{ '<s><|turn|>' }}<|end|>!<mask> [note]"):
+    tokens = [*_CONTROL, "[note]", "<unused>"]
+    return SimpleNamespace(
+        _process = SimpleNamespace(pid = 1), _chat_template = template, _markup_tokens = tokens
+    )
+
+
+@pytest.mark.parametrize("front", [(), ("<s>",)])
+@pytest.mark.parametrize("end", [(), ("<|end|>",), ("</s>",)])
+def test_a_prompt_counts_what_its_parts_count(front, end):
+    from core.inference.llama_cpp import _count_by_parts
+
+    backend, sent, rng = _cut_backend(), [], random.Random(1)
+    tokenizer = _tokenizer(front = front, end = end)
+
+    def tokens(text, **options):
+        sent.append(text)
+        return tokenizer(text, **options)
+
+    for k in range(200):
+        lead = rng.choice(["", "<s>", "Hi "])
+        prompt = lead + rng.choice(["", "<mask>"]).join(rng.sample(_TURNS, rng.randint(1, 9)))
+        del sent[:]
+        assert _count_by_parts(backend, prompt, tokens) == len(tokenizer(prompt))
+        assert k == 0 or len(sent) <= 1
+    del sent[:]
+    assert _count_by_parts(backend, prompt, tokens) and not sent
+    # A token that takes the space before it is never a cut point.
+    assert set(backend._known_control_tokens[1]) == {*_CONTROL} - {"<mask>"}
+
+
+def test_a_prompt_that_cannot_be_cut_is_counted_whole():
+    from core.inference.llama_cpp import _count_by_parts
+
+    prompt, tokens = "<s><|turn|>user\nHi<|end|>", _tokenizer()
+    assert _count_by_parts(_cut_backend("{{ x }}"), prompt, tokens) is None
+    assert _count_by_parts(_cut_backend(), "Hi", tokens) is None
+    assert _count_by_parts(_cut_backend(), prompt, _tokenizer(named = False)) is None
+    for wrong in (lambda ids: [*ids, 3], lambda ids: ids[:-1] + [2]):
+        backend, sent = _cut_backend(), []
+        assert _count_by_parts(backend, prompt, tokens) == len(tokens(prompt))
+        other = lambda text, **options: sent.append(text) or wrong(tokens(text, **options))
+        assert _count_by_parts(backend, prompt + "<|turn|>new<|end|>", other) is None
+        assert _count_by_parts(backend, prompt + "<|turn|>new", other) is None and len(sent) == 1
+
+
+@pytest.mark.parametrize("strict", [True, False])
+@pytest.mark.parametrize("answer", [(503, {}), (200, {"tokens": None})])
+@pytest.mark.parametrize("failing", range(5))
+def test_one_failed_request_does_not_end_counting_by_parts(monkeypatch, strict, answer, failing):
+    from core.inference import llama_cpp
+
+    httpx, tokenizer, sent = llama_cpp.httpx, _tokenizer(front = ("<s>",)), []
+
+    def respond(request):
+        body = json.loads(request.content)
+        if request.url.path == "/apply-template":
+            return httpx.Response(200, json = {"prompt": prompt})
+        sent.append(body["content"])
+        if len(sent) == failing + 1:
+            return httpx.Response(answer[0], json = answer[1])
+        return httpx.Response(200, json = {"tokens": tokenizer(body.pop("content"), **body)})
+
+    backend, _ = _setup(monkeypatch)
+    vars(backend).update(vars(_cut_backend()))
+    client = httpx._client.Client
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: client(transport = httpx.MockTransport(respond), **kw)
+    )
+    # Requests 0-2 ask for the control tokens, 3 and 4 for new parts.
+    for n in range(1, 5):
+        prompt = "".join(_TURNS[:n])
+        messages = [{"role": "user", "content": f"turn {n}"}]
+        assert backend.count_chat_tokens(messages, strict = strict) == len(tokenizer(prompt))
+    assert sent[-1] and _TURNS[3].startswith(sent[-1])
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_a_tokenizer_that_keeps_failing_is_no_count(monkeypatch, strict):
+    from core.inference import llama_cpp
+
+    httpx = llama_cpp.httpx
+    backend, _ = _setup(monkeypatch)
+    vars(backend).update(vars(_cut_backend()))
+
+    def respond(request):
+        found = request.url.path == "/apply-template"
+        return httpx.Response(200 if found else 500, json = {"prompt": "<s>Hi"})
+
+    client = httpx._client.Client
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: client(transport = httpx.MockTransport(respond), **kw)
+    )
+    if strict:
+        with pytest.raises(RuntimeError):
+            backend.count_chat_tokens(_MESSAGES, strict = True)
+    else:
+        assert backend.count_chat_tokens(_MESSAGES) == 0

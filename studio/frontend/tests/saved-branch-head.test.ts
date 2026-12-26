@@ -95,7 +95,8 @@ function sidebar(deleteResult: () => Promise<string[]>) {
   const module = loadWithStubs<DeleteModule>(
     new URL("../src/features/chat/hooks/use-chat-sidebar-items.ts", import.meta.url),
     {
-      react: { useEffect: () => {}, useMemo: () => {}, useState: () => [] },
+      react: { useEffect: () => {}, useState: () => [] },
+      "@/lib/keep-unchanged": {},
       "../api/chat-api": {
         CHAT_HISTORY_UPDATED_EVENT: "chat-history-updated",
         notifyChatHistoryUpdated: () => {},
@@ -106,6 +107,7 @@ function sidebar(deleteResult: () => Promise<string[]>) {
       "../stores/bookmarked-turns-store": {
         useBookmarkedTurnsStore: { getState: () => ({ forgetThreads: () => {} }) },
       },
+      "../utils/temporary-chat-default": { applyTemporaryChatDefault: () => {} },
       "../utils/chat-history-storage": { deleteStoredChatThreads: deleteResult },
       "../utils/branch-head": { clearBranchHead: (id: string) => cleared.push(id) },
       "../utils/composer-draft": {

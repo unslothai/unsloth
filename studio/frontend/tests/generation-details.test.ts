@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Live prefill / decode figures, the Generation details setting, and the loaded placement readout.
-
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
@@ -38,7 +36,6 @@ const { generationChunkCountsTowardTiming } = await import(
 const { en } = await import("../src/i18n/locales/en.ts");
 const { de } = await import("../src/i18n/locales/de.ts");
 
-/** useT() over a real catalog, falling back to English like translate(), so a reworded key fails here. */
 function translator(catalog: object) {
   const read = (tree: object, key: string) =>
     key.split(".").reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], tree);
@@ -71,18 +68,17 @@ test("prefill frames read into store shape, clamped, and give a whole percent", 
 });
 
 test("a follow-up in a long chat counts only the part the cache did not cover", () => {
-  // 29,000 of 30,000 tokens reused: halfway through the new 1,000, not 98% of the whole prompt.
   const followUp = prefill({ processed: 29500, total: 30000, cached: 29000, tokPerS: 1000 });
   assert.equal(prefillPercent(followUp), 50);
   assert.equal(formatPrefillDetails(followUp, t, "en-US"), "500 / 1,000 tokens · 1,000 tok/s");
-  // llama.cpp evaluates at least one token, but a cache that covers it all is done, not NaN.
+  // A fully cached prompt must read as done, not NaN.
   assert.equal(prefillPercent(prefill({ processed: 30000, total: 30000, cached: 30000, tokPerS: null })), 100);
 });
 
 test("the time left follows the rate so far and drops out under a second", () => {
   assert.equal(formatPrefillTimeLeft(prefill({ processed: 4118, total: 18880, cached: 0, tokPerS: 1401.2 }), t), "11s left");
   assert.equal(formatPrefillTimeLeft(prefill({ processed: 5000, total: 200000, cached: 0, tokPerS: 1500 }), t), "2m 10s left");
-  // The first sample's rate is noise, and at the end there is nothing worth counting down.
+  // The first sample's rate is noise.
   assert.equal(formatPrefillTimeLeft(prefill({ processed: 22, total: 18844, cached: 0, tokPerS: 242 }), t), null);
   assert.equal(formatPrefillTimeLeft(prefill({ processed: 18500, total: 18880, cached: 0, tokPerS: 1400 }), t), null);
 });
@@ -263,7 +259,6 @@ test("the status line comes back between tool rounds, after the finished call", 
   const indicator = thread.slice(thread.indexOf("const PartsWithRoundTail"), thread.indexOf("// Mounted only under a running reply"));
   assert.match(indicator, /runningReplyTail\(message\.status\?\.type === "running", message\.content\)/);
   assert.match(indicator, /tail === 2 && \(\s*<div data-slot="next-round-indicator" className="mt-2">\s*<GeneratingStatus \/>/);
-  // After the parts, so it sits under the call it follows rather than above the reply.
   assert.match(indicator, /\{children\}\s*\{tail !== 0 && \(/);
   assert.match(thread, /<PartsWithRoundTail>\s*<MessagePrimitive\.Parts\s+components=\{ASSISTANT_PART_COMPONENTS\}/);
 });
@@ -302,20 +297,14 @@ test("the prefill label shows only for a pass expected to keep it up, then stays
     prefillShown,
     decode,
   });
-  // llama.cpp's first sample, a few tokens in: its rate is noise, so no estimate yet.
   assert.equal(prefillLabelShown(undefined, sample(22, 18844, 242)), false);
-  // One batch into a long prompt: about 10 s left.
   const long = sample(4118, 18880, 1401.2);
   assert.equal(prefillLabelShown(after(sample(22, 18844, 242), false), long), true);
-  // Stays up near the end, where the estimate alone would drop it.
   assert.equal(prefillLabelShown(after(long, true), sample(18000, 18880, 1390)), true);
-  // A 5,000-token prompt at 2,600 tok/s has about 1 s left after its first batch, so it never shows.
   const fast = sample(2048, 5000, 2600);
   assert.equal(prefillLabelShown(after(sample(0, 5000, null), false), fast), false);
   assert.equal(prefillLabelShown(after(fast, false), sample(4096, 5000, 2600)), false);
-  // A cache hit leaves too few fresh tokens for a rate.
   assert.equal(prefillLabelShown(undefined, sample(29000, 30000, 0.5, 29000)), false);
-  // The next pass of a tool loop starts over: decode figures came in between.
   const decode = { tokens: 40, tokPerS: 50, draftN: null, draftAccepted: null };
   assert.equal(prefillLabelShown(after(long, true, decode), sample(2048, 5000, 2600)), false);
 });
@@ -372,7 +361,7 @@ test("the live figures and the placement read in the reader's language", () => {
 });
 
 test("languages whose noun form depends on the number put counts after a label", async () => {
-  // A one/other pair cannot say "2 токена" and "5 токенов" in Russian, so these read "токены: 21" instead.
+  // One/other plurals cannot express Russian-style noun forms, so counts follow a label.
   for (const file of ["ru", "uk", "pl", "cs", "ar"]) {
     const catalog = (await import(`../src/i18n/locales/${file}.ts`)) as Record<string, { generationStats: typeof en.generationStats }>;
     const g = Object.values(catalog)[0].generationStats;
@@ -391,12 +380,11 @@ test("the prompt line, live line, timing tooltip and placement row hold no Engli
   assert.doesNotMatch(timing, /text-muted-foreground">[A-Za-z]/, "a tooltip row label left as a literal");
   assert.doesNotMatch(timing, /"(End of turn|Length limit|Tool call|Content filter|Stopped by you|Message timing)"/);
   const progress = readSrc("features/chat/lib/generation-progress.ts");
-  // The sentences main built around localized numbers: "} tokens`", "} left`", "draft ${…} accepted (".
   assert.doesNotMatch(progress, /\} tokens`|\} left`|`draft \$\{|"token" : "tokens"/);
 });
 
 test("both live lines wrap instead of clipping on a narrow chat column", () => {
-  // .generating-glint is nowrap and overflow: hidden; at 390 px the prefill details and the decode line ran past the edge.
+  // .generating-glint is nowrap with hidden overflow, which clips at 390 px.
   const thread = readSrc("components/assistant-ui/thread.tsx");
   const prefill = thread.slice(thread.indexOf('data-slot="prefill-progress"'), thread.indexOf("Processing prompt"));
   assert.match(prefill, /whitespace-normal!/);
@@ -440,10 +428,9 @@ test("persisted runs re-tag generation_progress and keep it out of timing", () =
   assert.equal(generationChunkCountsTowardTiming(normalized), false);
 });
 
-// The runtime store pulls in the app shell, so like chat-model-residency.test.ts this reads its source.
+// The runtime store pulls in the app shell, so this reads its source.
 test("live progress is per thread, transient, and re-keyed with the thread's other run handles", () => {
   const store = readSrc("features/chat/stores/chat-runtime-store.ts");
-  // A new prompt pass (the next round of a tool loop) drops the previous round's decode figures.
   assert.match(store, /\[key\]: \{ prefill, prefillShown, decode: null \}/);
   assert.match(store, /move\(state\.liveGenerationByThreadId, "liveGenerationByThreadId"\);/);
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
@@ -451,14 +438,13 @@ test("live progress is per thread, transient, and re-keyed with the thread's oth
     adapter,
     /clearActiveDiffusionCanvasForThread\(cleanupKey\);\s*runtime\.clearLiveGenerationForThread\(cleanupKey\);/,
   );
-  // Handled before the first-token stamp, like the other control frames.
   const progress = adapter.indexOf("_generationProgress");
   const firstToken = adapter.indexOf("firstTokenTime = Date.now() - streamStartTime;");
   assert.ok(progress !== -1 && progress < firstToken);
 });
 
 test("the placement readout names expert weights and gives both memory figures", () => {
-  // gemma-4-26B-A4B Q8_0 on a 3090: --fit's verdict "31 layers ( 8 overflowing)", the first of them GATE-only.
+  // gemma-4-26B-A4B Q8_0 --fit verdict; the first overflowing layer is GATE-only.
   assert.deepEqual(
     describePlacement({ offloaded: 31, total: 31, overflowLayers: 8, gpuWeightsMib: 20709.15, hostWeightsMib: 5639.4, expertCacheMib: null }, t),
     { layers: "All 31 layers on the GPU, expert weights of 8 layers in RAM", memory: "20 GiB in VRAM · 5.5 GiB in RAM" },
@@ -492,13 +478,13 @@ test("the placement readout names expert weights and gives both memory figures",
 });
 
 test("the placement row needs no setting", () => {
-  // Source text: the row cannot be mounted here, since it pulls in the chat feature's React tree.
+  // The row pulls in the chat React tree, so it cannot be mounted here.
   assert.equal(en.settings.chat.showGenerationDetails, "Detailed speed info");
   assert.doesNotMatch(en.settings.chat.showGenerationDetailsDescription, /layers/);
 });
 
 test("a GPU build that fell back to the CPU is not reported as GPU layers", () => {
-  // CUDA build, no usable device: llama.cpp still logs "offloaded 29/29 layers to GPU", buffers AMX + CPU_Mapped.
+  // With no usable device, a CUDA llama.cpp still logs layers as offloaded to GPU.
   assert.deepEqual(
     describePlacement({ offloaded: 29, total: 29, overflowLayers: null, gpuWeightsMib: 0, hostWeightsMib: 499.8, expertCacheMib: null }, t),
     { layers: "All 29 layers on the CPU", memory: "0.5 GiB in RAM" },
@@ -506,7 +492,7 @@ test("a GPU build that fell back to the CPU is not reported as GPU layers", () =
 });
 
 test("--moe-cache-mib auto reads as every expert in RAM with a GPU cache", () => {
-  // --fit names no layer on this path; the backend reports the model's MoE layer count instead.
+  // --fit names no layer here; the backend reports the model's MoE layer count.
   const placement = loadedPlacementFrom({
     is_gguf: true,
     offloaded_layers: 31,
@@ -524,18 +510,30 @@ test("--moe-cache-mib auto reads as every expert in RAM with a GPU cache", () =>
 });
 
 test("one memory pool gets one figure, and amounts under 0.1 GiB read in MiB", () => {
-  // Qwen3.5-4B Q4_K_M under Metal on an M1 Mac mini: MTL0 2,603.5 MiB and CPU 497.3 MiB, one pool.
   const metal = { offloaded: 33, total: 33, overflowLayers: null, gpuWeightsMib: 2603.5, hostWeightsMib: 497.31, expertCacheMib: null };
   assert.deepEqual(describePlacement(metal, t, "unified"), {
     layers: "All 33 layers on the GPU",
     memory: "3.0 GiB in unified memory",
   });
   assert.equal(describePlacement(metal, t).memory, "2.5 GiB in VRAM · 0.5 GiB in RAM");
-  // A small model's token embeddings would otherwise print as "0.0 GiB in RAM".
   assert.equal(
     describePlacement({ offloaded: 31, total: 31, overflowLayers: 0, gpuWeightsMib: 112.6, hostWeightsMib: 28.7, expertCacheMib: null }, t).memory,
     "0.1 GiB in VRAM · 29 MiB in RAM",
   );
+});
+
+test("a lookup table read from disk is not counted as memory", () => {
+  const placement = loadedPlacementFrom({
+    is_gguf: true,
+    offloaded_layers: 42,
+    offload_total_layers: 42,
+    gpu_weights_mib: 22224.1,
+    host_weights_mib: 11320,
+    disk_table_mib: 10986,
+  });
+  assert.ok(placement);
+  assert.equal(describePlacement(placement, t).memory, "22 GiB in VRAM · 0.3 GiB in RAM · 11 GiB on disk (lookup table)");
+  assert.equal(describePlacement(placement, t, "unified").memory, "22 GiB in unified memory · 11 GiB on disk (lookup table)");
 });
 
 test("the prefill label gives way once decoding started, not at 100%", () => {
@@ -551,7 +549,7 @@ test("a followed run (reload, second tab) shows live figures and clears them on 
 });
 
 test("a background load cannot drop the visible model's loaded placement", () => {
-  // setCheckpoint clears loadedPlacement when the visible model is restored, so the snapshot must carry it back.
+  // setCheckpoint clears loadedPlacement on restore, so the snapshot must carry it.
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   const keys = adapter.slice(
     adapter.indexOf("const VISIBLE_MODEL_RUNTIME_KEYS = ["),

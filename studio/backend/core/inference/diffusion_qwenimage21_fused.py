@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused ConvRot rotation and act quant per shared input, bit-identical to separate ops; fused QKV
-Linear only where diffusion_int8_gemm leaves rotated Linears on stock path, resident only; kill
-UNSLOTH_DIFFUSION_Q21_CONVROT_FUSED=0"""
+"""Bit-identical fused ConvRot rotation and act quant; fused QKV Linear only if resident and not GEMM-swapped."""
 
 from __future__ import annotations
 
@@ -60,9 +58,7 @@ def arch_ok(device: Any = None) -> bool:
 
 
 def _rotated_group(linears: list) -> int:
-    """The shared ConvRot group of ``linears``, else 0 (plain or mixed)."""
     from .diffusion_zimage_fused import _rotation_group
-
     group = _rotation_group(linears)
     return group if isinstance(group, int) and group > 0 else 0
 
@@ -74,7 +70,6 @@ def _plain(lin: Any) -> bool:
 
 
 def rotated_ff(module: Any) -> bool:
-    """A Qwen-Image-2.1 SwiGLU with rotated gate/value and down projections, on a covered arch."""
     if type(module).__name__ != "QwenImage21SwiGLUFeedForward" or q21_convrot_fused_disabled():
         return False
     try:
@@ -102,12 +97,12 @@ def _qkv_intact(attn: Any) -> Any:
             return None
     codes = lin.__dict__.get("_unsloth_q21_part_codes")
     if codes is not None:
-        # Native int8 (diffusion_qwenimage21_dense_fused): never read ``.weight``, it dequantises.
+        # Never read ``.weight`` of native int8: it dequantises.
         if q.weight_q is not codes[0] or k.weight_q is not codes[1] or v.weight_q is not codes[2]:
             return None
         return lin
     if lin.weight.device != q.weight.device:
-        return None  # a layer split moved the parts after the fusion; the stale fused copy is on another card
+        return None  # a layer split may move the parts after the fusion, leaving a stale fused copy
     return lin
 
 
@@ -117,7 +112,7 @@ def _make_prepare(stock: Any, mod: Any) -> Any:
     from .diffusion_int8_fused import ensure_intmm_module, int8_linear
     from .diffusion_int8_gemm import resolve_peft_forward, shared_rotq_linears
 
-    ensure_intmm_module()  # resolved here, eagerly: an import under the trace is a graph break per Linear
+    ensure_intmm_module()  # resolved eagerly: an import under the trace is a graph break per Linear
     resolve_peft_forward()
     from . import diffusion_qwenimage21_qkrope as qkrope
 
@@ -145,7 +140,7 @@ def _make_prepare(stock: Any, mod: Any) -> Any:
             query, key, value = qkv
         # stock body below the projections, op for op (fingerprinted at install)
 
-        # main's split (by head_dim); equal to 0.41.0's ``(attn.heads, -1)`` when every head is local
+        # equals 0.41.0's ``(attn.heads, -1)`` when every head is local
         head_dim = attn.inner_dim // attn.heads
         query = query.unflatten(-1, (-1, head_dim))
         key = key.unflatten(-1, (-1, head_dim))
@@ -187,12 +182,9 @@ def _make_prepare(stock: Any, mod: Any) -> Any:
 
 
 def _out_forward(self: Any, x: Any) -> Any:
-    """``to_out[0]`` under compile: own rotation + the probed act quant kernel."""
-
     if not _thread_compiling():
         return type(self).forward(self, x)
     from .diffusion_int8_fused import int8_linear_core
-
     return int8_linear_core(self, x)
 
 
@@ -207,7 +199,7 @@ def _patch_prepare(logger: Any = None, owner: str = "fused") -> bool:
         chain, hops = current, 0
         while installed is not None and chain is not None and chain is not installed and hops < 16:
             chain, hops = getattr(chain, "__wrapped__", None), hops + 1
-        # ours on top, or under another wrapper (Q2.1 eager step): never wrap twice nor drop the other owners
+        # never wrap twice nor drop the other owners
         if getattr(current, "__unsloth_q21_fused__", False) or (
             installed is not None and chain is installed
         ):
@@ -251,8 +243,7 @@ def release_prepare(owner: str) -> None:
 
 
 def _rotated_attention(root: Any) -> list:
-    """(attention, [to_q, to_k, to_v]) whose Q / K / V share one ConvRot group on one device; a baked LoRA's PEFT
-    layers are judged by their base Linears (``shared_rotq_linears`` adds the adapters after the shared GEMMs)."""
+    """A baked LoRA's PEFT layers are judged by their base Linears."""
     from .diffusion_zimage_fused import _lora_base
 
     todo = []
@@ -272,8 +263,7 @@ def _rotated_attention(root: Any) -> list:
 
 
 def install_shared_qkv(transformer: Any, logger: Any = None) -> int:
-    """Patch the QKV helper for the int8 GEMM path (checked per call, so install order does not matter); returns the
-    rotated attention count."""
+    """The helper checks the GEMM path per call, so install order does not matter."""
     n = len(_rotated_attention(transformer))
     if not n or not _patch_prepare(logger):
         return 0
@@ -287,9 +277,7 @@ def install_shared_qkv(transformer: Any, logger: Any = None) -> int:
 
 
 def _swap_card_present(transformer: Any) -> bool:
-    """A card the transformer sits on (each card of a layer split; every visible card while its weights are off the
-    GPU) where the int8 GEMM swap covers rotated Linears, so the shared-QKV helper can engage. Not the current card:
-    on a mixed host it need not hold the transformer."""
+    """Check the cards holding the transformer, not the current card: on a mixed host that one may not hold it."""
     import torch
 
     from .diffusion_int8_fused import resident_cuda_cards
@@ -299,11 +287,7 @@ def _swap_card_present(transformer: Any) -> bool:
 
 
 def _swap_covers(index: int) -> bool:
-    """True where ``diffusion_int8_gemm`` swaps rotated Linears onto ``rotq_i8`` on ``cuda:<index>``: NVIDIA CUDA only
-    (ROCm reports a CUDA-like capability but the swap declines it), the swap on, and the rotation kernel gated in and
-    not failed its per-device probe (``shared_rotq_linears`` declines every record without it, so the fused GEMM
-    alone does not count). Any failure counts as not covered, so the shared-QKV helper is never installed on a
-    guess."""
+    """Any failure counts as not covered; ROCm reports a CUDA-like capability but the swap declines it."""
     try:
         import torch
 
@@ -321,7 +305,7 @@ def _swap_covers(index: int) -> bool:
             return False
         from .diffusion_convrot_quant import _ROTQ_DEVICE
 
-        # probed already (resident swap ran first): its verdict; else the arch gate, re-checked per call
+        # an unprobed card passes on the arch gate, re-checked per call
         return _ROTQ_DEVICE.get(index, True) is not None
     except Exception:  # noqa: BLE001
         return False
@@ -332,7 +316,7 @@ def install(
     logger: Any = None,
     offload_active: bool = False,
 ) -> dict:
-    """Before the first compile; deferred to the first forward when the weights are not on the GPU yet."""
+    """Call before the first compile; deferred to the first forward while the weights are off the GPU."""
     result = {"fused_qkv": 0, "out": 0}
     if q21_convrot_fused_disabled():
         uninstall(transformer)
@@ -359,7 +343,6 @@ def install(
 
 
 def _rotq_note(cards: Any, armed: list) -> str:
-    """Log suffix: whether the fused rotq_h16 rotation + quant serves these cards, with its latency check."""
     try:
         from .diffusion_convrot_quant import _UNLISTED_TIMING
         timing = {i: _UNLISTED_TIMING.get(i) for i in cards if _UNLISTED_TIMING.get(i)}
@@ -383,7 +366,7 @@ def install_modules(root: Any, logger: Any = None) -> dict:
 
     from .diffusion_int8_fused import resident_cuda_cards
 
-    cards = resident_cuda_cards(root)  # one card, or each card of a layer split
+    cards = resident_cuda_cards(root)
     if not cards or not all(arch_ok(torch.device("cuda", index)) for index in cards):
         return result
     from .diffusion_zimage_fused import _fuse_linears, _lora_base, _share_storage
@@ -397,7 +380,7 @@ def install_modules(root: Any, logger: Any = None) -> dict:
     note = _rotq_note(cards, armed)
     with _LOCK:
         for module, parts in todo:
-            # over a baked LoRA's base Linears too; _qkv_intact serves it only with every adapter off
+            # _qkv_intact serves a fusion over a LoRA's base Linears only with every adapter off
             bases = [_lora_base(p) for p in parts]
             if _QKV_ATTR not in module.__dict__ and all(_plain(b) for b in bases):
                 fused = _fuse_linears(bases)
@@ -425,7 +408,6 @@ def install_modules(root: Any, logger: Any = None) -> dict:
 
 
 def uninstall(transformer: Any = None) -> None:
-    """Restore the stock QKV helper; drop the fused Linears and to_out forwards."""
     if transformer is not None:
         from .diffusion_int8_fused import cancel_first_call
         cancel_first_call(transformer, "q21_convrot_fused")

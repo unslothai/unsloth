@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Streamed mp4 == stock export on every render in a process (libx264 AVX-512 heap reads); 208 px wide hits it."""
+"""Guards against libx264 AVX-512 heap reads, which a 208 px wide clip hits."""
 
 from __future__ import annotations
 
@@ -108,9 +108,11 @@ def test_both_paths_open_the_same_stream(monkeypatch, tmp_path):
     opened: list = []
     real = ve.add_x264_stream
 
-    def spy(container, fps, width, height):
-        stream = real(container, fps, width, height)
-        opened.append((int(fps), int(width), int(height), dict(stream.codec_context.options or {})))
+    def spy(container, fps, width, height, **kwargs):
+        stream = real(container, fps, width, height, **kwargs)
+        opened.append(
+            (int(fps), int(width), int(height), kwargs, dict(stream.codec_context.options or {}))
+        )
         return stream
 
     monkeypatch.setattr(ve, "add_x264_stream", spy)

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Build-root files keep their name across builds: index.html versions its boot scripts, everything else
-gets an explicit policy plus working conditional requests."""
-
 import mimetypes
 import os
 import re
@@ -93,7 +90,7 @@ def test_versioned_boot_script_is_immutable_and_unversioned_revalidates(tmp_path
     assert versioned.status_code == 200
     assert versioned.text == "window.__theme = 'v1';"
     assert versioned.headers["cache-control"] == IMMUTABLE
-    # MIME types come from the platform registry (Windows maps .js to application/javascript), as on main.
+    # MIME types come from the platform registry; Windows maps .js to application/javascript.
     assert versioned.headers["content-type"].startswith(mimetypes.guess_type("x.js")[0])
 
     for url in ("/theme-boot.js", "/theme-boot.js?v=000000000000"):
@@ -135,7 +132,7 @@ def test_other_root_files_cache_for_a_day_and_answer_304(tmp_path, main_module, 
 
 
 def test_an_updated_boot_script_gets_a_new_url_on_the_next_page_load(tmp_path, main_module):
-    """`unsloth studio update` replaces the dist in place; index.html is never cached, so its new v wins."""
+    """index.html is never cached, so its new v wins after an in-place dist update."""
     dist = _dist(tmp_path)
     client = _client(main_module, dist)
     old_url = _boot_url(client)
@@ -150,7 +147,6 @@ def test_an_updated_boot_script_gets_a_new_url_on_the_next_page_load(tmp_path, m
     fresh = client.get(new_url)
     assert fresh.text == "window.__theme = 'v2, a newer build';"
     assert fresh.headers["cache-control"] == IMMUTABLE
-    # The previous build's URL is no longer vouched for, and old validators no longer match.
     assert client.get(old_url).headers["cache-control"] == "no-cache"
     revalidated = client.get("/theme-boot.js", headers = {"If-None-Match": old.headers["etag"]})
     assert revalidated.status_code == 200 and "v2" in revalidated.text
@@ -160,7 +156,7 @@ def test_an_updated_boot_script_gets_a_new_url_on_the_next_page_load(tmp_path, m
     sys.platform == "win32", reason = "Windows st_ctime is the creation time, not the change time"
 )
 def test_a_same_size_copy_with_its_mtime_restored_still_gets_a_new_url(tmp_path, main_module):
-    """cp -p / rsync -a keep size and mtime; the file's ctime still moves, so the old immutable URL is retired."""
+    """cp -p and rsync -a keep size and mtime, but ctime still moves."""
     dist = _dist(tmp_path)
     client = _client(main_module, dist)
     boot = dist / "theme-boot.js"
@@ -179,7 +175,6 @@ def test_a_same_size_copy_with_its_mtime_restored_still_gets_a_new_url(tmp_path,
     sys.platform == "win32", reason = "Windows st_ctime is the creation time, not the change time"
 )
 def test_a_same_size_mtime_preserving_font_replacement_stops_answering_304(tmp_path, main_module):
-    """Unversioned root files revalidate on their ETag; a cp -p style swap must not keep the old bytes alive."""
     dist = _dist(tmp_path)
     client = _client(main_module, dist)
     font = dist / "fonts" / "Hellix-Regular.woff2"

@@ -1,42 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Spatial Winograd F(4x4, 3x3) for the 3x3x3 causal residual convs of Wan-lineage VAE decoders on NVIDIA CUDA.
-
-The two spatial dims are Winograd-transformed (36 modes per 4x4 output tile); each mode is one fp16 batched GEMM
-(cuBLAS, fp32 accumulation) over the input channels and the 3 temporal taps, so a conv costs 36 / 16 x the work of a
-1x1 conv over the same frames instead of 27 x. Triton writes the transformed input (``pack``), the filters (``weight``)
-and the inverse transform (``unpack``). Operands and products are fp16 (never fp8): the filters carry power-of-two
-scales from a static bound (the conv input is ``silu(rms_norm(x))``, so ``|x| <= sqrt(C) * max|gamma| + max|beta|``),
-which keeps every fp16 product finite; the scale is undone exactly in ``unpack``.
-
-Where it runs: only the two convs of each decoder residual block (``diffusion_vae_fused._fast_wan_resblock``), batch 1,
-bf16 / fp16, channels-last input, and only once both hold for this process:
-  * a measured verdict for this card: an idle race (production arms, ABBA, a 3% margin, fp64 accuracy floor) against
-    cuDNN ``F.conv3d`` at the decoder's 832x480 and 1280x704 shapes, at one latent frame per decoder call and, on a
-    card that pairs frames, also at two (each depth binds its own verdict), persisted in the probe cache
-    (``diffusion_vae_winograd_cuda.json``) keyed by card, driver, torch / Triton / cuDNN and these sources;
-  * warm kernels: the race (or, for a stored verdict, an idle warm-up) has launched every kernel in this process, so no
-    user request ever compiles Triton. Until then the conv stays on cuDNN (counted ``fallback_cold``). When every
-    verdict is stored and an earlier process recorded the kernels' Triton cache files (still on disk), the warm-up
-    only loads them, so it runs right after load on the idle thread, without waiting for an idle spell.
-The transformed input is built per band of tile rows, so the workspace stays under ``WORKSPACE_MIB`` at any resolution
-or tile size; a call that cannot get its workspace falls back to cuDNN.
-
-Seeded replay: Winograd and cuDNN round differently, so a load's routing is fixed at its first decode. The verdicts
-bound and the warm state at that moment hold for the life of the load; a race that lands later is persisted and
-binds from the next load, and a warm-up that lands later serves the next load too. A returning process (every
-verdict stored, kernels cached) waits up to ``LATCH_WARM_WAIT_S`` at its first decode for the cached warm-up, so it
-routes the same as every other returning process.
-
-``UNSLOTH_VAE_WINOGRAD_CUDA``: ``0`` off (cuDNN everywhere), ``1`` every eligible conv once warm (no race), unset = the
-raced verdict. ``UNSLOTH_VAE_WINOGRAD_CUDA_WORKSPACE_MIB`` caps the workspace (default 256)."""
+"""Spatial Winograd F(4x4, 3x3) for the 3x3x3 convs of each Wan VAE decoder residual block on NVIDIA CUDA."""
 
 from __future__ import annotations
 
 import math
 import os
-import statistics
 import sys
 import threading
 import time
@@ -48,7 +18,7 @@ from .rocm_bf16 import is_rocm_torch
 ENV = "UNSLOTH_VAE_WINOGRAD_CUDA"
 WORKSPACE_ENV = "UNSLOTH_VAE_WINOGRAD_CUDA_WORKSPACE_MIB"
 WORKSPACE_MIB = 256
-# Peak extra memory over cuDNN must stay well under 1.5 GiB: the workspace plus one transformed filter.
+# Peak extra memory over cuDNN must stay well under 1.5 GiB.
 _MAX_WORKSPACE_MIB = 1024
 _TRUE = ("1", "true", "yes", "on", "force")
 _FALSE = ("0", "false", "no", "off")
@@ -56,11 +26,12 @@ _SOURCES = (
     "diffusion_vae_winograd.py",
     "diffusion_vae_winograd_kernels.py",
     "diffusion_vae_fused.py",
+    "diffusion_race_timing.py",
 )
 # F(4x4, 3x3): L1 norm of each row of G (filter transform) and of B^T (input transform).
 _G_L1 = (0.25, 0.5, 0.5, 7.0 / 24.0, 7.0 / 24.0, 1.0)
 _B_L1 = (10.0, 10.0, 10.0, 6.0, 6.0, 10.0)
-# Largest |input transform| kept in fp16 (headroom 2x under 65504), and the product bound the filter scale enforces.
+# fp16 bounds: largest input transform, then the GEMM product the filter scale enforces.
 _U_MAX = 32768.0
 _P_MAX = 32752.0
 _V_MAX = 16384.0
@@ -81,20 +52,18 @@ _LOCK = threading.Lock()
 _STATE: dict = {"mod": None, "import_error": None, "failed": None}
 # (device index, dtype name) whose kernels ran in this process.
 _WARM: set = set()
-# conv attribute: (device index, dtype name, min H*W or None = cuDNN, act bound, deepest raced depth, shallower depths)
-# where the shallower depths are ((raced depth, min H*W or None), ...) deepest first
+# (device index, dtype name, min H*W or None = cuDNN, act bound, deepest raced depth, shallower verdicts)
 _ATTR = "_unsloth_wino_cuda"
-# conv -> (weight key, (36, K) filter scales); outside the module so a deep copy never carries a source-card tensor
+# Kept outside the module so a deep copy never carries a source-card tensor.
 _SCALES: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 _LAST_CALL: list = [0.0]
-# Per-load routing latch (seeded replay): bind_at_load stamps each planned conv with a load number; the first call of
-# that load snapshots the warm set, and each conv keeps the verdict it had at its first call of the load.
+# Seeded replay: each load's routing is fixed at its first decode.
 _LOAD_ATTR = "_unsloth_wino_load"
 _LATCH_ATTR = "_unsloth_wino_latch"
 _LOADS: list = [0]
 _LOAD_WARM: dict = {}  # load number -> frozenset of (device index, dtype name) warm at the load's first decode
 _LOAD_WARM_KEEP = 64
-# A returning process's cached warm-up takes 0.3-1.8 s and starts at load: the first decode waits at most this long.
+# Longest wait of the first decode for a returning process's cached warm-up.
 LATCH_WARM_WAIT_S = 10.0
 
 
@@ -143,7 +112,6 @@ def _triton_ok() -> bool:
 
 
 def kernels() -> Any:
-    """The Triton kernel module, or None (no Triton / too old / import failed)."""
     with _LOCK:
         if _STATE["mod"] is not None or _STATE["import_error"] is not None:
             return _STATE["mod"]
@@ -172,7 +140,7 @@ def _index(device: Any) -> int:
 
 
 def act_bound(norm: Any) -> Optional[float]:
-    """max |silu(rms_norm(x))| for a Wan ``RMS_norm`` (unit-L2 per position, x sqrt(C) * gamma + beta), or None."""
+    """Bound on |silu(rms_norm(x))|: sqrt(C) * max|gamma| + max|beta|."""
     torch = _torch()
     gamma = getattr(norm, "gamma", None)
     scale = getattr(norm, "scale", None)
@@ -189,8 +157,7 @@ def act_bound(norm: Any) -> Optional[float]:
 
 
 def weight_scale(weight: Any, bound: float) -> Any:
-    """(36, K) fp32 power-of-two filter scales: with inputs ``|x| <= bound`` every fp16 GEMM product stays
-    ``<= _P_MAX`` (|sum_{3C} U V| <= 3C * max|U| * max|V|)."""
+    """(36, K) fp32 power-of-two filter scales: for |x| <= bound, every fp16 GEMM product stays <= _P_MAX."""
     torch = _torch()
     dev = weight.device
     amax = weight.detach().abs().amax(dim = (1, 2, 3, 4)).float()
@@ -199,13 +166,13 @@ def weight_scale(weight: Any, bound: float) -> Any:
     vb = (g[:, None] * g[None, :]).reshape(36, 1) * amax[None, :]
     ub = (b[:, None] * b[None, :]).reshape(36, 1) * float(bound)
     target = _P_MAX / (3 * weight.shape[1] * ub)
-    # the scaled filter itself stays an fp16 operand (<= 2**14), and a dead channel (vb 0) gets a finite scale
+    # The scaled filter must fit fp16 (<= 2**14); a dead channel (vb 0) gets a finite scale.
     ratio = torch.minimum(target, torch.full_like(target, _V_MAX)) / vb.clamp_min(1e-30)
     return torch.exp2(torch.floor(torch.log2(ratio)).clamp_(-_SCALE_EXP, _SCALE_EXP)).contiguous()
 
 
 def _plan(c: int, d: int, h: int, w: int, k: int, budget: int) -> tuple:
-    """(tile rows per band, tile columns, tile rows, workspace bytes) of a ``budget``-capped band split."""
+    """Returns (tile rows per band, tile columns, tile rows, workspace bytes)."""
     th, tw = _cdiv(h, 4), _cdiv(w, 4)
     per_tile = 36 * 2 * (d * c + k)  # fp16 transformed input + fp16 products of one tile
     rows = max(1, min(th, budget // max(1, per_tile * tw)))
@@ -217,14 +184,14 @@ def workspace_for(
     k: int,
     budget: Optional[int] = None,
 ) -> int:
-    """Extra bytes one call allocates beyond its output: band workspace plus the transformed filter."""
+    """Extra bytes beyond the output: band workspace plus the transformed filter."""
     _, c, d, h, w = x_shape
     budget = workspace_bytes() if budget is None else budget
     return _plan(c, d, h, w, k, budget)[3] + 36 * 3 * c * k * 2
 
 
 def eligible(x: Any, weight: Any) -> bool:
-    """Shape / layout gate of :func:`conv3d` (stride 1, spatial pad 1, temporal pad already in ``x``)."""
+    """Temporal padding must already be in x."""
     torch = _torch()
     try:
         if x.dim() != 5 or weight.dim() != 5 or x.shape[0] != 1 or x.shape[2] < 3:
@@ -241,7 +208,7 @@ def eligible(x: Any, weight: Any) -> bool:
         k = weight.shape[0]
         if c % 8 or k % 8:
             return False
-        # flat element counts the kernels index with int32 tile / channel math (offsets themselves are int64)
+        # The kernels' tile / channel math is int32 (offsets are int64).
         if max(d * h * w * c, (d - 2) * h * w * k) > _INT32_MAX:
             return False
         return True
@@ -257,12 +224,11 @@ def conv3d(
     budget: Optional[int] = None,
     fp32_accum: bool = True,
 ) -> Any:
-    """``F.conv3d(x, weight, bias, 1, (0, 1, 1))`` for a channels-last 3x3x3 conv, batch 1 (see :func:`eligible`)."""
+    """Equals F.conv3d(x, weight, bias, 1, (0, 1, 1)) for channels-last x, batch 1."""
     mod = kernels()
     if mod is None:
         raise RuntimeError("Winograd kernels unavailable: " + str(_STATE["import_error"]))
-    # Triton launches on the current device and stream: pin the operand's card. cuBLAS must accumulate in fp32 even
-    # where a speed tier turned on fp16 accumulation process-wide (the products are scaled for an fp32 sum).
+    # Triton launches on the current device; the products are scaled for cuBLAS fp32 accumulation.
     import contextlib
 
     with _on_card(x), _fp32_accumulation() if fp32_accum else contextlib.nullcontext():
@@ -332,7 +298,7 @@ def _conv3d(mod: Any, x: Any, weight: Any, scale: Any, bias: Any, budget: Option
 
 
 def _is_oom(exc: BaseException) -> bool:
-    """CUDA caching-allocator OOM, or a library's (cuBLAS workspace, Triton launch) out-of-memory error."""
+    """Also covers out-of-memory errors raised by cuBLAS or Triton launches."""
     try:
         if isinstance(exc, _torch().cuda.OutOfMemoryError):
             return True
@@ -364,10 +330,7 @@ def bind(
     min_d: int = 3,
     shallower: tuple = (),
 ) -> None:
-    """Attach this card's verdict to a loaded conv (``min_hw`` None = cuDNN; ``min_d`` = its raced depth).
-    ``shallower``: ((d, min_hw), ...) verdicts raced at shallower depths (fewer latent frames per decoder call),
-    deepest first; a call shallower than ``min_d`` takes the deepest of them it reaches, never the deeper verdict.
-    Plain values only: a multi-GPU replica deep-copies the conv, and its card index then never matches."""
+    """shallower must be deepest first; plain values only, since multi-GPU replicas deep-copy the conv."""
     more = tuple((int(d), None if hw is None else int(hw)) for d, hw in shallower)
     setattr(conv, _ATTR, (_index(device), _dtype_name(dtype), min_hw, bound, int(min_d), more))
     _SCALES.pop(conv, None)
@@ -381,7 +344,6 @@ def unbind(conv: Any) -> None:
 
 
 def _new_load(convs: Any) -> int:
-    """Stamp a load's convs with a fresh load number (their routing latches again at its first decode)."""
     with _LOCK:
         _LOADS[0] += 1
         load = _LOADS[0]
@@ -396,8 +358,7 @@ def _new_load(convs: Any) -> int:
 
 
 def _await_cached_warm(key: tuple) -> None:
-    """A returning process's cached warm-up still in flight at the first decode: wait for it (bounded), so this load
-    routes like every other returning process instead of on how long the denoise took."""
+    """Bounded wait for a cached warm-up still in flight at the first decode, so routing ignores denoise time."""
     job = _JOB[0]
     if job is None or not job.fast or key in _WARM:
         return
@@ -414,7 +375,7 @@ def _await_cached_warm(key: tuple) -> None:
 
 
 def _latched(conv: Any, load: int, verdict: Any, key: Optional[tuple]) -> tuple:
-    """(verdict, warm set) this conv routes on for the rest of load ``load``: frozen at its first call of the load."""
+    """Returns (verdict, warm set), frozen at the conv's first call of the load."""
     latch = getattr(conv, _LATCH_ATTR, None)
     if latch is not None and latch[0] == load:
         return latch[1], latch[2]
@@ -438,7 +399,6 @@ def _latched(conv: Any, load: int, verdict: Any, key: Optional[tuple]) -> tuple:
 
 
 def _scale_for(conv: Any, weight: Any, bound: float) -> Any:
-    """Filter scales cached on the conv per weight version (36 x K floats)."""
     try:
         version = None if weight.is_inference() else weight._version
     except Exception:  # noqa: BLE001
@@ -457,8 +417,7 @@ def maybe_conv(
     x: Any,
     bias: Any = None,
 ) -> Any:
-    """The Winograd conv of ``x`` (already causally padded in time) when this conv's verdict, warm kernels, shape and
-    memory allow it; else None and the caller runs cuDNN. Never raises."""
+    """None means the caller runs cuDNN; x is already causally padded in time. Never raises."""
     bound_verdict = getattr(conv, _ATTR, None)
     load = getattr(conv, _LOAD_ATTR, None)
     if bound_verdict is None and load is None:
@@ -472,7 +431,7 @@ def maybe_conv(
         return None
     warm = _WARM
     if load is not None:
-        # the routing this load's first decode saw (verdicts raced or kernels warmed later serve the next load)
+        # Verdicts raced or kernels warmed later serve the next load.
         try:
             key = (
                 (_index(x.device), _dtype_name(x.dtype))
@@ -487,7 +446,7 @@ def maybe_conv(
     try:
         index, dname, min_hw, bound, min_d = bound_verdict[:5]
         if x.shape[2] < min_d:
-            # a shallower call (one latent frame on a paired-frame card): only a verdict raced at a depth it reaches
+            # A shallower call takes only a verdict raced at a depth it reaches.
             for d, hw in bound_verdict[5] if len(bound_verdict) > 5 else ():
                 if x.shape[2] >= d:
                     min_hw, min_d = hw, d
@@ -532,8 +491,75 @@ def maybe_conv(
     return out
 
 
+# Set on LTX-2.x decoder convs running fp16 on cards with fp16-only tensor cores (T4, RTX 20).
+_LTX2_ATTR = "_unsloth_wino_ltx2"
+
+
+def mark_ltx2(decoder: Any) -> int:
+    torch = _torch()
+    done = 0
+    for module in decoder.modules():
+        if isinstance(module, torch.nn.Conv3d) and tuple(module.kernel_size) == (3, 3, 3):
+            setattr(module, _LTX2_ATTR, True)
+            done += 1
+    return done
+
+
+def ltx2_conv(conv: Any, x: Any, bias: Any, padding: Any, bounded: bool) -> Any:
+    """bounded: x is silu(rms_norm(...)), never above sqrt(C). None means the caller runs cuDNN."""
+    load = getattr(conv, _LOAD_ATTR, None)
+    if (
+        not getattr(conv, _LTX2_ATTR, False)
+        or load is None
+        or mode() == "off"
+        or _STATE["failed"] is not None
+    ):
+        return None
+    torch = _torch()
+    weight = conv.weight
+    pad = tuple(padding)
+    if (
+        pad not in ((0, 1, 1), (0, 0, 0))
+        or x.dtype != torch.float16
+        or tuple(conv.stride) != (1, 1, 1)
+        or tuple(conv.dilation) != (1, 1, 1)
+        or conv.groups != 1
+        or torch.is_grad_enabled()
+        or _compiling_or_capturing(torch)
+        or not eligible(x, weight)
+    ):
+        COUNTS["fallback_shape"] += 1
+        return None
+    key = (_index(x.device), "float16")
+    if key not in _latched(conv, load, None, key)[1]:
+        COUNTS["fallback_cold"] += 1
+        return None
+    try:
+        if bounded:
+            scale = _scale_for(conv, weight, float(x.shape[1]) ** 0.5)
+        else:
+            low, high = torch.aminmax(x)
+            top = float(torch.maximum(-low, high))
+            if not 0 < top * 100.0 <= _U_MAX:  # also NaN: the stock conv shows it
+                COUNTS["fallback_shape"] += 1
+                return None
+            scale = weight_scale(weight, top)
+        out = conv3d(x, weight, scale, bias)
+        if pad == (0, 0, 0):  # the space halo is in x too
+            out = out[..., 1:-1, 1:-1].contiguous(memory_format = torch.channels_last_3d)
+    except Exception as exc:  # noqa: BLE001
+        if _is_oom(exc):
+            COUNTS["fallback_memory"] += 1
+            return None
+        COUNTS["fallback_error"] += 1
+        _STATE["failed"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+        return None
+    COUNTS["routed"] += 1
+    return out
+
+
 def resblock_convs(vae: Any) -> list:
-    """[(conv, norm)] of every decoder residual block's two causal 3x3x3 convs, in module order."""
+    """(conv, norm) of both causal convs in every decoder residual block, in module order."""
     from . import diffusion_vae_fused as fused
 
     decoder = getattr(vae, "decoder", None)
@@ -549,8 +575,7 @@ def resblock_convs(vae: Any) -> list:
 
 
 def stage_shapes(vae: Any, width: int, height: int, frames_per_call: int) -> dict:
-    """{id(conv): (C, D, H, W, K)} of each residual 3x3x3 conv in a ``width`` x ``height`` decode with
-    ``frames_per_call`` latent frames per decoder call (spatial x2 per upsampler, time x2 per 3D upsampler)."""
+    """Maps id(conv) to its (C, D, H, W, K) in a width x height decode with frames_per_call latent frames per call."""
     from . import diffusion_vae_fused as fused
 
     decoder = getattr(vae, "decoder", None)
@@ -575,12 +600,10 @@ def stage_shapes(vae: Any, width: int, height: int, frames_per_call: int) -> dic
     return shapes
 
 
-# Decode sizes raced per conv class (width, height): the smaller sets how far down the verdict reaches.
+# (width, height); the smaller sets how far down the verdict reaches.
 RACE_SIZES = ((832, 480), (1280, 704))
 _MARGIN = 0.03
-_ROUNDS, _REPS, _WARMUPS = 4, 2, 2
-# fp64-referenced error vs cuDNN's on the same input: Winograd may be at most this many times worse (bf16 measured
-# ~2x: the fp16 transform rounding), or under the absolute floor (fp16 inputs make cuDNN itself very exact).
+# Winograd error vs fp64 may be at most this many times cuDNN's, or under the absolute floor.
 _ERR_RATIO = 4.0
 _ERR_FLOOR = 6e-3
 _CHECK = (4, 24, 40)  # (D, H, W) of the accuracy slice
@@ -610,7 +633,7 @@ def _cudnn_extra() -> dict:
         from .video_vae_untiled import PAIR_FRAMES_ENV
     except Exception:  # noqa: BLE001
         PAIR_FRAMES_ENV = "UNSLOTH_VIDEO_VAE_WAN_PAIR_FRAMES"
-    # what changes a verdict beyond the card / driver / toolchain fingerprint: the band workspace and the raced depth
+    # Beyond the card / driver / toolchain fingerprint, the band workspace and raced depth change a verdict.
     return {
         "cudnn": cudnn,
         "workspace_mib": workspace_bytes() >> 20,
@@ -636,8 +659,7 @@ class RaceAborted(Exception):
 def _input(c: int, d: int, h: int, w: int, device: Any, dtype: Any, seed: int) -> Any:
     torch = _torch()
     g = torch.Generator(device = device).manual_seed(seed)
-    # Drawn in ``dtype`` and activated in place: race_one prices this tensor at its element size, and an fp32 draw
-    # plus an fp32 silu copy peaked at 5x that (11 GB at 1280x704), OOMing past the free-memory check.
+    # Drawn in dtype and activated in place: fp32 copies could OOM past race_one's free-memory check.
     x = torch.randn((1, d, h, w, c), generator = g, device = device, dtype = dtype)
     return torch.nn.functional.silu(x, inplace = True).permute(0, 4, 1, 2, 3)
 
@@ -654,12 +676,11 @@ def race_one(
     dtype: Any,
     abort: Any = None,
 ) -> dict:
-    """Accuracy (fp64 reference on a slice) then ABBA timing of the production arms at ``shape``; never stores."""
     torch = _torch()
     F = torch.nn.functional
     c, d, h, w, k = shape
     bound = act_bound(norm)
-    # detached: an offload hook that swaps the parameter to the host mid-race never pulls the timed tensor with it
+    # Detached so an offload hook swapping the parameter to the host cannot move the timed tensor.
     weight = conv.weight.detach()
     if bound is None or bound * 100.0 > _U_MAX:
         return {"winograd": False, "reason": f"input bound {bound} too large for fp16 transforms"}
@@ -699,9 +720,11 @@ def race_one(
     x = _input(c, d, h, w, device, dtype, 11)
     with cudnn_benchmark_scope(
         False
-    ):  # as a Wan render holds it (family cudnn scope): time the serving algorithm
+    ):  # A Wan render holds this scope, so the race times the serving algorithm.
         ms = _time_arms(torch, F, x, weight, scale, pad, device, abort)
     del x
+    if not getattr(ms, "steady", True):  # another load on the card: raced again after a later load
+        return {"skip": "timings disagree"}
     rec["ms"] = {nm: round(v, 4) for nm, v in ms.items()}
     rec["winograd"] = bool(ms["winograd"] < ms["cudnn"] * (1.0 - _MARGIN))
     return rec
@@ -716,32 +739,21 @@ def _time_arms(
     def wino() -> Any:
         return conv3d(x, weight, scale)
 
-    arms = {"cudnn": cudnn, "winograd": wino}
-    stream = torch.cuda.current_stream(device)
-    for _ in range(_WARMUPS):
-        for fn in arms.values():
-            fn()
-    stream.synchronize()
-    got: dict = {nm: [] for nm in arms}
-    names = list(arms)
-    for r in range(_ROUNDS):
-        for nm in names if r % 2 == 0 else names[::-1]:
-            if abort is not None and abort():
-                raise RaceAborted
-            e0 = torch.cuda.Event(enable_timing = True)
-            e1 = torch.cuda.Event(enable_timing = True)
-            e0.record(stream)
-            for _ in range(_REPS):
-                arms[nm]()
-            e1.record(stream)
-            e1.synchronize()
-            got[nm].append(e0.elapsed_time(e1) / _REPS)
-    return {nm: statistics.median(v) for nm, v in got.items()}
+    def check() -> None:
+        if abort is not None and abort():
+            raise RaceAborted
+
+    from .diffusion_race_timing import time_arms
+
+    return time_arms(
+        {"cudnn": cudnn, "winograd": wino},
+        stream = torch.cuda.current_stream(device),
+        check = check,
+    )
 
 
 def _verdict_min_hw(results: dict) -> Optional[int]:
-    """Smallest raced H*W from which every larger raced size also won (the smallest winning size reaches down to half
-    its area); None when the largest size lost or was never measured."""
+    """Min H*W from which all raced sizes won (halved if the smallest raced one); None if the largest did not win."""
     sizes = sorted(results)  # H*W ascending
     if not sizes or not results[sizes[-1]]:
         return None
@@ -762,8 +774,7 @@ def _frames_per_call(device: Any) -> int:
 
 
 def _race_device(vae: Any, pipe: Any = None) -> tuple:
-    """(card, dtype) the decoder runs on: its weights' card, else (model / group offload parks them on the host)
-    the pipeline's execution card. Meta weights (nothing to race with) give (None, None)."""
+    """(card, dtype) the decoder runs on; the pipeline's execution card when offload parks the weights on the host."""
     torch = _torch()
     try:
         w = next(p for p in vae.decoder.parameters() if p.is_floating_point())
@@ -787,8 +798,7 @@ def _plan_race(
     out: dict,
     pipe: Any = None,
 ) -> Optional[tuple]:
-    """(device, dtype, card, {skey: [shape, [(conv, norm)], hw]}) for a fused CUDA Wan VAE, else
-    None (``out["skip"]``)."""
+    """(device, dtype, card, {skey: [shape, [(conv, norm)], hw]}), or None with the reason in out["skip"]."""
     torch = _torch()
     if disabled():
         out["skip"] = "UNSLOTH_VAE_WINOGRAD_CUDA=0"
@@ -813,8 +823,7 @@ def _plan_race(
     if not convs:
         out["skip"] = "no residual 3x3x3 convs"
         return None
-    # A paired-frame card still decodes one latent frame per call (tiled / wide-tiled / 2-GPU split decodes, a pair
-    # that does not fit, a trailing odd frame): race both depths, each its own verdict.
+    # A paired-frame card still decodes some single latent frames (tiled, split, trailing odd): race both depths.
     fpcs = (2, 1) if _frames_per_call(device) == 2 else (1,)
     plan: dict = {}
     for fpc in fpcs:
@@ -836,11 +845,7 @@ def _class_key(shape: tuple) -> tuple:
 
 
 def _apply(plan: dict, records: dict, device: Any, dtype: Any) -> dict:
-    """Bind each conv's verdicts from the records of its own planned sizes, one per raced temporal depth; returns
-    {class: min_hw} ({class: {"d<depth>": min_hw}} for a class raced at several depths; a tuple where its stages
-    differ). A depth with any planned size not measured yet (mid-race, or skipped for memory) stays on cuDNN: a verdict
-    never reaches an unraced size, a call takes the verdict of the deepest raced depth it reaches, never a deeper
-    one's, and a conv never takes another stage's verdict (a paired stage 0 and a one-frame stage 1 share a depth)."""
+    """Bind verdicts per conv and depth; a depth with any unmeasured planned size stays on cuDNN."""
     per_conv: dict = {}  # id(conv) -> [conv, norm, class, {depth: [{hw: won}, unmeasured]}]
     for skey, (shape, pairs, hw) in plan.items():
         rec = records.get(skey)
@@ -858,7 +863,7 @@ def _apply(plan: dict, records: dict, device: Any, dtype: Any) -> dict:
                 reg[0][hw] = (
                     reg[0].get(hw, True) and won
                 )  # two raced shapes of one area: both must win
-    by_class: dict = {}  # class -> {depth: {min_hw, ...}}
+    by_class: dict = {}
     for conv, norm, cls, depths in per_conv.values():
         verdicts = {
             d: None if unmeasured else _verdict_min_hw(res)
@@ -896,19 +901,40 @@ def _any_winograd(verdicts: dict) -> bool:
     return any(won(v) for v in verdicts.values())
 
 
+def _bind_ltx2(vae: Any, pipe: Any, out: dict, logger: Any, start: bool) -> bool:
+    """LTX-2 needs no race: build or load its kernels now, not in the first decode. False: not a marked decoder."""
+    parts = getattr(getattr(vae, "decoder", None), "modules", tuple)
+    convs = [m for m in parts() if getattr(m, _LTX2_ATTR, False)]
+    if not convs:
+        return False
+    if disabled() or kernels() is None:
+        out["skip"] = "off or no Triton"
+        return True
+    device, dtype = _race_device(vae, pipe)
+    if device is None or dtype != _torch().float16:
+        out["skip"] = "VAE not fp16 on a CUDA card"
+        return True
+    _new_load(convs)
+    if (_index(device), _dtype_name(dtype)) not in _WARM:
+        card = f"cuda:{_index(device)}"
+        job = queue_idle(device, dtype, card, {}, {}, [], logger, start, fast = True)
+        out["queued"] = job is not None
+    return True
+
+
 def bind_at_load(
     pipe_or_vae: Any,
     logger: Any = None,
     start: bool = True,
 ) -> dict:
-    """Lookup only: bind stored verdicts, then queue an idle job that races what is missing and warms the kernels
-    (at once when nothing is missing and the kernels are in the Triton cache). Never races or compiles on the load
-    thread, never raises."""
+    """Bind stored verdicts and queue an idle job for the rest; never races or compiles on the load thread."""
     vae = getattr(pipe_or_vae, "vae", None) or pipe_or_vae
-    # the pipeline names the execution card when offload parks the VAE on the host at load
+    # The pipeline names the execution card when offload parks the VAE on the host.
     pipe = pipe_or_vae if vae is not pipe_or_vae else None
     out: dict = {"shapes": {}}
     try:
+        if _bind_ltx2(vae, pipe, out, logger, start):
+            return out
         planned = _plan_race(vae, out, pipe) if pipe is not None else _plan_race(vae, out)
         if planned is None:
             for conv, _ in resblock_convs(vae) if vae is not None else ():
@@ -938,8 +964,7 @@ def bind_at_load(
         need_warm = (_index(device), _dtype_name(dtype)) not in _WARM and _any_winograd(
             out["verdicts"]
         )
-        # Every verdict stored and the kernels already in the Triton cache (an earlier process warmed them): the
-        # warm-up only loads them, so it runs now instead of waiting for an idle spell the first clip never leaves.
+        # Cached kernels only need loading: warm now, as the first clip may leave no idle spell to wait for.
         fast = (
             not missing
             and (_index(device), _dtype_name(dtype)) not in _WARM
@@ -962,11 +987,10 @@ def bind_at_load(
 
 
 def warm(device: Any, dtype: Any) -> None:
-    """Launch every kernel once on tiny inputs (loads them from the Triton cache or compiles them) off the request path."""
     import contextlib
 
     torch = _torch()
-    # Own stream: the sync waits for these launches only, not a render queued on the card, so the capture hold is short.
+    # Own stream: the sync waits for these launches only, not for a render queued on the card.
     stream = torch.cuda.Stream(device = device) if getattr(device, "type", None) == "cuda" else None
     with torch.cuda.stream(stream) if stream is not None else contextlib.nullcontext():
         x = _input(16, 3, 8, 8, device, dtype, 1)
@@ -979,7 +1003,7 @@ def warm(device: Any, dtype: Any) -> None:
             .to(dtype)
         )
         scale = weight_scale(w, 4.0)
-        # No fp32 accumulation scope: its flag is process-wide and this runs beside renders; the output is discarded.
+        # No fp32 accumulation scope: its flag is process-wide and this runs beside renders.
         conv3d(x, w, scale, fp32_accum = False)
         # bias variant of unpack: a biased call never compiles
         conv3d(x, w, scale, w[:, 0, 0, 0, 0].contiguous(), fp32_accum = False)
@@ -1002,8 +1026,7 @@ def _warm_key(dtype: Any) -> str:
 
 
 def _prepare_triton() -> None:
-    """Triton's per-process CPU work for a first load (hashing its own sources, importing gluon), done before the
-    capture hold so a cached warm-up holds the card only for its launches (1.75 s -> 0.26 s on an A100)."""
+    """Triton's per-process CPU work, done before the capture hold to keep that hold short."""
     try:
         from triton.runtime.cache import triton_key
         triton_key()
@@ -1013,7 +1036,7 @@ def _prepare_triton() -> None:
 
 
 def _triton_setup() -> dict:
-    """What decides a Triton cache hit beyond the sources: its cache dir and every TRITON_* setting."""
+    """What decides a Triton cache hit beyond the sources."""
     from .diffusion_vae_prebuild import _triton_cache_dir
     return {
         "cache_dir": _triton_cache_dir(),
@@ -1022,8 +1045,7 @@ def _triton_setup() -> dict:
 
 
 def _kernel_files(index: Optional[int] = None) -> Optional[list]:
-    """Triton cache files (with group manifests) of every kernel this process launched on card ``index`` (None: a
-    kernel never ran there, or no file cache)."""
+    """Triton cache files of every kernel launched on this card; None if a kernel never ran there or has no files."""
     mod = kernels()
     if mod is None:
         return None
@@ -1055,8 +1077,7 @@ def _kernel_files(index: Optional[int] = None) -> Optional[list]:
 
 
 def _kernels_cached(card: str, dtype: Any) -> bool:
-    """An earlier process on this card / driver / Triton / sources and Triton cache setup warmed these kernels and
-    their cache files are still on disk, so a warm-up loads them and never compiles. Never raises."""
+    """True when an earlier process warmed these kernels with this Triton setup and their files still exist."""
     try:
         if os.environ.get("TRITON_ALWAYS_COMPILE", "0") not in ("", "0"):
             return False
@@ -1074,7 +1095,6 @@ def _note_cached(
     dtype: Any,
     device: Any = None,
 ) -> None:
-    """After a warm-up: record where Triton cached the kernels, for the next process. Never raises."""
     try:
         if _kernels_cached(card, dtype):
             return
@@ -1097,7 +1117,7 @@ class _IdleJob:
         logger,
         fast = False,
     ) -> None:
-        self.fast = bool(fast)  # warm now (cached kernels), no idle wait
+        self.fast = bool(fast)
         self.device = device
         self.dtype = dtype
         self.card = card
@@ -1120,7 +1140,7 @@ def _device_scope(device: Any) -> Any:
 
 
 def _busy() -> bool:
-    """Studio busy, or the VAE fold race still has work on its idle job: two idle races never time one card at once."""
+    """Studio busy, or the VAE fold race has work left: two idle races must never time one card at once."""
     from . import diffusion_vae_fold_race as fold_race
 
     if fold_race.studio_busy():
@@ -1150,7 +1170,7 @@ def _wait_idle(job: _IdleJob) -> bool:
 
 
 def _empty_cache_outside_capture() -> None:
-    """``empty_cache`` is process-wide: skipped while a CUDA graph records anywhere (the next spell frees it)."""
+    """empty_cache is process-wide: skipped while a CUDA graph records anywhere."""
     try:
         from .diffusion_cuda_graph import empty_cache_synced, run_if_capture_idle
         run_if_capture_idle(empty_cache_synced)
@@ -1159,7 +1179,7 @@ def _empty_cache_outside_capture() -> None:
 
 
 def _release_job(job: _IdleJob) -> None:
-    """A finished job drops its (conv, norm) references so an unloaded VAE is not pinned by the idle-job slot."""
+    """Drops the (conv, norm) references so the idle-job slot does not pin an unloaded VAE."""
     with _LOCK:
         if _JOB[0] is job:
             _JOB[0] = None
@@ -1167,8 +1187,7 @@ def _release_job(job: _IdleJob) -> None:
 
 
 def run_idle_job(job: _IdleJob) -> None:
-    """Warm first, then one shape per idle spell (an aborted shape re-runs later); verdicts bind as they land.
-    The GPU work holds CUDA graph captures off this card (a capture there waits for it, then runs eager)."""
+    """Warm first, then one shape per idle spell; GPU work holds CUDA graph captures off this card."""
     torch = _torch()
     abort = lambda: job.cancelled or _busy()  # noqa: E731
     from .diffusion_cuda_graph import hold_device_off_capture
@@ -1331,7 +1350,6 @@ def report() -> dict:
 
 
 def reset() -> None:
-    """Tests / unload: forget in-process state (the persisted store is untouched)."""
     cancel_idle()
     with _LOCK:
         _WARM.clear()

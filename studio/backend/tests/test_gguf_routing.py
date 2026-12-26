@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Routes .gguf by extension; on Windows is_file() can fail during llama-server teardown."""
-
 import sys
 import os
 import types
@@ -26,7 +24,6 @@ from utils.models.model_config import detect_gguf_model
 
 
 def test_detects_gguf_file_normally(tmp_path):
-    """Normal case: .gguf file exists and is accessible."""
     gguf = tmp_path / "gpt-oss-20b-MXFP4.gguf"
     gguf.write_bytes(b"")
     result = detect_gguf_model(str(gguf))
@@ -35,7 +32,6 @@ def test_detects_gguf_file_normally(tmp_path):
 
 
 def test_detects_gguf_when_stat_raises_oserror(tmp_path):
-    """stat() can raise OSError during llama-server teardown; route by extension alone."""
     gguf = tmp_path / "gpt-oss-20b-MXFP4.gguf"
     gguf.write_bytes(b"")
 
@@ -56,7 +52,6 @@ def test_detects_gguf_when_stat_raises_oserror(tmp_path):
 
 
 def test_does_not_detect_mmproj_as_main_model(tmp_path):
-    """mmproj files must never be returned as the primary model."""
     mmproj = tmp_path / "mmproj-model-f16.gguf"
     mmproj.write_bytes(b"")
     result = detect_gguf_model(str(mmproj))
@@ -64,7 +59,6 @@ def test_does_not_detect_mmproj_as_main_model(tmp_path):
 
 
 def test_detects_gguf_in_directory(tmp_path):
-    """Directory containing a .gguf file is resolved to that file."""
     gguf = tmp_path / "model-Q4_K_M.gguf"
     gguf.write_bytes(b"")
     result = detect_gguf_model(str(tmp_path))
@@ -90,7 +84,6 @@ def test_direct_big_endian_file_is_not_detected(tmp_path):
 
 
 def test_directory_named_like_gguf_scans_inside(tmp_path):
-    """A directory named *.gguf resolves the real .gguf inside, not itself."""
     gguf_dir = tmp_path / "mymodel.gguf"
     gguf_dir.mkdir()
     inner = gguf_dir / "model-Q4_K_M.gguf"
@@ -101,6 +94,5 @@ def test_directory_named_like_gguf_scans_inside(tmp_path):
 
 
 def test_returns_none_for_non_gguf_path(tmp_path):
-    """Non-.gguf paths with no .gguf files inside return None."""
     result = detect_gguf_model(str(tmp_path))
     assert result is None
