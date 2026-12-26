@@ -1374,11 +1374,13 @@ def _archive_turns_lexically(
             digest = hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()
             seats = _occurrences(positions, group, seat_memo)
             budget = _write_budget(positions, seats, live_positions, group, live_memo)
-            if len(store.documents_by_hash(conn, scope, digest)) >= budget:
-                _restamp(conn, scope, digest, seats[:budget], commit = True)
+            copies = store.documents_by_hash(conn, scope, digest)
+            if len(copies) >= budget:
+                _restamp(conn, scope, digest, seats[:budget], copies = copies, commit = True)
                 if _retire_clipped_web_read(conn, scope, digest, legacy_hash, seats):
                     conn.commit()
-                _widen_span(conn, scope, digest, span)
+                if any((copy["archive_messages"] or 0) < span for copy in copies):
+                    _widen_span(conn, scope, digest, span)
                 continue
             chunks = _turn_chunks(text, max(1, int(config.CHUNK_TOKENS)), _rough_token_count)
             if not chunks:
