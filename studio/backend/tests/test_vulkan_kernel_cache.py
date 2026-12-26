@@ -119,7 +119,6 @@ def _whisper(binary):
 
 
 def _launch_env(start, *patches):
-    """The environment `start` gives the server it launches."""
     seen = []
 
     def popen(
@@ -183,7 +182,7 @@ def _embeddings(binary, use_gpu = True):
         (None, True, True),
         ({"nvidia"}, True, False),
         ({"nvidia", "amd"}, True, False),
-        ({"amd"}, False, False),  # an older build
+        ({"amd"}, False, False),
     ],
 )
 def test_the_helper_servers_share_chats_folder(
