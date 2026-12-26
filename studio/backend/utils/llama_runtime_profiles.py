@@ -391,10 +391,32 @@ def _commit_registry(stored, registry):
     from utils.account_context import OWNER, run_as
 
     _validate_registry(registry)
-    if not run_as(
-        OWNER, studio_db.compare_and_set_app_setting_object_strict,
-        REGISTRY_SETTING_KEY, stored, registry,
-    ):
+    previous = {} if stored is None else stored["entries"]
+    managed_changes = {
+        key for key, entry in previous.items()
+        if entry["kind"] == "managed" and entry != registry["entries"].get(key)
+    }
+    if managed_changes:
+        from utils.prebuilt import runtime_install
+
+        job_state = run_as(OWNER, studio_db.get_app_setting_object_strict, runtime_install.JOBS_SETTING_KEY)
+        if job_state is not None:
+            for job in runtime_install._validate_jobs(job_state)["jobs"].values():
+                if job["phase"] not in runtime_install._TERMINAL and job["target_id"] in managed_changes:
+                    raise RuntimeError("Runtime install target is reserved")
+        # Compare both rows, so a reservation appearing between the inspection
+        # and publication cannot be bypassed by a concurrent rename/removal.
+        committed = run_as(
+            OWNER, studio_db.compare_and_set_app_setting_objects_strict,
+            {REGISTRY_SETTING_KEY: stored, runtime_install.JOBS_SETTING_KEY: job_state},
+            {REGISTRY_SETTING_KEY: registry},
+        )
+    else:
+        committed = run_as(
+            OWNER, studio_db.compare_and_set_app_setting_object_strict,
+            REGISTRY_SETTING_KEY, stored, registry,
+        )
+    if not committed:
         raise RuntimeError("Runtime registry changed; refresh and try again")
 
 

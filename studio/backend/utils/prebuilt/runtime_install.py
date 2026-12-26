@@ -1,0 +1,236 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Private durable managed install operations, not a download or launch entry point.
+
+Callers must resolve the bundled catalog and consume the owner preview before
+reservation. Workers must hold the job lock before advancing; native actions
+and atomic activation are deliberately not exposed by this foundation.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+import uuid
+from datetime import datetime, timezone
+
+from storage import studio_db
+from utils import llama_runtime_profiles as profiles
+from utils.account_context import OWNER, run_as
+
+
+JOBS_SETTING_KEY = "llama_runtime_install_jobs_v1"
+_REG = profiles.REGISTRY_SETTING_KEY
+_TERMINAL = frozenset({"installed", "failed", "cancelled"})
+_NEXT = {
+    "confirmed": {"downloading", "verifying"},
+    "downloading": {"verifying"},
+    "verifying": {"extracting", "awaiting_approval"},
+    "extracting": {"staged"},
+    "staged": {"awaiting_approval"},
+    "awaiting_approval": {"validating"},
+    "validating": {"committing"},
+    "committing": set(),
+}
+# Installed may only be set by the future atomic registry-publication operation.
+_MAX_BYTES = 4 * 1024**2
+_ACTIONS = frozenset({"add", "update", "repair", "rollback"})
+_FIELDS = frozenset("job_id candidate_id action artifact_key artifact_digest catalog_version "
+                    "expected_revision target_id expected_generation label retained_id "
+                    "binding phase sequence cancel_requested created_at".split())
+
+
+def _binding(session):
+    identity = profiles._owner_binding(session)
+    return hashlib.sha256(json.dumps(identity, ensure_ascii = False).encode("utf-8")).hexdigest()
+
+
+def _digest(value):
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
+
+
+def _text(value, limit = 512):
+    return isinstance(value, str) and 0 < len(value) <= limit and value.isprintable()
+
+
+def _check_record(key, job):
+    if (
+        type(job) is not dict or set(job) != _FIELDS or key != job["job_id"]
+        or not profiles._uuid_key(key) or not profiles._uuid_key(job["candidate_id"])
+        or job["action"] not in _ACTIONS or not _text(job["artifact_key"])
+        or not _digest(job["artifact_digest"]) or not _digest(job["binding"])
+        or not profiles._valid_generation(job["catalog_version"])
+        or not profiles._valid_generation(job["expected_revision"], minimum = 0)
+        or not profiles._valid_generation(job["sequence"], minimum = 0)
+        or job["phase"] not in _NEXT.keys() | _TERMINAL or type(job["cancel_requested"]) is not bool
+        or not _text(job["created_at"], 64)
+    ):
+        raise ValueError("Invalid runtime install operation")
+    if job["action"] == "add":
+        if job["target_id"] is not None or job["expected_generation"] is not None or job["retained_id"] is not None:
+            raise ValueError("Invalid runtime install target")
+        if profiles._label(job["label"]) != job["label"]:
+            raise ValueError("Invalid runtime label")
+    else:
+        if (not profiles._uuid_key(job["target_id"])
+            or not profiles._valid_generation(job["expected_generation"]) or job["label"] is not None):
+            raise ValueError("Invalid runtime install target")
+        if job["action"] == "rollback":
+            if not profiles._uuid_key(job["retained_id"]) or job["candidate_id"] != job["retained_id"]:
+                raise ValueError("Invalid retained runtime instance")
+        elif job["retained_id"] is not None:
+            raise ValueError("Invalid runtime install target")
+
+
+def _validate_jobs(value):
+    try:
+        if (type(value) is not dict or set(value) != {"schema", "jobs"}
+            or type(value["schema"]) is not int or value["schema"] != 1
+            or type(value["jobs"]) is not dict
+            or len(json.dumps(value, allow_nan = False).encode("utf-8")) > _MAX_BYTES):
+            raise ValueError
+        targets, artifacts = set(), set()
+        for key, job in value["jobs"].items():
+            _check_record(key, job)
+            if job["phase"] in _TERMINAL:
+                continue
+            target, artifact = job["target_id"], job["artifact_key"]
+            if (target is not None and target in targets) or artifact in artifacts:
+                raise ValueError
+            if target is not None:
+                targets.add(target)
+            artifacts.add(artifact)
+    except (TypeError, KeyError, ValueError, RecursionError, AttributeError):
+        raise ValueError("Invalid runtime install jobs") from None
+    return value
+
+
+def _snapshot():
+    stored = run_as(OWNER, studio_db.get_app_setting_objects_strict, (_REG, JOBS_SETTING_KEY))
+    registry = profiles._new_registry() if stored[_REG] is None else profiles._validate_registry(stored[_REG])
+    jobs = {"schema": 1, "jobs": {}} if stored[JOBS_SETTING_KEY] is None else _validate_jobs(stored[JOBS_SETTING_KEY])
+    return stored, copy.deepcopy(registry), copy.deepcopy(jobs)
+
+
+def _write(stored, jobs):
+    _validate_jobs(jobs)
+    if not run_as(OWNER, studio_db.compare_and_set_app_setting_objects_strict,
+                  stored, {JOBS_SETTING_KEY: jobs}):
+        raise RuntimeError("Runtime install state changed; refresh and try again")
+
+
+def _public(job):
+    return {key: copy.deepcopy(value) for key, value in job.items() if key != "binding"}
+
+
+def _find(jobs, job_id):
+    if not profiles._uuid_key(job_id) or job_id not in jobs["jobs"]:
+        raise ValueError("Unknown runtime install job")
+    return jobs["jobs"][job_id]
+
+
+def _target(registry, job):
+    if registry["revision"] != job["expected_revision"]:
+        raise RuntimeError("Runtime registry changed; refresh and try again")
+    if job["action"] == "add":
+        profiles._unique_label(registry, job["label"])
+        if any(entry["kind"] == "managed" and registry["instances"][entry["active_instance_id"]]["artifact_key_if_managed"] == job["artifact_key"]
+               for entry in registry["entries"].values()):
+            raise ValueError("Runtime artifact is already active")
+        return
+    entry = registry["entries"].get(job["target_id"])
+    if entry is None or entry["kind"] != "managed":
+        raise ValueError("Invalid managed runtime target")
+    if entry["approval_generation"] != job["expected_generation"]:
+        raise RuntimeError("Runtime target generation changed; refresh and try again")
+    active = registry["instances"][entry["active_instance_id"]]
+    if job["action"] == "repair" and active["artifact_key_if_managed"] != job["artifact_key"]:
+        raise ValueError("Repair must use the active artifact")
+    if job["action"] == "update" and active["artifact_key_if_managed"] == job["artifact_key"]:
+        raise ValueError("Update must select another reviewed release")
+    if job["action"] == "rollback":
+        if job["retained_id"] not in entry["history"]:
+            raise ValueError("Rollback must use the target's retained instance")
+        if registry["instances"][job["retained_id"]]["artifact_key_if_managed"] != job["artifact_key"]:
+            raise ValueError("Rollback artifact does not match retained instance")
+
+
+def reserve_job(session, *, action, artifact_key, artifact_digest, catalog_version,
+                expected_revision, target_id, expected_generation, label, retained_id):
+    """Reserve a server-resolved, already-confirmed request. Competing requests conflict."""
+    binding = _binding(session)
+    profiles._check_environment_pin()
+    job_id = str(uuid.uuid4())
+    candidate_id = retained_id if action == "rollback" else str(uuid.uuid4())
+    record = dict(job_id = job_id, candidate_id = candidate_id, action = action,
+                  artifact_key = artifact_key, artifact_digest = artifact_digest,
+                  catalog_version = catalog_version, expected_revision = expected_revision,
+                  target_id = target_id, expected_generation = expected_generation, label = label,
+                  retained_id = retained_id, binding = binding, phase = "confirmed", sequence = 0,
+                  cancel_requested = False, created_at = datetime.now(timezone.utc).isoformat())
+    _check_record(job_id, record)
+    stored, registry, jobs = _snapshot()
+    _target(registry, record)
+    for other in jobs["jobs"].values():
+        if other["phase"] in _TERMINAL:
+            continue
+        if (other["artifact_key"] == artifact_key
+            or (target_id is not None and other["target_id"] == target_id)
+            or (label is not None and other["label"] is not None and label.casefold() == other["label"].casefold())):
+            raise RuntimeError("Runtime install target or artifact is already reserved")
+    jobs["jobs"][job_id] = record
+    _write(stored, jobs)
+    return _public(record)
+
+
+def get_job(job_id):
+    profiles._require_owner()
+    _, _, jobs = _snapshot()
+    return _public(_find(jobs, job_id))
+
+
+def request_cancel(session, job_id):
+    """Mark cancellation; only a stopped/reaped worker may release the reservation."""
+    binding = _binding(session)
+    stored, _, jobs = _snapshot()
+    record = _find(jobs, job_id)
+    if record["binding"] != binding:
+        raise PermissionError("Runtime install belongs to another UI session")
+    if record["phase"] in _TERMINAL or record["cancel_requested"]:
+        return _public(record)
+    record["cancel_requested"] = True
+    record["sequence"] += 1
+    _write(stored, jobs)
+    return _public(record)
+
+
+def advance_job(job_id, expected_sequence, phase):
+    """Internal worker-only transition. Publication cannot use this function."""
+    stored, registry, jobs = _snapshot()
+    record = _find(jobs, job_id)
+    if type(expected_sequence) is not int or record["sequence"] != expected_sequence:
+        raise RuntimeError("Runtime install state changed; refresh and try again")
+    old = record["phase"]
+    if old in _TERMINAL or phase == "installed" or (phase not in _NEXT[old] and phase not in {"cancelled", "failed"}):
+        raise ValueError("Invalid runtime install transition")
+    if record["cancel_requested"] and phase not in {"cancelled", "failed"}:
+        raise RuntimeError("Runtime install cancellation requested")
+    if phase == "cancelled" and not record["cancel_requested"]:
+        raise ValueError("Invalid runtime install transition")
+    if phase not in {"cancelled", "failed"}:
+        _target(registry, record)
+        if old == "confirmed":
+            expected_phase = "verifying" if record["action"] == "rollback" else "downloading"
+            if phase != expected_phase:
+                raise ValueError("Invalid runtime install transition")
+        if old == "verifying":
+            expected_phase = "awaiting_approval" if record["action"] == "rollback" else "extracting"
+            if phase != expected_phase:
+                raise ValueError("Invalid runtime install transition")
+    record["phase"] = phase
+    record["sequence"] += 1
+    _write(stored, jobs)
+    return _public(record)
