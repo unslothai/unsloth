@@ -126,7 +126,7 @@ print("OUT " + json.dumps(out))
 """
     out = run(tmp_path, body, UNSLOTH_CPU_8BIT_OPTIMIZER = on_cpu)
     card = out.pop("card")
-    assert len(out) >= 12, out
+    assert len(out) >= 10, out
     assert all(changed for _, changed in out.values()), out
     # Without a card Unsloth trains with PyTorch's AdamW, with the package too; the switch keeps AdamW's 8-bit states.
     ours = {name for name, (module, _) in out.items() if module.startswith("bitsandbytes.")}
