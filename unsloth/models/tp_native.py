@@ -150,6 +150,7 @@ _STYLES = {
     "local_colwise": COLWISE,
     "colwise_rep": COLWISE,
     "colwise_gather_output": COLWISE,
+    "unit_colwise": COLWISE,
     "packed_colwise": COLWISE,
     "local_packed_colwise": COLWISE,
     "rowwise": ROWWISE,
@@ -214,6 +215,17 @@ _MLA_KV_NAMES = ("kv_a_proj_with_mqa", "kv_b_proj", "kv_a_layernorm")
 _LATENT_MQA_REPLICATED = ("q_a_proj", "q_a_norm", "kv_proj", "kv_norm", "compressor", "indexer")
 _LATENT_MQA_COL = ("q_b_proj", "o_a_proj")
 _LATENT_MQA_ROW = ("o_b_proj",)
+# Latents are whole on every rank (partial-sum grads); per-head expansions shard by heads.
+_MLA_REPLICATED = (
+    "q_a_proj",
+    "q_a_layernorm",
+    "q_a_norm",
+    "kv_a_proj_with_mqa",
+    "kv_a_layernorm",
+    "kv_a_norm",
+)
+_MLA_COL = ("q_proj", "q_b_proj", "kv_b_proj")
+_MLA_ROW = ("o_proj",)
 _HEAD_PARAMS = (
     "sinks",
 )  # per-head parameters owned by the attention module itself (shard with the heads)
@@ -279,6 +291,7 @@ class _Region:
     )
     # (child module, parameter name, parts[, dim]) sharded on dim (default 0) outside projections.
     child_params: list = dataclasses.field(default_factory = list)
+    wide_norms: list = dataclasses.field(default_factory = list)
     # Read whole per local head (Inkling 2 position bias): replicated, grads summed over tp.
     replicated_params: list = dataclasses.field(default_factory = list)
     # (child module, {attribute: local value}): sizes a child's forward reshapes with; tp_replica restores them.
@@ -468,27 +481,24 @@ def _is_latent_mqa(module, text = None):
     return kv_heads in (None, 1)
 
 
-def _refuse_mla(model, layers):
-    text = _text_config(model)
-    if getattr(text, "kv_lora_rank", None):
-        raise ValueError(
-            "Unsloth: tensor parallelism v1 does not support multi-head latent attention (MLA, kv_lora_rank "
-            f"= {text.kv_lora_rank}). Use native FSDP2 (UNSLOTH_FSDP2=1) instead."
-        )
-    latent = [
+def _is_mla(module):
+    names = set(module._modules)
+    return {"kv_a_proj_with_mqa", "kv_b_proj", "o_proj"} <= names
+
+
+def _refuse_latent(layers, text):
+    known = [
         name + "."
         for name, module in layers.named_modules()
-        if name.rsplit(".", 1)[-1] in _ATTN_NAMES and _is_latent_mqa(module, text)
+        if name.rsplit(".", 1)[-1] in _ATTN_NAMES
+        and (_is_mla(module) or _is_latent_mqa(module, text))
     ]
-    for name, module in layers.named_modules():
-        leaf = name.rsplit(".", 1)[-1]
-        if leaf not in _MLA_NAMES:
-            continue
-        if leaf not in _MLA_KV_NAMES and any(name.startswith(prefix) for prefix in latent):
-            continue  # a latent query (or an indexer's query) inside a latent-query MQA attention
-        raise ValueError(
-            f"Unsloth: tensor parallelism v1 does not support multi-head latent attention ({name})."
-        )
+    for name, _ in layers.named_modules():
+        if name.rsplit(".", 1)[-1] in _MLA_NAMES and not any(name.startswith(p) for p in known):
+            raise ValueError(
+                f"Unsloth: tensor parallelism does not know this latent attention layout ({name}). Use native "
+                "FSDP2 (UNSLOTH_FSDP2=1) instead."
+            )
 
 
 def _classify(
@@ -498,11 +508,21 @@ def _classify(
     kind,
     compiled,
     latent = False,
+    mla = False,
 ):
     """Returns (style, parts kind) for one child of a region, from the plan or its name."""
     if latent and name in _LATENT_MQA_REPLICATED:
         # Reads the block input (identical on every tp rank); its output feeds every local head alike.
         return INPUT_REPLICATED, None
+    if mla:
+        # By name, whatever the transformers plan says: it leaves out projections (or marks them replicated).
+        if name in _MLA_COL:
+            return COLWISE, None
+        if name in _MLA_ROW:
+            return ROWWISE, None
+        if name in _MLA_REPLICATED + _ATTN_INPUT_SIDE:
+            return INPUT_REPLICATED, None
+        return None, None
     key, style = _style_for(f"{region_path}.{name}", compiled) if compiled else (None, None)
     if style is not None:
         if style in _MOE_STYLES:
@@ -581,6 +601,8 @@ def _config_value(config, name):
 
 def _attention_sizes(module, projs, text):
     heads_cfg = _config_value(text, "num_attention_heads")
+    if _is_mla(module):
+        return _mla_sizes(module, projs, heads_cfg)
     kv_cfg = _config_value(text, "num_key_value_heads") or heads_cfg
     head_dim = getattr(module, "head_dim", None)
     if not isinstance(head_dim, int):
@@ -597,6 +619,21 @@ def _attention_sizes(module, projs, text):
     else:
         heads, kv_heads = heads_cfg, kv_cfg
     return heads, kv_heads, head_dim
+
+
+def _mla_sizes(module, projs, heads):
+    """(heads, heads, query width of one head): every expansion must hold whole heads, contiguous per head."""
+    widths = {}
+    for proj in projs:
+        out_features, in_features = _logical_shape(*_weight(proj.module))
+        size = in_features if proj.style == ROWWISE else out_features
+        if not heads or size % heads:
+            raise ValueError(
+                f"Unsloth: latent attention projection '{proj.name}' holds {size} features, not a multiple of "
+                f"num_attention_heads = {heads}; tensor parallelism shards it by heads only."
+            )
+        widths[proj.name] = size // heads
+    return heads, heads, widths.get("q_b_proj") or widths["q_proj"]
 
 
 def _check_divisible(what, value, tp, path):
@@ -617,17 +654,19 @@ def derive_tp_plan(
         raise ValueError(f"Unsloth: tensor parallel size must be >= 1, got {tp_size}.")
     user = bool(plan)
     plan = dict(plan) if plan else _hf_plan(model)
-    compiled = [(k, _pattern(k), v) for k, v in plan.items()]
+    # "local_params" marks the owner of a bare sharded parameter (attention sinks), which has its own entry.
+    compiled = [(k, _pattern(k), v) for k, v in plan.items() if v != "local_params"]
     layers_path, layers = _decoder_layers(model)
-    _refuse_mla(model, layers)
+    _refuse_latent(layers, _text_config(model))
     _refuse_dropout(model, layers)
     # MoE blocks run replicated, not sharded; an expert style inside a sharded region is refused in _classify.
     for key, _, style in compiled:
-        if style in _MLA_STYLES:
-            raise ValueError(
-                f"Unsloth: tensor parallelism v1 does not support multi-head latent attention ('{key}')."
-            )
-        if style not in _STYLES and style not in _REPLICATED_STYLES and style not in _MOE_STYLES:
+        if style not in (
+            *_STYLES,
+            *_REPLICATED_STYLES,
+            *_MOE_STYLES,
+            *_MLA_STYLES,
+        ):
             raise ValueError(f"Unsloth: unknown tensor parallel style '{style}' for '{key}'.")
     text = _text_config(model)
     regions, replicated, seen, moe = [], 0, {}, []
@@ -716,12 +755,12 @@ def _check_kv_shared_sources(regions):
 def _region(path, module, kind, compiled, text, tp):
     projs, norms, replicated, head_params = [], [], [], []
     latent = kind == "attention" and _is_latent_mqa(module, text)
+    mla = kind == "attention" and _is_mla(module)
     for name, param in module.named_parameters(recurse = False):
         key, style = _style_for(f"{path}.{name}", compiled) if compiled else (None, None)
-        # Per head only if the plan says so or for latent-query MQA sinks; any other direct parameter is refused.
         per_head = kind == "attention" and (
             (style is not None and _STYLES.get(style) == COLWISE)
-            or (style is None and latent and name in _HEAD_PARAMS)
+            or (style is None and name in _HEAD_PARAMS)
         )
         if per_head and param.ndim == 1:
             head_params.append(name)  # sizes checked once the head count is known
@@ -733,7 +772,7 @@ def _region(path, module, kind, compiled, text, tp):
     for name, child in module.named_children():
         if not _has_params(child):
             continue
-        style, packing = _classify(path, name, child, kind, compiled, latent = latent)
+        style, packing = _classify(path, name, child, kind, compiled, latent = latent, mla = mla)
         if style is None:
             raise ValueError(
                 f"Unsloth: tensor parallelism has no rule for '{path}.{name}' ({type(child).__name__}); "
@@ -780,16 +819,23 @@ def _region(path, module, kind, compiled, text, tp):
             _replicate_kv_heads(region, path, tp)
         for name in head_params:
             numel = module._parameters[name].numel()
-            if numel % heads:
+            if numel % heads or not numel:
                 raise ValueError(
                     f"Unsloth: '{path}.{name}' has {numel} entries, not a multiple of the {heads} heads; tensor "
                     "parallelism v1 shards a module's own parameters by heads only."
                 )
-        for name, norm in norms:
+        for name, norm in list(norms):
             weight = norm._parameters.get("weight")
             numel = (
                 weight.numel() if weight is not None else sum(p.numel() for p in norm.parameters())
             )
+            wide = heads if "q" in name.split("_")[0] else kv_heads
+            if numel == wide * head_dim and _is_rms_norm(norm) and not region.kv_replicated:
+                # One norm over all heads: its weight shards with them, its mean square is summed over tp.
+                norms.remove((name, norm))
+                region.child_params.append((norm, "weight", (numel,)))
+                region.wide_norms.append((norm, numel, _is_rms_norm(norm) == "weight first"))
+                continue
             if numel != head_dim:
                 raise ValueError(
                     f"Unsloth: '{path}.{name}' normalizes {numel} features, not one head ({head_dim}): a norm "
@@ -832,6 +878,60 @@ def _region(path, module, kind, compiled, text, tp):
             what = "intermediate_size" if kind == "mlp" else f"{proj.name} out_features"
             _check_divisible(what, size, tp, path)
     return region
+
+
+def _is_rms_norm(norm):
+    """For x * rsqrt(mean(x^2) + eps) * weight: whether the weight or the cast to x's dtype comes first, else False."""
+    if set(norm._parameters) != {"weight"} or norm._modules:
+        return False
+    if type(getattr(norm, "variance_epsilon", None)) is not float:
+        return False
+    if not type(norm).__name__.endswith("RMSNorm"):
+        return False
+    forward = _unwrap_forward(norm.forward)
+    for _ in range(4):
+        try:
+            source = " ".join(inspect.getsource(forward).split()).replace(" = ", "=")
+        except (OSError, TypeError):
+            return False
+        if "pow(2).mean(-1, keepdim=True)" in source and "rsqrt" in source:
+            return "weight first" if "* hidden_states).to(" in source else "cast first"
+        # A fused kernel over the model's forward (unsloth_zoo) keeps that forward as `original`.
+        names = getattr(getattr(forward, "__code__", None), "co_freevars", ())
+        if "original" not in names:
+            target = _delegate_target(forward, inspect.getsource(forward))
+            if target is None:
+                return False
+            forward = _unwrap_forward(target)
+            continue
+        forward = _unwrap_forward(forward.__closure__[names.index("original")].cell_contents)
+    return False
+
+
+class _SumOverTP(torch.autograd.Function):
+    """All-reduce forward and backward: a statistic every rank's heads feed and every rank's heads read."""
+
+    @staticmethod
+    def forward(ctx, x, group):
+        ctx.group = group
+        return _all_reduce(x, group)
+
+    @staticmethod
+    def backward(ctx, grad):
+        return _all_reduce(grad, ctx.group), None
+
+
+def _wide_rms_norm_forward(self, hidden_states):
+    wide = self.__dict__["_unsloth_tp_wide_norm"]
+    if wide["region"]().__dict__.get("_unsloth_tp_gathered"):
+        return type(self).forward(self, hidden_states)
+    dtype = hidden_states.dtype
+    hidden_states = hidden_states.to(torch.float32)
+    total = _SumOverTP.apply(hidden_states.pow(2).sum(-1, keepdim = True), wide["group"])
+    hidden_states = hidden_states * torch.rsqrt(total / wide["features"] + self.variance_epsilon)
+    if wide["weight_first"]:
+        return (self.weight * hidden_states).to(dtype)
+    return self.weight * hidden_states.to(dtype)
 
 
 def _check_latent_mqa(region, path, tp):
@@ -5936,6 +6036,14 @@ def apply_tensor_parallel(
                 hooked_norms.add(id(p))
                 # Each rank normalizes its own heads with the shared weight: the grad is a partial sum.
                 p.register_hook(lambda g, group = group: _all_reduce(g, group))
+        for norm, features, weight_first in region.wide_norms:
+            norm.__dict__["_unsloth_tp_wide_norm"] = {
+                "group": group,
+                "features": features,
+                "weight_first": weight_first,
+                "region": weakref.ref(region.module),
+            }
+            norm.forward = types.MethodType(_wide_rms_norm_forward, norm)
         for owner, local in region.local_attrs:
             saved = owner.__dict__.setdefault("_unsloth_tp_saved_attrs", {})
             for key, value in local.items():
@@ -6353,12 +6461,15 @@ def check_tp_dp_composition(model, dp_mesh):
         (m.__dict__["_unsloth_tp_plan"] for m in chain if "_unsloth_tp_plan" in m.__dict__), None
     )
     for region in plan.regions if plan is not None else ():
-        for name, norm in [*region.norms, *region.replicated]:
-            if any(p.requires_grad for p in norm.parameters()):
+        whole = [("per-head norms", *entry) for entry in region.norms]
+        whole += [("projections shared by all heads", *entry) for entry in region.replicated]
+        for what, name, module in whole:
+            if any(p.requires_grad for p in module.parameters()):
                 # Their tp sum is a hook on the Parameter, and FSDP2 replaces the Parameter objects.
                 raise ValueError(
-                    f"Unsloth: trainable per-head norms ({region.path}.{name}) are not supported with tensor "
-                    "parallel x FSDP2 data parallel; keep them frozen."
+                    f"Unsloth: trainable {what} ({region.path}.{name}) are not supported with tensor parallel x "
+                    "FSDP2 data parallel; keep them frozen (leave them out of target_modules), or use DDP "
+                    "replicas (UNSLOTH_FSDP2=0)."
                 )
         names = {id(p): n for n, p in region.module.named_parameters()}
         for owner, name in region.replicated_params:

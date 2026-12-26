@@ -74,11 +74,9 @@ def test_latent_query_sinks_do_not_trip_the_direct_parameter_rule():
     )
 
 
-def test_a_non_latent_attention_owning_sinks_is_still_refused():
+def test_another_direct_parameter_beside_the_sinks_is_still_refused():
     model = _model()
     for module in model.modules():
         if "kv_proj" in module._modules:
-            module._modules["kv_b_proj"] = torch.nn.Linear(
-                2, 2, device = "meta"
-            )  # MLA, not latent MQA
+            module.gate = torch.nn.Parameter(torch.zeros(2, device = "meta"))
     assert caps.query_from(None, None, model).direct_params
