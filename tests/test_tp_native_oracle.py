@@ -531,7 +531,7 @@ def test_stablelm_4x_is_refused():
     if int(transformers.__version__.split(".")[0]) >= 5:
         pytest.skip("transformers 5 StableLM attention follows the local heads")
     repo, overrides = ARCHS["stablelm"]
-    with pytest.raises(ValueError, match = "reshapes with hidden_size"):
+    with pytest.raises(ValueError, match = r"reshapes with (self\.)?hidden_size"):
         tpn.derive_tp_plan(build(repo, overrides), 2)
 
 

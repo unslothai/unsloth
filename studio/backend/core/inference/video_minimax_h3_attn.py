@@ -600,6 +600,17 @@ def _video_race_limit(ms: dict, flash: bool) -> float:
 _VIDEO_RACE_STEADY = 1.15
 
 
+def _video_race_arms(dev: Any, dtype: Any, flash: bool, native: Optional[str]) -> dict:
+    q, k, v = _i8.probe_inputs(dev, dtype, _GFX1151_VIDEO_ROWS, 56, 128)
+    arms = {
+        "native": lambda: _video_dispatch(q, k, v, native),
+        "int8": lambda: _i8.int8_attention(q, k, v),
+    }
+    if flash:
+        arms["flash"] = lambda: _video_dispatch(q, k, v, "flash")
+    return arms
+
+
 def _video_race_ms(arms: dict) -> tuple[dict, bool]:
     """Best ms per arm, and whether both halves of the race agree. Each half keeps the card busy for about half a
     second, its two warm-up calls first; a half timed at idle clocks or beside another program does not agree."""
@@ -635,6 +646,17 @@ _VIDEO_RACE_STORE = CardStore(
     "h3_rocm_video_attn",
     ("video_minimax_h3_attn.py", "diffusion_attention.py", *_i8.PERSIST_SOURCES),
     extra = _video_race_extra,
+    quant_sources = False,
+    roots = {
+        "video_minimax_h3_attn.py": ("_stored_video_race", "_video_race_arms", "_video_race_ms"),
+        # what Studio puts in front of diffusers' native and flash attention on Radeon
+        "diffusion_attention.py": (
+            "_install_contiguous_native",
+            "install_rocm_contiguous_kv",
+            "_install_rocm_flash_dispatch_guard",
+        ),
+        **_i8.PERSIST_ROOTS,
+    },
 )
 
 
@@ -686,7 +708,7 @@ def install_gfx1151_video_auto(
 
     saved = {}
     installed = rdna4 = False
-    q = k = v = arms = None
+    arms = None
     try:
         dev = torch.device(device)
         if dev.type != "cuda":
@@ -745,15 +767,9 @@ def install_gfx1151_video_auto(
                             ms,
                         )
                 if key not in _GFX1151_VIDEO_RACES:
-                    q, k, v = _i8.probe_inputs(dev, dtype, _GFX1151_VIDEO_ROWS, 56, 128)
-                    arms = {
-                        "native": lambda: _video_dispatch(q, k, v, native),
-                        "int8": lambda: _i8.int8_attention(q, k, v),
-                    }
-                    if flash:
-                        arms["flash"] = lambda: _video_dispatch(q, k, v, "flash")
+                    arms = _video_race_arms(dev, dtype, flash, native)
                     ms, steady = _video_race_ms(arms)
-                    q = k = v = arms = None
+                    arms = None
                     _GFX1151_VIDEO_RACES[key] = _video_race_won(ms, flash)
                     stored = (
                         steady
@@ -809,7 +825,7 @@ def install_gfx1151_video_auto(
                 m.set_processor(proc)
         if rdna4:
             # the resident block count is read from free VRAM after this, also when the probe ran out of memory
-            q = k = v = arms = None
+            arms = None
             torch.cuda.empty_cache()
 
 

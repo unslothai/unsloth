@@ -150,7 +150,6 @@ jobs:
             split: 2/2
             selection: >-
               tests/test_fsdp2_native_[!abcdefghijklmnopqr]*.py
-          # 19527's test_cp_router_aux_gloo.py then made the test_cp_* files 59% of gloo
           - shard: gloo-1
             split: 1/3
             selection: >-
@@ -193,7 +192,6 @@ jobs:
             selection: >-
               tests/test_e*gloo*.py
               tests/test_la*gloo*.py
-          # test_cp_tp_rl_gloo.py (DPO / GRPO on every family) is over 100 test minutes: four parts.
           - shard: gloo-cp-files-1
             split: 1/4
             selection: >-
@@ -260,7 +258,6 @@ jobs:
             selection: >-
               tests/test_pp_[!de]*gloo*.py
               tests/test_pp_env_[!g]*gloo*.py
-          # test_pp_driver_gloo.py trains every trainer once in one process and once over the stages.
           - shard: gloo-pp-driver-1
             split: 1/3
             selection: >-
