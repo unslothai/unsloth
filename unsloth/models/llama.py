@@ -4111,7 +4111,7 @@ def _fused_lora_layers(layers, mlp_function):
 def _legacy_block_compile(model):
     """Off before torch 2.11 unless UNSLOTH_BLOCK_COMPILE_LEGACY=1: untraced fused LoRA splits each block."""
     try:
-        # Before the returns below: without regions zoo compiles each norm on its own, and it needs one block size too.
+        # Before the returns below: zoo compiles the norms even without regions.
         from ._block_compile import norm_sums_in_fixed_blocks
         norm_sums_in_fixed_blocks()
     except Exception as e:
