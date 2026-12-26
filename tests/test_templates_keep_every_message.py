@@ -133,6 +133,9 @@ def test_phi4_reasoning_keeps_the_chat_after_a_system_turn():
     )
     prompt = _text(tokenizer, chat[:-1], add_generation_prompt = True)
     assert "Q" in prompt and _text(tokenizer, chat).startswith(prompt)
+    # A later system turn stays out, as in the original template.
+    later = [*chat[1:], chat[0], *_chat("P", "B")]
+    assert _text(tokenizer, later) == _text(tokenizer, _chat("Q", "A", "P", "B"))
 
 
 @pytest.mark.parametrize(

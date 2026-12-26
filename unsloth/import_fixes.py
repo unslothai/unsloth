@@ -2345,7 +2345,7 @@ _R1_KEEPS_LAST_REASONING = (
 _REKA_CUTS_REASONING = (
     "if message['role'] == 'assistant' and '</reasoning>' in message['content'] else"
 )
-# Repeats the fixed system prompt for every message of a chat that has a system message, and writes no other turn.
+# With a system message first, writes the fixed system prompt for every turn and none of the chat.
 _PHI4_TESTS_FIRST_ROLE = (
     "{% for message in messages %}{% if messages[0]['role'] == 'system' %}{{'<|im_start|>system"
 )
@@ -2400,7 +2400,7 @@ def _repaired_chat_template(template):
             template = template.replace(text, repaired)
     return template.replace(
         _PHI4_TESTS_FIRST_ROLE,
-        _PHI4_TESTS_FIRST_ROLE.replace("messages[0]['role']", "message['role']"),
+        _PHI4_TESTS_FIRST_ROLE.replace("{% if messages", "{% if loop.first and messages"),
     )
 
 
