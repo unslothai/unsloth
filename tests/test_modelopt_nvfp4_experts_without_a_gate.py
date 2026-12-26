@@ -108,7 +108,6 @@ def _load(path, **kwargs):
 
 
 def _keeps_packed(experts):
-    """What this unsloth_zoo and this transformers can: packed stacks, else 16 bit."""
     try:
         from unsloth_zoo.temporary_patches.moe_experts_interface import runs_packed_ungated_experts
     except ImportError:

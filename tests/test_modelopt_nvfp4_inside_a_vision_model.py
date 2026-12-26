@@ -122,7 +122,6 @@ def test_the_text_model_gets_the_checkpoints_weights(checkpoint):
     packed = 0
     for name, values in want.items():
         if name in params:
-            # Experts without a gate stay packed where unsloth_zoo runs them so.
             is_packed = is_new_packed_expert_param(params[name])
             got = params[name].dequantize(torch.bfloat16) if is_packed else params[name].data
             assert torch.equal(got, values.to(torch.bfloat16)), name

@@ -77,7 +77,6 @@ def _runs_row_scaled_fp8() -> bool:
 
 
 def _runs_packed(module, stacks) -> bool:
-    """Whether the experts run packed: always with a gate, without one only where this unsloth_zoo can."""
     if stacks is _GATED:
         return True
     try:
