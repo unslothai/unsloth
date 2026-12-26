@@ -1067,8 +1067,8 @@ def _record_fits_request(record: dict, requested: str, detected: Optional[str]) 
         return False
     if _vulkan_fell_back(record):
         # False: the release has no Vulkan bundle. Absent: the record predates this check.
-        state = record.get("vulkan_unusable")
-        return state is False or state == _vulkan_host_state()
+        tried = record.get("vulkan_unusable")
+        return tried is False or _vulkan_host_state() in (tried or [])
     return True
 
 
@@ -1271,16 +1271,11 @@ def _runtime_wheels_marker(requested: str, detected: Optional[str]) -> bool:
 
 
 def _refresh_kept_record(
-    target: Path,
-    record: dict,
-    requested: str,
-    detected: Optional[str],
-    cuda_bundle_missing: bool,
-    vulkan_state: Optional[list[str]] = None,
+    target: Path, record: dict, requested: str, detected: Optional[str], cuda_bundle_missing: bool
 ) -> None:
     updated = {**record, "accelerator_request": requested, "detected_accelerator": detected}
     if _vulkan_fell_back(updated):
-        updated["vulkan_unusable"] = vulkan_state or record.get("vulkan_unusable") or False
+        updated["vulkan_unusable"] = record.get("vulkan_unusable") or False
     if (
         record.get("accelerator") == "cpu"
         and not record.get("cuda_runtime_wheels_tried")
@@ -1288,12 +1283,28 @@ def _refresh_kept_record(
     ):
         updated["cuda_runtime_wheels_tried"] = True
         updated["cuda_bundle_missing"] = cuda_bundle_missing
-    if updated == record:
-        return
+    if updated != record:
+        _write_kept_record(target, updated)
+
+
+def _write_kept_record(target: Path, record: dict) -> None:
     try:
-        (target / INSTALL_RECORD).write_text(json.dumps(updated, indent = 2), encoding = "utf-8")
+        (target / INSTALL_RECORD).write_text(json.dumps(record, indent = 2), encoding = "utf-8")
     except OSError:
         pass
+
+
+def _note_vulkan_tried(target: Path, state: list[str]) -> None:
+    """Keeps every state that failed, not the last: ssh and the desktop can differ on one host."""
+    record = read_install_record(target)
+    if record.get("accelerator") != "cpu":
+        return
+    record.update(
+        accelerator_request = "auto",
+        detected_accelerator = "vulkan",
+        vulkan_unusable = [*(record.get("vulkan_unusable") or []), state],
+    )
+    _write_kept_record(target, record)
 
 
 def _linux_cuda_runtime_available(major: Optional[int], *, cufft: bool = True) -> bool:
@@ -1434,18 +1445,20 @@ def install(
             )
         except NoVulkanDevice as exc:
             print(f"audio.cpp: {exc}; installing the CPU build", flush = True)
+            state = _vulkan_host_state()
+            _note_vulkan_tried(target, state)
             server = _install_locked(
                 target,
                 accelerator,
                 token,
                 force,
-                vulkan_state = _vulkan_host_state(),
+                vulkan_state = state,
                 release_tag = release_tag,
                 keep_newer = keep_newer,
             )
         record = read_install_record(target)
         if _vulkan_fell_back(record) and record.get("vulkan_unusable"):
-            print(_vulkan_missing_hint(record["vulkan_unusable"]), flush = True)
+            print(_vulkan_missing_hint(_vulkan_host_state()), flush = True)
         return server
 
 
@@ -1534,9 +1547,7 @@ def _install_locked(
         and _intact_install(target, existing) is not None
     ):
         print(f"audio.cpp: already matches {chosen}", flush = True)
-        _refresh_kept_record(
-            target, existing, requested, detected, cuda_bundle_missing, vulkan_state
-        )
+        _refresh_kept_record(target, existing, requested, detected, cuda_bundle_missing)
         return _intact_install(target, existing)
     if (
         not force
@@ -1673,7 +1684,7 @@ def _install_locked(
             "detected_accelerator": detected,
             "cuda_runtime_wheels_tried": _runtime_wheels_marker(requested, detected),
             "cuda_bundle_missing": cuda_bundle_missing,
-            "vulkan_unusable": vulkan_state or False,
+            "vulkan_unusable": [vulkan_state] if vulkan_state else False,
             "espeak": (server.parent / "espeak-ng-data.bin").is_file(),
             "server_relpath": server.relative_to(tree).as_posix(),
             "server_sha256": core.sha256_file(server),

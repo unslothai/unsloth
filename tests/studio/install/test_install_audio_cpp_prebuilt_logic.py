@@ -2292,7 +2292,7 @@ def test_a_failed_recheck_keeps_the_cpu_build_and_is_not_repeated(monkeypatch, t
     monkeypatch.setattr(M, "_vulkan_host_state", lambda: ["libvulkan.so.1 found"])
     asked.clear()
     _update(tmp_path)
-    assert asked == ["vulkan", "cpu"]
+    assert asked == ["vulkan"]
     assert server.stat().st_ino == before
     asked.clear()
     capsys.readouterr()
@@ -2300,6 +2300,32 @@ def test_a_failed_recheck_keeps_the_cpu_build_and_is_not_repeated(monkeypatch, t
     assert asked == []
     out = capsys.readouterr().out
     assert "already matches" in out and "audio runs on the CPU" in out
+
+
+def test_two_sessions_with_different_access_check_vulkan_once_each(monkeypatch, tmp_path):
+    asked, _ = _vulkan_host(monkeypatch, tmp_path, device = False)
+    ssh, desktop = ["/dev/dri/renderD128 closed"], ["/dev/dri/renderD128 open"]
+    checks = []
+    for state in (ssh, desktop, ssh, desktop, ssh):
+        monkeypatch.setattr(M, "_vulkan_host_state", lambda state = state: list(state))
+        asked.clear()
+        _update(tmp_path)
+        checks.append(asked.count("vulkan"))
+    assert checks == [1, 1, 0, 0, 0]
+    record = M.read_install_record(tmp_path / "audio.cpp")
+    assert record["vulkan_unusable"] == [ssh, desktop]
+
+
+def test_a_failed_recheck_keeps_a_newer_cpu_install(monkeypatch, tmp_path):
+    _vulkan_host(monkeypatch, tmp_path, device = False)
+    monkeypatch.setattr(M, "_was_withdrawn", lambda *_: False)
+    _update(tmp_path)
+    path = tmp_path / "audio.cpp" / M.INSTALL_RECORD
+    newer = {**json.loads(path.read_text()), "release_tag": "v99.0.0-unsloth.1"}
+    path.write_text(json.dumps({**newer, "asset": "newer", "asset_sha256": "0" * 64}))
+    monkeypatch.setattr(M, "_vulkan_host_state", lambda: ["libvulkan.so.1 found"])
+    _update(tmp_path)
+    assert M.read_install_record(tmp_path / "audio.cpp")["asset"] == "newer"
 
 
 def test_a_release_without_a_vulkan_bundle_is_not_rechecked(monkeypatch, tmp_path, capsys):

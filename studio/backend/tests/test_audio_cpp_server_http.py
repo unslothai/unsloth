@@ -329,19 +329,20 @@ def test_a_gpu_build_launches_on_cpu_when_its_gpu_is_not_visible(
 
 
 @pytest.mark.parametrize(
-    "returncode, stdout, expected",
+    "returncode, stdout, override, on_cpu",
     [
-        (0, 'CPU:0 "x" [CPU]\n', "cpu"),
-        (0, 'Vulkan:0 "AMD Radeon" [GPU]\nCPU:0 "x" [CPU]\n', "vulkan"),
-        (127, "", "vulkan"),
+        (0, 'CPU:0 "x" [CPU]\n', "", True),
+        (0, 'CPU:0 "x" [CPU]\n', "vulkan", False),
+        (0, 'Vulkan:0 "AMD Radeon" [GPU]\nCPU:0 "x" [CPU]\n', "", False),
+        (127, "", "", False),
     ],
 )
-def test_a_vulkan_build_that_lists_no_gpu_launches_on_cpu(
-    tmp_path, monkeypatch, returncode, stdout, expected
+def test_a_vulkan_build_that_lists_no_gpu_runs_on_cpu(
+    tmp_path, monkeypatch, returncode, stdout, override, on_cpu
 ):
     import types
 
-    monkeypatch.delenv("UNSLOTH_AUDIO_CPP_BACKEND", raising = False)
+    monkeypatch.setenv("UNSLOTH_AUDIO_CPP_BACKEND", override)
     monkeypatch.setattr(srv, "_gpu_vendors", lambda: {"amd"})
     monkeypatch.setattr(srv, "_vulkan_rows_cache", {})
     monkeypatch.setattr(
@@ -349,7 +350,11 @@ def test_a_vulkan_build_that_lists_no_gpu_launches_on_cpu(
         "run",
         lambda cmd, **kw: types.SimpleNamespace(stdout = stdout, stderr = "", returncode = returncode),
     )
-    assert srv.select_backend(_recorded_build(tmp_path, "vulkan"), False) == expected
+    binary = _recorded_build(tmp_path, "vulkan")
+    monkeypatch.setattr(srv, "find_audio_cpp_server_binary", lambda: binary)
+    assert srv.runtime_runs_on_cpu() is on_cpu
+    # A speech load still tries the GPU, so its CPU retry can tell the user.
+    assert srv.select_backend(binary, False) == "vulkan"
 
 
 def test_an_explicit_backend_or_cpu_request_is_not_second_guessed(tmp_path, monkeypatch):
