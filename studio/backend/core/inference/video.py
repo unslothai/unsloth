@@ -677,7 +677,6 @@ def _resident_video_cpu_release_gb() -> float:
     try:
         state = getattr(_backend, "_state", None) if _backend is not None else None
         if getattr(state, "device", None) == "vulkan":
-            # MiniMax-H3 GGUF: its server holds the weights in RAM.
             from .gpu_residency import outgoing_server_host_bytes
             return outgoing_server_host_bytes() / 1e9
         if state is None or getattr(state, "device", None) != "cpu":
@@ -1727,15 +1726,12 @@ def _h3_preload_host_shortfall(target: Any, **placement: Any) -> Optional[str]:
 
 # Shared-memory GPUs measured faster than their processor; a desktop Ryzen's 2-core graphics may well be slower.
 _H3_VULKAN_SHARED_MEASURED = re.compile(r"gfx1151|80[456]0s|8065s", re.IGNORECASE)
-# Set when the engine lists another shared-memory GPU.
 _h3_vulkan_card_declined = False
-# File name -> free bytes worth another try, else every later load unloads chat for nothing. At least 4 GiB over what
-# the refused load found, as the refusal may be about GPU-mapped memory.
+# File name -> free bytes worth a retry, at least 4 GiB over the refused reading: the refusal may concern GPU-mapped memory.
 _h3_vulkan_ram_short: dict[str, int] = {}
 
 
 def _h3_vulkan_render_device(binary: Optional[str]) -> Optional[str]:
-    """The graphics card listed behind an integrated Vulkan0: unpinned sd.cpp renders there. None: Vulkan0."""
     from .sd_cpp_backend import sd_cpp_vulkan_device_is_uma
 
     index = 0
@@ -1763,9 +1759,6 @@ def h3_gguf_takes_vulkan_card(
     *,
     new_load: bool = False,
 ) -> bool:
-    """Whether a MiniMax-H3 GGUF renders on the Vulkan card beside CPU-only torch, as pictures do. That holds every
-    weight in RAM or swap, while the processor reads them from disk. Judged on the whole RAM, so the route's card claim
-    covers every load that takes the card. ``new_load`` (the route) retries a refused file once enough RAM is free."""
     from .diffusion_engine_router import h3_video_install_accelerator
     from .sd_cpp_backend import preferred_accelerator
 
@@ -1794,7 +1787,7 @@ def h3_gguf_takes_vulkan_card(
         ]
         ram_mib = host_memory.host_ram_capacity_mib()
         if ram_mib is None or not all(paths):
-            return True  # the load weighs the files once they are here
+            return True
         need = sum(os.path.getsize(path) for path in paths) + h3.H3_NATIVE_HOST_OVERHEAD_BYTES
         return need <= (ram_mib << 20) + int(psutil.swap_memory().total)
     except Exception as exc:  # noqa: BLE001 -- an unreadable PC is judged by the load
@@ -1825,8 +1818,6 @@ def h3_gguf_engine(
     allow_vulkan_card: bool = True,
     new_load: bool = False,
 ) -> tuple[str, str]:
-    """The one answer to (device, engine build) for a MiniMax-H3 GGUF; needs no torch. An installed card engine also
-    renders on the processor, so the processor's build never replaces it."""
     from .diffusion_engine_router import _install_accelerator_for
     from .sd_cpp_backend import _installed_accelerator_of
     from .sd_cpp_engine import find_sd_cpp_binary
@@ -1842,7 +1833,7 @@ def h3_gguf_engine(
     if target.backend == "cpu":
         try:
             installed = _installed_accelerator_of(find_sd_cpp_binary())
-        except Exception:  # noqa: BLE001 -- cannot tell: the processor's build, as without one
+        except Exception:  # noqa: BLE001
             installed = None
         if installed in _CARD_ENGINES:
             accelerator = installed
@@ -11008,7 +10999,6 @@ class VideoBackend:
                 outgoing is not None and getattr(outgoing, "engine", None) != "sd_cpp"
             )
             if fit.refusal and native_device == "vulkan" and not outgoing_in_process:
-                # The processor reads the weights from disk, so this load worked before and still does.
                 ram, swap = h3_native_host_budgets()
                 _h3_vulkan_ram_short[filename] = max(
                     sum(_size(p) for p in resolved[:4]) + H3_NATIVE_HOST_OVERHEAD_BYTES,
@@ -11052,7 +11042,6 @@ class VideoBackend:
             if native_fit_flags is not None:
                 native_fit_flags += tuple(h3_split.flags(native_fit_flags))
         elif native_device == "cpu" and decided_accelerator in _CARD_ENGINES:
-            # A card engine renders on the card unless told otherwise.
             native_offload += sd_cpp_args_mod.CPU_BACKEND_FLAGS
         else:
             # After the policy, so the pin sees modules left on the CPU.

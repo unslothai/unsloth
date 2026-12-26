@@ -408,7 +408,6 @@ def _windows_arm64_vulkan_gpu() -> bool:
 
 
 def image_install_accelerator(backend: str) -> str:
-    """Pictures; MiniMax-H3 GGUF video follows only the Vulkan answer (h3_video_install_accelerator)."""
     off_torch = off_torch_sd_cpp_device(backend)
     if off_torch is not None:
         return off_torch.accelerator
@@ -423,7 +422,6 @@ def image_install_accelerator(backend: str) -> str:
 
 
 def h3_video_install_accelerator(backend: str) -> str:
-    """torch's own device, except beside CPU-only torch: there the card pictures render on through Vulkan."""
     if backend == "cpu" and image_install_accelerator(backend) == "vulkan":
         return "vulkan"
     return _install_accelerator_for(backend)

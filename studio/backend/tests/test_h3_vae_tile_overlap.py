@@ -94,5 +94,4 @@ def test_the_h3_native_loader_wraps_its_offload_flags():
         ):
             func = node.value.func
             wrapped.append(getattr(func, "id", getattr(func, "attr", None)))
-    # The second call only swaps the attention flag of the wrapped tuple.
     assert wrapped == ["with_h3_vae_tile_overlap", "with_timed_flash_attn"]

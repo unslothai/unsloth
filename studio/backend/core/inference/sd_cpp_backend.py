@@ -1036,7 +1036,6 @@ _VULKAN_DEVICE_CORES_RE = re.compile(
 
 
 def sd_cpp_vulkan_lacks_matrix_cores(binary: Optional[str], device_name: Optional[str]) -> bool:
-    """Whether the listing already read says the card (Vulkan0 when unpinned) has no cooperative matrix."""
     match = re.fullmatch(r"vulkan(\d+)", device_name or "Vulkan0", re.IGNORECASE)
     text = _cached_device_listing(binary) if binary and match else None
     cores = {int(m.group(1)): m.group(2) for m in _VULKAN_DEVICE_CORES_RE.finditer(text or "")}

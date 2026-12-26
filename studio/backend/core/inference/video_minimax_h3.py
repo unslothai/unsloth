@@ -2706,7 +2706,6 @@ class H3NativeFitInputs:
     uma: bool = False
     pageable_offload: bool = False
     mappable: bool = False
-    # Set on a card where the engine may render without flash attention.
     plain_attn_bytes: int = 0
     split: Any = field(default = None, compare = False, hash = False)
 

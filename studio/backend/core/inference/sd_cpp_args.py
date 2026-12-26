@@ -441,7 +441,6 @@ def _flash_attn_modules_in_help(binary: str, size: int, mtime_ns: int) -> bool:
 
 
 def with_timed_flash_attn(flags: Sequence[str], binary: Optional[str]) -> tuple[str, ...]:
-    """The engine's start check picks the denoiser's attention; older builds keep --diffusion-fa."""
     if LEGACY_DIFFUSION_FA not in flags or not sd_cpp_supports_flash_attn_modules(binary):
         return tuple(flags)
     kept = tuple(f for f in flags if f != LEGACY_DIFFUSION_FA)

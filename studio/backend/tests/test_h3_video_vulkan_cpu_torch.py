@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU-only torch beside a Radeon: a MiniMax-H3 GGUF video renders on the card pictures already use (Vulkan)."""
-
 from __future__ import annotations
 
 import os
@@ -34,7 +32,6 @@ def _listing(name: str, uma: int) -> str:
 RX5700 = _listing("AMD Radeon RX 5700 XT (RADV NAVI10)", 0)
 HALO = _listing("AMD Radeon Graphics (RADV GFX1151)", 1)
 DESKTOP_RYZEN = _listing("AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 1)
-# The processor's own graphics listed first: sd.cpp still renders on the card.
 BOTH = (
     "ggml_vulkan: 0 = AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO) (radv) | uma: 1 | fp16: 1 | bf16: 0 |\n"
     "ggml_vulkan: 1 = AMD Radeon RX 5700 XT (RADV NAVI10) (radv) | uma: 0 | fp16: 1 | bf16: 0 |\n"
@@ -53,7 +50,6 @@ class _Engine:
 
 @pytest.fixture
 def pc(monkeypatch, tmp_path):
-    """The real loader on a made-up PC; ``installed`` lists the engine builds it asked for, in order."""
     monkeypatch.setattr(video_mod, "_h3_vulkan_card_declined", False, raising = False)
     monkeypatch.setattr(video_mod, "_h3_vulkan_ram_short", {}, raising = False)
     monkeypatch.setattr(video_minimax_h3, "h3_native_host_budgets", lambda: (64 << 30, 0))
@@ -164,7 +160,6 @@ def test_a_pc_without_the_ram_keeps_the_processor(pc):
     backend = pc.load(RX5700)
     assert backend.status()["device"] == "cpu"
     assert "--offload-to-cpu" not in backend._state.pipe.offload_flags
-    # The next load does not claim the card again, until the route finds the RAM free.
     assert pc.load(RX5700).status()["device"] == "cpu"
     assert set(pc.installed) == {"vulkan"}
     assert video_mod.h3_gguf_takes_vulkan_card(REPO, FILE, new_load = True) is False
