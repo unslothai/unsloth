@@ -258,8 +258,8 @@ export const th = {
       planCopy: "คัดลอกเป็น Markdown",
       planSave: "บันทึกเป็น Markdown",
       planSaveFailed: "บันทึกสิ่งที่ต้องทำไม่ได้",
-      openResearch: "เปิดการค้นคว้าที่นี่",
-      openResearchDescription: "แสดงการวิจัยเชิงลึกในแผงนี้",
+      openResearch: "เปิดการค้นคว้าอัตโนมัติ",
+      openResearchDescription: "เปิดแผงนี้เมื่อการวิจัยเชิงลึกเริ่ม",
       side: "แชตข้าง",
       sideDescription: "ถามเกี่ยวกับแชตนี้โดยไม่เพิ่มอะไรลงไป",
       sideNew: "แชตข้างใหม่",
@@ -1056,14 +1056,13 @@ export const th = {
       useForNewChats: "ทุกครั้งสำหรับโมเดลนี้",
     },
     memoryTitle: "หน่วยความจำในแชตนี้",
-    memoryThreadDisabled: "ปิดหน่วยความจำสำหรับแชตนี้อยู่ เปิดได้จากเมนู +",
+    memoryThreadDisabled: "ปิดหน่วยความจำสำหรับแชตนี้อยู่",
     memorySettingsDisabled: "ปิดหน่วยความจำในการตั้งค่าอยู่",
     memoryProjectDisabled: "หน่วยความจำถูกปิดสำหรับโปรเจกต์นี้",
     memoryTemporary: "หน่วยความจำจะปิดในแชตชั่วคราว",
     memoryUnsaved: "ความทรงจำที่แชตนี้ใช้จะแสดงที่นี่หลังจากข้อความแรกของคุณ",
     memoryProject: "โปรเจกต์",
     memorySavedHere: "บันทึกในแชตนี้",
-    memoryOff: "ปิด",
     memoryShowAll: "แสดงทั้งหมด ({count})",
     memoryNone: "ยังไม่มีสิ่งที่จำไว้ ลองขอให้โมเดลจำบางอย่าง",
     memoryOmitted: "ความทรงจำที่ไม่รวมเนื่องจากขีดจำกัดบริบท ({count})",
@@ -2493,6 +2492,7 @@ export const th = {
       levelHigh: "สูง",
       levelLow: "ต่ำ",
       levelHighShort: "เพิ่มการแยกระดับระบบปฏิบัติการให้ Python และ Terminal",
+      levelHighFolderShort: "ปิดอยู่ในโฟลเดอร์ของโปรเจกต์นี้ เปิดได้ในการตั้งค่าโปรเจกต์",
       editorMcpWarning: "{name} MCP เรียกใช้โค้ดด้วยสิทธิ์ของแอป นอกแซนด์บ็อกซ์ของ Unsloth แม้จะตั้งระดับแซนด์บ็อกซ์เป็นสูง โค้ดนี้อาจเข้าถึงไฟล์นอกโปรเจกต์ของคุณได้",
       levelLowShort: "ระดับซอฟต์แวร์เท่านั้น โค้ดที่มีความเสี่ยงจะถามก่อน",
       levelFullAccessNote:
@@ -3955,6 +3955,7 @@ export const th = {
             matplotlib: "แคชฟอนต์ Matplotlib",
             vllm: "แคช vLLM",
             unslothCompiled: "โมดูลที่คอมไพล์แล้วของ Unsloth",
+            mlxDiffusion: "โมเดลรูปภาพที่แปลงสำหรับ Mac",
             hfXet: "แคชการรับส่งข้อมูล Hugging Face",
             hfAssets: "แคชแอสเซ็ต Hugging Face",
             hfDatasets: "แคชชุดข้อมูล Hugging Face",
@@ -4442,6 +4443,7 @@ export const th = {
       sourceUpdated: "เพิ่มข้อความใหม่ {count} ข้อความจาก {source} แล้ว",
       sourceUpToDate: "การสนทนาจาก {source} เป็นปัจจุบันอยู่แล้ว",
       importedSourcePartial: "ไม่สามารถนำเข้าการสนทนาบางรายการจาก {source} ได้",
+      documentsNotImported: "ไม่สามารถนำเข้าเอกสารบางรายการได้",
       importFromUnsloth: "นำเข้าจาก Unsloth อีกชุดหนึ่ง",
       importFromUnslothDescription:
         "รวมแชตและโปรเจกต์จาก Unsloth ที่ติดตั้งไว้อีกชุดหนึ่ง เช่น ชุดที่เก่ากว่าหรือสำเนาจากคอมพิวเตอร์เครื่องอื่น",
@@ -5102,6 +5104,7 @@ export const th = {
       modelLabel: "โมเดล",
       modelTooltip: "โมเดลฐานที่คุณต้องการปรับแต่ง",
       methodLabel: "วิธีการ",
+      methodNeedsTextDataset: "ต้องใช้ชุดข้อมูลข้อความที่ไม่มีรูปภาพหรือเสียง",
       methodTooltip:
         "วิธีเทรนโมเดล LoRA และ QLoRA จะอัปเดตอะแดปเตอร์ขนาดเล็กแทนการอัปเดตน้ำหนักทั้งหมด",
       trainAsLabel: "เทรนเป็น",
@@ -5801,8 +5804,8 @@ export const th = {
         grpoGroupSize: "ขนาดแบตช์คูณการสะสมเกรเดียนต์ต้องเป็นพหุคูณของจำนวนการสร้าง GRPO ต่อพรอมต์",
         grpoPatternRequired: "รางวัล regex ทุกรายการต้องมีรูปแบบที่ถูกต้อง",
         grpoCompletionLength: "ความยาวคำตอบสูงสุดของ GRPO ต้องสั้นกว่าความยาวบริบท",
-        grpoTextOnly: "GRPO ฝึกโมเดลข้อความบน GPU ด้วยชุดข้อมูลข้อความ โปรดเลือกโมเดลข้อความ (ไม่รองรับบน Mac)",
-        preferenceTextOnly: "DPO, ORPO และ KTO ฝึกโมเดลข้อความบน GPU จากชุดข้อมูลข้อความ โปรดเลือกโมเดลข้อความ (ไม่รองรับบน Mac)",
+        grpoTextOnly: "GRPO ฝึกโมเดลข้อความและโมเดลภาพบน GPU ด้วยชุดข้อมูลข้อความที่ไม่มีรูปภาพ เสียง หรือสตรีมมิง (ไม่รองรับบน Mac)",
+        preferenceTextOnly: "DPO, ORPO และ KTO ฝึกโมเดลข้อความและโมเดลภาพบน GPU ด้วยชุดข้อมูลข้อความที่ไม่มีรูปภาพ เสียง หรือสตรีมมิง (ไม่รองรับบน Mac)",
         preferenceBeta: "เบต้าต้องมากกว่า 0 และไม่เกิน 10",
         preferenceKtoBatchSize: "KTO ต้องใช้ขนาดแบตช์อย่างน้อย 2",
         preferencePromptLength: "ความยาวพรอมต์สูงสุดต้องสั้นกว่าความยาวบริบท",
@@ -6172,6 +6175,7 @@ export const th = {
     dropFile: "วางไฟล์เพื่อแปลข้อความในไฟล์",
     fileNotText: "ไฟล์นี้ไม่มีข้อความให้แปล",
     truncated: "เก็บไว้เฉพาะ {max} อักขระแรกเท่านั้น",
+    textReplaced: "ข้อความของคุณถูกแทนที่แล้ว",
     copy: "คัดลอกคำแปล",
     copied: "คัดลอกแล้ว",
     useAsSource: "แปลข้อความนี้",
@@ -7770,6 +7774,7 @@ export const th = {
     skippedUpdates: "ข้ามการอัปเดต {components} ไว้ก่อน",
     vulkanFaster: "เร็วขึ้นมากกว่า 10%",
     noRestart: "ไม่ต้องรีสตาร์ท",
+    takenBack: "{component} {version} มีข้อผิดพลาดและถูกถอนออกแล้ว การอัปเดตจะกลับไปใช้ {target}",
     downloadSize: "ดาวน์โหลด {size}",
     backendChange: "แบ็กเอนด์ {change}",
     updating: "กำลังอัปเดต {component}...",
@@ -8264,6 +8269,10 @@ export const th = {
         "ไม่พบไฟล์ sidecar ของ DFlash ที่ตรงกัน ให้วางไฟล์ dflash-*.gguf ไว้ข้างโมเดล แล้วโหลดโมเดลใหม่",
       dflashNotFoundRemote:
         "ไม่สามารถดาวน์โหลดไฟล์ sidecar ของ DFlash ได้ โมเดลนี้จึงทำงานโดยไม่มีการถอดรหัสแบบคาดการณ์ ตรวจสอบเครือข่ายหรือการเข้าถึง Hugging Face แล้วโหลดโมเดลใหม่",
+      drafterNotPublished:
+        "คลังของโมเดลนี้ไม่มี drafter {drafter} จึงทำงานโดยไม่ใช้การถอดรหัสแบบคาดเดา เลือกอัตโนมัติหรือวิธีอื่นสำหรับการถอดรหัสแบบคาดเดา",
+      mtpNotInModel:
+        "โมเดลนี้ไม่มีทั้งหัว MTP และ drafter MTP จึงไม่ได้ใช้ MTP เลือกอัตโนมัติหรือวิธีอื่นสำหรับการถอดรหัสแบบคาดเดา",
       mtpNotFoundLocal:
         "โมเดลภายในเครื่องนี้รองรับ MTP แต่ไม่พบไฟล์ drafter ที่ตรงกัน ให้วางไฟล์ mtp-*.gguf ไว้ข้างโมเดลหรือในโฟลเดอร์ MTP ของโมเดล แล้วโหลดโมเดลใหม่",
       mtpNotFoundRemote:
@@ -8320,6 +8329,7 @@ export const th = {
       clear: "ล้าง",
       changed: "แชทหรือพรอมต์เปลี่ยนไป โปรดเปิดตัวแก้ไขใหม่ก่อนบันทึก",
       characterChat: "คำตอบของตัวละครไม่ใช้พรอมต์นี้ \"ดูพรอมต์\" แสดงสิ่งที่ตัวละครใช้ การค้นคว้าเชิงลึกยังคงอ่านพรอมต์นี้",
+      assistantChat: "ที่นี่คำตอบและการค้นคว้าเชิงลึกทำตามผู้ช่วย ไม่ใช่พรอมต์นี้ \"ดูพรอมต์\" แสดงสิ่งที่ใช้",
     },
     sampling: {
       temperature: "อุณหภูมิ",
@@ -8454,8 +8464,6 @@ export const th = {
     loadingSelectedGguf: "กำลังโหลดโมเดล GGUF ภายในเครื่องที่เลือก",
     loadingDroppedGguf: "กำลังโหลดโมเดล GGUF ภายในเครื่องที่วาง",
     replacingWithDroppedGguf: "กำลังแทนที่ด้วยโมเดล GGUF ภายในเครื่องที่วาง",
-    imageSnippet: "รูปภาพ",
-    audioSnippet: "เสียง",
     project: {
       newChatIn: "แชทใหม่ใน {name}",
       chats: "แชท",
@@ -8815,6 +8823,7 @@ export const th = {
       fastVerifyHint: "เร่งการถอดรหัสแบบคาดการณ์ด้วยการตรวจโทเค็นของ drafter ที่เร็วขึ้น คำตอบอาจต่างจากการถอดรหัสปกติเล็กน้อย และต่างแบบเดิมทุกครั้งที่รัน มีผลเฉพาะเมื่อโหลด drafter การเปลี่ยนค่าจะโหลดใหม่",
       ggufHint: "สร้างได้เร็วขึ้น อัตโนมัติจะเลือกกลยุทธ์ที่ดีที่สุดสำหรับโมเดลและแพลตฟอร์ม หรือเลือกเองเพื่อบังคับใช้ DSpark และ DFlash จะดาวน์โหลด drafter sidecar (ประมาณ 11 GB และ 1.5 GB) และแลก VRAM กับความเร็ว MTP และ ngram ไม่เปลี่ยนเอาต์พุต",
       ggufDraftTokensHint: "โทเค็นร่างสูงสุดต่อขั้น เว้นว่างเพื่อใช้ค่าเริ่มต้น (2 หรือ 3 ขึ้นอยู่กับกลยุทธ์และอุปกรณ์)",
+      noDrafter: "โมเดลนี้ไม่มี drafter {drafter}",
     },
     npu: {
       powerSaver: "ประหยัดพลังงาน",
@@ -9550,6 +9559,7 @@ export const th = {
         branchName: "Git ไม่อนุญาตให้ใช้ชื่อแบรนช์นี้",
         tooLarge: "ไฟล์เหล่านี้ใหญ่เกินกว่าจะเลิกทำได้ในภายหลัง ให้ละทิ้งครั้งละน้อยลง",
         worktreeDirty: "worktree นี้มีไฟล์ที่ยังไม่ได้คอมมิต ให้คอมมิตหรือละทิ้งก่อน",
+        edits: "ไม่สามารถบันทึกไฟล์แนบที่แก้ไขที่นี่ไว้ที่อื่นได้ จึงเก็บ worktree ไว้",
       },
     },
     projectFiles: {
@@ -9637,6 +9647,7 @@ export const th = {
         group: "ตรวจสอบงานเบื้องหลัง {count} ครั้งแล้ว",
       },
       tool: { done: "ใช้ {subject} แล้ว", running: "กำลังใช้ {subject}…", group: "ใช้ {subject} {count} ครั้งแล้ว" },
+      denied: "ไม่ได้รับอนุญาต: {subject}",
       stopped: "หยุดแล้ว",
       side: "กำลังตอบในแชทด้านข้าง…",
       failed: {
@@ -9932,7 +9943,7 @@ export const th = {
       instructionsHint: "ส่งไปพร้อมกับทุกแชตในโปรเจกต์นี้ ก่อนบทสนทนา",
       instructionsPlaceholder: "โมเดลควรตอบอย่างไรในโปรเจกต์นี้",
       sandboxLabel: "เปิด sandbox ไว้ในโฟลเดอร์นี้",
-      sandboxHint: "เมื่อ Sandbox อยู่ที่ระดับสูง Python และเทอร์มินัลจะแก้ไขไฟล์ได้เฉพาะในโฟลเดอร์นี้ และอ่านไฟล์อื่นของคุณไม่ได้ การบิลด์ที่ต้องใช้โฟลเดอร์ภายนอกอาจล้มเหลว",
+      sandboxHint: "เมื่อ Sandbox อยู่ที่ระดับสูง Python และเทอร์มินัลจะแก้ไขไฟล์ได้เฉพาะในโฟลเดอร์นี้ และอ่านไฟล์อื่นของคุณไม่ได้ การบิลด์ที่ต้องใช้โฟลเดอร์ภายนอกอาจล้มเหลว เมื่อปิดตัวเลือกนี้ ทั้งสองจะทำงานนอกแซนด์บ็อกซ์ของระบบปฏิบัติการ โดยมีเพียงการป้องกันระดับซอฟต์แวร์",
       mcpLoadFailed: "โหลดเซิร์ฟเวอร์ MCP ไม่ได้",
       saveFailed: "บันทึกโปรเจกต์ไม่สำเร็จ",
     },

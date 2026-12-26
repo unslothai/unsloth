@@ -261,8 +261,8 @@ export const pl = {
       planCopy: "Kopiuj jako Markdown",
       planSave: "Zapisz jako Markdown",
       planSaveFailed: "Nie udało się zapisać listy do zrobienia",
-      openResearch: "Otwieraj badanie tutaj",
-      openResearchDescription: "Pokaż pogłębione badanie w tym panelu",
+      openResearch: "Otwieraj badanie automatycznie",
+      openResearchDescription: "Otwórz ten panel po rozpoczęciu pogłębionego badania",
       side: "Czat boczny",
       sideDescription: "Zapytaj o ten czat, nic do niego nie dodając",
       sideNew: "Nowy czat boczny",
@@ -1111,14 +1111,13 @@ export const pl = {
       useForNewChats: "Zawsze dla tego modelu",
     },
     memoryTitle: "Pamięć w tym czacie",
-    memoryThreadDisabled: "Pamięć jest wyłączona w tym czacie. Włącz ją w menu +.",
+    memoryThreadDisabled: "Pamięć jest wyłączona w tym czacie.",
     memorySettingsDisabled: "Pamięć jest wyłączona w ustawieniach.",
     memoryProjectDisabled: "Pamięć jest wyłączona dla tego projektu.",
     memoryTemporary: "Pamięć jest wyłączona w czatach tymczasowych.",
     memoryUnsaved: "Wspomnienia używane w tym czacie pojawią się tutaj po Twojej pierwszej wiadomości.",
     memoryProject: "Projekt",
     memorySavedHere: "Zapisane w tym czacie",
-    memoryOff: "Wyłączona",
     memoryShowAll: "Pokaż wszystkie ({count})",
     memoryNone: "Nic jeszcze nie zapamiętano. Poproś model, aby coś zapamiętał.",
     memoryOmitted: "Wspomnienia pominięte ze względu na limit kontekstu ({count})",
@@ -2590,6 +2589,7 @@ export const pl = {
       levelHigh: "Wysoki",
       levelLow: "Niski",
       levelHighShort: "Dodaje izolację systemową do Python i Terminal",
+      levelHighFolderShort: "Wyłączone w folderze tego projektu. Włącz w ustawieniach projektu",
       editorMcpWarning: "{name} MCP uruchamia kod z uprawnieniami tej aplikacji poza piaskownicą Unsloth, nawet przy wysokim poziomie izolacji. Kod może uzyskać dostęp do plików spoza projektu.",
       levelLowShort: "Tylko programowa. Ryzykowny kod najpierw pyta o zgodę",
       levelFullAccessNote:
@@ -4123,6 +4123,7 @@ export const pl = {
             matplotlib: "Pamięć podręczna czcionek Matplotlib",
             vllm: "Pamięć podręczna vLLM",
             unslothCompiled: "Skompilowane moduły Unsloth",
+            mlxDiffusion: "Modele obrazów przekonwertowane dla komputerów Mac",
             hfXet: "Pamięć podręczna transferu Hugging Face",
             hfAssets: "Pamięć podręczna zasobów Hugging Face",
             hfDatasets: "Pamięć podręczna zbiorów danych Hugging Face",
@@ -4635,6 +4636,7 @@ export const pl = {
       sourceUpToDate: "Rozmowy z {source} są już aktualne.",
       importedSourcePartial:
         "Nie udało się zaimportować niektórych rozmów z {source}.",
+      documentsNotImported: "Nie udało się zaimportować niektórych dokumentów.",
       importFromUnsloth: "Importuj z innej instalacji Unsloth",
       importFromUnslothDescription:
         "Scal czaty i projekty z innej instalacji Unsloth, na przykład starszej lub kopii z innego komputera.",
@@ -5331,6 +5333,7 @@ export const pl = {
       modelLabel: "Model",
       modelTooltip: "Model bazowy, który chcesz dostroić.",
       methodLabel: "Metoda",
+      methodNeedsTextDataset: "Wymaga zbioru tekstowego, bez obrazów i dźwięku",
       methodTooltip:
         "Sposób trenowania modelu. LoRA i QLoRA aktualizują małe adaptery zamiast wszystkich wag.",
       trainAsLabel: "Trenuj jako",
@@ -6066,8 +6069,8 @@ export const pl = {
         grpoGroupSize: "Rozmiar batcha razy akumulacja gradientu musi być wielokrotnością generacji GRPO na prompt.",
         grpoPatternRequired: "Każda nagroda regex wymaga prawidłowego wzorca.",
         grpoCompletionLength: "Maksymalna długość odpowiedzi GRPO musi być mniejsza niż długość kontekstu.",
-        grpoTextOnly: "GRPO trenuje modele tekstowe na GPU na zbiorze tekstowym; wybierz model tekstowy (nie na Macu).",
-        preferenceTextOnly: "DPO, ORPO i KTO trenują modele tekstowe na GPU ze zbioru tekstowego; wybierz model tekstowy (nie na Macu).",
+        grpoTextOnly: "GRPO trenuje modele tekstowe i wizyjne na GPU na zbiorze tekstowym, bez obrazów, dźwięku i strumieniowania (nie na Macu).",
+        preferenceTextOnly: "DPO, ORPO i KTO trenują modele tekstowe i wizyjne na GPU na zbiorze tekstowym, bez obrazów, dźwięku i strumieniowania (nie na Macu).",
         preferenceBeta: "Beta musi być większa od 0 i co najwyżej 10.",
         preferenceKtoBatchSize: "KTO wymaga rozmiaru partii co najmniej 2.",
         preferencePromptLength: "Maksymalna długość promptu musi być mniejsza niż długość kontekstu.",
@@ -6459,6 +6462,7 @@ export const pl = {
     dropFile: "Upuść plik, aby przetłumaczyć jego tekst",
     fileNotText: "Ten plik nie zawiera tekstu do przetłumaczenia.",
     truncated: "Zachowano tylko pierwsze {max} znaków.",
+    textReplaced: "Twój tekst został zastąpiony.",
     copy: "Kopiuj tłumaczenie",
     copied: "Skopiowano",
     useAsSource: "Przetłumacz ten tekst",
@@ -8109,6 +8113,7 @@ export const pl = {
     skippedUpdates: "Na razie pominięto aktualizacje: {components}",
     vulkanFaster: "Ponad 10% szybciej",
     noRestart: "Nie trzeba uruchamiać ponownie",
+    takenBack: "{component} {version} zawiera błąd i została wycofana. Aktualizacja przywraca {target}.",
     downloadSize: "Do pobrania: {size}",
     backendChange: "Backend: {change}",
     updating: "Aktualizowanie: {component}...",
@@ -8613,6 +8618,10 @@ export const pl = {
         "Nie znaleziono pasującego pliku pomocniczego DFlash. Umieść plik dflash-*.gguf obok modelu, a potem wczytaj model ponownie.",
       dflashNotFoundRemote:
         "Nie udało się pobrać pliku pomocniczego DFlash, więc ten model działa bez dekodowania spekulatywnego. Sprawdź sieć lub dostęp do Hugging Face, a potem wczytaj model ponownie.",
+      drafterNotPublished:
+        "Repozytorium tego modelu nie zawiera draftera {drafter}, więc model działa bez dekodowania spekulatywnego. Wybierz Auto lub inną metodę dekodowania spekulatywnego.",
+      mtpNotInModel:
+        "Ten model nie ma głowicy MTP ani draftera MTP, więc MTP nie jest używane. Wybierz Auto lub inną metodę dekodowania spekulatywnego.",
       mtpNotFoundLocal:
         "Ten lokalny model obsługuje MTP, ale nie znaleziono pasującego pliku modelu szkicującego. Umieść plik mtp-*.gguf obok modelu lub w jego folderze MTP, a potem wczytaj model ponownie.",
       mtpNotFoundRemote:
@@ -8673,6 +8682,7 @@ export const pl = {
       clear: "Wyczyść",
       changed: "Czat lub prompt się zmienił. Otwórz edytor ponownie przed zapisaniem.",
       characterChat: "Odpowiedzi postaci nie używają tego promptu; „Pokaż prompt” pokazuje, czego używają. Dogłębne badanie nadal go czyta.",
+      assistantChat: "Odpowiedzi i dogłębne badanie kierują się tu asystentem, a nie tym promptem; „Pokaż prompt” pokazuje, czego używają.",
     },
     sampling: {
       temperature: "Temperatura",
@@ -8809,8 +8819,6 @@ export const pl = {
     loadingSelectedGguf: "Wczytywanie wybranego lokalnego modelu GGUF.",
     loadingDroppedGguf: "Wczytywanie upuszczonego lokalnego modelu GGUF.",
     replacingWithDroppedGguf: "Zastępowanie upuszczonym lokalnym modelem GGUF.",
-    imageSnippet: "Obraz",
-    audioSnippet: "Audio",
     project: {
       newChatIn: "Nowy czat w projekcie „{name}”",
       chats: "Czaty",
@@ -9172,6 +9180,7 @@ export const pl = {
       fastVerifyHint: "Przyspiesza dekodowanie spekulatywne dzięki szybszemu sprawdzaniu tokenów modelu szkicującego. Odpowiedzi mogą się nieco różnić od zwykłego dekodowania, w ten sam sposób przy każdym uruchomieniu. Działa tylko, gdy wczytany jest model szkicujący; zmiana powoduje ponowne wczytanie.",
       ggufHint: "Szybsze generowanie. Tryb automatyczny wybiera najlepszą strategię dla modelu i platformy; możesz też wybrać jedną, aby ją wymusić. DSpark i DFlash pobierają dodatkowy model szkicujący (około 11 GB i 1,5 GB) i wymieniają VRAM na szybkość; MTP i ngram nie zmieniają wyniku.",
       ggufDraftTokensHint: "Maksymalna liczba tokenów szkicu na krok. Pozostaw puste, aby użyć wartości domyślnej (2 lub 3, zależnie od strategii i urządzenia).",
+      noDrafter: "Ten model nie ma draftera {drafter}.",
     },
     npu: {
       powerSaver: "Oszczędzanie energii",
@@ -9907,6 +9916,7 @@ export const pl = {
         branchName: "Git nie zezwala na taką nazwę gałęzi",
         tooLarge: "Te pliki są zbyt duże, aby można było to później cofnąć. Odrzuć mniej plików naraz.",
         worktreeDirty: "Ten worktree ma niezatwierdzone pliki. Najpierw je zatwierdź lub odrzuć.",
+        edits: "Nie udało się zapisać gdzie indziej edytowanego tu załącznika, więc worktree został zachowany",
       },
     },
     projectFiles: {
@@ -9994,6 +10004,7 @@ export const pl = {
         group: "Sprawdzono zadania w tle {count} razy",
       },
       tool: { done: "Użyto {subject}", running: "Używanie {subject}…", group: "Użyto {subject} {count} razy" },
+      denied: "Nie zezwolono: {subject}",
       stopped: "zatrzymano",
       side: "Odpowiadanie w czacie bocznym…",
       failed: {
@@ -10289,7 +10300,7 @@ export const pl = {
       instructionsHint: "Wysyłane z każdym czatem w tym projekcie, przed rozmową.",
       instructionsPlaceholder: "Jak model ma odpowiadać w tym projekcie?",
       sandboxLabel: "Utrzymuj piaskownicę włączoną w tym folderze",
-      sandboxHint: "Gdy piaskownica ma poziom Wysoki, Python i Terminal mogą zmieniać pliki tylko w tym folderze i nie mogą odczytywać innych Twoich plików. Kompilacje wymagające folderów spoza niego mogą się nie powieść.",
+      sandboxHint: "Gdy piaskownica ma poziom Wysoki, Python i Terminal mogą zmieniać pliki tylko w tym folderze i nie mogą odczytywać innych Twoich plików. Kompilacje wymagające folderów spoza niego mogą się nie powieść. Gdy to jest wyłączone, działają poza piaskownicą systemu, tylko z zabezpieczeniami programowymi.",
       mcpLoadFailed: "Nie udało się wczytać serwerów MCP.",
       saveFailed: "Nie udało się zapisać projektu",
     },

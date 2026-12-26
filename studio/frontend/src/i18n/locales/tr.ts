@@ -261,8 +261,8 @@ export const tr = {
       planCopy: "Markdown olarak kopyala",
       planSave: "Markdown olarak kaydet",
       planSaveFailed: "Yapılacaklar kaydedilemedi",
-      openResearch: "Araştırmayı burada aç",
-      openResearchDescription: "Derin araştırmayı bu panelde göster",
+      openResearch: "Araştırmayı otomatik aç",
+      openResearchDescription: "Derin araştırma başladığında bu paneli aç",
       side: "Yan sohbet",
       sideDescription: "Bu sohbete bir şey eklemeden onunla ilgili soru sorun",
       sideNew: "Yeni yan sohbet",
@@ -1097,14 +1097,13 @@ export const tr = {
       useForNewChats: "Bu model için her zaman",
     },
     memoryTitle: "Bu sohbetteki bellek",
-    memoryThreadDisabled: "Bellek bu sohbet için kapalı. + menüsünden açabilirsiniz.",
+    memoryThreadDisabled: "Bellek bu sohbet için kapalı.",
     memorySettingsDisabled: "Bellek, Ayarlar’da kapalı.",
     memoryProjectDisabled: "Bu proje için bellek kapalı.",
     memoryTemporary: "Geçici sohbetlerde bellek kapalıdır.",
     memoryUnsaved: "Bu sohbetin kullandığı anılar ilk mesajınızdan sonra burada görünür.",
     memoryProject: "Proje",
     memorySavedHere: "Bu sohbette kaydedildi",
-    memoryOff: "Kapalı",
     memoryShowAll: "Tümünü göster ({count})",
     memoryNone: "Henüz bir şey hatırlanmıyor. Modelden bir şeyi hatırlamasını isteyin.",
     memoryOmitted: "Bağlam sınırı nedeniyle dışarıda bırakılan anılar ({count})",
@@ -2571,6 +2570,7 @@ export const tr = {
       levelHigh: "Yüksek",
       levelLow: "Düşük",
       levelHighShort: "Python ve Terminal'e işletim sistemi yalıtımı ekler",
+      levelHighFolderShort: "Bu projenin klasöründe kapalı. Proje ayarlarından açın",
       editorMcpWarning: "{name} MCP, korumalı alan düzeyi yüksek olsa bile kodu uygulamanın izinleriyle Unsloth’un korumalı alanı dışında çalıştırır. Bu kod, projenizin dışındaki dosyalara erişebilir.",
       levelLowShort: "Yalnızca yazılım. Riskli kod önce onay ister",
       levelFullAccessNote:
@@ -4082,6 +4082,7 @@ export const tr = {
             matplotlib: "Matplotlib yazı tipi önbelleği",
             vllm: "vLLM önbelleği",
             unslothCompiled: "Unsloth derlenmiş modülleri",
+            mlxDiffusion: "Mac için dönüştürülmüş görüntü modelleri",
             hfXet: "Hugging Face aktarım önbelleği",
             hfAssets: "Hugging Face varlık önbelleği",
             hfDatasets: "Hugging Face veri kümesi önbelleği",
@@ -4594,6 +4595,7 @@ export const tr = {
       sourceUpdated: "{source} kaynağından {count} yeni mesaj eklendi.",
       sourceUpToDate: "{source} sohbetleri zaten güncel.",
       importedSourcePartial: "Bazı {source} sohbetleri içe aktarılamadı.",
+      documentsNotImported: "Bazı belgeler içe aktarılamadı.",
       importFromUnsloth: "Başka bir Unsloth kurulumundan içe aktar",
       importFromUnslothDescription:
         "Daha eski bir kurulum veya başka bir bilgisayardan alınmış bir kopya gibi başka bir Unsloth kurulumundaki sohbetleri ve projeleri birleştirin.",
@@ -5279,6 +5281,7 @@ export const tr = {
       modelLabel: "Model",
       modelTooltip: "İnce ayar yapmak istediğiniz temel model.",
       methodLabel: "Yöntem",
+      methodNeedsTextDataset: "Görsel veya ses içermeyen bir metin veri kümesi gerekir",
       methodTooltip:
         "Modelin nasıl eğitileceği. LoRA ve QLoRA tüm ağırlıklar yerine küçük adaptörleri günceller.",
       trainAsLabel: "Eğitim türü",
@@ -6018,8 +6021,8 @@ export const tr = {
         grpoGroupSize: "Batch boyutu çarpı gradyan biriktirme, prompt başına GRPO üretim sayısının katı olmalıdır.",
         grpoPatternRequired: "Her regex ödülünün geçerli bir deseni olmalıdır.",
         grpoCompletionLength: "GRPO en fazla yanıt uzunluğu bağlam uzunluğundan kısa olmalıdır.",
-        grpoTextOnly: "GRPO, metin modellerini bir GPU'da metin veri kümesiyle eğitir; bir metin modeli seçin (Mac'te değil).",
-        preferenceTextOnly: "DPO, ORPO ve KTO metin modellerini bir metin veri kümesiyle GPU üzerinde eğitir; bir metin modeli seçin (Mac'te değil).",
+        grpoTextOnly: "GRPO, metin ve görüntü modellerini bir GPU'da görsel, ses ve akış içermeyen bir metin veri kümesiyle eğitir (Mac'te değil).",
+        preferenceTextOnly: "DPO, ORPO ve KTO, metin ve görüntü modellerini bir GPU'da görsel, ses ve akış içermeyen bir metin veri kümesiyle eğitir (Mac'te değil).",
         preferenceBeta: "Beta 0'dan büyük ve en fazla 10 olmalıdır.",
         preferenceKtoBatchSize: "KTO en az 2 toplu iş boyutu gerektirir.",
         preferencePromptLength: "En uzun prompt uzunluğu bağlam uzunluğundan kısa olmalıdır.",
@@ -6406,6 +6409,7 @@ export const tr = {
     dropFile: "Metnini çevirmek için bir dosya bırakın",
     fileNotText: "Bu dosyada çevrilecek metin yok.",
     truncated: "Yalnızca ilk {max} karakter tutuldu.",
+    textReplaced: "Metniniz değiştirildi.",
     copy: "Çeviriyi kopyala",
     copied: "Kopyalandı",
     useAsSource: "Bu metni çevir",
@@ -8050,6 +8054,7 @@ export const tr = {
     skippedUpdates: "{components} güncellemeleri şimdilik atlandı",
     vulkanFaster: "%10'dan fazla daha hızlı",
     noRestart: "Yeniden başlatma gerekmez",
+    takenBack: "{component} {version} sürümünde bir hata var ve sürüm geri çekildi. Güncelleme {target} sürümüne döner.",
     downloadSize: "{size} indirme",
     backendChange: "Arka uç: {change}",
     updating: "{component} güncelleniyor...",
@@ -8555,6 +8560,10 @@ export const tr = {
         "Eşleşen bir DFlash yardımcı (sidecar) dosyası bulunamadı. İlgili dflash-*.gguf dosyasını modelin yanına yerleştirin, ardından modeli yeniden yükleyin.",
       dflashNotFoundRemote:
         "DFlash yardımcı (sidecar) dosyası indirilemedi; bu model spekülatif kod çözme olmadan çalışıyor. Ağı veya Hugging Face erişimini denetleyin, ardından modeli yeniden yükleyin.",
+      drafterNotPublished:
+        "Bu modelin deposunda {drafter} taslak modeli yok, bu yüzden spekülatif kod çözme olmadan çalışıyor. Otomatik'i veya başka bir spekülatif kod çözme yöntemini seçin.",
+      mtpNotInModel:
+        "Bu modelde ne MTP başlığı ne de MTP taslak modeli var, bu yüzden MTP kullanılmıyor. Otomatik'i veya başka bir spekülatif kod çözme yöntemini seçin.",
       mtpNotFoundLocal:
         "Bu yerel model MTP'yi destekliyor ancak eşleşen bir taslakçı dosyası bulunamadı. İlgili mtp-*.gguf dosyasını modelin yanına veya modelin MTP klasörüne yerleştirin, ardından modeli yeniden yükleyin.",
       mtpNotFoundRemote:
@@ -8614,6 +8623,7 @@ export const tr = {
       clear: "Temizle",
       changed: "Sohbet veya istem değişti. Kaydetmeden önce düzenleyiciyi yeniden açın.",
       characterChat: "Karakter yanıtları bu istemi kullanmaz; ne kullandıklarını \"İstemi görüntüle\" gösterir. Derin araştırma yine de onu okur.",
+      assistantChat: "Burada yanıtlar ve derin araştırma bu istemi değil, asistanı izler; ne kullandıklarını \"İstemi görüntüle\" gösterir.",
     },
     sampling: {
       temperature: "Sıcaklık",
@@ -8748,8 +8758,6 @@ export const tr = {
     loadingSelectedGguf: "Seçilen yerel GGUF modeli yükleniyor.",
     loadingDroppedGguf: "Bırakılan yerel GGUF modeli yükleniyor.",
     replacingWithDroppedGguf: "Bırakılan yerel GGUF modeliyle değiştiriliyor.",
-    imageSnippet: "Görsel",
-    audioSnippet: "Ses",
     project: {
       newChatIn: "{name} içinde yeni sohbet",
       chats: "Sohbetler",
@@ -9109,6 +9117,7 @@ export const tr = {
       fastVerifyHint: "Taslakçının tokenlarını daha hızlı denetleyerek spekülatif kod çözmeyi hızlandırır. Yanıtlar düz kod çözmeye göre biraz değişebilir, her çalıştırmada aynı şekilde. Yalnızca bir taslakçı yüklendiğinde geçerlidir; değiştirmek yeniden yükler.",
       ggufHint: "Daha hızlı üretim. Otomatik, model ve platform için en iyi stratejiyi seçer; zorlamak için birini seçin. DSpark ve DFlash bir taslakçı eki indirir (yaklaşık 11 GB ve 1,5 GB) ve VRAM karşılığında hız kazandırır; MTP ve ngram çıktıyı değiştirmez.",
       ggufDraftTokensHint: "Adım başına maksimum taslak tokenı. Varsayılan için (stratejiye ve cihaza bağlı olarak 2 veya 3) boş bırakın.",
+      noDrafter: "Bu modelin {drafter} taslak modeli yok.",
     },
     npu: {
       powerSaver: "Güç tasarrufu",
@@ -9844,6 +9853,7 @@ export const tr = {
         branchName: "Git bu dal adına izin vermiyor",
         tooLarge: "Bu dosyalar sonradan geri alınamayacak kadar büyük. Tek seferde daha azını atın.",
         worktreeDirty: "Bu worktree'de commit edilmemiş dosyalar var. Önce onları commit edin veya atın.",
+        edits: "Burada düzenlenen bir ek başka bir yere kaydedilemedi, bu nedenle worktree korundu",
       },
     },
     projectFiles: {
@@ -9931,6 +9941,7 @@ export const tr = {
         group: "Arka plan görevleri {count} kez kontrol edildi",
       },
       tool: { done: "Kullanıldı: {subject}", running: "Kullanılıyor: {subject}…", group: "{subject} {count} kez kullanıldı" },
+      denied: "İzin verilmedi: {subject}",
       stopped: "durduruldu",
       side: "Yan sohbette yanıtlanıyor…",
       failed: {
@@ -10226,7 +10237,7 @@ export const tr = {
       instructionsHint: "Bu projedeki her sohbetle, konuşmadan önce gönderilir.",
       instructionsPlaceholder: "Model bu projede nasıl yanıt vermeli?",
       sandboxLabel: "Bu klasörde korumalı alanı açık tut",
-      sandboxHint: "Korumalı alan Yüksek olduğunda Python ve Terminal yalnızca bu klasördeki dosyaları değiştirebilir ve diğer dosyalarınızı okuyamaz. Bunun dışındaki klasörlere ihtiyaç duyan derlemeler başarısız olabilir.",
+      sandboxHint: "Korumalı alan Yüksek olduğunda Python ve Terminal yalnızca bu klasördeki dosyaları değiştirebilir ve diğer dosyalarınızı okuyamaz. Bunun dışındaki klasörlere ihtiyaç duyan derlemeler başarısız olabilir. Bu kapalıyken işletim sistemi korumalı alanının dışında, yalnızca yazılım korumalarıyla çalışırlar.",
       mcpLoadFailed: "MCP sunucuları yüklenemedi.",
       saveFailed: "Proje kaydedilemedi",
     },

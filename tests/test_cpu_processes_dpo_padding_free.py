@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DPO with padding_free = True over two CPU processes: the CPU backend never loads unsloth/trainer.py, so the check for
-packed rows has to come from a module it can import."""
+"""The CPU backend never loads unsloth/trainer.py."""
 
 import json
 import os

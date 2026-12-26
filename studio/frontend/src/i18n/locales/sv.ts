@@ -251,8 +251,8 @@ export const sv = {
       planCopy: "Kopiera som Markdown",
       planSave: "Spara som Markdown",
       planSaveFailed: "Det gick inte att spara att göra-listan",
-      openResearch: "Öppna research här",
-      openResearchDescription: "Visa djupgående research i panelen",
+      openResearch: "Öppna research automatiskt",
+      openResearchDescription: "Öppna panelen när djupgående research startar",
       side: "Sidochatt",
       sideDescription: "Fråga om den här chatten utan att lägga till något",
       sideNew: "Ny sidochatt",
@@ -1060,14 +1060,13 @@ export const sv = {
       useForNewChats: "Alltid för den här modellen",
     },
     memoryTitle: "Minne i den här chatten",
-    memoryThreadDisabled: "Minnet är avstängt för den här chatten. Slå på det från +-menyn.",
+    memoryThreadDisabled: "Minnet är avstängt för den här chatten.",
     memorySettingsDisabled: "Minnet är avstängt i Inställningar.",
     memoryProjectDisabled: "Minnet är avstängt för det här projektet.",
     memoryTemporary: "Minnet är avstängt i tillfälliga chattar.",
     memoryUnsaved: "Minnena som den här chatten använder visas här efter ditt första meddelande.",
     memoryProject: "Projekt",
     memorySavedHere: "Sparat i den här chatten",
-    memoryOff: "Av",
     memoryShowAll: "Visa alla ({count})",
     memoryNone: "Inget har sparats ännu. Be modellen komma ihåg något.",
     memoryOmitted: "Minnen som utelämnats på grund av kontextgränsen ({count})",
@@ -2516,6 +2515,7 @@ export const sv = {
       levelHigh: "Hög",
       levelLow: "Låg",
       levelHighShort: "Lägger till OS-isolering för Python och Terminal",
+      levelHighFolderShort: "Av i det här projektets mapp. Slå på det i projektets inställningar",
       editorMcpWarning: "{name} MCP kör kod med appens behörigheter utanför Unsloths sandlåda, även när sandlådenivån Hög är vald. Koden kan komma åt filer utanför ditt projekt.",
       levelLowShort: "Endast programvara. Riskabel kod frågar först",
       levelFullAccessNote:
@@ -4005,6 +4005,7 @@ export const sv = {
             matplotlib: "Teckensnittscache för Matplotlib",
             vllm: "vLLM-cache",
             unslothCompiled: "Kompilerade Unsloth-moduler",
+            mlxDiffusion: "Bildmodeller konverterade för Mac",
             hfXet: "Hugging Face-överföringscache",
             hfAssets: "Hugging Face-resurscache",
             hfDatasets: "Hugging Face-datauppsättningscache",
@@ -4501,6 +4502,7 @@ export const sv = {
       sourceUpdated: "Lade till {count} nya meddelanden från {source}.",
       sourceUpToDate: "{source}-konversationerna är redan uppdaterade.",
       importedSourcePartial: "Vissa {source}-konversationer kunde inte importeras.",
+      documentsNotImported: "Vissa dokument kunde inte importeras.",
       importFromUnsloth: "Importera från en annan Unsloth-installation",
       importFromUnslothDescription:
         "Slå ihop chattar och projekt från en annan Unsloth-installation, till exempel en äldre eller en kopia från en annan dator.",
@@ -5175,6 +5177,7 @@ export const sv = {
       checkpointTooltip:
         "Laya-kontrollpunkten som ska finjusteras. Den flerspråkiga passar de flesta datauppsättningar.",
       methodLabel: "Metod",
+      methodNeedsTextDataset: "Kräver en textdatamängd utan bilder eller ljud",
       methodTooltip:
         "Hur modellen tränas. LoRA och QLoRA uppdaterar små adaptrar i stället för varje vikt.",
       trainAsLabel: "Träna som",
@@ -5895,8 +5898,8 @@ export const sv = {
         grpoGroupSize: "Batchstorlek gånger gradientackumulering måste vara en multipel av GRPO-genereringarna per prompt.",
         grpoPatternRequired: "Varje regex-belöning behöver ett giltigt mönster.",
         grpoCompletionLength: "GRPO:s maximala svarslängd måste vara kortare än kontextlängden.",
-        grpoTextOnly: "GRPO tränar textmodeller på en GPU med en textdatamängd; välj en textmodell (inte på Mac).",
-        preferenceTextOnly: "DPO, ORPO och KTO tränar textmodeller på en GPU från en textdatamängd; välj en textmodell (inte på Mac).",
+        grpoTextOnly: "GRPO tränar text- och visionmodeller på en GPU med en textdatamängd, utan bilder, ljud eller strömning (inte på Mac).",
+        preferenceTextOnly: "DPO, ORPO och KTO tränar text- och visionmodeller på en GPU med en textdatamängd, utan bilder, ljud eller strömning (inte på Mac).",
         preferenceBeta: "Beta måste vara större än 0 och högst 10.",
         preferenceKtoBatchSize: "KTO behöver en batchstorlek på minst 2.",
         preferencePromptLength: "Den maximala promptlängden måste vara kortare än kontextlängden.",
@@ -6283,6 +6286,7 @@ export const sv = {
     dropFile: "Släpp en fil för att översätta dess text",
     fileNotText: "Den här filen har ingen text att översätta.",
     truncated: "Endast de första {max} tecknen behölls.",
+    textReplaced: "Din text har ersatts.",
     copy: "Kopiera översättning",
     copied: "Kopierat",
     useAsSource: "Översätt den här texten",
@@ -7896,6 +7900,7 @@ export const sv = {
     skippedUpdates: "Hoppade över uppdateringarna av {components} tills vidare",
     vulkanFaster: "Över 10 % snabbare",
     noRestart: "Ingen omstart krävs",
+    takenBack: "{component} {version} har ett fel och har dragits tillbaka. Uppdateringen går tillbaka till {target}.",
     downloadSize: "{size} att ladda ned",
     backendChange: "Bakände: {change}",
     updating: "Uppdaterar {component}...",
@@ -8403,6 +8408,10 @@ export const sv = {
         "Ingen matchande DFlash-sidecar hittades. Lägg dess dflash-*.gguf bredvid modellen och läs sedan in modellen igen.",
       dflashNotFoundRemote:
         "DFlash-sidecaren kunde inte hämtas, så modellen körs utan spekulativ avkodning. Kontrollera nätverket eller åtkomsten till Hugging Face och läs sedan in den igen.",
+      drafterNotPublished:
+        "Modellens repository har ingen {drafter}-drafter, så den körs utan spekulativ avkodning. Välj Auto eller en annan metod för spekulativ avkodning.",
+      mtpNotInModel:
+        "Modellen har varken MTP-huvud eller MTP-drafter, så MTP används inte. Välj Auto eller en annan metod för spekulativ avkodning.",
       mtpNotFoundLocal:
         "Den här lokala modellen stöder MTP, men ingen matchande drafterfil hittades. Lägg dess mtp-*.gguf bredvid modellen eller i dess MTP-mapp och läs sedan in modellen igen.",
       mtpNotFoundRemote:
@@ -8463,6 +8472,7 @@ export const sv = {
       clear: "Rensa",
       changed: "Chatten eller prompten har ändrats. Öppna redigeraren igen innan du sparar.",
       characterChat: "Karaktärers svar använder inte den här prompten; ”Visa prompt” visar vad de använder. Djupsökning läser den fortfarande.",
+      assistantChat: "Svar och djupsökning följer assistenten här, inte den här prompten; ”Visa prompt” visar vad de använder.",
     },
     sampling: {
       temperature: "Temperatur",
@@ -8598,8 +8608,6 @@ export const sv = {
     loadingSelectedGguf: "Läser in vald lokal GGUF-modell.",
     loadingDroppedGguf: "Läser in släppt lokal GGUF-modell.",
     replacingWithDroppedGguf: "Ersätter med släppt lokal GGUF-modell.",
-    imageSnippet: "Bild",
-    audioSnippet: "Ljud",
     project: {
       newChatIn: "Ny chatt i {name}",
       chats: "Chattar",
@@ -8960,6 +8968,7 @@ export const sv = {
       fastVerifyHint: "Snabbar upp spekulativ avkodning genom snabbare kontroller av utkastmodellens token. Svaren kan skilja sig något från vanlig avkodning, på samma sätt vid varje körning. Gäller endast när en utkastmodell läses in; en ändring läser in modellen igen.",
       ggufHint: "Snabbare generering. Auto väljer den bästa strategin för modellen och plattformen, eller välj en för att tvinga fram den. DSpark och DFlash laddar ned en separat utkastmodell (cirka 11 GB och 1,5 GB) och byter VRAM mot hastighet; MTP och ngram ändrar inte utdata.",
       ggufDraftTokensHint: "Max antal utkasttoken per steg. Lämna tomt för standard (2 eller 3, beroende på strategi och enhet).",
+      noDrafter: "Modellen har ingen {drafter}-drafter.",
     },
     npu: {
       powerSaver: "Energisparläge",
@@ -9695,6 +9704,7 @@ export const sv = {
         branchName: "Git tillåter inte det grennamnet",
         tooLarge: "De här filerna är för stora för att kunna ångras senare. Kassera färre åt gången.",
         worktreeDirty: "Den här worktreen har filer som inte har committats. Committa eller kassera dem först.",
+        edits: "En redigerad bilaga här kunde inte sparas någon annanstans, så worktree:t behölls",
       },
     },
     projectFiles: {
@@ -9782,6 +9792,7 @@ export const sv = {
         group: "Kontrollerade bakgrundsuppgifter {count} gånger",
       },
       tool: { done: "Använde {subject}", running: "Använder {subject}…", group: "Använde {subject} {count} gånger" },
+      denied: "Inte tillåtet: {subject}",
       stopped: "stoppad",
       side: "Svarar i sidochatten…",
       failed: {
@@ -10077,7 +10088,7 @@ export const sv = {
       instructionsHint: "Skickas med varje chatt i det här projektet, före konversationen.",
       instructionsPlaceholder: "Hur ska modellen svara i det här projektet?",
       sandboxLabel: "Håll sandlådan på i den här mappen",
-      sandboxHint: "När Sandlåda är Hög kan Python och Terminal bara ändra filer i den här mappen och kan inte läsa dina andra filer. Byggen som behöver mappar utanför den kan misslyckas.",
+      sandboxHint: "När Sandlåda är Hög kan Python och Terminal bara ändra filer i den här mappen och kan inte läsa dina andra filer. Byggen som behöver mappar utanför den kan misslyckas. När detta är av körs de utanför operativsystemets sandlåda, med enbart programvaruskydd.",
       mcpLoadFailed: "Det gick inte att läsa in MCP-servrar.",
       saveFailed: "Det gick inte att spara projektet",
     },

@@ -1,13 +1,5 @@
-"""End-to-end GPU guard for batched left-padded generation (issues #1066, #3699).
-
-Greedy generation in a left-padded batch must match solo batch-size-1
-generation for the first PREFIX_TOKENS tokens and must not be gibberish. The
-bug makes padded rows diverge into garbage immediately, so an earlier
-divergence is only accepted where solo greedy decoding was a near tie
-(within TIE_TOLERANCE): batch-size-dependent kernels legitimately flip those
-on every device (#7638). Skipped without a GPU. Run: `python -m pytest
-tests/utils/test_batched_leftpad_generation_gpu.py -v`.
-"""
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Only near-tie divergence passes: batch-size-dependent kernels flip ties (#7638)."""
 
 import pytest
 import torch
@@ -23,7 +15,7 @@ pytestmark = pytest.mark.skipif(
 MODEL_NAME = "unsloth/Qwen2.5-0.5B-Instruct"
 MAX_NEW_TOKENS = 32
 PREFIX_TOKENS = 16
-# Batch-size-dependent kernels move bf16 logits by ~0.3; garbage loses by several logits.
+# Batch-size kernels move bf16 logits ~0.3; garbage loses by several.
 TIE_TOLERANCE = 0.5
 
 PROMPTS = [
@@ -83,7 +75,7 @@ def _generate(
     suffixes = out.sequences[:, inputs["input_ids"].shape[1] :]
     tokens = [row.tolist() for row in suffixes]
     if return_scores:
-        # Processed scores: what greedy argmax actually picked from.
+        # Processed scores, which greedy argmax picks from.
         return tokens, torch.stack(out.scores, 1).float().cpu()
     return tokens
 

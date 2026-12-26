@@ -254,8 +254,8 @@ export const he = {
       planCopy: "העתק כ-Markdown",
       planSave: "שמור כ-Markdown",
       planSaveFailed: "לא ניתן לשמור את המשימות",
-      openResearch: "פתח את המחקר כאן",
-      openResearchDescription: "הצגת מחקר מעמיק בחלונית הזו",
+      openResearch: "פתיחת מחקר אוטומטית",
+      openResearchDescription: "פתיחת החלונית כשמחקר מעמיק מתחיל",
       side: "צ'אט צדדי",
       sideDescription: "שאלו על הצ'אט הזה בלי להוסיף לו",
       sideNew: "צ'אט צדדי חדש",
@@ -1043,14 +1043,13 @@ export const he = {
       useForNewChats: "תמיד עבור מודל זה",
     },
     memoryTitle: "זיכרון בשיחה זו",
-    memoryThreadDisabled: "הזיכרון כבוי בשיחה הזו. אפשר להפעיל אותו מתפריט +.",
+    memoryThreadDisabled: "הזיכרון כבוי בשיחה הזו.",
     memorySettingsDisabled: "הזיכרון כבוי בהגדרות.",
     memoryProjectDisabled: "הזיכרון כבוי בפרויקט הזה.",
     memoryTemporary: "הזיכרון כבוי בשיחות זמניות.",
     memoryUnsaved: "הזיכרונות שהשיחה הזו משתמשת בהם יופיעו כאן אחרי ההודעה הראשונה.",
     memoryProject: "פרויקט",
     memorySavedHere: "נשמר בשיחה הזו",
-    memoryOff: "כבוי",
     memoryShowAll: "הצגת הכול ({count})",
     memoryNone: "עדיין לא נשמר דבר. אפשר לבקש מהמודל לזכור משהו.",
     memoryOmitted: "זיכרונות שהושמטו עקב מגבלת ההקשר ({count})",
@@ -2472,6 +2471,7 @@ export const he = {
       levelHigh: "גבוהה",
       levelLow: "נמוכה",
       levelHighShort: "מוסיף בידוד מערכת הפעלה ל-Python ולטרמינל",
+      levelHighFolderShort: "כבוי בתיקייה של הפרויקט הזה. אפשר להפעיל בהגדרות הפרויקט",
       editorMcpWarning: "{name} MCP מריץ קוד עם ההרשאות של האפליקציה מחוץ לארגז החול של Unsloth, גם כאשר רמת ארגז החול גבוהה. הקוד יכול לגשת לקבצים מחוץ לפרויקט שלך.",
       levelLowShort: "תוכנה בלבד. קוד מסוכן שואל קודם",
       levelFullAccessNote:
@@ -3917,6 +3917,7 @@ export const he = {
             matplotlib: "מטמון הגופנים של Matplotlib",
             vllm: "מטמון vLLM",
             unslothCompiled: "מודולים מהודרים של Unsloth",
+            mlxDiffusion: "מודלי תמונה שהומרו עבור Mac",
             hfXet: "מטמון ההעברות של Hugging Face",
             hfAssets: "מטמון הנכסים של Hugging Face",
             hfDatasets: "מטמון מערכי הנתונים של Hugging Face",
@@ -4405,6 +4406,7 @@ export const he = {
       sourceUpdated: "נוספו {count} הודעות חדשות מ-{source}.",
       sourceUpToDate: "השיחות מ-{source} כבר מעודכנות.",
       importedSourcePartial: "לא ניתן היה לייבא חלק מהשיחות מ-{source}.",
+      documentsNotImported: "לא ניתן היה לייבא חלק מהמסמכים.",
       importFromUnsloth: "ייבוא מהתקנת Unsloth אחרת",
       importFromUnslothDescription:
         "מיזוג צ'אטים ופרויקטים מהתקנת Unsloth אחרת, למשל התקנה ישנה יותר או עותק ממחשב אחר.",
@@ -5060,6 +5062,7 @@ export const he = {
       checkpointTooltip:
         "נקודת הביקורת של Laya לכוונון עדין. הגרסה הרב-לשונית מתאימה לרוב מערכי הנתונים.",
       methodLabel: "שיטה",
+      methodNeedsTextDataset: "נדרש מערך נתוני טקסט, ללא תמונות או שמע",
       methodTooltip:
         "האופן שבו המודל מאומן. LoRA ו-QLoRA מעדכנים מתאמים (Adapters) קטנים במקום את כל המשקולות.",
       trainAsLabel: "אימון בתור",
@@ -5760,8 +5763,8 @@ export const he = {
         grpoGroupSize: "גודל האצווה כפול צבירת הגרדיאנט חייב להיות כפולה של מספר יצירות ה-GRPO לכל הנחיה.",
         grpoPatternRequired: "כל תגמול regex צריך תבנית תקינה.",
         grpoCompletionLength: "אורך התשובה המרבי של GRPO חייב להיות קצר מאורך ההקשר.",
-        grpoTextOnly: "GRPO מאמן מודלי טקסט על GPU עם מערך נתוני טקסט; בחרו מודל טקסט (לא ב-Mac).",
-        preferenceTextOnly: "DPO,‏ ORPO ו-KTO מאמנים מודלי טקסט על GPU ממערך נתוני טקסט; בחרו מודל טקסט (לא ב-Mac).",
+        grpoTextOnly: "GRPO מאמן מודלי טקסט וראייה על GPU עם מערך נתוני טקסט, ללא תמונות, שמע או הזרמה (לא ב-Mac).",
+        preferenceTextOnly: "DPO,‏ ORPO ו-KTO מאמנים מודלי טקסט וראייה על GPU עם מערך נתוני טקסט, ללא תמונות, שמע או הזרמה (לא ב-Mac).",
         preferenceBeta: "בטא חייבת להיות גדולה מ-0 ולכל היותר 10.",
         preferenceKtoBatchSize: "KTO צריך גודל אצווה של 2 לפחות.",
         preferencePromptLength: "אורך ההנחיה המרבי חייב להיות קצר מאורך ההקשר.",
@@ -6138,6 +6141,7 @@ export const he = {
     dropFile: "גררו קובץ כדי לתרגם את הטקסט שלו",
     fileNotText: "בקובץ הזה אין טקסט לתרגום.",
     truncated: "נשמרו רק {max} התווים הראשונים.",
+    textReplaced: "הטקסט שלך הוחלף.",
     copy: "העתק תרגום",
     copied: "הועתק",
     useAsSource: "תרגם את הטקסט הזה",
@@ -7740,6 +7744,7 @@ export const he = {
     skippedUpdates: "דילגת על העדכונים של {components} בינתיים",
     vulkanFaster: "מהיר ביותר מ-10%",
     noRestart: "אין צורך בהפעלה מחדש",
+    takenBack: "ב-{component} {version} יש תקלה והגרסה נמשכה. העדכון מחזיר ל-{target}.",
     downloadSize: "הורדה של {size}",
     backendChange: "סביבת חישוב {change}",
     updating: "מעדכן את {component}...",
@@ -8233,6 +8238,10 @@ export const he = {
         "לא נמצא קובץ נלווה מתאים של DFlash. הנח את קובץ ה-dflash-*.gguf שלו לצד המודל ואז טען מחדש את המודל.",
       dflashNotFoundRemote:
         "לא ניתן היה להוריד את הקובץ הנלווה של DFlash, ולכן המודל הזה רץ ללא פענוח ספקולטיבי. בדוק את הרשת או את הגישה ל-Hugging Face ואז טען אותו מחדש.",
+      drafterNotPublished:
+        "במאגר של המודל הזה אין מודל טיוטה {drafter}, ולכן הוא פועל ללא פענוח ספקולטיבי. בחרו אוטומטי או שיטה אחרת בפענוח ספקולטיבי.",
+      mtpNotInModel:
+        "למודל הזה אין ראש MTP וגם לא מודל טיוטה MTP, ולכן לא נעשה שימוש ב-MTP. בחרו אוטומטי או שיטה אחרת בפענוח ספקולטיבי.",
       mtpNotFoundLocal:
         "המודל המקומי הזה תומך ב-MTP, אבל לא נמצא קובץ מנסח מתאים. הנח את קובץ ה-mtp-*.gguf שלו לצד המודל או בתיקיית MTP שלו, ואז טען מחדש את המודל.",
       mtpNotFoundRemote:
@@ -8289,6 +8298,7 @@ export const he = {
       clear: "נקה",
       changed: "הצ'אט או ההנחיה השתנו. פתח מחדש את העורך לפני השמירה.",
       characterChat: "תגובות של דמויות לא משתמשות בהנחיה הזו; \"הצג פרומפט\" מראה במה הן משתמשות. מחקר מעמיק עדיין קורא אותה.",
+      assistantChat: "התגובות והמחקר המעמיק כאן פועלים לפי העוזר, לא לפי ההנחיה הזו; \"הצג פרומפט\" מראה במה הם משתמשים.",
     },
     sampling: {
       temperature: "טמפרטורה",
@@ -8421,8 +8431,6 @@ export const he = {
     loadingSelectedGguf: "טוען את מודל ה-GGUF המקומי שנבחר.",
     loadingDroppedGguf: "טוען את מודל ה-GGUF המקומי שנגרר.",
     replacingWithDroppedGguf: "מחליף במודל ה-GGUF המקומי שנגרר.",
-    imageSnippet: "תמונה",
-    audioSnippet: "אודיו",
     project: {
       newChatIn: "צ'אט חדש ב-{name}",
       chats: "צ'אטים",
@@ -8782,6 +8790,7 @@ export const he = {
       fastVerifyHint: "מאיץ את הפענוח הספקולטיבי באמצעות בדיקות מהירות יותר של טוקני המנסח. התשובות עשויות להשתנות מעט לעומת פענוח רגיל, באותו אופן בכל הרצה. חל רק כשמנסח נטען; שינוי שלו טוען מחדש.",
       ggufHint: "יצירה מהירה יותר. אוטומטי בוחר את האסטרטגיה הטובה ביותר למודל ולפלטפורמה, או בחר אחת כדי לכפות אותה. DSpark ו-DFlash מורידים מנסח נלווה (כ-11 GB ו-1.5 GB) ומחליפים VRAM במהירות; MTP ו-ngram אינם משנים את הפלט.",
       ggufDraftTokensHint: "מספר טוקני הטיוטה המרבי לכל צעד. השאר ריק לברירת המחדל (2 או 3, בהתאם לאסטרטגיה ולהתקן).",
+      noDrafter: "למודל הזה אין מודל טיוטה {drafter}.",
     },
     npu: {
       powerSaver: "חיסכון בחשמל",
@@ -9517,6 +9526,7 @@ export const he = {
         branchName: "Git לא מאפשר שם ענף כזה",
         tooLarge: "הקבצים האלה גדולים מכדי לשחזר אותם אחר כך. בטלו פחות קבצים בכל פעם.",
         worktreeDirty: "ב-worktree הזה יש קבצים שלא נשמרו ב-commit. בצעו להם commit או בטלו אותם קודם.",
+        edits: "לא ניתן היה לשמור במקום אחר קובץ מצורף שנערך כאן, ולכן ה-worktree נשמר",
       },
     },
     projectFiles: {
@@ -9604,6 +9614,7 @@ export const he = {
         group: "בדק משימות רקע {count} פעמים",
       },
       tool: { done: "השתמש ב-{subject}", running: "משתמש ב-{subject}…", group: "השתמש ב-{subject} {count} פעמים" },
+      denied: "לא אושר: {subject}",
       stopped: "נעצר",
       side: "עונה בצ'אט הצדדי…",
       failed: {
@@ -9899,7 +9910,7 @@ export const he = {
       instructionsHint: "נשלחות עם כל צ'אט בפרויקט הזה, לפני השיחה.",
       instructionsPlaceholder: "איך המודל צריך לענות בפרויקט הזה?",
       sandboxLabel: "השארת ארגז החול פעיל בתיקייה הזו",
-      sandboxHint: "כשארגז החול מוגדר לגבוה, Python והמסוף יכולים לשנות קבצים רק בתיקייה הזו ולא יכולים לקרוא את שאר הקבצים שלכם. בניות שצריכות תיקיות מחוצה לה עלולות להיכשל.",
+      sandboxHint: "כשארגז החול מוגדר לגבוה, Python והמסוף יכולים לשנות קבצים רק בתיקייה הזו ולא יכולים לקרוא את שאר הקבצים שלכם. בניות שצריכות תיקיות מחוצה לה עלולות להיכשל. כשהאפשרות כבויה, הם פועלים מחוץ לארגז החול של מערכת ההפעלה, עם הגנות תוכנה בלבד.",
       mcpLoadFailed: "לא ניתן לטעון את שרתי MCP.",
       saveFailed: "שמירת הפרויקט נכשלה",
     },

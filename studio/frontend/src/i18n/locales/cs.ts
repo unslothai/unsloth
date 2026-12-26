@@ -261,8 +261,8 @@ export const cs = {
       planCopy: "Kopírovat jako Markdown",
       planSave: "Uložit jako Markdown",
       planSaveFailed: "Úkoly se nepodařilo uložit",
-      openResearch: "Otevírat výzkum zde",
-      openResearchDescription: "Zobrazit hloubkový průzkum v tomto panelu",
+      openResearch: "Otevírat výzkum automaticky",
+      openResearchDescription: "Otevřít tento panel při spuštění hloubkového průzkumu",
       side: "Vedlejší chat",
       sideDescription: "Zeptejte se na tento chat, aniž byste do něj něco přidali",
       sideNew: "Nový vedlejší chat",
@@ -1104,14 +1104,13 @@ export const cs = {
       useForNewChats: "Vždy pro tento model",
     },
     memoryTitle: "Paměť v tomto chatu",
-    memoryThreadDisabled: "Paměť je pro tento chat vypnutá. Zapnete ji v nabídce +.",
+    memoryThreadDisabled: "Paměť je pro tento chat vypnutá.",
     memorySettingsDisabled: "Paměť je vypnutá v nastavení.",
     memoryProjectDisabled: "Paměť je pro tento projekt vypnutá.",
     memoryTemporary: "Paměť je v dočasných chatech vypnutá.",
     memoryUnsaved: "Paměť, kterou tento chat používá, se tu zobrazí po vaší první zprávě.",
     memoryProject: "Projekt",
     memorySavedHere: "Uloženo v tomto chatu",
-    memoryOff: "Vypnuto",
     memoryShowAll: "Zobrazit vše ({count})",
     memoryNone: "Zatím si nic nepamatuje. Požádejte model, aby si něco zapamatoval.",
     memoryOmitted: "Vynechané vzpomínky kvůli limitu kontextu ({count})",
@@ -2579,6 +2578,7 @@ export const cs = {
       levelLow: "Nízká",
       levelHighShort:
         "Přidává izolaci operačního systému pro Python a Terminál",
+      levelHighFolderShort: "Ve složce tohoto projektu vypnuto. Zapnete v nastavení projektu",
       editorMcpWarning: "{name} MCP spouští kód s oprávněními této aplikace mimo sandbox Unsloth, i když je úroveň sandboxu vysoká. Kód může přistupovat k souborům mimo váš projekt.",
       levelLowShort: "Pouze software. Rizikový kód se nejprve zeptá",
       levelFullAccessNote:
@@ -4104,6 +4104,7 @@ export const cs = {
             matplotlib: "Mezipaměť písem Matplotlib",
             vllm: "Mezipaměť vLLM",
             unslothCompiled: "Zkompilované moduly Unsloth",
+            mlxDiffusion: "Převedené obrazové modely pro Mac",
             hfXet: "Mezipaměť přenosů Hugging Face",
             hfAssets: "Mezipaměť prostředků Hugging Face",
             hfDatasets: "Mezipaměť datových sad Hugging Face",
@@ -4612,6 +4613,7 @@ export const cs = {
       sourceUpToDate: "Konverzace ze zdroje {source} jsou již aktuální.",
       importedSourcePartial:
         "Některé konverzace ze zdroje {source} se nepodařilo importovat.",
+      documentsNotImported: "Některé dokumenty se nepodařilo importovat.",
       importFromUnsloth: "Importovat z jiné instalace Unsloth",
       importFromUnslothDescription:
         "Slučte chaty a projekty z jiné instalace Unsloth, například starší nebo kopie z jiného počítače.",
@@ -5300,6 +5302,7 @@ export const cs = {
       modelLabel: "Model",
       modelTooltip: "Základní model, který chcete doladit.",
       methodLabel: "Metoda",
+      methodNeedsTextDataset: "Vyžaduje textovou datovou sadu bez obrázků a zvuku",
       methodTooltip:
         "Způsob trénování modelu. LoRA a QLoRA aktualizují malé adaptéry místo všech vah.",
       trainAsLabel: "Trénovat jako",
@@ -6034,8 +6037,8 @@ export const cs = {
         grpoGroupSize: "Velikost dávky krát akumulace gradientu musí být násobkem generací GRPO na prompt.",
         grpoPatternRequired: "Každá regex odměna potřebuje platný vzor.",
         grpoCompletionLength: "Maximální délka odpovědi GRPO musí být kratší než délka kontextu.",
-        grpoTextOnly: "GRPO trénuje textové modely na GPU s textovou datovou sadou; vyberte textový model (ne na Macu).",
-        preferenceTextOnly: "DPO, ORPO a KTO trénují textové modely na GPU z textové datové sady; vyberte textový model (ne na Macu).",
+        grpoTextOnly: "GRPO trénuje textové a vizuální modely na GPU s textovou datovou sadou, bez obrázků, zvuku a streamování (ne na Macu).",
+        preferenceTextOnly: "DPO, ORPO a KTO trénují textové a vizuální modely na GPU s textovou datovou sadou, bez obrázků, zvuku a streamování (ne na Macu).",
         preferenceBeta: "Beta musí být větší než 0 a nejvýše 10.",
         preferenceKtoBatchSize: "KTO potřebuje velikost dávky alespoň 2.",
         preferencePromptLength: "Maximální délka promptu musí být kratší než délka kontextu.",
@@ -6427,6 +6430,7 @@ export const cs = {
     dropFile: "Přetáhněte soubor a přeložte jeho text",
     fileNotText: "Tento soubor neobsahuje žádný text k překladu.",
     truncated: "Zachováno bylo pouze prvních {max} znaků.",
+    textReplaced: "Váš text byl nahrazen.",
     copy: "Kopírovat překlad",
     copied: "Zkopírováno",
     useAsSource: "Přeložit tento text",
@@ -8078,6 +8082,7 @@ export const cs = {
     skippedUpdates: "Aktualizace {components} jsou zatím přeskočeny",
     vulkanFaster: "O více než 10 % rychlejší",
     noRestart: "Restart není potřeba",
+    takenBack: "{component} {version} obsahuje chybu a byla stažena. Aktualizace vás vrátí na {target}.",
     downloadSize: "Stažení {size}",
     backendChange: "Backend {change}",
     updating: "Aktualizace {component}...",
@@ -8580,6 +8585,10 @@ export const cs = {
         "Nebyl nalezen odpovídající pomocný soubor DFlash. Umístěte soubor dflash-*.gguf vedle modelu a pak model načtěte znovu.",
       dflashNotFoundRemote:
         "Pomocný soubor DFlash se nepodařilo stáhnout, proto tento model běží bez spekulativního dekódování. Zkontrolujte síť nebo přístup k Hugging Face a pak model načtěte znovu.",
+      drafterNotPublished:
+        "Repozitář tohoto modelu neobsahuje drafter {drafter}, proto model běží bez spekulativního dekódování. Zvolte Auto nebo jinou metodu spekulativního dekódování.",
+      mtpNotInModel:
+        "Tento model nemá hlavu MTP ani drafter MTP, proto se MTP nepoužívá. Zvolte Auto nebo jinou metodu spekulativního dekódování.",
       mtpNotFoundLocal:
         "Tento místní model podporuje MTP, ale nebyl nalezen odpovídající soubor návrhového modelu. Umístěte soubor mtp-*.gguf vedle modelu nebo do jeho složky MTP a pak model načtěte znovu.",
       mtpNotFoundRemote:
@@ -8638,6 +8647,7 @@ export const cs = {
       clear: "Vymazat",
       changed: "Chat nebo prompt se změnil. Před uložením otevřete editor znovu.",
       characterChat: "Odpovědi postav tento prompt nepoužívají; co používají, ukáže Zobrazit prompt. Hloubkový výzkum ho stále čte.",
+      assistantChat: "Odpovědi i hloubkový výzkum se tu řídí asistentem, ne tímto promptem; co používají, ukáže Zobrazit prompt.",
     },
     sampling: {
       temperature: "Teplota",
@@ -8772,8 +8782,6 @@ export const cs = {
     loadingSelectedGguf: "Načítá se vybraný místní model GGUF.",
     loadingDroppedGguf: "Načítá se přetažený místní model GGUF.",
     replacingWithDroppedGguf: "Nahrazuje se přetaženým místním modelem GGUF.",
-    imageSnippet: "Obrázek",
-    audioSnippet: "Zvuk",
     project: {
       newChatIn: "Nový chat v projektu „{name}“",
       chats: "Chaty",
@@ -9134,6 +9142,7 @@ export const cs = {
       fastVerifyHint: "Zrychlí spekulativní dekódování rychlejší kontrolou tokenů návrhového modelu. Odpovědi se mohou od běžného dekódování mírně lišit, při každém běhu stejně. Uplatní se jen při načtení návrhového modelu; změna vyvolá opětovné načtení.",
       ggufHint: "Rychlejší generování. Automaticky vybere nejlepší strategii pro model a platformu; chcete-li některou vynutit, vyberte ji. DSpark a DFlash stahují pomocný návrhový model (asi 11 GB a 1,5 GB) a vyměňují VRAM za rychlost; MTP a ngram výstup nemění.",
       ggufDraftTokensHint: "Max. počet návrhových tokenů na krok. Ponecháte-li prázdné, použije se výchozí hodnota (2 nebo 3 podle strategie a zařízení).",
+      noDrafter: "Tento model nemá drafter {drafter}.",
     },
     npu: {
       powerSaver: "Úspora energie",
@@ -9869,6 +9878,7 @@ export const cs = {
         branchName: "Git tento název větve nepovoluje",
         tooLarge: "Tyto soubory jsou příliš velké, aby je šlo později obnovit. Zahazujte jich méně najednou.",
         worktreeDirty: "Tento worktree obsahuje necommitované soubory. Nejprve je commitněte nebo zahoďte.",
+        edits: "Zde upravenou přílohu se nepodařilo uložit jinam, proto worktree zůstal zachován",
       },
     },
     projectFiles: {
@@ -9956,6 +9966,7 @@ export const cs = {
         group: "Úlohy na pozadí zkontrolovány {count}×",
       },
       tool: { done: "Použito: {subject}", running: "Používám {subject}…", group: "{subject} použito {count}×" },
+      denied: "Nepovoleno: {subject}",
       stopped: "zastaveno",
       side: "Odpovídám v postranním chatu…",
       failed: {
@@ -10251,7 +10262,7 @@ export const cs = {
       instructionsHint: "Odesílají se s každým chatem v tomto projektu, před konverzací.",
       instructionsPlaceholder: "Jak má model v tomto projektu odpovídat?",
       sandboxLabel: "Ponechat v této složce sandbox zapnutý",
-      sandboxHint: "Když je sandbox na úrovni Vysoká, Python a Terminal mohou měnit soubory jen v této složce a nemohou číst vaše ostatní soubory. Sestavení, která potřebují složky mimo ni, mohou selhat.",
+      sandboxHint: "Když je sandbox na úrovni Vysoká, Python a Terminal mohou měnit soubory jen v této složce a nemohou číst vaše ostatní soubory. Sestavení, která potřebují složky mimo ni, mohou selhat. Když je to vypnuté, běží mimo sandbox operačního systému, jen se softwarovou ochranou.",
       mcpLoadFailed: "Servery MCP se nepodařilo načíst.",
       saveFailed: "Projekt se nepodařilo uložit",
     },

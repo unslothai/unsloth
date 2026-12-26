@@ -5,6 +5,7 @@ import logging
 import os
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -206,10 +207,54 @@ def test_installer_skips_ziglang_with_a_compiler(ips, monkeypatch, tool):
     assert ips._calls == []
 
 
-def test_installer_adds_ziglang_without_a_compiler(ips, monkeypatch):
+def test_installer_leaves_ziglang_to_the_first_kernel(ips, monkeypatch):
     monkeypatch.setattr(ips.shutil, "which", lambda n: None)
     ips._ensure_user_c_compiler()
+    assert ips._calls == []
+
+
+def test_installer_adds_ziglang_when_asked_to(ips, monkeypatch, tmp_path):
+    monkeypatch.setattr(ips.shutil, "which", lambda n: None)
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setenv("UNSLOTH_USER_CC_FALLBACK", "1")
+    ips._ensure_user_c_compiler()
     assert ips._calls == [("Installing a user-level C compiler", ips.ZIGLANG_SPEC)]
+    monkeypatch.delenv("UNSLOTH_USER_CC_FALLBACK")
+    monkeypatch.setattr(ips, "_installed_distribution_version", lambda n: "0.17.1")
+    monkeypatch.setattr(ips, "_uninstall_distribution", lambda n: pytest.fail("removed"))
+    ips._ensure_user_c_compiler()
+
+
+@pytest.mark.parametrize(
+    "used, gcc, cc, removed",
+    [
+        (False, None, None, True),
+        (True, None, None, False),
+        (True, None, "/env/bin/unsloth-zig-cc", False),
+        (True, "/usr/bin/gcc", None, True),
+        (True, None, "/opt/cc", True),
+    ],
+)
+def test_update_removes_a_ziglang_that_nothing_uses(
+    ips, monkeypatch, tmp_path, used, gcc, cc, removed
+):
+    gone = []
+    monkeypatch.setattr(ips, "_ensure_python_headers", lambda: None)
+    monkeypatch.setattr(ips, "_installed_distribution_version", lambda n: "0.17.1")
+    monkeypatch.setattr(ips, "_uninstall_distribution", lambda n: gone.append(n) or True)
+    monkeypatch.setattr(ips.shutil, "which", lambda n: gcc if n == "gcc" else None)
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    if cc:
+        monkeypatch.setenv("CC", cc)
+    monkeypatch.delenv("ZIG_GLOBAL_CACHE_DIR", raising = False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / _linux_cc.SHIM_NAME).write_text("")
+    if used:
+        (tmp_path / "cache" / "zig" / "o").mkdir(parents = True)
+    ips._ensure_user_c_compiler()
+    assert gone == ["ziglang"] * removed and ips._calls == []
 
 
 @pytest.mark.parametrize("present", [True, False])
@@ -363,3 +408,179 @@ def test_installer_step_runs_after_triton_kernels_on_linux_only():
         "        if not NO_TORCH:",
         "            _ensure_user_c_compiler()",
     ]
+
+
+@pytest.fixture
+def studio_env(clean_env, monkeypatch):
+    prefix = clean_env / "venv"
+    (prefix / "bin").mkdir(parents = True)
+    (prefix / "unsloth_install_manifest.json").write_text("{}")
+    log = clean_env / "uv.log"
+    zig = clean_env / "site" / "ziglang" / "zig"
+    uv = clean_env / "uv"
+    uv.write_text(
+        f'#!/bin/sh\necho "$UV_CACHE_DIR $*" >> "{log}"\nsleep 0.5\n'
+        f'[ -e "{clean_env}/offline" ] && {{ echo "no route to https://me:secret@host/x"; exit 2; }}\n'
+        f'mkdir -p "{zig.parent}"\nprintf \'#!/bin/sh\\necho zig "$@"\\n\' > "{zig}"\nchmod +x "{zig}"\n'
+    )
+    uv.chmod(0o755)
+    (clean_env / "cache").mkdir()
+    (clean_env / "cache" / "uv-cache-dir").write_text(f"{clean_env}/cache/uv\n")
+    python = clean_env / "python"
+    python.write_text(
+        f"#!{sys.executable}\n"
+        "import os, runpy, sys\n"
+        f"sys.prefix = {str(prefix)!r}\n"
+        f"sys.path.insert(0, {str(clean_env / 'site')!r})\n"
+        "assert sys.argv[1] == '-I'\n"
+        f"os.environ['PATH'] = {str(clean_env)!r} + ':/usr/bin:/bin'\n"
+        "os.environ.pop('UV_CACHE_DIR', None)\n"
+        "sys.argv = sys.argv[2:]\n"
+        "runpy.run_path(sys.argv[0], run_name = '__main__')\n"
+    )
+    python.chmod(0o755)
+    monkeypatch.setattr(_linux_cc.sys, "prefix", str(prefix))
+    monkeypatch.setattr(_linux_cc.sys, "executable", str(python))
+    monkeypatch.setattr(_linux_cc, "_shim_dirs", lambda: [str(prefix / "bin")])
+    monkeypatch.setattr(_linux_cc, "python_headers_present", lambda: True)
+    monkeypatch.setattr(
+        _linux_cc, "ziglang_binary", lambda: str(zig) if os.access(zig, os.X_OK) else None
+    )
+    for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "UV_OFFLINE", "UV_NO_INDEX"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("CC", "")
+    _which_only(monkeypatch, {})
+    return types.SimpleNamespace(root = clean_env, log = log, prefix = prefix)
+
+
+needs_linux = pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "a Linux shim")
+
+
+@needs_linux
+def test_zig_is_downloaded_by_the_first_compilation_and_once(studio_env):
+    shim = _linux_cc.ensure_linux_c_compiler(_log)
+    assert os.environ["CC"] == shim and not studio_env.log.exists(), "nothing was compiled yet"
+    assert _linux_cc.compiler_is_pending()
+    told = []
+    _linux_cc.tell_when_downloading(told.append)
+    runs = [
+        subprocess.Popen([shim, "a b.c"], stdout = subprocess.PIPE, stderr = subprocess.PIPE, text = True)
+        for _ in range(3)
+    ]
+    done = [run.communicate(timeout = 60) for run in runs]
+    assert [out for out, _ in done] == ["zig cc a b.c\n"] * 3, done
+    assert sum(_linux_cc.DOWNLOAD_MESSAGE in err for _, err in done) == 1
+    (command,) = studio_env.log.read_text().splitlines()
+    assert command.startswith(f"{studio_env.root}/cache/uv pip install --python ")
+    assert command.endswith(_linux_cc.ZIGLANG_SPEC)
+    assert told in ([], [_linux_cc.DOWNLOAD_MESSAGE])
+    assert not _linux_cc.compiler_is_pending()
+
+
+@needs_linux
+def test_the_user_sees_the_download(studio_env):
+    import threading
+
+    shim = _linux_cc.ensure_linux_c_compiler(_log)
+    told, seen = [], threading.Event()
+    uv = studio_env.root / "uv"
+    uv.write_text(uv.read_text().replace("sleep 0.5", "sleep 3"))
+    run = subprocess.Popen([shim, "x.c"], stdout = subprocess.DEVNULL, stderr = subprocess.DEVNULL)
+    _linux_cc.tell_when_downloading(lambda text: (told.append(text), seen.set()))
+    assert seen.wait(20) and told == [_linux_cc.DOWNLOAD_MESSAGE]
+    assert run.wait(60) == 0
+
+
+@needs_linux
+def test_a_failed_download_says_what_to_install(studio_env):
+    (studio_env.root / "offline").touch()
+    shim = _linux_cc.ensure_linux_c_compiler(_log)
+    done = subprocess.run([shim, "x.c"], capture_output = True, text = True, timeout = 60)
+    assert done.returncode == 1 and "sudo apt install gcc" in done.stderr
+    assert "no route to https://host/x" in done.stderr and "secret" not in done.stderr
+    from core import _triton_guard
+
+    assert _triton_guard._missing_tool()[0] == "no C compiler was found"
+    raw = f"Command '['{shim}', 'driver.c']' returned non-zero exit status 1."
+    assert _linux_cc.MISSING_COMPILER_HINT in _linux_cc.explain_missing_c_compiler(raw)
+
+
+@needs_linux
+def test_processes_that_waited_for_a_stalled_download_do_not_try_again(studio_env, monkeypatch):
+    import threading
+
+    tries = []
+
+    def stalled(command, **kwargs):
+        tries.append(command)
+        time.sleep(1)
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(_linux_cc.subprocess, "run", stalled)
+    got = []
+    threads = [
+        threading.Thread(target = lambda: got.append(_linux_cc._download_zig())) for _ in range(3)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert got == [None] * 3 and len(tries) == 1
+    assert _linux_cc._download_zig() is None and len(tries) == 2, "a later start tries again"
+
+
+@needs_linux
+@pytest.mark.parametrize("case", ["HF_HUB_OFFLINE", "UV_OFFLINE", "headers", "plain pip", "off"])
+def test_no_download_is_offered(studio_env, monkeypatch, caplog, case):
+    if case == "headers":
+        monkeypatch.setattr(_linux_cc, "python_headers_present", lambda: False)
+    elif case == "plain pip":
+        (studio_env.prefix / "unsloth_install_manifest.json").unlink()
+    elif case == "off":
+        monkeypatch.setenv(_linux_cc.USER_CC_FALLBACK_ENV, "0")
+    else:
+        monkeypatch.setenv(case, "1")
+    with caplog.at_level(logging.WARNING, logger = "test_linux_cc"):
+        assert _linux_cc.ensure_linux_c_compiler(_log) is None
+    assert ("sudo apt install gcc" in caplog.text) == (case != "off")
+    assert os.environ["CC"] == ""
+
+
+@needs_linux
+def test_a_caller_that_can_do_without_triton_downloads_nothing(studio_env):
+    assert _linux_cc.ensure_linux_c_compiler(_log, warn = False, download = False) is None
+    assert os.environ["CC"] == ""
+
+
+@needs_linux
+@pytest.mark.parametrize("now", ["gcc", "download", "nothing"])
+def test_an_inherited_shim_without_its_zig_is_not_kept(studio_env, monkeypatch, now):
+    shim = _linux_cc.write_shim("/gone/zig", "cc")
+    monkeypatch.setenv("CC", shim)
+    if now == "gcc":
+        _which_only(monkeypatch, {"gcc": "/usr/bin/gcc"})
+    found = _linux_cc.ensure_linux_c_compiler(_log, warn = False, download = now != "nothing")
+    if now == "download":
+        assert found == shim == os.environ["CC"] and "/gone/zig" not in Path(shim).read_text()
+        return
+    assert found == ("/usr/bin/gcc" if now == "gcc" else None)
+    assert "CC" not in os.environ
+
+
+@needs_linux
+def test_the_shim_of_another_environment_is_kept(studio_env, monkeypatch):
+    monkeypatch.setenv("CC", "/studio/bin/" + _linux_cc.SHIM_NAME)
+    assert _linux_cc.ensure_linux_c_compiler(_log) == "/studio/bin/" + _linux_cc.SHIM_NAME
+
+
+@needs_linux
+def test_vllm_on_amd_accepts_a_compiler_that_can_be_downloaded(studio_env, monkeypatch):
+    assert _linux_cc.compiler_can_be_had() and not studio_env.log.exists()
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    assert not _linux_cc.compiler_can_be_had()
+
+
+def test_the_installer_and_the_shim_agree(ips):
+    import install_manifest
+    assert _linux_cc._STUDIO_MANIFEST == install_manifest.MANIFEST_NAME
+    assert (_linux_cc.SHIM_NAME, _linux_cc.ZIGLANG_SPEC) == (ips._ZIG_SHIM_NAME, ips.ZIGLANG_SPEC)

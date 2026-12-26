@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Trusted tool folders holding a socket or FIFO, apart from the credential-name tests (lint AV008)."""
-
 import os
 import socket
 import tempfile

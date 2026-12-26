@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Imports other tools' local chats, one project each; re-imports keep user edits in Studio."""
-
 from __future__ import annotations
 
 import hashlib
@@ -13,6 +11,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -36,11 +35,12 @@ TITLE_MAX_CHARS = 120
 class ImportSummary:
     projects: int = 0
     chats: int = 0
-    # Zero on a second import, which is how the UI says "up to date".
     new_chats: int = 0
     messages: int = 0
     skipped: int = 0
     warnings: list[str] = field(default_factory = list)
+    missing_documents: list[str] = field(default_factory = list)
+    indexing_documents: dict[str, str] = field(default_factory = dict)  # {job id: name}
 
 
 @dataclass
@@ -53,7 +53,6 @@ class SourceProject:
     memory_mode: str = "default"
     # {session: slug an earlier build filed it under}; its chat moves here unless the user moved it.
     moved_from: dict[Path, str] = field(default_factory = dict)
-    # The name an earlier build gave this project; a project still carrying it is renamed.
     legacy_name: str = ""
 
 
@@ -68,9 +67,7 @@ class Transcript:
     # First-prompt titles this or an earlier build derived: a stored one was never renamed in Studio.
     auto_titles: frozenset[str] = frozenset()
     thread: dict = field(default_factory = dict)
-    # Which physical file the messages came from; a change (Codex revert) re-bases the ledger
-    # at ``inherited``, the count of leading messages carried over from the previous revision.
-    # A ``:<tag>`` suffix names the reader; ``reread`` holds the ids an untagged reader skipped.
+    # Source file (``:<tag>`` names the reader); a change re-bases at ``inherited``. ``reread``: ids untagged skipped.
     revision: str = ""
     inherited: int = 0
     reread: frozenset[str] = frozenset()
@@ -83,8 +80,9 @@ class Transcript:
     by_time: bool = False
     # The source renumbers its messages; stored ones are recognised by createdAt and role.
     new_ids: bool = False
-    # {message id: what an older reader stored}; a row still holding it is upgraded, rest are final.
+    # {message id: what an older reader stored}; a row still holding it is upgraded.
     superseded: dict[str, list[dict]] = field(default_factory = dict)
+    on_new: Optional[Callable[[], None]] = None
 
 
 @dataclass(frozen = True)
@@ -96,17 +94,19 @@ class Source:
     default_home: str
     list_projects: Callable[[Path], list[SourceProject]]
     read_transcript: Callable[[Path, str, str], Transcript]
-    # Cheaper than list_projects for the status probe that runs whenever Settings > Data opens.
     count_sessions: Optional[Callable[[Path], int]] = None
-    # Thread identity for a session file; Codex keys by session_meta.id (a revert writes a new file).
+    # Codex keys by session_meta.id: a revert writes a new file.
     session_key: Optional[Callable[[Path], str]] = None
     locate: Optional[Callable[[Machine], Path]] = None
-    # "<label> · <folder>" tells imported tool projects apart; another Unsloth's projects keep their names.
+    # False for another Unsloth, whose projects keep their names.
     prefix_projects: bool = True
     managed_homes: Optional[Callable[[], list[Path]]] = None
-    # Outside state read_transcript depends on; None if a change could go unseen. Leave unset when
-    # the source also reads a database or attachments: those are always read again.
+    # Outside state read_transcript uses; None if a change could go unseen. Unset if it also reads DB/attachments.
     stamp: Optional[Callable[[Path], Optional[tuple]]] = None
+    # (project, is it new, {chat with new messages: is it new}, summary, what holds back indexing)
+    copy_documents: Optional[
+        Callable[[SourceProject, bool, dict[Path, bool], ImportSummary, threading.Semaphore], None]
+    ] = None
 
     def session_id(self, path: Path) -> str:
         return self.session_key(path) if self.session_key else session_id_of(path)
@@ -139,7 +139,7 @@ class Source:
                 try:
                     mtime = path.stat().st_mtime_ns
                 except OSError:
-                    mtime = -1  # gone mid-scan or a dangling link: the import warns for it
+                    mtime = -1
                 key, stamp = self.session_id(path), (mtime, -index)
                 newest[key] = max(newest.get(key, stamp), stamp)
         merged: dict[str, SourceProject] = {}
@@ -197,7 +197,7 @@ def thread_id_for(source: Source, session_id: str) -> str:
 
 
 def display_name(slug: str) -> str:
-    """The slug with the user's home folder dropped; dashes are lossy, so the real path is unknowable."""
+    """Dashes in a slug are lossy, so the real path is unknowable."""
     folded = re.sub("-+", "-", slug).strip("-")
     try:
         home = re.sub(r"[^A-Za-z0-9]+", "-", str(Path.home())).strip("-")
@@ -228,7 +228,6 @@ def dashed(path: str) -> str:
 
 
 def one_spelling(cwd: str) -> str:
-    r"""A Windows folder's one name: editors record ``c:\app`` or ``\\?\C:\app``, terminals ``C:\app``."""
     match = _DRIVE.match(cwd)
     if match is None:
         return cwd
@@ -237,7 +236,7 @@ def one_spelling(cwd: str) -> str:
 
 
 def project_root(cwd: str) -> Optional[str]:
-    """The folder a chat files under: a linked worktree joins its checkout; None for a scratch folder."""
+    """None for a scratch folder; a linked worktree joins its checkout."""
     cwd = one_spelling(cwd)
     if not cwd or _SCRATCH.search(cwd):
         return None
@@ -269,7 +268,6 @@ def folder_name(path: str) -> str:
 
 
 def title_from(text: str, default: str) -> str:
-    """Matches the frontend's fallback title."""
     first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
     if not first_line:
         return default
@@ -309,7 +307,7 @@ def _zstd_reader(raw):
         from compression import zstd  # novermin
     except ImportError:
         try:
-            from backports import zstd  # what Studio installs below 3.14
+            from backports import zstd
         except ImportError:
             import zstandard  # ImportError here means the caller skips the file
             return zstandard.ZstdDecompressor().stream_reader(raw), (EOFError, zstandard.ZstdError)
@@ -317,7 +315,7 @@ def _zstd_reader(raw):
 
 
 def read_jsonl(path: Path) -> Iterator[dict]:
-    """Records of a JSONL(.zst) file; a half-written last line is normal for a live session."""
+    """A half-written last line is normal for a live session."""
     with path.open("rb") as raw:
         # Plain files catch nothing: the except clause also runs on GeneratorExit for every early close.
         stream, corrupt = _zstd_reader(raw) if path.suffix in (".zst", ".zstd") else (raw, ())
@@ -358,7 +356,6 @@ def tool_call(tool_id: str, block: dict) -> dict:
 
 
 def folder_projects(sessions: list[tuple[Path, str]]) -> list[SourceProject]:
-    """Sessions grouped by the folder they ran in; scratch and unknown folders share "No folder"."""
     projects: dict[str, SourceProject] = {}
     for path, cwd in sessions:
         folder = project_root(cwd)
@@ -382,7 +379,6 @@ def linear_transcript(
     created_ms: int,
     updated_ms: int,
 ) -> Transcript:
-    """A one-branch chat from (source message id, role, parts, created ms) turns; empty turns are dropped."""
     messages: list[dict] = []
     for index, (message_id, role, parts, created) in enumerate(turns):
         if not parts or role not in ("user", "assistant"):
@@ -465,7 +461,6 @@ def _thread_row(
 def _reread_messages(
     transcript: Transcript, turns: int, revision: str, stored: list[dict]
 ) -> list[dict]:
-    """Backfill what an older reader skipped; rows it imported only move under their new parent."""
     reread = transcript.skipped.get(revision.partition(":")[2], transcript.reread)
     old = [m for m in transcript.messages if m["id"] not in reread]
     if revision.partition(":")[0] == transcript.revision.partition(":")[0]:
@@ -621,7 +616,6 @@ def _stale_result(part: dict, result: object) -> bool:
 
 
 def _late_tool_results(transcript: Transcript, stored_rows: list[dict]) -> list[dict]:
-    """Stored messages whose tool calls were imported open or without images and have a result now."""
     stored = {m["id"]: m for m in stored_rows}
     patched = []
     for message in transcript.messages:
@@ -678,7 +672,6 @@ def _keep_final_rows(
 def _mark_write_is_noop(
     stored: Optional[tuple[int, str]], mark: studio_db.ExternalImportMark
 ) -> bool:
-    # record_external_import_mark keeps the larger count under the same revision.
     return (
         stored is not None
         and stored[1] == mark.revision
@@ -724,7 +717,8 @@ def _import_session(
         except studio_db.ChatThreadDeletedError:
             summary.skipped += 1
             return False
-    # One read of the thread's rows serves both passes; nothing writes between them.
+    if not existing and transcript.on_new:
+        transcript.on_new()
     stored = studio_db.list_chat_messages(thread_id) if existing else []
     stored_mark = studio_db.get_external_import_mark(source.key, session_id) if existing else None
     if transcript.new_ids:
@@ -766,7 +760,6 @@ def _import_session(
 
 
 # {source: {file: (what its last pass depended on, imported, skipped)}}; guarded by sync._lock.
-# A pass that wrote moved its chat's revision, so it never matches.
 _SETTLED: dict[str, dict[Path, tuple[tuple, bool, int]]] = {}
 
 
@@ -819,6 +812,7 @@ def _import_project(
     project: SourceProject,
     summary: ImportSummary,
     now_ms: int,
+    indexing: threading.Semaphore,
     settled: Optional[_Settled] = None,
 ) -> None:
     if project.slug is None:
@@ -846,7 +840,9 @@ def _import_project(
         project_id = None
     before = (summary.new_chats, summary.messages)
     imported = 0
+    changed = {}
     for path in project.sessions:
+        new_chats, messages = summary.new_chats, summary.messages
         moved_from = project.moved_from.get(path)
         if moved_from is not None:
             moved_from = project_id_for(source, moved_from)
@@ -861,6 +857,11 @@ def _import_project(
             raise  # storage failure, not a corrupt file
         except Exception as exc:
             summary.warnings.append(f"{path.name}: could not be imported ({exc}).")
+        if (summary.new_chats, summary.messages) != (new_chats, messages):
+            changed[path] = summary.new_chats > new_chats
+    if changed and source.copy_documents:
+        new_project = bool(project_id) and not existing
+        source.copy_documents(project, new_project, changed, summary, indexing)
     if project_id is None:
         summary.chats += imported
     elif studio_db.list_chat_threads(project_id = project_id):
@@ -874,7 +875,6 @@ def _import_project(
 
 
 def _drop_emptied_projects(project_ids: set[str]) -> None:
-    """Projects an earlier build made whose chats all moved; one the user gave instructions stays."""
     for project_id in sorted(project_ids):
         project = studio_db.get_chat_project(project_id)
         if (
@@ -886,7 +886,7 @@ def _drop_emptied_projects(project_ids: set[str]) -> None:
 
 
 def project_key(project: SourceProject) -> str:
-    """How the review list and the stored selection name a project; "" is Recents."""
+    """How the review list and stored selection name a project; "" is Recents."""
     return project.slug or ""
 
 
@@ -924,8 +924,12 @@ def run_import(
         for project in projects:
             project.sessions = [p for p in project.sessions if source.session_id(p) not in twins]
         projects = [p for p in projects if p.sessions]
-    for project in projects:
-        _import_project(source, project, summary, now_ms, settled)
+    indexing = threading.Semaphore(0)
+    try:
+        for project in projects:
+            _import_project(source, project, summary, now_ms, indexing, settled)
+    finally:
+        indexing.release(2)
     if settled is not None:
         _SETTLED[source.key] = settled.now
     _drop_emptied_projects(
@@ -999,8 +1003,7 @@ def _open_read_only(path: Path) -> Optional[sqlite3.Connection]:
 
 @contextmanager
 def read_only_db(path: Path) -> Iterator[sqlite3.Connection]:
-    """Another app's SQLite store, never written; read from a copy when its WAL cannot be opened
-    read-only. Its errors surface as OSError: a damaged store is a source that cannot be read."""
+    """Another app's SQLite store, never written; copied if its WAL blocks read-only. Errors surface as OSError."""
     with tempfile.TemporaryDirectory(prefix = "unsloth-import-") as scratch:
         conn = _open_read_only(path)
         if conn is None:

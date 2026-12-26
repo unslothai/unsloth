@@ -261,8 +261,8 @@ export const nl = {
       planCopy: "Kopiëren als Markdown",
       planSave: "Opslaan als Markdown",
       planSaveFailed: "De taken konden niet worden opgeslagen",
-      openResearch: "Onderzoek hier openen",
-      openResearchDescription: "Toon diepgaand onderzoek in dit paneel",
+      openResearch: "Onderzoek automatisch openen",
+      openResearchDescription: "Open dit paneel als diepgaand onderzoek start",
       side: "Zijchat",
       sideDescription: "Vraag iets over deze chat zonder er iets aan toe te voegen",
       sideNew: "Nieuwe zijchat",
@@ -1113,14 +1113,13 @@ export const nl = {
       useForNewChats: "Altijd voor dit model",
     },
     memoryTitle: "Geheugen in deze chat",
-    memoryThreadDisabled: "Het geheugen staat uit voor deze chat. Zet het aan via het +-menu.",
+    memoryThreadDisabled: "Het geheugen staat uit voor deze chat.",
     memorySettingsDisabled: "Het geheugen staat uit in Instellingen.",
     memoryProjectDisabled: "Het geheugen staat uit voor dit project.",
     memoryTemporary: "Het geheugen staat uit in tijdelijke chats.",
     memoryUnsaved: "De herinneringen die deze chat gebruikt, verschijnen hier na je eerste bericht.",
     memoryProject: "Project",
     memorySavedHere: "Opgeslagen in deze chat",
-    memoryOff: "Uit",
     memoryShowAll: "Alles tonen ({count})",
     memoryNone: "Nog niets onthouden. Vraag het model om iets te onthouden.",
     memoryOmitted: "Weggelaten herinneringen vanwege de contextlimiet ({count})",
@@ -2593,6 +2592,7 @@ export const nl = {
       levelHigh: "Hoog",
       levelLow: "Laag",
       levelHighShort: "Voegt OS-isolatie toe aan Python en Terminal",
+      levelHighFolderShort: "Uit in de map van dit project. Zet het aan in de projectinstellingen",
       editorMcpWarning: "{name} MCP voert code uit met de rechten van de app, buiten de sandbox van Unsloth, ook als het sandboxniveau Hoog is. De code kan bestanden buiten je project openen.",
       levelLowShort: "Alleen software. Riskante code vraagt eerst",
       levelFullAccessNote:
@@ -4125,6 +4125,7 @@ export const nl = {
             matplotlib: "Matplotlib-lettertypecache",
             vllm: "vLLM-cache",
             unslothCompiled: "Gecompileerde Unsloth-modules",
+            mlxDiffusion: "Voor Mac geconverteerde afbeeldingsmodellen",
             hfXet: "Hugging Face-overdrachtscache",
             hfAssets: "Hugging Face-assetcache",
             hfDatasets: "Hugging Face-datasetcache",
@@ -4635,6 +4636,7 @@ export const nl = {
       sourceUpToDate: "{source}-gesprekken zijn al up-to-date.",
       importedSourcePartial:
         "Sommige {source}-gesprekken konden niet worden geïmporteerd.",
+      documentsNotImported: "Sommige documenten konden niet worden geïmporteerd.",
       importFromUnsloth: "Importeren uit een andere Unsloth-installatie",
       importFromUnslothDescription:
         "Voeg chats en projecten samen uit een andere Unsloth-installatie, zoals een oudere of een kopie van een andere computer.",
@@ -5328,6 +5330,7 @@ export const nl = {
       modelLabel: "Model",
       modelTooltip: "Het basismodel dat je wilt finetunen.",
       methodLabel: "Methode",
+      methodNeedsTextDataset: "Heeft een tekstdataset nodig, zonder afbeeldingen of audio",
       methodTooltip:
         "Hoe het model wordt getraind. LoRA en QLoRA werken kleine adapters bij in plaats van elk gewicht.",
       trainAsLabel: "Trainen als",
@@ -6066,8 +6069,8 @@ export const nl = {
         grpoGroupSize: "Batchgrootte maal gradiëntaccumulatie moet een veelvoud zijn van de GRPO-generaties per prompt.",
         grpoPatternRequired: "Elke regex-beloning heeft een geldig patroon nodig.",
         grpoCompletionLength: "De maximale GRPO-antwoordlengte moet korter zijn dan de contextlengte.",
-        grpoTextOnly: "GRPO traint tekstmodellen op een GPU met een tekstdataset; kies een tekstmodel (niet op Mac).",
-        preferenceTextOnly: "DPO, ORPO en KTO trainen tekstmodellen op een GPU met een tekstdataset; kies een tekstmodel (niet op Mac).",
+        grpoTextOnly: "GRPO traint tekst- en visionmodellen op een GPU met een tekstdataset, zonder afbeeldingen, audio of streaming (niet op Mac).",
+        preferenceTextOnly: "DPO, ORPO en KTO trainen tekst- en visionmodellen op een GPU met een tekstdataset, zonder afbeeldingen, audio of streaming (niet op Mac).",
         preferenceBeta: "Beta moet groter dan 0 en hoogstens 10 zijn.",
         preferenceKtoBatchSize: "KTO heeft een batchgrootte van minstens 2 nodig.",
         preferencePromptLength: "De maximale promptlengte moet korter zijn dan de contextlengte.",
@@ -6456,6 +6459,7 @@ export const nl = {
     dropFile: "Sleep een bestand hierheen om de tekst te vertalen",
     fileNotText: "Dit bestand bevat geen tekst om te vertalen.",
     truncated: "Alleen de eerste {max} tekens zijn behouden.",
+    textReplaced: "Je tekst is vervangen.",
     copy: "Vertaling kopiëren",
     copied: "Gekopieerd",
     useAsSource: "Deze tekst vertalen",
@@ -8113,6 +8117,7 @@ export const nl = {
     skippedUpdates: "De updates van {components} voorlopig overgeslagen",
     vulkanFaster: "Meer dan 10% sneller",
     noRestart: "Opnieuw starten niet nodig",
+    takenBack: "{component} {version} bevat een fout en is teruggetrokken. De update gaat terug naar {target}.",
     downloadSize: "{size} downloaden",
     backendChange: "Backend {change}",
     updating: "{component} bijwerken...",
@@ -8628,6 +8633,10 @@ export const nl = {
         "Geen bijpassende DFlash-sidecar gevonden. Zet de bijbehorende dflash-*.gguf naast het model en laad het model opnieuw.",
       dflashNotFoundRemote:
         "De DFlash-sidecar kon niet worden gedownload, dus dit model draait zonder speculatieve decodering. Controleer het netwerk of de toegang tot Hugging Face en laad het opnieuw.",
+      drafterNotPublished:
+        "De repository van dit model bevat geen {drafter}-drafter, dus het draait zonder speculatieve decodering. Kies Auto of een andere methode voor speculatieve decodering.",
+      mtpNotInModel:
+        "Dit model heeft geen MTP-kop en geen MTP-drafter, dus MTP wordt niet gebruikt. Kies Auto of een andere methode voor speculatieve decodering.",
       mtpNotFoundLocal:
         "Dit lokale model ondersteunt MTP, maar er is geen bijpassend drafterbestand gevonden. Zet de bijbehorende mtp-*.gguf naast het model of in de MTP-map ervan en laad het model opnieuw.",
       mtpNotFoundRemote:
@@ -8688,6 +8697,7 @@ export const nl = {
       clear: "Wissen",
       changed: "De chat of de prompt is gewijzigd. Open de editor opnieuw voordat je opslaat.",
       characterChat: "Antwoorden van personages gebruiken deze prompt niet; “Prompt bekijken” toont wat ze gebruiken. Diepgaand onderzoek leest hem nog wel.",
+      assistantChat: "Antwoorden en diepgaand onderzoek volgen hier de assistent, niet deze prompt; “Prompt bekijken” toont wat ze gebruiken.",
     },
     sampling: {
       temperature: "Temperatuur",
@@ -8823,8 +8833,6 @@ export const nl = {
     loadingSelectedGguf: "Geselecteerd lokaal GGUF-model laden.",
     loadingDroppedGguf: "Neergezet lokaal GGUF-model laden.",
     replacingWithDroppedGguf: "Vervangen door neergezet lokaal GGUF-model.",
-    imageSnippet: "Afbeelding",
-    audioSnippet: "Audio",
     project: {
       newChatIn: "Nieuwe chat in {name}",
       chats: "Chats",
@@ -9188,6 +9196,7 @@ export const nl = {
       fastVerifyHint: "Versnelt speculatieve decodering door de tokens van de drafter sneller te controleren. Antwoorden kunnen iets afwijken van gewoon decoderen, bij elke run op dezelfde manier. Geldt alleen als er een drafter wordt geladen; wijzigen laadt het model opnieuw.",
       ggufHint: "Sneller genereren. Automatisch kiest de beste strategie voor het model en platform, of kies er een om die af te dwingen. DSpark en DFlash downloaden een drafter-sidecar (ongeveer 11 GB en 1,5 GB) en ruilen VRAM in voor snelheid; MTP en ngram veranderen de uitvoer niet.",
       ggufDraftTokensHint: "Maximaal aantal drafttokens per stap. Leeg laten voor de standaard (2 of 3, afhankelijk van de strategie en het apparaat).",
+      noDrafter: "Dit model heeft geen {drafter}-drafter.",
     },
     npu: {
       powerSaver: "Energiebesparing",
@@ -9923,6 +9932,7 @@ export const nl = {
         branchName: "Git staat die branchnaam niet toe",
         tooLarge: "Deze bestanden zijn te groot om dit later ongedaan te maken. Verwerp er minder tegelijk.",
         worktreeDirty: "Deze worktree heeft niet-gecommitte bestanden. Commit of verwerp ze eerst.",
+        edits: "Een hier bewerkte bijlage kon niet ergens anders worden opgeslagen, dus de worktree is behouden",
       },
     },
     projectFiles: {
@@ -10010,6 +10020,7 @@ export const nl = {
         group: "{count} keer achtergrondtaken gecontroleerd",
       },
       tool: { done: "{subject} gebruikt", running: "{subject} gebruiken…", group: "{subject} {count} keer gebruikt" },
+      denied: "Niet toegestaan: {subject}",
       stopped: "gestopt",
       side: "Antwoorden in de zijchat…",
       failed: {
@@ -10305,7 +10316,7 @@ export const nl = {
       instructionsHint: "Meegestuurd met elke chat in dit project, vóór het gesprek.",
       instructionsPlaceholder: "Hoe moet het model antwoorden in dit project?",
       sandboxLabel: "Sandbox aan laten in deze map",
-      sandboxHint: "Als Sandbox op Hoog staat, kunnen Python en Terminal alleen bestanden in deze map wijzigen en je andere bestanden niet lezen. Builds die mappen daarbuiten nodig hebben, kunnen mislukken.",
+      sandboxHint: "Als Sandbox op Hoog staat, kunnen Python en Terminal alleen bestanden in deze map wijzigen en je andere bestanden niet lezen. Builds die mappen daarbuiten nodig hebben, kunnen mislukken. Als dit uit staat, draaien ze buiten de OS-sandbox, met alleen softwarebescherming.",
       mcpLoadFailed: "Kan MCP-servers niet laden.",
       saveFailed: "Project opslaan mislukt",
     },

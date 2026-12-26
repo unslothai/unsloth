@@ -261,8 +261,8 @@ export const vi = {
       planCopy: "Sao chép dạng Markdown",
       planSave: "Lưu dạng Markdown",
       planSaveFailed: "Không thể lưu danh sách việc cần làm",
-      openResearch: "Mở nghiên cứu tại đây",
-      openResearchDescription: "Hiện nghiên cứu sâu trong bảng này",
+      openResearch: "Tự động mở nghiên cứu",
+      openResearchDescription: "Mở bảng này khi nghiên cứu sâu bắt đầu",
       side: "Trò chuyện phụ",
       sideDescription: "Hỏi về cuộc trò chuyện này mà không thêm gì vào",
       sideNew: "Trò chuyện phụ mới",
@@ -1103,14 +1103,13 @@ export const vi = {
       useForNewChats: "Luôn dùng cho mô hình này",
     },
     memoryTitle: "Bộ nhớ trong cuộc trò chuyện này",
-    memoryThreadDisabled: "Bộ nhớ đang tắt cho cuộc trò chuyện này. Bật từ menu +.",
+    memoryThreadDisabled: "Bộ nhớ đang tắt cho cuộc trò chuyện này.",
     memorySettingsDisabled: "Bộ nhớ đã tắt trong phần Cài đặt.",
     memoryProjectDisabled: "Bộ nhớ đang tắt cho dự án này.",
     memoryTemporary: "Bộ nhớ tắt trong các cuộc trò chuyện tạm thời.",
     memoryUnsaved: "Những ghi nhớ mà cuộc trò chuyện này dùng sẽ hiện ở đây sau tin nhắn đầu tiên của bạn.",
     memoryProject: "Dự án",
     memorySavedHere: "Đã lưu trong cuộc trò chuyện này",
-    memoryOff: "Tắt",
     memoryShowAll: "Hiện tất cả ({count})",
     memoryNone: "Chưa ghi nhớ gì. Hãy yêu cầu mô hình ghi nhớ điều gì đó.",
     memoryOmitted: "Thông tin bị bỏ qua do giới hạn ngữ cảnh ({count})",
@@ -2578,6 +2577,7 @@ export const vi = {
       levelHigh: "Cao",
       levelLow: "Thấp",
       levelHighShort: "Thêm lớp cô lập hệ điều hành cho Python và Terminal",
+      levelHighFolderShort: "Đang tắt trong thư mục của dự án này. Bật trong cài đặt dự án",
       editorMcpWarning: "{name} MCP chạy mã với quyền của ứng dụng bên ngoài sandbox của Unsloth, ngay cả khi chọn mức sandbox Cao. Mã này có thể truy cập các tệp bên ngoài dự án của bạn.",
       levelLowShort: "Chỉ phần mềm. Mã rủi ro sẽ hỏi trước",
       levelFullAccessNote:
@@ -4084,6 +4084,7 @@ export const vi = {
             matplotlib: "Bộ nhớ đệm phông chữ Matplotlib",
             vllm: "Bộ nhớ đệm vLLM",
             unslothCompiled: "Mô-đun đã biên dịch của Unsloth",
+            mlxDiffusion: "Mô hình hình ảnh đã chuyển đổi cho Mac",
             hfXet: "Bộ nhớ đệm truyền tải Hugging Face",
             hfAssets: "Bộ nhớ đệm tài nguyên Hugging Face",
             hfDatasets: "Bộ nhớ đệm tập dữ liệu Hugging Face",
@@ -4590,6 +4591,7 @@ export const vi = {
       sourceUpdated: "Đã thêm {count} tin nhắn mới từ {source}.",
       sourceUpToDate: "Các cuộc trò chuyện {source} đã được cập nhật đầy đủ.",
       importedSourcePartial: "Không thể nhập một số cuộc trò chuyện {source}.",
+      documentsNotImported: "Không thể nhập một số tài liệu.",
       importFromUnsloth: "Nhập từ một bản cài đặt Unsloth khác",
       importFromUnslothDescription:
         "Gộp các cuộc trò chuyện và dự án từ một bản cài đặt Unsloth khác, chẳng hạn bản cũ hơn hoặc bản sao từ máy tính khác.",
@@ -5280,6 +5282,7 @@ export const vi = {
       modelLabel: "Mô hình",
       modelTooltip: "Mô hình gốc mà bạn muốn tinh chỉnh.",
       methodLabel: "Phương pháp",
+      methodNeedsTextDataset: "Cần tập dữ liệu văn bản, không có hình ảnh hay âm thanh",
       methodTooltip:
         "Cách mô hình được huấn luyện. LoRA và QLoRA cập nhật các adapter nhỏ thay vì toàn bộ trọng số.",
       trainAsLabel: "Huấn luyện thành",
@@ -6012,8 +6015,8 @@ export const vi = {
         grpoGroupSize: "Kích thước batch nhân tích lũy gradient phải là bội số của số lần sinh GRPO mỗi prompt.",
         grpoPatternRequired: "Mỗi phần thưởng regex cần một mẫu hợp lệ.",
         grpoCompletionLength: "Độ dài câu trả lời tối đa của GRPO phải ngắn hơn độ dài ngữ cảnh.",
-        grpoTextOnly: "GRPO huấn luyện mô hình văn bản trên GPU với tập dữ liệu văn bản; hãy chọn mô hình văn bản (không dùng trên Mac).",
-        preferenceTextOnly: "DPO, ORPO và KTO huấn luyện mô hình văn bản trên GPU từ tập dữ liệu văn bản; hãy chọn mô hình văn bản (không dùng trên Mac).",
+        grpoTextOnly: "GRPO huấn luyện mô hình văn bản và thị giác trên GPU với tập dữ liệu văn bản, không có hình ảnh, âm thanh hay streaming (không dùng trên Mac).",
+        preferenceTextOnly: "DPO, ORPO và KTO huấn luyện mô hình văn bản và thị giác trên GPU với tập dữ liệu văn bản, không có hình ảnh, âm thanh hay streaming (không dùng trên Mac).",
         preferenceBeta: "Beta phải lớn hơn 0 và tối đa là 10.",
         preferenceKtoBatchSize: "KTO cần kích thước batch tối thiểu là 2.",
         preferencePromptLength: "Độ dài prompt tối đa phải ngắn hơn độ dài ngữ cảnh.",
@@ -6403,6 +6406,7 @@ export const vi = {
     dropFile: "Thả tệp để dịch văn bản trong đó",
     fileNotText: "Tệp này không có văn bản để dịch.",
     truncated: "Chỉ giữ lại {max} ký tự đầu tiên.",
+    textReplaced: "Văn bản của bạn đã được thay thế.",
     copy: "Sao chép bản dịch",
     copied: "Đã sao chép",
     useAsSource: "Dịch văn bản này",
@@ -8053,6 +8057,7 @@ export const vi = {
     skippedUpdates: "Tạm thời bỏ qua các bản cập nhật {components}",
     vulkanFaster: "Nhanh hơn trên 10%",
     noRestart: "Không cần khởi động lại",
+    takenBack: "{component} {version} có lỗi và đã bị thu hồi. Bản cập nhật sẽ quay về {target}.",
     downloadSize: "Dung lượng tải xuống {size}",
     backendChange: "Backend {change}",
     updating: "Đang cập nhật {component}...",
@@ -8556,6 +8561,10 @@ export const vi = {
         "Không tìm thấy tệp sidecar DFlash phù hợp. Hãy đặt tệp dflash-*.gguf cạnh mô hình rồi nạp lại mô hình.",
       dflashNotFoundRemote:
         "Không thể tải xuống tệp sidecar DFlash, nên mô hình này đang chạy mà không có giải mã suy đoán. Hãy kiểm tra mạng hoặc quyền truy cập Hugging Face rồi nạp lại mô hình.",
+      drafterNotPublished:
+        "Kho của mô hình này không có drafter {drafter}, nên mô hình đang chạy mà không có giải mã suy đoán. Hãy chọn Tự động hoặc một phương pháp giải mã suy đoán khác.",
+      mtpNotInModel:
+        "Mô hình này không có đầu MTP lẫn drafter MTP, nên MTP không được dùng. Hãy chọn Tự động hoặc một phương pháp giải mã suy đoán khác.",
       mtpNotFoundLocal:
         "Mô hình cục bộ này hỗ trợ MTP nhưng không tìm thấy tệp mô hình nháp phù hợp. Hãy đặt tệp mtp-*.gguf cạnh mô hình hoặc trong thư mục MTP của mô hình rồi nạp lại mô hình.",
       mtpNotFoundRemote:
@@ -8615,6 +8624,7 @@ export const vi = {
       changed:
         "Cuộc trò chuyện hoặc lời nhắc đã thay đổi. Hãy mở lại trình chỉnh sửa trước khi lưu.",
       characterChat: "Câu trả lời của nhân vật không dùng lời nhắc này; \"Xem lời nhắc\" cho thấy những gì chúng dùng. Nghiên cứu chuyên sâu vẫn đọc nó.",
+      assistantChat: "Ở đây câu trả lời và nghiên cứu chuyên sâu theo trợ lý, không theo lời nhắc này; \"Xem lời nhắc\" cho thấy những gì chúng dùng.",
     },
     sampling: {
       temperature: "Nhiệt độ",
@@ -8750,8 +8760,6 @@ export const vi = {
     loadingSelectedGguf: "Đang nạp mô hình GGUF cục bộ đã chọn.",
     loadingDroppedGguf: "Đang nạp mô hình GGUF cục bộ đã thả.",
     replacingWithDroppedGguf: "Đang thay bằng mô hình GGUF cục bộ đã thả.",
-    imageSnippet: "Hình ảnh",
-    audioSnippet: "Âm thanh",
     project: {
       newChatIn: "Cuộc trò chuyện mới trong {name}",
       chats: "Trò chuyện",
@@ -9113,6 +9121,7 @@ export const vi = {
       fastVerifyHint: "Tăng tốc giải mã suy đoán bằng cách kiểm tra token của mô hình nháp nhanh hơn. Câu trả lời có thể hơi khác so với giải mã thường, theo cùng một cách ở mọi lần chạy. Chỉ áp dụng khi nạp mô hình nháp; thay đổi sẽ nạp lại.",
       ggufHint: "Tạo nhanh hơn. Tự động chọn chiến lược tốt nhất cho mô hình và nền tảng, hoặc chọn một chiến lược để buộc dùng. DSpark và DFlash tải xuống tệp sidecar mô hình nháp (khoảng 11 GB và 1,5 GB) và đổi VRAM lấy tốc độ; MTP và ngram không làm thay đổi đầu ra.",
       ggufDraftTokensHint: "Số token nháp tối đa mỗi bước. Để trống để dùng mặc định (2 hoặc 3, tùy chiến lược và thiết bị).",
+      noDrafter: "Mô hình này không có drafter {drafter}.",
     },
     npu: {
       powerSaver: "Tiết kiệm điện",
@@ -9848,6 +9857,7 @@ export const vi = {
         branchName: "Git không cho phép tên nhánh đó",
         tooLarge: "Các tệp này quá lớn để hoàn tác sau này. Hãy hủy bỏ ít tệp hơn mỗi lần.",
         worktreeDirty: "Worktree này có tệp chưa commit. Hãy commit hoặc hủy bỏ chúng trước.",
+        edits: "Không thể lưu một tệp đính kèm đã chỉnh sửa ở đây sang nơi khác, nên worktree được giữ lại",
       },
     },
     projectFiles: {
@@ -9935,6 +9945,7 @@ export const vi = {
         group: "Đã kiểm tra tác vụ nền {count} lần",
       },
       tool: { done: "Đã dùng {subject}", running: "Đang dùng {subject}…", group: "Đã dùng {subject} {count} lần" },
+      denied: "Không được phép: {subject}",
       stopped: "đã dừng",
       side: "Đang trả lời trong cuộc trò chuyện bên…",
       failed: {
@@ -10230,7 +10241,7 @@ export const vi = {
       instructionsHint: "Được gửi kèm mọi cuộc trò chuyện trong dự án này, trước nội dung trò chuyện.",
       instructionsPlaceholder: "Mô hình nên trả lời thế nào trong dự án này?",
       sandboxLabel: "Giữ sandbox bật trong thư mục này",
-      sandboxHint: "Khi Sandbox ở mức Cao, Python và Terminal chỉ có thể thay đổi tệp trong thư mục này và không thể đọc các tệp khác của bạn. Các bản dựng cần thư mục bên ngoài có thể thất bại.",
+      sandboxHint: "Khi Sandbox ở mức Cao, Python và Terminal chỉ có thể thay đổi tệp trong thư mục này và không thể đọc các tệp khác của bạn. Các bản dựng cần thư mục bên ngoài có thể thất bại. Khi tắt mục này, chúng chạy bên ngoài sandbox của hệ điều hành, chỉ có các biện pháp bảo vệ bằng phần mềm.",
       mcpLoadFailed: "Không thể tải máy chủ MCP.",
       saveFailed: "Không thể lưu dự án",
     },

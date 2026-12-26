@@ -1,18 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """UNSLOTH_OFFLOAD_OPTIMIZER_STATE: loaded from its file so the CPU cases need no GPU unsloth import."""
 
@@ -657,8 +644,7 @@ def test_mps_synchronize_takes_no_device(monkeypatch):
 
 
 def _q_galore(monkeypatch):
-    # Loaded by path under its real module name (so _chunk_safe sees unsloth.optimizers.*),
-    # without importing the full unsloth package.
+    # Real module names matter to _chunk_safe.
     pytest.importorskip("bitsandbytes")
     for name, path in (
         ("unsloth", [os.path.join(_ROOT, "unsloth")]),

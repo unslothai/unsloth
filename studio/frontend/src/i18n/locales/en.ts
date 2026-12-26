@@ -268,8 +268,8 @@ export const en = {
       planCopy: "Copy as Markdown",
       planSave: "Save as Markdown",
       planSaveFailed: "Couldn't save the to-dos",
-      openResearch: "Open research here",
-      openResearchDescription: "Show deep research in this panel",
+      openResearch: "Auto-open research",
+      openResearchDescription: "Open this panel when deep research starts",
       side: "Side chat",
       sideDescription: "Ask about this chat without adding to it",
       sideNew: "New side chat",
@@ -1010,14 +1010,13 @@ export const en = {
       useForNewChats: "Every time for this model",
     },
     memoryTitle: "Memory in this chat",
-    memoryThreadDisabled: "Memory is off for this chat. Turn it on from the +\u00a0menu.",
+    memoryThreadDisabled: "Memory is off for this chat.",
     memorySettingsDisabled: "Memory is turned off in Settings.",
     memoryProjectDisabled: "Memory is off for this project.",
     memoryTemporary: "Memory is off for temporary chats.",
     memoryUnsaved: "The memories this chat uses show here after your first message.",
     memoryProject: "Project",
     memorySavedHere: "Saved in this chat",
-    memoryOff: "Off",
     memoryShowAll: "Show all ({count})",
     memoryNone: "Nothing remembered yet. Ask the model to remember something.",
     memoryOmitted: "Memories left out due to the context limit ({count})",
@@ -2425,6 +2424,7 @@ export const en = {
       levelHigh: "High",
       levelLow: "Low",
       levelHighShort: "Adds OS isolation to Python and Terminal",
+      levelHighFolderShort: "Off in this project's folder. Turn it on in the project's settings",
       editorMcpWarning: "{name} MCP runs code outside Unsloth’s sandbox, even with Sandbox High on. That code can access any file the app can, including files outside your project.",
       levelLowShort: "Software only. Risky code asks first",
       levelFullAccessNote: "Full access turns the sandbox off. This setting applies again when you pick another level.",
@@ -3878,6 +3878,7 @@ export const en = {
             matplotlib: "Matplotlib font cache",
             vllm: "vLLM cache",
             unslothCompiled: "Unsloth compiled modules",
+            mlxDiffusion: "Image models converted for Mac",
             hfXet: "Hugging Face transfer cache",
             hfAssets: "Hugging Face asset cache",
             hfDatasets: "Hugging Face dataset cache",
@@ -4354,6 +4355,7 @@ export const en = {
       sourceUpdated: "Added {count} new messages from {source}.",
       sourceUpToDate: "{source} conversations are already up to date.",
       importedSourcePartial: "Some {source} conversations could not be imported.",
+      documentsNotImported: "Some documents could not be imported.",
       importFromUnsloth: "Import from another Unsloth",
       importFromUnslothDescription:
         "Merge chats and projects from another Unsloth install, like an older one or a copy from another computer.",
@@ -5009,6 +5011,7 @@ export const en = {
       modelLabel: "Model",
       modelTooltip: "The base model you want to fine-tune.",
       methodLabel: "Method",
+      methodNeedsTextDataset: "Needs a text dataset, without images or audio",
       methodTooltip:
         "How the model is trained. LoRA and QLoRA update small adapters instead of every weight.",
       trainAsLabel: "Train as",
@@ -5718,8 +5721,8 @@ export const en = {
         grpoGroupSize: "Batch size times gradient accumulation must be a multiple of the GRPO generations per prompt.",
         grpoPatternRequired: "Every regex reward needs a valid pattern.",
         grpoCompletionLength: "The GRPO max completion length must be shorter than the context length.",
-        grpoTextOnly: "GRPO trains text models on a GPU from a text dataset; pick a text model (not on Mac).",
-        preferenceTextOnly: "DPO, ORPO and KTO train text models on a GPU from a text dataset; pick a text model (not on Mac).",
+        grpoTextOnly: "GRPO trains text and vision models on a GPU from a text dataset, without images, audio or streaming (not on Mac).",
+        preferenceTextOnly: "DPO, ORPO and KTO train text and vision models on a GPU from a text dataset, without images, audio or streaming (not on Mac).",
         preferenceBeta: "Beta must be greater than 0 and at most 10.",
         preferenceKtoBatchSize: "KTO needs a batch size of at least 2.",
         preferencePromptLength: "The max prompt length must be shorter than the context length.",
@@ -6093,6 +6096,7 @@ export const en = {
     dropFile: "Drop a file to translate its text",
     fileNotText: "This file has no text to translate.",
     truncated: "Only the first {max} characters were kept.",
+    textReplaced: "Your text was replaced.",
     copy: "Copy translation",
     copied: "Copied",
     // Moves the translation into the text box, to translate it onward into another language.
@@ -7800,6 +7804,7 @@ export const en = {
     skippedUpdates: "Skipped the {components} updates for now",
     vulkanFaster: "Over 10% faster",
     noRestart: "No restart needed",
+    takenBack: "{component} {version} has a fault and was taken back. Update returns to {target}.",
     downloadSize: "{size} download",
     // {change}: "<from backend> → <to backend>".
     backendChange: "{change} backend",
@@ -7818,8 +7823,6 @@ export const en = {
     update: "Update",
     undo: "Undo",
   },
-  // The live prompt and reply figures (Settings > Chat > Display > Generation details), the reply's
-  // timing tooltip and the Run settings "Weight placement" row. Keep GPU, CPU, RAM and VRAM.
   claudeAgent: {
     title: "Claude Agent",
     experimental: "Experimental",
@@ -8217,6 +8220,10 @@ export const en = {
         "No matching DFlash sidecar was found. Place its dflash-*.gguf beside the model, then reload the model.",
       dflashNotFoundRemote:
         "The DFlash sidecar could not be downloaded, so this model is running without speculative decoding. Check network or Hugging Face access, then reload it.",
+      drafterNotPublished:
+        "This model's repository has no {drafter} drafter, so it is running without speculative decoding. Choose Auto or another method in Speculative Decoding.",
+      mtpNotInModel:
+        "This model has neither an MTP head nor an MTP drafter, so MTP is not used. Choose Auto or another method in Speculative Decoding.",
       mtpNotFoundLocal:
         "This local model supports MTP, but no matching drafter file was found. Place its mtp-*.gguf beside the model or in its MTP folder, then reload the model.",
       mtpNotFoundRemote:
@@ -8275,6 +8282,7 @@ export const en = {
       clear: "Clear",
       changed: "The chat or prompt changed. Reopen the editor before saving.",
       characterChat: "Character replies don't use this prompt; View prompt shows what they use. Deep research still reads it.",
+      assistantChat: "Replies and Deep research here follow the assistant, not this prompt; View prompt shows what they use.",
     },
     sampling: {
       temperature: "Temperature",
@@ -8408,8 +8416,6 @@ export const en = {
     loadingSelectedGguf: "Loading selected local GGUF model.",
     loadingDroppedGguf: "Loading dropped local GGUF model.",
     replacingWithDroppedGguf: "Replacing with dropped local GGUF model.",
-    imageSnippet: "Image",
-    audioSnippet: "Audio",
     project: {
       newChatIn: "New chat in {name}",
       chats: "Chats",
@@ -8769,6 +8775,7 @@ export const en = {
       fastVerifyHint: "Speeds up speculative decoding with faster checks of the drafter's tokens. Answers can change slightly from plain decoding, the same way on every run. Applies only when a drafter loads; changing it reloads.",
       ggufHint: "Faster generation. Auto picks the best strategy for the model and platform, or choose one to force it. DSpark and DFlash download a drafter sidecar (about 11 GB and 1.5 GB) and trade VRAM for speed; MTP and ngram do not change output.",
       ggufDraftTokensHint: "Max draft tokens per step. Leave blank for the default (2 or 3, depending on the strategy and device).",
+      noDrafter: "This model has no {drafter} drafter.",
     },
     npu: {
       powerSaver: "Power saver",
@@ -9101,6 +9108,7 @@ export const en = {
         branchName: "Git doesn't allow that branch name",
         tooLarge: "These files are too large to undo later. Discard fewer at a time.",
         worktreeDirty: "This worktree has uncommitted files. Commit or discard them first.",
+        edits: "An edited attachment here couldn't be saved elsewhere, so the worktree was kept",
       },
     },
     projectFiles: {
@@ -9188,6 +9196,7 @@ export const en = {
         group: "Checked background tasks {count} times",
       },
       tool: { done: "Used {subject}", running: "Using {subject}…", group: "Used {subject} {count} times" },
+      denied: "Not allowed: {subject}",
       stopped: "stopped",
       side: "Answering in the side chat…",
       failed: {
@@ -9888,7 +9897,7 @@ export const en = {
       instructionsHint: "Sent with every chat in this project, ahead of the conversation.",
       instructionsPlaceholder: "How should the model answer in this project?",
       sandboxLabel: "Keep the sandbox on in this folder",
-      sandboxHint: "When Sandbox is High, Python and Terminal can change files only in this folder and cannot read your other files. Builds that need folders outside it may fail.",
+      sandboxHint: "When Sandbox is High, Python and Terminal can change files only in this folder and cannot read your other files. Builds that need folders outside it may fail. When this is off, they run outside the OS sandbox, with software safeguards only.",
       mcpLoadFailed: "Could not load MCP servers.",
       saveFailed: "Failed to save project",
     },
