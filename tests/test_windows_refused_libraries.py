@@ -878,7 +878,7 @@ def test_the_web_packages_work_without_their_compiled_files():
     for package in ("aiohttp", "markupsafe", "websockets"):
         pytest.importorskip(package)
     code = """
-import asyncio, os, sys
+import asyncio, ctypes, sys
 from importlib.machinery import ExtensionFileLoader
 from importlib.util import module_from_spec, spec_from_file_location
 
@@ -886,8 +886,9 @@ spec = spec_from_file_location("refused", sys.argv[1])
 refused = module_from_spec(spec)
 spec.loader.exec_module(refused)
 refused._smart_app_control_is_on = lambda: True
-refused._use_plain_web_packages()
-refused._wrap_extension_modules(ExtensionFileLoader)
+platform, sys.platform = sys.platform, "win32"
+assert refused.install()
+sys.platform = platform
 
 import aiohttp
 import markupsafe

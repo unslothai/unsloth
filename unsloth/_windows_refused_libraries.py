@@ -37,7 +37,7 @@ _TRANSFORMERS_NAME = {"PIL": "vision"}
 # Unsigned files that only make small web tasks faster. Their packages have the same in plain Python.
 _PLAIN_BY_SWITCH = ("AIOHTTP", "FROZENLIST", "MULTIDICT", "PROPCACHE", "YARL")
 _PLAIN_BY_IMPORT_ERROR = frozenset(
-    ("aiohttp._http_writer", "markupsafe._speedups", "websockets.speedups")
+    ("aiohttp._helpers", "aiohttp._http_writer", "markupsafe._speedups", "websockets.speedups")
 )
 
 _spent = 0.0
