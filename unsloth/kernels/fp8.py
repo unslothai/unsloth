@@ -677,15 +677,13 @@ def _w8a8_block_fp8_matmul_tma(
 
 @functools.lru_cache(maxsize = None)
 def _fp8_tma_gemm_arch_at(index):
-    # B200: 2.2-2.4x over the pointer kernel at 8192-token training shapes. RTX 50 with the smaller tile below.
     if _is_rocm_torch(torch):
         return False
     return torch.cuda.get_device_capability(index)[0] == 10 or _fp8_fixed_tile_at(index)
 
 
 def _fp8_tma_tile(device):
-    """(rows per tile, pipeline stages): 4 stages of 128 x 128 fp8 A and B tiles need 128 KB of shared memory, more
-    than sm_120 has. On an RTX 5060 Ti 64 rows and 3 stages take 0.85-1.13x (mean 0.96x) the time of the best of torchao's tiles."""
+    """(rows per tile, pipeline stages). (128, 4) needs 128 KB of shared memory, more than sm_120 has."""
     return (64, 3) if _fp8_fixed_tile_ok(device) else (128, 4)
 
 
@@ -951,8 +949,7 @@ def _fp8_cublas_blockwise_matmul(A, B, As, Bs, block_size, output_dtype):
     return out.reshape(A.shape[:-1] + (N,))
 
 
-# torchao's block GEMM builds and times 48 tiles for every weight shape and every power of two of rows: on DeepSeek-V4.1
-# (8 shapes) most of the first step, and again for a batch or prompt of another length. UNSLOTH_FP8_TORCHAO_GEMM=1 keeps it.
+# UNSLOTH_FP8_TORCHAO_GEMM=1 keeps torchao's block GEMM on sm_120, which times 48 tiles per weight shape and row bucket.
 _FP8_TORCHAO_GEMM = os.environ.get("UNSLOTH_FP8_TORCHAO_GEMM", "0").strip().lower() in (
     "1",
     "true",
@@ -971,7 +968,6 @@ def _fp8_fixed_tile_at(index):
 
 
 def _fp8_fixed_tile_ok(device):
-    """sm_120 (RTX 50, RTX PRO 6000): the pointer kernel with a tile known in advance, nothing searched."""
     if device.type != "cuda":
         return False
     return _fp8_fixed_tile_at(
@@ -987,16 +983,13 @@ def _fp8_block_tile(device, M, N, K, block_n, block_k):
         # Default 4 warps starve 128x128 tiles (8 is 1.3-2.1x faster from M >= 128); smaller decode tiles gain nothing.
         return tile_m, block_n, {"num_warps": 8 if tile_m == 128 else 4}
     if tile_m == 128:
-        # RTX 5060 Ti, 200 to 8192 rows, against the best of torchao's tiles: 0.61-1.14x for blocks of 32. Blocks of 128 go to
-        # the TMA kernel; this tile (0.99-1.30x) only serves the calls that one refuses.
+        # Blocks of 128 only get here when the TMA kernel refuses the call.
         tile_n = 64 if block_k >= 128 else 128
         if tile_n % block_n and block_n % tile_n:
             tile_n = block_n
         return 64, tile_n, {"num_warps": 8, "num_stages": 3}
     if block_k == 32:
-        # Up to 16 rows a program waits for the weight: narrow tiles make more programs, so more reads at once. RTX 5060 Ti,
-        # another weight for each call as in a model, against the best of torchao's tiles: 0.72-0.97x, with 64 columns
-        # 0.95-1.29x. With 17 to 64 rows there is enough to compute and 64 columns win (0.88-1.18x; 16 columns 0.98-1.27x).
+        # Up to 16 rows are bound by weight reads: narrow tiles give more programs, so more reads at once.
         return tile_m, 16 if tile_m == 16 else 64, {"num_warps": 4, "num_stages": 3}
     # A short prompt or one decoded token: as few columns per tile as give every SM work.
     tile_n, _, warps, stages = _small_m_config(M, N, 0, device)
