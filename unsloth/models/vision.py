@@ -1232,14 +1232,26 @@ def _pin_device_to_decoder(model, flag = "_unsloth_embedding_offloaded"):
         if not isinstance(original, property):
             return False
 
+        import weakref
+
+        last = weakref.WeakKeyDictionary()
+
         def _unsloth_device(self):
+            media = getattr(self, "_unsloth_media_in_ram", False)
             if (
-                getattr(self, "_unsloth_embedding_offloaded", False)
+                media
+                or getattr(self, "_unsloth_embedding_offloaded", False)
                 or getattr(self, "_unsloth_embedding_on_cpu", False)
-                or getattr(self, "_unsloth_media_in_ram", False)
             ):
+                # The walk passes every tower weight (about 0.6 ms) and generate asks twice per token.
+                media = media and not torch.compiler.is_compiling()
+                param = last[self]() if media and self in last else None
+                if param is not None and param.device.type not in ("cpu", "meta"):
+                    return param.device
                 for param in self.parameters():
                     if param.device.type not in ("cpu", "meta"):
+                        if media:
+                            last[self] = weakref.ref(param)
                         return param.device
             return original.fget(self)
 

@@ -197,3 +197,41 @@ def test_training_asks_the_datasets(towers, monkeypatch):
     assert run(trainer(train_dataset = "images")) == 0
     assert run(trainer(train_dataset = "text", eval_dataset = "images")) == 0
     assert run(types.SimpleNamespace(model = "a/name", train_dataset = "text")) == 0
+
+
+def test_the_device_is_found_without_a_walk_and_stays_live():
+    source = open(os.path.join(HERE, "unsloth", "models", "vision.py"), encoding = "utf-8").read()
+    import ast
+
+    ns = {"torch": torch}
+    for node in ast.parse(source).body:
+        if getattr(node, "name", None) == "_pin_device_to_decoder":
+            exec(ast.get_source_segment(source, node), ns)
+
+    class Weight:
+        def __init__(self, place):
+            self.device = torch.device(place)
+
+    walks = []
+
+    class Host:
+        device = property(lambda self: self.weights[0].device)
+
+        def __init__(self):
+            self.weights = [Weight("cpu"), Weight("cuda:0"), Weight("cuda:1")]
+
+        def parameters(self):
+            walks.append(1)
+            return iter(self.weights)
+
+    host = Host()
+    assert ns["_pin_device_to_decoder"](host, "_unsloth_media_in_ram")
+    assert [host.device for _ in range(5)] == [torch.device("cuda:0")] * 5 and len(walks) == 1
+    host.weights[1].device = torch.device("cuda:1")  # model.to(...)
+    assert host.device == torch.device("cuda:1") and len(walks) == 1
+    host.weights[1].device = torch.device("cpu")
+    del host.weights[2]
+    assert host.device == torch.device("cpu")
+    host._unsloth_media_in_ram = False
+    host.weights[0].device = torch.device("cuda:0")
+    assert host.device == torch.device("cuda:0")
