@@ -77,8 +77,7 @@ function elementVolumeWorks(): boolean {
   return volumeWritable;
 }
 
-/** Media elements, not decoded buffers. Gains set `volume`: a stem routed into an AudioContext that
- *  never starts plays silent. Only iOS, which pins volume at 1, uses gain nodes. */
+/** Gains set `volume`, as an unstarted AudioContext is silent; only iOS (volume pinned at 1) uses gain nodes. */
 export function useStemTransport({
   sources,
   gains,

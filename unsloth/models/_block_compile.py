@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import types
+import warnings
 import weakref
 from collections import UserDict
 from collections.abc import Mapping
@@ -73,6 +74,23 @@ if (
     and _emulate_precision_casts_supported()
 ):
     _COMPILE_OPTIONS["emulate_precision_casts"] = True
+
+
+def _fixed_sum_blocks_supported():
+    try:
+        import torch._inductor.config as inductor_config
+    except Exception:
+        return False
+    return hasattr(inductor_config, "dynamic_scale_rblock")
+
+
+# One block size for the sum in a norm (_norm_sums_in_fixed_blocks). Inductor times two about equally fast ones per graph,
+# so a DPO policy and its reference could round apart. UNSLOTH_BLOCK_FIXED_SUM_BLOCKS=0 leaves the size to Inductor.
+if (
+    os.environ.get("UNSLOTH_BLOCK_FIXED_SUM_BLOCKS", "1").strip() != "0"
+    and _fixed_sum_blocks_supported()
+):
+    _COMPILE_OPTIONS["dynamic_scale_rblock"] = False
 
 
 _BLOCK_STATS = {}
@@ -755,6 +773,19 @@ def _install_cpp_wrapper_param_fix():
     run_triton_kernel_with_autotune._unsloth_saves_params = True
     lazy.run_triton_kernel_with_autotune = run_triton_kernel_with_autotune
     return True
+
+
+def _as_checkpoint_replay():
+    """In the first pass of unsloth_zoo's checkpoint: the state the checkpoint sets while it replays the layer. MoE and
+    packed GGUF layers read it and torch.compile guards on it, so a trial without it builds a graph the replay cannot
+    use, and the backward compiles the layer again. Any other call without gradients (a reference model, an evaluation)
+    keeps the state as it is: training may run that layer without a replay."""
+    zoo = sys.modules.get("unsloth_zoo.gradient_checkpointing")
+    frame = getattr(getattr(zoo, "_GC_ROUTING_TLS", None), "frame", None)
+    marker = getattr(zoo, "_gradient_checkpoint_recompute_marker", None)
+    if frame is None or frame.replaying or marker is None:
+        return contextlib.nullcontext()
+    return marker()
 
 
 def _cpp_wrapper_probe_fn(x, w):
@@ -2544,6 +2575,22 @@ def _graphs_unsafe_int8(layer, note = True):
     return int8
 
 
+@functools.lru_cache(maxsize = None)
+def _cut_graphs_keep_results():
+    """Whether unsloth_zoo keeps apart what one piece of a cut graph hands to the next. Older versions do not have the
+    module: 4-bit DoRA with graphs trained with a NaN loss there."""
+    try:
+        from unsloth_zoo.inductor_partition_outputs import patch_inductor_partition_outputs
+        return bool(patch_inductor_partition_outputs())
+    except Exception:
+        return False
+
+
+def _nf4_base(module):
+    weight = getattr(module._modules.get("base_layer"), "_parameters", {}).get("weight")
+    return getattr(getattr(weight, "quant_state", None), "quant_type", None) == "nf4"
+
+
 def _packed_base(module):
     """Whether a LoRA module's base holds anything but plain 16 / 32-bit floats: bitsandbytes 4-bit, packed GGUF, NVFP4 /
     MXFP4, FP8, int8. _parameters, not .weight: a packed GGUF linear's weight property unpacks the projection."""
@@ -2551,15 +2598,14 @@ def _packed_base(module):
     weight = getattr(base, "_parameters", {}).get("weight")
     return (
         weight is None
-        or weight.dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64)
         or getattr(weight, "quant_state", None) is not None
+        or weight.dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64)
         or "_unsloth_fp8_lora" in base.__dict__
     )
 
 
-def _graphs_unsafe_dora(layer, note = True):
-    """An active DoRA adapter on packed weights. With graphs the loss became NaN for bitsandbytes 4-bit (RTX 4060 Ti, in
-    pipeline and FSDP2 runs); 16-bit DoRA and 4-bit LoRA were right. Other packed formats are untested with graphs."""
+def _dora_modules(layer):
+    """The LoRA modules of `layer` whose active adapter is DoRA."""
     d = layer.__dict__
     _watch_registrations()
     gen = _PARAMS_GEN[0]
@@ -2567,18 +2613,43 @@ def _graphs_unsafe_dora(layer, note = True):
     if modules is None or gen is False or gen_seen != gen:  # adapters can still be added
         modules = [m for m in layer.modules() if "lora_magnitude_vector" in m._modules]
         d["_unsloth_block_lora_modules"] = (gen, modules)
-    dora = any(
-        any(name in m._modules["lora_magnitude_vector"] for name in m.active_adapters)
-        and _packed_base(m)
+    return [
+        m
         for m in modules
-    )
-    if dora and note:
+        if any(name in m._modules["lora_magnitude_vector"] for name in m.active_adapters)
+    ]
+
+
+def _dora_block_input(layer, hidden_states):
+    """PEFT leaves the output of DoRA on bitsandbytes layers in float32 under autocast (its other layers cast it back),
+    so every block after the first gets float32: no varlen kernel takes that, and packed rows ran them uncompiled."""
+    device = hidden_states.device.type
+    if (
+        torch.is_autocast_enabled(device)
+        and torch.get_autocast_dtype(device) is torch.bfloat16
+        and any(type(m).__name__ in ("Linear4bit", "Linear8bitLt") for m in _dora_modules(layer))
+    ):
+        return hidden_states.to(torch.bfloat16)
+    return hidden_states
+
+
+def _graphs_unsafe_dora(layer, note = True):
+    """An active DoRA adapter on packed weights. NF4 takes graphs when unsloth_zoo keeps the pieces of a cut graph apart:
+    its weight stays packed until the norm op reads it (kernels/dora.py). The other formats have not run so."""
+    packed = [m for m in _dora_modules(layer) if _packed_base(m)]
+    nf4 = bool(packed) and all(map(_nf4_base, packed))
+    if not packed or (nf4 and _cut_graphs_keep_results()):
+        return False
+    if note:
         _rank0_note(
             "dora",
-            "Unsloth: block CUDA graphs do not support DoRA on 4-bit and other packed weights "
+            "Unsloth: block CUDA graphs with DoRA on 4-bit weights need a newer unsloth_zoo "
+            "(pip install --upgrade unsloth_zoo); these blocks run compiled without graphs."
+            if nf4
+            else "Unsloth: block CUDA graphs do not support DoRA on packed GGUF, FP8, NVFP4 or 8-bit weights "
             "(UNSLOTH_BLOCK_CUDAGRAPHS=1 is ignored); these blocks run compiled without graphs.",
         )
-    return dora
+    return True
 
 
 def _flex_block_mask_call(
@@ -4873,6 +4944,14 @@ def _hub_func_cell(fn):
     return cells.get("func")
 
 
+def _tree_op_cell(fn):
+    # GRPO's PrefixGrouper and TRL's tree patch (rl.py) wrap the kernel's module global and hold it as `op`.
+    if not getattr(fn, "_unsloth_tree_recurrent", False):
+        return None
+    code = getattr(fn, "__code__", None)
+    return dict(zip(code.co_freevars, fn.__closure__ or ())).get("op") if code else None
+
+
 def _raw_fla_kernel(fn):
     return (
         callable(fn)
@@ -4902,7 +4981,7 @@ def _gdn_call_target(fn, depth = 6):
         else:
             code = getattr(fn, "__code__", None)
             cells = dict(zip(code.co_freevars, fn.__closure__ or ())) if code is not None else {}
-            cell = cells.get("implementation")
+            cell = cells.get("implementation") or _tree_op_cell(fn)
         if cell is None:
             return None
         try:
@@ -6234,6 +6313,39 @@ def _sdpa_alignment_without_guard():
     return bool(replaced)
 
 
+def _norm_sums_in_fixed_blocks():
+    """Inductor reads the block size off loads + sums: up to 8 it times a second, larger block, from 10 on it halves the
+    block, and fused norms can reach 10 with gradients only. So kernels of our regions always report 9 (one sum) or 10.
+    `dynamic_scale_rblock` marks our regions and is part of the compile cache key."""
+    if _COMPILE_OPTIONS.get("dynamic_scale_rblock", True):
+        return False
+    try:
+        import torch._inductor.config as inductor_config
+        from torch._inductor.codegen.triton import TritonKernel
+    except Exception:
+        return False
+    original = getattr(TritonKernel, "codegen_kernel", None)
+    if original is None:
+        return False
+    if getattr(original, "_unsloth_fixed_sum_blocks", False):
+        return True
+
+    @functools.wraps(original)
+    def codegen_kernel(self, *args, **kwargs):
+        loads, sums = getattr(self, "num_load", 0), getattr(self, "num_reduction", 0)
+        if not loads or not sums or inductor_config.dynamic_scale_rblock:
+            return original(self, *args, **kwargs)
+        self.num_load = max((10 if sums > 1 else 9) - sums, 0)
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            self.num_load = loads
+
+    codegen_kernel._unsloth_fixed_sum_blocks = True
+    TritonKernel.codegen_kernel = codegen_kernel
+    return True
+
+
 def _flex_split_hook():
     """Lets a block keep flex_attention out of its graph. Some masks do not lower inside a larger
     graph (torch 2.13, Gemma-4 12B blockwise mask: `unsupported operand type(s) for &:
@@ -6628,6 +6740,48 @@ def _rocm_math_stays_eager(layer, hidden_states):
     return refused(hidden_states.device.index, batch * heads * length * length)
 
 
+def _without_deprecated_names(fn):
+    """(forward, {old keyword: new keyword}) with transformers' deprecate_kwarg decorators taken off. They all share one
+    code object: after a graph break in one layer Dynamo skips it for good, and the other layers' graphs behind it are
+    lost and built again."""
+    renamed = {}
+    while True:
+        code = getattr(fn, "__code__", None)
+        inner = getattr(fn, "__wrapped__", None)
+        if (
+            code is None
+            or code.co_name != "wrapped_func"
+            or not {"old_name", "new_name"} <= set(code.co_freevars)
+            or not callable(inner)
+        ):
+            return fn, renamed
+        cells = dict(zip(code.co_freevars, fn.__closure__ or ()))
+        try:
+            renamed.setdefault(cells["old_name"].cell_contents, cells["new_name"].cell_contents)
+        except (KeyError, ValueError):
+            return fn, renamed
+        fn = inner
+
+
+def _with_new_names(
+    kwargs,
+    renamed,
+    name = "forward",
+):
+    """What deprecate_kwarg does to a call that uses an old keyword: warn, and pass the value on under the new one."""
+    kwargs = dict(kwargs)
+    for old, new in renamed.items():
+        if old not in kwargs:
+            continue
+        if not torch.compiler.is_compiling():
+            hint = "" if new is None else f" Use `{new}` instead."
+            warnings.warn(f"`{old}` is deprecated for `{name}`.{hint}", FutureWarning, stacklevel = 3)
+        if new is not None:
+            value = kwargs.pop(old)
+            kwargs.setdefault(new, value)
+    return kwargs
+
+
 def _wrap(
     cls,
     compile_options,
@@ -6642,6 +6796,8 @@ def _wrap(
     if _is_hf_checkpoint_wrapper(original):
         contract = _checkpoint_contract(original)
         original, checkpoint_outside = original.__wrapped__, True
+    decorated = original
+    original, renamed = _without_deprecated_names(original)
     # Host-read packed lengths / PrefixGrouper segments stay stock.
     unsloth_forward = getattr(original, "__module__", "").startswith("unsloth.models.")
     try:
@@ -7096,8 +7252,10 @@ def _wrap(
             inline_flag[0] = previous
             _IN_BLOCK[0] = _OFF
 
-    @functools.wraps(original)
+    @functools.wraps(decorated)
     def forward(self, hidden_states, *args, **kwargs):
+        if renamed and any([old in kwargs for old in renamed]):
+            kwargs = _with_new_names(kwargs, renamed, f"{cls.__name__}.forward")
         if _QUIET_STOCK[0]:
             return original(self, hidden_states, *args, **kwargs)
         # Set only on the grad-mode trial call below: it compiles the skip graph the replay will use.
@@ -7140,6 +7298,8 @@ def _wrap(
             # PrefixGrouper's int segment table would recompile at every new GRPO length.
             or kwargs.get("prefix_seg_info") is not None
         )
+        if not stock and not tracing and hidden_states.dtype is torch.float32:
+            hidden_states = _dora_block_input(self, hidden_states)
         if not stock and unsloth_forward and kwargs.get("packed_seq_lengths") is not None:
             # Packed lengths -> device cu_seqlens; no traceable varlen kernel keeps the stock forward.
             prepare = getattr(sys.modules.get(_DISPATCH_MODULE), "prepare_packed_block", None)
@@ -7262,6 +7422,7 @@ def _wrap(
                 torch.enable_grad(),
                 hooks,
                 _no_output_capture(self),
+                _as_checkpoint_replay() if bit == 1 else contextlib.nullcontext(),
             ):
                 _IN_TRIAL[0] = "nonreentrant" if nonreentrant else True
                 try:
@@ -7343,7 +7504,7 @@ def _wrap(
                     )
                 return original(self, hidden_states, *args, **kwargs)
 
-    forward._unsloth_block_original = original
+    forward._unsloth_block_original = decorated
     forward._unsloth_block_state = state
     forward._unsloth_block_checkpoint_outside = checkpoint_outside
     forward._unsloth_block_checkpoint_contract = contract
@@ -8082,6 +8243,7 @@ def patch_block_compile(model):
     _flex_split_hook()
     _close_abandoned_contexts()
     _sdpa_alignment_without_guard()
+    _norm_sums_in_fixed_blocks()
     _gemma4_router_hook()
     _stable_parametrized_classes()
     if any(type(m).__name__ == "Linear4bit" for m in model.modules()):

@@ -8,6 +8,8 @@ import os
 import torch
 import torch.nn.functional as F
 
+from ._compute_device import compute_device
+
 __all__ = [
     "chunked_cross_entropy",
     "diffusion_compile_mode",
@@ -340,9 +342,8 @@ def _decoder_layer_lists(model):
 
 def _warm_rotary_caches(model):
     """Fill LLaDA's RoPE cache on the right device before compiling; else checkpoint recompute fails."""
-    try:
-        device = next(model.parameters()).device
-    except StopIteration:
+    device = compute_device(model)
+    if device is None:
         return
     for module in model.modules():
         rotary = getattr(module, "get_rotary_embedding", None)

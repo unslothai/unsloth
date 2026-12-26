@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""SDXL fine-tunes named for no family (NoobAI-XL V-Pred, Illustrious) are detected from their own
-model_index.json / checkpoint header, and load with the scheduler the checkpoint asks for.
-Config-only fixtures: safetensors headers with empty tensors, no weights."""
-
 from __future__ import annotations
 
 import json
@@ -27,8 +23,7 @@ ILLU = "OnomaAIResearch/Illustrious-xl-early-release-v0"
 ILLU_FILE = "Illustrious-XL-v0.1.safetensors"
 SHA = "0123456789abcdef0123456789abcdef01234567"
 
-# Laxhar/noobai-XL-Vpred-1.0 model_index.json (trimmed) and scheduler_config.json: the repo's
-# diffusers scheduler says epsilon; only the root single file carries v_pred / ztsnr.
+# From NoobAI-XL V-Pred: diffusers config says epsilon; only the root single file has v_pred / ztsnr.
 SDXL_INDEX = {
     "_class_name": "StableDiffusionXLPipeline",
     "scheduler": ["diffusers", "EulerDiscreteScheduler"],
@@ -45,7 +40,7 @@ NOOB_SCHEDULER = dict(
     steps_offset = 1,
     timestep_spacing = "leading",
 )
-# The ComfyUI / original-SD layout of an SDXL checkpoint (label_emb = SDXL's ADM conditioning).
+# ComfyUI / original-SD SDXL checkpoint layout; label_emb is SDXL's ADM conditioning.
 SDXL_UNET_KEYS = [
     "model.diffusion_model.input_blocks.0.0.weight",
     "model.diffusion_model.middle_block.0.in_layers.0.weight",
@@ -73,19 +68,17 @@ def _write_safetensors(path: Path, keys) -> Path:
 
 @pytest.fixture(autouse = True)
 def _private_studio_cache(tmp_path, monkeypatch):
-    """Recorded marker reads land in a per-test Studio cache, never the real one."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio_home"))
 
 
 @pytest.fixture
 def hub_cache(tmp_path, monkeypatch):
-    """An empty HF hub cache root, pinned as the live one; ``put`` caches a repo file."""
     root = tmp_path / "hub"
     root.mkdir()
     import utils.hf_cache_settings as settings
 
     monkeypatch.setattr(settings, "active_hf_hub_cache", lambda: str(root))
-    # The import-time root is the shared HF cache; these fake ids are never in it, but keep it out anyway.
+    # The import-time root is the shared HF cache; keep these fake ids out of it.
     import huggingface_hub
 
     real = huggingface_hub.try_to_load_from_cache
@@ -126,11 +119,8 @@ def _name(fam):
     return fam.name if fam is not None else None
 
 
-# ---- detection ---------------------------------------------------------------------------------
-
-
 def test_a_cached_index_alone_is_not_evidence(hub_cache):
-    # The picked file's header is the evidence; a repo's model_index.json does not vouch for anything.
+    # The picked file's header is the evidence, not the repo's model_index.json.
     hub_cache.put(NOOB, "model_index.json", payload = SDXL_INDEX)
     assert detect_family_for_pick(NOOB) is None
     assert detect_family_for_pick(NOOB, NOOB_FILE) is None
@@ -139,7 +129,7 @@ def test_a_cached_index_alone_is_not_evidence(hub_cache):
 def test_vpred_single_file_detected_from_cached_header(hub_cache):
     path = hub_cache.put(NOOB, NOOB_FILE, keys = SDXL_UNET_KEYS + ["v_pred", "ztsnr"])
     assert _name(detect_family_for_pick(NOOB, NOOB_FILE)) == "sdxl"
-    # ComfyUI supported_models.SDXL.model_type: v_pred -> V_PREDICTION, ztsnr -> zsnr sampling.
+    # From ComfyUI supported_models.SDXL.model_type.
     assert checkpoint_prediction_overrides(str(path)) == {
         "prediction_type": "v_prediction",
         "rescale_betas_zero_snr": True,
@@ -190,7 +180,6 @@ def test_fetch_reads_header_then_detection_is_offline(hub_cache, monkeypatch):
     evidence.prefetch_for_pick(NOOB, NOOB_FILE, None, None)
     assert calls == [(NOOB, NOOB_FILE)]
     assert _name(detect_family_for_pick(NOOB, NOOB_FILE)) == "sdxl"
-    # Validation after the prefetch answers from the remembered header, with no further read.
     assert _name(detect_family_for_pick(NOOB, NOOB_FILE)) == "sdxl"
     assert calls == [(NOOB, NOOB_FILE)]
 
@@ -221,7 +210,7 @@ def test_prefetch_is_skipped_for_named_overridden_and_local_picks(hub_cache, mon
 
 
 def test_name_veto_is_not_overridden_by_the_header(hub_cache):
-    # The name matched SDXL and then refused the edit variant; a cached SDXL header must not undo that.
+    # The name matched SDXL and refused the edit variant; the header must not undo that.
     repo = "someone/neutral"
     hub_cache.put(repo, "sdxl-edit.safetensors", keys = SDXL_UNET_KEYS)
     assert detect_family_for_pick(repo, "sdxl-edit.safetensors") is None
@@ -233,9 +222,6 @@ def test_named_sdxl_repos_never_read_evidence(monkeypatch):
     )
     assert _name(detect_family_for_pick("stabilityai/stable-diffusion-xl-base-1.0")) == "sdxl"
     assert _name(detect_family_for_pick("stabilityai/sdxl-turbo")) == "sdxl"
-
-
-# ---- scheduler for a diffusers pipeline directory ----------------------------------------------
 
 
 def _pipeline_dir(tmp_path: Path, scheduler: dict, root_singles: dict) -> Path:
@@ -305,7 +291,7 @@ def test_apply_rebuilds_a_real_scheduler(tmp_path):
     )
     pipe.scheduler.set_timesteps(25)
     assert int(pipe.scheduler.timesteps[0]) == 999  # starts at the zero-SNR terminal step
-    assert apply_pipeline_prediction_type(pipe, str(root)) is False  # idempotent
+    assert apply_pipeline_prediction_type(pipe, str(root)) is False
 
     eps_root = _pipeline_dir(tmp_path / "eps", NOOB_SCHEDULER, {ILLU_FILE: SDXL_UNET_KEYS})
     eps = types.SimpleNamespace(
@@ -380,7 +366,6 @@ def test_each_prefetch_rereads_a_replaced_header(hub_cache, monkeypatch):
     calls = _stub_header(monkeypatch, [SD15_UNET_KEYS, SDXL_UNET_KEYS + ["v_pred"]])
     evidence.prefetch_for_pick(NOOB, NOOB_FILE, None, None)
     assert detect_family_for_pick(NOOB, NOOB_FILE) is None
-    # The repo replaced the file with an SDXL checkpoint: the next request judges the new header.
     evidence.prefetch_for_pick(NOOB, NOOB_FILE, None, None)
     assert len(calls) == 2
     assert _name(detect_family_for_pick(NOOB, NOOB_FILE)) == "sdxl"
@@ -456,7 +441,7 @@ FLUX1_DEV_KEYS = [
 
 
 def test_a_flux_dev_header_is_not_evidence_for_an_unnamed_pick(hub_cache, monkeypatch):
-    # FLUX.1 dev and schnell share one layout; resolved by family alone it would get schnell's base and defaults.
+    # FLUX.1 dev and schnell share one layout; family alone would give dev schnell's defaults.
     _stub_header(monkeypatch, [FLUX1_DEV_KEYS])
     evidence.prefetch_for_pick("someone/neutral-ft", "model.safetensors", None, None)
     assert detect_family_for_pick("someone/neutral-ft", "model.safetensors") is None
@@ -515,7 +500,6 @@ def test_a_positive_verdict_is_reread_when_the_hub_file_changes(hub_cache, monke
     calls = _stub_header(monkeypatch, [SDXL_UNET_KEYS, SD15_UNET_KEYS])
     evidence.prefetch_for_pick(NOOB, NOOB_FILE, None, None)
     assert _name(detect_family_for_pick(NOOB, NOOB_FILE)) == "sdxl"
-    # The repo replaced the SDXL checkpoint with an SD 1.5 one: the next request must see it.
     evidence.prefetch_for_pick(NOOB, NOOB_FILE, None, None)
     assert len(calls) == 2
     assert detect_family_for_pick(NOOB, NOOB_FILE) is None
@@ -552,7 +536,7 @@ def test_root_single_file_extensions_match_case_insensitively(tmp_path):
 def test_a_staged_pipeline_snapshot_reads_the_root_markers_off_the_hub(tmp_path, monkeypatch):
     import huggingface_hub
 
-    # The staged snapshot keeps only model_index.json at its root; the packaged single file stays on the Hub.
+    # The staged snapshot has no root single file; the packaged one stays on the Hub.
     root = _pipeline_dir(tmp_path, NOOB_SCHEDULER, {})
     seen = []
 
@@ -585,7 +569,6 @@ def test_a_staged_pipeline_snapshot_reads_the_root_markers_off_the_hub(tmp_path,
     }
     assert pipeline_prediction_overrides(NOOB_SCHEDULER, str(root), NOOB, "hf_x", True) == want
     assert seen == [("list", NOOB, "hf_x"), ("header", NOOB_FILE, "hf_x")]
-    # A cache-only load never reaches the Hub; the shipped config stands.
     seen.clear()
     assert pipeline_prediction_overrides(NOOB_SCHEDULER, str(root), NOOB, None, False) == {}
     assert seen == []
@@ -620,7 +603,6 @@ def _stub_noob_hub(monkeypatch, keys, seen):
 
 
 def _staged_snapshot(hub_cache, commit = SHA) -> Path:
-    # A staged pipeline snapshot: model_index.json + scheduler config, no root single file.
     hub_cache.put(NOOB, "model_index.json", payload = SDXL_INDEX)
     target = hub_cache.put(NOOB, "scheduler/scheduler_config.json", payload = NOOB_SCHEDULER)
     snap = target.parent.parent
@@ -650,7 +632,6 @@ def test_a_cache_only_reload_of_a_staged_snapshot_keeps_the_online_marker_read(
     _stub_noob_hub(monkeypatch, SDXL_UNET_KEYS + ["v_pred", "ztsnr"], seen)
     assert pipeline_prediction_overrides(NOOB_SCHEDULER, str(snap), NOOB, None, True) == VPRED
     assert seen == ["list", "header"]
-    # Offline loads (by snapshot path or repo id) reuse the recorded markers.
     seen.clear()
     _stub_noob_hub(monkeypatch, None, seen)
     assert pipeline_prediction_overrides(NOOB_SCHEDULER, str(snap), NOOB, None, False) == VPRED
@@ -683,14 +664,12 @@ def test_a_recorded_marker_read_is_per_snapshot_commit(hub_cache, monkeypatch):
     assert pipeline_prediction_overrides(NOOB_SCHEDULER, str(snap), NOOB, None, True) == VPRED
     other = snap.parent / ("f" * 40)
     other.mkdir()
-    # Another commit of the repo was never read: its shipped config stands offline.
     assert pipeline_prediction_overrides(NOOB_SCHEDULER, str(other), NOOB, None, False) == {}
-    # A commit is immutable: a later online load of the same snapshot answers from the record, no Hub call.
+    # A commit is immutable, so the same snapshot answers from the record with no Hub call.
     seen = []
     _stub_noob_hub(monkeypatch, SDXL_UNET_KEYS, seen)
     assert pipeline_prediction_overrides(NOOB_SCHEDULER, str(snap), NOOB, None, True) == VPRED
     assert seen == []
-    # A re-release is a new commit: read online, recorded under its own key.
     newer = _staged_snapshot(hub_cache, commit = "e" * 40)
     assert pipeline_prediction_overrides(NOOB_SCHEDULER, str(newer), NOOB, None, True) == {}
     assert seen == ["list", "header"]
@@ -748,14 +727,13 @@ def test_a_refresh_keeps_the_last_verdict_visible(hub_cache, monkeypatch):
         token = None,
         **kw,
     ):
-        # An overlapping request validating while this refresh reads the header.
+        # An overlapping request validates while this refresh reads the header.
         during.append(_name(detect_family_for_pick(NOOB, NOOB_FILE)))
         raise OSError("offline")
 
     monkeypatch.setattr(huggingface_hub.HfApi, "parse_safetensors_file_metadata", parse)
     evidence.prefetch_for_pick(NOOB, NOOB_FILE, None, None)
     assert during == ["sdxl"]
-    # A failed refresh keeps the last good read rather than forgetting it.
     assert _name(detect_family_for_pick(NOOB, NOOB_FILE)) == "sdxl"
 
 
@@ -803,7 +781,7 @@ def test_the_load_hands_the_uncollapsed_token_to_the_marker_probe():
         for n in ast.walk(tree)
         if isinstance(n, ast.FunctionDef) and n.name in ("begin_load", "load_pipeline")
     }
-    # begin_load forwards normalize_token(hf_token) to the worker before collapsing hf_token.
+    # begin_load must normalize_token(hf_token) for the worker before collapsing hf_token.
     begin = methods["begin_load"]
     assigns = [
         a
@@ -814,7 +792,6 @@ def test_the_load_hands_the_uncollapsed_token_to_the_marker_probe():
     assert assigns and isinstance(assigns[0].value, ast.Call)
     assert getattr(assigns[0].value.func, "id", None) == "normalize_token"
     assert any(isinstance(k, ast.keyword) and k.arg == "_hub_token" for k in ast.walk(begin))
-    # load_pipeline accepts it and the marker probe receives it, never the collapsed hf_token.
     load = methods["load_pipeline"]
     assert "_hub_token" in {a.arg for a in load.args.kwonlyargs}
     probe = [
@@ -856,7 +833,7 @@ def test_the_marker_probe_reads_the_snapshot_it_records(hub_cache, monkeypatch):
 
     monkeypatch.setattr(huggingface_hub.HfApi, "list_repo_files", files)
     monkeypatch.setattr(huggingface_hub.HfApi, "parse_safetensors_file_metadata", parse)
-    # No revision pin: both Hub reads still target the staged commit, not the moving HEAD.
+    # With no revision pin, Hub reads must target the staged commit, not the moving HEAD.
     assert pipeline_prediction_overrides(NOOB_SCHEDULER, str(snap), NOOB, None, True) == VPRED
     assert revisions == [SHA, SHA]
 
@@ -886,7 +863,7 @@ def test_concurrent_marker_records_keep_every_entry(hub_cache, monkeypatch):
     calls = []
 
     def slow_replace(src, dst):
-        # The first writer has read the record; hold it until the second writer has had its turn.
+        # Hold the first writer after its read until the second has had its turn.
         if not calls:
             calls.append(1)
             first_read.set()
@@ -991,7 +968,6 @@ def test_a_failed_overlapped_read_is_read_again_inline(hub_cache, monkeypatch):
 
 
 def _statements_with(tree, name):
-    """Every (block, position) whose statement calls `name`, outermost first."""
     import ast
 
     def calls(node):
@@ -1033,8 +1009,7 @@ def test_the_load_starts_the_marker_read_before_the_weights():
 
 
 def test_the_marker_read_overlaps_only_a_staged_snapshot():
-    # A Hub id resolves its revision inside from_pretrained: an early read could take refs/main's older commit while
-    # the load downloads a newer one, so the overlap is gated on the staged, commit-pinned snapshot dir.
+    # An early read of a Hub id could take an older commit than from_pretrained downloads.
     import ast
 
     source = (

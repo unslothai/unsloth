@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Tensor parallel (gloo, 2 CPU ranks) same-layout resume of an AdamW4bit SFT run from its rank files.
-
-The rank file stored the dense float32 export of the 4-bit moments and the same-layout resume quantized them
-again, so the resumed optimizer state differed from the one that was saved (new scales) and every rank file
-held 8 bytes of moments per trainable element. The rank file now keeps the rank's own 4-bit codes: the
-resumed state equals the saved state bit for bit, the next steps match the uninterrupted run exactly, and the
-file shrinks. Dense rank files written before still resume, and so does the portable optimizer.pt fallback."""
+"""Same-layout AdamW4bit resume must keep each rank's 4-bit codes, not requantize dense moments."""
 
 from __future__ import annotations
 
@@ -248,7 +242,7 @@ def test_tp_adamw4bit_same_layout_resume_keeps_packed_moments(tmp_path):
                 "loss_resume": res[f"{kind}_resume"]["loss"],
             }
             print("SUMMARY", rank, kind, json.dumps(summary), flush = True)
-            # Dense rank files and the portable fallback still resume; their moments are requantized (lossy).
+            # Dense rank files and the portable fallback requantize moments, so they are lossy.
             assert max(summary["legacy_diff"] + summary["portable_diff"]) < 1e-3, (
                 rank,
                 kind,
@@ -264,8 +258,7 @@ def test_tp_adamw4bit_same_layout_resume_keeps_packed_moments(tmp_path):
                         summary["resume_diff"],
                     )
                 )
-            # The vocab-parallel head keeps 8-bit moments dense (decoded) in the rank file; the restore
-            # must still reproduce them exactly (a negative block peak used to shrink its scale).
+            # vocab8 keeps dense moments in the rank file; a negative block peak must not shrink their scale.
             if kind != "vocab8" and summary["opt_bytes"] * 4 > summary["trainable_bytes"] * 2:
                 failures.append((rank, kind, "dense moments in rank file", summary["opt_bytes"]))
     assert not failures, failures

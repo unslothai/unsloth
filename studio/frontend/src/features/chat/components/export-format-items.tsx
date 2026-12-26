@@ -15,7 +15,7 @@ export type ExportFormatOption<Key extends string> = {
 
 const JSONL_SUFFIX = " JSONL";
 
-/** Export formats for a menu, with the JSONL variants folded into one "JSONL" submenu where the first one sat. */
+/** JSONL variants fold into one submenu where the first one sat. */
 export function ExportFormatItems<Key extends string>({
   options,
   onSelect,

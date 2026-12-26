@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """AMD ROCm support tests across install pathways (all mocked, no AMD HW)."""
 
 import contextlib
@@ -44,7 +45,7 @@ stack_mod = importlib.util.module_from_spec(_STACK_SPEC)
 sys.modules[_STACK_SPEC.name] = stack_mod
 _STACK_SPEC.loader.exec_module(stack_mod)
 
-# The probe prints its answer behind this marker; mocked stdout must carry it.
+# Mocked probe stdout must carry this marker.
 _MARK = stack_mod._TORCH_PROBE_MARKER
 
 _detect_rocm_version = stack_mod._detect_rocm_version
@@ -67,13 +68,12 @@ def _reset_torch_runtime_probe():
 
 
 def _extract_sh_function_body(source: str, name: str) -> str:
-    """Return a shell function body from `source` by brace matching."""
     needle = f"{name}() {{"
     start = source.find(needle)
-    # Raise rather than return '': an empty body makes callers fail on the wrong subject.
+    # Raise, not return '': an empty body makes callers fail on the wrong subject.
     assert start >= 0, f"install.sh defines no {name}()"
     depth = 0
-    i = start + len(needle) - 1  # land on the opening brace
+    i = start + len(needle) - 1
     n = len(source)
     while i < n:
         ch = source[i]
@@ -88,7 +88,7 @@ def _extract_sh_function_body(source: str, name: str) -> str:
 
 
 def _gpu_record_helpers(source: str) -> str:
-    """A missing helper fails silently: || true swallows the error and the assertion sees no GPUs."""
+    """A missing helper fails silently: || true swallows the error and no GPUs are seen."""
     return "\n".join(
         _extract_sh_function_body(source, name)
         for name in (
@@ -107,7 +107,7 @@ def _gpu_record_helpers(source: str) -> str:
 
 
 def _visibility_mask_names(source: str) -> tuple[str, ...]:
-    """Reads the mask list from install.sh so tests clear every mask production honours, not the host's."""
+    """Read from install.sh so tests clear every mask it honours, not the host's."""
     match = re.search(r'^\s*_vis_masks="([^"]+)"', source, re.M)
     assert match, "could not find _vis_masks in install.sh -- did the gfx block move?"
     names = tuple(match.group(1).split())
@@ -209,7 +209,7 @@ _needs_exec_stub = pytest.mark.skipif(os.name == "nt", reason = "shell stubs nee
 
 
 def _run_bash_script(shell: str, script: str, **kwargs) -> subprocess.CompletedProcess:
-    # From a file, not -c: Git Bash's argv globbing truncates a quoted -c argument at 8K chars.
+    # Run from a file: Git Bash's argv globbing truncates a quoted -c argument at 8K chars.
     fd, path = tempfile.mkstemp(suffix = ".sh")
     try:
         with os.fdopen(fd, "w", encoding = "utf-8", newline = "\n") as f:
@@ -262,7 +262,6 @@ def _host(platform: dict, gpu: dict, **overrides) -> HostInfo:
 
 
 def nvidia_host(**overrides) -> HostInfo:
-    """NVIDIA Linux x86_64 host."""
     gpu = dict(
         nvidia_smi = "/usr/bin/nvidia-smi",
         driver_cuda_version = (12, 6),
@@ -274,27 +273,22 @@ def nvidia_host(**overrides) -> HostInfo:
 
 
 def rocm_host(**overrides) -> HostInfo:
-    """AMD ROCm Linux x86_64 host (no NVIDIA)."""
     return _host(_LINUX_X64, dict(has_rocm = True), **overrides)
 
 
 def cpu_host(**overrides) -> HostInfo:
-    """CPU-only Linux x86_64 host."""
     return _host(_LINUX_X64, {}, **overrides)
 
 
 def macos_host(**overrides) -> HostInfo:
-    """macOS arm64 host."""
     return _host(_MACOS_ARM64, {}, **overrides)
 
 
 def windows_host(**overrides) -> HostInfo:
-    """Windows x86_64 host."""
     return _host(_WINDOWS_X64, {}, **overrides)
 
 
 def windows_rocm_host(**overrides) -> HostInfo:
-    """Windows x86_64 host with ROCm."""
     return _host(_WINDOWS_X64, dict(has_rocm = True), **overrides)
 
 
@@ -312,13 +306,10 @@ UPSTREAM_ASSETS = {
 
 
 class TestResolveUpstreamAssetChoice:
-    """Verify that the asset selection logic picks the right binary for each platform."""
-
-    # Plain routing cases live in test_selection_logic.py; this keeps ROCm/NVIDIA precedence.
+    # Plain routing cases live in test_selection_logic.py.
 
     @patch.object(prebuilt_mod, "github_release_assets", return_value = UPSTREAM_ASSETS)
     def test_nvidia_linux_gets_cpu_asset(self, mock_assets):
-        """NVIDIA host should NOT hit the ROCm path -- gets CPU asset (CUDA handled elsewhere)."""
         host = nvidia_host()
         choice = resolve_upstream_asset_choice(host, LLAMA_TAG)
         assert choice.install_kind == "linux-cpu"
@@ -327,7 +318,6 @@ class TestResolveUpstreamAssetChoice:
 
     @patch.object(prebuilt_mod, "github_release_assets", return_value = UPSTREAM_ASSETS)
     def test_rocm_linux_gets_rocm_prebuilt(self, mock_assets):
-        """AMD ROCm Linux host should get the ROCm prebuilt."""
         host = rocm_host()
         choice = resolve_upstream_asset_choice(host, LLAMA_TAG)
         assert choice.install_kind == "linux-rocm"
@@ -335,7 +325,6 @@ class TestResolveUpstreamAssetChoice:
 
     @patch.object(prebuilt_mod, "github_release_assets", return_value = UPSTREAM_ASSETS)
     def test_windows_rocm_gets_hip_asset(self, mock_assets):
-        """Windows ROCm host should get Windows HIP asset."""
         host = windows_rocm_host()
         choice = resolve_upstream_asset_choice(host, LLAMA_TAG)
         assert choice.install_kind == "windows-hip"
@@ -343,7 +332,6 @@ class TestResolveUpstreamAssetChoice:
 
     @patch.object(prebuilt_mod, "github_release_assets", return_value = UPSTREAM_ASSETS)
     def test_mixed_nvidia_rocm_prefers_nvidia(self, mock_assets):
-        """Host with both NVIDIA and ROCm should use NVIDIA (CPU path here, CUDA elsewhere)."""
         host = nvidia_host(has_rocm = True)
         choice = resolve_upstream_asset_choice(host, LLAMA_TAG)
         assert choice.install_kind == "linux-cpu"
@@ -351,7 +339,6 @@ class TestResolveUpstreamAssetChoice:
 
     @patch.object(prebuilt_mod, "github_release_assets")
     def test_rocm_linux_no_prebuilt_falls_back(self, mock_assets):
-        """AMD ROCm host should fall back to source build when no ROCm prebuilt exists."""
         assets_without_rocm = {k: v for k, v in UPSTREAM_ASSETS.items() if "rocm" not in k}
         mock_assets.return_value = assets_without_rocm
         host = rocm_host()
@@ -360,7 +347,6 @@ class TestResolveUpstreamAssetChoice:
 
     @patch.object(prebuilt_mod, "github_release_assets")
     def test_windows_rocm_no_hip_falls_to_cpu(self, mock_assets):
-        """Windows+ROCm with HIP prebuilt missing should fall through to CPU."""
         assets_no_hip = {k: v for k, v in UPSTREAM_ASSETS.items() if "hip" not in k}
         mock_assets.return_value = assets_no_hip
         host = windows_rocm_host()
@@ -369,22 +355,18 @@ class TestResolveUpstreamAssetChoice:
 
     @patch.object(prebuilt_mod, "github_release_assets", return_value = UPSTREAM_ASSETS)
     def test_macos_rocm_impossible_has_rocm_false(self, mock_assets):
-        """macOS host should never have has_rocm=True in practice; verify it gets macOS asset."""
         host = macos_host(has_rocm = True)
         choice = resolve_upstream_asset_choice(host, LLAMA_TAG)
         assert choice.install_kind == "macos-arm64"
 
     @patch.object(prebuilt_mod, "github_release_assets", return_value = UPSTREAM_ASSETS)
     def test_linux_aarch64_rocm_gets_prebuilt_fallback(self, mock_assets):
-        """Linux aarch64 with ROCm -- no x86_64 match, should raise PrebuiltFallback."""
         host = rocm_host(machine = "aarch64", is_x86_64 = False, is_arm64 = True)
         with pytest.raises(PrebuiltFallback):
             resolve_upstream_asset_choice(host, LLAMA_TAG)
 
 
 class TestRuntimePatterns:
-    """Verify runtime file patterns for all install kinds."""
-
     def test_linux_cpu_patterns(self):
         choice = AssetChoice(
             repo = "", tag = "", name = "", url = "", source_label = "", install_kind = "linux-cpu"
@@ -392,8 +374,7 @@ class TestRuntimePatterns:
         patterns = runtime_patterns_for_choice(choice)
         assert "llama-server" in patterns
         assert "llama-quantize" in patterns
-        # lib*.so* covers libllama/libggml/libmtmd plus the libllama-*-impl.so
-        # Split from ggml-org/llama.cpp #23462 (between b9279 and b9283).
+        # lib*.so* must cover the libllama-*-impl.so split from ggml-org/llama.cpp #23462.
         assert "lib*.so*" in patterns
 
     def test_linux_cuda_patterns(self):
@@ -438,7 +419,6 @@ class TestRuntimePatterns:
         assert "lib*.dylib" in patterns
 
     def test_diffusion_visual_server_kept(self):
-        # The DiffusionGemma visual server must survive the prune.
         for kind, name in (
             ("linux-cuda", "llama-diffusion-gemma-visual-server"),
             ("macos-arm64", "llama-diffusion-gemma-visual-server"),
@@ -458,8 +438,6 @@ class TestRuntimePatterns:
 
 
 class TestHostInfoRocm:
-    """Verify has_rocm field does not affect other HostInfo behavior."""
-
     def test_has_rocm_default_false(self):
         host = HostInfo(
             system = "Linux",
@@ -488,33 +466,25 @@ class TestHostInfoRocm:
         assert host.has_usable_nvidia is True
 
     def test_detect_host_has_rocm_detection_logic(self):
-        """detect_host() should have ROCm GPU detection logic."""
         import inspect
-
         source = inspect.getsource(prebuilt_mod.detect_host)
         assert "rocminfo" in source or "amd-smi" in source
 
     def test_detect_host_windows_rocm_detection(self):
-        """detect_host() source should have Windows-specific ROCm GPU detection."""
         import inspect
-
         source = inspect.getsource(prebuilt_mod.detect_host)
         assert "hipinfo" in source or "amd-smi" in source
 
 
 class TestDetectRocmVersion:
-    """Verify ROCm version detection from various sources."""
-
     def test_no_rocm_returns_none(self, tmp_path):
-        """No ROCm installed should return None."""
         with patch.dict(os.environ, {"ROCM_PATH": str(tmp_path / "nonexistent")}):
             with patch("shutil.which", return_value = None):
                 result = _detect_rocm_version()
                 assert result is None
 
-    # which() is patched to None: the detector reads every source, including a real ROCm install.
+    # which() is patched to None so a real ROCm install is not detected.
     def test_version_from_file(self, tmp_path):
-        """Reads version from /opt/rocm/.info/version."""
         info_dir = tmp_path / ".info"
         info_dir.mkdir()
         (info_dir / "version").write_text("7.1.0-12345\n")
@@ -524,7 +494,6 @@ class TestDetectRocmVersion:
                 assert result == (7, 1)
 
     def test_version_62(self, tmp_path):
-        """Reads ROCm 6.2 version."""
         info_dir = tmp_path / ".info"
         info_dir.mkdir()
         (info_dir / "version").write_text("6.2.0\n")
@@ -534,7 +503,6 @@ class TestDetectRocmVersion:
                 assert result == (6, 2)
 
     def test_hipconfig_fallback(self, tmp_path):
-        """Falls back to hipconfig --version when file not found."""
         with patch.dict(os.environ, {"ROCM_PATH": str(tmp_path / "nonexistent")}):
             mock_result = MagicMock()
             mock_result.returncode = 0
@@ -546,8 +514,7 @@ class TestDetectRocmVersion:
 
     @_needs_exec_stub
     def test_dpkg_fallback_without_hipconfig(self, tmp_path):
-        """dpkg rocm-core fallback works when amd-smi and hipconfig are absent
-        (regression: a shadowing local re import raised UnboundLocalError)."""
+        """Regression: a shadowing local re import raised UnboundLocalError."""
         dpkg = tmp_path / "dpkg-query"
         _write_dpkg_query_stub(str(dpkg), "1:6.3.0-1")
 
@@ -559,7 +526,6 @@ class TestDetectRocmVersion:
                 assert _detect_rocm_version() == (6, 3)
 
     def test_empty_version_file(self, tmp_path):
-        """Empty version file should return None."""
         info_dir = tmp_path / ".info"
         info_dir.mkdir()
         (info_dir / "version").write_text("")
@@ -569,7 +535,6 @@ class TestDetectRocmVersion:
                 assert result is None
 
     def test_multiple_version_sources_highest_wins(self, tmp_path):
-        """When ROCm version sources disagree, the highest valid version wins."""
         info_dir = tmp_path / ".info"
         info_dir.mkdir()
         (info_dir / "version").write_text("5.7.0\n")
@@ -588,7 +553,6 @@ class TestDetectRocmVersion:
 
     @_needs_exec_stub
     def test_removed_dpkg_rocm_core_is_ignored(self, tmp_path):
-        """Removed-but-not-purged rocm-core must not report a stale version."""
         dpkg = tmp_path / "dpkg-query"
         _write_dpkg_query_stub(
             str(dpkg),
@@ -608,7 +572,6 @@ class TestDetectRocmVersion:
 
     @_needs_exec_stub
     def test_debian_split_runtime_uses_installed_hsa_runtime(self, tmp_path):
-        """Debian can ship hipconfig 5.7 beside HSA 6.1 with no rocm-core."""
         hipconfig = tmp_path / "hipconfig"
         hipconfig.write_text("#!/bin/sh\necho '5.7.31921-0'\n", encoding = "utf-8")
         hipconfig.chmod(0o755)
@@ -635,8 +598,7 @@ class TestDetectRocmVersion:
 
     @_needs_exec_stub
     def test_installed_rocm_core_outranks_the_distro_hsa_package(self, tmp_path):
-        """rocm-core wins over libhsa-runtime64-1 even when the HSA reading is HIGHER.
-        HSA is emitted first, so taking the highest reading or the first line fails this."""
+        """HSA is emitted first and reads higher, so first-line or highest-wins picking fails here."""
         dpkg = tmp_path / "dpkg-query"
         _write_dpkg_query_stub(
             str(dpkg),
@@ -656,7 +618,6 @@ class TestDetectRocmVersion:
 
     @_needs_exec_stub
     def test_distro_hsa_package_does_not_manufacture_a_disagreement(self, capsys, tmp_path):
-        """The real Ubuntu shape must resolve quietly, not warn on every install."""
         dpkg = tmp_path / "dpkg-query"
         _write_dpkg_query_stub(
             str(dpkg),
@@ -677,7 +638,6 @@ class TestDetectRocmVersion:
 
     @_needs_exec_stub
     def test_removed_dpkg_hsa_runtime_is_ignored(self, tmp_path):
-        """Removed-but-not-purged HSA runtime must not report a stale version."""
         dpkg = tmp_path / "dpkg-query"
         _write_dpkg_query_stub(
             str(dpkg),
@@ -693,7 +653,6 @@ class TestDetectRocmVersion:
                 assert _detect_rocm_version() is None
 
     def test_disagreeing_sources_emit_one_warning(self, tmp_path, capsys):
-        """A real disagreement warns once and names the highest selected version."""
         info_dir = tmp_path / ".info"
         info_dir.mkdir()
         (info_dir / "version").write_text("5.7.0\n", encoding = "utf-8")
@@ -736,7 +695,6 @@ class TestDetectRocmVersion:
                     assert _detect_rocm_version() == (7, 15)
 
     def test_agreeing_sources_emit_no_disagreement_warning(self, tmp_path, capsys):
-        """Multiple valid sources that agree stay quiet."""
         info_dir = tmp_path / ".info"
         info_dir.mkdir()
         (info_dir / "version").write_text("6.1.0\n", encoding = "utf-8")
@@ -777,7 +735,6 @@ class TestDetectRocmVersion:
         assert capsys.readouterr().err.count("ROCm version sources disagree") == 1
 
     def test_memo_reset_reprobes(self, tmp_path):
-        """The invalidator must actually clear the memo, or the autouse fixture is a no-op."""
         info_dir = tmp_path / ".info"
         info_dir.mkdir()
         (info_dir / "version").write_text("6.1.0\n", encoding = "utf-8")
@@ -790,7 +747,6 @@ class TestDetectRocmVersion:
                 assert _detect_rocm_version() == (7, 0)
 
     def test_hipconfig_multiline_output(self, tmp_path):
-        """hipconfig with multi-line output -- should use first line."""
         with patch.dict(os.environ, {"ROCM_PATH": str(tmp_path / "nonexistent")}):
             mock_result = MagicMock()
             mock_result.returncode = 0
@@ -801,7 +757,6 @@ class TestDetectRocmVersion:
                     assert result == (6, 3)
 
     def test_hipconfig_timeout(self, tmp_path):
-        """hipconfig that times out should return None."""
         with patch.dict(os.environ, {"ROCM_PATH": str(tmp_path / "nonexistent")}):
             with patch("shutil.which", return_value = "/usr/bin/hipconfig"):
                 with patch(
@@ -813,7 +768,7 @@ class TestDetectRocmVersion:
 
 
 def _named_arch_only():
-    """Drops product-name inference, so tests see only UNSLOTH_ROCM_GFX_ARCH, never the runner's board."""
+    """Drops product-name inference, so tests never see the runner's board."""
     return (os.environ.get("UNSLOTH_ROCM_GFX_ARCH") or "").strip().lower() or None
 
 
@@ -827,8 +782,7 @@ def run_ensure_rocm_torch(
     return_result = False,
     **stubs,
 ):
-    """Runs _ensure_rocm_torch() on a mocked host; an empty probe means CPU torch, with no marker
-    printed."""
+    """An empty probe means CPU torch, with no marker printed."""
     pip = MagicMock()
     pip_try = MagicMock(return_value = True)
     result = MagicMock(returncode = 0, stdout = (_MARK + probe + "\n") if probe else "\n")
@@ -855,11 +809,9 @@ def run_ensure_rocm_torch(
 
 
 class TestEnsureRocmTorch:
-    """Verify ROCm torch reinstall logic."""
-
     @pytest.fixture(autouse = True)
     def _isolate_host(self, monkeypatch):
-        """Hides KFD, ambient GPU masks, cpuinfo inference: no case inherits the host GPU."""
+        """No case may inherit the host GPU."""
         for _mask in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
             monkeypatch.delenv(_mask, raising = False)
         with (
@@ -873,8 +825,7 @@ class TestEnsureRocmTorch:
     @patch.object(stack_mod, "_has_usable_nvidia_gpu", return_value = False)
     @patch.object(stack_mod, "_infer_linux_amd_gfx_arch", return_value = None)
     def test_no_rocm_skips(self, mock_infer, mock_nvidia, mock_pip):
-        """No ROCm toolchain should skip entirely."""
-        # Pin to None so a real AMD host's WMI fallback cannot defeat the premise.
+        # Pinned so a real AMD host's WMI fallback cannot defeat the premise.
         with patch.object(stack_mod, "_detect_windows_gfx_arch", return_value = None):
             with patch("os.path.isdir", return_value = False):
                 with patch("shutil.which", return_value = None):
@@ -894,7 +845,6 @@ class TestEnsureRocmTorch:
         assert "torch>=2.11.0,<2.12.0" in torch_call
 
     def test_inferred_gfx_not_overwritten_when_rocm_userland_readable(self):
-        """Readable ROCm userland without /dev/kfd must not overwrite inferred per-arch gfx wheels."""
         mock_pip, _ = run_ensure_rocm_torch(
             "2.10.0+cpu||",
             _has_rocm_gpu = False,
@@ -909,7 +859,6 @@ class TestEnsureRocmTorch:
         assert "download.pytorch.org" not in torch_call
 
     def test_inference_yields_to_runtime_visible_gpu(self):
-        """A runtime-visible GPU suppresses cpuinfo inference; the visible arch decides."""
         mock_pip, mock_pip_try = run_ensure_rocm_torch(
             "2.10.0+cpu||",
             _has_rocm_gpu = True,
@@ -922,8 +871,6 @@ class TestEnsureRocmTorch:
         assert "rocm7.1" in all_calls, all_calls
 
     def test_gfx_override_installs_despite_visible_rocm(self):
-        """An explicit UNSLOTH_ROCM_GFX_ARCH skips the no-visible-ROCm gate, so the named arch still
-        installs."""
         mock_pip, _ = run_ensure_rocm_torch(
             "2.10.0+cpu||",
             env = {"UNSLOTH_ROCM_GFX_ARCH": "gfx1151"},
@@ -937,7 +884,6 @@ class TestEnsureRocmTorch:
         assert "download.pytorch.org" not in torch_call
 
     def test_cuda_torch_on_amd_host_reinstalls(self):
-        """CUDA-only torch must reinstall ROCm on AMD; has_hip_torch keys off empty HIP marker."""
         mock_pip, _ = run_ensure_rocm_torch(
             "2.10.0+cu126||", _has_rocm_gpu = True, _detect_rocm_version = (7, 1)
         )
@@ -950,8 +896,6 @@ class TestEnsureRocmTorch:
         gfx = "gfx1200",
         dists = (),
     ):
-        """Run the Windows ROCm repair with an already-ROCm torch on disk. Returns the
-        pip_install_try mock so callers can assert on the reinstall."""
         probe = MagicMock(returncode = 0, stdout = _MARK + "2.10.0+rocm7.1|7.1|\n")
         pip_try = MagicMock(return_value = True)
         from importlib.metadata import PackageNotFoundError
@@ -993,14 +937,13 @@ class TestEnsureRocmTorch:
         return pip_try
 
     def test_wheel_family_change_forces_a_reinstall(self):
-        # torch.version.hip only says 'ROCm', so after the #7776 repick the wrong family stayed forever.
+        # torch.version.hip only says 'ROCm', so it cannot tell wheel families apart (#7776).
         pip_try = self._windows_repair("gfx103x-all")
         assert pip_try.call_count == 1
         assert "torch[device-gfx1200]" in str(pip_try.call_args)
         assert "whl-multi-arch" in str(pip_try.call_args)
 
     def test_matching_wheel_family_is_left_alone(self):
-        # Negative control: the right family must not be re-downloaded on every update.
         assert self._windows_repair("gfx103x-all", gfx = "gfx1033").call_count == 0
 
     def test_unknown_wheel_family_is_left_alone(self):
@@ -1034,7 +977,6 @@ class TestEnsureRocmTorch:
         return out
 
     def test_installed_wheel_family_reads_the_rocm_metapackage(self):
-        # AMD's torch requires rocm[libraries], naming the arch runtime: `rocm` meta is authoritative.
         reqs = [
             "rocm-sdk-core==7.13.0",
             'rocm-sdk-libraries-gfx120X-all==7.13.0; extra == "libraries"',
@@ -1043,7 +985,7 @@ class TestEnsureRocmTorch:
             assert stack_mod._installed_rocm_wheel_family() == "gfx120x-all"
 
     def test_orphaned_runtime_does_not_masquerade_as_the_active_family(self):
-        # pip never uninstalls the old rocm-sdk-libraries-<family>, so first-found reports the orphan.
+        # pip never uninstalls the old rocm-sdk-libraries-<family>, so orphans stay on disk.
         reqs = ['rocm-sdk-libraries-gfx120X-all==7.13.0; extra == "libraries"']
         dists = self._dists("rocm_sdk_libraries_gfx103X-all", "rocm_sdk_libraries_gfx120X-all")
         with patch("importlib.metadata.requires", return_value = reqs):
@@ -1051,7 +993,6 @@ class TestEnsureRocmTorch:
                 assert stack_mod._installed_rocm_wheel_family() == "gfx120x-all"
 
     def test_two_runtimes_without_a_metapackage_are_unknowable(self):
-        # No `rocm` to arbitrate between two runtimes on disk, so leave the install alone.
         dists = self._dists("rocm_sdk_libraries_gfx103X-all", "rocm_sdk_libraries_gfx120X-all")
         with patch("importlib.metadata.requires", return_value = None):
             with patch("importlib.metadata.distributions", return_value = dists):
@@ -1067,7 +1008,6 @@ class TestEnsureRocmTorch:
                 assert stack_mod._installed_rocm_wheel_family() is None
 
     def test_switched_host_does_not_reinstall_on_every_update(self):
-        # A venv migrated to multi-arch packs keeps orphaned family runtimes; do nothing.
         dists = self._dists(
             "rocm_sdk_libraries_gfx103X-all",
             "rocm_sdk_libraries_gfx120X-all",
@@ -1082,7 +1022,6 @@ class TestEnsureRocmTorch:
         assert "torchvision[device-gfx1200]" in str(pip_try.call_args)
 
     def test_torch_already_has_hip_skips(self):
-        """If torch already has HIP, should skip ROCm reinstall."""
         mock_pip, _ = run_ensure_rocm_torch(
             "2.10.0+rocm7.1|7.1.12345|",
             _has_rocm_gpu = True,
@@ -1091,9 +1030,6 @@ class TestEnsureRocmTorch:
         mock_pip.assert_not_called()
 
     def test_cpu_torch_probe_line_not_read_as_hip(self):
-        """A CPU build's probe line ("|2.10.0+cpu") must not read as HIP: the version
-        after the "|" separator is data, not a HIP marker, so has_hip_torch stays False
-        and the reinstall fires."""
         mock_pip, _ = run_ensure_rocm_torch(
             "2.10.0+cpu||", _has_rocm_gpu = True, _detect_rocm_version = (7, 1)
         )
@@ -1101,7 +1037,6 @@ class TestEnsureRocmTorch:
         assert "rocm7.1" in str(mock_pip.call_args_list[0])
 
     def test_cpu_torch_gets_rocm_reinstall(self):
-        """CPU-only torch on ROCm host should trigger reinstall."""
         mock_pip, mock_pip_try = run_ensure_rocm_torch(
             _has_rocm_gpu = True, _detect_rocm_version = (7, 1)
         )
@@ -1112,7 +1047,7 @@ class TestEnsureRocmTorch:
         assert mock_pip_try.call_args.kwargs["force_pip"] is True
 
     def test_rocm_63_selects_correct_tag(self):
-        """Generic ROCm 6.3 uses the bnb-compatible floor, which needs the arch declared as non-gfx906."""
+        """The bnb-compatible floor needs the arch declared as non-gfx906."""
         mock_pip, _ = run_ensure_rocm_torch(
             _has_rocm_gpu = True,
             _detect_rocm_version = (6, 3),
@@ -1123,7 +1058,6 @@ class TestEnsureRocmTorch:
         assert "rocm6.4" in str(torch_call)
 
     def test_query_pytorch_mirror_skips_the_generic_rocm_pin(self, monkeypatch):
-        """A synthesized rocm leaf after ?token= is neither usable nor a fallback license."""
         monkeypatch.delenv("UNSLOTH_TORCH_INDEX_URL", raising = False)
         monkeypatch.delenv("UNSLOTH_TORCH_INDEX_FAMILY", raising = False)
         attrs = {"_TORCH_BACKEND": "", "_PYTORCH_WHL_BASE": "https://mirror.example/whl?token=abc"}
@@ -1143,7 +1077,6 @@ class TestEnsureRocmTorch:
         assert repair_ok is False
 
     def test_old_rocm_skips(self):
-        """ROCm version too old (below 6.0) should skip."""
         mock_pip, _ = run_ensure_rocm_torch(_has_rocm_gpu = True, _detect_rocm_version = (5, 0))
         mock_pip.assert_not_called()
 
@@ -1169,7 +1102,6 @@ class TestEnsureRocmTorch:
         mock_machine,
         capsys,
     ):
-        """ROCm detected but version unreadable should print warning and skip."""
         with patch("os.path.isdir", return_value = True):
             _ensure_rocm_torch()
         mock_pip.assert_not_called()
@@ -1177,13 +1109,11 @@ class TestEnsureRocmTorch:
         assert "unreadable" in captured.out
 
     def test_rocm_72_selects_72_tag(self):
-        """ROCm 7.2 should select rocm7.2 tag (now in mapping with torch 2.11.0)."""
         mock_pip, _ = run_ensure_rocm_torch(_has_rocm_gpu = True, _detect_rocm_version = (7, 2))
         torch_call = mock_pip.call_args_list[0]
         assert "rocm7.2" in str(torch_call)
 
     def test_rocm_714_strix_routes_to_amd_arch_index(self):
-        """ROCm 7.14 caps to rocm7.2 on pytorch.org; Strix must use AMD gfx index."""
         mock_pip, _ = run_ensure_rocm_torch(
             "2.11.0+rocm7.2|7.14.60850|",
             _has_rocm_gpu = True,
@@ -1255,7 +1185,7 @@ class TestEnsureRocmTorch:
         assert "gfx1151" not in calls
         assert "selects another runtime target (gfx1100)" in buf.getvalue()
 
-    # _already_on_amd_arch_leaf reads this interpreter's metadata, so mock it like the hardware.
+    # _already_on_amd_arch_leaf reads this interpreter's metadata, so mock it.
     @patch.object(stack_mod, "_installed_rocm_wheel_family", lambda: None)
     @patch.object(stack_mod, "_torch_requires_rocm_sdk", lambda: False)
     @patch.object(stack_mod, "IS_MACOS", False)
@@ -1272,7 +1202,6 @@ class TestEnsureRocmTorch:
     def test_mask_naming_the_strix_device_still_reroutes(
         self, mock_gfx, mock_ver, mock_gpu, mock_nvidia, mock_pip, mock_pip_try, mock_machine
     ):
-        # Negative control: device 2 really is the Strix, so the reroute must still fire.
         mock_probe = MagicMock()
         mock_probe.returncode = 0
         mock_probe.stdout = _MARK + "2.11.0+rocm7.2|7.14.60850|\n"
@@ -1330,7 +1259,7 @@ Agent 4
         assert self._probe_gfx(self._ROCMINFO, True) == ["gfx1100", "gfx1151"]
 
     def test_gfx_probe_falls_back_for_flat_output(self):
-        # amd-smi and test stubs emit no agent headers; those must still work.
+        # amd-smi and test stubs emit no agent headers.
         flat = "Name: gfx1100\nName: gfx1100\nName: gfx1151\n"
         assert self._probe_gfx(flat, False) == ["gfx1100", "gfx1151"]
         assert self._probe_gfx(flat, True) == ["gfx1100", "gfx1151"]
@@ -1358,7 +1287,6 @@ GPU: 2
                     return stack_mod._detect_amd_gfx_codes(dedup = dedup)
 
     def test_gfx_probe_splits_amd_smi_gpu_headers(self):
-        """amd-smi heads each device with "GPU: N", so duplicate arches stay separate."""
         assert self._probe_gfx_amd_smi(self._AMD_SMI_ASIC, False) == [
             "gfx1100",
             "gfx1100",
@@ -1367,7 +1295,6 @@ GPU: 2
         assert self._probe_gfx_amd_smi(self._AMD_SMI_ASIC, True) == ["gfx1100", "gfx1200"]
 
     def test_gfx_probe_splits_amd_smi_bracket_headers(self):
-        """The "GPU[N] : gfx" one-line form keeps its token on the header line."""
         bracket = "GPU[0]  : gfx1100\nGPU[1]  : gfx1100\nGPU[2]  : gfx1200\n"
         assert self._probe_gfx_amd_smi(bracket, False) == ["gfx1100", "gfx1100", "gfx1200"]
 
@@ -1399,7 +1326,6 @@ GPU: 2
     def test_explicit_gfx_index_honored_and_skips_strix_reroute(
         self, mock_ver, mock_gpu, mock_nvidia, mock_pip, mock_pip_try, mock_machine
     ):
-        """gfx pin kept verbatim (torch 2.11), no Strix reroute; gfx probe may run (bnb skip)."""
         mock_probe = MagicMock()
         mock_probe.returncode = 0
         mock_probe.stdout = "\n"  # cpu torch -> reinstall
@@ -1418,43 +1344,37 @@ GPU: 2
     # The pin is compared against THIS interpreter's `rocm` meta-package first, so stub it.
     @patch.object(stack_mod, "_installed_rocm_wheel_family", lambda: None)
     def test_rocm_pin_family_mismatch_helper(self):
-        """_rocm_pin_family_mismatch: exact rocm compare, else the 2.11 line."""
         f = stack_mod._rocm_pin_family_mismatch
         base = "https://download.pytorch.org/whl"
         amd = "https://repo.amd.com/rocm/whl"
         assert f(f"{base}/rocm7.2", "2.11.0+rocm7.2") is False
         assert f(f"{base}/rocm7.2", "2.10.0+rocm6.4") is True
         assert f(f"{base}/rocm6.4", "2.10.0+rocm6.4") is False
-        # A +rocm7.2 wheel whose release drifted off 2.11 shares the tag but violates the spec.
         assert f(f"{base}/rocm7.2", "2.12.0+rocm7.2") is True
         assert f(f"{base}/rocm7.2", "2.13.0+rocm7.2") is True
-        assert f(f"{base}/rocm7.2", "2.11.5+rocm7.2") is False  # patch on 2.11 is in-spec
+        assert f(f"{base}/rocm7.2", "2.11.5+rocm7.2") is False
         # An unknown newer rocm is not floored to 2.11.
         assert f(f"{base}/rocm8.0", "2.12.0+rocm8.0") is False
         assert f(f"{amd}/gfx1151", "2.10.0+rocm6.4") is True
         assert f(f"{amd}/gfx1151", "2.11.0+rocm7.13.0") is False
-        # A CPU/CUDA build never satisfies a ROCm pin.
         assert f(f"{base}/rocm7.2", "2.10.0") is True
         assert f(f"{base}/rocm7.2", "2.11.0") is True
         assert f(f"{base}/rocm6.4", "2.10.0") is True
         # A 2.11 gfx pin wants AMD's three-part per-arch wheel, not the generic two-part one.
         assert f(f"{amd}/gfx1151", "2.11.0+rocm7.2") is True
         assert f(f"{amd}/gfx120X-all", "2.11.0+rocm7.2") is True
-        # No reinstall loop once the correct gfx wheel is present.
         assert f(f"{amd}/gfx120X-all", "2.11.0+rocm7.13.0") is False
         assert f(f"{amd}/gfx1150", "2.11.0+rocm7.13.0") is False
-        # Non-2.11 gfx pins track the default <2.11 spec.
         assert f(f"{amd}/gfx90a", "2.10.0+rocm6.3") is False
         assert f(f"{amd}/gfx908", "2.10.0+rocm7.0") is False
         assert f(f"{amd}/gfx90a", "2.11.0+rocm7.2") is True
-        # gfx103X-all / gfx110X-all are floored: a 2.10 per-arch build IS a mismatch.
+        # gfx103X-all and gfx110X-all are floored at torch 2.11.
         assert f(f"{amd}/gfx103X-all", "2.10.0+rocm7.13.0") is True
         assert f(f"{amd}/gfx110X-all", "2.10.0+rocm6.4") is True
         assert f(f"{amd}/gfx103X-all", "2.11.0+rocm7.13.0") is False
         assert f(f"{amd}/gfx110X-all", "2.11.0+rocm7.13.0") is False
         assert f(f"{amd}/gfx908", "2.10.0") is True
         assert f(f"{amd}/gfx90a", "2.10.0") is True
-        # Major-only rocm pin: rocm6.x mismatches, any rocm7.x satisfies, untagged never, bare +rocm ok.
         assert f(f"{base}/rocm7", "2.10.0+rocm6.4") is True
         assert f(f"{base}/rocm7", "2.11.0+rocm7.2") is False
         assert f(f"{base}/rocm7", "2.11.0+rocm7.13.0") is False
@@ -1472,7 +1392,6 @@ GPU: 2
     def test_rocm_pin_mismatch_over_installed_rocm_reinstalls(
         self, mock_ver, mock_gpu, mock_nvidia, mock_pip, mock_pip_try, mock_machine
     ):
-        """A rocm7.2 pin over installed older +rocm6.4 must reinstall despite has_hip_torch."""
         mock_probe = MagicMock()
         mock_probe.returncode = 0
         mock_probe.stdout = _MARK + "2.10.0+rocm6.4|6.4.12345|\n"
@@ -1497,7 +1416,6 @@ GPU: 2
     def test_gfx_pin_over_installed_pre211_rocm_reinstalls(
         self, mock_ver, mock_gpu, mock_nvidia, mock_pip, mock_pip_try, mock_machine
     ):
-        """gfx pin over installed pre-2.11 +rocm6.4 reinstalls; the probe never alters the pin."""
         mock_probe = MagicMock()
         mock_probe.returncode = 0
         mock_probe.stdout = _MARK + "2.10.0+rocm6.4|6.4.12345|\n"
@@ -1521,7 +1439,6 @@ GPU: 2
     def test_rocm_pin_matches_installed_no_torch_reinstall(
         self, mock_ver, mock_gpu, mock_nvidia, mock_pip, mock_pip_try
     ):
-        """A rocm7.2 pin over a matching +rocm7.2 build must not reinstall torch."""
         mock_probe = MagicMock()
         mock_probe.returncode = 0
         mock_probe.stdout = _MARK + "2.11.0+rocm7.2|7.2.12345|\n"
@@ -1554,7 +1471,6 @@ GPU: 2
     def test_non211_gfx_pin_over_210_rocm_no_reinstall(
         self, mock_ver, mock_gpu, mock_nvidia, mock_pip, mock_pip_try
     ):
-        """Non-2.11 gfx90a pin over correct 2.10+rocm: not stale (else reinstalls each update)."""
         mock_probe = MagicMock()
         mock_probe.returncode = 0
         mock_probe.stdout = _MARK + "2.10.0+rocm6.4|6.4.12345|\n"
@@ -1579,7 +1495,6 @@ GPU: 2
     def test_gfx_pin_over_generic_rocm211_reinstalls(
         self, mock_ver, mock_gpu, mock_nvidia, mock_pip, mock_pip_try, mock_machine
     ):
-        """gfx1151 pin over generic two-part +rocm7.2 2.11 wheel reinstalls the per-arch wheel."""
         mock_probe = MagicMock()
         mock_probe.returncode = 0
         mock_probe.stdout = _MARK + "2.11.0+rocm7.2|7.2.12345|\n"
@@ -1596,16 +1511,13 @@ GPU: 2
         assert "torch>=2.11.0,<2.12.0" in torch_call
 
     def test_radeon_url_not_classified_as_pip_rocm_family(self):
-        """A repo.radeon.com find-links dir (leaf rocm-rel-7.2.1) starts with "rocm" but is
-        NOT a pip --index-url ROCm family: it must route to the verbatim path, not a
-        --index-url reinstall that fails against a find-links listing."""
+        """A repo.radeon.com find-links leaf starts with "rocm" but is not a pip index family."""
         leaf_f = stack_mod._is_pip_rocm_family_leaf
         assert leaf_f("rocm7.2") is True
         assert leaf_f("rocm6.4") is True
         assert leaf_f("gfx120x-all") is True
         assert leaf_f("gfx1151") is True
         assert leaf_f("rocm7") is True
-        # A Radeon find-links dir leaf, a custom mirror, cpu and cuda are NOT pip rocm.
         assert leaf_f("rocm-rel-7.2.1") is False
         assert leaf_f("simple") is False
         assert leaf_f("current") is False
@@ -1614,7 +1526,7 @@ GPU: 2
         # A rocm<digit>-SUFFIX private mirror is a custom pin, so match the family EXACTLY.
         assert leaf_f("rocm7.2-private") is False
         assert leaf_f("rocm7-current") is False
-        assert leaf_f("rocm7.2.1") is False  # two-part local suffix -> custom, not rocm7.2
+        assert leaf_f("rocm7.2.1") is False
 
         radeon = "https://repo.radeon.com/rocm/manylinux/rocm-rel-7.2.1"
         pip_rocm = "https://download.pytorch.org/whl/rocm7.2"
@@ -1631,7 +1543,6 @@ GPU: 2
         assert _classify(amd_gfx, rocm_fn) == amd_gfx
         assert _classify(pip_rocm, unk_fn) is None
         assert _classify(amd_gfx, unk_fn) is None
-        # Radeon find-links is not a pip ROCm family and is unknown, so repair helpers leave it.
         assert _classify(radeon, rocm_fn) is None
         assert _classify(radeon, unk_fn) == radeon
 
@@ -1641,11 +1552,8 @@ GPU: 2
 
     @patch.object(stack_mod, "pip_install")
     def test_ensure_cpu_torch_broken_probe_reinstalls(self, mock_pip):
-        """_ensure_cpu_torch: torch present but unimportable (probe exit != 0) under an
-        explicit CPU pin must reinstall from the pin, not return -- the base update does
-        not repair a broken installed torch, so returning would strand it (Codex P2)."""
         mock_probe = MagicMock()
-        mock_probe.returncode = 1  # torch present but cannot import
+        mock_probe.returncode = 1
         mock_probe.stdout = ""
         env = {"UNSLOTH_TORCH_INDEX_URL": "https://mirror.local/cpu"}
         with patch.dict(stack_mod.os.environ, env, clear = False):
@@ -1657,11 +1565,9 @@ GPU: 2
         assert "https://mirror.local/cpu" in str(mock_pip.call_args)
 
     def test_probe_timeout_triggers_reinstall(self):
-        """Probe subprocess timeout should not crash; should proceed to reinstall."""
         mock_pip, mock_pip_try = run_ensure_rocm_torch(
             timeout = True, _has_rocm_gpu = True, _detect_rocm_version = (7, 1)
         )
-        # Probe timeout: treat torch as unusable and reinstall torch + bitsandbytes.
         assert mock_pip.call_count == 1
         assert "rocm7.1" in str(mock_pip.call_args_list[0])
         assert mock_pip_try.call_count >= 1
@@ -1672,7 +1578,6 @@ GPU: 2
     @patch.object(stack_mod, "_has_rocm_gpu", return_value = False)
     @patch.object(stack_mod, "_infer_linux_amd_gfx_arch", return_value = None)
     def test_no_gpu_with_rocm_tools_skips(self, mock_infer, mock_gpu, mock_nvidia, mock_pip):
-        """ROCm tools present but no actual AMD GPU should skip entirely."""
         # Pin to None so a real AMD host's WMI fallback cannot defeat the premise.
         with patch.object(stack_mod, "_detect_windows_gfx_arch", return_value = None):
             with patch("os.path.isdir", return_value = True):
@@ -1683,7 +1588,6 @@ GPU: 2
     @patch.object(stack_mod, "_has_rocm_gpu", return_value = True)
     @patch.object(stack_mod, "_has_usable_nvidia_gpu", return_value = True)
     def test_torch_backend_cuda_env_skips_entirely(self, mock_nvidia, mock_gpu, mock_pip):
-        """UNSLOTH_TORCH_BACKEND=cuda must short-circuit before any GPU probe."""
         with patch.dict(os.environ, {"UNSLOTH_TORCH_BACKEND": "cuda"}):
             with patch.object(stack_mod, "_TORCH_BACKEND", "cuda"):
                 _ensure_rocm_torch()
@@ -1693,7 +1597,6 @@ GPU: 2
     @patch.object(stack_mod, "_has_rocm_gpu", return_value = True)
     @patch.object(stack_mod, "_has_usable_nvidia_gpu", return_value = True)
     def test_torch_backend_cpu_env_skips_entirely(self, mock_nvidia, mock_gpu, mock_pip):
-        """UNSLOTH_TORCH_BACKEND=cpu must short-circuit before any GPU probe."""
         with patch.dict(os.environ, {"UNSLOTH_TORCH_BACKEND": "cpu"}):
             with patch.object(stack_mod, "_TORCH_BACKEND", "cpu"):
                 _ensure_rocm_torch()
@@ -1704,11 +1607,8 @@ GPU: 2
 
 
 class TestGfx906LegacyReroute:
-    """gfx906 on ROCm >= 6.4 must reroute to the rocm6.3 index; gfx906-capable hosts stay."""
-
     @pytest.fixture(autouse = True)
     def _isolate_host(self, monkeypatch):
-        """Hides KFD topology and ambient GPU masks so only GPUs the case names are visible."""
         for _mask in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
             monkeypatch.delenv(_mask, raising = False)
         with (
@@ -1722,7 +1622,6 @@ class TestGfx906LegacyReroute:
 
     @staticmethod
     def _gfx906_reroute_block(source: str) -> str:
-        """gfx906 reroute block of install.sh, ending at the ';;' closing its rocm case arm."""
         start = source.find("MI50 / Radeon VII (gfx906")
         assert start >= 0, "gfx906 reroute block not found in install.sh"
         end = source.find("\n        ;;", start)
@@ -1731,7 +1630,6 @@ class TestGfx906LegacyReroute:
 
     @staticmethod
     def _reroute(gfx_codes, *, probe = ""):
-        """A ROCm 7.2 AMD host whose runtime reports `gfx_codes`, with CPU torch by default."""
         return run_ensure_rocm_torch(
             probe,
             _has_rocm_gpu = True,
@@ -1741,17 +1639,14 @@ class TestGfx906LegacyReroute:
 
     def test_gfx906_needs_legacy_index_floor(self):
         f = stack_mod._gfx906_needs_legacy_index
-        # rocm6.0-6.3 tags still ship gfx906 kernels: no reroute.
         assert f((6, 3)) is False
         assert f((6, 0)) is False
         assert f((5, 0)) is False
-        # Anything that picks a tag newer than rocm6.3 must reroute.
         assert f((6, 4)) is True
         assert f((7, 2)) is True
         assert f((7, 14)) is True
 
     def test_runtime_target_is_gfx906_selection(self, monkeypatch):
-        """Env override wins; else gfx906 only when it is the SOLE distinct arch."""
         monkeypatch.delenv("UNSLOTH_ROCM_GFX_ARCH", raising = False)
         with patch.object(stack_mod, "_detect_amd_gfx_codes", return_value = ["gfx906"]):
             assert stack_mod._runtime_target_is_gfx906() is True
@@ -1766,13 +1661,11 @@ class TestGfx906LegacyReroute:
         monkeypatch.setenv("UNSLOTH_ROCM_GFX_ARCH", "gfx1100")
         with patch.object(stack_mod, "_detect_amd_gfx_codes", return_value = ["gfx906"]):
             assert stack_mod._runtime_target_is_gfx906() is False
-        # A copied gcnArchName suffix must not defeat the exact comparison.
         monkeypatch.setenv("UNSLOTH_ROCM_GFX_ARCH", "gfx906:sramecc-:xnack-")
         with patch.object(stack_mod, "_detect_amd_gfx_codes", return_value = []):
             assert stack_mod._runtime_target_is_gfx906() is True
 
     def test_gfx906_on_rocm72_routes_to_rocm63(self, monkeypatch):
-        """CPU torch on a ROCm 7.2 MI50 host installs from rocm6.3, not rocm7.2."""
         monkeypatch.delenv("UNSLOTH_ROCM_GFX_ARCH", raising = False)
         mock_pip, mock_pip_try = self._reroute(["gfx906"])
         torch_call = str(mock_pip.call_args_list[0])
@@ -1802,7 +1695,6 @@ class TestGfx906LegacyReroute:
         assert repair_ok is False
 
     def test_gfx906_repairs_existing_rocm72_torch(self, monkeypatch):
-        """Installed +rocm7.2 torch is broken: reinstall from rocm6.3 despite has_hip_torch."""
         monkeypatch.delenv("UNSLOTH_ROCM_GFX_ARCH", raising = False)
         mock_pip, mock_pip_try = self._reroute(["gfx906"], probe = "2.11.0+rocm7.2|7.2.12345|")
         torch_call = str(mock_pip.call_args_list[0])
@@ -1810,14 +1702,12 @@ class TestGfx906LegacyReroute:
         assert "torch>=2.4,<2.11.0" in torch_call
 
     def test_gfx906_already_on_rocm63_left_alone(self, monkeypatch):
-        """rocm6.3 torch is kept (no update loop); generic bnb must not clobber a source build."""
         monkeypatch.delenv("UNSLOTH_ROCM_GFX_ARCH", raising = False)
         mock_pip, mock_pip_try = self._reroute(["gfx906"], probe = "2.7.0+rocm6.3|6.3.42131|")
         mock_pip.assert_not_called()
         mock_pip_try.assert_not_called()
 
     def test_mixed_host_gfx906_not_sole_arch_skips_reroute(self, monkeypatch):
-        """Unpinned mixed gfx906 host (not sole arch): keep generic index, never downgrade it."""
         monkeypatch.delenv("UNSLOTH_ROCM_GFX_ARCH", raising = False)
         mock_pip, _ = self._reroute(["gfx1100", "gfx906"])
         torch_call = str(mock_pip.call_args_list[0])
@@ -1825,8 +1715,6 @@ class TestGfx906LegacyReroute:
         assert "rocm6.3" not in torch_call
 
     def test_gfx906_env_override_forces_reroute(self, monkeypatch):
-        """UNSLOTH_ROCM_GFX_ARCH=gfx906 reroutes even when probes emit no gfx token
-        (Codex #2: runtime-only ROCm hosts where rocminfo/amd-smi are absent)."""
         monkeypatch.setenv("UNSLOTH_ROCM_GFX_ARCH", "gfx906")
         mock_pip, _ = self._reroute([])
         torch_call = str(mock_pip.call_args_list[0])
@@ -1834,7 +1722,6 @@ class TestGfx906LegacyReroute:
         assert "rocm7.2" not in torch_call
 
     def test_gfx906_bnb_skipped_even_when_index_pinned(self, monkeypatch):
-        """gfx906 with pinned ROCm index and arch override: only torch reroute, not bnb skip."""
         monkeypatch.setenv("UNSLOTH_ROCM_GFX_ARCH", "gfx906")
         monkeypatch.setenv("UNSLOTH_TORCH_INDEX_URL", "https://download.pytorch.org/whl/rocm6.3")
         mock_pip, mock_pip_try = self._reroute(["gfx906"])
@@ -1842,8 +1729,6 @@ class TestGfx906LegacyReroute:
         assert not any("bitsandbytes" in str(c).lower() for c in mock_pip_try.call_args_list)
 
     def test_gfx906_override_wins_over_strix_probe(self, monkeypatch):
-        """Mixed Strix + MI50 host: UNSLOTH_ROCM_GFX_ARCH=gfx906 suppresses the Strix
-        override (which probe order would otherwise pick) and routes to rocm6.3."""
         monkeypatch.setenv("UNSLOTH_ROCM_GFX_ARCH", "gfx906")
         mock_pip, mock_pip_try = self._reroute(["gfx1151", "gfx906"])
         torch_call = str(mock_pip.call_args_list[0])
@@ -1852,7 +1737,6 @@ class TestGfx906LegacyReroute:
         assert not any("bitsandbytes" in str(c).lower() for c in mock_pip_try.call_args_list)
 
     def test_gfx906_bnb_skipped_on_pinned_index_without_env_override(self, monkeypatch):
-        """Pinned index suppresses only torch reroute; gfx906 probe still runs for bnb skip."""
         monkeypatch.delenv("UNSLOTH_ROCM_GFX_ARCH", raising = False)
         monkeypatch.setenv("UNSLOTH_TORCH_INDEX_URL", "https://download.pytorch.org/whl/rocm6.3")
         mock_pip, mock_pip_try = self._reroute(["gfx906"])
@@ -1860,14 +1744,11 @@ class TestGfx906LegacyReroute:
         assert not any("bitsandbytes" in str(c).lower() for c in mock_pip_try.call_args_list)
 
     def test_install_sh_gfx906_env_suppresses_strix(self):
-        """install.sh must skip the Strix reroute when UNSLOTH_ROCM_GFX_ARCH=gfx906."""
         source = (PACKAGE_ROOT / "install.sh").read_text(encoding = "utf-8")
         assert 'if [ "$_gfx906_env" != "gfx906" ]; then' in source
 
     def test_install_sh_gfx906_normalizes_override_and_clears_radeon(self):
-        """install.sh strips the gfx906 feature suffix and clears the Radeon flag on every gfx906 target."""
         source = (PACKAGE_ROOT / "install.sh").read_text(encoding = "utf-8")
-        # Strip the gfx906:... feature suffix and whitespace, like Python's .strip().
         assert "_gfx906_env=${_gfx906_env%%:*}" in source
         assert "_bnb_gfx_env=${_bnb_gfx_env%%:*}" in source
         assert source.count("tr -d '[:space:]'") >= 2
@@ -1879,9 +1760,6 @@ class TestGfx906LegacyReroute:
         assert clear_pos < leaf_gate_pos
 
     def test_install_sh_bnb_skip_probes_under_pin(self):
-        """install.sh _is_gfx906_bnb_skip must probe gfx906 when the index is pinned
-        (Codex #1): a pin skips the reroute block that sets _gfx906_target, so the
-        helper falls back to _probe_amd_gfx_arch to catch a real gfx906 host."""
         source = (PACKAGE_ROOT / "install.sh").read_text(encoding = "utf-8")
         start = source.find("_is_gfx906_bnb_skip() {")
         assert start >= 0
@@ -1890,9 +1768,6 @@ class TestGfx906LegacyReroute:
         assert "_probe_amd_gfx_arch" in body
 
     def test_install_sh_has_gfx906_reroute(self):
-        """install.sh must mirror the Python reroute: honor UNSLOTH_ROCM_GFX_ARCH,
-        gate on a gfx906 target, route to rocm6.3, with the same _default (<2.11)
-        trio, and skip the prebuilt bnb wheel."""
         source = (PACKAGE_ROOT / "install.sh").read_text(encoding = "utf-8")
         block = self._gfx906_reroute_block(source)
         assert "_gfx906_target=" in block
@@ -1903,8 +1778,6 @@ class TestGfx906LegacyReroute:
         assert "_is_gfx906_bnb_skip" in source
 
     def test_device_type_defaults_compile_off_on_gfx906(self):
-        """unsloth/device_type.py must default Dynamo/compile off on gfx906
-        (user-overridable via setdefault)."""
         source = (PACKAGE_ROOT / "unsloth" / "device_type.py").read_text(encoding = "utf-8")
         gate_start = source.find("gfx906")
         assert gate_start >= 0
@@ -1921,8 +1794,6 @@ _RDNA4_LEAF = "gfx120x-all"
 
 
 class TestGfx1102Rocm64Floor:
-    """The leaf is the higher of the per-arch kernel floor and the bitsandbytes ABI floor."""
-
     @staticmethod
     def _ensure_for_gfx(
         gfx: str,
@@ -1965,7 +1836,7 @@ class TestGfx1102Rocm64Floor:
             patch.object(m, "_infer_linux_amd_gfx_arch", return_value = None),
             patch.object(m, "_detect_rocm_version", return_value = rocm_ver),
             patch.object(m, "_detect_amd_gfx_codes", return_value = [gfx] if gfx else []),
-            # None leaves KFD sysfs unpatched, as before; a list stands in for the topology.
+            # None leaves KFD sysfs unpatched; a list stands in for the topology.
             (
                 contextlib.nullcontext()
                 if kfd is None
@@ -1978,24 +1849,20 @@ class TestGfx1102Rocm64Floor:
         return pip
 
     def test_the_shared_kernel_table_knows_gfx1102(self):
-        """rocm6.0 to 6.2 wheels have no gfx1102 Tensile kernels, so the table needs a (6, 3) floor."""
         assert stack_mod._GENERIC_WHEEL_GFX_MIN_ROCM["gfx1102"] == (6, 3)
         assert stack_mod._generic_tag_lacks_kernels("gfx1102", (6, 0)) is True
         assert stack_mod._generic_tag_lacks_kernels("gfx1102", (6, 1)) is True
         assert stack_mod._generic_tag_lacks_kernels("gfx1102", (6, 2)) is True
-        # rocm6.3 already has them, so a host there must not be moved.
         assert stack_mod._generic_tag_lacks_kernels("gfx1102", (6, 3)) is False
         assert stack_mod._generic_tag_lacks_kernels("gfx1102", (6, 4)) is False
         assert stack_mod._generic_tag_lacks_kernels("gfx1102", (7, 2)) is False
 
     def test_the_kernel_table_leaves_the_older_arches_alone(self):
-        """gfx1030/gfx1100/gfx1101 are in every family measured, so they have no floor."""
         for unaffected in ("gfx1030", "gfx1100", "gfx1101", "gfx906"):
             assert unaffected not in stack_mod._GENERIC_WHEEL_GFX_MIN_ROCM
             assert stack_mod._generic_tag_lacks_kernels(unaffected, (6, 0)) is False
 
     def test_debian_split_gfx1100_stays_generic_at_the_bnb_floor(self, monkeypatch):
-        """gfx1100 stays generic; bnb leaf rises to rocm6.4 (floors compose as a maximum)."""
         torch_call = str(self._ensure_for_gfx("gfx1100", monkeypatch).call_args_list[0])
         assert "rocm6.4" in torch_call
         assert "repo.amd.com" not in torch_call
@@ -2011,13 +1878,11 @@ class TestGfx1102Rocm64Floor:
     def test_debian_split_affected_gfx_leaves_the_kernel_less_generic_wheel(
         self, gfx, index, monkeypatch
     ):
-        """Per-arch route beats a newer generic family; repo.amd.com wheels are built per arch."""
         torch_call = str(self._ensure_for_gfx(gfx, monkeypatch).call_args_list[0])
         assert index in torch_call
         assert "whl/rocm6.1" not in torch_call
 
     def test_a_gfx1102_host_on_rocm63_stays_generic(self, monkeypatch):
-        """rocm6.3 has gfx1102 kernels, so the generic index works; bnb floor lifts it to 6.4."""
         torch_call = str(
             self._ensure_for_gfx("gfx1102", monkeypatch, rocm_ver = (6, 3)).call_args_list[0]
         )
@@ -2025,7 +1890,6 @@ class TestGfx1102Rocm64Floor:
         assert "repo.amd.com" not in torch_call
 
     def test_explicit_rocm61_pin_remains_authoritative(self, monkeypatch):
-        """The narrow auto-floor never overwrites an explicit user index pin."""
         torch_call = str(
             self._ensure_for_gfx("gfx1102", monkeypatch, pinned = True).call_args_list[0]
         )
@@ -2033,7 +1897,6 @@ class TestGfx1102Rocm64Floor:
         assert "repo.amd.com" not in torch_call
 
     def test_installed_64_wheel_left_alone_on_newer_host(self, monkeypatch):
-        """A wheel that already has the kernels must not be reinstalled."""
         pip = self._ensure_for_gfx(
             "gfx1102",
             monkeypatch,
@@ -2071,7 +1934,6 @@ class TestGfx1102Rocm64Floor:
         assert "repo.amd.com" not in torch_call
 
     def test_kernel_unaffected_arch_is_still_repaired_below_the_bnb_floor(self, monkeypatch):
-        """An installed +rocm6.1 torch is reinstalled on gfx1100 because it sits below the bnb ABI floor."""
         pip = self._ensure_for_gfx(
             "gfx1100",
             monkeypatch,
@@ -2083,19 +1945,18 @@ class TestGfx1102Rocm64Floor:
         assert "repo.amd.com" not in torch_call
 
     def test_kfd_only_gfx906_keeps_the_literal_generic_tag(self, monkeypatch):
-        """A KFD-only gfx906 MI50 must keep the rocm6.1 tag; moving it to rocm6.4 loses the BLAS kernels."""
+        """Moving a gfx906 MI50 to rocm6.4 loses the BLAS kernels."""
         torch_call = str(self._ensure_for_gfx("", monkeypatch, kfd = ["gfx906"]).call_args_list[0])
         assert "whl/rocm6.1" in torch_call
         assert "whl/rocm6.4" not in torch_call
 
     def test_unreadable_arch_keeps_the_literal_generic_tag(self, monkeypatch):
-        """Unknown arch may be gfx906, so the bnb floor is skipped and the generic tag is kept."""
+        """An unknown arch may be gfx906, so the bnb floor is skipped."""
         pip = self._ensure_for_gfx("", monkeypatch, kfd = [])
         for call in pip.call_args_list:
             assert "whl/rocm6.4" not in str(call)
 
     def test_install_sh_floors_resolved_rocm61_by_runtime_gfx(self):
-        """On a Debian rocm6.1 leaf, gfx1100 stays; gfx1102 and RDNA 4 move to a family with kernels."""
         shell = shutil.which("bash")
         if not shell:
             pytest.skip("bash needed to execute install.sh architecture routing")
@@ -2140,7 +2001,6 @@ class TestGfx1102Rocm64Floor:
         leaf: str = "rocm6.1",
         radeon_in: str = "false",
     ) -> tuple:
-        """Run install.sh's architecture-routing block, returning (leaf, floor-target flag)."""
         shell = shutil.which("bash")
         if not shell:
             pytest.skip("bash needed to execute install.sh architecture routing")
@@ -2190,7 +2050,6 @@ class TestGfx1102Rocm64Floor:
         ),
     )
     def test_install_sh_runtime_target_honors_cuda_visible_devices(self, mask, expected):
-        """HIP exposes devices through CUDA_VISIBLE_DEVICES too, so it must select the target."""
         preamble = "rocminfo() { printf 'Name: gfx1100\\nName: gfx1200\\n'; }\n" + "".join(
             f"export {assignment}\n" for assignment in mask.split()
         )
@@ -2199,7 +2058,6 @@ class TestGfx1102Rocm64Floor:
     @pytest.mark.parametrize(
         ("arches", "mask", "expected"),
         (
-            # An unmasked iGPU listed first used to pick the wheels and strand the dGPU.
             (("gfx1036", "gfx1201"), "", _RDNA4_LEAF),
             (("gfx1103", "gfx1201"), "", _RDNA4_LEAF),
             (("gfx1201", "gfx1036"), "", _RDNA4_LEAF),
@@ -2220,7 +2078,6 @@ class TestGfx1102Rocm64Floor:
 
     @staticmethod
     def _rocminfo_stub(*arches: str) -> str:
-        """A rocminfo stub whose agents repeat their gfx token across Name and ISA."""
         blocks = [
             "Agent 1",
             "  Name:                    AMD Ryzen 9 7950X",
@@ -2240,7 +2097,7 @@ class TestGfx1102Rocm64Floor:
 
     @staticmethod
     def _amd_smi_stub(*arches, hip_ids = None):
-        """Routing declines without a HIP_ID map; hip_ids defaults to the identity, i.e. discovery order."""
+        """Routing declines without a HIP_ID map; hip_ids defaults to discovery order."""
         asic = "\\n".join(
             line
             for n, gfx in enumerate(arches)
@@ -2271,14 +2128,12 @@ class TestGfx1102Rocm64Floor:
         ),
     )
     def test_install_sh_mask_indexes_devices_not_arches(self, mask, expected):
-        """A visible-device mask is a device ordinal, so duplicate arches each count."""
         preamble = self._rocminfo_stub("gfx1100", "gfx1100", "gfx1200") + f"export {mask}"
         assert self._run_install_sh_routing(preamble) == expected
 
     @pytest.mark.parametrize(
         ("rocr", "arches", "expected"),
         (
-            # rocminfo reports the rocr selection in runtime order, so index 0 is the target
             ("1,0", ("gfx1200", "gfx1100"), _RDNA4_LEAF),
             ("1", ("gfx1200",), _RDNA4_LEAF),
             ("0,1", ("gfx1100", "gfx1200"), "rocm6.1"),
@@ -2296,7 +2151,6 @@ class TestGfx1102Rocm64Floor:
         (("HIP_VISIBLE_DEVICES=2", _RDNA4_LEAF), ("HIP_VISIBLE_DEVICES=1", "rocm6.1")),
     )
     def test_install_sh_splits_amd_smi_gpu_headers(self, mask, expected):
-        """amd-smi heads each device with "GPU: N", so two gfx1100 cards stay two entries."""
         preamble = (
             "rocminfo() { return 1; }\n"
             + self._amd_smi_stub("gfx1100", "gfx1100", "gfx1200")
@@ -2324,7 +2178,7 @@ class TestGfx1102Rocm64Floor:
 
     @pytest.mark.parametrize("rocr, hip", (("0,0,1", "2"), ("0,99,1", "1")))
     def test_install_sh_ends_rocr_survivors_at_a_repeated_or_missing_ordinal(self, rocr, hip):
-        """Only card 0 survives, so the HIP index falls back to it, never the gfx1200."""
+        """Only card 0 survives the ROCR mask, so the HIP index falls back to it."""
         preamble = (
             "rocminfo() { return 1; }\n"
             + self._amd_smi_stub("gfx1100", "gfx1200")
@@ -2342,7 +2196,6 @@ class TestGfx1102Rocm64Floor:
         assert self._run_install_sh_routing(preamble) == "rocm6.1"
 
     def test_install_sh_keeps_routing_on_a_rocr_uuid_mask_over_like_adapters(self):
-        """One arch everywhere: whichever device the UUID names, the wheel is the same."""
         preamble = (
             "rocminfo() { return 1; }\n"
             + self._amd_smi_stub("gfx1200", "gfx1200")
@@ -2373,7 +2226,6 @@ class TestGfx1102Rocm64Floor:
     def test_install_sh_marks_the_floor_target_independently_of_the_leaf(
         self, gfx, leaf, expected_leaf, expected_target
     ):
-        """The migrated repair keys off the arch, so the flag cannot depend on a reroute."""
         result = self._install_sh_routing_result(f'export UNSLOTH_ROCM_GFX_ARCH="{gfx}"', leaf)
         assert result[:2] == (expected_leaf, expected_target)
 
@@ -2392,7 +2244,6 @@ class TestGfx1102Rocm64Floor:
         ),
     )
     def test_install_sh_floor_arches_leave_the_radeon_branch(self, gfx, leaf, expected_radeon):
-        """A floored arch must not be handed repo.radeon.com wheels lacking its kernels."""
         result = self._install_sh_routing_result(
             f'export UNSLOTH_ROCM_GFX_ARCH="{gfx}"', leaf, radeon_in = "true"
         )
@@ -2408,7 +2259,6 @@ class TestGfx1102Rocm64Floor:
         venv_family: str = "",
         routed_family: str = "",
     ) -> str:
-        """Execute install.sh's migrated-environment ROCm repair with a stubbed venv torch."""
         shell = shutil.which("bash")
         if not shell:
             pytest.skip("bash needed to execute the migrated repair block")
@@ -2466,7 +2316,6 @@ class TestGfx1102Rocm64Floor:
     @pytest.mark.parametrize(
         ("torch_version", "hip", "gfx_target", "floor", "reinstalls"),
         (
-            # the gap: a migrated venv keeps its hip torch, so an older wheel survived
             ("2.5.1+rocm6.1", "6.1.40093", "true", (6, 4), True),
             ("2.7.0+rocm6.3", "6.3.42131", "true", (6, 4), True),
             ("2.8.0+rocm6.4", "6.4.43482", "true", (6, 4), False),
@@ -2507,7 +2356,7 @@ class TestGfx1102Rocm64Floor:
     @pytest.mark.parametrize(
         ("venv_family", "routed_family", "reinstalls"),
         (
-            # A 7.13 wheel for another family (a gfx1151 venv reused on RDNA 4) has no kernels.
+            # A 7.13 wheel for another family has no kernels.
             ("gfx1151", "gfx120x-all", True),
             ("gfx120X-all", "gfx1151", True),
             ("gfx120X-all", "gfx120x-all", False),
@@ -2535,7 +2384,6 @@ class TestGfx1102Rocm64Floor:
         ("gfx1200:xnack-", "GFX1200:XNACK-", " gfx1200 ", "gfx1201:sramecc+:xnack-"),
     )
     def test_install_sh_normalizes_gcn_arch_name_override(self, override):
-        """UNSLOTH_ROCM_GFX_ARCH copied from a HIP gcnArchName still matches the floor."""
         preamble = f'export UNSLOTH_ROCM_GFX_ARCH="{override}"'
         assert self._run_install_sh_routing(preamble) == _RDNA4_LEAF
 
@@ -2554,7 +2402,7 @@ class TestGfx1102Rocm64Floor:
 
     @pytest.mark.parametrize(("py", "expected"), (("3.9", "rocm6.4"), ("3.12", _RDNA4_LEAF)))
     def test_install_sh_keeps_rdna4_generic_on_python_39(self, tmp_path, py, expected):
-        """gfx120X-all has no cp39 wheels, so a 3.9 venv keeps the generic rocm6.4 route."""
+        """gfx120X-all has no cp39 wheels."""
         (tmp_path / "bin").mkdir()
         stub = tmp_path / "bin" / "python"
         stub.write_text(f"#!/bin/sh\necho {py}\n")
@@ -2564,15 +2412,11 @@ class TestGfx1102Rocm64Floor:
 
 
 class TestHasRocmGpuKfdVendorGuard:
-    """KFD sysfs fallback rejects non-AMD (NVIDIA) KFD nodes (source-level checks)."""
-
     def _src(self) -> str:
-        """Return the source of _has_rocm_gpu from install_python_stack.py."""
         import inspect
         return inspect.getsource(stack_mod._has_rocm_gpu)
 
     def test_vendor_id_check_present(self):
-        """_has_rocm_gpu sysfs fallback must check vendor_id 4098 (AMD 0x1002)."""
         src = self._src()
         assert "vendor_id" in src, (
             "_has_rocm_gpu KFD sysfs fallback must read the properties file "
@@ -2584,9 +2428,7 @@ class TestHasRocmGpuKfdVendorGuard:
         )
 
     def test_vendor_regex_pattern_anchored(self):
-        """The vendor_id regex must use a word boundary to avoid partial matches."""
         import re as _re
-
         src = self._src()
         # Word boundary so "vendor_id 41098" doesn't match "vendor_id 4098".
         assert (
@@ -2594,20 +2436,17 @@ class TestHasRocmGpuKfdVendorGuard:
         ), "_has_rocm_gpu vendor_id check should use word boundary anchors"
 
     def test_sysfs_fallback_guarded_by_non_win32(self):
-        """KFD sysfs fallback must be Linux-only (guarded by sys.platform != 'win32')."""
         src = self._src()
         assert "win32" in src, "_has_rocm_gpu sysfs fallback must be guarded by sys.platform check"
 
     def test_cpu_node_excluded(self):
-        """gpu_id == '0' must be excluded (CPU topology nodes)."""
         src = self._src()
         assert (
             '!= "0"' in src or "== '0'" in src or "!= '0'" in src or '"0"' in src
         ), "_has_rocm_gpu must skip gpu_id 0 nodes (CPU nodes)"
 
     def test_install_sh_has_vendor_check(self):
-        """The sysfs fallback must check vendor_id 4098 inside _has_amd_rocm_gpu, which tests lift
-        by name."""
+        """Tests lift _has_amd_rocm_gpu by name, so the check must be inside it."""
         sh_path = PACKAGE_ROOT / "install.sh"
         source = sh_path.read_text(encoding = "utf-8")
         func_body = _extract_sh_function_body(source, "_has_amd_rocm_gpu")
@@ -2615,7 +2454,6 @@ class TestHasRocmGpuKfdVendorGuard:
         assert "4098" in func_body, "_has_amd_rocm_gpu must require AMD vendor_id 4098 (0x1002)"
 
     def test_has_rocm_gpu_returns_false_when_nvidia_present(self):
-        """_has_rocm_gpu returns False when _has_usable_nvidia_gpu is True (NVIDIA always wins)."""
         with patch.object(stack_mod, "_has_usable_nvidia_gpu", return_value = True):
             with patch("shutil.which", return_value = "/usr/bin/rocminfo"):
                 mock_result = MagicMock()
@@ -2628,7 +2466,6 @@ class TestHasRocmGpuKfdVendorGuard:
                     )
 
     def test_install_sh_has_rocm_gpu_nvidia_guard(self):
-        """_has_amd_rocm_gpu in install.sh must call _has_usable_nvidia_gpu and return 1 if true."""
         sh_path = PACKAGE_ROOT / "install.sh"
         source = sh_path.read_text(encoding = "utf-8")
         func_start = source.find("_has_amd_rocm_gpu()")
@@ -2642,9 +2479,7 @@ class TestHasRocmGpuKfdVendorGuard:
         ), "_has_amd_rocm_gpu must return 1 (false) when NVIDIA GPU is detected"
 
     def test_has_usable_nvidia_gpu_proc_fallback_present(self):
-        """`_has_usable_nvidia_gpu` must have a /proc/driver/nvidia fallback."""
         import inspect
-
         src = inspect.getsource(stack_mod._has_usable_nvidia_gpu)
         assert "/proc/driver/nvidia" in src, (
             "_has_usable_nvidia_gpu must fall back to /proc/driver/nvidia/gpus when "
@@ -2652,7 +2487,6 @@ class TestHasRocmGpuKfdVendorGuard:
         )
 
     def test_install_sh_has_usable_nvidia_gpu_proc_fallback(self):
-        """_has_usable_nvidia_gpu in install.sh must also have a /proc/driver/nvidia fallback."""
         sh_path = PACKAGE_ROOT / "install.sh"
         source = sh_path.read_text(encoding = "utf-8")
         func_start = source.find("_has_usable_nvidia_gpu()")
@@ -2665,15 +2499,11 @@ class TestHasRocmGpuKfdVendorGuard:
 
 
 class TestRocmTorchIndex:
-    """Verify the ROCm version -> torch index tag mapping."""
-
     def test_mapping_is_sorted_descending(self):
-        """Keys should be in descending order for the next() iteration to work."""
         keys = list(_ROCM_TORCH_INDEX.keys())
         assert keys == sorted(keys, reverse = True)
 
     def test_rocm_72_in_mapping(self):
-        """ROCm 7.2 should be in the active mapping (torch 2.11.0 now supported)."""
         assert (7, 2) in _ROCM_TORCH_INDEX
         assert _ROCM_TORCH_INDEX[(7, 2)] == "rocm7.2"
 
@@ -2687,13 +2517,11 @@ class TestRocmTorchIndex:
         assert _ROCM_TORCH_INDEX[(6, 0)] == "rocm6.0"
 
     def test_all_tags_use_download_pytorch(self):
-        """All tags should be for download.pytorch.org, not repo.radeon.com."""
         for tag in _ROCM_TORCH_INDEX.values():
             assert tag.startswith("rocm")
             assert "radeon" not in tag
 
     def test_newer_rocm_selects_best_match(self):
-        """ROCm 7.2 (now in map) should select rocm7.2 directly."""
         ver = (7, 2)
         tag = next(
             (
@@ -2735,7 +2563,6 @@ class TestRocmTorchIndex:
         assert stack_mod._automatic_generic_pytorch_rocm_tag(ver) == automatic
 
     def test_shell_and_python_automatic_floor_are_in_parity(self):
-        """The install.sh helper must floor exactly the same old generic tags as Python."""
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
         constant = re.search(r"^_ROCM_BNB_GENERIC_FLOOR_TAG=.*$", source, re.M)
         helper = _extract_sh_function_body(source, "_rocm_bnb_compatible_generic_tag")
@@ -2767,54 +2594,44 @@ class TestRocmTorchIndex:
 
 
 class TestHardwareRocmFlag:
-    """Verify IS_ROCM flag behavior without importing the full hardware module."""
-
     def test_hardware_py_has_is_rocm(self):
-        """hardware.py should define IS_ROCM."""
         hw_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "hardware.py"
         source = hw_path.read_text(encoding = "utf-8")
         assert "IS_ROCM: bool" in source and "False" in source
 
     def test_hardware_py_sets_is_rocm_on_hip(self):
-        """detect_hardware() should set IS_ROCM when torch.version.hip is set."""
         hw_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "hardware.py"
         source = hw_path.read_text(encoding = "utf-8")
         assert 'torch.version, "hip"' in source or "torch.version.hip" in source
 
     def test_hardware_py_still_returns_cuda_for_rocm(self):
-        """DeviceType should remain CUDA even on ROCm -- no DeviceType.ROCM."""
         hw_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "hardware.py"
         source = hw_path.read_text(encoding = "utf-8")
         enum_section = source.split("class DeviceType")[1].split("\n\n")[0]
         assert "ROCM" not in enum_section
 
     def test_hardware_py_has_rocm_in_package_versions(self):
-        """get_package_versions() should include 'rocm' key."""
         hw_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "hardware.py"
         source = hw_path.read_text(encoding = "utf-8")
         assert '"rocm"' in source
 
     def test_hardware_py_device_type_cuda_references_intact(self):
-        """All existing DeviceType.CUDA references should still be present."""
         hw_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "hardware.py"
         source = hw_path.read_text(encoding = "utf-8")
         assert "DeviceType.CUDA" in source
         assert "DEVICE = DeviceType.CUDA" in source
 
     def test_is_rocm_exported_from_init(self):
-        """IS_ROCM should be exported from hardware __init__.py."""
         init_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "__init__.py"
         source = init_path.read_text(encoding = "utf-8")
         assert "IS_ROCM" in source
 
     def test_is_rocm_in_all_list(self):
-        """IS_ROCM should be in __all__ list in __init__.py."""
         init_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "__init__.py"
         source = init_path.read_text(encoding = "utf-8")
         assert '"IS_ROCM"' in source
 
     def test_get_package_versions_returns_rocm_key(self):
-        """get_package_versions() source should return both 'cuda' and 'rocm' keys."""
         hw_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "hardware.py"
         source = hw_path.read_text(encoding = "utf-8")
         func_start = source.find("def get_package_versions")
@@ -2823,13 +2640,11 @@ class TestHardwareRocmFlag:
         assert '"rocm"' in func_body
 
     def test_distributed_stubs_cover_is_torchelastic_launched(self):
-        """Must stub is_torchelastic_launched (Windows ROCm torch.distributed lacks it)."""
         hw_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "hardware.py"
         source = hw_path.read_text(encoding = "utf-8")
         assert "is_torchelastic_launched" in source
 
     def test_distributed_stubs_cover_core_helpers(self):
-        """_determine_attention_impl_for_gpu_estimate must stub the four core distributed helpers."""
         hw_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "hardware.py"
         source = hw_path.read_text(encoding = "utf-8")
         for attr in ("is_initialized", "is_available", "get_rank", "get_world_size"):
@@ -2837,20 +2652,14 @@ class TestHardwareRocmFlag:
 
 
 class TestTokenizerErrorMessage:
-    """Verify the AMD error message is updated."""
-
     def test_no_old_amd_message(self):
-        """Old 'We do not support AMD' message should be gone."""
         tu_path = PACKAGE_ROOT / "unsloth" / "tokenizer_utils.py"
         source = tu_path.read_text(encoding = "utf-8")
         assert "We do not support AMD" not in source
 
 
 class TestInstallShStructure:
-    """Verify install.sh structural properties without running it."""
-
     def test_no_here_strings(self):
-        """install.sh must not use the bash-only `<<<` here-string operator (breaks dash)."""
         import re
 
         sh_path = PACKAGE_ROOT / "install.sh"
@@ -2864,13 +2673,11 @@ class TestInstallShStructure:
             assert "<<<" not in unquoted, f"install.sh:{i} uses non-POSIX <<< here-string"
 
     def test_rocm_detection_present(self):
-        """install.sh should have ROCm detection in get_torch_index_url."""
         sh_path = PACKAGE_ROOT / "install.sh"
         source = sh_path.read_text(encoding = "utf-8")
         assert "amd-smi" in source
 
     def test_cpu_index_note_respects_explicit_pin(self):
-        """A pinned CPU index is a request, not a failure, so the pin arm must hold the note."""
         sh_path = PACKAGE_ROOT / "install.sh"
         source = sh_path.read_text(encoding = "utf-8")
         self._assert_guarded_by_pin_arm(
@@ -2896,7 +2703,7 @@ class TestInstallShStructure:
     # `fi` after `;` too: install.sh closes chains inline (`else :; fi`).
     _CLOSER = re.compile(r"(?:^|;)\s*fi\b")
 
-    # install.sh indents in 4-space steps; compare against the step, not the exact indent.
+    # install.sh indents in 4-space steps.
     _INDENT_STEP = 4
 
     @staticmethod
@@ -2905,7 +2712,6 @@ class TestInstallShStructure:
 
     @classmethod
     def _assert_guarded_by_pin_arm(cls, source, needle, pinned_note, arm, message):
-        """The pin arm must be an exact line, and the message must sit in its open chain."""
         lines = source.splitlines()
         # Skip comments: a commented-out `substep` is not a message users ever see.
         hits = [
@@ -2965,7 +2771,7 @@ class TestInstallShStructure:
     )
 
     def _rocm_version_detection_script(self, source: str, rocm_prefix: str) -> str:
-        """Redirects /opt/rocm to rocm_prefix so a real ROCm install cannot answer the probes."""
+        """Redirects /opt/rocm so a real ROCm install cannot answer the probes."""
         parts = []
         # _run_bounded first: _rocm_tag_from_rpm routes through it.
         for name in (
@@ -2987,7 +2793,6 @@ class TestInstallShStructure:
         return "\n".join(parts).replace("/opt/rocm", rocm_prefix.replace("\\", "/"))
 
     def test_rocm_version_chain_survives_no_source_under_set_e(self):
-        """No version source must still return empty and succeed, or set -e aborts before WARN."""
         shell = shutil.which("bash")
         if not shell:
             pytest.skip("bash needed to execute the version chain")
@@ -2995,7 +2800,6 @@ class TestInstallShStructure:
         source = sh_path.read_text(encoding = "utf-8")
         with tempfile.TemporaryDirectory() as d:
             script_body = self._rocm_version_detection_script(source, os.path.join(d, "rocm"))
-            # Tools exist on PATH but yield nothing usable, as when rocm-core is absent.
             for name in ("amd-smi", "hipconfig", "dpkg-query", "rpm"):
                 p = os.path.join(d, name)
                 with open(p, "w", encoding = "utf-8") as f:
@@ -3011,12 +2815,11 @@ class TestInstallShStructure:
         assert "rocm" in source.lower()
 
     def test_rocm_version_detection_takes_the_highest_source(self):
-        """Every ROCm version source is read; highest wins, since the first may be older 5.7."""
         shell = shutil.which("bash")
         if not shell:
             pytest.skip("bash needed to execute the version chain")
         source = (PACKAGE_ROOT / "install.sh").read_text(encoding = "utf-8")
-        # Whichever position holds the 6.4 reading must win; version-file is /opt/rocm/.info/version.
+        # version-file is /opt/rocm/.info/version.
         outputs = {
             "amd-smi": "AMDSMI Tool: 25.0.1 | ROCm version: {v}",
             "version-file": "{v}.1-98",
@@ -3054,7 +2857,6 @@ class TestInstallShStructure:
                 )
 
     def test_debian_split_runtime_uses_installed_hsa_runtime_package(self):
-        """Debian 13 may have hipconfig 5.7, HSA runtime 6.1, and no rocm-core."""
         shell = shutil.which("bash")
         if not shell:
             pytest.skip("bash needed to execute the version chain")
@@ -3098,7 +2900,7 @@ class TestInstallShStructure:
             assert r.stdout.strip() == "TAG:rocm6.1", r.stdout
 
     def test_removed_dpkg_rocm_core_cannot_pick_the_wheels(self):
-        """Only dpkg state installed counts: a removed rocm-core keeps its old version and would win."""
+        """A removed (config-files) rocm-core keeps its old version and would win."""
         shell = shutil.which("bash")
         if not shell:
             pytest.skip("bash needed to execute the version chain")
@@ -3129,7 +2931,6 @@ class TestInstallShStructure:
                 )
 
     def test_cuda_precedence(self):
-        """AMD probes run only without NVIDIA, or when UNSLOTH_FORCE_ROCM_TORCH explicitly requests ROCm."""
         sh_path = PACKAGE_ROOT / "install.sh"
         source = sh_path.read_text(encoding = "utf-8")
         body = _extract_sh_function_body(source, "get_torch_index_url")
@@ -3148,8 +2949,7 @@ class TestInstallShStructure:
             body.find("_has_amd_rocm_gpu", no_nvidia_branch) > no_nvidia_branch
         ), "ROCm detection should sit inside the 'no NVIDIA' branch"
 
-        # A bare probe before the branch gives AMD precedence over CUDA. Drop comment lines
-        # (they name the probe) and join continuations (guard and probe straddle a backslash).
+        # Drop comments (they name the probe) and join continuations (guard and probe straddle a backslash).
         lines = [
             line
             for line in body[:no_nvidia_branch].splitlines()
@@ -3170,23 +2970,20 @@ class TestInstallShStructure:
             )
 
     def test_bitsandbytes_amd_install(self):
-        """install.sh should install bitsandbytes for AMD when ROCm detected."""
         sh_path = PACKAGE_ROOT / "install.sh"
         source = sh_path.read_text(encoding = "utf-8")
         assert "bitsandbytes" in source
         assert "rocm*)" in source
 
     def test_cpu_hint_mentions_amd(self):
-        """CPU-only hint should mention AMD ROCm."""
         sh_path = PACKAGE_ROOT / "install.sh"
         source = sh_path.read_text(encoding = "utf-8")
         assert "ROCm" in source
 
     def test_rocm72_supported_future_capped(self):
-        """ROCm 7.2 should pass through directly; 7.3+ falls back to rocm7.2."""
         sh_path = PACKAGE_ROOT / "install.sh"
         source = sh_path.read_text(encoding = "utf-8")
-        assert 'echo "$_base/rocm7.2"' in source  # fallback for unknown future versions
+        assert 'echo "$_base/rocm7.2"' in source
         assert "_rocm_bnb_compatible_generic_tag" in source
         assert "rocm6.*" in source
         assert "rocm7.0" in source
@@ -3194,20 +2991,17 @@ class TestInstallShStructure:
         assert "rocm7.2" in source
 
     def test_rocm_tag_validation_guard_exists(self):
-        """install.sh should validate _rocm_tag with a case guard."""
         sh_path = PACKAGE_ROOT / "install.sh"
         source = sh_path.read_text(encoding = "utf-8")
         assert "rocm[1-9]*.[0-9]*)" in source
         assert '_rocm_tag=""' in source
 
     def test_dpkg_epoch_handling(self):
-        """install.sh should strip Debian epoch prefix from dpkg-query output."""
         sh_path = PACKAGE_ROOT / "install.sh"
         source = sh_path.read_text(encoding = "utf-8")
         assert 'sub(/^[0-9]+:/, "", v)' in source
 
     def test_no_double_bracket_in_rocm_block(self):
-        """ROCm block must not use bash-only [[ ]] (POSIX char classes [[:space:]] are fine)."""
         sh_path = PACKAGE_ROOT / "install.sh"
         source = sh_path.read_text(encoding = "utf-8")
         func_start = source.find("get_torch_index_url()")
@@ -3223,7 +3017,6 @@ class TestInstallShStructure:
             assert "[[" not in cleaned, f"get_torch_index_url line {i} uses non-POSIX [["
 
     def test_no_arithmetic_expansion_in_rocm_block(self):
-        """ROCm detection block should not use (( )) (bash-only)."""
         sh_path = PACKAGE_ROOT / "install.sh"
         source = sh_path.read_text(encoding = "utf-8")
         func_start = source.find("get_torch_index_url()")
@@ -3238,7 +3031,6 @@ class TestInstallShStructure:
             ), f"get_torch_index_url line {i} may use non-POSIX (( ))"
 
     def test_macos_returns_cpu_before_rocm_check(self):
-        """macOS should return CPU immediately (before any ROCm check)."""
         sh_path = PACKAGE_ROOT / "install.sh"
         source = sh_path.read_text(encoding = "utf-8")
         func_start = source.find("get_torch_index_url()")
@@ -3248,11 +3040,10 @@ class TestInstallShStructure:
         assert darwin_pos < rocm_pos, "macOS check should come before ROCm detection"
 
     def test_unsloth_torch_backend_exported_after_get_torch_index_url(self):
-        """install.sh exports UNSLOTH_TORCH_BACKEND after TORCH_INDEX_URL (lets the stack skip GPU re-detection)."""
         sh_path = PACKAGE_ROOT / "install.sh"
         source = sh_path.read_text(encoding = "utf-8")
         torch_url_pos = source.find("TORCH_INDEX_URL=$(get_torch_index_url)")
-        # The export itself, not the first mention: a comment above the block mentions it too.
+        # The export itself, since a comment above the block mentions the name too.
         backend_pos = source.find("export UNSLOTH_TORCH_BACKEND=")
         assert backend_pos > 0, "UNSLOTH_TORCH_BACKEND must be set in install.sh"
         assert (
@@ -3264,7 +3055,7 @@ class TestInstallShStructure:
         assert "export UNSLOTH_TORCH_BACKEND" in source
 
     def test_kfd_sysfs_amd_vendor_check_in_has_amd_rocm_gpu(self):
-        """The sysfs fallback must require AMD vendor_id 4098 (nvidia-open registers KFD nodes too)."""
+        """nvidia-open registers KFD nodes too."""
         sh_path = PACKAGE_ROOT / "install.sh"
         source = sh_path.read_text(encoding = "utf-8")
         func_body = _extract_sh_function_body(source, "_has_amd_rocm_gpu")
@@ -3276,7 +3067,6 @@ class TestInstallShStructure:
         ), "_has_amd_rocm_gpu sysfs fallback must require AMD vendor_id 4098 (0x1002)"
 
     def test_kfd_awk_vendor_check_is_per_line(self):
-        """KFD awk checks vendor_id per line (no cross-node state); only AMD GPUs report 4098."""
         sh_path = PACKAGE_ROOT / "install.sh"
         source = sh_path.read_text(encoding = "utf-8")
         func_body = _extract_sh_function_body(source, "_has_amd_rocm_gpu")
@@ -3290,7 +3080,6 @@ class TestInstallShStructure:
         )
 
     def test_setup_sh_kfd_awk_matches_install_sh(self):
-        """setup.sh KFD awk must match install.sh, else ROCm hosts fall back to CPU llama.cpp."""
         source = (PACKAGE_ROOT / "studio" / "setup.sh").read_text(encoding = "utf-8")
         assert (
             "$2 == 4098" in source
@@ -3300,12 +3089,10 @@ class TestInstallShStructure:
         ), "setup.sh KFD awk must not key on a gpu_id line inside properties"
 
     def test_kfd_only_torch_falls_back_to_cpu(self):
-        """Unreadable gfx on an AMD host gets CPU torch; a generic rocm index cannot fix it."""
         source = (PACKAGE_ROOT / "install.sh").read_text(encoding = "utf-8")
         body = _extract_sh_function_body(source, "get_torch_index_url")
         probe = body.find("_amd_gfx_probe=$(_probe_amd_gfx_arch)")
         assert probe >= 0, "get_torch_index_url must probe the gfx arch before picking a rocm index"
-        # Reads gfx from rocminfo AND amd-smi, so a non-enumerating probe still falls to CPU.
         helper = _extract_sh_function_body(source, "_probe_amd_gfx_arch")
         assert helper, "install.sh must define the shared _probe_amd_gfx_arch helper"
         assert (
@@ -3326,7 +3113,6 @@ class TestInstallShStructure:
         ), "the gfx gate must run before the ROCm version/index selection"
 
     def test_kfd_only_llama_requires_hipcc(self):
-        """gfx-unknown hosts need hipcc before --has-rocm, since the source build would fail."""
         source = (PACKAGE_ROOT / "studio" / "setup.sh").read_text(encoding = "utf-8")
         idx = source.find("_PREBUILT_CMD+=(--has-rocm)")
         assert idx >= 0, "setup.sh must still be able to forward --has-rocm"
@@ -3342,9 +3128,6 @@ class TestInstallShStructure:
         ), "the hipcc gate must also accept a versioned /opt/rocm-*/bin/hipcc toolchain"
 
     def test_gfx_unknown_guard_honors_override(self):
-        """A user-set UNSLOTH_ROCM_GFX_ARCH must seed the gfx probe before the CPU
-        fallback: an air-gapped/rocminfo-less Strix host that names its arch should
-        still reach a rocm index instead of being forced to CPU."""
         source = (PACKAGE_ROOT / "install.sh").read_text(encoding = "utf-8")
         helper = _extract_sh_function_body(source, "_probe_amd_gfx_arch")
         assert helper, "install.sh must define the shared _probe_amd_gfx_arch helper"
@@ -3362,9 +3145,6 @@ class TestInstallShStructure:
         ), "the probe must run before the CPU fallback guard"
 
     def test_gfx_override_seeds_reroute_without_tools(self):
-        """The Strix reroute must honour UNSLOTH_ROCM_GFX_ARCH even when rocminfo and
-        amd-smi are absent, so a manual override reaches the arch index; with no
-        override and no tools it must stay empty (no false Strix routing)."""
         shell = shutil.which("bash")
         if not shell:
             pytest.skip("bash needed to execute the probe block")
@@ -3401,7 +3181,7 @@ class TestInstallShStructure:
             ), f"no override + no tools must leave gfx empty: {r2.stdout!r}"
 
     def test_gfx_probe_ignores_visibility_mask(self):
-        """The gfx probe clears visibility masks: KFD ignores env, but rocminfo honours them."""
+        """KFD ignores env masks, but rocminfo honours them."""
         shell = shutil.which("bash")
         if not shell:
             pytest.skip("bash needed to execute the probe block")
@@ -3434,7 +3214,6 @@ class TestInstallShStructure:
             ), f"a visibility mask must not blind the gfx probe: {r.stdout!r}"
 
     def test_kfd_only_inferable_gfx_defers_to_reroute(self):
-        """KFD-only host with an inferable arch defers the CPU warning to the reroute."""
         shell = shutil.which("bash")
         if not shell:
             pytest.skip("bash needed to execute get_torch_index_url")
@@ -3522,8 +3301,6 @@ class TestInstallShStructure:
             ), f"an inferred arch with no wheel family must keep the CPU warning: {r3.stderr!r}"
 
     def test_no_version_cpu_warning_respects_gfx_override(self):
-        """A supported UNSLOTH_ROCM_GFX_ARCH defers the CPU warning; the reroute installs per-arch
-        wheels."""
         shell = shutil.which("bash")
         if not shell:
             pytest.skip("bash needed to execute get_torch_index_url")
@@ -3557,7 +3334,7 @@ class TestInstallShStructure:
         assert fn and probe_fn and family_fn and arch_fns and bnb_floor_constant and bnb_floor_fn
         assert all(version_fns), "ROCm version helpers not found in install.sh"
         with tempfile.TemporaryDirectory() as d:
-            # The version file read lives in _rocm_tag_from_version_file, so rewrite the helper text.
+            # The version file is read in _rocm_tag_from_version_file, so rewrite the helper text.
             version_fns = [
                 body.replace("/opt/rocm/.info/version", Path(d, "no-rocm-version").as_posix())
                 for body in version_fns
@@ -3650,7 +3427,6 @@ class TestInstallShStructure:
             ), f"an unmapped arch without a version keeps the CPU warning: {r4.stderr!r}"
 
     def test_reroute_gate_covers_kfd_only(self):
-        """Reroute fires on KFD-only hosts, never overriding a /cpu index from a readable gfx."""
         shell = shutil.which("bash")
         if not shell:
             pytest.skip("bash needed to execute the reroute block")
@@ -3736,7 +3512,7 @@ class TestInstallShStructure:
         return {"gfx1151": "gfx1151", "gfx1100": "gfx110X-all"}.get(arch, "")
 
     def test_no_version_reroute_routes_on_the_probed_arch(self):
-        """Routes on the probed arch, not lspci names: APU+dGPU hosts differ (unslothai#8731)."""
+        """Route on the probed arch, not lspci names: APU+dGPU hosts differ (unslothai#8731)."""
         shell = shutil.which("bash")
         if not shell:
             pytest.skip("bash needed to execute the reroute block")
@@ -3846,7 +3622,6 @@ class TestInstallShStructure:
             ), f"a gcnArchName suffix must not cost the reroute: {r4.stdout!r}"
 
     def test_get_torch_index_url_uses_nvidia_detected_flag(self):
-        """get_torch_index_url must track NVIDIA via _nvidia_detected (proc-only NVIDIA still picks CUDA)."""
         sh_path = PACKAGE_ROOT / "install.sh"
         source = sh_path.read_text(encoding = "utf-8")
         func_start = source.find("get_torch_index_url()")
@@ -3862,15 +3637,12 @@ class TestInstallShStructure:
 
 
 class TestLiveRegression:
-    """Live checks that run on the actual host -- skip if no NVIDIA GPU."""
-
     def test_get_torch_index_url_returns_cuda_on_nvidia(self):
-        """On an NVIDIA machine, get_torch_index_url should return a CUDA URL."""
         import shutil
 
         if not shutil.which("nvidia-smi"):
             pytest.skip("No nvidia-smi available")
-        # Skip if nvidia-smi exists but lists no GPU (binary without driver).
+        # nvidia-smi may exist without a driver and list no GPU.
         check = subprocess.run(
             [
                 "bash",
@@ -3908,20 +3680,15 @@ _WHEEL_UTILS_PATH = PACKAGE_ROOT / "studio" / "backend" / "utils" / "wheel_utils
 
 
 class TestWorkerRocmMambaSsm:
-    """Verify worker.py Mamba/SSM install logic on ROCm."""
-
     def test_probe_returns_hip_version_field(self):
-        """The wheel probe should include hip_version, and worker.py consumes it."""
         assert "hip_version" in _WHEEL_UTILS_PATH.read_text(encoding = "utf-8")
         assert "hip_version" in _WORKER_PATH.read_text(encoding = "utf-8")
 
     def test_probe_script_has_getattr_hip(self):
-        """Probe script should use getattr for torch.version.hip (safe on CUDA)."""
         source = _WHEEL_UTILS_PATH.read_text(encoding = "utf-8")
         assert "getattr(torch.version, 'hip', None)" in source
 
     def test_direct_wheel_url_returns_none_without_cuda_major(self, monkeypatch):
-        """direct_wheel_url should return None when cuda_major is empty (ROCm)."""
         _worker_spec = importlib.util.spec_from_file_location("test_worker", _WORKER_PATH)
         assert _worker_spec is not None and _worker_spec.loader is not None
         worker_mod = importlib.util.module_from_spec(_worker_spec)
@@ -3956,37 +3723,29 @@ class TestWorkerRocmMambaSsm:
         assert result is None
 
     def test_hipcc_check_exists_in_source(self):
-        """worker.py should check for hipcc before ROCm source builds."""
         source = _WORKER_PATH.read_text(encoding = "utf-8")
         assert "hipcc" in source
 
     def test_rocm_source_build_status_message(self):
-        """worker.py should send a specific status for ROCm source compilation."""
         source = _WORKER_PATH.read_text(encoding = "utf-8")
         assert "Compiling" in source and "from source for ROCm" in source
 
     def test_rocm_build_failure_message(self):
-        """worker.py should send a clear error on ROCm build failure."""
         source = _WORKER_PATH.read_text(encoding = "utf-8")
         assert "Failed to compile" in source and "for ROCm" in source
 
     def test_timeout_on_install(self):
-        """worker.py should have a timeout on pip install subprocess."""
         source = _WORKER_PATH.read_text(encoding = "utf-8")
         assert "TimeoutExpired" in source
         assert "timeout" in source
 
 
 class TestAmdGpuMonitoring:
-    """Verify amd.py module structure and mock behavior."""
-
     def test_amd_py_exists(self):
-        """amd.py should exist in the hardware directory."""
         amd_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "amd.py"
         assert amd_path.exists()
 
     def test_amd_py_has_required_functions(self):
-        """amd.py should export the same function signatures as nvidia.py."""
         amd_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "amd.py"
         source = amd_path.read_text(encoding = "utf-8")
         assert "def get_physical_gpu_count" in source
@@ -3994,7 +3753,6 @@ class TestAmdGpuMonitoring:
         assert "def get_visible_gpu_utilization" in source
 
     def test_amd_smi_json_parsing(self, monkeypatch):
-        """Verify _extract_gpu_metrics parses amd-smi JSON correctly."""
         amd_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "amd.py"
         _amd_spec = importlib.util.spec_from_file_location("test_amd", amd_path)
         assert _amd_spec is not None and _amd_spec.loader is not None
@@ -4032,7 +3790,6 @@ class TestAmdGpuMonitoring:
         assert metrics["power_utilization_pct"] is not None
 
     def test_amd_primary_gpu_with_mock(self, monkeypatch):
-        """get_primary_gpu_utilization returns correct dict with mocked amd-smi."""
         amd_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "amd.py"
         _amd_spec = importlib.util.spec_from_file_location("test_amd2", amd_path)
         assert _amd_spec is not None and _amd_spec.loader is not None
@@ -4080,7 +3837,6 @@ class TestAmdGpuMonitoring:
         assert result["temperature_c"] == 65.0
 
     def test_amd_smi_not_found_returns_unavailable(self, monkeypatch):
-        """get_primary_gpu_utilization returns available=False when amd-smi is missing."""
         amd_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "amd.py"
         _amd_spec = importlib.util.spec_from_file_location("test_amd3", amd_path)
         assert _amd_spec is not None and _amd_spec.loader is not None
@@ -4103,7 +3859,6 @@ class TestAmdGpuMonitoring:
         assert result["available"] is False
 
     def test_amd_timeout_returns_unavailable(self, monkeypatch):
-        """get_primary_gpu_utilization handles timeout gracefully."""
         amd_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "amd.py"
         _amd_spec = importlib.util.spec_from_file_location("test_amd4", amd_path)
         assert _amd_spec is not None and _amd_spec.loader is not None
@@ -4131,16 +3886,12 @@ class TestAmdGpuMonitoring:
 
 
 class TestHardwareAmdBranching:
-    """Verify hardware.py branches to amd.py when IS_ROCM is True."""
-
     def test_hardware_imports_amd_module(self):
-        """hardware.py should import from amd module when IS_ROCM."""
         hw_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "hardware.py"
         source = hw_path.read_text(encoding = "utf-8")
         assert "from . import amd" in source
 
     def test_hardware_branches_on_is_rocm_for_utilization(self):
-        """get_gpu_utilization dispatches visible metrics through amd.py on ROCm."""
         hw_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "hardware.py"
         source = hw_path.read_text(encoding = "utf-8")
         func_start = source.find("def get_gpu_utilization")
@@ -4157,7 +3908,6 @@ class TestHardwareAmdBranching:
         assert "from . import amd" in smi
 
     def test_hardware_branches_on_is_rocm_for_visible(self):
-        """get_visible_gpu_utilization dispatches to amd.py via _smi_query when IS_ROCM."""
         hw_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "hardware.py"
         source = hw_path.read_text(encoding = "utf-8")
         func_start = source.find("def get_visible_gpu_utilization")
@@ -4173,7 +3923,6 @@ class TestHardwareAmdBranching:
         assert "from . import amd" in smi
 
     def test_hardware_branches_on_is_rocm_for_physical_count(self):
-        """get_physical_gpu_count should try amd.py when IS_ROCM."""
         hw_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "hardware.py"
         source = hw_path.read_text(encoding = "utf-8")
         func_start = source.find("def get_physical_gpu_count")
@@ -4183,10 +3932,7 @@ class TestHardwareAmdBranching:
 
 
 class TestApplyGpuIdsRocmFallback:
-    """apply_gpu_ids sets HIP_VISIBLE_DEVICES on ROCm hosts even when IS_ROCM is still False (issue #5180)."""
-
     def test_apply_gpu_ids_falls_back_to_torch_version_hip(self):
-        """apply_gpu_ids probes torch.version.hip when IS_ROCM is False and no ROCm env vars set."""
         hw_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "hardware.py"
         source = hw_path.read_text(encoding = "utf-8")
         func_start = source.find("def apply_gpu_ids")
@@ -4194,7 +3940,6 @@ class TestApplyGpuIdsRocmFallback:
         assert 'getattr(_torch.version, "hip", None)' in func_body
 
     def test_apply_gpu_ids_sets_hip_but_not_rocr_visible_devices(self):
-        """apply_gpu_ids sets HIP_VISIBLE_DEVICES but leaves ROCR_VISIBLE_DEVICES inherited (HSA indexing; issue #6118)."""
         hw_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "hardware.py"
         source = hw_path.read_text(encoding = "utf-8")
         func_start = source.find("def apply_gpu_ids")
@@ -4203,7 +3948,6 @@ class TestApplyGpuIdsRocmFallback:
         assert 'os.environ["ROCR_VISIBLE_DEVICES"] = value' not in func_body
 
     def test_apply_gpu_ids_rocm_fallback_is_guarded_by_try_except(self):
-        """torch import in apply_gpu_ids must be wrapped in try/except so a missing torch never crashes."""
         hw_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "hardware.py"
         source = hw_path.read_text(encoding = "utf-8")
         func_start = source.find("def apply_gpu_ids")
@@ -4213,30 +3957,22 @@ class TestApplyGpuIdsRocmFallback:
 
 
 class TestWindowsRocmWarning:
-    """Verify Windows AMD GPU detection and warning message."""
-
     def test_windows_amd_warning_in_source(self):
-        """install_python_stack.py should warn Windows AMD users."""
         source = _STACK_PATH.read_text(encoding = "utf-8")
         assert "AMD GPU detected" in source
 
     def test_windows_amd_warning_checks_hipinfo_or_amdsmi(self):
-        """Warning should check for hipinfo or amd-smi."""
         source = _STACK_PATH.read_text(encoding = "utf-8")
         assert "hipinfo" in source
         assert "amd-smi" in source
 
     def test_windows_amd_warning_has_docs_link(self):
-        """Warning should include AMD docs link."""
         source = _STACK_PATH.read_text(encoding = "utf-8")
         assert "unsloth.ai/docs/get-started/install/amd" in source
 
 
 class TestIsRdnaExpansion:
-    """Verify is_rdna() covers RDNA2, RDNA3, RDNA3.5, RDNA4 architectures."""
-
     def test_is_rdna_source_has_rdna2(self):
-        """is_rdna() should include RDNA2 architectures."""
         utils_path = PACKAGE_ROOT / "unsloth" / "kernels" / "utils.py"
         source = utils_path.read_text(encoding = "utf-8")
         func_start = source.find("def is_rdna()")
@@ -4250,7 +3986,6 @@ class TestIsRdnaExpansion:
         assert "gfx1036" in func_body
 
     def test_is_rdna_source_has_rdna3(self):
-        """is_rdna() should include RDNA3 architectures."""
         utils_path = PACKAGE_ROOT / "unsloth" / "kernels" / "utils.py"
         source = utils_path.read_text(encoding = "utf-8")
         func_start = source.find("def is_rdna()")
@@ -4261,7 +3996,6 @@ class TestIsRdnaExpansion:
         assert "gfx1103" in func_body
 
     def test_is_rdna_source_has_rdna35(self):
-        """is_rdna() should include RDNA3.5 architectures."""
         utils_path = PACKAGE_ROOT / "unsloth" / "kernels" / "utils.py"
         source = utils_path.read_text(encoding = "utf-8")
         func_start = source.find("def is_rdna()")
@@ -4271,7 +4005,6 @@ class TestIsRdnaExpansion:
         assert "gfx1152" in func_body
 
     def test_is_rdna_source_has_rdna4(self):
-        """is_rdna() should include RDNA4 architectures."""
         utils_path = PACKAGE_ROOT / "unsloth" / "kernels" / "utils.py"
         source = utils_path.read_text(encoding = "utf-8")
         func_start = source.find("def is_rdna()")
@@ -4280,7 +4013,6 @@ class TestIsRdnaExpansion:
         assert "gfx1201" in func_body
 
     def test_is_cdna_not_changed(self):
-        """is_cdna() should remain unchanged (no RDNA architectures added)."""
         utils_path = PACKAGE_ROOT / "unsloth" / "kernels" / "utils.py"
         source = utils_path.read_text(encoding = "utf-8")
         func_start = source.find("def is_cdna()")
@@ -4294,8 +4026,6 @@ class TestIsRdnaExpansion:
 
 
 class TestWindowsRocmIndexUrl:
-    """Verify GPU arch → AMD pip index URL mapping."""
-
     @pytest.fixture(autouse = True)
     def _no_mirror(self, monkeypatch):
         monkeypatch.delenv("UNSLOTH_ROCM_WINDOWS_MIRROR", raising = False)
@@ -4334,7 +4064,6 @@ class TestWindowsRocmIndexUrl:
         assert stack_mod._windows_rocm_index_url(None) is None
 
     def test_url_ends_with_slash(self):
-        """AMD pip index URLs must end with / for --index-url compatibility."""
         url = stack_mod._windows_rocm_index_url("gfx1200")
         assert url is not None
         assert url.endswith("/")
@@ -4352,8 +4081,6 @@ class TestWindowsRocmIndexUrl:
 
 
 class TestDetectWindowsGfxArch:
-    """Verify hipinfo parsing for GPU arch detection on Windows."""
-
     def test_returns_none_when_hipinfo_not_on_path(self):
         # The suite may run on a real AMD host where WMI would answer.
         with patch("shutil.which", return_value = None):
@@ -4382,7 +4109,7 @@ class TestDetectWindowsGfxArch:
         assert result == "gfx1200"
 
     def test_mixed_igpu_dgpu_prefers_discrete(self, monkeypatch):
-        # HIP enumerates the Raphael iGPU (gfx1036) before the dGPU, so index 0 picked the iGPU.
+        # HIP enumerates the Raphael iGPU (gfx1036) before the dGPU.
         monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising = False)
         monkeypatch.delenv("ROCR_VISIBLE_DEVICES", raising = False)
         monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
@@ -4409,7 +4136,6 @@ class TestDetectWindowsGfxArch:
         assert "gfx1036" in out and "gfx1200" in out
 
     def test_explicit_visible_devices_still_wins_over_igpu_preference(self, monkeypatch):
-        # A user who pinned the iGPU on purpose must keep getting the iGPU.
         monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
         monkeypatch.delenv("ROCR_VISIBLE_DEVICES", raising = False)
         monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
@@ -4462,7 +4188,6 @@ class TestDetectWindowsGfxArch:
         assert stack_mod._windows_rocm_index_url(result) is not None
 
     def test_unsupported_igpu_still_yields_to_the_discrete_card(self, monkeypatch):
-        # With neither pick wheel-backed the swap costs nothing, so the discrete card wins.
         monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising = False)
         monkeypatch.delenv("ROCR_VISIBLE_DEVICES", raising = False)
         monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
@@ -4503,7 +4228,6 @@ class TestDetectWindowsGfxArch:
         assert result == "gfx1200"
 
     def test_a_reordering_mask_is_not_applied_twice(self, monkeypatch):
-        # CUDA_VISIBLE_DEVICES=1,0 makes hipinfo print the dGPU first.
         monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising = False)
         monkeypatch.delenv("ROCR_VISIBLE_DEVICES", raising = False)
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1,0")
@@ -4531,7 +4255,7 @@ class TestDetectWindowsGfxArch:
 
     @pytest.mark.parametrize("spelling", ["", "-1"])
     def test_all_hiding_masks_count_as_a_selection(self, monkeypatch, spelling):
-        # '' and '-1' select NO GPU (clr stores empty as ' '), a deliberate choice.
+        # '' and '-1' deliberately select no GPU.
         monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising = False)
         monkeypatch.delenv("ROCR_VISIBLE_DEVICES", raising = False)
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", spelling)
@@ -4553,7 +4277,7 @@ class TestDetectWindowsGfxArch:
                 return stack_mod._detect_windows_gfx_arch()
 
     def test_an_all_hiding_hip_mask_shadows_a_later_cuda_mask(self, monkeypatch):
-        # clr uses the HIP mask whenever its first byte is not NUL, so an empty one shadows CUDA's.
+        # clr uses a HIP mask even when empty, so it shadows CUDA's.
         monkeypatch.delenv("ROCR_VISIBLE_DEVICES", raising = False)
         for _spelling in ("", "-1"):
             monkeypatch.setenv("HIP_VISIBLE_DEVICES", _spelling)
@@ -4562,13 +4286,12 @@ class TestDetectWindowsGfxArch:
             assert self._hipinfo_pick(["gfx1036", "gfx1200"]) == "gfx1036"
 
     def test_gcn_arch_feature_suffix_is_stripped(self, monkeypatch):
-        # hipinfo can print 'gfx90a:sramecc+:xnack-'; setup.ps1 splits on ':'.
         for _m in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
             monkeypatch.delenv(_m, raising = False)
         assert self._hipinfo_pick(["gfx1036:xnack-", "gfx1200:xnack-"]) == "gfx1200"
 
     def test_prefers_a_wheel_backed_discrete_over_an_unsupported_one(self, monkeypatch):
-        # gfx803 has no Windows wheel index, so do not stop at the first non-integrated token.
+        # gfx803 has no Windows wheel index.
         for _m in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
             monkeypatch.delenv(_m, raising = False)
         assert stack_mod._windows_rocm_index_url("gfx803") is None
@@ -4576,7 +4299,6 @@ class TestDetectWindowsGfxArch:
         assert self._hipinfo_pick(["gfx1013", "gfx803", "gfx1200"]) == "gfx1200"
 
     def test_pinning_a_wheelless_gpu_says_why_torch_will_be_cpu(self, monkeypatch, capsys):
-        # Honour the pin, but warn: silently installing CPU torch hides that the mask caused it.
         monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising = False)
         monkeypatch.delenv("ROCR_VISIBLE_DEVICES", raising = False)
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1,0")
@@ -4596,7 +4318,6 @@ class TestDetectWindowsGfxArch:
         assert "out of range" in capsys.readouterr().out
 
     def test_advisory_names_the_selected_gpus_real_index(self, monkeypatch, capsys):
-        # Not always device 1: naming 1 here would expose the wheel-less gfx803.
         for _m in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
             monkeypatch.delenv(_m, raising = False)
         assert self._hipinfo_pick(["gfx1036", "gfx803", "gfx1200"]) == "gfx1200"
@@ -4607,7 +4328,7 @@ class TestDetectWindowsGfxArch:
     def test_shadowing_set_holds_only_apu_arches(self):
         # gfx1037 is not an AMDGPU target in LLVM, so no Windows tool emits it.
         assert "gfx1037" not in stack_mod._SHADOWING_INTEGRATED_GFX
-        # gfx1033 (Van Gogh) has a wheel family; omitted, it posed as 'discrete'.
+        # gfx1033 (Van Gogh) is integrated despite having a wheel family.
         assert "gfx1033" in stack_mod._SHADOWING_INTEGRATED_GFX
         assert self._hipinfo_pick(["gfx1036", "gfx1033"]) == "gfx1036"
 
@@ -4621,7 +4342,7 @@ class TestDetectWindowsGfxArch:
         assert result is None
 
     def test_returns_none_when_no_gcnarchname_in_output(self):
-        # The WMI fallback must get nothing so the mocked name cannot resolve via the table.
+        # The WMI fallback must get nothing so the mocked name cannot resolve.
         mock_result = MagicMock()
         mock_result.returncode = 0
         mock_result.stdout = b"deviceName : SomeUnknownDevice\n"
@@ -4656,8 +4377,6 @@ class TestDetectWindowsGfxArch:
 
 
 class TestGfxArchNameFallback:
-    """With no amd-smi/hipinfo on Windows, arch must resolve from the GPU name via WMI (mirrors setup.ps1)."""
-
     @pytest.mark.parametrize(
         "name, expected",
         [
@@ -4668,7 +4387,7 @@ class TestGfxArchNameFallback:
             ("AMD Ryzen AI 9 HX 370 w/ Radeon 890M", "gfx1150"),
             ("AMD Radeon RX 9070 XT", "gfx1201"),
             ("AMD Radeon RX 9070", "gfx1201"),  # Navi 48 like the XT, not Navi 44
-            # Navi 48 workstation card; its name has neither 9070 nor 9080.
+            # Navi 48 workstation card
             ("AMD Radeon AI PRO R9700", "gfx1201"),
             ("ATI Radeon 9700 PRO", None),  # a bare "9700" arm would claim this 2002 card
             ("AMD Radeon RX 9060 XT", "gfx1200"),
@@ -4685,7 +4404,6 @@ class TestGfxArchNameFallback:
         assert stack_mod._gfx_arch_from_gpu_name(name) == expected
 
     def test_wmi_fallback_resolves_arch_without_any_tools(self):
-        """hipinfo absent everywhere + amd-smi absent -> WMI name fallback."""
         ps_result = MagicMock()
         ps_result.returncode = 0
         ps_result.stdout = b"AMD Radeon(TM) 8060S Graphics\r\nMicrosoft Basic Display Adapter\r\n"
@@ -4730,7 +4448,6 @@ class TestGfxArchNameFallback:
 
     @staticmethod
     def _wmi_arch(names, env):
-        """Drive the WMI fallback over `names`, emulating the probe's AMD filter."""
         ps_result = MagicMock()
         ps_result.returncode = 0
         amd = [n for n in names if re.search(r"AMD|Radeon", n, re.IGNORECASE)]
@@ -4771,19 +4488,18 @@ class TestGfxArchNameFallback:
         ],
     )
     def test_non_amd_adapters_produce_no_amd_output(self, name):
-        # The vendor filter is a PowerShell string; a non-AMD adapter would shift the mask index.
+        # A non-AMD adapter passing the PowerShell vendor filter would shift the mask index.
         arch, out = self._wmi_arch([name], {"CUDA_VISIBLE_DEVICES": "0"})
         assert arch is None
         assert out == ""
 
     @pytest.mark.parametrize("code", ["22", "45", "43", "1"])
     def test_sole_unhealthy_adapter_still_yields_its_arch(self, code):
-        # With one adapter there is nothing to depose; code 45 is routine on muxless laptops.
+        # Code 45 is routine on muxless laptops.
         arch, _ = self._wmi_arch([f"AMD Radeon RX 9060 XT|{code}"], {})
         assert arch == "gfx1200"
 
     def test_unhealthy_adapter_still_cannot_depose_a_healthy_one(self):
-        # Negative control: a healthy iGPU keeps the disabled dGPU out, so no wheels for it.
         arch, _ = self._wmi_arch(["AMD Radeon(TM) 780M Graphics|0", "AMD Radeon RX 9060 XT|22"], {})
         assert arch == "gfx1103"
 
@@ -4802,7 +4518,7 @@ class TestGfxArchNameFallback:
         assert arch == "gfx1200"
 
     def test_wmi_unmappable_adapter_suppresses_the_repick(self):
-        # An unmapped name drops out of the arch list; like setup.ps1, repick only when all mapped.
+        # Like setup.ps1, repick only when every adapter name maps to an arch.
         arch, out = self._wmi_arch(
             ["AMD Radeon Graphics", "AMD Radeon 780M Graphics", "AMD Radeon RX 9060 XT"], {}
         )
@@ -4815,7 +4531,6 @@ class TestGfxArchNameFallback:
         assert "setx HIP_VISIBLE_DEVICES 1" in out
 
     def test_wmi_masked_unmappable_adapter_warns_instead_of_substituting(self):
-        # Under a mask another card's arch must not stand in (same rule as setup.ps1).
         arch, out = self._wmi_arch(
             ["AMD Radeon Graphics", "AMD Radeon RX 9060 XT"], {"HIP_VISIBLE_DEVICES": "0"}
         )
@@ -4823,7 +4538,6 @@ class TestGfxArchNameFallback:
         assert "UNSLOTH_ROCM_GFX_ARCH" in out and "AMD Radeon Graphics" in out
 
     def test_wmi_unpinned_unmappable_adapter_still_infers(self):
-        # Negative control: unpinned, the adapter that did map still decides and wheels stay.
         arch, _ = self._wmi_arch(["AMD Radeon Graphics", "AMD Radeon RX 9060 XT"], {})
         assert arch == "gfx1200"
 
@@ -4834,7 +4548,6 @@ class TestGfxArchNameFallback:
         assert arch == "gfx1103"
 
     def test_wmi_fallback_skips_disabled_adapters(self):
-        # WMI lists disabled/errored Radeons; filter on ConfigManagerErrorCode like setup.ps1.
         captured = {}
 
         ps_result = MagicMock()
@@ -4867,7 +4580,7 @@ class TestGfxArchNameFallback:
 
     @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "pwsh not installed")
     def test_wmi_adapter_filter_is_valid_powershell(self):
-        # Run the real filter: a null error code (some drivers) and 0 stay, the rest go.
+        # A null error code (some drivers) counts as healthy, like 0.
         source = _STACK_PATH.read_text(encoding = "utf-8")
         assert "ConfigManagerErrorCode" in source
         script = """
@@ -4942,21 +4655,17 @@ $adapters = @(
         assert bare == [], f"use _hip_sdk_hipinfo() instead of shutil.which at lines {bare}"
 
     def test_runtime_monitor_guards_amd_smi_absence(self):
-        """amd.py must which()-check amd-smi before spawning (absence disables the poller)."""
         amd_path = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" / "amd.py"
         source = amd_path.read_text(encoding = "utf-8")
         assert 'shutil.which("amd-smi") is None' in source
 
 
 class TestSetupPs1ShadowingParity:
-    """Both halves of #7776 must exist in setup.ps1, which builds $ROCmIndexUrl before Python."""
-
     @staticmethod
     def _setup_ps1() -> str:
         return (PACKAGE_ROOT / "studio" / "setup.ps1").read_text(encoding = "utf-8")
 
     def test_repick_is_wheel_aware(self):
-        # Deposing a supported APU for a wheel-less dGPU drops the host to CPU.
         source = self._setup_ps1()
         body = source[source.index("function Resolve-ShadowingGfxPick") :]
         body = body[: body.index("\n}\n")]
@@ -4964,7 +4673,6 @@ class TestSetupPs1ShadowingParity:
         assert "pickedHasWheels" in body
 
     def test_arch_family_map_precedes_the_repick(self):
-        # Consumed during detection, so it must be defined before the reader.
         source = self._setup_ps1()
         assert source.index("$archFamilyMap = @{") < source.index(
             "function Resolve-ShadowingGfxPick"
@@ -4976,19 +4684,16 @@ class TestSetupPs1ShadowingParity:
         block = source[source.index("$amdGpus = @(Get-CimInstance Win32_VideoController") :]
         block = block[: block.index("$ROCmGpuLabel = $script:ROCmGpuLabels[0]")]
         assert "Select-Object -First 1" not in block
-        # A disabled or driver-errored Radeon must not depose a working iGPU.
         assert "ConfigManagerErrorCode" in block
         # @() around the WHOLE if: a one-element CimInstance .Count is $null on PS 5.1 (#8335).
         assert "@(if ($healthyGpus.Count -gt 0) { $healthyGpus } else { $amdGpus })" in block
 
     def test_index_picks_read_the_same_masks_as_the_pin_check(self):
-        # Every mask-to-index site must read CUDA_VISIBLE_DEVICES too; one helper keeps them agreeing.
         source = self._setup_ps1()
         helper = source[source.index("function Resolve-VisibleGpuIndex") :]
         helper = helper[: helper.index("\n}\n")]
         for _mask in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
             assert _mask in helper
-        # WMI name inference (Windows never runs amd-smi).
         assert (
             source.count("Resolve-VisibleGpuIndex $") + source.count("Resolve-VisibleGpuIndex ")
             >= 2
@@ -5021,9 +4726,7 @@ class TestSetupPs1ShadowingParity:
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "pwsh not installed")
 class TestSetupPs1ShadowingBehaviour:
-    """Runs the real Resolve-ShadowingGfxPick / Resolve-VisibleGpuIndex. The parity
-    class above only greps text, so a rename fails it while a semantic bug passes.
-    Both helpers are sliced out by AST -- setup.ps1 is never dot-sourced."""
+    """Helpers are sliced out of setup.ps1 by AST; the script is never dot-sourced."""
 
     _HARNESS = r"""
 $ErrorActionPreference = "Stop"
@@ -5075,7 +4778,6 @@ foreach ($v in @('$script:ShadowingIntegratedGfx', '$archFamilyMap')) {
         assert self._run(body) == "gfx1151"
 
     def test_all_hiding_spellings_count_as_a_selection(self):
-        # An empty or "-1" mask surfaces zero devices by design, which suppresses the repick.
         for _val in ("", "-1"):
             assert self._run(self._MIXED, {"HIP_VISIBLE_DEVICES": _val}) == "gfx1036"
 
@@ -5089,8 +4791,7 @@ foreach ($v in @('$script:ShadowingIntegratedGfx', '$archFamilyMap')) {
             assert self._run("Resolve-VisibleGpuIndex 2", {"HIP_VISIBLE_DEVICES": _val}) == "0"
 
     def test_an_all_hiding_hip_mask_shadows_a_later_cuda_mask(self):
-        # First-set-wins, as in Python: an empty HIP mask shadows CUDA_VISIBLE_DEVICES
-        # in the runtime rather than deferring to it.
+        # First-set-wins: the runtime lets an empty HIP mask shadow CUDA_VISIBLE_DEVICES.
         env = {"HIP_VISIBLE_DEVICES": "", "CUDA_VISIBLE_DEVICES": "1"}
         assert self._run("Resolve-VisibleGpuIndex 2", env) == "0"
 
@@ -5099,14 +4800,13 @@ foreach ($v in @('$script:ShadowingIntegratedGfx', '$archFamilyMap')) {
         assert self._run(body) == "gfx1036"
 
     def test_wheelless_igpu_still_prefers_a_wheel_backed_discrete(self):
-        # gfx90c has no wheel index, so the guard is inactive; taking the first discrete went CPU-only.
+        # gfx90c, gfx1013 and gfx1153 have no Windows wheel index.
         for _igpu in ("gfx90c", "gfx1013", "gfx1153"):
             body = (
                 f'Resolve-ShadowingGfxPick -Picked "{_igpu}" '
                 f'-AllArches @("{_igpu}","gfx1010","gfx1200")'
             )
             assert self._run(body) == "gfx1200", _igpu
-        # Wheel-less iGPU still yields to the discrete card when no other card is wheel-backed.
         body = 'Resolve-ShadowingGfxPick -Picked "gfx90c" -AllArches @("gfx90c","gfx1010")'
         assert self._run(body) == "gfx1010"
 
@@ -5141,8 +4841,6 @@ foreach ($v in @('$script:ShadowingIntegratedGfx', '$archFamilyMap')) {
 
 
 class TestRuntimeBnbRocmSourceGuards:
-    """Runtime entrypoints redetect managed defaults but keep caller overrides."""
-
     _MAIN_PATH = PACKAGE_ROOT / "studio" / "backend" / "main.py"
     _TRAINING_WORKER_PATH = PACKAGE_ROOT / "studio" / "backend" / "core" / "training" / "worker.py"
 
@@ -5157,7 +4855,6 @@ class TestRuntimeBnbRocmSourceGuards:
         assert 'os.environ["UNSLOTH_BNB_ROCM_VERSION_SOURCE"] = "detected"' in source
 
     def test_fallback_prefers_seeded_value_over_hardcoded_72(self):
-        """A failed redetect must not downgrade a persisted suffix to '72'."""
         for path in (self._MAIN_PATH, self._TRAINING_WORKER_PATH):
             source = path.read_text(encoding = "utf-8")
             assert (
@@ -5165,20 +4862,16 @@ class TestRuntimeBnbRocmSourceGuards:
             ), path.name
 
     def test_main_requires_found_rocm_dll(self):
-        """HIP_PATH/ROCM_PATH alone (HIP SDK on CUDA/CPU) must not force a ROCm bitsandbytes."""
         source = self._MAIN_PATH.read_text(encoding = "utf-8")
         assert "if _found_rocm_bnb:" in source
         assert "_hip_env" not in source
 
     def test_worker_requires_found_rocm_dll(self):
-        """No DLL found: no override, seeded marker untouched so sitecustomize still applies."""
         source = self._TRAINING_WORKER_PATH.read_text(encoding = "utf-8")
         assert "if _found_rocm_bnb:" in source
 
 
 class TestRocmTorchInstalledEnvVar:
-    """Verify UNSLOTH_ROCM_TORCH_INSTALLED=1 skips main install but still installs BNB."""
-
     @staticmethod
     def _ok_torch_probe(*a, **kw):
         # A non-empty HIP version marks the build as ROCm.
@@ -5189,7 +4882,6 @@ class TestRocmTorchInstalledEnvVar:
 
     @patch.object(stack_mod, "pip_install")
     def test_env_var_skips_main_pip_install(self, mock_pip):
-        """UNSLOTH_ROCM_TORCH_INSTALLED=1 should not trigger torch pip_install."""
         with (
             patch.dict(os.environ, {"UNSLOTH_ROCM_TORCH_INSTALLED": "1"}),
             patch.object(stack_mod.subprocess, "run", side_effect = self._ok_torch_probe),
@@ -5214,7 +4906,6 @@ class TestRocmTorchInstalledEnvVar:
 
     @patch.object(stack_mod, "pip_install")
     def test_env_var_sets_rocm_windows_flag(self, mock_pip):
-        """UNSLOTH_ROCM_TORCH_INSTALLED=1 should set _rocm_windows_torch_installed."""
         stack_mod._rocm_windows_torch_installed = False
         with (
             patch.dict(os.environ, {"UNSLOTH_ROCM_TORCH_INSTALLED": "1"}),
@@ -5225,7 +4916,6 @@ class TestRocmTorchInstalledEnvVar:
 
     @patch.object(stack_mod, "pip_install")
     def test_env_var_falls_through_when_torch_missing(self, mock_pip):
-        """If the venv was wiped between runs, the stale env-var must not suppress reinstall."""
         stack_mod._rocm_windows_torch_installed = False
 
         def _bad_probe(*a, **kw):
@@ -5245,8 +4935,6 @@ class TestRocmTorchInstalledEnvVar:
 
 
 class TestWindowsRocmTorchaoGuard:
-    """Verify the torchao skip can detect an installed Windows ROCm torch build."""
-
     def test_installed_torch_is_windows_rocm_accepts_rocm_probe(self):
         rv = MagicMock()
         rv.returncode = 0
@@ -5309,7 +4997,6 @@ class TestWindowsRocmTorchaoGuard:
             patch.object(stack_mod, "_installed_torch_is_windows_rocm", return_value = True),
             patch.object(stack_mod, "LOCAL_DD_UNSTRUCTURED_PLUGIN", unstructured_plugin),
             patch.object(stack_mod, "LOCAL_DD_GITHUB_PLUGIN", github_plugin),
-            # The final core-payload check reads the real env; report unsloth installed and intact.
             patch.object(stack_mod.install_manifest, "installed_versions", return_value = ["0"]),
             patch.object(stack_mod.install_manifest, "damaged_payload_files", return_value = []),
             patch.object(stack_mod.subprocess, "run", return_value = subprocess_result),
@@ -5322,14 +5009,12 @@ class TestWindowsRocmTorchaoGuard:
             for call in mock_pip.call_args_list + mock_try.call_args_list
             if any(str(arg).startswith("torchao") for arg in call.args)
         ]
-        # From PyPI: download.pytorch.org's rocm leaves serve Linux only.
+        # download.pytorch.org's rocm indexes serve Linux only.
         assert torchao_calls
         assert all("--index-url" not in c for c in torchao_calls)
 
 
 class TestProgressStepCountMatchesTotal:
-    """Every _progress() step must be counted in base_total or progress overruns _TOTAL."""
-
     def _run_stack(
         self,
         tmp_path,
@@ -5371,7 +5056,6 @@ class TestProgressStepCountMatchesTotal:
             patch.object(stack_mod, "_ensure_cpu_torch"),
             patch.object(stack_mod, "LOCAL_DD_UNSTRUCTURED_PLUGIN", unstructured_plugin),
             patch.object(stack_mod, "LOCAL_DD_GITHUB_PLUGIN", github_plugin),
-            # The final core-payload check reads the real env; report unsloth installed and intact.
             patch.object(stack_mod.install_manifest, "installed_versions", return_value = ["0"]),
             patch.object(stack_mod.install_manifest, "damaged_payload_files", return_value = []),
             patch.object(stack_mod.subprocess, "run", return_value = sub),
@@ -5396,9 +5080,7 @@ class TestProgressStepCountMatchesTotal:
     def test_progress_reaches_total_on_both_core_paths(
         self, tmp_path, is_windows, is_macos, is_mac_arm, skip_base
     ):
-        """Both the installer handoff and `studio update`, on every platform. The update
-        path on Apple Silicon runs the MLX step, which the earlier SKIP_STUDIO_BASE=1-only
-        cases never reached, so its slot went uncounted."""
+        """Covers the installer handoff and `studio update` on every platform."""
         step, total = self._run_stack(
             tmp_path,
             is_windows = is_windows,
@@ -5417,7 +5099,6 @@ class TestProgressStepCountMatchesTotal:
     def test_progress_reaches_total_without_torch(
         self, tmp_path, is_windows, is_macos, is_mac_arm, skip_base
     ):
-        """--no-torch: the deps step has a progress slot; uncounted, updates overrun the total."""
         step, total = self._run_stack(
             tmp_path,
             is_windows = is_windows,
@@ -5430,8 +5111,7 @@ class TestProgressStepCountMatchesTotal:
 
 
 class TestAccelerateRepair:
-    """accelerate 1.15 reaches torch._C._distributed_c10d, absent from AMD's Windows ROCm
-    wheels (#4249). The constraints cap misses a fresh install, which sets SKIP_STUDIO_BASE=1."""
+    """accelerate 1.15 needs torch._C._distributed_c10d, absent from AMD's Windows ROCm wheels (#4249)."""
 
     def _repair(
         self,
@@ -5449,7 +5129,6 @@ class TestAccelerateRepair:
         return mock_pip
 
     def test_a_failed_repair_does_not_abort_the_install(self):
-        """Runs on nearly every fresh Windows install; an unreachable index must not fail it."""
         mock_pip = self._repair((1, 15), succeeds = False)
         assert mock_pip.call_count == 1
 
@@ -5473,17 +5152,15 @@ class TestAccelerateRepair:
 
     @pytest.mark.parametrize("is_windows", [False, True])
     def test_only_windows_is_touched(self, is_windows):
-        """WSL reports sys.platform "linux", and every non-Windows build ships c10d."""
         assert self._repair((1, 15), is_windows = is_windows).call_count == int(is_windows)
 
     def test_repair_is_no_deps(self):
-        """accelerate requires torch>=2.0.0: with deps, the reinstall replaces the ROCm wheel."""
+        """accelerate requires torch, so installing with deps could replace the ROCm wheel."""
         args = [str(a) for a in self._repair((1, 15)).call_args.args]
         assert "--no-deps" in args
         assert "--force-reinstall" not in args
 
     def test_repair_survives_flag_translation_to_uv(self):
-        """pip_install prefers uv, so --no-deps must reach uv too, not just pip."""
         args = ("--no-cache-dir", "--no-deps", "accelerate<1.15.0")
         assert "--no-deps" in stack_mod._translate_pip_args_for_uv(args)
         assert "--no-deps" in stack_mod._build_pip_cmd(args)
@@ -5505,7 +5182,6 @@ class TestAccelerateRepair:
                 assert stack_mod._installed_version("accelerate") == expected
 
     def test_constraints_file_caps_accelerate_on_win32_only(self):
-        """The repair and the constraint must agree, or install and update disagree."""
         text = (
             PACKAGE_ROOT / "studio" / "backend" / "requirements" / "single-env" / "constraints.txt"
         ).read_text(encoding = "utf-8")
@@ -5518,84 +5194,66 @@ class TestAccelerateRepair:
 
 
 class TestWorkerWindowsRocmPatches:
-    """Verify worker.py contains the required Windows ROCm runtime patches."""
-
     def test_grouped_mm_dispatch_patch_present(self):
-        """worker.py must register a _grouped_mm CUDA dispatch override."""
         source = _WORKER_PATH.read_text(encoding = "utf-8")
         assert '_gm_lib.impl("_grouped_mm"' in source
 
     def test_grouped_mm_patch_targets_cuda_dispatch_key(self):
-        """The dispatch override must target the CUDA key (not CompositeImplicitAutograd)."""
         source = _WORKER_PATH.read_text(encoding = "utf-8")
         assert '"_grouped_mm", _grouped_mm_safe_impl, "CUDA"' in source
 
     def test_grouped_mm_lib_kept_alive(self):
-        """The Library object must be stored to prevent GC clearing the registration."""
         source = _WORKER_PATH.read_text(encoding = "utf-8")
         assert "_WINDOWS_ROCM_GROUPED_MM_LIB" in source
 
     def test_grouped_mm_handles_offs_grouped_case(self):
-        """_grouped_mm fallback must handle the grouped (offs!=None) variant."""
         source = _WORKER_PATH.read_text(encoding = "utf-8")
         assert "offs_list" in source
         assert "offs.tolist()" in source
 
     def test_worker_calls_shared_torchao_stub(self):
-        """worker.py must invoke the shared torchao stub entrypoint."""
         source = _WORKER_PATH.read_text(encoding = "utf-8")
         assert "install_torchao_windows_rocm_stub()" in source
 
     def test_export_worker_calls_shared_torchao_stub(self):
-        """export/worker.py loads real torchao when it can and otherwise the same shared stub."""
         source = _EXPORT_WORKER_PATH.read_text(encoding = "utf-8")
         assert "install_torchao_windows_rocm_real_or_stub()" in source
 
     def test_embedder_calls_shared_torchao_stub(self):
-        """embeddings.py must install the stub before importing sentence-transformers in the main
-        process, or torchao crashes on Windows ROCm and the embedder drops to llama-server."""
         source = _EMBEDDINGS_PATH.read_text(encoding = "utf-8")
         assert "install_torchao_windows_rocm_stub()" in source
 
     def test_torchao_stub_uses_stub_type_meta(self):
-        """Torchao stub must use _StubTypeMeta so isinstance() returns False not TypeError."""
         source = _TORCHAO_STUB_PATH.read_text(encoding = "utf-8")
         assert "_StubTypeMeta" in source
 
     def test_stub_type_meta_has_instancecheck(self):
-        """_StubTypeMeta must define __instancecheck__ returning False."""
         source = _TORCHAO_STUB_PATH.read_text(encoding = "utf-8")
         assert "__instancecheck__" in source
 
     def test_stub_subpackage_finder_registered(self):
-        """_StubSubpackageFinder must be appended to sys.meta_path."""
         source = _TORCHAO_STUB_PATH.read_text(encoding = "utf-8")
         assert "sys.meta_path.append(_StubSubpackageFinder())" in source
 
     def test_torchao_key_submodules_pre_stubbed(self):
-        """Key torchao submodules (dtypes, quantization) must be pre-stubbed."""
         source = _TORCHAO_STUB_PATH.read_text(encoding = "utf-8")
         assert "torchao.dtypes" in source
         assert "torchao.quantization" in source
 
     def test_torchdynamo_disabled_on_windows_rocm(self):
-        """worker.py should disable dynamo on Windows ROCm as belt-and-suspenders."""
         source = _WORKER_PATH.read_text(encoding = "utf-8")
         assert "TORCHDYNAMO_DISABLE" in source
 
     def test_bnb_rocm_version_set_on_windows_rocm(self):
-        """worker.py must set BNB_ROCM_VERSION from the detected DLL suffix (BNB's auto-detect can mismatch)."""
         source = _WORKER_PATH.read_text(encoding = "utf-8")
         assert "BNB_ROCM_VERSION" in source
         assert "libbitsandbytes_rocm" in source
-        # Falls back to the seeded value, never a blind "72".
         assert '_bnb_rocm_ver or os.environ.get("BNB_ROCM_VERSION")' in source
 
     def test_bnb_rocm_version_set_before_ml_imports(self):
-        """BNB_ROCM_VERSION must appear in section 1f, before section 2 ML imports."""
         source = _WORKER_PATH.read_text(encoding = "utf-8")
         idx_bnb = source.find("BNB_ROCM_VERSION")
-        # Use the entry-point section-2 marker (not the trainer helper's own "# ── 2.").
+        # The full marker avoids matching the trainer helper's own "# ── 2." comment.
         idx_sec2 = source.find("# ── 2. Now import ML libraries")
         assert idx_bnb != -1, "BNB_ROCM_VERSION not found in worker.py"
         assert idx_sec2 != -1, "'# ── 2. Now import ML libraries' marker not found in worker.py"
@@ -5605,30 +5263,25 @@ class TestWorkerWindowsRocmPatches:
         )
 
     def test_grouped_mm_patch_guarded_by_windows_and_hip_check(self):
-        """_grouped_mm patch must only apply on Windows + HIP torch."""
         source = _WORKER_PATH.read_text(encoding = "utf-8")
         assert 'sys.platform == "win32"' in source
         assert '"version"' in source and '"hip"' in source
 
     def test_hip_ver_at_least_helper_defined(self):
-        """_hip_ver_at_least helper must be defined inside the Windows ROCm block."""
         source = _WORKER_PATH.read_text(encoding = "utf-8")
         assert "def _hip_ver_at_least(major: int, minor: int)" in source
 
     def test_grouped_mm_patch_gated_on_hip_lt_713(self):
-        """_grouped_mm patch must be skipped on HIP >= 7.13 (AMD fixed the bug in ROCm 7.13)."""
         source = _WORKER_PATH.read_text(encoding = "utf-8")
         assert "_hip_ver_at_least(7, 13)" in source
         assert "if not _hip_ver_at_least(7, 13):" in source
 
     def test_grouped_mm_hip_713_skip_message_present(self):
-        """worker.py must log a message when skipping the patch on HIP >= 7.13."""
         source = _WORKER_PATH.read_text(encoding = "utf-8")
         assert "HIP >= 7.13" in source
         assert "7.13" in source
 
     def test_grouped_mm_patch_else_branch_present(self):
-        """An else branch must follow the _hip_ver_at_least gate (skip path for 7.13+)."""
         source = _WORKER_PATH.read_text(encoding = "utf-8")
         gate_idx = source.find("if not _hip_ver_at_least(7, 13):")
         assert gate_idx != -1, "Version gate not found in worker.py"
@@ -5636,30 +5289,24 @@ class TestWorkerWindowsRocmPatches:
         assert else_idx != -1, "else: branch after _hip_ver_at_least gate not found"
 
     def test_hip_ver_at_least_handles_amd_version_format(self):
-        """_hip_ver_at_least must split on '.' and compare only major.minor (handles '7.13.99004')."""
         source = _WORKER_PATH.read_text(encoding = "utf-8")
         assert 'split(".")[:2]' in source or ".split('.')[:2]" in source
 
 
 class TestRocmTorchPkgSpecs:
-    """Verify per-tag torch version specs are correct."""
-
     def test_rocm72_has_torch_211(self):
-        """rocm7.2 should specify torch 2.11.x."""
         specs = stack_mod._ROCM_TORCH_PKG_SPECS.get("rocm7.2")
         assert specs is not None
         torch_spec = specs[0]
         assert "2.11" in torch_spec
 
     def test_default_caps_below_211(self):
-        """Default spec (rocm7.0 and earlier) should cap below 2.11."""
         specs = stack_mod._ROCM_TORCH_PKG_SPECS.get("_default")
         assert specs is not None
         torch_spec = specs[0]
         assert "<2.11" in torch_spec
 
     def test_rocm71_repair_matches_install_sh_default_range(self):
-        """rocm7.1 serves a paired 2.11 trio, so its repair spec allows 2.11 like install.sh."""
         specs = stack_mod._ROCM_TORCH_PKG_SPECS.get("rocm7.1")
         assert specs is not None, "rocm7.1 must have its own repair spec"
         assert specs == (
@@ -5667,16 +5314,13 @@ class TestRocmTorchPkgSpecs:
             "torchvision>=0.19,<0.27.0",
             "torchaudio>=2.4,<2.12.0",
         )
-        # Not the rocm7.2 spec: no 2.11 floor applies to rocm7.1.
         assert specs != stack_mod._ROCM_TORCH_PKG_SPECS["rocm7.2"]
 
     def test_rocm71_is_not_a_known_211_floor_version(self):
-        """The widened rocm7.1 range must NOT promote it to a floored 2.11 line."""
         assert (7, 1) not in stack_mod._ROCM_KNOWN_TORCH211_VERSIONS
         assert (7, 2) in stack_mod._ROCM_KNOWN_TORCH211_VERSIONS
 
     def test_specs_have_torch_vision_audio(self):
-        """Each entry should be a 3-tuple: torch, torchvision, torchaudio."""
         for tag, specs in stack_mod._ROCM_TORCH_PKG_SPECS.items():
             assert len(specs) == 3, f"{tag}: expected (torch, torchvision, torchaudio)"
             assert "torch" in specs[0]
@@ -5684,19 +5328,16 @@ class TestRocmTorchPkgSpecs:
             assert "torchaudio" in specs[2]
 
     def test_gfx_to_amd_index_covers_rdna4(self):
-        """_GFX_TO_AMD_INDEX_ARCH must cover gfx1200 and gfx1201 (RDNA 4)."""
         mapping = stack_mod._GFX_TO_AMD_INDEX_ARCH
         assert mapping.get("gfx1200") == "gfx120X-all"
         assert mapping.get("gfx1201") == "gfx120X-all"
 
     def test_gfx_to_amd_index_covers_strix_halo(self):
-        """_GFX_TO_AMD_INDEX_ARCH must cover gfx1151 and gfx1150 (RDNA 3.5)."""
         mapping = stack_mod._GFX_TO_AMD_INDEX_ARCH
         assert mapping.get("gfx1151") == "gfx1151"
         assert mapping.get("gfx1150") == "gfx1150"
 
     def test_gfx_to_amd_index_covers_rdna3(self):
-        """_GFX_TO_AMD_INDEX_ARCH must cover gfx1100-gfx1103 (RDNA 3)."""
         mapping = stack_mod._GFX_TO_AMD_INDEX_ARCH
         for arch in ("gfx1100", "gfx1101", "gfx1102", "gfx1103"):
             assert mapping.get(arch) == "gfx110X-all", f"{arch} missing from mapping"
@@ -5707,71 +5348,58 @@ _INSTALL_PS1_PATH = PACKAGE_ROOT / "install.ps1"
 
 
 class TestStrixHaloGfxArchDetection:
-    """setup.ps1 / install.ps1 gfx arch detection for Strix Halo / iGPU (HIP runtime only, no hipinfo)."""
-
     def test_amd_smi_never_runs_in_windows_installers(self):
-        """amd-smi pops a UAC/DiskPart prompt on Windows, so neither installer runs it."""
+        """amd-smi pops a UAC/DiskPart prompt on Windows."""
         for path in (_SETUP_PS1_PATH, _INSTALL_PS1_PATH):
             assert "static','--asic" not in path.read_text(encoding = "utf-8")
 
     def test_env_var_override_in_setup(self):
-        """setup.ps1 must honour UNSLOTH_ROCM_GFX_ARCH as a manual arch override."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         assert "UNSLOTH_ROCM_GFX_ARCH" in source
 
     def test_env_var_override_in_install(self):
-        """install.ps1 must honour UNSLOTH_ROCM_GFX_ARCH as a manual arch override."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         assert "UNSLOTH_ROCM_GFX_ARCH" in source
 
     def test_name_arch_table_covers_strix_halo_in_setup(self):
-        """setup.ps1 name→arch table must map 890M / Strix Halo to gfx1151."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         assert "gfx1151" in source
         assert "890M" in source or "Strix Halo" in source
 
     def test_name_arch_table_covers_strix_halo_in_install(self):
-        """install.ps1 name→arch table must map 890M / Strix Halo to gfx1151."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         assert "gfx1151" in source
         assert "890M" in source or "Strix Halo" in source
 
     def test_name_arch_table_covers_strix_point_in_setup(self):
-        """setup.ps1 name→arch table must map 880M / Strix Point to gfx1150."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         assert "gfx1150" in source
         assert "880M" in source or "Strix Point" in source
 
     def test_name_arch_table_covers_strix_point_in_install(self):
-        """install.ps1 name→arch table must map 880M / Strix Point to gfx1150."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         assert "gfx1150" in source
         assert "880M" in source or "Strix Point" in source
 
     def test_name_arch_table_covers_rdna3_phoenix_in_setup(self):
-        """setup.ps1 name→arch table must map 780M / Phoenix to gfx1103."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         assert "gfx1103" in source
         assert "780M" in source or "Phoenix" in source
 
     def test_wmi_does_not_set_hasrocm_in_setup(self):
-        """WMI block in setup.ps1 must NOT set $HasROCm = $true (no runtime confirmation)."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         wmi_idx = source.find("Win32_VideoController")
         assert wmi_idx != -1, "WMI block not found in setup.ps1"
-        # $HasROCm = $true must not appear within 300 chars of the WMI call.
         wmi_context = source[wmi_idx : wmi_idx + 300]
         assert "$HasROCm = $true" not in wmi_context
 
 
 class TestHipSdkEnvPathResolution:
-    """Both install scripts resolve hipinfo/hipconfig via HIP_PATH/ROCM_PATH off $PATH, and warn."""
-
     @staticmethod
     def _assert_accepts_partial_hipinfo_output(source: str):
         hipout_idx = source.find("$hipOut = & $hipinfoExe.Source")
         assert hipout_idx != -1
-        # Bound at the probe's own `catch`, not a char count, which drifts as the block grows.
+        # Bound at the probe's own `catch`, since a char count drifts as the block grows.
         end_idx = source.find("} catch {", hipout_idx)
         assert end_idx != -1
         hipinfo_block = source[hipout_idx:end_idx]
@@ -5780,155 +5408,125 @@ class TestHipSdkEnvPathResolution:
         assert "but reported gcnArchName" in hipinfo_block
 
     def test_setup_checks_hip_path_for_hipinfo(self):
-        """setup.ps1 must reference HIP_PATH when resolving hipinfo."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         assert "HIP_PATH" in source
         assert "hipinfo" in source
 
     def test_install_checks_hip_path_for_hipinfo(self):
-        """install.ps1 must reference HIP_PATH when resolving hipinfo."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         assert "HIP_PATH" in source
         assert "hipinfo" in source
 
     def test_setup_checks_rocm_path_as_hipinfo_fallback(self):
-        """setup.ps1 must also check ROCM_PATH as a secondary hipinfo fallback."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         assert "ROCM_PATH" in source
         assert "ROCM_PATH" in source and "HIP_PATH" in source
 
     def test_install_checks_rocm_path_as_hipinfo_fallback(self):
-        """install.ps1 must also check ROCM_PATH as a secondary hipinfo fallback."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         assert "ROCM_PATH" in source
         assert "ROCM_PATH" in source and "HIP_PATH" in source
 
     def test_setup_resolves_hipinfo_via_bin_subdir(self):
-        """setup.ps1 must join the env var root with 'bin\\hipinfo.exe'."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         assert r"bin\hipinfo.exe" in source
 
     def test_install_resolves_hipinfo_via_bin_subdir(self):
-        """install.ps1 must join the env var root with 'bin\\hipinfo.exe'."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         assert r"bin\hipinfo.exe" in source
 
     def test_setup_warns_when_hipinfo_not_on_path(self):
-        """setup.ps1 must warn when hipinfo is found via env var but not on PATH."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         assert "hipinfo not on PATH" in source
 
     def test_install_warns_when_hipinfo_not_on_path(self):
-        """install.ps1 must warn when hipinfo is found via env var but not on PATH."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         assert "hipinfo not on PATH" in source
 
     def test_setup_warns_when_hip_path_set_but_exe_missing(self):
-        """setup.ps1 must warn when HIP_PATH is set but hipinfo.exe is not present."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         assert "incomplete" in source or "not found at" in source
 
     def test_install_warns_when_hip_path_set_but_exe_missing(self):
-        """install.ps1 must warn when HIP_PATH is set but hipinfo.exe is not present."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         assert "incomplete" in source or "not found at" in source
 
     def test_setup_warns_on_hipinfo_nonzero_exit(self):
-        """setup.ps1 must warn when hipinfo runs but returns a non-zero exit code."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         assert "HIP runtime error" in source or "runtime error" in source.lower()
 
     def test_install_warns_on_hipinfo_nonzero_exit(self):
-        """install.ps1 must warn when hipinfo runs but returns a non-zero exit code."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         assert "HIP runtime error" in source or "runtime error" in source.lower()
 
     def test_setup_accepts_hipinfo_gcnarchname_on_nonzero_exit(self):
-        """setup.ps1 must accept partial hipinfo output from the #6043 crash path."""
+        """hipinfo can print gcnArchName and still exit nonzero (#6043)."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         self._assert_accepts_partial_hipinfo_output(source)
 
     def test_install_accepts_hipinfo_gcnarchname_on_nonzero_exit(self):
-        """install.ps1 must accept partial hipinfo output from the #6043 crash path."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         self._assert_accepts_partial_hipinfo_output(source)
 
     def test_setup_resolves_hipconfig_via_bin_subdir(self):
-        """setup.ps1 must also fall back to HIP_PATH/bin/hipconfig.exe for version detection."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         assert r"bin\hipconfig.exe" in source
 
     def test_install_resolves_hipconfig_via_bin_subdir(self):
-        """install.ps1 must also fall back to HIP_PATH/bin/hipconfig.exe for version detection."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         assert r"bin\hipconfig.exe" in source
 
     def test_setup_warns_when_hipconfig_not_on_path(self):
-        """setup.ps1 must warn when hipconfig is found via env var but not on PATH."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         assert "hipconfig not on PATH" in source
 
     def test_install_warns_when_hipconfig_not_on_path(self):
-        """install.ps1 must warn when hipconfig is found via env var but not on PATH."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         assert "hipconfig not on PATH" in source
 
     def test_setup_provides_path_fix_hint(self):
-        """setup.ps1 must tell the user how to add the HIP bin dir to PATH."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         assert "PATH" in source and ("SetEnvironmentVariable" in source or "Add" in source)
 
     def test_install_provides_path_fix_hint(self):
-        """install.ps1 must tell the user how to add the HIP bin dir to PATH."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         assert "PATH" in source and ("SetEnvironmentVariable" in source or "Add" in source)
 
 
 class TestHipSdkDetectedSubstep:
-    """Both scripts print HIP SDK path and full hipconfig version as substeps when ROCm is detected."""
-
     def test_setup_prints_hip_sdk_path_substep(self):
-        """setup.ps1 must print an 'HIP SDK:' substep showing the resolved path."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         assert "HIP SDK:" in source
 
     def test_install_prints_hip_sdk_path_substep(self):
-        """install.ps1 must print an 'HIP SDK:' substep showing the resolved path."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         assert "HIP SDK:" in source
 
     def test_setup_shows_hipconfig_full_version(self):
-        """setup.ps1 must capture and display the full hipconfig version string."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         assert "ROCmVersionFull" in source or "hipconfig:" in source
 
     def test_install_shows_hipconfig_full_version(self):
-        """install.ps1 must capture and display the full hipconfig version string."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         assert "ROCmVersionFull" in source or "hipconfig:" in source
 
     def test_setup_captures_full_version_not_just_major_minor(self):
-        """setup.ps1 must store the raw hipconfig output line, not just major.minor."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         assert "ROCmVersionFull" in source
 
     def test_install_captures_full_version_not_just_major_minor(self):
-        """install.ps1 must store the raw hipconfig output line, not just major.minor."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         assert "ROCmVersionFull" in source
 
     def test_setup_uses_hip_path_or_rocm_path_for_sdk_display(self):
-        """setup.ps1 HIP SDK path substep must check HIP_PATH then ROCM_PATH."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         assert "HIP_PATH" in source and "ROCM_PATH" in source
 
     def test_install_uses_hip_path_or_rocm_path_for_sdk_display(self):
-        """install.ps1 HIP SDK path substep must check HIP_PATH then ROCM_PATH."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         assert "HIP_PATH" in source and "ROCM_PATH" in source
 
     def test_setup_rocm_step_uses_full_version(self):
-        """setup.ps1 'rocm' step label must prefer the full version string."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         assert "ROCmVersionFull" in source and "rocm" in source
 
@@ -5938,8 +5536,6 @@ _SETUP_SH_PATH = PACKAGE_ROOT / "studio" / "setup.sh"
 
 
 class TestStrixRocm71Override:
-    """install.sh routes gfx1151/gfx1150 to AMD's arch index instead of ROCm 7.1 (_grouped_mm segfault)."""
-
     def test_linux_gfx_inference_helpers_present(self):
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
         assert "_infer_linux_amd_gfx_arch" in source
@@ -5955,13 +5551,10 @@ class TestStrixRocm71Override:
             return_value = "model name : AMD Ryzen AI Max+ 395 w/ Radeon 8060S\n",
         ):
             assert stack_mod._linux_amd_gfx_from_cpuinfo() == "gfx1151"
-        # 8065S (Gorgon Halo) must match on the Radeon name alone, like setup.sh/setup.ps1.
         with patch.object(Path, "read_text", return_value = "model name : AMD Radeon 8065S\n"):
             assert stack_mod._linux_amd_gfx_from_cpuinfo() == "gfx1151"
 
     def test_infer_gfx_gated_out_of_wsl_without_runtime(self):
-        """On WSL, cpuinfo inference is skipped without librocdxg; an explicit UNSLOTH_ROCM_GFX_ARCH
-        wins."""
         m = stack_mod
         with (
             patch.object(m, "_linux_amd_gfx_from_cpuinfo", return_value = "gfx1151"),
@@ -5992,7 +5585,7 @@ class TestStrixRocm71Override:
             assert m._infer_linux_amd_gfx_arch() == "gfx1151"
 
     def test_infer_gfx_requires_amd_display_device_on_native_linux(self):
-        """Native Linux CPU-model inference needs an AMD PCI display device; VMs show host CPU."""
+        """VMs show the host CPU, so native Linux inference needs an AMD PCI display device."""
         m = stack_mod
         with (
             patch.object(m, "_linux_amd_gfx_from_cpuinfo", return_value = "gfx1151"),
@@ -6004,7 +5597,6 @@ class TestStrixRocm71Override:
                 assert m._infer_linux_amd_gfx_arch() is None
             with patch.object(m, "_linux_amd_display_device_present", return_value = True):
                 assert m._infer_linux_amd_gfx_arch() == "gfx1151"
-        # Explicit override needs no device evidence (headless/cross-install).
         with (
             patch.object(m, "_is_wsl", return_value = False),
             patch.object(m, "_linux_amd_display_device_present", return_value = False),
@@ -6013,9 +5605,6 @@ class TestStrixRocm71Override:
             assert m._infer_linux_amd_gfx_arch() == "gfx1151"
 
     def test_install_sh_cpuinfo_inference_requires_pci_evidence(self):
-        """install.sh mirror of the VM/container guard: every cpuinfo grep must be
-        gated on _gpu_evidence (AMD PCI display device via _amd_gpu_present_via_pci,
-        or the WSL librocdxg gate), and the gate must sit before the first grep."""
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
         body = _extract_sh_function_body(source, "_infer_linux_amd_gfx_arch")
         assert body, "could not extract _infer_linux_amd_gfx_arch"
@@ -6028,7 +5617,7 @@ class TestStrixRocm71Override:
         ), "every cpuinfo grep (gfx1151/gfx1150/gfx1152) must be gated on _gpu_evidence"
 
     def test_lspci_scan_covers_all_display_controllers(self):
-        """Scan every display line: non-AMD cards often enumerate first; NVIDIA must not map."""
+        """Non-AMD cards often enumerate first, and NVIDIA must not map."""
         m = stack_mod
 
         def fake_lspci(stdout):
@@ -6065,8 +5654,6 @@ class TestStrixRocm71Override:
                 assert m._linux_amd_gfx_from_lspci() == expected, stdout
 
     def test_install_sh_lspci_scan_covers_all_display_controllers(self):
-        """install.sh mirrors the scan-all lspci behaviour: Intel-first still finds the AMD dGPU,
-        NVIDIA-only maps nothing (860M collision), and domain-prefixed AMD lines still map."""
         shell = shutil.which("bash")
         if not shell:
             pytest.skip("bash needed to execute the probe block")
@@ -6118,16 +5705,13 @@ class TestStrixRocm71Override:
                 ), f"lspci scan wrong for {lspci_out!r}: {r.stdout!r}"
 
     def test_install_sh_infer_gfx_gated_on_wsl_runtime(self):
-        """install.sh's _infer_linux_amd_gfx_arch must, like the Python side, skip
-        the cpuinfo/lspci inference on WSL unless librocdxg is present -- the
-        override still returns first, so it stays authoritative."""
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
         body = _extract_sh_function_body(source, "_infer_linux_amd_gfx_arch")
         assert body, "could not extract _infer_linux_amd_gfx_arch"
         override = body.find("UNSLOTH_ROCM_GFX_ARCH")
         dxg = body.find("/dev/dxg")
         rocdxg = body.find("librocdxg")
-        # Anchor on the first cpuinfo *inference* (the grep), not a comment mention.
+        # Anchor on the cpuinfo grep itself, not on a comment that mentions it.
         infer = body.find("grep -qiE 'Ryzen AI Max")
         assert override >= 0 and dxg >= 0 and rocdxg >= 0 and infer >= 0
         assert "microsoft" in body, "WSL gate must also detect WSL via /proc/version"
@@ -6137,9 +5721,7 @@ class TestStrixRocm71Override:
         ), "the WSL/librocdxg gate must run before the cpuinfo/lspci inference"
 
     def test_install_sh_reroute_is_x86_64_only(self):
-        """The Linux inferred-gfx reroute must be x86_64-only: ROCm torch wheels are
-        not published for arm64, so an inferred/overridden gfx must not push an
-        arm64 host to the AMD arch index (get_torch_index_url returns CPU there)."""
+        """ROCm torch wheels are not published for arm64."""
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
         idx = source.find("_linux_inferred_gfx=$(_infer_linux_amd_gfx_arch")
         assert idx >= 0, "reroute consumer not found"
@@ -6149,7 +5731,7 @@ class TestStrixRocm71Override:
         ), "the inferred-gfx reroute must guard on x86_64|amd64 arch"
 
     def test_install_sh_reroute_skips_visible_rocm_gpu(self):
-        """A */cpu index with visible ROCm GPUs is deliberate; reroute must not override it."""
+        """A */cpu index with visible ROCm GPUs is deliberate."""
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
         idx = source.find("_linux_inferred_gfx=$(_infer_linux_amd_gfx_arch")
         assert idx >= 0, "reroute consumer not found"
@@ -6162,8 +5744,6 @@ class TestStrixRocm71Override:
         ), "an explicit UNSLOTH_ROCM_GFX_ARCH override must bypass the visible-GPU gate"
 
     def test_install_sh_reroute_exports_gfx_for_setup_sh(self):
-        """Exports the inferred arch as UNSLOTH_ROCM_GFX_ARCH so setup.sh picks the ROCm llama.cpp
-        prebuilt."""
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
         assign = source.find('TORCH_INDEX_URL="${_amd_mirror}/${_amd_family}/"')
         assert assign >= 0, "inferred-gfx index assignment not found"
@@ -6175,8 +5755,6 @@ class TestStrixRocm71Override:
         assert "UNSLOTH_ROCM_GFX_ARCH" in setup_source
 
     def test_amd_arch_index_url_linux_honors_amd_mirror(self):
-        """Linux repairs read UNSLOTH_AMD_ROCM_MIRROR as install.sh does, not the Windows mirror
-        variable."""
         m = stack_mod
         with (
             patch.object(m, "IS_WINDOWS", False),
@@ -6193,7 +5771,7 @@ class TestStrixRocm71Override:
             assert m._amd_arch_index_url("gfx1151") == m._windows_rocm_index_url("gfx1151")
 
     def test_amd_arch_index_url_refuses_miscomputing_arch(self):
-        """gfx1033 miscomputes, so no ROCm index even when the override skips the runtime gate."""
+        """gfx1033 miscomputes, so it gets no ROCm index even with an override."""
         m = stack_mod
         with (
             patch.object(m, "IS_WINDOWS", False),
@@ -6205,9 +5783,8 @@ class TestStrixRocm71Override:
                 assert m._amd_arch_index_url(_gfx) == "https://repo.amd.com/rocm/whl/gfx103X-all/"
 
     def test_a_windows_mirror_token_ending_in_a_slash_survives_the_join(self):
-        """A Windows mirror token ending in / must survive: never trim the raw env value first."""
         _mirror = "https://mirror.example/whl?token=YWJj/"
-        # The Windows base is read once at import, so the env has to be set before the load.
+        # The Windows mirror base is read once at import, so set the env before loading.
         with patch.dict(os.environ, {"UNSLOTH_ROCM_WINDOWS_MIRROR": _mirror}):
             _spec = importlib.util.spec_from_file_location("stack_mirror_query", _STACK_PATH)
             m = importlib.util.module_from_spec(_spec)
@@ -6249,12 +5826,10 @@ class TestStrixRocm71Override:
         assert _quiet == [], _quiet
 
     def test_strix_gfx_detection_in_install_sh(self):
-        """install.sh must detect gfx1151 and gfx1150 for the override."""
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
         assert "gfx1151" in source and "gfx1150" in source
 
     def test_rocm71_override_to_amd_arch_index_in_install_sh(self):
-        """install.sh must override TORCH_INDEX_URL to AMD arch-specific index for Strix."""
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
         assert "repo.amd.com/rocm/whl" in source
         assert "_strix_gfx" in source
@@ -6264,19 +5839,14 @@ class TestStrixRocm71Override:
         assert "_strix_gfx" in ctx
 
     def test_radeon_repo_bypassed_for_strix_in_install_sh(self):
-        """install.sh must set _amd_gpu_radeon=false when Strix + ROCm 7.1 detected."""
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
         assert "_amd_gpu_radeon=false" in source
 
     def test_strix_override_warns_with_moe_utils_reference(self):
-        """install.sh must emit a [WARN] mentioning the moe_utils segfault."""
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
         assert "moe_utils" in source or "_grouped_mm" in source
 
     def test_strix_override_scoped_below_arch_floor(self):
-        """Strix reroute must fire for rocm leaves BELOW the arch floor (7.13) and
-        NOT at/above it. Executed via _rocm_leaf_below so it verifies the actual
-        version comparison, not a text match that a comment could satisfy."""
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
         # Switch on the index LEAF: a mirror base path may contain its own rocm token.
         assert 'case "$_torch_index_leaf" in' in source
@@ -6302,7 +5872,6 @@ class TestStrixRocm71Override:
             assert not below(leaf), f"{leaf} must NOT reroute (>= floor or non-rocm)"
 
     def test_gfx_probe_survives_no_match_under_set_e(self):
-        """A gfx probe with no match must not abort under set -euo pipefail before the amd-smi fallback."""
         shell = shutil.which("bash")
         if not shell:
             pytest.skip("bash needed to execute the probe block")
@@ -6342,7 +5911,6 @@ class TestStrixRocm71Override:
             assert "OK:gfx1151" in r.stdout, f"amd-smi fallback not reached: {r.stdout!r}"
 
     def test_strix_reroute_reprobes_when_mask_hides_all(self):
-        """A mask hiding all agents must not skip the Strix reroute; the re-probe must run unmasked."""
         shell = shutil.which("bash")
         if not shell:
             pytest.skip("bash needed to execute the probe block")
@@ -6354,8 +5922,7 @@ class TestStrixRocm71Override:
         )
         assert block, "could not extract the gfx-detection block"
         with tempfile.TemporaryDirectory() as d:
-            # rocminfo honours ROCR_VISIBLE_DEVICES like the real tool: -1 and set-but-empty hide
-            # both agents, 1 renumbers to the dGPU only, unset shows both.
+            # The fake rocminfo honours ROCR_VISIBLE_DEVICES like the real tool.
             rocminfo = (
                 "#!/bin/sh\n"
                 'case "${ROCR_VISIBLE_DEVICES-__unset__}" in\n'
@@ -6390,7 +5957,7 @@ class TestStrixRocm71Override:
             r = run(ROCR_VISIBLE_DEVICES = "-1")
             assert r.returncode == 0, f"masked probe aborted: {r.stderr}"
             assert "OK:gfx1151" in r.stdout, f"reroute blinded by full mask: {r.stdout!r}"
-            # A set-but-empty mask hides every agent too (${VAR+x}, not ${VAR:-}).
+            # A set-but-empty mask hides every agent too.
             r0 = run(ROCR_VISIBLE_DEVICES = "")
             assert r0.returncode == 0, f"empty-mask probe aborted: {r0.stderr}"
             assert "OK:gfx1151" in r0.stdout, f"reroute blinded by empty mask: {r0.stdout!r}"
@@ -6400,7 +5967,6 @@ class TestStrixRocm71Override:
             assert "OK:gfx1201" in r2.stdout, f"partial mask selection lost: {r2.stdout!r}"
 
     def test_the_probe_clears_every_visibility_mask_production_reads(self):
-        """The probe must clear every mask install.sh reads, so none is silently inherited from the host."""
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
         names = _visibility_mask_names(source)
         assert set(names) == {
@@ -6421,14 +5987,12 @@ class TestStrixRocm71Override:
         assert stack_mod._strix_needs_amd_arch_index((5, 0)) is True
 
     def test_torch_constraint_updated_for_strix_amd_index(self):
-        """install.sh must set TORCH_CONSTRAINT>=2.11 when routing Strix to AMD index."""
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
         assert "TORCH_CONSTRAINT" in source and "2.11" in source
 
     def test_torch_constraint_211_matches_leaf_not_whole_url(self):
-        """Index leaf 2.11 pin only: a mirror path containing gfx or rocm7.2 is ignored."""
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
-        # Switch on $_torch_index_leaf; only _grouped_mm-bug families get 2.11; gfx90a/908 stay bare.
+        # Only _grouped_mm-bug families get torch>=2.11; gfx90a/908 stay bare.
         assert (
             'case "$_torch_index_leaf" in\n    rocm7.2|gfx120x-all|gfx1151|gfx1150|gfx1152|gfx103x-all|gfx110x-all)'
             in source
@@ -6438,38 +6002,30 @@ class TestStrixRocm71Override:
         )
 
     def test_amd_rocm_mirror_env_var_respected(self):
-        """install.sh must honour UNSLOTH_AMD_ROCM_MIRROR for air-gapped installs."""
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
         assert "UNSLOTH_AMD_ROCM_MIRROR" in source
 
     def test_tauri_family_recognises_amd_arch_url(self):
-        """_tauri_torch_index_family must return a rocm* family for AMD arch-specific URLs."""
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
         assert "rocm/whl/gfx" in source
 
 
 class TestSetupShGccInstallDir:
-    """setup.sh applies --gcc-install-dir for HIP builds on Ubuntu 24.04+ (ROCm 7.x clang-20 header bug)."""
-
     def test_gcc_install_dir_search_loop_present(self):
-        """setup.sh must iterate gcc versions 14→11 to find one with C++ headers."""
         source = _SETUP_SH_PATH.read_text(encoding = "utf-8")
         assert "_GCC_INSTALL_DIR" in source
         assert "/usr/lib/gcc/x86_64-linux-gnu" in source
 
     def test_gcc_install_dir_checks_include_dir(self):
-        """setup.sh must check that the gcc dir has an 'include' subdirectory."""
         source = _SETUP_SH_PATH.read_text(encoding = "utf-8")
         assert "include" in source and "_GCC_INSTALL_DIR" in source
 
     def test_gcc_install_dir_appended_to_cmake_hip_flags(self):
-        """setup.sh must pass --gcc-install-dir via CMAKE_HIP_FLAGS."""
         source = _SETUP_SH_PATH.read_text(encoding = "utf-8")
         assert "CMAKE_HIP_FLAGS" in source
         assert "gcc-install-dir" in source
 
     def test_gcc_install_dir_only_applied_in_hip_build_block(self):
-        """The --gcc-install-dir fix must only apply in the HIP/ROCm build branch."""
         source = _SETUP_SH_PATH.read_text(encoding = "utf-8")
         hip_idx = source.find("GGML_HIP=ON")
         gcc_idx = source.find("gcc-install-dir")
@@ -6477,7 +6033,6 @@ class TestSetupShGccInstallDir:
         assert hip_idx < gcc_idx
 
     def test_gcc_install_dir_logs_substep(self):
-        """setup.sh must print a substep when the gcc install dir is resolved."""
         source = _SETUP_SH_PATH.read_text(encoding = "utf-8")
         assert "gcc install dir" in source or "GCC_INSTALL_DIR" in source
 
@@ -6487,15 +6042,11 @@ _HARDWARE_PY_PATH = PACKAGE_ROOT / "studio" / "backend" / "utils" / "hardware" /
 
 
 class TestServerStartupRocmFixes:
-    """main.py sets BNB_ROCM_VERSION pre-bnb-import; hardware.py stubs _distributed_c10d pre-torch.distributed."""
-
     def test_main_py_sets_bnb_rocm_version(self):
-        """main.py must set BNB_ROCM_VERSION in the server process before imports."""
         source = _MAIN_PY_PATH.read_text(encoding = "utf-8")
         assert "BNB_ROCM_VERSION" in source
 
     def test_main_py_bnb_detection_scoped_to_win32(self):
-        """main.py BNB_ROCM_VERSION logic must be inside the win32 platform guard."""
         source = _MAIN_PY_PATH.read_text(encoding = "utf-8")
         win32_idx = source.find('sys.platform == "win32"')
         bnb_idx = source.find("BNB_ROCM_VERSION")
@@ -6503,21 +6054,18 @@ class TestServerStartupRocmFixes:
         assert win32_idx < bnb_idx
 
     def test_main_py_bnb_dll_detection_uses_glob(self):
-        """main.py must scan for libbitsandbytes_rocm*.dll to find the right version."""
         source = _MAIN_PY_PATH.read_text(encoding = "utf-8")
         assert "libbitsandbytes_rocm" in source
 
     def test_main_py_bnb_falls_back_to_72(self):
-        """main.py must fall back to BNB_ROCM_VERSION='72' when no DLL is found."""
         source = _MAIN_PY_PATH.read_text(encoding = "utf-8")
         assert '"72"' in source or "'72'" in source
 
     def test_main_py_bnb_only_set_when_not_already_in_env(self):
-        """main.py must not override an existing BNB_ROCM_VERSION env var."""
         source = _MAIN_PY_PATH.read_text(encoding = "utf-8")
         assert '"BNB_ROCM_VERSION" not in os.environ' in source
 
-    # The venv hipInfo.exe is an unsigned uv launcher Smart App Control blocks; never put its dir on PATH.
+    # The venv hipInfo.exe is an unsigned uv launcher Smart App Control blocks; keep its dir off PATH.
 
     @pytest.mark.parametrize("path_attr", ["_MAIN_PY_PATH", "_WORKER_PATH", "_STACK_PATH"])
     def test_no_venv_scripts_prepended_to_path(self, path_attr):
@@ -6525,12 +6073,10 @@ class TestServerStartupRocmFixes:
         assert "_scripts_dir + os.pathsep" not in source
 
     def test_hardware_py_injects_distributed_c10d_stub(self):
-        """hardware.py must inject torch._C._distributed_c10d into sys.modules."""
         source = _HARDWARE_PY_PATH.read_text(encoding = "utf-8")
         assert "_distributed_c10d" in source
 
     def test_hardware_py_stub_injected_before_distributed_import(self):
-        """The sys.modules stub must be injected BEFORE import torch.distributed."""
         source = _HARDWARE_PY_PATH.read_text(encoding = "utf-8")
         c10d_idx = source.find("_distributed_c10d")
         dist_idx = source.find("import torch.distributed")
@@ -6538,32 +6084,26 @@ class TestServerStartupRocmFixes:
         assert c10d_idx < dist_idx
 
     def test_hardware_py_stub_uses_types_moduletype(self):
-        """hardware.py must create the stub with types.ModuleType."""
         source = _HARDWARE_PY_PATH.read_text(encoding = "utf-8")
         assert "ModuleType" in source
 
     def test_hardware_py_stub_scoped_to_win32(self):
-        """hardware.py distributed stub injection must be gated on win32."""
         source = _HARDWARE_PY_PATH.read_text(encoding = "utf-8")
         assert 'platform == "win32"' in source or "win32" in source
 
     def test_hardware_py_stub_exposes_fake_process_group(self):
-        """hardware.py stub must set FakeProcessGroup so torch.distributed doesn't raise AttributeError."""
         source = _HARDWARE_PY_PATH.read_text(encoding = "utf-8")
         assert "FakeProcessGroup" in source
 
     def test_hardware_py_stub_exposes_process_group(self):
-        """hardware.py stub must set ProcessGroup on the c10d stub."""
         source = _HARDWARE_PY_PATH.read_text(encoding = "utf-8")
         assert "ProcessGroup" in source
 
     def test_hardware_py_stub_uses_setattr_for_symbols(self):
-        """hardware.py must use setattr to populate stub symbols dynamically."""
         source = _HARDWARE_PY_PATH.read_text(encoding = "utf-8")
         assert "setattr" in source
 
     def test_hardware_py_stub_all_c10d_siblings_covered(self):
-        """hardware.py must stub all three torch._C._distributed_* submodules."""
         source = _HARDWARE_PY_PATH.read_text(encoding = "utf-8")
         assert "_distributed_c10d" in source
         assert "_distributed_autograd" in source
@@ -6571,24 +6111,16 @@ class TestServerStartupRocmFixes:
 
 
 class TestHipSdkInstalledButDeviceInaccessible:
-    """When hipinfo is found but exits non-zero, both scripts distinguish device-inaccessible from SDK-not-found."""
-
     def test_install_ps1_has_hip_sdk_installed_flag(self):
-        """install.ps1 must track HipSdkInstalled separately from HasROCm."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         assert "HipSdkInstalled" in source
 
     def test_setup_ps1_has_hip_sdk_installed_flag(self):
-        """setup.ps1 must track HipSdkInstalled separately from HasROCm."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         assert "HipSdkInstalled" in source
 
     def test_install_ps1_sets_flag_when_hipinfo_binary_found(self):
-        """install.ps1 must set HipSdkInstalled=true as the first statement of the hipinfo block.
-
-        The gate may carry more conditions than the binary (the notice-only probe on a mixed
-        NVIDIA + AMD host runs no HIP tool), but it must still test $hipinfoExe itself.
-        """
+        """The gate may carry more conditions, but must still test $hipinfoExe itself."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         gate = re.search(r"^(\s*)if \(\$hipinfoExe\b[^\n]*\) \{\n", source, re.MULTILINE)
         assert gate, "install.ps1: no 'if ($hipinfoExe ...)' block"
@@ -6596,7 +6128,6 @@ class TestHipSdkInstalledButDeviceInaccessible:
         assert body[0].startswith("$HipSdkInstalled = $true"), body[:2]
 
     def test_setup_ps1_sets_flag_when_hipinfo_binary_found(self):
-        """setup.ps1 must set HipSdkInstalled=true inside the 'if ($hipinfoExe)' block."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         hipinfo_block_idx = source.find("if ($hipinfoExe)")
         sdk_flag_idx = source.find("$HipSdkInstalled = $true", hipinfo_block_idx)
@@ -6604,48 +6135,35 @@ class TestHipSdkInstalledButDeviceInaccessible:
         assert sdk_flag_idx > hipinfo_block_idx
 
     def test_install_ps1_version_capture_runs_when_sdk_installed(self):
-        """install.ps1 must capture hipconfig version when HipSdkInstalled even if HasROCm is false."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         assert "HasROCm -or $HipSdkInstalled" in source or "$HipSdkInstalled" in source
 
     def test_setup_ps1_version_capture_runs_when_sdk_installed(self):
-        """setup.ps1 must capture hipconfig version when HipSdkInstalled even if HasROCm is false."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         assert "HasROCm -or $HipSdkInstalled" in source or "$HipSdkInstalled" in source
 
     def test_install_ps1_distinct_message_for_sdk_found_but_device_inaccessible(self):
-        """install.ps1 must show 'not ROCm-accessible' message (not 'HIP SDK not found') when SDK present."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         assert "not ROCm-accessible" in source
 
     def test_setup_ps1_distinct_message_for_sdk_found_but_device_inaccessible(self):
-        """setup.ps1 must show 'not ROCm-accessible' message (not 'HIP SDK not found') when SDK present."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         assert "not ROCm-accessible" in source
 
     def test_install_ps1_driver_guidance_in_sdk_found_branch(self):
-        """install.ps1 must tell user this is a driver issue, not an SDK issue."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         assert "driver issue" in source
 
     def test_setup_ps1_driver_guidance_in_sdk_found_branch(self):
-        """setup.ps1 must tell user this is a driver issue, not an SDK issue."""
         source = _SETUP_PS1_PATH.read_text(encoding = "utf-8")
         assert "driver issue" in source
 
     def test_install_ps1_cpu_hint_distinguishes_driver_vs_no_sdk(self):
-        """install.ps1 CPU-only hint must say 'GPU not ROCm-accessible' not 'require the HIP SDK' when SDK found."""
         source = _INSTALL_PS1_PATH.read_text(encoding = "utf-8")
         assert "GPU not ROCm-accessible" in source
 
 
-# TEST: --rocm-gfx forwarding -- setup.sh/setup.ps1 forward their resolved gfx
-# arch to install_llama_prebuilt.py so the per-gfx prebuilt is picked.
-
-
 class TestNormalizeForwardedGfx:
-    """A forwarded gfx string is reduced to a single clean gfx token."""
-
     def test_plain_token(self):
         assert _normalize_forwarded_gfx("gfx1151") == "gfx1151"
 
@@ -6664,8 +6182,6 @@ class TestNormalizeForwardedGfx:
 
 
 class TestApplyHostOverrides:
-    """Forwarded ROCm detection is folded into the host profile correctly."""
-
     def test_forwarded_gfx_fills_empty_probe(self):
         host = rocm_host(rocm_gfx_target = None)
         out = _apply_host_overrides(host, override_rocm_gfx = "gfx1151")
@@ -6759,15 +6275,13 @@ class TestApplyHostOverrides:
         assert out.rocm_gfx_targets == ["gfx1100", "gfx803"]
 
     def test_forwarded_gfx_on_an_unprobed_host_lists_only_itself(self, monkeypatch):
-        # Negative control: nothing probed, so no inventory to keep and auto-Vulkan applies.
         monkeypatch.delenv("UNSLOTH_ROCM_GFX_ARCH", raising = False)
         out = _apply_host_overrides(cpu_host(), override_rocm_gfx = "gfx803")
         assert out.rocm_gfx_target == "gfx803"
         assert out.rocm_gfx_targets == ["gfx803"]
 
     def test_manual_env_override_still_wins_over_probe(self, monkeypatch):
-        # UNSLOTH_ROCM_GFX_ARCH is the manual escape hatch for hosts whose arch the probes
-        # get wrong, so it stays authoritative.
+        # UNSLOTH_ROCM_GFX_ARCH is the manual escape hatch for wrong probes, so it stays authoritative.
         monkeypatch.setenv("UNSLOTH_ROCM_GFX_ARCH", "gfx1151")
         host = rocm_host(rocm_gfx_target = "gfx1100", rocm_gfx_targets = ["gfx1100"])
         out = _apply_host_overrides(host, override_rocm_gfx = "gfx1151")
@@ -6790,8 +6304,6 @@ class TestApplyHostOverrides:
 
 
 class TestRocmGfxForwarding:
-    """setup.sh / setup.ps1 forward their resolved gfx; the installer accepts it."""
-
     def test_installer_exposes_rocm_gfx_arg(self):
         source = _PREBUILT_PATH.read_text(encoding = "utf-8")
         assert '"--rocm-gfx"' in source
@@ -6803,7 +6315,6 @@ class TestRocmGfxForwarding:
         assert '"$_setup_gfx"' in source
 
     def test_setup_sh_forwards_has_rocm(self):
-        # If AMD is detected but gfx resolution fails, --has-rocm is still forwarded.
         source = _SETUP_SH_PATH.read_text(encoding = "utf-8")
         assert "--has-rocm" in source
         assert "_setup_amd_detected" in source
@@ -6823,8 +6334,6 @@ class TestRocmGfxForwarding:
         assert '$HelperReleaseRepo = "unslothai/llama.cpp"' in source
         assert "$HelperReleaseRepo = if (" not in source
 
-    # Execute the real routing line too, so a reintroduced conditional is caught.
-
     @staticmethod
     def _resolve_setup_sh_repo(
         host_machine,
@@ -6832,7 +6341,7 @@ class TestRocmGfxForwarding:
         setup_gfx,
         rocm_gfx_arch_env = "",
     ):
-        """PATH is emptied so tooling probes miss; no GPU input may reroute the release repo to ggml-org."""
+        """PATH is emptied so tooling probes miss."""
         import shutil
 
         bash = shutil.which("bash")
@@ -6844,7 +6353,7 @@ class TestRocmGfxForwarding:
         block = source[start:end]
         assert "_HELPER_RELEASE_REPO" in block, "setup.sh routing anchors not found"
         env = {
-            "PATH": "",  # no ROCm tooling discoverable
+            "PATH": "",
             "ROUTING_BLOCK": block,
             "_HOST_SYSTEM": "Linux",
             "_HOST_MACHINE": host_machine,
@@ -6884,7 +6393,6 @@ class TestRocmGfxForwarding:
 
     @staticmethod
     def _resolve_setup_ps1_repo():
-        """Resolves the unconditional $HelperReleaseRepo assignment in setup.ps1 under pwsh."""
         import shutil
 
         pwsh = shutil.which("pwsh")
@@ -6911,14 +6419,11 @@ class TestRocmGfxForwarding:
         assert self._resolve_setup_ps1_repo() == "unslothai/llama.cpp"
 
 
-# _pick_rocm_gfx_target honours CUDA/HIP_VISIBLE_DEVICES on mixed-arch hosts.
-
 _pick_rocm_gfx_target = prebuilt_mod._pick_rocm_gfx_target
 
 
 def test_pick_rocm_gfx_target_honors_cuda_visible_devices(monkeypatch):
-    """CUDA_VISIBLE_DEVICES=1 must select gfx1100 on a gfx1151 + gfx1100 host (HIP honours CUDA var)."""
-    # rocminfo reports each token twice (as in the real tool output).
+    # rocminfo really does report each token twice.
     probe_out = "gfx1151\ngfx1151\ngfx1100\ngfx1100"
     monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising = False)
     monkeypatch.delenv("ROCR_VISIBLE_DEVICES", raising = False)
@@ -6927,7 +6432,6 @@ def test_pick_rocm_gfx_target_honors_cuda_visible_devices(monkeypatch):
 
 
 def test_pick_rocm_gfx_target_cuda_visible_devices_minus_one_returns_none(monkeypatch):
-    """CUDA_VISIBLE_DEVICES=-1 means no GPU visible; resolver must return None."""
     probe_out = "gfx1151\ngfx1100"
     monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising = False)
     monkeypatch.delenv("ROCR_VISIBLE_DEVICES", raising = False)
@@ -6936,7 +6440,7 @@ def test_pick_rocm_gfx_target_cuda_visible_devices_minus_one_returns_none(monkey
 
 
 def test_pick_rocm_gfx_target_same_arch_multi_gpu(monkeypatch):
-    """Regression: [gfx1100, gfx1100, gfx1151] with HIP_VISIBLE_DEVICES=2 must return gfx1151 (no dict.fromkeys collapse)."""
+    """Regression: same-arch GPUs must not be collapsed (no dict.fromkeys)."""
     probe_out = (
         "***\nAgent 1\n***\n  gfx1100 some info\n  gfx1100\n"
         "***\nAgent 2\n***\n  gfx1100 some info\n  gfx1100\n"
@@ -6948,15 +6452,10 @@ def test_pick_rocm_gfx_target_same_arch_multi_gpu(monkeypatch):
     assert _pick_rocm_gfx_target(probe_out) == "gfx1151"
 
 
-# TEST: WSL ROCDXG fixes -- drop-in persistence + system-HIP-before-bundle
-
-
 _LLAMA_CPP_PATH = PACKAGE_ROOT / "studio" / "backend" / "core" / "inference" / "llama_cpp.py"
 
 
 class TestWslSystemRocmLibDirs:
-    """_wsl_system_rocm_lib_dirs: no-op off a ROCDXG WSL host; else returns the system ROCm lib dir for binary_env."""
-
     def test_empty_without_dev_dxg(self):
         with patch("os.path.exists", return_value = False):
             assert prebuilt_mod._wsl_system_rocm_lib_dirs() == []
@@ -6970,7 +6469,7 @@ class TestWslSystemRocmLibDirs:
                 assert prebuilt_mod._wsl_system_rocm_lib_dirs() == []
 
     def test_returns_system_lib_on_wsl_with_librocdxg(self):
-        # Normalize separators: os.path.join uses "\" on the Windows test host.
+        # os.path.join uses "\" on a Windows test host.
         def _exists(p):
             p = str(p).replace("\\", "/")
             return p in ("/dev/dxg", "/opt/rocm/lib/librocdxg.so")
@@ -6992,8 +6491,6 @@ class TestWslSystemRocmLibDirs:
 
 
 class TestBinaryEnvWslOrdering:
-    """binary_env puts system ROCm lib ahead of the bundle dir + sets HSA_ENABLE_DXG_DETECTION on WSL; no-op bare-metal."""
-
     @staticmethod
     def _linux_host():
         return HostInfo(
@@ -7041,21 +6538,17 @@ class TestBinaryEnvWslOrdering:
             with patch.dict(os.environ, {}, clear = True):
                 env = prebuilt_mod.binary_env(binary, tmp_path, self._linux_host())
         ld = env["LD_LIBRARY_PATH"].split(os.pathsep)
-        assert ld[0] == str(binary.parent)  # bundle dir first, as before
+        assert ld[0] == str(binary.parent)
         assert "HSA_ENABLE_DXG_DETECTION" not in env
 
 
 class TestInstallShDropinPersistence:
-    """install.sh persists the ROCm-on-WSL drop-in even when rocminfo already enumerates the GPU (reinstall safety)."""
-
     def test_has_persist_helper(self):
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
         assert "_persist_rocm_wsl_dropin()" in source
 
     def test_gate5_early_return_persists_dropin(self):
-        """The rocminfo-already-works early return must call the persist helper before returning."""
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
-        # The persist call must precede return 0 at the rocminfo gate with the !/generic/ clause.
         gate = source.find("Name:[[:space:]]*gfx[1-9]/ && !/generic/")
         assert gate != -1
         window = source[gate : gate + 900]
@@ -7074,10 +6567,6 @@ _STRIXHALO_WSL_PATH = PACKAGE_ROOT / "scripts" / "install_rocm_wsl_strixhalo.sh"
 
 
 class TestWslRerouteNvidiaGuard:
-    """_maybe_reroute_strixhalo_to_2404 must skip the AMD reroute on hybrid AMD+NVIDIA hosts by
-    reusing _has_usable_nvidia_gpu (CUDA_VISIBLE_DEVICES-aware + /proc/driver/nvidia fallback),
-    which must be defined before the reroute's call site so it is actually available."""
-
     def test_reroute_calls_nvidia_helper_before_amd_signal(self):
         source = _INSTALL_SH_PATH.read_text(encoding = "utf-8")
         start = source.find("_maybe_reroute_strixhalo_to_2404()")
@@ -7102,8 +6591,7 @@ class TestWslRerouteNvidiaGuard:
 
 
 class TestStrixhaloGfxOverridePipefail:
-    """The UNSLOTH_WSL_GFX override check must use a consuming grep, not grep -q: under
-    `set -o pipefail` an early -q exit SIGPIPEs printf and misreports the arch on large output."""
+    """grep -q under pipefail can SIGPIPE printf and misreport the arch on large output."""
 
     def test_gfx_override_uses_consuming_grep(self):
         source = _STRIXHALO_WSL_PATH.read_text(encoding = "utf-8")
@@ -7115,8 +6603,6 @@ class TestStrixhaloGfxOverridePipefail:
 
 
 class TestLlamaCppRuntimeWslOrdering:
-    """The serve-time launcher mirrors binary_env: system HIP before the bundle dir on WSL."""
-
     def test_has_wsl_helper(self):
         source = _LLAMA_CPP_PATH.read_text(encoding = "utf-8")
         assert "_wsl_system_rocm_lib_dirs" in source
@@ -7175,7 +6661,7 @@ class TestRocmWslSupplyChainPins:
         own_sha = re.search(r'LIBROCDXG_SHA="\$\{UNSLOTH_LIBROCDXG_SHA:-([0-9a-f]{40})\}"', helper)
         assert None not in (fwd_ref, fwd_sha, own_ref, own_sha)
         assert fwd_ref.group(1) == own_ref.group(1) == own_sha.group(1)
-        # A SHA is forwarded AS the ref, so a helper ignoring UNSLOTH_LIBROCDXG_SHA gets that commit.
+        # A SHA is forwarded as the ref, for helpers that ignore UNSLOTH_LIBROCDXG_SHA.
         assert 'if [ -n "$_rw_dxg_sha" ]; then\n        _rw_dxg_ref="$_rw_dxg_sha"' in install_sh
         assert '_rw_dxg_ref="${UNSLOTH_LIBROCDXG_REF:-}"' in install_sh
         assert (
@@ -7195,8 +6681,6 @@ class TestRocmWslSupplyChainPins:
 
 
 class TestRocmMiscomputingArchDemotion:
-    """Declining is not enough: an existing ROCm torch on a miscomputing arch must be demoted to CPU."""
-
     def _demotion_calls(
         self,
         monkeypatch,
@@ -7266,8 +6750,7 @@ class TestRocmMiscomputingArchDemotion:
         assert repair_ok is not False
 
     def test_hsa_spoofed_gfx1033_is_still_demoted(self, monkeypatch):
-        """HSA_OVERRIDE_GFX_VERSION=10.3.0 is the usual Van Gogh workaround and makes
-        rocminfo answer gfx1030, so the probe must ignore it or the arch hides itself."""
+        """HSA_OVERRIDE_GFX_VERSION=10.3.0 makes rocminfo report gfx1033 as gfx1030; the probe must ignore it."""
         seen = {}
 
         def _codes(**kw):
@@ -7279,7 +6762,7 @@ class TestRocmMiscomputingArchDemotion:
         assert len(calls) == 1
 
     def test_a_mask_cannot_shrink_the_host_to_its_bad_gpu(self, monkeypatch):
-        """Every arch is probed: a mask hiding the healthy GPU must not leave only the bad one."""
+        """A mask hiding the healthy GPU must not leave only the bad one."""
         seen = {}
 
         def _codes(**kw):
@@ -7297,29 +6780,24 @@ class TestRocmMiscomputingArchDemotion:
         assert calls == [], "a mask shrank the host to its miscomputing GPU"
 
     def test_kfd_topology_names_the_arch_when_no_runtime_does(self, monkeypatch):
-        """With no runtime to name the arch, KFD topology supplies it so the ROCm torch is still demoted."""
         calls = self._demotion_calls(monkeypatch, "2.10.0+rocm7.1", [], kfd = ["gfx1033"])
         assert len(calls) == 1, "gfx1033 kept its ROCm torch with only KFD to name it"
         assert "--force-reinstall" in calls[0][0]
         assert "download.pytorch.org/whl/cpu" in str(calls[0])
 
     def test_kfd_reports_every_node_so_a_mixed_host_keeps_rocm(self, monkeypatch):
-        """_kfd_gfx_targets() returns one entry per GPU node, so the all-archs rule reads
-        the same mixed host through this source as through the runtime probes."""
         assert (
             self._demotion_calls(monkeypatch, "2.10.0+rocm7.1", [], kfd = ["gfx1033", "gfx1100"])
             == []
         )
 
     def test_the_runtime_probe_still_wins_over_kfd(self, monkeypatch):
-        """KFD is the last resort, not an override: a runtime that answered keeps its
-        answer, so HSA_OVERRIDE handling and the mask semantics above are untouched."""
         assert (
             self._demotion_calls(monkeypatch, "2.10.0+rocm7.1", ["gfx1100"], kfd = ["gfx1033"]) == []
         )
 
     def test_a_declared_arch_does_not_outrank_the_silicon(self, monkeypatch):
-        """A declared arch is a hint; probes run first, so a stale value cannot outrank them."""
+        """Probes run first, so a stale declared arch cannot outrank them."""
         calls = self._demotion_calls(
             monkeypatch,
             "2.10.0+rocm7.1",
@@ -7329,8 +6807,7 @@ class TestRocmMiscomputingArchDemotion:
         assert len(calls) == 1, "a declared arch hid the silicon from the demotion"
 
     def test_kfd_outranks_a_declared_arch(self, monkeypatch):
-        """_infer_linux_amd_gfx_arch() returns the declared arch first, so KFD has to be
-        consulted before it or the kernel never gets to answer."""
+        """_infer_linux_amd_gfx_arch() returns the declared arch first, so KFD must be consulted before it."""
         calls = self._demotion_calls(
             monkeypatch,
             "2.10.0+rocm7.1",
@@ -7349,14 +6826,11 @@ class TestRocmMiscomputingArchDemotion:
     @pytest.mark.parametrize(
         "label, archs, env, why",
         [
-            # A supported arch keeps its ROCm torch: the gate is scoped to what was measured.
             ("2.10.0+rocm7.1", ["gfx1030"], None, "gfx1030 demoted"),
             ("2.10.0+rocm7.1", ["gfx906"], None, "gfx906 demoted"),
             ("2.10.0+rocm7.1", ["gfx1033", "gfx1100"], None, "mixed host demoted"),
-            # Nothing to demote -- and no ROCm probe should be paid for on these hosts.
             ("2.10.0+cu128", ["gfx1033"], None, "CUDA torch demoted"),
             ("2.10.0", ["gfx1033"], None, "CPU torch reinstalled for nothing"),
-            # The documented escape hatch stays authoritative.
             (
                 "2.10.0+rocm7.1",
                 ["gfx1033"],
@@ -7384,7 +6858,6 @@ class TestRocmMiscomputingArchDemotion:
     def test_ensure_rocm_torch_declines_a_miscomputing_target(
         self, monkeypatch, codes, expect_install
     ):
-        """A None index for a miscomputing arch declines the reroute instead of generic wheels."""
         calls = []
         monkeypatch.setattr(stack_mod, "IS_WINDOWS", False)
         monkeypatch.setattr(stack_mod, "IS_MACOS", False)
@@ -7422,7 +6895,6 @@ class TestRocmMiscomputingArchDemotion:
         monkeypatch.setattr(stack_mod, "_TORCH_BACKEND", "")
         monkeypatch.setattr(stack_mod, "_has_usable_nvidia_gpu", lambda: False)
         monkeypatch.setattr(stack_mod, "_has_rocm_gpu", lambda: False)
-        # The real silicon, from a source the override cannot move.
         monkeypatch.setattr(stack_mod, "_detect_amd_gfx_codes", lambda **_kw: ["gfx1033"])
         monkeypatch.setattr(stack_mod, "_kfd_gfx_targets", lambda: [])
         monkeypatch.setattr(stack_mod, "pip_install", lambda *a, **k: calls.append(a))
@@ -7437,7 +6909,6 @@ class TestRocmMiscomputingArchDemotion:
         assert calls == [], f"a stale override still bought the ROCm stack: {calls}"
 
     def test_probe_is_skipped_when_no_rocm_torch_is_installed(self, monkeypatch):
-        """The arch probes run subprocesses; they must not run on every ordinary install."""
         monkeypatch.setattr(stack_mod, "IS_WINDOWS", False)
         monkeypatch.setattr(stack_mod, "IS_MACOS", False)
         monkeypatch.setattr(stack_mod, "_installed_torch_label_on_disk", lambda: "2.10.0+cu128")
@@ -7458,25 +6929,22 @@ if __name__ == "__main__":
 
 
 def test_the_shell_extractor_says_so_when_a_function_is_gone():
-    """A missing shell function must fail the extractor; an empty body falsely reports a missing check."""
     source = (PACKAGE_ROOT / "install.sh").read_text(encoding = "utf-8")
     with pytest.raises(AssertionError, match = "_amd_rocm_gpu_visible"):
         _extract_sh_function_body(source, "_amd_rocm_gpu_visible")
 
 
 def test_the_extractor_still_returns_the_probe_it_does_define():
-    """Control: the name must still yield a body, or the check passes on a helper refusing all."""
     source = (PACKAGE_ROOT / "install.sh").read_text(encoding = "utf-8")
     body = _extract_sh_function_body(source, "_has_amd_rocm_gpu")
     assert body.startswith("_has_amd_rocm_gpu() {") and "vendor_id" in body
 
 
 class TestBnbRocmProvenance:
-    """A no-op update must not refetch the bnb wheel, because --force-reinstall downloads before
-    checking."""
+    """--force-reinstall downloads before checking, so a no-op update must not refetch bnb."""
 
     URL = "https://example.invalid/bitsandbytes-1.33.7.preview-py3-none-manylinux.whl"
-    # What the release URL served when the last run looked: an ETag and a size.
+    # ETag and size
     ASSET = '"3f2a"|43000000'
 
     @pytest.fixture(autouse = True)
@@ -7500,7 +6968,6 @@ class TestBnbRocmProvenance:
         assert stack_mod._bnb_rocm_install_is_current(self.URL) is False
 
     def test_an_unreachable_release_page_keeps_the_recorded_build(self, monkeypatch):
-        """Offline, the reinstall cannot fetch either, so keep the build the last run recorded."""
         self._installed(monkeypatch, "1.33.7rc0", self.URL)
         self._evidence(monkeypatch)
         monkeypatch.setattr(stack_mod, "_bnb_asset_identity", lambda _url: None)
@@ -7517,7 +6984,6 @@ class TestBnbRocmProvenance:
         self._evidence(monkeypatch)
         assert stack_mod._bnb_rocm_install_is_current(self.URL) is True
         assert stack_mod._BNB_ROCM_PASS_ASSET == self.ASSET
-        # A second HEAD would only repeat the first.
         monkeypatch.setattr(
             stack_mod,
             "_bnb_asset_identity",
@@ -7547,7 +7013,6 @@ class TestBnbRocmProvenance:
         assert stack_mod._bnb_rocm_install_is_current(self.URL) is False
 
     def test_a_damaged_payload_reinstalls(self, monkeypatch):
-        """Metadata survives a quarantined payload; only a reinstall restores shared objects."""
         self._installed(monkeypatch, "1.33.7rc0", self.URL)
         monkeypatch.setattr(
             stack_mod.install_manifest,
@@ -7563,19 +7028,16 @@ class TestBnbRocmProvenance:
         assert stack_mod._bnb_rocm_install_is_current(self.URL) is False
 
     def test_a_wheel_url_that_moved_reinstalls(self, monkeypatch):
-        """A new installer release naming a newer wheel must fetch it exactly once."""
         self._installed(monkeypatch, "1.33.7rc0", self.URL)
         self._evidence(monkeypatch)
         assert stack_mod._bnb_rocm_install_is_current(self.URL + ".new") is False
 
     def test_a_wheel_nobody_recorded_reinstalls(self, monkeypatch):
-        """A PyPI wheel looks identical on disk; only the manifest tells it from this install."""
         self._installed(monkeypatch, "0.50.0", None)
         monkeypatch.setattr(stack_mod, "_PASS_EVIDENCE", {"bnb_rocm": None})
         assert stack_mod._bnb_rocm_install_is_current(self.URL) is False
 
     def test_a_recorded_pypi_fallback_is_kept(self, monkeypatch):
-        """The last run deliberately recorded this PyPI fallback; reinstalling it buys nothing."""
         self._installed(monkeypatch, "0.50.0", None)
         monkeypatch.setattr(stack_mod, "_PASS_EVIDENCE", {"bnb_rocm": "version:0.50.0"})
         assert stack_mod._bnb_rocm_install_is_current(self.URL) is True
@@ -7587,7 +7049,7 @@ class TestBnbRocmProvenance:
         assert stack_mod._bnb_provenance_matches_request("version:1.33.7rc0", self.URL) is True
 
     def test_the_second_call_of_one_pass_does_not_repeat_the_install(self, monkeypatch):
-        """_ensure_rocm_torch runs twice per dependency pass. The first call settles it."""
+        """_ensure_rocm_torch runs twice per dependency pass."""
         self._installed(monkeypatch, "1.33.7rc0", self.URL)
         monkeypatch.setattr(stack_mod, "_PASS_EVIDENCE", None)
         monkeypatch.setattr(stack_mod, "_BNB_ROCM_PASS_PROVENANCE", None)
@@ -7597,7 +7059,7 @@ class TestBnbRocmProvenance:
         assert stack_mod._bnb_rocm_install_is_current(self.URL) is True
 
     def test_a_clobber_between_the_two_calls_is_still_repaired(self, monkeypatch):
-        """With-deps steps run between the two calls and can re-resolve bnb to a generic wheel."""
+        """With-deps steps between the two calls can re-resolve bnb to a generic wheel."""
         self._installed(monkeypatch, "1.33.7rc0", self.URL)
         monkeypatch.setattr(stack_mod, "_PASS_EVIDENCE", None)
         monkeypatch.setattr(stack_mod, "_BNB_ROCM_PASS_PROVENANCE", None)
@@ -7606,7 +7068,6 @@ class TestBnbRocmProvenance:
         assert stack_mod._bnb_rocm_install_is_current(self.URL) is False
 
     def test_a_kept_wheel_is_still_recorded_for_the_next_update(self, monkeypatch):
-        """Without this, the manifest forgets the kept wheel and the next update refetches it."""
         import ast
 
         source = _STACK_PATH.read_text(encoding = "utf-8")

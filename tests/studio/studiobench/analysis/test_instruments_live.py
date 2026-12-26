@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Runs instruments through the real harness lifecycle in a browser; a clean import proves nothing."""
-
 from __future__ import annotations
 
 import os
@@ -28,7 +26,6 @@ from studiobench.runtime.types import (  # noqa: E402
     new_session_id,
 )
 
-# Known shape: a message-channel loop, a timer loop, and an exactly counted function.
 PAGE = """<!doctype html><meta charset=utf-8><body><div id=o></div><script>
 window.__N = 0;
 window.__junk = [];
@@ -44,7 +41,7 @@ window.__runTimer = function(){ var id = setInterval(function(){ middleFrame(1);
 </script></body>"""
 
 MESSAGE_ITERATIONS = 150
-CALLS_PER_MESSAGE = 20  # middleFrame calls hotLeafFrame 20 times
+CALLS_PER_MESSAGE = 20
 
 
 def _skip(reason: str) -> int:
@@ -53,7 +50,7 @@ def _skip(reason: str) -> int:
 
 
 def _drive(instruments, ctx, cell, page, window_names):
-    """Opens in name order, closes in reverse per INTERFACES.md; a raising instrument is disabled."""
+    """Opens in name order and closes in reverse, per INTERFACES.md."""
     ordered = sorted(instruments, key = lambda i: i.name)
     for inst in ordered:
         inst.attach(ctx)
@@ -180,7 +177,7 @@ def _check_level(level, wrows, crows, ground_truth) -> int:
     except Exception as exc:  # noqa: BLE001
         fail(f"window row is not JSON-safe: {exc}")
 
-    # Overhead is mandatory from every instrument at level 1 or higher; the report gate consumes it.
+    # Overhead is mandatory at level 1 or higher; the report gate consumes it.
     for name, payload in crows.items():
         if "overhead_ms" not in payload or "overhead_ms_attempted" not in payload:
             fail(f"{name}.end_cell has no overhead_ms/overhead_ms_attempted")

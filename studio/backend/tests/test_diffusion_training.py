@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Diffusion LoRA training service and routes, driven with in-thread fakes and a mocked service."""
-
 from __future__ import annotations
 
 import json
@@ -67,8 +65,6 @@ def _healthy_diffusers(healthy_diffusers):
 
 @pytest.fixture(autouse = True)
 def _isolated_runs_dir(monkeypatch, tmp_path):
-    """Terminal service events persist a run record; point the runs dir at tmp so tests
-    never write into a real studio home. Yields the dir for the history tests."""
     import core.training.diffusion_training_service as dts
 
     d = tmp_path / "runs" / "diffusion"
@@ -86,7 +82,7 @@ def _isolated_runs_dir(monkeypatch, tmp_path):
 
     yield d
 
-    # The pump resolves _runs_dir() at write time; wait so a late write cannot leak into another test.
+    # The pump resolves _runs_dir() at write time, so a late write could leak into another test.
     for pump in pumps:
         pump.join(timeout = 30)
         assert not pump.is_alive(), (
@@ -141,7 +137,6 @@ def _crashing_target(*, event_queue, stop_queue, config):
 
 
 def test_default_target_activates_native_tls_before_diffusion_trainer(monkeypatch):
-    """TLS activation runs inside the scrub wrapper, and before diffusers imports."""
     import os
     import sys
     import types
@@ -210,7 +205,7 @@ def _wait_record(
     job_id,
     timeout = 5.0,
 ):
-    """Wait for the record file itself: the pump persists it after publishing the terminal status."""
+    """The pump persists the record only after publishing the terminal status."""
     import json
 
     path = runs_dir / f"{job_id}.json"
@@ -364,7 +359,6 @@ def test_worker_dying_mid_preparation_clears_preparation_counts():
 
 
 def test_the_joint_losses_reach_status_and_history():
-    """video_loss and audio_loss must reach status and history, index-aligned with steps."""
     svc = DiffusionTrainingService(ctx = _FakeCtx(), target = _happy_target)
     svc._apply_event(
         {
@@ -386,7 +380,7 @@ def test_the_joint_losses_reach_status_and_history():
     assert len(st["metric_video_loss"]) == len(st["metric_steps"])
     assert len(st["metric_audio_loss"]) == len(st["metric_steps"])
 
-    # All-null lets the chart tell "not a joint run" from a joint run with zero audio loss.
+    # All-null lets the chart tell a non-joint run from a joint run with zero audio loss.
     solo = DiffusionTrainingService(ctx = _FakeCtx(), target = _happy_target)
     solo._apply_event({"type": "progress", "step": 1, "total_steps": 1, "loss": 0.5})
     st = solo.status()
@@ -395,7 +389,6 @@ def test_the_joint_losses_reach_status_and_history():
 
 
 def test_progress_nulls_non_finite_floats_for_strict_json():
-    # Strict JSON forbids NaN/Infinity, so the service must null divergent metrics.
     import json
     import math
 
@@ -431,7 +424,7 @@ def test_progress_nulls_non_finite_floats_for_strict_json():
 
 
 def test_terminal_events_clear_model_load_flag():
-    # Stop/error during load skips model_load_completed, so the terminal update must reset in_model_load.
+    # Stop or error during load skips model_load_completed.
     svc = DiffusionTrainingService(ctx = _FakeCtx(), target = _happy_target)
     svc._apply_event({"type": "model_load_started"})
     assert svc.status()["in_model_load"] is True
@@ -445,7 +438,6 @@ def test_terminal_events_clear_model_load_flag():
 
 
 def test_complete_event_keeps_the_ema_adapter_path():
-    # EMA runs write a SECOND adapter as ema_path; dropping the field makes it undiscoverable.
     svc = DiffusionTrainingService(ctx = _FakeCtx(), target = _happy_target)
     svc._apply_event(
         {
@@ -484,7 +476,6 @@ class _FakeService:
 
     @contextlib.contextmanager
     def dataset_mutation(self):
-        # Mirrors the real interlock: refuse while a run owns the dataset, and register the mutation.
         from core.training.diffusion_training_service import TrainingActiveError
 
         if self.is_active():
@@ -541,7 +532,6 @@ def client(monkeypatch):
     monkeypatch.setattr(
         "core.training.diffusion_training_service.get_diffusion_training_service", lambda: fake
     )
-    # Neutralize the LLM interlock + GPU-free; the route imports get_training_backend at module scope.
     import routes.training as tr
 
     monkeypatch.setattr(tr, "get_training_backend", lambda: _FakeLLMBackend(active = False))
@@ -553,7 +543,6 @@ def client(monkeypatch):
     app = FastAPI()
     app.include_router(training_router, prefix = "/api/train")
     app.dependency_overrides[get_current_subject] = lambda: "test-user"
-    # Session (UI) auth: the API-key inference-in-flight guard is a no-op there.
     app.dependency_overrides[authenticated_via_api_key] = lambda: False
     c = TestClient(app)
     c._fake = fake  # type: ignore[attr-defined]
@@ -581,7 +570,6 @@ def test_route_start_ok(client):
 
 
 def test_route_start_frees_gpu_off_the_coroutine_thread(client, monkeypatch):
-    # GPU cleanup can block for seconds, so the async route must offload it via asyncio.to_thread.
     import threading
 
     import routes.training as tr
@@ -607,7 +595,6 @@ def test_route_start_frees_gpu_off_the_coroutine_thread(client, monkeypatch):
 
 
 def test_route_start_reserves_before_freeing_gpu(client, monkeypatch):
-    # Reserve BEFORE freeing GPU models so a concurrent load guard refuses in the free-then-spawn window.
     import routes.training as tr
 
     order: list = []
@@ -627,7 +614,6 @@ def test_route_start_reserves_before_freeing_gpu(client, monkeypatch):
 
 
 def test_route_start_reserves_before_scanning_dataset(client, monkeypatch):
-    # The scan decode-probes every image, so it must run after reserving or a concurrent edit races it.
     order: list = []
 
     def _record_scan(data_dir, **kw):
@@ -647,7 +633,6 @@ def test_route_start_reserves_before_scanning_dataset(client, monkeypatch):
 
 
 def test_route_start_unreserves_when_dataset_preflight_fails(client, monkeypatch):
-    # A preflight failure after reserving must roll back, or training stays "active" forever.
     def _bad_scan(data_dir, **kw):
         raise ValueError("no captioned images found")
 
@@ -675,7 +660,6 @@ def test_service_reserve_marks_active_and_rolls_back():
 
 
 def test_service_reserve_is_compare_and_set():
-    # reserve() must compare-and-set: two starts can interleave between is_active() and reserving.
     from core.training.diffusion_training_service import DiffusionTrainingService
 
     svc = DiffusionTrainingService()
@@ -689,7 +673,6 @@ def test_service_reserve_is_compare_and_set():
 
 
 def test_route_start_preflights_gated_base_off_the_coroutine_thread(client, monkeypatch):
-    # _preflight_gated_base does a blocking urlopen HEAD (up to 5s), so the route must offload it.
     import threading
 
     import routes.training as tr
@@ -717,7 +700,6 @@ def test_route_start_preflights_gated_base_off_the_coroutine_thread(client, monk
 def test_a_clip_trained_family_is_not_turned_away_by_the_clip_refusal(
     client, monkeypatch, dit_train_host
 ):
-    """The clip refusal must not outrank clip families, or every valid MiniMax-H3 request gets a 400."""
     import routes.training as tr
     from core.training import diffusion_train_common as _dtc
 
@@ -746,7 +728,7 @@ def test_a_clip_trained_family_is_not_turned_away_by_the_clip_refusal(
 
 
 def test_a_clip_family_still_refuses_a_folder_holding_stills(client, monkeypatch, dit_train_host):
-    """Clip families still refuse mixed folders: discover_clip_caption_pairs silently drops the stills."""
+    """discover_clip_caption_pairs silently drops the stills in a mixed folder."""
     import routes.training as tr
     from core.training import diffusion_train_common as _dtc
 
@@ -816,7 +798,6 @@ def test_route_start_preflights_the_normalized_fetch_mirror(
 def test_a_tokenless_run_takes_the_mirror_even_with_the_vendor_repo_cached(
     monkeypatch, no_mirror_env
 ):
-    """A token-less run takes the mirror even if a gated vendor repo has any leftover cached shard."""
     from core.inference import diffusion_families
     from core.training.diffusion_train_common import DiffusionLoraConfig
 
@@ -842,7 +823,6 @@ def test_a_tokenless_run_takes_the_mirror_even_with_the_vendor_repo_cached(
 
 @pytest.mark.parametrize("no_mirror_env", [False, True])
 def test_a_tokenless_run_keeps_a_cached_ungated_base(monkeypatch, no_mirror_env):
-    """The override is only for gated repos; ungated mirrors keep a complete cached snapshot."""
     from core.inference import diffusion_families
     from core.training.diffusion_train_common import DiffusionLoraConfig
 
@@ -866,7 +846,6 @@ def test_a_tokenless_run_keeps_a_cached_ungated_base(monkeypatch, no_mirror_env)
 
 
 def test_the_start_preflight_never_heads_the_hub_for_a_local_clone(monkeypatch, tmp_path):
-    """A relative clone named like a vendor repo must not trigger a token-less Hub HEAD."""
     import urllib.request
 
     from routes.training import _preflight_gated_base
@@ -884,7 +863,6 @@ def test_the_start_preflight_never_heads_the_hub_for_a_local_clone(monkeypatch, 
 
 
 def test_a_tokenless_run_keeps_a_local_clone_named_like_a_gated_base(monkeypatch, tmp_path):
-    """A local directory named like a gated base is kept, never rewritten to the mirror."""
     from core.inference import diffusion_families
     from core.training.diffusion_train_common import DiffusionLoraConfig
 
@@ -933,7 +911,6 @@ def test_route_start_forwards_dit_loss_knobs(client):
 
 
 def test_request_model_dit_loss_knob_bounds():
-    # Bounds mirror DiffusionLoraConfig.normalized(); flow_shift also accepts "auto".
     from pydantic import ValidationError
 
     from models.training import DiffusionTrainingStartRequest
@@ -963,13 +940,12 @@ def test_request_model_rejects_lora_dropout_of_one():
 
 
 def test_request_model_num_epochs_bounds():
-    # Mirrors DiffusionLoraConfig's 0..1000 num_epochs range.
     from pydantic import ValidationError
 
     from models.training import DiffusionTrainingStartRequest
 
     base = {"base_model": "b", "data_dir": "d", "output_dir": "o"}
-    assert DiffusionTrainingStartRequest(**base).num_epochs == 0  # default = use train_steps
+    assert DiffusionTrainingStartRequest(**base).num_epochs == 0
     assert DiffusionTrainingStartRequest(**base, num_epochs = 1000).num_epochs == 1000
     for bad in (-1, 1001):
         with pytest.raises(ValidationError):
@@ -989,7 +965,7 @@ def test_request_model_base_precision_accepts_mxfp8():
 
 
 def test_config_from_dict_epoch_mode_drops_max_steps_sentinel():
-    # Epoch-mode payloads send max_steps: 0 as a sentinel that normalized() would reject, so it is dropped.
+    # normalized() would reject epoch mode's max_steps: 0 sentinel, so it is dropped.
     from core.training.diffusion_train_common import DiffusionLoraConfig, _config_from_dict
 
     cfg = _config_from_dict(
@@ -1019,7 +995,6 @@ def test_config_from_dict_epoch_mode_drops_max_steps_sentinel():
 
 
 def test_permutation_sampler_covers_dataset_once_per_cycle():
-    # Each index appears once per cycle before any repeat, so a short run never leaves images unseen.
     import random
 
     from core.training.diffusion_train_common import PermutationBatchSampler
@@ -1055,21 +1030,20 @@ def test_permutation_sampler_honors_batch_on_tiny_dataset():
     from core.training.diffusion_train_common import PermutationBatchSampler
 
     sampler = PermutationBatchSampler(2, random.Random(0))
-    batch = sampler.next_batch(8)  # train_batch_size = 8, not clamped to 2
+    batch = sampler.next_batch(8)
     assert len(batch) == 8
     assert set(batch) == {0, 1}
     assert batch.count(0) == 4 and batch.count(1) == 4
 
 
 def test_route_start_accepts_zero_max_grad_norm(client):
-    # 0 means disable clipping (trainer skips clip_grad_norm_), so it must be accepted.
+    # 0 disables gradient clipping.
     r = client.post("/api/train/diffusion/start", json = {**_BODY, "max_grad_norm": 0.0})
     assert r.status_code == 200, r.text
     assert client._fake.started_with["max_grad_norm"] == 0.0
 
 
 def test_route_start_rejects_nonpositive_snr_gamma(client):
-    # A gamma <= 0 zeroes/inverts the min-SNR weight; null is the disable value.
     r = client.post("/api/train/diffusion/start", json = {**_BODY, "snr_gamma": 0})
     assert r.status_code == 422
 
@@ -1080,7 +1054,7 @@ def test_route_start_rejects_uncontained_paths(client):
 
 
 def test_route_start_resolves_bare_name_under_image_dataset_root(client, monkeypatch, tmp_path):
-    # resolve_dataset_path searches LLM roots first, so a bare name must prefer the image dataset root.
+    # resolve_dataset_path searches LLM roots first, but a bare name must prefer the image root.
     import utils.paths as up
 
     ds_root = tmp_path / "assets" / "datasets"
@@ -1098,8 +1072,6 @@ def test_route_start_resolves_bare_name_under_image_dataset_root(client, monkeyp
 
 
 def test_route_start_refuses_a_dataset_holding_clips(client, monkeypatch, tmp_path):
-    """No trainer reads clips; without the route's own check a mixed folder starts and trains on
-    stills alone while the picker counted clips."""
     import utils.paths as up
 
     ds_root = tmp_path / "assets" / "datasets"
@@ -1116,7 +1088,6 @@ def test_route_start_refuses_a_dataset_holding_clips(client, monkeypatch, tmp_pa
 
 
 def test_route_start_still_accepts_an_image_only_dataset(client, monkeypatch, tmp_path):
-    """The twin of the above: the clip check must not stand in the way of a normal folder."""
     import utils.paths as up
 
     ds_root = tmp_path / "assets" / "datasets"
@@ -1200,7 +1171,7 @@ def test_route_status_and_stop(client):
 
 
 def test_service_restart_after_completion():
-    # The finished pump is joined OUTSIDE the lock (it needs the lock for final writes), else deadlock.
+    # The finished pump is joined outside the lock, which its final writes need, else deadlock.
     svc = DiffusionTrainingService(ctx = _FakeCtx(), target = _happy_target)
     svc.start(dict(_CFG))
     _wait_status(svc, "completed")
@@ -1264,7 +1235,7 @@ def test_diffusion_info_counts_metadata_captions(client, dataset_roots):
     (folder / "a.png").write_bytes(b"x")
     (folder / "b.png").write_bytes(b"x")
     (folder / "c.png").write_bytes(b"x")
-    # a.png + b.png via metadata; a.png also has a sidecar (must count once); c.png none.
+    # a.png has both a metadata row and a sidecar, so it must count once.
     (folder / "metadata.jsonl").write_text(
         json.dumps({"file_name": "a.png", "text": "cap a"})
         + "\n"
@@ -1309,7 +1280,7 @@ def test_diffusion_dataset_upload_accumulates(client, dataset_roots):
 
 def test_diffusion_dataset_upload_normalizes_windows_and_rejects_dotdot(client, dataset_roots):
     ds_root, _ = dataset_roots
-    # POSIX Path.name does not split a Windows backslash filename, so it must be folded to the basename.
+    # POSIX Path.name does not split a Windows backslash filename.
     r = client.post(
         "/api/train/diffusion/dataset",
         data = {"name": "winset"},
@@ -1330,7 +1301,7 @@ def test_diffusion_dataset_upload_normalizes_windows_and_rejects_dotdot(client, 
 
 
 def test_diffusion_dataset_upload_rejects_case_insensitive_stem_clash(client, dataset_roots):
-    # Stems differing only by case share a sidecar on case-insensitive filesystems, so compare casefolded.
+    # Stems differing only by case share a sidecar on case-insensitive filesystems.
     r = client.post(
         "/api/train/diffusion/dataset",
         data = {"name": "caseset"},
@@ -1389,7 +1360,7 @@ def test_diffusion_dataset_upload_over_cap_keeps_existing_example(
 
 
 def test_diffusion_info_empty_sidecar_shadows_metadata_caption(client, dataset_roots):
-    # An empty .txt sidecar is a tombstone that shadows the metadata row; the trainer skips the image.
+    # An empty .txt sidecar is a tombstone that shadows the metadata caption.
     ds_root, _ = dataset_roots
     folder = ds_root / "tombstoned"
     folder.mkdir()
@@ -1425,7 +1396,6 @@ def _png_bytes(width: int, height: int) -> bytes:
 
 
 def test_diffusion_dataset_upload_rejects_oversized_image(client, dataset_roots):
-    # Decompression bomb: small file, huge dimensions; passes the byte limit but would OOM the trainer.
     pytest.importorskip("PIL")
     big = _png_bytes(5000, 64)  # > 4096 per side
     r = client.post(
@@ -1445,7 +1415,7 @@ def test_diffusion_dataset_upload_rejects_oversized_image(client, dataset_roots)
 
 
 def test_diffusion_dataset_upload_maps_pillow_bomb_to_400(client, dataset_roots, monkeypatch):
-    # DecompressionBombError derives from Exception, so the dimension guard missed it; shrink the limit.
+    # DecompressionBombError derives from Exception, so it needs its own handling.
     pytest.importorskip("PIL")
     from PIL import Image
 
@@ -1586,7 +1556,7 @@ def test_diffusion_dataset_upload_rejects_unsupported_files(client, dataset_root
 
 
 def test_free_gpu_for_diffusion_training_unloads_video(monkeypatch):
-    # A resident Video pipeline is owned by the VIDEO arbiter, which the Images teardown does not free.
+    # The VIDEO arbiter owns a resident Video pipeline; the Images teardown does not free it.
     import routes.training as tr
     from core.inference import gpu_arbiter
 
@@ -1626,7 +1596,6 @@ def test_free_gpu_for_diffusion_training_unloads_video(monkeypatch):
 
 
 def test_keepwarm_tracks_image_video_generation_paths():
-    # The API-key start guard counts tracked requests, so image/video generation must be tracked.
     from core.inference.llama_keepwarm import _is_inference_path
 
     assert _is_inference_path("/api/inference/images/generate")
@@ -1711,7 +1680,7 @@ def test_route_start_refuses_non_sdxl_base_without_freeing_gpu(client, monkeypat
     assert client._fake.started_with is None
 
 
-# diffusers>=0.39 only on py>=3.10; a py3.9 host tops out at 0.36.0 (or any older one).
+# These pipelines need a newer diffusers; py3.9 tops out at 0.36.0.
 _PIPELINE_TOO_NEW_FOR_0_36 = (
     ("krea/Krea-2-Raw", "Krea2Pipeline"),
     ("black-forest-labs/FLUX.2-klein-4B", "Flux2KleinPipeline"),
@@ -1723,8 +1692,6 @@ _PIPELINE_TOO_NEW_FOR_0_35 = _PIPELINE_TOO_NEW_FOR_0_36 + (
 
 
 def _fake_diffusers(version, *classes):
-    """A stand-in ``diffusers`` carrying exactly ``classes``, so the guard sees the attribute
-    surface of that release rather than whatever is installed on the runner."""
     import types
 
     mod = types.ModuleType("diffusers")
@@ -1738,7 +1705,6 @@ def _fake_diffusers(version, *classes):
 def test_route_start_refuses_a_family_the_install_has_no_pipeline_for(
     client, monkeypatch, base_model, pipeline_class
 ):
-    # Asserts ORDERING, not just an error: nothing freed and the slot never reserved.
     import sys
 
     import routes.training as tr
@@ -1762,7 +1728,7 @@ def test_route_start_refuses_a_family_the_install_has_no_pipeline_for(
 def test_route_start_refuses_a_too_new_pipeline_on_the_newest_py39_diffusers(
     client, monkeypatch, base_model, pipeline_class
 ):
-    # 0.36.0 is the newest diffusers on py3.9: it has ZImage/Flux2 but not Krea2 or FLUX.2-klein.
+    # 0.36.0 has ZImage and Flux2 but not Krea2 or FLUX.2-klein.
     import sys
 
     import routes.training as tr
@@ -1784,7 +1750,7 @@ def test_route_start_refuses_a_too_new_pipeline_on_the_newest_py39_diffusers(
 
 
 def test_route_start_refuses_a_missing_pipeline_named_by_model_family_too(client, monkeypatch):
-    # The explicit model_family override skips detection, so a name-based test cannot reach it.
+    # The explicit model_family override skips detection.
     import sys
 
     import routes.training as tr
@@ -1821,8 +1787,6 @@ def test_route_start_still_runs_when_the_install_does_have_the_pipeline(
 def test_route_start_refuses_a_diffusers_whose_lazy_submodule_cannot_import(
     client, monkeypatch, dit_train_host
 ):
-    # The lazy attr probe can raise RuntimeError on a broken install; the spawned trainer would hit it too.
-    # dit_train_host: the accelerator gate runs first and would answer "needs a GPU" on CI.
     import sys
     import types
 
@@ -1849,7 +1813,6 @@ def test_route_start_refuses_a_diffusers_whose_lazy_submodule_cannot_import(
 
 
 def test_route_start_refuses_training_when_diffusers_is_absent(client, monkeypatch, dit_train_host):
-    # The trainer spawns in the SAME env, so absent diffusers stays absent. dit_train_host: as above.
     import builtins
     import sys
 
@@ -1875,7 +1838,7 @@ def test_route_start_refuses_training_when_diffusers_is_absent(client, monkeypat
 
 
 def test_inference_keeps_absorbing_an_unimportable_diffusers(monkeypatch):
-    # The default must stay silent, or CPU/Apple hosts using the sd.cpp engine could not load anything.
+    # The default must stay silent so CPU/Apple hosts using the sd.cpp engine can still load.
     import builtins
 
     from core.inference.diffusion_families import assert_pipeline_class_available
@@ -1921,7 +1884,6 @@ def test_the_refusal_names_the_release_that_family_actually_needs(
 
 
 def test_an_unlisted_pipeline_names_no_version_it_cannot_stand_behind():
-    # An unlisted class (shipped since before 0.29) gets no version or Python claim at all.
     from core.inference.diffusion_families import (
         _too_old_message,
         pipeline_class_requirement,
@@ -1934,7 +1896,7 @@ def test_an_unlisted_pipeline_names_no_version_it_cannot_stand_behind():
 
 
 def test_a_dummy_pipeline_export_is_not_treated_as_importable():
-    # Without a backend, diffusers exports DummyObject placeholders; hasattr is True, so look past the name.
+    # Without a backend, diffusers exports DummyObject placeholders that pass hasattr.
     import sys
     import types
 
@@ -1968,7 +1930,6 @@ def test_a_dummy_pipeline_export_is_not_treated_as_importable():
 
 
 def test_route_start_refuses_ltx2_without_the_pipeline_before_freeing_gpu(client, monkeypatch):
-    # LTX-2 is in the VIDEO registry, so it reaches the gate via a different resolve_trainable_family branch.
     import sys
 
     import routes.training as tr
@@ -1986,7 +1947,7 @@ def test_route_start_refuses_ltx2_without_the_pipeline_before_freeing_gpu(client
 
 
 def test_route_start_refuses_a_component_repo_before_freeing_gpu(client, monkeypatch):
-    # unsloth/LTX-2-FP8 is component archives (no model_index.json) yet passes detection, trust and gating.
+    # unsloth/LTX-2-FP8 has component archives and no model_index.json, yet passes detection and gating.
     import routes.training as tr
 
     freed = []
@@ -2003,7 +1964,6 @@ def test_route_start_refuses_a_component_repo_before_freeing_gpu(client, monkeyp
 
 
 def test_route_start_refuses_non_bf16_gpu_without_freeing_gpu(client, monkeypatch):
-    # A DiT precision the host cannot run must 400 before the GPU residents are freed
     import routes.training as tr
 
     freed = []
@@ -2063,7 +2023,7 @@ def test_apply_event_metric_history_skips_bad_points():
     st = svc.status()
     assert st["metric_steps"] == [3]
     assert st["metric_loss"] == [0.3]
-    assert st["metric_lr"] == [None]  # lr None is retained so the series stays index-aligned
+    assert st["metric_lr"] == [None]
 
 
 def test_metric_history_decimates_at_cap():
@@ -2120,7 +2080,7 @@ def test_status_route_returns_the_trigger(client):
 
 
 def test_status_route_returns_preparation_counts(client):
-    # The response model filters unknown keys, so the counts reach the UI only if it declares them.
+    # The response model filters unknown keys, so it must declare the counts.
     client._fake.status_extra = {
         "in_model_load": True,
         "preparation": {"stage": "cache_latents", "done": 48, "total": 60},
@@ -2203,7 +2163,7 @@ def test_route_start_refuses_a_dit_family_without_a_gpu_before_freeing(client, m
     assert freed == []
     assert client._fake.started_with is None
 
-    # SDXL trains fp32 on CPU (its documented fallback), so it is not gated.
+    # SDXL trains fp32 on CPU, so it is not gated.
     r2 = client.post("/api/train/diffusion/start", json = _BODY)
     assert r2.status_code == 200, r2.text
 
@@ -2333,7 +2293,6 @@ def test_list_diffusion_runs_skips_wrong_shape_records(_isolated_runs_dir):
 
 
 def test_runs_route_tolerates_bad_field_record(client, _isolated_runs_dir):
-    # Passes the shape check but a wrong-typed field raises ValidationError, so the route catches per record.
     import json
 
     good = {"job_id": "a" * 32, "status": "completed", "adapter": "good", "saved": True}
@@ -2353,7 +2312,7 @@ def test_runs_route_tolerates_bad_field_record(client, _isolated_runs_dir):
 
 
 def test_run_detail_route_non_object_record_is_404(client, _isolated_runs_dir):
-    # A non-object record raises TypeError, not ValidationError, in DiffusionTrainingRunDetail(**rec).
+    # A non-object record raises TypeError, not ValidationError.
     import json
 
     job_id = "a" * 32
@@ -2377,7 +2336,6 @@ def test_request_model_rejects_non_finite_learning_rate():
 
 
 def test_request_model_rejects_non_finite_clipping_and_snr():
-    # inf passed max_grad_norm's ge=0 (no clipping) and snr_gamma's gt=0 (all min-SNR weights 1.0).
     from pydantic import ValidationError
 
     from models.training import DiffusionTrainingStartRequest as R
@@ -2408,13 +2366,11 @@ def test_start_route_never_starts_a_run_with_a_non_finite_knob(client):
         )
         assert r.status_code >= 400, (raw, r.text)
         assert client._fake.started_with is None, raw
-    # Positive control, so the assertions above cannot pass vacuously.
     assert strict.post("/api/train/diffusion/start", json = _BODY).status_code == 200
     assert client._fake.started_with is not None
 
 
 def test_dataset_mutation_and_reserve_refuse_each_other():
-    """Dataset mutation and reserve refuse each other under one lock, closing the is_active gap."""
     from core.training.diffusion_training_service import (
         DatasetMutationInFlight,
         DiffusionTrainingService,
@@ -2445,8 +2401,6 @@ def test_dataset_mutation_releases_on_failure():
 
 
 def test_diffusion_seed_is_bounded_to_torch_range():
-    """torch.manual_seed unpacks int64/uint64, so a wider value raised inside the trainer -- after
-    the route had already evicted the resident image/video/chat models."""
     from pydantic import ValidationError
 
     from core.training.diffusion_lora_trainer import _config_from_dict
@@ -2469,7 +2423,6 @@ def test_diffusion_seed_is_bounded_to_torch_range():
 
 
 def test_gpu_load_admission_and_reserve_exclude_each_other():
-    # Load guards check is_active() before taking the arbiter; admission closes that race from both sides.
     from core.training.diffusion_training_service import TrainingActiveError
 
     svc = DiffusionTrainingService(ctx = _FakeCtx(), target = _happy_target)
@@ -2485,7 +2438,7 @@ def test_gpu_load_admission_and_reserve_exclude_each_other():
     finally:
         svc.unreserve()
 
-    # Admissions are counted, not boolean: the first exit must not reopen while a second load registers.
+    # Admissions are counted: the first exit must not reopen while a second load registers.
     with svc.gpu_load_admission():
         with svc.gpu_load_admission():
             pass
@@ -2496,7 +2449,6 @@ def test_gpu_load_admission_and_reserve_exclude_each_other():
 
 
 def test_route_start_carries_and_contains_the_conditioning_cache_dir(client, dit_train_host):
-    # cond_cache_dir must be contained like output_dir; sent against a DiT family.
     from pathlib import Path
 
     r = client.post(
@@ -2517,7 +2469,7 @@ def test_route_start_carries_and_contains_the_conditioning_cache_dir(client, dit
 
 
 def test_route_refuses_an_output_dir_that_is_the_outputs_root(client):
-    # "." / "outputs" / "./." resolve to the outputs ROOT, where is_dir()-filtered listings miss the adapter.
+    # These names resolve to the outputs root, where is_dir()-filtered listings miss the adapter.
     from pathlib import Path
 
     for name in (".", "./", "./.", "outputs", "outputs/outputs", " . "):
@@ -2530,7 +2482,6 @@ def test_route_refuses_an_output_dir_that_is_the_outputs_root(client):
 
 
 def test_route_treats_a_root_cond_cache_dir_as_the_default_cache(client, dit_train_host):
-    # Same collapse on the cache side, but it falls back to the default cache rather than the root.
     from pathlib import Path
 
     from core.training.diffusion_train_extras import default_cond_cache_dir
@@ -2548,7 +2499,6 @@ def test_route_treats_a_root_cond_cache_dir_as_the_default_cache(client, dit_tra
 
 
 def test_route_fills_in_the_default_conditioning_cache_when_unset(client, dit_train_host):
-    # Unset: the account's default cache, outside the outputs root the run listings scan.
     from pathlib import Path
 
     from utils.paths import outputs_root, studio_root
@@ -2580,7 +2530,6 @@ def test_route_accepts_a_stored_default_conditioning_cache_on_resume(
     assert r.status_code == 200, r.text
     assert client._fake.started_with["cond_cache_dir"] == stored["cond_cache_dir"]
 
-    # Also when the default cache has been switched off since.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_TRAIN_COND_CACHE", "0")
     r = client.post("/api/train/diffusion/start", json = stored)
     assert r.status_code == 200, r.text
@@ -2588,7 +2537,6 @@ def test_route_accepts_a_stored_default_conditioning_cache_on_resume(
 
 
 def test_route_passes_an_off_conditioning_cache_through(client, dit_train_host, monkeypatch):
-    # An explicit off value, and the env switch for the default, reach the trainer as "off" (never a directory).
     for value in ("off", "OFF", "none", "0"):
         r = client.post(
             "/api/train/diffusion/start",
@@ -2596,7 +2544,6 @@ def test_route_passes_an_off_conditioning_cache_through(client, dit_train_host, 
         )
         assert r.status_code == 200, r.text
         assert client._fake.started_with["cond_cache_dir"] == "off", value
-    # An off value is not a directory, so even SDXL accepts it.
     r = client.post(
         "/api/train/diffusion/start",
         json = {**_BODY, "model_family": "sdxl", "cond_cache_dir": "off"},
@@ -2606,7 +2553,6 @@ def test_route_passes_an_off_conditioning_cache_through(client, dit_train_host, 
     r = client.post("/api/train/diffusion/start", json = {**_BODY, "model_family": "z-image"})
     assert r.status_code == 200, r.text
     assert client._fake.started_with["cond_cache_dir"] == "off"
-    # The env switch only turns the DEFAULT off: an explicit directory is still honoured.
     r = client.post(
         "/api/train/diffusion/start",
         json = {**_BODY, "model_family": "z-image", "cond_cache_dir": "cond-cache"},
@@ -2616,7 +2562,6 @@ def test_route_passes_an_off_conditioning_cache_through(client, dit_train_host, 
 
 
 def test_route_rejects_cond_cache_dir_for_sdxl(client, dit_train_host):
-    # The SDXL trainer never reads cond_cache_dir, so refuse it for SDXL rather than ignore it.
     r = client.post(
         "/api/train/diffusion/start",
         json = {**_BODY, "model_family": "sdxl", "cond_cache_dir": "cond-cache"},
@@ -2626,7 +2571,6 @@ def test_route_rejects_cond_cache_dir_for_sdxl(client, dit_train_host):
     assert "cond_cache_dir" in detail and "sdxl" in detail
     assert "z-image" in detail
 
-    # The check is on the RESOLVED family, so a detected SDXL base is refused too.
     r = client.post(
         "/api/train/diffusion/start",
         json = {**_BODY, "cond_cache_dir": "cond-cache"},
@@ -2648,7 +2592,7 @@ def test_route_rejects_cond_cache_dir_for_sdxl(client, dit_train_host):
 
 
 def test_service_reserve_refuses_while_the_llm_trainer_holds_the_gpu(monkeypatch):
-    # The route's check runs before network preflights, so reserve() re-tests the LLM backend under its lock.
+    # The route's check precedes network preflights, so reserve() must re-test under its lock.
     import types
 
     import core.training.diffusion_training_service as dts
@@ -2767,7 +2711,6 @@ def test_model_loading_stage_follows_phase_boundaries():
     assert svc.status()["in_model_load"] is False
     svc._apply_event({"type": "model_load_started", "stage": "transformer"})
     assert svc.status()["model_load_stage"] == "transformer"
-    # Trainers that do not emit a stage retain the generic loading fallback.
     svc._apply_event({"type": "model_load_started"})
     assert svc.status()["model_load_stage"] is None
 

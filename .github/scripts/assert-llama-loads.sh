@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Assert the installed llama.cpp loads and runs on this macOS (min-OS <= host).
 set -uo pipefail
 
 UNSLOTH_HOME="${STUDIO_HOME:-$HOME/.unsloth}"
@@ -45,7 +44,6 @@ if ! "$SERVER" --version >/tmp/llama-server-version.txt 2>&1; then
   fail "llama-server failed to launch on macOS $HOST_VER (dyld load / symbol error)"
 fi
 
-# Also check the env Unsloth builds for its child (it must use DYLD_LIBRARY_PATH).
 # Resolve the interpreter from STUDIO_HOME first; the clean-machine lane scrubs PATH.
 STUDIO_PY=""
 for candidate in \

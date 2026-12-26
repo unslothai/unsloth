@@ -21,7 +21,6 @@ const RATIOS: Record<string, [number, number]> = {
   "21:9": [21, 9],
 };
 
-// Cosmos3 Edge's presets (480p tier and part of the 256p tier).
 const presets: Array<[number, number]> = [
   [832, 480],
   [480, 832],
@@ -44,12 +43,10 @@ test("a trained size shows the ratio it was cut to, not Custom", () => {
   assert.deepEqual(videoSizeAspect(480, 832, limits, RATIOS), { key: "16:9", portrait: true });
   assert.deepEqual(videoSizeAspect(736, 544, limits, RATIOS), { key: "4:3", portrait: false });
   assert.deepEqual(videoSizeAspect(640, 640, limits, RATIOS), { key: "1:1", portrait: false });
-  // 5:3 is more than 3% from every named ratio
   assert.equal(videoSizeAspect(320, 192, limits, RATIOS).key, "custom");
 });
 
 test("an untrained size keeps the exact ratio rule", () => {
-  // 816x480 is a valid custom size 1.7 (4% off 16:9): Custom, as before
   assert.equal(videoSizeAspect(816, 480, limits, RATIOS).key, "custom");
   assert.equal(videoSizeAspect(768, 432, limits, RATIOS).key, "16:9");
   assert.equal(videoSizeAspect(704, 544, limits, RATIOS).key, "custom");
@@ -58,7 +55,6 @@ test("an untrained size keeps the exact ratio rule", () => {
 test("the Trained sizes select shows the trained size in use", () => {
   assert.equal(trainedSizeValue([832, 480], limits), "832x480");
   assert.equal(trainedSizeValue([720, 544], limits), "");
-  // Match source sizes the canvas from the keyframe, so no preset is in use
   assert.equal(trainedSizeValue([832, 480], limits, true), "");
 });
 
@@ -72,11 +68,9 @@ test("the page wires both controls to the shown size", async () => {
 
 test("a locked ratio keeps a trained size when one side is edited", () => {
   const wide: [number, number] = [16, 9];
-  // Re-picking the held side of 832x480 stays on it, not on 832x464 / 848x480.
   assert.deepEqual(lockedVideoSize("width", 832, wide, false, limits), [832, 480]);
   assert.deepEqual(lockedVideoSize("height", 480, wide, false, limits), [832, 480]);
   assert.deepEqual(lockedVideoSize("height", 832, wide, true, limits), [480, 832]);
-  // Wan2.2 TI2V-5B: 1280x704 is its 16:9 preset.
   const ti2v: Array<[number, number]> = [
     [1280, 704],
     [704, 1280],
@@ -86,7 +80,6 @@ test("a locked ratio keeps a trained size when one side is edited", () => {
     ti2v,
   );
   assert.deepEqual(lockedVideoSize("width", 1280, wide, false, ti2vLimits), [1280, 704]);
-  // No preset with that side: the exact ratio, as before.
   assert.deepEqual(lockedVideoSize("width", 960, wide, false, limits), [960, 544]);
 });
 

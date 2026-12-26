@@ -26,7 +26,7 @@ const { AUDIO_TRANSCRIBE_STORAGE_KEY, useAudioTranscribeStore } = await import(
 );
 
 test("Transcribe's settings come back after a reload and are written back under the versioned key", () => {
-  // A save from before the accent field existed comes back with no accent.
+  // A save without the accent field loads with an empty accent.
   assert.deepEqual(useAudioTranscribeStore.getState(), {
     ...saved,
     speakerAccent: "",

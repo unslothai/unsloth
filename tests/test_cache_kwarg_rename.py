@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""transformers 5.24 renamed the KV cache keyword past_key_values to `cache` (generate's model_kwargs,
-prepare_inputs_for_generation, every model forward). Unsloth's fast generation path read it under the
-old name only, so on 5.24 every decode step re-ran the whole sequence without a cache. CPU checks."""
+"""transformers 5.24 renamed past_key_values to `cache`."""
 
 import importlib.util
 from pathlib import Path
@@ -50,7 +48,6 @@ def _prepare(input_ids, **kwargs):
 
 @pytest.mark.parametrize("as_dynamic", [False, True])
 def test_prepare_inputs_reads_the_cache_keyword(as_dynamic):
-    # What transformers 5.24 generate hands prepare_inputs_for_generation.
     legacy = _kv(PAST_LEN)
     cache = _dynamic(legacy) if as_dynamic else legacy
     input_ids = torch.arange(BS * SEQ).reshape(BS, SEQ)

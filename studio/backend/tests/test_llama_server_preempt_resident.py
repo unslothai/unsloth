@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""--kv-resident-seqs: with the kvu-r15/final3 contract a multi-slot pool holds the sliding windows of R
-resident sequences only (the server parks the rest). Studio plans today's launch first, then caps R only
-where that buys context in the same memory: the throughput-safe R by default, 1 only when needed or opted
-into (UNSLOTH_KV_RESIDENT_SEQS). A build that parks without the pins frees no VRAM: parking stays off there
-unless forced."""
+"""--kv-resident-seqs: Studio caps resident sequences only where that buys context in the same memory."""
 
 from __future__ import annotations
 
@@ -34,18 +30,12 @@ from core.inference.llama_server_args import _flag_name  # noqa: E402
 pytestmark = pytest.mark.xdist_group("llama_server_preempt_resident")
 
 
-# ------------------------------------------------------------------ policy
-
-
 @pytest.mark.parametrize(
     "n,w,u,hybrid,want",
     [
-        # Gemma-4 26B: 4 slots, W 1024, U 2048 -> 2 (reviewer 3 section 5); U 512 -> every slot.
         (4, 1024, 2048, False, 2),
         (4, 1024, 512, False, 4),
-        # Muse-Glimmer: W 2048, U 512 -> 4 (R = 1 is a concurrency trade there).
         (4, 2048, 512, False, 4),
-        # Two slots whose windows fit in W + U cells.
         (2, 1024, 2048, False, 1),
         # Padding: pad256(1000 + 1100) = 2304 >= 2 x 1000.
         (2, 1000, 1100, False, 1),
@@ -69,17 +59,13 @@ def test_candidates_are_safe_two_and_one_below_the_slots():
 
 def test_choose_resident_keeps_concurrency_unless_the_context_is_needed():
     choose = preempt.choose_resident
-    # Gemma 24 GB shape: R=2 already gains, so the throughput-safe cap wins over R=1's extra context.
     assert choose({2: 150000, 1: 160000}, base_ctx = 140000, safe = 2) == 2
-    # No cap gains context: keep the uncapped plan.
     assert choose({2: 140000, 1: 140000}, base_ctx = 140000, safe = 2) == 0
-    # Only R=1 is safe and it gains.
     assert choose({1: 150000}, base_ctx = 140000, safe = 1) == 1
-    # Muse shape: no capped plan keeps 4 users batched and the uncapped context is enough.
+    # No capped plan keeps 4 users batched and the uncapped context is enough.
     assert choose({2: 45000, 1: 53760}, base_ctx = 36864, safe = 4) == 0
-    # ... but under the needed context, R=1 buys it.
     assert choose({2: 26000, 1: 30000}, base_ctx = 20000, safe = 4) == 1
-    # The safe cap gains but stays under the needed context: the smaller cap that reaches more.
+    # The safe cap stays under the needed context, so a smaller cap that reaches more wins.
     assert choose({2: 24000, 1: 30000}, base_ctx = 20000, safe = 2) == 1
     # Hybrid recurrent models never drop below 2 rows on their own.
     assert choose({2: 24000, 1: 30000}, base_ctx = 20000, safe = 2, recurrent_rows = True) == 2
@@ -259,8 +245,6 @@ def test_studio_opt_in():
     assert not any(preempt.studio_resident_auto(e) for e in ({}, {"UNSLOTH_KV_RESIDENT_SEQS": "1"}))
 
 
-# ------------------------------------------------------------------ marker probe
-
 _PRE = b"LLAMA_ARG_PREEMPT_RAM\0"
 _RES = b"LLAMA_ARG_KV_RESIDENT_SEQS\0"
 _SRV = preempt.KV_RESIDENT_SERVER_MARKERS[0] + b" %d\0"
@@ -276,7 +260,6 @@ def _build(
     core: bytes = b"",
     static = False,
 ):
-    """llama-server naming its libs (DT_NEEDED stand-in, NUL-ended), libllama-common and libllama beside it."""
     root.mkdir(parents = True, exist_ok = True)
     names = b"" if static else b"libllama-common.so.1\0libllama.so.1\0"
     (root / "llama-server").write_bytes(b"\x7fELF fake\0" + names + server)
@@ -299,9 +282,9 @@ def _without(marker_env: str) -> bytes:
         # r14.2: parking, no resident-window contract.
         (b"", _PRE, b"", (True, False, False)),
         (_SRV_UNFIXED, _PRE + _RES, _LIB, (True, False, False)),
-        # final2: every pin but not the n_cmpl family guard of final3.
+        # final2 has every pin but not final3's n_cmpl family guard.
         (b"", _PRE + _RES, _LIB, (True, False, False)),
-        # Each pin the pricing relies on, missing in turn (rsrows / qsapool for hybrid and Qwen4 too).
+        # Each pin the pricing relies on is missing in turn.
         (_SRV, _PRE + _RES, _without("LLAMA_KVU_RESIDENT"), (True, False, False)),
         (_SRV, _PRE + _RES, _without("LLAMA_KVU_RSROWS"), (True, False, False)),
         (_SRV, _PRE + _RES, _without("LLAMA_KVU_QSAPOOL"), (True, False, False)),
@@ -336,7 +319,7 @@ def test_a_static_server_carries_the_contract_itself(tmp_path):
 
 
 def test_a_stale_unlinked_libllama_never_completes_the_contract(tmp_path):
-    """Reviewer 1 defect 8: the linked libllama.so.1 lacks a pin, an unlinked libllama.so.0 beside it has it."""
+    """A stale unlinked libllama.so.0 with the pin must not complete the contract."""
     binary = _build(tmp_path, server = _SRV, common = _PRE + _RES, core = _without("LLAMA_KVU_RSROWS"))
     assert lc._server_preempt_markers(binary) == (True, False, False)
     (tmp_path / "libllama.so.0").write_bytes(b"stale\0" + _LIB)
@@ -365,9 +348,6 @@ def test_contract_is_versioned():
     assert len(preempt.KV_RESIDENT_LIB_MARKERS) == len(preempt.KV_RESIDENT_LIB_ENVS) == 3
 
 
-# ------------------------------------------------------------------ pricing
-
-
 def _swa_probe(resident: int) -> LlamaCppBackend:
     probe = LlamaCppBackend(manages_processes = False)
     pattern = [(i + 1) % 6 != 0 for i in range(30)]
@@ -388,11 +368,9 @@ def test_sliding_windows_priced_for_the_resident_sequences():
             65536, "q8_0", n_parallel = n_parallel, kv_unified = True
         )
 
-    # One resident window prices the -np 1 cache whatever the slot count.
     assert kv(1, 4) == kv(0, 1) == kv(1, 1)
     assert kv(0, 4) > kv(1, 4)
     assert kv(2, 4) == kv(0, 2)
-    # A cap at or above the slots changes nothing.
     assert kv(4, 4) == kv(8, 4) == kv(0, 4)
     assert _swa_probe(1)._swa_window_slots(4) == 1
     assert _swa_probe(0)._swa_window_slots(4) == 4
@@ -400,15 +378,12 @@ def test_sliding_windows_priced_for_the_resident_sequences():
 
 
 def test_layer_weights_use_the_resident_windows():
-    """Reviewer 1 defect 5: per-layer KV weights and the byte total share one SWA geometry."""
-
     def weights(resident, n_parallel):
         return _swa_probe(resident)._kv_layer_weights(65536, n_parallel = n_parallel, kv_unified = True)
 
     assert weights(1, 4) == weights(0, 1)
     assert weights(2, 4) == weights(0, 2)
     assert sum(weights(1, 4)) < sum(weights(0, 4))
-    # Same ratio as the byte totals.
     probe = _swa_probe(1)
     total = probe._estimate_kv_cache_bytes(65536, None, n_parallel = 4, kv_unified = True)
     total0 = _swa_probe(0)._estimate_kv_cache_bytes(65536, None, n_parallel = 1, kv_unified = True)
@@ -416,7 +391,6 @@ def test_layer_weights_use_the_resident_windows():
 
 
 def test_parking_budget_prices_the_final_target_and_drafter(monkeypatch):
-    """Reviewer 1 defect 6: --swa-full, the micro-batch and any drafter's state reach --preempt-ram."""
     monkeypatch.setattr(
         LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 512 * 1024)
     )
@@ -432,9 +406,6 @@ def test_parking_budget_prices_the_final_target_and_drafter(monkeypatch):
     assert mib(n_ubatch = 512, swa_full = True) > compact
     assert mib(n_ubatch = 2048) > compact
     assert mib(n_ubatch = 512, draft_bytes = 1 << 30) == compact + 2 * 1024
-
-
-# ------------------------------------------------------------------ resident plan
 
 
 def _plan_probe(
@@ -480,13 +451,13 @@ def test_auto_picks_the_throughput_safe_cap_and_spends_it_on_context(monkeypatch
     assert plan["resident"] == 2 and plan["studio_flag"]
     assert plan["ctx"] > 65536 and plan["ctx"] % 256 == 0
     assert probe._kv_resident_seqs_planned == 2
-    # Same memory: the capped plan (priced at R=2) never costs more than the uncapped one.
+    # Priced at R=2, the capped plan never costs more memory than the uncapped one.
     assert _cost(probe, 4)(plan["ctx"]) <= base < _cost(probe, 4)(plan["ctx"] + 256 * 4)
 
 
 def test_auto_keeps_the_uncapped_plan_without_a_context_gain(monkeypatch):
     probe = _plan_probe(monkeypatch)
-    # Not memory-bound (a policy or the native context set -c): nothing to gain, no cap.
+    # Not memory-bound: nothing to gain, so no cap.
     assert (
         probe._plan_kv_resident(
             n_parallel = 4,
@@ -500,7 +471,6 @@ def test_auto_keeps_the_uncapped_plan_without_a_context_gain(monkeypatch):
         is None
     )
     assert probe._kv_resident_seqs_planned == 0
-    # Already at the asked context.
     assert (
         probe._plan_kv_resident(
             n_parallel = 4,
@@ -513,7 +483,6 @@ def test_auto_keeps_the_uncapped_plan_without_a_context_gain(monkeypatch):
         )
         is None
     )
-    # One slot never caps.
     assert (
         probe._plan_kv_resident(
             n_parallel = 1,
@@ -555,7 +524,6 @@ def test_hybrid_models_keep_two_rows(monkeypatch):
         memory_bound = True,
         env = {preempt.STUDIO_RESIDENT_ENV: "auto"},
     )
-    # Two slots, two rows: no cap at all.
     assert plan is None
     plan = probe._plan_kv_resident(
         n_parallel = 4,
@@ -567,9 +535,6 @@ def test_hybrid_models_keep_two_rows(monkeypatch):
         env = {preempt.STUDIO_RESIDENT_ENV: "auto"},
     )
     assert plan["resident"] == 2
-
-
-# ------------------------------------------------------------------ the spawned argv
 
 
 def _planned(
@@ -617,16 +582,11 @@ def test_an_attempt_that_keeps_the_cap_is_untouched():
 @pytest.mark.parametrize(
     "rewrite,env",
     [
-        # Single-sequence fallback (reviewer 1 defect 7).
         (lambda a: [x if x != "4" else "1" for x in a], {}),
-        # A later --kv_resident_seqs 0 (reviewer 1 defect 1C).
         (lambda a: a + ["--kv_resident_seqs", "0"], {}),
-        # --preempt_ram 0 or --no_kv_unified appended.
         (lambda a: a + ["--preempt_ram", "0"], {}),
         (lambda a: a + ["--no_kv_unified"], {}),
-        # A kill switch in the child env.
         (lambda a: a, {"LLAMA_KVU_RESIDENT": "0"}),
-        # A slot count other than the plan's.
         (lambda a: [x if x != "4" else "3" for x in a], {}),
     ],
 )
@@ -664,7 +624,7 @@ def test_a_users_cap_is_kept_and_only_studios_is_dropped():
     ],
 )
 def test_swap_only_after_every_argument_is_merged(argv, env):
-    """Reviewer 1/3 defect 4: whoever named the budget, no recompute opt-in reaches a parking server."""
+    """No recompute opt-in may reach a parking server, whoever named the budget."""
     probe = _swa_probe(0)
     env = dict(env)
     out = probe._reconcile_kv_parking(["llama-server", "--parallel", "4", *argv], env)
@@ -677,9 +637,6 @@ def test_no_parking_leaves_the_argv_alone():
     env = {"LLAMA_ARG_PREEMPT_RECOMPUTE": "1"}
     argv = ["llama-server", "--parallel", "4", "--preempt-recompute"]
     assert probe._reconcile_kv_parking(list(argv), env) == argv
-
-
-# ------------------------------------------------------------------ launch plans
 
 
 MODELS = ("gemma4_26b_a4b_q4kxl", "qwen38_27b_q4kxl")
@@ -698,7 +655,6 @@ PROFILES = (
     "kvpre_r15_auto",
     "kvpre_r15_opt1",
 )
-# (group, model, vram): reviewer 1 defect 2's cells and a hybrid iSWA model.
 EXTRA = (
     ("cuda-linux", "gemma4_26b_a4b_q4kxl", 24),
     ("cuda-win", "gemma4_26b_a4b_q4kxl", 16),
@@ -733,7 +689,7 @@ def _cid(
 
 def _keys():
     keys = [("cuda-linux", m, 16, p) for m in MODELS for p in PROFILES]
-    # A 16 GB host: parking RAM may be gone once the prompt cache and spill are reserved.
+    # A 16 GB host may lack parking RAM once the prompt cache and spill are reserved.
     keys += [("cuda-linux@r16", m, 16, p) for m in MODELS for p in ("auto", "kvpre_r15")]
     keys += [(g, m, v, p) for g, m, v in SHORT_RAM for p in SHORT_RAM_PROFILES]
     keys += [("cuda-linux@r32", "muse_glimmer_q4kxl", 24, p) for p in ("auto", "kvpre_r142_on")]
@@ -830,7 +786,7 @@ def test_parking_without_the_pins_keeps_todays_plan(plans, model):
 
 @pytest.mark.parametrize(
     "key",
-    # Extras change today's plan too (e.g. Gemma's resident-assistant rule needs none): profiles without them.
+    # Extra args change today's plan too, so profiles with them are excluded.
     [k for k in _keys() if k[3] not in BASES and not H.PROFILES[k[3]].get("extra_args")],
     ids = lambda k: "|".join(map(str, k)),
 )
@@ -921,7 +877,7 @@ def test_a_launch_on_the_cpu_parks_only_when_asked(tmp_path):
 
 @pytest.mark.parametrize("model,vram", [(HYBRID, 24), ("inkling2_mini_q4kxl", 16)])
 def test_a_hybrid_model_keeps_todays_launch(plans, model, vram):
-    """Hybrid models are unmeasured even with the free-row fix: today's launch, parking only when asked."""
+    """Hybrid models are unmeasured: today's launch, parking only when asked."""
     auto = _p(plans, model, "auto", vram = vram)
     assert int(H.flag(auto["argv"], "--parallel", "-np")) > 1
     for profile in ("kvpre_r15", "kvpre_rowfix"):
@@ -940,7 +896,6 @@ def test_a_users_budget_stays_on_a_hybrid_model_without_a_cap_from_studio(plans)
 
 
 def test_qwen38_keeps_its_one_slot_plan(plans):
-    """Reviewer 3 defect 8: no 4-slot plan without a context gain; GGML_ALLOC_PACK_Q and LLAMA_MTP_VERIFY_KV stay."""
     m = "qwen38_27b_q4kxl"
     for profile in ("kvpre_r15", "kvpre_r142_on", "kvpre_r15_kill"):
         plan = _p(plans, m, profile)
@@ -975,7 +930,6 @@ def test_swap_only_whoever_named_the_budget(plans, model):
 @pytest.mark.parametrize("model", MODELS)
 @pytest.mark.parametrize("profile", ["kvpre_r15_kill", "kvpre_r15_u0"])
 def test_no_cap_no_discount(plans, model, profile):
-    """A kill switch or the user's --kv_resident_seqs 0: today's context, no Studio cap."""
     plan = _p(plans, model, profile)["argv"]
     assert _ctx(plan) == _ctx(_p(plans, model, "auto")["argv"])
     if profile == "kvpre_r15_u0":
@@ -992,7 +946,7 @@ def test_users_resident_count_is_never_overridden(plans, model):
 
 @pytest.mark.parametrize("model", MODELS)
 def test_a_cap_needs_the_budget_it_rides_on(plans, model):
-    """Reviewer 1 defect 1B: on a host short of parking RAM after placement no cap is priced or emitted."""
+    """No cap is priced or emitted on a host short of parking RAM after placement."""
     plan = _p(plans, model, "kvpre_r15", "cuda-linux@r16")["argv"]
     if "--kv-resident-seqs" in plan:
         assert int(H.flag(plan, "--preempt-ram")) > 0
@@ -1036,7 +990,6 @@ def test_opt_in_one_window(plans, group, model, vram):
 
 
 def test_parking_lost_after_the_context_grew_restores_todays_plan(plans, tmp_path):
-    """Host RAM below the reserve when the grown -c is priced: no cap, so no grown context either."""
     m = "gemma4_26b_a4b_q4kxl"
     cid = _cid(m, "kvpre_r15_auto")
     out = tmp_path / "plan.json"

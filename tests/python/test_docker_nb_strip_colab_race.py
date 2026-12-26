@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""The Colab-intro cleanup must not overwrite a save that landed after the notebook was read."""
-
 from __future__ import annotations
 
 import copy
@@ -180,8 +178,7 @@ def test_the_recorded_hash_is_the_cleaned_copy_when_nobody_races(strip, tmp_path
 
 
 def test_cleanup_keeps_the_notebooks_owner_and_mode(strip, tmp_path: Path):
-    """A bind-mounted notebook matching the template is managed without a copy, keeping the host
-    owner; os.replace swaps the entry, so a root-written stage would hand back root ownership."""
+    """os.replace swaps the entry, so a root-written stage would hand back root ownership."""
     import os
     import stat as _stat
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """None quant methods must map to q8_0 before .lower() runs, or the loop raises AttributeError."""
 
 from __future__ import annotations

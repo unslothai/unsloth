@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An edit-capable load places for a reference's denoise, so the first edit does not hook the resident transformer.
-
-Repro: Qwen-Image-2.1 int8 edit at 16 GiB released a flat 3014 MiB, more than the encoder held, so the transformer
-streamed mid-render."""
-
 from __future__ import annotations
 
 import pathlib
@@ -137,19 +132,17 @@ def _room(budget):
     return budget - 2304 - dm.DEFAULT_BASE_OVERHEAD_MIB - 644 - 6922
 
 
-# 24 GiB (the encoder whole beside the transformer), an L4 (most of it), 16 GiB (part of it)
+# 24 GiB, L4, 16 GiB: encoder fits whole, mostly, partly
 @pytest.mark.parametrize("budget,total", [(21432, 24576), (20000, 23034), (14500, 16376)])
 def test_where_the_encoder_can_cover_an_edit_text_to_image_keeps_it_resident(q21, budget, total):
     plan = _refine(q21, _plan(budget, total))
     assert plan.offload_policy == dm.OFFLOAD_GROUP and plan.stream_text_encoders
     assert plan.resident_transformer_mib in (None, 6922)
-    # the guidance-free 1024 edit: 768 x 2 joint sequence + 2048 MiB condition cache x 1.15 -> 4096
+    # 768 x 2 joint sequence + 2048 MiB condition cache x 1.15 -> 4096
     assert plan.estimates["measured_reference_need_mib"] == 4096
-    # the edit is priced on the flat room; the encoders may keep more (a priced edit releases the live shortfall)
     flat = plan.estimates.get("flat_resident_text_encoder_mib", plan.resident_text_encoder_mib)
     assert flat == min(8959, _room(budget)) <= plan.resident_text_encoder_mib
     assert plan.estimates["measured_reference_te_cut_mib"] == 0
-    # the edit is priced from its tokens (not the flat 3014 MiB) and the resident encoder alone covers it: no hooks
     extra = _edit_extra(q21, plan)
     assert extra == 4096 - plan.estimates["measured_reference_reserve_mib"] < FLAT_EXTRA
     assert extra <= plan.resident_text_encoder_mib
@@ -193,7 +186,6 @@ def test_other_families_are_untouched(q21):
 
 
 def test_a_streaming_tier_load_is_untouched(q21):
-    """8 / 12 GiB stream the transformer: the denoise-phase placement already prices references (#17233)."""
     for budget, total in ((5600, 8188), (9319, 12288)):
         plan = _refine(q21, _plan(budget, total))
         assert "measured_reference_reserve_mib" not in plan.estimates
@@ -232,7 +224,7 @@ def test_generate_releases_only_the_live_shortfall_for_a_priced_edit():
     hook = src.index("hook_resident_denoiser(state.pipe, guard_target.torch_device, logger)")
     assert at < hook
     trim = src[at:hook]
-    # the trim never runs looser than the activation guard: a request it would refuse keeps the planned release
+    # The trim must never run looser than the activation guard.
     assert "image_activation_verdict(" in trim and "fits.action != ACTIVATION_REFUSE" in trim
     assert trim.index("fits.action != ACTIVATION_REFUSE") < trim.index("extra_mib = short")
     assert "guard_kwargs = _guard_kwargs()" in src
@@ -249,7 +241,6 @@ def _q21_family():
     "budget,total", [(21432, 24576), (20000, 23034), (14500, 16376), (13407, 16376)]
 )
 def test_the_load_and_the_first_edit_guard_agree_on_a_default_edit(q21, budget, total):
-    """A default edit's guard inputs, built as generate() builds them, never need to hook the transformer."""
     from core.inference.diffusion_conditioning import (
         effective_reference_resolution,
         reference_request_pixels,
@@ -281,10 +272,8 @@ def test_the_load_and_the_first_edit_guard_agree_on_a_default_edit(q21, budget, 
     covered = plan.estimates["measured_reference_reserve_mib"]
     assert extra == max(0, need - covered) < FLAT_EXTRA
     if plan.estimates["measured_reference_te_cut_mib"]:
-        # every encoder layer already gave way: only the part the plan could not cover is left to the live check
         assert plan.resident_text_encoder_mib is None
     else:
-        # what the edit adds fits in the encoder the guard can release first
         assert extra <= int(plan.resident_text_encoder_mib or 0)
 
 
@@ -332,7 +321,6 @@ def test_the_live_trim_applies_when_the_token_estimate_set_the_release(q21):
 
 
 def test_a_learned_edit_peak_keeps_the_planned_release_whole(q21, monkeypatch):
-    # a learned edit peak above the token estimate raises the planned release; the live trim must not undercut it
     plan = _refine(q21, _plan(13407, 16376))
     static = _static_release(q21, plan)
     q21._unsloth_peak_identity = ("qwen-image-2.1", "int8", "default")
@@ -365,7 +353,7 @@ def _default_edit_side():
 
 @pytest.mark.parametrize("budget,total", [(21432, 24576), (20000, 23034), (14500, 16376)])
 def test_a_default_2048_edit_is_priced_from_its_tokens(q21, budget, total):
-    """Regression #17856: default 2048x2048 edits must not be priced from the pixel-scaled seed."""
+    """#17856: default 2048x2048 edits must not be priced from the pixel-scaled seed."""
     side = _default_edit_side()
     plan = _refine(q21, _plan(budget, total))
     _with_reserve(q21, plan)
