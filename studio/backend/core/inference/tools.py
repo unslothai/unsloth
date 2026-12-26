@@ -10979,6 +10979,8 @@ def _prepare_tool_launch(
         plan = dataclasses.replace(plan, requested_mode = "required")
     try:
         prepared = os_sandbox.prepare_tool_launch(plan)
+        if folder_sandboxed:
+            _ignore_sandbox_caches(plan.workdir)
         if plan.preexec_fn is not None and prepared.preexec_fn is None:
             # Without setsid, timeout cleanup could kill the server's process group.
             logger.warning(
@@ -24869,7 +24871,11 @@ def materialize_sandbox_attachments(
             _call_finished(token)
 
 
-def _git_ignore_dir(directory: str, relative: str = "") -> None:
+def _git_ignore_dir(
+    directory: str,
+    relative: str = "",
+    rules: str = "*\n",
+) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     try:
         path = f"{relative}/.gitignore" if relative else ".gitignore"
@@ -24880,7 +24886,7 @@ def _git_ignore_dir(directory: str, relative: str = "") -> None:
             if dir_fd is not None:
                 os.close(dir_fd)
         with os.fdopen(fd, "w", encoding = "utf-8") as f:
-            f.write("*\n")
+            f.write(rules)
     except OSError:
         return
 
@@ -24913,11 +24919,35 @@ _TOOL_CACHE_DIRS = (
 )
 
 
+def _untracked_caches(root: str, folders: list[str]) -> list[str]:
+    from core import project_git
+    try:
+        return project_git.untracked_folders(root, folders)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _ignore_sandbox_caches(root: str) -> None:
+    # A sandboxed command can run git add while the model cache is mounted.
+    cache = os.path.join(root, ".cache")
+    if not os.path.isdir(cache) or os.path.lexists(os.path.join(cache, ".gitignore")):
+        return
+    folders = [
+        name
+        for name in _TOOL_CACHE_DIRS
+        if name.startswith(".cache/")
+        and not os.path.lexists(os.path.join(root, name, ".gitignore"))
+    ]
+    if folders and (untracked := _untracked_caches(root, folders)):
+        rules = "/.gitignore\n" + "".join(
+            f"/{name.removeprefix('.cache/')}/\n" for name in untracked
+        )
+        _git_ignore_dir(root, ".cache", rules)
+
+
 def _hide_tool_caches(token: dict) -> None:
     if not _is_user_project_folder(token.get("linked_session"), token["workdir"]):
         return
-    from core import project_git
-
     root = os.path.realpath(token["workdir"])
     found = []
     for name in _TOOL_CACHE_DIRS:
@@ -24930,11 +24960,7 @@ def _hide_tool_caches(token: dict) -> None:
             found.append(name)
     if not found:
         return
-    try:
-        untracked = project_git.untracked_folders(root, found)
-    except Exception:  # noqa: BLE001
-        return
-    for name in untracked:
+    for name in _untracked_caches(root, found):
         _git_ignore_dir(root, name)
 
 

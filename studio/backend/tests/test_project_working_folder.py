@@ -1119,6 +1119,29 @@ def test_a_sandboxed_users_folder_keeps_the_sandbox_home_out_of_git(env):
     assert _uncommitted(env) == [".cache/routes.json"]
 
 
+@pytest.mark.skipif(
+    platform.system() not in ("Linux", "Darwin"), reason = "needs bubblewrap or Seatbelt"
+)
+def test_a_sandboxed_command_can_stage_its_output_without_its_cache(env, monkeypatch):
+    from core.inference import os_sandbox
+
+    if not os_sandbox.capability_snapshot().available:
+        pytest.skip(reason = "needs the OS sandbox on this host")
+    if sys.platform == "linux":
+        from core.inference import sandbox_linux
+        monkeypatch.setattr(sandbox_linux, "_model_cache_binds", lambda workdir: {})
+    _git_repo(env, ".cache/uv/owned")
+    _keep_sandbox(env)
+    command = (
+        "mkdir -p .cache/pip && echo cache > .cache/pip/x && "
+        "echo project > .cache/uv/new && echo done > report.md && git add -A"
+    )
+    result = env.tools.execute_tool("terminal", {"command": command}, session_id = "project-p1")
+    assert (env.repo / ".cache/pip/x").is_file(), result
+    staged = _git(env, "diff", "--cached", "--name-only").splitlines()
+    assert staged == [".cache/uv/new", "report.md"], result
+
+
 def _git(env, *args):
     git = ["git", "-C", str(env.repo), "-c", "user.email=t@t", "-c", "user.name=t", *args]
     return subprocess.check_output(git, text = True)
