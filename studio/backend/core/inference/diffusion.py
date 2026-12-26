@@ -9744,6 +9744,8 @@ class DiffusionBackend:
                 )
                 forced_offline = True
 
+            from utils.torch_warmup import import_beside_download, wait_for_media_imports
+
             def _prefetch_and_load(offline: bool) -> None:
                 kwargs["local_files_only"] = offline
                 if not offline and fetch_te_files:
@@ -9758,6 +9760,8 @@ class DiffusionBackend:
                     if real_prefetch
                     else None
                 )
+                if not offline:
+                    import_beside_download(self.load_progress)
                 try:
                     staged = self._prefetch_files(
                         kwargs["repo_id"],
@@ -9772,6 +9776,7 @@ class DiffusionBackend:
                 finally:
                     if hosted_token is not None:
                         _HOSTED_PREFETCH_FILES.reset(hosted_token)
+                wait_for_media_imports("image load", logger)
                 kwargs["_base_local_dir"] = staged or base_snapshot
                 # Only a single-root prefetch can vouch for all the files. The access check
                 # may return just the directory of a cached manifest.
@@ -10558,7 +10563,8 @@ class DiffusionBackend:
                         return None
                     uncompiled_auto = True
                 # The scheme probe in _planned_quant_scheme waits ~4-5 s on a child (cold card): start that child now so it
-                # overlaps the diffusers import _auto_keeps_bf16_reason pays, and join it before free VRAM is read.
+                # overlaps _auto_keeps_bf16_reason (a diffusers import where the source cannot be read), and join it before
+                # free VRAM is read.
                 probe = start_probe_table_prewarm(str(getattr(target, "device", "cuda")))
                 try:
                     if (
