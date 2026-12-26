@@ -121,7 +121,7 @@ def read_memory() -> str:
     return raw.decode("utf-8", errors = "ignore")
 
 
-class MemoryChanged(Exception):
+class MemoryChanged(ValueError):
     pass
 
 
@@ -132,18 +132,17 @@ def _memory_body(text: str) -> str:
     return text.replace("\r\n", "\n").strip()
 
 
-def replace_memory(text: str, base: str) -> str:
-    """``write_memory``, unless the saved text is no longer the ``base`` this edit started from."""
+def write_memory(text: str, *, base: Optional[str] = None) -> str:
+    body = _memory_body(text)
     with _replace_lock:
-        if _memory_body(read_memory()) not in (_memory_body(base), _memory_body(text)):
+        if base is not None and _memory_body(read_memory()) not in (_memory_body(base), body):
             raise MemoryChanged(
                 "Custom instructions were changed somewhere else. Load the latest text and try again."
             )
-        return write_memory(text)
+        return _write_memory(body)
 
 
-def write_memory(text: str) -> str:
-    body = _memory_body(text)
+def _write_memory(body: str) -> str:
     data = (body + "\n").encode("utf-8") if body else b""
     limit = max_agents_md_bytes()
     if len(data) > limit:

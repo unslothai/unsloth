@@ -295,6 +295,25 @@ def test_memory_route_reads_writes_and_needs_a_ui_session(home):
     assert agents_md.read_memory() == "I use uv.\n"
 
 
+def test_import_keeps_an_edit_saved_after_it_read_the_instructions(home, monkeypatch):
+    from core.external_import import setup
+
+    agents_md.write_memory("Old notes.")
+    read = agents_md.read_memory
+
+    def read_then_edit():
+        snapshot = read()
+        monkeypatch.setattr(agents_md, "read_memory", read)
+        agents_md.write_memory("New notes.")
+        return snapshot
+
+    monkeypatch.setattr(setup, "_instructions", lambda key: (home / "CLAUDE.md", "Imported."))
+    monkeypatch.setattr(agents_md, "read_memory", read_then_edit)
+    added, _, warnings = setup.import_setup("claude", instructions = True, mcp_servers = [])
+    assert read() == "New notes.\n"
+    assert not added and warnings
+
+
 def test_memory_editor_loads_a_hand_edited_file_whole_and_fails_closed(home, monkeypatch):
     big = "note\n" * (agents_md.MAX_AGENTS_MD_BYTES // 5 + 100)
     target = home / "home/.unsloth/studio/AGENTS.md"

@@ -151,7 +151,7 @@ export function ChatMemorySection() {
                 ? null
                 : {
                     text: value,
-                    base: unsaved ? unsaved.base : (settings?.text ?? ""),
+                    base: dirty && unsaved ? unsaved.base : (settings?.text ?? ""),
                   },
             );
           }}

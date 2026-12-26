@@ -370,6 +370,18 @@ test("instructions: the notice goes away once the box holds the saved text", asy
   assert.equal(saved.text, "from another window, and mine");
 });
 
+test("instructions: editing a draft already saved elsewhere starts from the displayed text", async () => {
+  const view = await reopen(sections.instructions);
+  await view.type("same edit");
+  view.close();
+  saved.text = "same edit\n";
+  const again = await reopen(sections.instructions);
+  assert.equal(again.enabled("save"), false);
+  await again.type("same edit, continued");
+  await again.click("save");
+  assert.equal(saved.text, "same edit, continued");
+});
+
 test("instructions: text saved elsewhere right after this save is not overwritten unseen", async () => {
   const view = await reopen(sections.instructions);
   await view.type("typed");

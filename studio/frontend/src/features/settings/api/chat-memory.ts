@@ -10,7 +10,6 @@ export type ChatMemorySettings = {
   path: string;
   maxBytes: number;
   lockedByEnvironment: boolean;
-  /** The save started from older text, so these saved settings were kept. */
   refused?: boolean;
 };
 
