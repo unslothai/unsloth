@@ -3899,6 +3899,7 @@ export const de = {
             matplotlib: "Matplotlib-Schriften-Cache",
             vllm: "vLLM-Cache",
             unslothCompiled: "Kompilierte Unsloth-Module",
+            mlxDiffusion: "Für den Mac konvertierte Bildmodelle",
             hfXet: "Hugging Face-Übertragungs-Cache",
             hfAssets: "Hugging Face-Asset-Cache",
             hfDatasets: "Hugging Face-Datensatz-Cache",

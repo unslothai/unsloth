@@ -3809,6 +3809,7 @@ export const ko = {
             matplotlib: "Matplotlib 폰트 캐시",
             vllm: "vLLM 캐시",
             unslothCompiled: "Unsloth 컴파일된 모듈",
+            mlxDiffusion: "Mac용으로 변환된 이미지 모델",
             hfXet: "Hugging Face 전송 캐시",
             hfAssets: "Hugging Face 에셋 캐시",
             hfDatasets: "Hugging Face 데이터셋 캐시",
