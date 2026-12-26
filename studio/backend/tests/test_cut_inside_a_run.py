@@ -210,6 +210,18 @@ def test_a_message_without_tools_goes_on_from_it_too(chat, saved):
     assert prompt == [*sent[-1], ("assistant", "Done.", []), ("user", "Thanks.", [])]
 
 
+def test_calls_from_before_the_run_change_nothing(chat):
+    chat = chat()
+    chat.say("Look at one file.", calls = 2)
+    sent, report = chat.say("Read all files.", calls = CALLS)
+    assert report["checkpoint_started"]
+    for text in ("Make a commit.", "Thanks."):
+        before = [*sent[-1], ("assistant", "Done.", [])]
+        sent, report = chat.say(text)
+        assert sent[0] == [*before, ("user", text, [])]
+        assert not report["checkpoint_started"]
+
+
 def test_a_stopped_run_keeps_its_results_too(chat):
     chat = chat()
     sent, _ = chat.say("Read all files.", calls = CALLS, stop_after = 34)
