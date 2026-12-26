@@ -193,3 +193,212 @@ def test_preview_rejects_native_dependency_leaving_approved_root(tmp_path):
         pytest.skip("Creating file links is unavailable on this host")
     with pytest.raises(ValueError, match = "outside"):
         profiles.inspect_local_bundle(str(root))
+
+
+@pytest.fixture
+def signed_owner(monkeypatch):
+    from utils.account_context import AccountContext, bind_account, reset_account
+
+    monkeypatch.delenv("LLAMA_SERVER_PATH", raising = False)
+    monkeypatch.delenv("UNSLOTH_LLAMA_CPP_PATH", raising = False)
+    token = bind_account(AccountContext("owner", "unsloth", "owner", credential_gen = "test"))
+    try:
+        yield
+    finally:
+        reset_account(token)
+
+
+def test_registry_malformed_schema_fails_closed(registry_db):
+    from utils import llama_runtime_profiles as profiles
+
+    assert profiles.read_registry() == EMPTY
+    studio_db.compare_and_set_app_setting_object_strict(KEY, None, dict(EMPTY, schema = 2))
+    with pytest.raises(ValueError, match = "registry"):
+        profiles.read_registry()
+
+
+def test_runtime_wire_id_accepts_only_default_or_canonical_uuid4():
+    from utils import llama_runtime_profiles as profiles
+
+    valid = "8bc009db-22e5-445a-a88d-c451ca7ddc72"
+    assert profiles.validate_runtime_id("default") == "default"
+    assert profiles.validate_runtime_id(valid) == valid
+    for invalid in (None, {}, "Default", valid.upper(), " " + valid, "C:/bin", "https://a"):
+        with pytest.raises(ValueError):
+            profiles.validate_runtime_id(invalid)
+
+
+def test_local_approval_checks_owner_before_filesystem(registry_db, monkeypatch):
+    from utils import llama_runtime_profiles as profiles
+    from utils.account_context import AccountContext, run_as
+
+    monkeypatch.setattr(
+        profiles,
+        "inspect_local_bundle",
+        lambda *_: pytest.fail("read folder without owner approval"),
+    )
+    service = profiles.LocalRuntimeApprovals()
+    for account in (
+        AccountContext("member", "member", "user", credential_gen = "test"),
+        AccountContext("owner", "unsloth", "owner", credential_gen = "test", via_api_key = True),
+        AccountContext("owner", "unsloth", "owner"),
+    ):
+        with pytest.raises(PermissionError):
+            run_as(account, service.preview, "session", "path", "name", 0)
+
+
+def test_local_approval_registers_only_after_exact_preview(registry_db, signed_owner, tmp_path):
+    from utils import llama_cpp_path_settings as stock
+    from utils import llama_runtime_profiles as profiles
+
+    root = tmp_path / "bundle"
+    _native_server(root / stock.llama_server_binary_name())
+    service = profiles.LocalRuntimeApprovals()
+    preview = service.preview("owner-session", str(root), "Test build", 0)
+    assert profiles.read_registry()["entries"] == {}
+    probes = []
+
+    def probe(candidate):
+        probes.append(candidate)
+        return profiles.ProbeEvidence(state = "ready", build = 1234)
+
+    with pytest.raises(PermissionError):
+        service.confirm("other-session", preview.reference, probe)
+    assert probes == []
+    profile_id = service.confirm("owner-session", preview.reference, probe)
+    assert probes == [preview.candidate]
+    result = profiles.read_registry()
+    assert result["revision"] == 1
+    entry = result["entries"][profile_id]
+    assert entry["kind"] == "local"
+    assert entry["approval_generation"] == 1
+    instance = result["instances"][entry["active_instance_id"]]
+    assert instance["bundle_digest"] == preview.candidate.bundle_digest
+    assert instance["last_probe"]["build"] == 1234
+    with pytest.raises(RuntimeError, match = "preview"):
+        service.confirm("owner-session", preview.reference, probe)
+    assert len(probes) == 1
+
+
+def test_approval_expires_and_rejects_changed_bundle_before_probe(
+    registry_db, signed_owner, tmp_path
+):
+    from utils import llama_cpp_path_settings as stock
+    from utils import llama_runtime_profiles as profiles
+
+    root = tmp_path / "bundle"
+    _native_server(root / stock.llama_server_binary_name())
+    now = [1.0]
+    service = profiles.LocalRuntimeApprovals(clock = lambda: now[0], ttl_seconds = 10)
+    expired = service.preview("session", str(root), "a", 0)
+    now[0] += 11
+    with pytest.raises(RuntimeError, match = "preview"):
+        service.confirm("session", expired.reference, lambda *_: pytest.fail("expired probe"))
+    fresh = service.preview("session", str(root), "a", 0)
+    (root / "ggml.dll").write_bytes(b"new dependency")
+    with pytest.raises(RuntimeError, match = "changed"):
+        service.confirm("session", fresh.reference, lambda *_: pytest.fail("changed bundle probe"))
+    assert profiles.read_registry()["entries"] == {}
+
+
+def test_approval_rechecks_after_probe_and_never_activates_changed_files(
+    registry_db, signed_owner, tmp_path
+):
+    from utils import llama_cpp_path_settings as stock
+    from utils import llama_runtime_profiles as profiles
+
+    root = tmp_path / "bundle"
+    _native_server(root / stock.llama_server_binary_name())
+    service = profiles.LocalRuntimeApprovals()
+    preview = service.preview("session", str(root), "a", 0)
+
+    def probe(_candidate):
+        (root / "ggml.dll").write_bytes(b"changed during probe")
+        return profiles.ProbeEvidence(state = "ready")
+
+    with pytest.raises(RuntimeError, match = "changed"):
+        service.confirm("session", preview.reference, probe)
+    assert profiles.read_registry()["entries"] == {}
+
+
+def test_environment_pin_blocks_approval_probe(registry_db, signed_owner, tmp_path, monkeypatch):
+    from utils import llama_cpp_path_settings as stock
+    from utils import llama_runtime_profiles as profiles
+
+    root = tmp_path / "bundle"
+    _native_server(root / stock.llama_server_binary_name())
+    service = profiles.LocalRuntimeApprovals()
+    preview = service.preview("session", str(root), "a", 0)
+    monkeypatch.setenv("LLAMA_SERVER_PATH", "operator-pin")
+    with pytest.raises(RuntimeError, match = "environment"):
+        service.confirm("session", preview.reference, lambda *_: pytest.fail("pinned probe"))
+    assert profiles.read_registry()["entries"] == {}
+
+
+def test_many_profiles_and_rename_unregister_do_not_copy_or_remove_bundle(
+    registry_db, signed_owner, tmp_path, monkeypatch
+):
+    from utils import llama_cpp_path_settings as stock
+    from utils import llama_runtime_profiles as profiles
+
+    root = tmp_path / "bundle"
+    binary = _native_server(root / stock.llama_server_binary_name())
+    candidate = profiles.inspect_local_bundle(str(root))
+    monkeypatch.setattr(profiles, "inspect_local_bundle", lambda _: candidate)
+    service = profiles.LocalRuntimeApprovals()
+    ids = []
+    for index in range(33):
+        preview = service.preview("session", str(root), f"Build {index}", index)
+        ids.append(
+            service.confirm(
+                "session", preview.reference, lambda _: profiles.ProbeEvidence(state = "ready")
+            )
+        )
+    before = profiles.read_registry()
+    assert len(before["entries"]) == 33
+    with pytest.raises(ValueError, match = "label"):
+        service.preview("session", str(root), "build 0", 33)
+    service.rename(ids[-1], "Renamed", 33)
+    renamed = profiles.read_registry()
+    assert renamed["entries"][ids[-1]]["approval_generation"] == 1
+    assert renamed["entries"][ids[-1]]["label"] == "Renamed"
+    service.unregister(ids[-1], 34)
+    assert ids[-1] not in profiles.read_registry()["entries"]
+    assert binary.is_file()
+
+def test_registry_revision_change_during_preview_recheck_prevents_probe(
+    registry_db, signed_owner, tmp_path, monkeypatch
+):
+    from utils import llama_cpp_path_settings as stock
+    from utils import llama_runtime_profiles as profiles
+
+    root = tmp_path / "bundle"
+    _native_server(root / stock.llama_server_binary_name())
+    service = profiles.LocalRuntimeApprovals()
+    preview = service.preview("session", str(root), "a", 0)
+
+    def inspect(_root):
+        assert studio_db.compare_and_set_app_setting_object_strict(
+            KEY, None, dict(EMPTY, revision = 1)
+        )
+        return preview.candidate
+
+    monkeypatch.setattr(profiles, "inspect_local_bundle", inspect)
+    with pytest.raises(RuntimeError, match = "registry changed"):
+        service.confirm("session", preview.reference, lambda *_: pytest.fail("stale probe"))
+    assert profiles.read_registry()["entries"] == {}
+
+
+def test_failed_probe_leaves_profile_unregistered(registry_db, signed_owner, tmp_path):
+    from utils import llama_cpp_path_settings as stock
+    from utils import llama_runtime_profiles as profiles
+
+    root = tmp_path / "bundle"
+    _native_server(root / stock.llama_server_binary_name())
+    service = profiles.LocalRuntimeApprovals()
+    preview = service.preview("session", str(root), "a", 0)
+    with pytest.raises(RuntimeError, match = "validation failed"):
+        service.confirm(
+            "session", preview.reference, lambda _: profiles.ProbeEvidence(state = "failed")
+        )
+    assert profiles.read_registry()["entries"] == {}

@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -14,6 +16,10 @@ import re
 import stat
 import struct
 import sys
+import secrets
+import threading
+import time
+import uuid
 
 from utils import llama_cpp_path_settings as stock_paths
 
@@ -232,3 +238,344 @@ def inspect_local_bundle(raw_root: str) -> BundleCandidate:
         return BundleCandidate(str(root), relative, hashlib.sha256(manifest_json).hexdigest())
     except (OSError, RuntimeError) as exc:
         raise ValueError("Runtime folder or dependency cannot be read") from exc
+
+# Registry storage is installation-owner scoped. Model settings store only IDs.
+REGISTRY_SETTING_KEY = "llama_runtime_profiles_v1"
+_MAX_REGISTRY_BYTES = 4 * 1024**2
+_MAX_PENDING_PREVIEWS = 1024
+
+
+def validate_runtime_id(value: str) -> str:
+    if value == "default":
+        return value
+    try:
+        if type(value) is not str:
+            raise ValueError
+        parsed = uuid.UUID(value)
+        if parsed.version != 4 or str(parsed) != value:
+            raise ValueError
+    except (TypeError, ValueError, AttributeError):
+        raise ValueError("Invalid llama.cpp runtime ID") from None
+    return value
+
+
+def _uuid_key(value: str) -> bool:
+    try:
+        return validate_runtime_id(value) != "default"
+    except ValueError:
+        return False
+
+
+def _label(value: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError("Invalid runtime label")
+    result = value.strip()
+    if not 1 <= len(result) <= 64 or not result.isprintable():
+        raise ValueError("Invalid runtime label")
+    return result
+
+
+def _new_registry():
+    return {"schema": 1, "revision": 0, "entries": {}, "instances": {}}
+
+
+def _valid_generation(value, *, minimum = 1):
+    return type(value) is int and value >= minimum
+
+
+def _validate_registry(registry):
+    """Registry reads never discover bundles or launch a process."""
+    try:
+        if (
+            set(registry) != {"schema", "revision", "entries", "instances"}
+            or type(registry["schema"]) is not int
+            or registry["schema"] != 1
+            or not _valid_generation(registry["revision"], minimum = 0)
+            or not isinstance(registry["entries"], dict)
+            or not isinstance(registry["instances"], dict)
+            or len(json.dumps(registry, allow_nan = False).encode("utf-8")) > _MAX_REGISTRY_BYTES
+        ):
+            raise ValueError
+        entries = registry["entries"]
+        instances = registry["instances"]
+        for instance_id, instance in instances.items():
+            relative = instance["approved_relative_exe"]
+            root = instance["canonical_root"]
+            digest = instance["bundle_digest"]
+            if (
+                not _uuid_key(instance_id)
+                or instance["kind"] not in ("local", "managed")
+                or not _uuid_key(instance["owning_profile_uuid"])
+                or not isinstance(root, str)
+                or not Path(root).is_absolute()
+                or not isinstance(relative, str)
+                or "\\" in relative
+                or ":" in relative
+                or relative.startswith("/")
+                or any(part in ("", ".", "..") for part in relative.split("/"))
+                or relative.split("/")[-1] not in ("llama-server", "llama-server.exe")
+                or not isinstance(digest, str)
+                or not re.fullmatch("[0-9a-f]{64}", digest)
+                or not isinstance(instance["validation_record"], dict)
+                or not isinstance(instance["validated_at"], str)
+                or not isinstance(instance["last_probe"], dict)
+            ):
+                raise ValueError
+            if instance["kind"] == "managed":
+                if not isinstance(instance["artifact_key_if_managed"], str):
+                    raise ValueError
+            elif instance.get("artifact_key_if_managed") is not None:
+                raise ValueError
+        labels = set()
+        local_active = set()
+        for profile_id, record in entries.items():
+            label = _label(record["label"])
+            kind = record["kind"]
+            active = record["active_instance_id"]
+            history = record["history"]
+            if (
+                not _uuid_key(profile_id)
+                or label != record["label"]
+                or label.casefold() in labels
+                or kind not in ("local", "managed")
+                or not _valid_generation(record["approval_generation"])
+                or not isinstance(history, list)
+                or len(set(history)) != len(history)
+                or active in history
+                or (kind == "local" and history)
+            ):
+                raise ValueError
+            labels.add(label.casefold())
+            for instance_id in [active, *history]:
+                instance = instances[instance_id]
+                if instance["kind"] != kind or instance["owning_profile_uuid"] != profile_id:
+                    raise ValueError
+            if kind == "local":
+                local_active.add(active)
+        if any(
+            instance["kind"] == "local" and key not in local_active
+            for key, instance in instances.items()
+        ):
+            raise ValueError
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        raise ValueError("Invalid runtime registry") from None
+    return registry
+
+
+def _read_registry_state():
+    from storage import studio_db
+    from utils.account_context import OWNER, run_as
+
+    try:
+        stored = run_as(OWNER, studio_db.get_app_setting_object_strict, REGISTRY_SETTING_KEY)
+    except ValueError:
+        raise ValueError("Invalid runtime registry") from None
+    return stored, _new_registry() if stored is None else _validate_registry(stored)
+
+
+def read_registry():
+    """Internal reader; callers expose sanitized options to non-owner clients."""
+    return _read_registry_state()[1]
+
+
+def _expected_state(revision):
+    stored, registry = _read_registry_state()
+    if not _valid_generation(revision, minimum = 0) or registry["revision"] != revision:
+        raise RuntimeError("Runtime registry changed; refresh and try again")
+    return stored, copy.deepcopy(registry)
+
+
+def _commit_registry(stored, registry):
+    from storage import studio_db
+    from utils.account_context import OWNER, run_as
+
+    _validate_registry(registry)
+    if not run_as(
+        OWNER, studio_db.compare_and_set_app_setting_object_strict,
+        REGISTRY_SETTING_KEY, stored, registry,
+    ):
+        raise RuntimeError("Runtime registry changed; refresh and try again")
+
+
+def _unique_label(registry, label, *, exclude = None):
+    value = _label(label)
+    if any(
+        key != exclude and item["label"].casefold() == value.casefold()
+        for key, item in registry["entries"].items()
+    ):
+        raise ValueError("Runtime label is already in use")
+    return value
+
+
+def _require_owner():
+    from utils.account_context import current_account
+
+    account = current_account()
+    if not account.is_signed_in_owner:
+        raise PermissionError("Runtime management requires the signed-in owner UI")
+    return account
+
+
+def _owner_binding(session: str):
+    account = _require_owner()
+    if not isinstance(session, str) or not session or len(session) > 256:
+        raise PermissionError("Runtime management requires an authenticated UI session")
+    # The route must supply an opaque fingerprint of the authenticated UI
+    # credential, not a value supplied by the request body.
+    return (account.account_id, account.credential_gen, session)
+
+
+def _check_environment_pin():
+    if stock_paths._environment_override()[1]:
+        raise RuntimeError("Named runtime execution is blocked by an environment pin")
+
+
+@dataclass(frozen = True)
+class ProbeEvidence:
+    state: str
+    build: int | None = None
+
+    def record(self):
+        if self.state != "ready" or (
+            self.build is not None and not _valid_generation(self.build)
+        ):
+            raise RuntimeError("Runtime validation failed")
+        return {"state": self.state, "build": self.build}
+
+
+@dataclass(frozen = True)
+class LocalApprovalPreview:
+    reference: str
+    candidate: BundleCandidate
+    label: str
+    expected_revision: int
+
+
+@dataclass(frozen = True)
+class _PendingPreview:
+    binding: tuple
+    candidate: BundleCandidate
+    label: str
+    expected_revision: int
+    expires: float
+
+
+class LocalRuntimeApprovals:
+    """Short-lived, server-side single-use previews for local bundles.
+
+    The native probe adapter is injected by internal callers only. It must not
+    be exposed in the API or activated until the selected-binary probes are
+    integrated and tested.
+    """
+
+    def __init__(self, *, clock = time.monotonic, ttl_seconds = 300):
+        self._clock = clock
+        self._ttl = ttl_seconds
+        self._lock = threading.Lock()
+        self._pending = {}
+
+    def preview(self, session, raw_root, label, expected_revision):
+        binding = _owner_binding(session)
+        _, registry = _expected_state(expected_revision)
+        validated_label = _unique_label(registry, label)
+        candidate = inspect_local_bundle(raw_root)
+        ref = secrets.token_urlsafe(32)
+        ref_digest = hashlib.sha256(ref.encode("ascii")).digest()
+        with self._lock:
+            now = self._clock()
+            self._pending = {
+                key: pending for key, pending in self._pending.items() if pending.expires > now
+            }
+            if len(self._pending) >= _MAX_PENDING_PREVIEWS:
+                raise RuntimeError("Too many pending runtime previews; retry later")
+            self._pending[ref_digest] = _PendingPreview(
+                binding, candidate, validated_label, expected_revision, now + self._ttl
+            )
+        return LocalApprovalPreview(ref, candidate, validated_label, expected_revision)
+
+    def _consume(self, session, reference):
+        binding = _owner_binding(session)
+        if not isinstance(reference, str) or not 1 <= len(reference) <= 128:
+            raise RuntimeError("Invalid or expired runtime preview")
+        key = hashlib.sha256(reference.encode("utf-8")).digest()
+        with self._lock:
+            pending = self._pending.get(key)
+            if pending is None or pending.expires <= self._clock():
+                self._pending.pop(key, None)
+                raise RuntimeError("Invalid or expired runtime preview")
+            if binding != pending.binding:
+                raise PermissionError("Runtime preview belongs to a different UI session")
+            del self._pending[key]
+        return pending
+
+    @staticmethod
+    def _check_bundle(candidate):
+        try:
+            actual = inspect_local_bundle(candidate.canonical_root)
+        except ValueError:
+            raise RuntimeError("Runtime bundle changed; a new preview is required") from None
+        if actual != candidate:
+            raise RuntimeError("Runtime bundle changed; a new preview is required")
+
+    def confirm(self, session, reference, probe):
+        pending = self._consume(session, reference)
+        _check_environment_pin()
+        stored, registry = _expected_state(pending.expected_revision)
+        self._check_bundle(pending.candidate)
+        # Inspection can be slow, so recheck the registry after hashing and
+        # before any approved candidate starts a process.
+        latest, _ = _expected_state(pending.expected_revision)
+        if latest != stored:
+            raise RuntimeError("Runtime registry changed; refresh and try again")
+        _check_environment_pin()
+        evidence = probe(pending.candidate)
+        if not isinstance(evidence, ProbeEvidence):
+            raise RuntimeError("Runtime validation failed")
+        last_probe = evidence.record()
+        self._check_bundle(pending.candidate)
+        _check_environment_pin()
+        profile_id, instance_id = str(uuid.uuid4()), str(uuid.uuid4())
+        candidate = pending.candidate
+        registry["entries"][profile_id] = {
+            "kind": "local",
+            "label": pending.label,
+            "approval_generation": 1,
+            "active_instance_id": instance_id,
+            "history": [],
+        }
+        registry["instances"][instance_id] = {
+            "kind": "local",
+            "owning_profile_uuid": profile_id,
+            "canonical_root": candidate.canonical_root,
+            "approved_relative_exe": candidate.relative_executable,
+            "bundle_digest": candidate.bundle_digest,
+            "artifact_key_if_managed": None,
+            "validation_record": {"source": "owner_approved_local"},
+            "validated_at": datetime.now(timezone.utc).isoformat(),
+            "last_probe": last_probe,
+        }
+        registry["revision"] += 1
+        _commit_registry(stored, registry)
+        return profile_id
+
+    def rename(self, profile_id, label, expected_revision):
+        _require_owner()
+        stored, registry = _expected_state(expected_revision)
+        if not _uuid_key(profile_id) or profile_id not in registry["entries"]:
+            raise ValueError("Unknown runtime ID")
+        entry = registry["entries"][profile_id]
+        entry["label"] = _unique_label(registry, label, exclude = profile_id)
+        registry["revision"] += 1
+        _commit_registry(stored, registry)
+
+    def unregister(self, profile_id, expected_revision):
+        _require_owner()
+        stored, registry = _expected_state(expected_revision)
+        if not _uuid_key(profile_id) or profile_id not in registry["entries"]:
+            raise ValueError("Unknown runtime ID")
+        entry = registry["entries"].pop(profile_id)
+        if entry["kind"] == "local":
+            registry["instances"].pop(entry["active_instance_id"])
+        # Never delete files. Managed instances remain accounted for.
+        registry["revision"] += 1
+        _commit_registry(stored, registry)
