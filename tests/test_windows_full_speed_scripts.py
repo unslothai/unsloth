@@ -99,4 +99,5 @@ def test_workers_are_asked_for_once(monkeypatch):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "other systems")
 def test_other_systems_do_nothing(monkeypatch):
+    monkeypatch.setattr(W, "_cover_workers", lambda *a: pytest.fail("off Windows"))
     W.install()
