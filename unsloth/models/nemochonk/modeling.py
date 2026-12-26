@@ -1009,7 +1009,7 @@ class NemoChonkForCausalLM(NemoChonkPreTrainedModel, GenerationMixin):
             )
             if loss is not None:
                 return CausalLMOutputWithPast(loss = loss)
-            PP_FUSED_CE_STATS["logits"] += 1
+            PP_FUSED_CE_STATS["own"] += 1
         if labels is None:
             if isinstance(logits_to_keep, int):
                 hidden = hidden[:, -logits_to_keep:] if logits_to_keep > 0 else hidden

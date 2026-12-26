@@ -2236,8 +2236,8 @@ class _WireDtypes:
 
 
 # Last-stage loss routes: "fused" = chunked lm_head + CE (no [mb, seq, vocab] logits), "logits" = lm_head then
-# loss_function. UNSLOTH_PP_FUSED_CE=0 keeps the logits route.
-PP_FUSED_CE_STATS = {"fused": 0, "logits": 0}
+# loss_function, "own" = the model's own forward. UNSLOTH_PP_FUSED_CE=0 turns "fused" off.
+PP_FUSED_CE_STATS = {"fused": 0, "logits": 0, "own": 0}
 
 
 def _is_causal_lm_loss(fn):
