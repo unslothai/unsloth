@@ -4390,9 +4390,15 @@ def _compressed_ignore_patterns(model):
         if getattr(config, "model_type", None) == "gpt_oss":
             # Its expert stacks are no linear layers: the export leaves them in 16 bits.
             patterns.append(r"re:.*\.mlp\.experts(\..*)?$")
-        return patterns
+            return patterns
     except Exception:
         return []
+    try:
+        from unsloth._compressed_quantize import _shards
+        places = {".".join(name.split(".")[-2:]) for name in _shards().experts_that_stay(model)}
+        return patterns + [rf"re:.*\.{re.escape(place)}(\..*)?$" for place in sorted(places)]
+    except Exception:
+        return patterns
 
 
 def _matches_ignore_pattern(name, module, patterns):
@@ -10896,13 +10902,8 @@ def _unsloth_save_compressed_tensors(
     if not is_main_process:
         return None
     if needs_calibration:
-        import transformers
-
-        from unsloth._compressed_quantize import GPT_OSS_WITH_SAMPLES, gpt_oss_needs_its_stacks
-
-        model_type = getattr(getattr(model, "config", None), "model_type", None)
-        if gpt_oss_needs_its_stacks(model_type, transformers.__version__):
-            raise RuntimeError(GPT_OSS_WITH_SAMPLES)
+        from unsloth._compressed_quantize import refuse_unloadable_experts
+        refuse_unloadable_experts(model)
     source_tokenizer_class = _source_tokenizer_class(tokenizer, token = token)
     if _attached_mtp_head(model) is not None:
         # The quantizer reloads through transformers, which drops native MTP tensors.
