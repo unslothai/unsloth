@@ -3,14 +3,11 @@
 
 """Which causal LM classes of Transformers keep packed documents apart, measured on tiny random copies.
 
-    python scripts/measure_packed_rows.py measure OUT.json [--shard I/N]   # once per Transformers version
-    python scripts/measure_packed_rows.py loaded OUT.json [--alone]        # adds to OUT.json, minutes on a CPU
-    python scripts/measure_packed_rows.py write OUT.json [OUT.json ...]    # unsloth/_packed_rows_measured.py
+    python scripts/measure_packed_rows.py measure OUT.json [--shard I/N]
+    python scripts/measure_packed_rows.py loaded OUT.json [--alone]
+    python scripts/measure_packed_rows.py write OUT.json [OUT.json ...]
 
-`write` keeps what it does not measure again, so a new Transformers version needs only its own OUT.json. A class goes
-on the list when it is clean with sdpa and eager (or with eager alone if it has no sdpa) and as Unsloth loads it, on
-every version measured. `loaded` matters because Unsloth replaces parts of some classes: its gpt-oss mixes documents,
-the one of Transformers does not."""
+`loaded` is needed: Unsloth replaces parts of some classes (its gpt-oss mixes documents, Transformers' does not)."""
 
 import argparse
 import gc
@@ -26,7 +23,6 @@ VOCAB = 160
 TARGET = Path(__file__).resolve().parents[1] / "unsloth" / "_packed_rows_measured.py"
 # Changing the first document may move the second one by this much of what it moves without a border.
 _LIMIT = 1e-3
-# Composite configs that ignore the small sizes would build the full model.
 _LARGEST = 20_000_000
 
 _SMALL = {
@@ -106,7 +102,6 @@ _DEPTH = (
     "decoder_layers",
     "encoder_layers",
 )
-# Some configs refuse one of the values above: tried in this order.
 _LEAVE_OUT = (
     (),
     ("head_dim",),
@@ -125,7 +120,6 @@ _LEAVE_OUT = (
 
 
 def causal_lm_classes():
-    """{class name: model type} of the installed Transformers."""
     import transformers
     from transformers.models.auto.configuration_auto import CONFIG_MAPPING
     from transformers.models.auto.modeling_auto import MODEL_FOR_CAUSAL_LM_MAPPING_NAMES
@@ -136,7 +130,6 @@ def causal_lm_classes():
         cls = getattr(transformers, name, None)
         if cls is None:
             continue
-        # Several types can share a class: the one with the class's own config (not a composite's, not a relative's).
         if name not in out or CONFIG_MAPPING[model_type] is getattr(cls, "config_class", None):
             out[name] = model_type
     return out
@@ -164,7 +157,7 @@ def _small_values(default, cls, unset):
         depth = max(2, len(kinds))
         values["layer_types"] = (kinds * 2)[:depth]
     values.update({k: depth for k in _DEPTH if has(k)})
-    if has("num_kv_shared_layers"):  # Gemma 3n: the last layers read another layer's keys
+    if has("num_kv_shared_layers"):
         values["num_kv_shared_layers"] = 0
     if "attention_types" in vars(default):  # GPT-Neo
         values["attention_types"] = [[["global", "local"], depth // 2]]
@@ -184,7 +177,6 @@ def _tiny_configs(model_type):
     error = None
     for unset in (False, True):
         values = _small_values(default, cls, unset)
-        # Images are not sent, but the vision and audio parts are built too.
         small = {k: type(v)(**_small_values(v, type(v), unset)) for k, v in parts.items()}
         for left_out in _LEAVE_OUT:
             try:
@@ -198,7 +190,6 @@ def _tiny_configs(model_type):
 
 
 def second_document_moves(model):
-    """Largest change of the second document's logits when the first one changes: (packed, without a border)."""
     import torch
 
     device = next(model.parameters()).device
@@ -246,7 +237,6 @@ def tiny_model(name, model_type, implementation):
 
 
 def measure(name, model_type):
-    """{"sdpa": "clean" | why not, "eager": ...}; with the check itself and with a test that does not use it."""
     from unsloth._packed_rows import _is_hybrid_linear_attention_model, _packed_rows_verdict
     from unsloth.utils.packing import packing_boundary_blocker, splits_rows_per_document
 
@@ -297,7 +287,7 @@ def _tiny_tokenizer():
 
 
 def _pretend_a_gpu():
-    """Unsloth changes the models of a GPU run only (gpt-oss!), so a host without one has to look like it has one."""
+    """Unsloth changes models only on a GPU run (gpt-oss!), so a host without one has to look like one."""
     import importlib.util
     import torch
     from torch.utils import _device
@@ -327,7 +317,6 @@ def measure_loaded(
     model_type,
     device_map = None,
 ):
-    """The class as FastLanguageModel hands it out, in train mode."""
     import torch
     from unsloth import FastLanguageModel
     from unsloth._packed_rows import _packed_rows_verdict
@@ -446,7 +435,7 @@ def main():
         return write(args.results)
     if args.command == "loaded":
         os.environ["UNSLOTH_RETURN_LOGITS"] = "1"
-        os.environ.setdefault("UNSLOTH_BLOCK_COMPILE", "0")  # minutes per class
+        os.environ.setdefault("UNSLOTH_BLOCK_COMPILE", "0")
         device_map = None if args.alone else _pretend_a_gpu()
     import unsloth  # noqa: F401
     import transformers

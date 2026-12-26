@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""unsloth/_packed_rows_measured.py: every causal LM class is on it, and the ones it trusts keep rows apart here too."""
-
 import os
 import subprocess
 import sys
@@ -37,7 +35,6 @@ def test_every_class_of_this_transformers_version_was_measured():
 def answers(tmp_path_factory):
     """Every listed class as Unsloth's loader hands it out for a GPU, in processes of their own: its patches stay."""
     names, count = [*LISTED, PATCHED], 3
-    # Import this checkout, whatever else is installed.
     path = os.pathsep.join([str(SCRIPT.parents[1]), *filter(None, [os.environ.get("PYTHONPATH")])])
     runs = []
     for i in range(count):
@@ -68,8 +65,7 @@ def test_a_listed_class_keeps_documents_apart_as_unsloth_loads_it(name, answers)
 
 
 def test_the_measured_classes_are_the_ones_unsloth_changed(answers):
-    """Else the test above only sees what Transformers ships. Unsloth has an attention of its own for gpt-oss, and
-    rows with position_ids alone, as the list promises them, mix there."""
+    """Else the test above sees only what Transformers ships: Unsloth's gpt-oss attention mixes position_ids-only rows."""
     assert answers[f"{PATCHED} attention"].startswith("unsloth")
     assert PATCHED not in ROWS_KEPT_APART
 
