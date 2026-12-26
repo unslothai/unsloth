@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""In-place rewriters must write LF everywhere; the default newline translates to CRLF on Windows."""
+"""The default newline translates to CRLF on Windows."""
 
 from __future__ import annotations
 
@@ -15,8 +15,7 @@ import pytest
 _ROOT = Path(__file__).resolve().parent.parent
 _SCRIPTS = _ROOT / "scripts"
 
-#: (path, function holding the write); named on real files so a rename fails here.
-#: Rule is "rewrites a tracked file in place"; sync_allow_scripts_pins rewrites eol=lf files.
+# The rule is "rewrites a tracked file in place"; sync_allow_scripts_pins rewrites eol=lf files.
 _REWRITERS = (
     ("enforce_kwargs_spacing.py", "_atomic_write_text"),
     ("stamp_studio_release.py", "_atomic_write_text"),
@@ -27,7 +26,6 @@ _REWRITERS = (
 
 
 def _load(name: str):
-    """Import a scripts/ module by filename, without putting scripts/ on sys.path for good."""
     path = _SCRIPTS / name
     assert path.is_file(), f"{path} is gone; _REWRITERS is stale"
     spec = importlib.util.spec_from_file_location(f"_scripts_{path.stem}", path)
@@ -38,8 +36,6 @@ def _load(name: str):
 
 
 def _text_write_calls(tree: ast.AST, func_name: str) -> list[ast.Call]:
-    """Text-mode write calls in a function, including Path.write_text, which defaults newline like
-    open()."""
     target = next(
         (
             node
@@ -92,7 +88,7 @@ def _text_write_calls(tree: ast.AST, func_name: str) -> list[ast.Call]:
 
 @pytest.mark.parametrize(("script", "func"), _REWRITERS)
 def test_every_in_place_rewriter_names_its_newline(script, func):
-    """Each text-mode write must name its newline; Linux tests cannot see the default come back."""
+    """Each write must name its newline; Linux tests cannot see the default come back."""
     tree = ast.parse((_SCRIPTS / script).read_text(encoding = "utf-8"))
     calls = _text_write_calls(tree, func)
     assert calls, f"no text-mode write found in {script}:{func}; this guard has gone vacuous"
@@ -112,7 +108,6 @@ def test_every_in_place_rewriter_names_its_newline(script, func):
 
 
 def test_the_repo_agrees_these_files_are_lf():
-    """The premise. If .gitattributes stops pinning LF, everything above is arguing for nothing."""
     attributes = (_ROOT / ".gitattributes").read_text(encoding = "utf-8")
     assert "*.py text eol=lf" in attributes, (
         ".gitattributes no longer pins tracked Python files to LF, so the rewriters this file "
@@ -121,7 +116,6 @@ def test_the_repo_agrees_these_files_are_lf():
 
 
 def test_the_spacing_pass_writes_lf_for_a_crlf_source(tmp_path):
-    """The headline path: what the pre-commit hook does to a contributor's file."""
     module = _load("enforce_kwargs_spacing.py")
     target = tmp_path / "sample.py"
     target.write_bytes(b"def f(a=1, b=2):\r\n    return a + b\r\n")
@@ -138,7 +132,6 @@ def test_the_spacing_pass_writes_lf_for_a_crlf_source(tmp_path):
 
 
 def test_the_release_stamp_writes_lf(tmp_path):
-    """A tracked .py generated from a Python string literal, so LF is the only correct ending."""
     module = _load("stamp_studio_release.py")
     target = tmp_path / "_studio_release_build.py"
 
@@ -150,7 +143,6 @@ def test_the_release_stamp_writes_lf(tmp_path):
 
 
 def test_the_requirements_fixer_writes_lf_and_utf8(tmp_path):
-    """--fix rewrites tracked requirements files, and used to take the locale codec too."""
     module = _load("scan_packages.py")
     target = tmp_path / "reqs.txt"
     target.write_bytes("requests==2.0.0  # naïve pin\r\nurllib3==1.0.0\r\n".encode("utf-8"))
@@ -164,7 +156,6 @@ def test_the_requirements_fixer_writes_lf_and_utf8(tmp_path):
 
 
 def test_the_allow_scripts_pin_sync_writes_lf(tmp_path):
-    """The allow-scripts pin sync must write LF, as studio/frontend/package.json is pinned eol=lf."""
     module = _load("sync_allow_scripts_pins.py")
     (tmp_path / "package.json").write_bytes(
         json.dumps({"name": "x", "allowScripts": {"esbuild@0.1.0": True}}).encode("utf-8")

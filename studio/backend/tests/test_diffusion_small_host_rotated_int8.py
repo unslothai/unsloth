@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Krea 2 on an fp16-only card with little host RAM: the per-row int8 build is ConvRot-rotated so its activations
-can be int8 too. CPU, with an exact integer stand-in for ``torch._int_mm``."""
+"""Per-row int8 build is ConvRot-rotated so activations can be int8; _int_mm has a CPU stand-in."""
 
 from __future__ import annotations
 
@@ -52,7 +51,6 @@ def _build(
 
 
 def _outlier_rows(m = 40, k = K):
-    """A few channels carry most of the magnitude, as in a DiT."""
     x = torch.randn(m, k, generator = torch.Generator().manual_seed(1))
     x[:, ::97] *= 60
     return x
@@ -143,9 +141,6 @@ def test_a_row_split_through_a_rotation_group_is_refused():
         tp2.shard_linear(model[0], 1, 0, 2, "cpu")
 
 
-# ------------------------------------------------------------------------- the load path a Krea 2 user takes on a T4
-
-
 class _Block(torch.nn.Module):
     def __init__(self):
         super().__init__()
@@ -155,8 +150,7 @@ class _Block(torch.nn.Module):
 
 
 def _load_through_the_route(monkeypatch, family):
-    """``DiffusionBackend._apply_small_host_route`` on a card that passes the int8 GEMM probe; returns the converted
-    layer, its float original and the number of int8 multiplies each call makes."""
+    """Returns the converted layer, its float original and the int8 multiply count per call."""
     from core.inference.diffusion import DiffusionBackend
 
     monkeypatch.setattr(sh, "int8_act_device_ok", lambda device: True)

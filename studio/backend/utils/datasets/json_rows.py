@@ -36,7 +36,7 @@ def _row_chunks(path, size = _CHUNK_ROWS):
 
 
 def json_rows_features(files):
-    """One schema every row of ``files`` fits (missing keys become nulls), or None if none does."""
+    """One schema fitting every row (missing keys become nulls), or None."""
     import pyarrow as pa
     from datasets import Features
 
@@ -79,7 +79,6 @@ def head_rows(path, count):
 
 
 def timestamps_as_strings(data_type):
-    """``data_type`` with every timestamp, at any depth, read as the string written."""
     import pyarrow as pa
 
     if isinstance(data_type, pa.Schema):
@@ -102,7 +101,6 @@ def _rows(files):
 
 
 def json_rows_dataset(files, cache_dir = None):
-    """Every row of ``files`` as parsed by ``json``, so strings stay strings; None if no schema fits."""
     from datasets import Dataset
     from utils.datasets.cache_safe import PREPARATION_VERSION
 
@@ -119,13 +117,12 @@ def json_rows_dataset(files, cache_dir = None):
         features = features,
         cache_dir = cache_dir,
         gen_kwargs = {"files": stats},
-        # Long-context rows: a 1000-row writer batch held ~0.5 GB where the json loader held none.
+        # A large writer batch of long-context rows holds too much RAM.
         writer_batch_size = 100,
     )
 
 
 def json_rows_in_memory(files):
-    """``json_rows_dataset`` without a cache file; None if no schema fits."""
     from datasets import Dataset, concatenate_datasets
 
     features = json_rows_features(files)

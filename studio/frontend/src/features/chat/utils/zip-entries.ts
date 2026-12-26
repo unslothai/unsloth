@@ -12,7 +12,7 @@ type ZipEvent =
   | { kind: "file"; name: string }
   | { kind: "data"; chunk: Uint8Array; final: boolean };
 
-/** Streams only the wanted entries (an export with photos can be gigabytes); consume each before the next. */
+/** Consume each streamed entry before requesting the next. */
 export async function* zipEntries(
   bytes: AsyncIterable<Uint8Array>,
   want: (name: string) => boolean,

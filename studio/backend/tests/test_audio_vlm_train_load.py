@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Training LFM3-Audio-2B (audio in, no vision tower) loads through AutoModelForMultimodalLM, like Chat;
-Gemma 3n / 4 (audio + vision) keep the default FastModel load."""
-
 from __future__ import annotations
 
 import importlib
@@ -175,7 +172,7 @@ def test_s3_manifest_selects_audio_input_for_the_downloaded_rows(monkeypatch, wi
 
     if with_audio:
         pytest.importorskip("soundfile")
-        pytest.importorskip("librosa")
+        pytest.importorskip("av")
 
     repo = "LiquidAI/LFM3-Audio-2B"
     row = {"text": "A spoken line.", "id": "episode-001.wav"}

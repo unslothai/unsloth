@@ -104,8 +104,7 @@ export function useModelsSelection({
     setDiscoverSelectedId(null);
     setDiscoverSelectedSnapshot(null);
   }
-  // Leaving Discover drops its pick (?model is cleared too), so the pane's deferred id cannot
-  // replay the last opened model when Discover comes back.
+  // Cleared so returning cannot replay the old pick.
   const [prevIsDiscoverTab, setPrevIsDiscoverTab] = useState(isDiscoverTab);
   if (prevIsDiscoverTab !== isDiscoverTab) {
     setPrevIsDiscoverTab(isDiscoverTab);

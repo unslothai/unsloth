@@ -42,11 +42,9 @@ Output is identical to the console script, which takes three things:
 import sys
 
 if __name__ == "__main__":
-    # Worker processes import this file as __mp_main__; they must not launch the CLI.
     sys.argv[0] = "unsloth"
 
     import unsloth_cli
 
     unsloth_cli._prepare_entry_point()
-    # A returned value must become the exit status, like the console script's sys.exit(app()).
     sys.exit(unsloth_cli.app(prog_name = "unsloth"))

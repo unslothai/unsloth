@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""NCCL_GRAPH_REGISTER=0 is set only for Ulysses context parallelism on NCCL < 2.32.3, and never over a
-user value."""
-
 import ast
 import importlib.util
 import sys
@@ -83,7 +80,7 @@ def test_reads_the_library_version(monkeypatch):
 
 
 def test_set_after_the_process_group_exists(monkeypatch):
-    # NCCL first reads it at the first captured collective, so a config-only request still gets it.
+    # NCCL first reads it at the first captured collective, so setting it late still works.
     fake = types.ModuleType("torch.distributed")
     fake.is_available = lambda: True
     fake.is_initialized = lambda: True
@@ -107,7 +104,6 @@ def test_explicit_backend_overrides_the_env(ulysses, expected):
 
 
 def _top_level_functions_calling(path, name):
-    """Names of the module-level functions with a nested `name(..., ulysses = True)` call."""
     found = set()
     for fn in ast.parse(path.read_text(encoding = "utf-8")).body:
         if not isinstance(fn, ast.FunctionDef):
@@ -126,8 +122,7 @@ def _top_level_functions_calling(path, name):
 
 
 def test_config_only_ulysses_trainer_applies_it():
-    # SFTTrainer and DPOTrainer / GRPOTrainer all enable Ulysses from context_parallel_size in the config alone,
-    # with no UNSLOTH_CP_SIZE at import.
+    # Trainers enable Ulysses from context_parallel_size alone, with no UNSLOTH_CP_SIZE at import.
     found = _top_level_functions_calling(
         _UNSLOTH / "context_parallel.py", "apply_ulysses_graph_register_env"
     )
@@ -159,8 +154,6 @@ def test_init_process_group_wrapper_applies_it(monkeypatch):
 
 
 def test_import_unsloth_applies_it_after_the_layout_variables():
-    """unsloth/__init__.py calls it after apply_parallel_env (which writes UNSLOTH_CP_SIZE) and before
-    anything that can create a process group (the device binding, model code)."""
     tree = ast.parse((_UNSLOTH / "__init__.py").read_text(encoding = "utf-8"))
     calls = {}
     for node in tree.body:
@@ -171,7 +164,7 @@ def test_import_unsloth_applies_it_after_the_layout_variables():
                 calls.setdefault(name, sub.lineno)
     assert calls["_apply_parallel_env"] < calls["_apply_ulysses_graph_register_env"]
     assert calls["_apply_ulysses_graph_register_env"] < calls["_bind_local_cuda_device"]
-    # _nccl_version imports torch: ROCm's AMDGPU_ASIC_ID_TABLE_PATH must already be set (libdrm reads it then).
+    # _nccl_version imports torch, so ROCm's AMDGPU_ASIC_ID_TABLE_PATH must be set first.
     assert calls["_configure_amdgpu_ids"] < calls["_apply_ulysses_graph_register_env"]
     parallel_env = (_UNSLOTH / "parallel_env.py").read_text(encoding = "utf-8")
     assert "apply_ulysses_graph_register_env()" in parallel_env

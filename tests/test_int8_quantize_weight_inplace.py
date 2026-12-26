@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The INT8 LoRA base packer scales and rounds each rotated row chunk in place: same codes and scales as the
-out-of-place expression, the input weight untouched, and one FP32 [rows, K] tile allocated per chunk.
-CPU only."""
-
 import math
 
 import pytest
@@ -63,8 +59,6 @@ def test_requires_grad_weight_keeps_out_of_place():
 
 
 class _CountTiles(TorchDispatchMode):
-    """Counts fresh FP32 allocations of numel elements (views and in place ops alias an input: skipped)."""
-
     def __init__(self, numel):
         super().__init__()
         self.numel = numel
@@ -96,7 +90,7 @@ class _CountTiles(TorchDispatchMode):
 def test_one_rotation_tile_per_chunk():
     w = _weight(torch.float32)
     K = w.shape[1]
-    # A float32 input skips the cast, so the only [rows, K] FP32 allocation left is the rotation output.
+    # float32 input skips the cast; only the rotation output is [rows, K] FP32.
     x = w[:16].clone()
     mode = _CountTiles(16 * K)
     with torch.no_grad(), mode:
