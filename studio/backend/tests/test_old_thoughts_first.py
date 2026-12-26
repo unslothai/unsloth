@@ -279,6 +279,58 @@ def test_empty_tags_do_not_pass_the_window_when_the_reply_needs_little(can_reset
         assert truncation["fits"] and size == truncation["prompt_tokens_after"] < window
 
 
+def _without_any_thought(turns, **sizes):
+    return [{k: v for k, v in m.items() if k != "reasoning_content"} for m in _chat(turns, **sizes)]
+
+
+@pytest.mark.parametrize("can_reset", [True, False])
+@pytest.mark.parametrize("max_tokens", [None, 256])
+def test_a_compacted_chat_without_thoughts_is_counted_as_often_as_with_the_switch_off(
+    max_tokens, can_reset
+):
+    def counts(chat, keeps, **saved):
+        prefix_boundary.clear()
+        asked = []
+        fitted, truncation = llama_cpp._fit_context(
+            chat,
+            thoughts_first = keeps,
+            can_reset = can_reset,
+            archive_health = {"degraded": False},
+            context_length = 4096,
+            max_tokens = max_tokens,
+            count_tokens = lambda rows: asked.append(rows) or len(_render_switch(rows, keeps)),
+            **saved,
+        )
+        return len(asked), fitted, truncation
+
+    chat = _without_any_thought(40, answer = 60)
+    _, fitted, truncation = counts(chat, False)
+    assert truncation["dropped_messages"]
+    saved = _saved(fitted, chat, {"boundary_thoughts": 0, **truncation})
+    chat += _without_any_thought(1)[1:]
+    off, with_it_off, _ = counts(chat, False, **saved)
+    on, with_it_on, truncation = counts(chat, True, **saved)
+    assert truncation and with_it_on == with_it_off
+    assert on == off
+
+
+def test_the_empty_tags_of_a_chat_without_thoughts_do_not_pass_the_window():
+    chat = _without_any_thought(60, answer = 1)
+    for window in range(1000, 5000, 125):
+        prefix_boundary.clear()
+        fitted, truncation = llama_cpp._fit_context(
+            chat,
+            thoughts_first = True,
+            can_reset = False,
+            archive_health = {"degraded": False},
+            context_length = window,
+            max_tokens = 1,
+            headroom_ratio = 0.0,
+            count_tokens = lambda rows: len(_render_switch(rows)),
+        )
+        assert truncation["fits"] and len(_render_switch(fitted)) < window
+
+
 def test_the_saved_cut_is_read_back(monkeypatch):
     from storage import studio_db
 
