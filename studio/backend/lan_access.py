@@ -509,15 +509,21 @@ def _loop_is_responsive(loop) -> bool:
     return turned.wait(0.5)
 
 
+def _find_silent(urls: tuple[str, ...], loop) -> Optional[tuple[str, ...]]:
+    # Twice, so one event-loop stall is not mistaken for a firewall.
+    for _ in range(2):
+        if urls and not _loop_is_responsive(loop):
+            return None
+        urls = tuple(url for url in urls if _url_is_silent(url))
+    return urls if not urls or _loop_is_responsive(loop) else None
+
+
 def _check_reach(server, loop, urls: tuple[str, ...]) -> None:
     global _reach_checking, _reach_result
 
     silent = None
     try:
-        if _loop_is_responsive(loop):
-            found = tuple(url for url in urls if _url_is_silent(url))
-            if not found or _loop_is_responsive(loop):
-                silent = found
+        silent = _find_silent(urls, loop)
     finally:
         with _lock:
             _reach_checking = False

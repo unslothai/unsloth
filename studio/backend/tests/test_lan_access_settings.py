@@ -2140,6 +2140,27 @@ def test_a_busy_server_is_not_mistaken_for_a_firewall(live_server, monkeypatch):
 
 
 @pytest.mark.allow_network
+def test_a_stall_that_ends_with_the_probe_is_not_mistaken_for_a_firewall(live_server, monkeypatch):
+    address = _require_lan_address()
+    monkeypatch.setattr(lan_access, "_REACH_TIMEOUT", 0.5)
+    lan_access.start_lan_listener(
+        live_server.app, live_server.loop, live_server.port, selected_addresses = (address,)
+    )
+    probe, found = lan_access._url_is_silent, []
+
+    def _stalled_once(url):
+        if not found:
+            live_server.loop.call_soon_threadsafe(time.sleep, 0.7)
+        found.append(probe(url))
+        return found[-1]
+
+    monkeypatch.setattr(lan_access, "_url_is_silent", _stalled_once)
+    url = f"http://{address}:{live_server.port}"
+    assert lan_access._find_silent((url,), live_server.loop) == ()
+    assert found == [True, False]
+
+
+@pytest.mark.allow_network
 def test_other_systems_skip_the_firewall_check(live_server, monkeypatch):
     address = _require_lan_address()
     lan_access.start_lan_listener(
