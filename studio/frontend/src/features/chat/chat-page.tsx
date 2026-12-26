@@ -4791,9 +4791,11 @@ export function ChatPage({
             selectedExternal?.modelId,
           );
         adoptedExternalCheckpointRef.current = meta?.adoptOnly ? value : null;
+        // Read again: `store` predates the model change, which gives the chat its own Thinking back.
+        const { reasoningEnabled: liveThinking } = useChatRuntimeStore.getState();
         const adoptedThinking = meta?.adoptOnly
-          ? (threadScopedOverride("reasoningEnabled") ?? store.reasoningEnabled)
-          : store.reasoningEnabled;
+          ? (threadScopedOverride("reasoningEnabled") ?? liveThinking)
+          : liveThinking;
         const searchOnByDefault =
           supportsBuiltinWebSearch &&
           (selectedProvider?.providerType === "anthropic" ||

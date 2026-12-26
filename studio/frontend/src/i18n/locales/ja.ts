@@ -6165,7 +6165,7 @@ export const ja = {
       presencePenalty: "プレゼンスペナルティ",
       modelDefaultHint: "オフにするとチャット自体の設定を使います。",
       webFetch: "ウェブページを読む",
-      webFetchHint: "新しいチャットでリンクを開いて読めるようにします。",
+      webFetchHint: "新しいチャットでリンクを開いて読めるようにします。モデルに必要な場合は「検索」をオンにします。",
       deepResearch: "ディープリサーチ",
       deepResearchHint: "新しいチャットでディープリサーチをオンにします。",
       settings: "設定",

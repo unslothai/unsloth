@@ -6112,7 +6112,7 @@ export const zhCN = {
       presencePenalty: "存在惩罚",
       modelDefaultHint: "关闭时使用聊天自身的设置。",
       webFetch: "读取网页",
-      webFetchHint: "允许新聊天打开并读取链接。",
+      webFetchHint: "允许新聊天打开并读取链接。如果模型需要，会开启“搜索”。",
       deepResearch: "深度研究",
       deepResearchHint: "在新聊天中开启深度研究。",
       settings: "设置",
