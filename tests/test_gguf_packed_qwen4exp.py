@@ -1246,7 +1246,6 @@ def _same_type_halves(tensors):
 
 @pytest.mark.parametrize("wide, one_file", [(False, False), (True, False), (False, True)])
 def test_a_fused_source_merges_like_a_split_one(fixture, tmp_path, monkeypatch, wide, one_file):
-    """`attn_qkv_gate` holds in_proj_qkv and in_proj_z: the export writes it once, without a 16-bit copy of the model."""
     tmp, paths, config, model, state, tensors, kv = fixture
     import peft
 
@@ -1286,7 +1285,7 @@ def test_a_fused_source_merges_like_a_split_one(fixture, tmp_path, monkeypatch, 
         out.parent.mkdir()
         sm.write_stream_merged_gguf(plan, out)
         merged[stem] = _gguf_load([str(out)]).state_dict()
-    # Other fused pairs of the fixture mix block types, so only the adapted layers are stored alike.
+    # Other fused pairs of the fixture mix block types; compare only the adapted layers.
     prefixes = tuple(name.removeprefix("base_model.model.") + "." for name in adapted)
     split, fused = (
         {k: v for k, v in merged[stem].items() if k.startswith(prefixes)}

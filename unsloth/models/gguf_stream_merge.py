@@ -853,8 +853,7 @@ def plan_stream_merge(
         if getattr(module, "_unsloth_initial_lora", None):
             return None, "LoRA relative to a rewritten base"
     infos = {info["name"]: info for info in layout["tensors"]}
-    # Qwen4's loader exposes two packed linears over consecutive rows of one
-    # GGUF tensor. Use the same names for mapping, shape and row-order checks.
+    # Qwen4's loader exposes two packed linears over consecutive rows of one GGUF tensor.
     pairs = {}
     if values.get("general.architecture") == "qwen4exp":
         from .gguf_packed import _FUSED_ROW_SPLITS, _block_leaf
@@ -920,7 +919,6 @@ def plan_stream_merge(
     if len({info["name"] for info, *_ in targets}) != len(targets):
         return None, "two LoRA layers share one GGUF tensor"
     if pairs:
-        # Widen and emit the original physical tensor once, in file order.
         by_name = {t[0]["name"]: t for t in targets}
         for source, (first, second) in pairs.items():
             if first not in by_name and second not in by_name:
@@ -1313,8 +1311,7 @@ def _write_merged_tensor(
     if "parts" in info:
         offset, written = info["offset"], 0
         for part, name, sublayer, active in info["parts"]:
-            # Input offsets always advance by the original packed size, even
-            # when the output type was widened to preserve small updates.
+            # Input offsets advance by the packed size even when out_type is widened.
             piece = dict(part, offset = offset, out_type = _out_type(info))
             written += _write_merged_tensor(
                 dst, src, piece, sublayer, active, config, resident, f"{name}.base_layer"
