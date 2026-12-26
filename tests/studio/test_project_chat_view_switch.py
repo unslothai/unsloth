@@ -274,8 +274,12 @@ async function refreshContextUsage(): Promise<void> {
   world.refreshes += 1;
 }
 
+// temporary-chat-settings.test.ts checks which chats are ended.
+async function endTemporaryChat(): Promise<void> {}
+
 const auiFixture: any = {
   threads: () => ({
+    getState: () => ({ mainThreadId: world.mainThreadId ?? undefined }),
     __internal_getAssistantRuntime: () => ({
       threads: {
         // Throws for an unknown id rather than returning undefined, as assistant-ui does:
