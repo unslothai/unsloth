@@ -589,6 +589,16 @@ def _fix_mistral_tools_chat_template(tokenizer):
     return tokenizer
 
 
+def _fix_mistral_system_chat_template(tokenizer):
+    # Also fix the stored template: saves, exports and Dataset.map cache keys read it.
+    from .import_fixes import _MISTRAL_SYSTEM_GUARD, _mistral_system_in_last_user_turn
+    for obj in _tokenizer_objects(tokenizer):
+        template = getattr(obj, "chat_template", None)
+        if isinstance(template, str) and _MISTRAL_SYSTEM_GUARD in template:
+            obj.chat_template = _mistral_system_in_last_user_turn(template)
+    return tokenizer
+
+
 def _apply_post_load_tokenizer_fixes(
     tokenizer,
     fix_tokenizer = True,
@@ -609,6 +619,7 @@ def _apply_post_load_tokenizer_fixes(
     tokenizer = _fix_gemma4_base_bos_token(tokenizer, config = config)
     tokenizer = _mark_inline_reasoning_split(tokenizer)
     tokenizer = _fix_mistral_tools_chat_template(tokenizer)
+    tokenizer = _fix_mistral_system_chat_template(tokenizer)
     return _fix_post_load_chat_template(tokenizer)
 
 
