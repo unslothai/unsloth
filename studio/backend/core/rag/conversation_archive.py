@@ -740,7 +740,6 @@ def _requeue(jobs: list) -> None:
 
 def _prewarm_jobs(jobs: list) -> None:
     from utils.account_context import run_as
-
     for index, (account, thread_id, messages, cancel_check, early) in enumerate(jobs):
         if early:
             _prewarm_stop.wait(_EARLY_SETTLE_S)
