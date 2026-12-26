@@ -28,8 +28,9 @@ def offline(monkeypatch):
     monkeypatch.setattr(loader, "ALLOW_BITSANDBYTES", True)
     monkeypatch.setattr(loader, "ALLOW_PREQUANTIZED_MODELS", True)
     monkeypatch.setattr(loader, "get_transformers_model_type", lambda *a, **k: ["llama"])
-    for module in (loader, loader_utils):  # nor a lowercased repo cached on it
+    for module in (loader, loader_utils):  # nor a repo cached on it
         monkeypatch.setattr(module, "_prefer_legacy_lowercase_cache", lambda name, *a, **k: name)
+    monkeypatch.setattr(loader_utils, "_complete_in_cache", lambda *a, **k: False)
 
 
 def _adapter(
@@ -66,8 +67,9 @@ def test_an_adapter_trained_on_an_fp8_repo_reloads_on_it(offline, tmp_path, cls)
 
 
 @both_loaders
-def test_fp8_on_a_4bit_base_takes_its_fp8_or_16bit_copy(offline, tmp_path, cls):
+def test_fp8_on_a_4bit_base_takes_its_fp8_or_16bit_copy(offline, monkeypatch, tmp_path, cls):
     # An adapter trained in 4bit records the 4-bit repo, which holds no FP8 or 16-bit weights.
+    monkeypatch.setattr(loader, "_fp8_load_as_is", lambda *a: True)
     no_fp8_copy = "unsloth/DeepSeek-R1-0528-Qwen3-8B"
     adapter = _adapter(tmp_path, f"{no_fp8_copy}-unsloth-bnb-4bit", "without")
     assert _resolved_base(cls, adapter, load_in_fp8 = True) == no_fp8_copy
@@ -88,6 +90,20 @@ def test_the_16bit_copy_of_a_4bit_base_is_converted_to_fp8(offline, monkeypatch,
     with pytest.raises(_Stop) as caught:
         cls.from_pretrained(adapter, load_in_4bit = False, load_in_fp8 = True)
     assert caught.value.args == (no_fp8_copy, "row", None)
+
+
+def test_a_pin_is_dropped_only_with_the_repo_it_belongs_to(offline, monkeypatch):
+    def pin_used(base):
+        seen = []
+        monkeypatch.setattr(
+            loader, "_adapter_base_revision", lambda source, *a: seen.append(source)
+        )
+        source = {"revision": "abc"}
+        _resolve(monkeypatch, base, fast_inference = False, vllm_loads = False, fp8_source = source)
+        return seen == [source]
+
+    assert pin_used("org/base-bnb-4bit")
+    assert not pin_used("unsloth/DeepSeek-R1-0528-Qwen3-8B-unsloth-bnb-4bit")
 
 
 def _resolve(

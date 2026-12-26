@@ -1951,10 +1951,6 @@ def _set_saved_tokenizer_padding(model, side):
         m = m.model
 
 
-class _LegacyDiffusionConfig(ValueError):
-    """AutoConfig does not know the "diffusion_gemma" type: FastModel tries its text-diffusion loader instead."""
-
-
 @contextlib.contextmanager
 def _hub_progress_bars_off():
     from huggingface_hub.utils import (
@@ -2072,8 +2068,9 @@ def _probe_checkpoint_configs(
             autoconfig_exc = error
             if "architecture" in str(error):
                 _raise_if_transformers_too_old(str(error))
-                kind = _LegacyDiffusionConfig if "diffusion_gemma" in str(error) else ValueError
-                raise kind(_unsupported_architecture_message(model_name)) from error
+                refused = ValueError(_unsupported_architecture_message(model_name))
+                refused._legacy_diffusion = "diffusion_gemma" in str(error)
+                raise refused from error
     try:
         _missing = _cached_missing_adapter_error(
             model_name,
@@ -2229,7 +2226,8 @@ def _resolve_adapter_base(
         if load_in_fp8 != False and model_name.lower().endswith("bnb-4bit"):
             # Trained on a 4-bit repo without an FP8 copy: convert the 16-bit one, which a pin of the 4-bit repo does not fit.
             model_name = fp8_base = map_name(load_in_fp8 = False)
-            fp8_source = None
+            if fp8_base != base_name:
+                fp8_source = None
     model_name, fp8_mode = _adapter_base_in_fp8(
         fp8_base,
         model_name,
@@ -3814,7 +3812,10 @@ class FastModel(FastBaseModel):
                     user_config = user_config,
                 )
             )
-        except _LegacyDiffusionConfig:
+        except ValueError as error:
+            # transformers may not register the legacy type "diffusion_gemma"; the diffusion loader aliases it.
+            if not getattr(error, "_legacy_diffusion", False):
+                raise
             return _dispatch_diffusion()
         is_peft = peft_config is not None
         adapter_commit = revision
