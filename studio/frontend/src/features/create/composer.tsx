@@ -151,7 +151,8 @@ export function ComposerPrompt({
             {save && typed && (
               <SavePromptButton
                 {...save}
-                className="create-pop @max-[30rem]/composer:hidden"
+                // Its foot on the first line's baseline.
+                className="create-pop -mt-1 @max-[30rem]/composer:hidden"
               />
             )}
           </span>

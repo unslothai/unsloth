@@ -60,6 +60,7 @@ export { useOverPictures } from "./over-pictures";
 export { promptKindOf } from "./saved-prompts";
 export { TRAIN_TOOL } from "./create-tools";
 export { DictateButton } from "./dictate-button";
+export { CreateNews } from "./create-news";
 export { usePromptHistory } from "./prompt-history";
 export { useCreateView } from "./create-store";
 export { PictureGrid, PictureStrip } from "./picture-thumbs";

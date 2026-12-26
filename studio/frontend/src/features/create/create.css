@@ -97,7 +97,7 @@
   bottom: clamp(
     var(--create-top),
     var(--create-top) +
-    390px *
+    341px *
     var(--ui-space-scale, 1) +
     2 *
     var(--dock) -
@@ -378,9 +378,28 @@ html.force-reduced-motion
   animation: none;
 }
 
+@keyframes create-swirl {
+  20% {
+    transform: rotate(-16deg);
+  }
+  50% {
+    transform: rotate(12deg);
+  }
+  75% {
+    transform: rotate(-6deg);
+  }
+}
+.create-train svg {
+  transform-origin: 50% 20%;
+}
+.create-train:is(:hover, :focus-visible) svg {
+  animation: create-swirl 550ms ease-in-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html:not(.force-motion)
     :is(
+      .create-train svg,
       .create-rise,
       .create-pop,
       .create-develop,
