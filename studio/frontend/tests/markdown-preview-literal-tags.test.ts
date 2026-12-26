@@ -176,6 +176,9 @@ test("research reports draw every formula that chat replies draw", () => {
       React.createElement(MarkdownPreview, { markdown, inlineMath: "tex" }),
     );
   const formulas = (html: string) => html.match(/class="katex"/g)?.length ?? 0;
+  for (const suffix of ["($V$)", "**$V$**", "$V$"]) {
+    assert.equal(formulas(report(`Mass $2 \\pi $kg ${suffix}.`)), 2, suffix);
+  }
   for (const text of [
     "**$2 + 3 $**", "_$2 x_i $_", "$2 \\pi $[Source](https://example.com)",
     "$2 + 3 $kg.", "$2 + 3 $个", "$2 + 3 $-fold",

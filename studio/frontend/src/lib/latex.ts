@@ -1053,6 +1053,10 @@ function looksLikeMathBody(body: string): boolean {
   return LONE_LETTER_RE.test(trimmed);
 }
 
+function looksLikeMathOpener(content: string, i: number): boolean {
+  return /[\s([*_]/.test(content[i - 1]) && /[\p{L}\p{N}({\\+-]/u.test(content[i + 1] ?? "");
+}
+
 /** Accepts bold-wrapped spans and bare numbers unless the closer starts a shell parameter. */
 function hasInlineMathCloser(
   content: string,
@@ -1076,14 +1080,15 @@ function hasInlineMathCloser(
       continue;
     }
     // A new formula after a price needs its own closer, unlike the unit in "$2 \pi $kg".
-    if (/[\s([*_]/.test(content[i - 1]) && /[\p{L}\p{N}({\\+-]/u.test(content[i + 1] ?? "")) {
+    if (looksLikeMathOpener(content, i)) {
       let end = content.indexOf("$", i + 1);
       while (end !== -1 && end <= i + maxSpan && content[end - 1] === "\\") {
         end = content.indexOf("$", end + 1);
       }
       if (
         end > i + 1 && end <= i + maxSpan && !protectedAt(end) &&
-        content[end + 1] !== "$" && !/\s$|\n/.test(content.slice(i + 1, end))
+        content[end + 1] !== "$" && !looksLikeMathOpener(content, end) &&
+        !/\s$|\n/.test(content.slice(i + 1, end))
       ) {
         return false;
       }
