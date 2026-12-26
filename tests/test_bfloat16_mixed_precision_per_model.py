@@ -61,6 +61,7 @@ def _fast_generate(autocasts):
         # The FlashAttention fallback enters autocast and returns _old_generate at once.
         "_uses_flash_attention_for_generation": lambda config: True,
         "_clear_generation_caches": lambda model: None,
+        "_prompt_compile": SimpleNamespace(PromptPass = lambda *args: nullcontext()),
         "_set_generate_param": _load_function(
             "_set_generate_param", {"copy": copy}, VISION_PATH.with_name("_utils.py")
         ),

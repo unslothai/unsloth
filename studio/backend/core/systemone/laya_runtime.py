@@ -1481,6 +1481,9 @@ def _precision(device, fp16_checkpoint: bool):
     if _fp32_forced():
         return None, None
     if device.type == "cuda":
+        from utils.rocm_blas_env import protect_torch_matmuls
+
+        protect_torch_matmuls(torch)
         if fp16_checkpoint:
             return torch.float16, torch.float16
         from core.inference.rocm_bf16 import is_rocm_torch, rocm_bf16_supported
