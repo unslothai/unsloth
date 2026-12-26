@@ -219,9 +219,8 @@ test("a language change keeps the typed Hugging Face endpoint", async () => {
   assert.equal(field(await view.update({})).value, typed);
 });
 
-test("saving Unlimited keeps the custom first-token minutes", async () => {
-  const stored = { minutes: 30, default_minutes: 20, max_minutes: 10080 };
-  const view = mount<object, unknown>(
+const mountFirstToken = (stored: { minutes: number }) =>
+  mount<object, unknown>(
     (load) =>
       load<{ FirstTokenTimeoutRow: () => unknown }>(
         "components/first-token-timeout-row.tsx",
@@ -245,6 +244,10 @@ test("saving Unlimited keeps the custom first-token minutes", async () => {
       ).FirstTokenTimeoutRow,
     {},
   );
+
+test("saving first-token minutes keeps the chosen mode and the custom number", async () => {
+  const stored = { minutes: 30, default_minutes: 20, max_minutes: 10080 };
+  const view = mountFirstToken(stored);
   const pick = (mode: string) => {
     const select = elements(view.render()).find(({ type }) => type === "Select");
     assert.ok(select);
@@ -257,6 +260,17 @@ test("saving Unlimited keeps the custom first-token minutes", async () => {
   assert.equal(stored.minutes, 0);
   pick("custom");
   assert.equal(field(view.render()).value, "30");
+});
+
+test("custom first-token minutes equal to the default stay Custom after a save", async () => {
+  const stored = { minutes: 30, default_minutes: 20, max_minutes: 10080 };
+  const view = mountFirstToken(stored);
+  await flush();
+  field(view.render()).onChange({ target: { value: "20" } });
+  button(view.render()).onClick();
+  await flush();
+  assert.equal(stored.minutes, 20);
+  assert.equal(field(view.render()).value, "20");
 });
 
 type Options = {

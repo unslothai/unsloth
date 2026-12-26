@@ -56,7 +56,8 @@ export function FirstTokenTimeoutRow() {
       minutes <= (settings?.max_minutes ?? 10080));
   const save = () => {
     if (!valid || !settings) return;
-    // Saving Default or Unlimited must not forget the custom minutes.
+    // The answer must not change the chosen mode or forget the custom minutes.
+    setModeEdit(mode);
     setMinutesEdit(customMinutes);
     void setting.save(() =>
       firstTokenTimeoutSettings(
