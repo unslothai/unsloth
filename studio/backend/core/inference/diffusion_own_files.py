@@ -17,20 +17,13 @@ class OwnPrequantFile(str):
 
     scheme: str
     base: str
+    # The pick as the user made it: the loaded model goes by these, so a request, a reload and an account
+    # check name the file and not the pipeline under it.
     folder: str
     filename: str
     # What the prequant sources call this container: the rotated INT8 layout is told by its name.
     hosted_name: str
     display_repo_id: Optional[str] = None
-
-    def shown(self) -> dict[str, Any]:
-        """The pick as the user made it, for the status and the recipe, so a reload picks the file again."""
-        return {
-            "repo_id": self.folder,
-            "display_repo_id": self.display_repo_id,
-            "model_kind": "single_file",
-            "gguf_filename": self.filename,
-        }
 
 
 def _official_base(base: Any) -> bool:

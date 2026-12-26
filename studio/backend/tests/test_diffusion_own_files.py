@@ -85,7 +85,7 @@ def picked(tmp_path):
 def test_a_file_of_our_own_is_told_by_its_header(tmp_path, picked):
     own = own_prequant_file(str(picked.parent), NAME)
     assert (own, own.scheme, own.base) == (str(picked.resolve()), "fp8", BASE)
-    assert own.shown()["repo_id"] == str(picked.parent) and own.shown()["gguf_filename"] == NAME
+    assert (own.folder, own.filename) == (str(picked.parent), NAME)
     # The rotated layout is told to the loaders by a name, so a renamed file keeps it.
     _write(tmp_path / "models" / "mine.safetensors", pq.PREQUANT_FORMAT_ROTATED, scheme = "int8")
     assert own_prequant_file(str(picked.parent), "mine.safetensors").hosted_name == (
@@ -339,7 +339,9 @@ def test_the_status_and_the_recipe_name_the_file(fake_runtime, monkeypatch, pick
     want = {"repo_id": str(picked.parent), "model_kind": "single_file", "gguf_filename": NAME}
     assert {key: status[key] for key in want} == want
     assert status["base_repo"] == BASE and status["transformer_quant"] == "fp8"
-    assert d._shown_pick(backend._state) == {**want, "display_repo_id": None}
+    # What a request, the queue and another account's eject compare is the pick as well.
+    state = backend._state
+    assert (state.repo_id, state.gguf_filename, state.kind) == (want["repo_id"], NAME, "pipeline")
     assert PREQUANT_REPO not in json.dumps(status["resolved"])
 
 

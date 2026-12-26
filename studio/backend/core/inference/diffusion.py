@@ -2334,19 +2334,6 @@ def _active_supplied_text_encoders() -> tuple[str, ...]:
     return tuple(c for c in overrides.paths if c.startswith("text_encoder")) if overrides else ()
 
 
-def _shown_pick(state: Any) -> dict[str, Any]:
-    """The pick as the user made it: a file of our own by its folder and name, not the pipeline under it."""
-    own = getattr(state, "own_file", None)
-    if own is not None:
-        return own.shown()
-    return {
-        "repo_id": state.repo_id,
-        "display_repo_id": state.display_repo_id,
-        "model_kind": state.kind,
-        "gguf_filename": state.gguf_filename,
-    }
-
-
 def _active_component_summary() -> Optional[dict]:
     from .diffusion_comfy_components import active_component_overrides
     overrides = active_component_overrides()
@@ -2406,8 +2393,8 @@ class _LoadState:
     # The single-file checkpoint basename this load committed (None for a pipeline). Part of the build identity.
     gguf_filename: Optional[str] = None
     component_files: Optional[dict] = None
-    # A picked file of our own that this pipeline runs on (OwnPrequantFile): the status and recipes name it.
-    own_file: Any = None
+    # "single_file" for a picked file of our own: repo_id and gguf_filename name the pick, kind is what runs.
+    picked_kind: Optional[str] = None
     # GPU ordinal (None = auto pick), committed with the pipeline so a load in flight never moves the resident card.
     gpu_ordinal: Optional[int] = None
     # Actual card incl. automatic picks; only for re-pinning a pooled generate worker.
@@ -16785,13 +16772,15 @@ class DiffusionBackend:
                     te_releaser = te_release.maybe_install(pipe, plan, logger = logger)
                     if te_releaser is None:
                         te_residency.maybe_install(pipe, plan, logger = logger)
+                    own = transformer_prequant_path
+                    own = own if is_own_file(own) else None
                     state = _LoadState(
                         pipe = pipe,
                         family = family_for_checkpoint(
                             fam, gguf_filename, repo_id, display_repo_id, base
                         ),
-                        repo_id = repo_id,
-                        display_repo_id = display_repo_id,
+                        repo_id = own.folder if own is not None else repo_id,
+                        display_repo_id = own.display_repo_id if own is not None else display_repo_id,
                         base_repo = base,
                         checkpoint_base = checkpoint_base,
                         device = device,
@@ -16832,11 +16821,9 @@ class DiffusionBackend:
                         bg_compile = load_bg_compile,
                         hf_token = hf_token,
                         resolved = resolved,
-                        gguf_filename = gguf_filename,
+                        gguf_filename = own.filename if own is not None else gguf_filename,
+                        picked_kind = "single_file" if own is not None else None,
                         component_files = _active_component_summary(),
-                        own_file = transformer_prequant_path
-                        if is_own_file(transformer_prequant_path)
-                        else None,
                         variant_hint = _image_variant_hint(
                             fam.name,
                             Path(single_file_path).name if single_file_path else None,
@@ -22223,17 +22210,15 @@ class DiffusionBackend:
                 if peak_probe is None and state.speed_deferred:
                     _open_deferred_peak_window(state)
 
-                loaded_pick = _shown_pick(state)
-
                 def _result_so_far() -> dict[str, Any]:
                     result = {
                         "images": list(images),
                         "seed": int(seed),
                         "seeds": [int(s) for s in per_image_seeds],
                         "negative_prompt": kwargs.get("negative_prompt") or None,
-                        "repo_id": loaded_pick["display_repo_id"] or loaded_pick["repo_id"],
-                        "model_kind": loaded_pick["model_kind"],
-                        "gguf_filename": loaded_pick["gguf_filename"],
+                        "repo_id": state.display_repo_id or state.repo_id,
+                        "model_kind": getattr(state, "picked_kind", None) or state.kind,
+                        "gguf_filename": state.gguf_filename,
                         "transformer_quant": _reported_transformer_quant(state),
                         "text_encoder_quant": state.text_encoder_quant,
                         "memory_mode": state.memory_mode,
@@ -23959,12 +23944,15 @@ class DiffusionBackend:
         )
         return {
             "loaded": True,
-            **_shown_pick(state),
+            "repo_id": state.repo_id,
+            "display_repo_id": state.display_repo_id,
             "family": state.family.name,
             "base_repo": state.base_repo,
             "device": state.device,
             "default_size": cpu_start_size(state.family.name, state.device),
             "dtype": state.dtype,
+            "model_kind": getattr(state, "picked_kind", None) or state.kind,
+            "gguf_filename": state.gguf_filename,
             "component_files": state.component_files,
             "gguf_variant": (
                 extract_quant_token(state.gguf_filename)
