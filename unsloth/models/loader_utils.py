@@ -3214,6 +3214,18 @@ def _fp8_block_skips(auto_model, config, model_name, trust_remote_code, **hub_kw
     return sorted({*odd, *get_keys_to_not_convert(model)}) if odd else None
 
 
+def _one_real_cuda_card():
+    try:
+        return (
+            DEVICE_TYPE_TORCH == "cuda"
+            and torch.cuda.device_count() == 1
+            and torch.cuda.mem_get_info()[1] > 0
+            and torch.zeros(1, device = "cuda").is_cuda
+        )
+    except Exception:
+        return False
+
+
 def _fp8_convert_in_host_ram(device_map, *model_args, **hub_kwargs):
     """Card to convert on when the cards cannot hold the 16-bit model, else None (saving copies weights once more)."""
     from ._utils import block_swap_takes_torchao
@@ -3378,6 +3390,9 @@ def _offline_quantize_to_fp8(
             load_kwargs["device_map"] = {"": card}
             text = config.get_text_config()
             to_host = load_layers_to_host(range(getattr(text, "num_hidden_layers", None) or 1024))
+        elif device_map == "auto" and _one_real_cuda_card():
+            # "auto" may keep room by moving the last layers to the CPU, and a split FP8 model cannot be saved.
+            load_kwargs["device_map"] = {"": torch.cuda.current_device()}
         with sync_load_when_quantizing(qconfig, config), to_host as held:
             model = auto_model.from_pretrained(
                 model_name,
