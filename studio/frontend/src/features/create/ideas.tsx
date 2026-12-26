@@ -181,6 +181,7 @@ export function usePromptIdeas({
               picture: await fitImageDataUrl(
                 source.picture,
                 DESCRIBE_IMAGE_SIDE,
+                true,
               ),
             }
           : source;

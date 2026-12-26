@@ -7,6 +7,7 @@ import test from "node:test";
 
 import {
   MAX_UPLOAD_IMAGE_SIDE,
+  fitImageDataUrl,
   fitOutputType,
   fitWithinMaxSide,
 } from "../src/lib/image-fit.ts";
@@ -45,4 +46,34 @@ test("only JPEG sources are re-encoded as JPEG", () => {
   assert.equal(fitOutputType("data:image/png;base64,AAAA"), "image/png");
   assert.equal(fitOutputType("data:image/webp;base64,AAAA"), "image/png");
   assert.equal(fitOutputType("data:image/gif;base64,AAAA"), "image/png");
+});
+
+test("a picture for someone else is drawn again even when it fits, so its file details stay here", async () => {
+  const page = globalThis as unknown as Record<string, unknown>;
+  const before = { Image: page.Image, document: page.document };
+  page.Image = class {
+    naturalWidth = 640;
+    naturalHeight = 480;
+    onload = () => undefined;
+    set src(_: string) {
+      queueMicrotask(() => this.onload());
+    }
+  };
+  page.document = {
+    createElement: () => ({
+      width: 0,
+      height: 0,
+      getContext: () => ({ drawImage: () => undefined }),
+      toDataURL(type: string) {
+        return `data:${type};base64,${this.width}x${this.height}`;
+      },
+    }),
+  };
+  try {
+    const photo = "data:image/jpeg;base64,GPS";
+    assert.equal(await fitImageDataUrl(photo, 1024), photo);
+    assert.equal(await fitImageDataUrl(photo, 1024, true), "data:image/jpeg;base64,640x480");
+  } finally {
+    Object.assign(page, before);
+  }
 });
