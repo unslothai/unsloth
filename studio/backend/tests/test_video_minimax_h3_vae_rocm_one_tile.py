@@ -112,6 +112,15 @@ def test_other_cards_keep_their_decode(card, monkeypatch, arch):
     assert not hasattr(decoder, "_unsloth_int8_attention")
 
 
+@pytest.mark.parametrize("arch", ["gfx1201", None])
+def test_the_switches_turn_the_levers_on_for_other_cards(card, monkeypatch, arch):
+    card(arch)
+    monkeypatch.setenv(LATE_BIAS_ENV, "1")
+    assert _apply(monkeypatch)[1] == {"late_bias"}
+    monkeypatch.setenv(INT8_ATTENTION_ENV, "1")
+    assert _apply(monkeypatch)[1] == NEW
+
+
 @pytest.mark.parametrize(
     "env, value, left",
     [

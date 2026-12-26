@@ -25,7 +25,8 @@ H3_VAE_INT8_ENV = "UNSLOTH_H3_VAE_INT8"
 H3_VAE_TILE_BATCH_ENV = "UNSLOTH_H3_VAE_TILE_BATCH"
 H3_VAE_INT8_FUSED_ENV = "UNSLOTH_H3_VAE_INT8_FUSED"
 H3_VAE_INT8_SWIGLU_ENV = "UNSLOTH_H3_VAE_INT8_SWIGLU"
-# "0": the multiplies add their bias themselves; "0" for the next one: 16-bit attention in the decoder.
+# The decoder's late bias and INT8 attention: "0" off, "1" on for any card with the fused decoder, unset = the measured
+# cards below.
 H3_VAE_LATE_BIAS_ENV = "UNSLOTH_H3_VAE_LATE_BIAS"
 H3_VAE_INT8_ATTENTION_ENV = "UNSLOTH_H3_VAE_INT8_ATTENTION"
 # "0": a host-resident (offloaded / streamed) decoder is quantized on the host at load, not on the CUDA card.
@@ -1905,8 +1906,13 @@ def _int8_linear_class():
     return H3Int8Linear
 
 
+def _switched_on(env: str, archs: frozenset) -> bool:
+    value = _env(env)
+    return value in _TRUE or (value not in _FALSE and _rocm_arch() in archs)
+
+
 def _install_late_bias(vae: Any) -> bool:
-    if _env(H3_VAE_LATE_BIAS_ENV) in _FALSE or _rocm_arch() not in _LATE_BIAS_ARCHS:
+    if not _switched_on(H3_VAE_LATE_BIAS_ENV, _LATE_BIAS_ARCHS):
         return False
     vae.decoder._unsloth_late_bias = True
     return True
@@ -1919,8 +1925,7 @@ def _install_int8_attention(vae: Any) -> bool:
     from . import diffusion_int8_attention as int8_attention
 
     if (
-        _env(H3_VAE_INT8_ATTENTION_ENV) in _FALSE
-        or _rocm_arch() not in _INT8_ATTENTION_ARCHS
+        not _switched_on(H3_VAE_INT8_ATTENTION_ENV, _INT8_ATTENTION_ARCHS)
         or int8_attention.mode() == "off"
     ):
         return False
@@ -2319,9 +2324,9 @@ def apply_h3_vae_speedups(
     planned = plan_h3_vae_levers(speed_mode, workflow = workflow, consumer_gpu = consumer_gpu)
     engaged: list[str] = []
     on_rocm = _on_rocm()
+    allows_int8 = LEVER_INT8_DECODER in planned
     if planned and on_rocm:
         encodes_references = LEVER_FUSED_ENCODER in planned
-        allows_int8 = LEVER_INT8_DECODER in planned
         planned = tuple(l for l in planned if l not in _HIP_SKIPPED_LEVERS)
         try:
             lever, wrapped = _install_single_frame_encoder(vae)
@@ -2400,7 +2405,7 @@ def apply_h3_vae_speedups(
         _try(LEVER_INT8_DECODER, lambda: _install_int8_decoder(vae) > 0)
     if LEVER_FUSED_DECODER in planned:
         _try(LEVER_FUSED_DECODER, lambda: _install_decoder(vae))
-        if on_rocm and LEVER_FUSED_DECODER in engaged:
+        if LEVER_FUSED_DECODER in engaged:
             _try(LEVER_LATE_BIAS, lambda: _install_late_bias(vae))
             if allows_int8:
                 _try(LEVER_INT8_ATTENTION, lambda: _install_int8_attention(vae))
