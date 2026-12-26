@@ -23,7 +23,7 @@ def strip_torch_blas_env(env: MutableMapping[str, str]) -> None:
 
 _PROTECT_LOCK = threading.Lock()
 _PROTECTED: list = []  # [unsloth_zoo's answer], once asked
-_SETTING: dict = {}  # what it put into the environment; importing unsloth_zoo later takes that out again
+_SETTING: dict = {}  # its environment variables; importing unsloth_zoo later removes them
 
 
 def _gemm_tables_module() -> Optional[Any]:
@@ -40,10 +40,8 @@ def _gemm_tables_module() -> Optional[Any]:
 
 
 def protect_torch_matmuls(torch: Any) -> Optional[str]:
-    """Call before this process multiplies on a Radeon. ROCm below 7.14 has 16-bit matmul kernels for the RX 9070 / R9700
-    that can return wrong numbers. unsloth_zoo names others while it is imported, but ROCm reads that once, at the first
-    product: a check that ran before the import kept the bad kernels for good, and a load that never imports it had no
-    protection. Asked once per process; never raises."""
+    """Call before this process multiplies on a Radeon: ROCm reads the setting once, at the first product, and
+    unsloth_zoo (which sets it when imported) may come later or never. Asked once per process; never raises."""
     if _PROTECTED:
         return _PROTECTED[0]
     with _PROTECT_LOCK:
@@ -72,8 +70,7 @@ def add_torch_matmul_env(env: MutableMapping[str, str]) -> None:
         env.setdefault(name, value)
 
 
-# hipBLASLt before rocm-libraries#16097 may return wrong RX 9000 16-bit products (rocm-libraries#17314).
-# The waits it added only date the build (57 in this file, 0 before); they are not a proven cure.
+# hipBLASLt before rocm-libraries#16097 may botch RX 9000 16-bit math; its waits date a build, not prove a fix.
 _RX9000_ARCHS = ("gfx1200", "gfx1201")
 _S_WAIT_ALU = b"\x88\xbf"
 

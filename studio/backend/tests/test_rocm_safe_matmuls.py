@@ -164,6 +164,35 @@ def test_decision_models_set_them_for_either_precision(zoo, monkeypatch, fp16_ch
     assert torch.events[0] == ("protect", ("gfx1201",))
 
 
+@pytest.mark.parametrize("precision", ["bf16", "fp16", "no"])
+def test_sdxl_training_sets_them_for_every_precision(tmp_path, monkeypatch, precision):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("diffusers")
+    pytest.importorskip("peft")
+    from core.training import diffusion_lora_trainer as trainer
+
+    class Stop(Exception):
+        pass
+
+    def stop(*_a):
+        raise Stop
+
+    asked = []
+    monkeypatch.setattr(rocm_blas_env, "protect_torch_matmuls", asked.append)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(trainer, "native_bf16_supported", lambda: True)
+    monkeypatch.setattr(trainer, "_apply_perf_flags", stop)
+    config = trainer.DiffusionLoraConfig(
+        base_model = "x",
+        data_dir = str(tmp_path),
+        output_dir = str(tmp_path / "out"),
+        mixed_precision = precision,
+    )
+    with pytest.raises(Stop):
+        trainer.run_diffusion_lora_training(config)
+    assert asked == [torch]
+
+
 def test_the_segmenter_sets_them(zoo, monkeypatch):
     from contextlib import nullcontext
 
