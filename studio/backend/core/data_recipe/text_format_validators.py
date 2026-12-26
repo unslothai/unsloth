@@ -14,7 +14,7 @@ from markdown_it import MarkdownIt
 JSON_VALIDATION_FN_MARKER = "unsloth_json_validator"
 MARKDOWN_VALIDATION_FN_MARKER = "unsloth_markdown_validator"
 
-# Fences sit inside lists and quotes, so find them with the parser; inline text is not needed.
+# Fences can sit inside lists and quotes, which a line-based regex misses.
 _MARKDOWN_BLOCKS = MarkdownIt().disable("inline")
 
 
@@ -230,7 +230,6 @@ def _has_unclosed_markdown_fence(text: str) -> bool:
     for token in _MARKDOWN_BLOCKS.parse(text + "\n"):
         if token.type == "fence":
             start, end = token.map
-            # The opening and closing lines are not content.
             if end - start < token.content.count("\n") + 2:
                 return True
     return False
