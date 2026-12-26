@@ -368,6 +368,7 @@ def _transformers(
     messages,
     monkeypatch,
     window = 2048,
+    **kwargs,
 ):
     import core.inference.safetensors_agentic as agentic
     from core.inference import chat_template_helpers
@@ -397,6 +398,7 @@ def _transformers(
             context_overflow = "truncate_oldest",
             context_policy = "checkpoint",
             thread_id = THREAD,
+            **kwargs,
         )
     )
     return fitted[0]["messages"], fitted[0]["events"]
@@ -755,3 +757,32 @@ def test_a_later_look_up_takes_the_room_in_which_it_can_stay(chat):
     assert all_of_it > 2 and prompt
     assert _step(stays_within = two)["counts"]["recalled_chunks"] == 2
     assert _step(stays_within = 10)["counts"]["recalled_chunks"] == all_of_it
+
+
+@pytest.mark.parametrize("words, stays", [(10, True), (600, False)])
+def test_a_picture_in_the_chat_does_not_send_them_away(
+    compacted, monkeypatch, records, words, stays
+):
+    from PIL import Image
+
+    text = [{"type": "text", "text": "Thanks!"}, {"type": "image"}]
+    turn = _asked("conv_recall_later_1", "a long passage " * words)
+
+    messages, _ = _transformers(
+        [*compacted, *turn, {"role": "user", "content": text}],
+        monkeypatch,
+        images = [Image.new("RGB", (8, 8))],
+    )
+
+    assert ("a long passage" in str(messages)) is stays
+
+
+def test_a_compaction_keeps_no_place_for_the_look_up_it_dropped(records):
+    messages = [*_said("Hello"), *_asked("conv_recall_first", "long " * 200), THANKS]
+    held = earlier_recalls.EarlierRecalls(THREAD, messages, "place")
+    with held.left_out(held.messages, _count):
+        pass
+
+    held.settle(held.drop(held.messages, ()), (), lambda _: True, own = True)
+
+    assert held.left == {"conv_recall_first": 0}

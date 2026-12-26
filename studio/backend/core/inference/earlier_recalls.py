@@ -15,6 +15,7 @@ from core.inference.context_window import estimate_message_tokens, left_out, sou
 logger = logging.getLogger(__name__)
 
 PREFIX = "conv_recall_"
+# Saved with a reply: {id: tokens} of the look-ups that were out of its prompt.
 RECORD = "left_recalls"
 _sizes: "OrderedDict[tuple, int]" = OrderedDict()
 _SIZES_MAX = 64
@@ -154,6 +155,7 @@ class EarlierRecalls:
     def drop(self, messages: list[dict], branches: Iterable[list[dict]]) -> list[dict]:
         """After a compaction rewrote the prompt, earlier look-ups are gone and leave no empty place."""
         self.left, self.turns = dict.fromkeys(self.left, 0), None
+        self.tokens = {}
         newest = max((i for i, m in enumerate(self.messages) if m.get("role") == "user"), default = 0)
         earlier = {i for m in self.messages[:newest] for i in _card_ids(m)}
         gone = earlier.intersection(i for m in messages for i in _card_ids(m))

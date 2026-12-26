@@ -2831,7 +2831,7 @@ def _archive_and_recall(
     first_step: bool = False,
     stays_within: Optional[int] = None,
 ) -> dict:
-    """Never raises. Recall at most once per request, or blocks stack."""
+    """Never raises. Recall at most once per request, or blocks stack. keep_sent: budget excludes sent blocks."""
     result = {
         "conversation": conversation,
         "events": [],

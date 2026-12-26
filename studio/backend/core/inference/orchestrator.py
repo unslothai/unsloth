@@ -4118,6 +4118,7 @@ class InferenceOrchestrator:
         _mapped_tpl = mapped_chat_template(_model_info, self.active_model_name)
 
         from core.inference.context_window import (
+            estimate_messages_tokens_dense,
             goes_on_from_notes,
             local_fit_limits,
             prompt_budget,
@@ -4258,6 +4259,10 @@ class InferenceOrchestrator:
 
                 def leaves_room(whole: list) -> bool:
                     size[0] = _count_prompt(whole, active_tools) if _fits else 0
+                    if size[0] is None and fits.get("prompt_tokens_after"):
+                        # Pictures and audio are priced by the fit alone.
+                        held = [message for _, message in _earlier.held]
+                        size[0] = fits["prompt_tokens_after"] + estimate_messages_tokens_dense(held)
                     line = prompt_budget(
                         *local_fit_limits(
                             int(_model_info.get("context_length") or 0), max_new_tokens, percent
