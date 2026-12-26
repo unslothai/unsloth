@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Text-only GLM-5.3-Flash. unsloth_zoo's compiler copies this class: keep it top level, using only names in HF's module."""
+"""unsloth_zoo's compiler copies this class: keep it top level, using only names in HF's module."""
 
 from torch import nn
 from transformers import GenerationMixin
@@ -14,7 +14,7 @@ from transformers.models.glm5_next.modeling_glm5_next import (
 
 class Glm5NextForCausalLM(Glm5NextPreTrainedModel, GenerationMixin):
     config_class = Glm5NextTextConfig
-    # Where the compiler puts its copy of this class; loader._sync_registered_auto_classes looks there.
+    # Compiled copy lands here; loader._sync_registered_auto_classes reads this.
     _unsloth_modeling_module = "transformers.models.glm5_next.modeling_glm5_next"
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _keys_to_ignore_on_load_unexpected = [r"^model\.visual\.", r"\.shared_head\."]

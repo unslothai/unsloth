@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Text-only GLM-5.3-Flash trains with the fused loss: no logits of every token over the 154,880 word vocabulary."""
 
 import importlib.metadata
 import json
@@ -14,7 +13,7 @@ pytest.importorskip("transformers.models.glm5_next.modeling_glm5_next")
 
 
 def _script():
-    """In a process of its own: the compiler swaps the model classes for all that follows."""
+    """Own process: compiling swaps the model classes for everything that follows."""
     import unsloth  # noqa: F401
     import peft
     import torch
@@ -51,7 +50,6 @@ def _script():
         )
 
     want, want_grads, stock_shapes = step(stock, stock.lm_head)
-    # The same with a quantized GGUF, whose output layer stays packed.
     tiny = os.path.join(os.getcwd(), "tiny.gguf")
     gguf_config, gguf_state = gguf._build()
     gguf._write_one(
@@ -78,7 +76,7 @@ def _script():
     head_class, packed_got, packed_grads, packed_shapes = packed_step()
 
     def grad_error(want, got):
-        # Against the largest one: some gradients here are 1e-6, all rounding.
+        # Relative to the largest gradient: some here are 1e-6, pure rounding.
         error = max((got[n] - g).norm() for n, g in want.items())
         return (error / max(g.norm() for g in want.values())).item()
 
