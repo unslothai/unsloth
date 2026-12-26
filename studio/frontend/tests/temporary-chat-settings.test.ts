@@ -174,6 +174,7 @@ function persistWith(mod: Record<string, unknown>, ensureThreadRecord: (record: 
     unmarkThreadIncognito: () => events.push("saved"),
     markThreadIncognito: () => events.push("temporary"),
     temporaryThreadCreation: new Map(),
+    keepTemporaryChat: () => {},
     temporaryCharacterChatRecord: () => null,
     threadScopedSettingsSnapshot: mod.threadScopedSettingsSnapshot,
     temporaryChatSettingsForRow: mod.temporaryChatSettingsForRow,
@@ -221,12 +222,14 @@ function newChatSwitch(
   store: unknown,
   activeNonce: string | null,
   nonceThread: { nonce: string; threadId: string } | null = null,
+  ended: unknown[] = [],
 ) {
   const threads = { isLoading: false, mainThreadId: "local" };
   const scope = {
     useAui: () => ({
       composer: () => ({ clearAttachments: async () => undefined }),
       threads: () => ({
+        getState: () => threads,
         switchToNewThread: async () => undefined,
         switchToThread: async () => undefined,
         __internal_getAssistantRuntime: () => ({
@@ -238,6 +241,7 @@ function newChatSwitch(
     useChatRuntimeStore: store,
     useEffect: (effect: () => void) => effect(),
     requestTemporaryPromptQueueStop: () => {},
+    endTemporaryChat: (id: unknown) => ended.push(id),
     isChatThreadDeleted: () => false,
     takeCarriedDraft: () => false,
     openTemporaryCharacterChat: async () => {},
@@ -344,4 +348,19 @@ test("Back from another chat gives a temporary chat its settings back", async ()
   assert.equal(chat.state().activeThreadId, "t11");
   chat.state().applyThreadScopedSettings("t11", chat.mod.takeTemporaryChatSettings("t11"), { temporary: true });
   assert.deepEqual(chat.shown(), OWN);
+});
+
+test("a chat ends when another new chat replaces it, not while Back can still open it", async () => {
+  const chat = await open("temporary-ends");
+  const store = Object.assign(() => undefined, { getState: chat.state });
+  const ended: unknown[] = [];
+  const shown = { nonce: "n1", threadId: "t12" };
+  newChatSwitch(store, null, shown, ended)("n1");
+  assert.deepEqual(ended, []);
+  newChatSwitch(store, "n1", shown, ended)("n2");
+  // Opened from a saved chat: the temporary one before it goes.
+  newChatSwitch(store, null, { ...shown, threadId: "t13" }, ended)("n3");
+  // A chat at /chat has no nonce.
+  newChatSwitch(store, null, null, ended)("n4");
+  assert.deepEqual(ended, ["t12", "t13", "local"]);
 });
