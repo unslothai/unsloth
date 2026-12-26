@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Rounding that differs between row shapes must not read as packed documents that see each other."""
+"""Rounding that differs between row shapes must not read as packed documents that see each other, and learned positions
+must not hide documents that do."""
 
 import pytest
 
@@ -95,6 +96,69 @@ def test_rounding_that_adds_up_over_the_layers_keeps_packed_rows(rounding, posit
 )
 def test_documents_that_mix_or_positions_that_go_on_are_still_refused(rounding, fault):
     assert _honored(rounding = rounding, **fault) is False
+
+
+@pytest.mark.parametrize(
+    "name", ["GPT2", "OpenAIGPT", "BigBird", "RemBert", "XLM", "Bloom", "Llama"]
+)
+def test_learned_positions_do_not_hide_a_leak(name):
+    """The verdict must agree with what counts: does the second text move when only the first one changes?"""
+    from unsloth._packed_rows import _packed_rows_verdict
+
+    size = dict(vocab_size = 200)
+    config, model = {
+        "GPT2": ("GPT2Config", "GPT2LMHeadModel"),
+        "OpenAIGPT": ("OpenAIGPTConfig", "OpenAIGPTLMHeadModel"),
+        "BigBird": ("BigBirdConfig", "BigBirdForCausalLM"),
+        "RemBert": ("RemBertConfig", "RemBertForCausalLM"),
+        "XLM": ("XLMConfig", "XLMWithLMHeadModel"),
+        "Bloom": ("BloomConfig", "BloomForCausalLM"),
+        "Llama": ("LlamaConfig", "LlamaForCausalLM"),
+    }[name]
+    size |= {
+        "GPT2": dict(n_embd = 32, n_layer = 2, n_head = 4, n_positions = 128),
+        "OpenAIGPT": dict(n_embd = 32, n_layer = 2, n_head = 4, n_positions = 128),
+        "XLM": dict(
+            emb_dim = 32, n_layers = 2, n_heads = 4, max_position_embeddings = 128, causal = True, n_langs = 1
+        ),
+        "Bloom": dict(hidden_size = 32, n_layer = 2, n_head = 4),
+    }.get(
+        name,
+        dict(
+            hidden_size = 32,
+            intermediate_size = 64,
+            num_hidden_layers = 2,
+            num_attention_heads = 4,
+            max_position_embeddings = 128,
+        ),
+    )
+    if name in ("BigBird", "RemBert"):
+        size |= dict(is_decoder = True)
+    if name == "BigBird":
+        size |= dict(attention_type = "original_full")
+    if name == "RemBert":
+        size |= dict(input_embedding_size = 16, output_embedding_size = 16)
+    torch.manual_seed(0)
+    config = getattr(transformers, config)(**size)
+    config._attn_implementation = "eager"
+    model = getattr(transformers, model)(config).float()
+    config.use_cache = False
+    try:
+        verdict = _packed_rows_verdict(model, config)
+    except (
+        ValueError
+    ):  # no packed_seq_lengths (Bloom on Transformers 4): the trainer keeps padded rows
+        verdict = "mixes"
+    positions = torch.cat([torch.arange(12), torch.arange(9)])[None]
+    ids = torch.randint(10, 200, (2, 21))
+    ids[1, 12:] = ids[0, 12:]
+    with torch.no_grad():
+        first, second = (
+            model.eval()(input_ids = row[None], position_ids = positions).logits[0, 12:] for row in ids
+        )
+    mixes = float((first - second).abs().max()) > 1e-5
+    assert mixes or name in ("GPT2", "Bloom", "Llama")
+    assert verdict == ("mixes" if mixes else "as_is")
 
 
 @pytest.mark.skipif(not hasattr(transformers, "Gemma4TextConfig"), reason = "needs Gemma 4")

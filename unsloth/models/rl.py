@@ -6550,6 +6550,9 @@ def _packing_honored(
     for module in backbone.modules():
         if isinstance(module, torch.nn.modules.dropout._DropoutNd):
             module.training = False
+            # GPT-2's attention takes only the rate from its Dropout module.
+            rates.append((module, "p", module.p))
+            module.p = 0.0
         # Functional dropout (`p = self.attention_dropout if self.training`, Seed-OSS's residual_dropout).
         for attr, value in list(vars(module).items()):
             if "dropout" in attr and type(value) is float and value > 0:
@@ -6603,11 +6606,22 @@ def _packing_honored(
                 run("crossed", ids, arange(first + second), [first + second])[first:],
             )
 
+        def first_text_stays_out():
+            # Another first text, all else unchanged. `control` below also moves the second text to later positions:
+            # learned positions make that so large that a full leak was 0.01 of it (BigBird, GPT-1, RemBERT, XLM).
+            other = ids.clone()
+            other[:, :first] = 10 + (ids[:, :first] - 10 + 7) % (min(vocab, 32000) - 10)
+            moved = run(None, other, positions, [first, second])[first:] - packed
+            if not bool(moved.any()):
+                return True
+            free = run(None, other, arange(first + second), [first + second])[first:] - crossed
+            return bool(moved.abs().mean() <= 0.2 * free.abs().mean())
+
         packed, alone, crossed = three_rows()
         leak = (packed - alone).abs().mean()
         control = (crossed - alone).abs().mean()
         measured = bool(torch.isfinite(leak)) and bool(control > 0)
-        honored = measured and bool(leak <= 0.2 * control)
+        honored = measured and bool(leak <= 0.2 * control) and first_text_stays_out()
         if measured and not honored:
             # Rounding depends on the row's shape and can send tokens to other experts, more with every layer
             # (Gemma 4 26B copies in bf16: 0.2 to 0.6 of the control). Layer by layer it cannot add up.
