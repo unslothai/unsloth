@@ -118,6 +118,17 @@ def test_only_a_short_scan_stays_in_the_server():
     assert scan._scan_is_short([line * 100] * 3)
     assert not scan._scan_is_short([line * 1000] * 3), "the files count together"
     assert not scan._scan_is_short(["x = 1\n" * 100_000]), "length counts without any such place"
+    for name in (
+        "requests.get",
+        "httpx.get",
+        "urllib.request",
+        "http.client",
+        "subprocess.run",
+        "os.system",
+    ):
+        assert not scan._scan_is_short(
+            [f"{name}(\n" * 5000]
+        ), "every finding reads on from each of these lines"
 
 
 def _too_slow(monkeypatch):

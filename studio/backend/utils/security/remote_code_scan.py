@@ -479,11 +479,13 @@ def _scan_content(content: str, filename: str) -> list[Finding]:
 
 
 # Every place where a pattern reads on to the end of the file (an escaped quote: of its line). Places times length bounds
-# the work, unless a pattern reads on from a second place, too: that one belongs in _SCAN_IN_CHILD_RE.
+# the work, unless a pattern reads on from a second place, too: that one belongs in _SCAN_IN_CHILD_RE. The names in the
+# last line are in most findings, and each finding reads up to 200 lines on from every line with one.
 _SCAN_STARTS_RE = re.compile(
     r"(?i:/tmp/|/bin/|hkey_|os\.environ|open|path|read_|compile|array|chr|decode|rsa|service|secret|token"
     r"|password|api_key|private_key|\.add|\.write|zipfile|virtualbox|vmware|txt|resolver|glob|exec|eval"
     r"|import_|mnemonic|while|browser)|\\['\"]|\s{99}|\d{99}"
+    r"|requests|urllib|httpx|http\.|subprocess|popen|os\s*\.\s*system"
 )
 _MAX_WORK_HERE = 10_000_000
 _MAX_LENGTH_HERE = 500_000
