@@ -16,7 +16,7 @@ import type { LibraryItem } from "../src/features/library/api.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 register("./bundler-resolver.mjs", import.meta.url);
-const { pastPromptItems, tileMembers, tileMoves, wallItems, wallPrompt, wallRatio, wallStacks } =
+const { finishedItem, pastPromptItems, tileMembers, tileMoves, wallItems, wallPrompt, wallRatio, wallStacks } =
   await import("../src/features/create/wall-items.ts");
 
 const item = (id: string, extra: Partial<LibraryItem> = {}) =>
@@ -201,4 +201,16 @@ test("the examples fill every row to its end", () => {
       assert.ok(height > 120 && height < 480, `${height} at ${width}`);
     }
   }
+});
+
+test("a run opened large turns into its own picture, not one that was there, archived or of another kind", () => {
+  const items = [
+    item("image:old", { createdAt: 9 }),
+    item("video:new", { createdAt: 8 }),
+    item("image:gone", { createdAt: 7, archived: true }),
+    item("image:first", { createdAt: 5 }),
+    item("image:second", { createdAt: 6 }),
+  ];
+  assert.equal(finishedItem(items, new Set(["image:old"]), "image")?.id, "image:second");
+  assert.equal(finishedItem(items.slice(0, 3), new Set(["image:old"]), "image"), undefined);
 });

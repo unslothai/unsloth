@@ -94,12 +94,14 @@ import {
 } from "./wall-actions";
 import {
   type WallMedia,
+  finishedItem,
   tileMembers,
   tileMoves,
   wallMedia,
   wallName,
   wallRatio,
 } from "./wall-items";
+import { RunViewer, previewBlur } from "./run-viewer";
 import {
   acrossRows,
   gridRows,
@@ -129,6 +131,7 @@ const TILE_SHADE =
 const ON_HOVER =
   "opacity-0 transition-opacity group-data-[keyboard]/tile:opacity-100 group-hover/tile:opacity-100";
 const HOVER_PLAY_MS = 180;
+const VIEWER_DRAW_MS = 400;
 const MAX_WAVE_BYTES = 12 * 1024 * 1024;
 const FILES: Record<WallMedia, string> = {
   image: "pictures",
@@ -140,8 +143,10 @@ const GALLERY_KINDS: GalleryKind[] = ["images", "videos", "audio"];
 const formatClock = (seconds: number) =>
   `${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, "0")}`;
 
-function PendingTile({ tile }: { tile: WallPending }) {
-  const done = tile.progress ?? 0;
+function PendingTile({
+  tile,
+  onOpen,
+}: { tile: WallPending; onOpen?: () => void }) {
   return (
     <div
       data-testid="wall-pending"
@@ -151,13 +156,14 @@ function PendingTile({ tile }: { tile: WallPending }) {
         <img
           src={tile.preview}
           alt=""
-          style={{ filter: `blur(${Math.round((1 - done) * 10)}px)` }}
+          style={previewBlur(tile.progress, 10)}
           className="size-full scale-105 object-cover transition-[filter] duration-500"
         />
       )}
+      {/* At the top: the tool menu floats over the lower left of the first tile. */}
       <div
         className={cn(
-          "absolute inset-x-4 bottom-3.5 flex items-center gap-2 text-ui-12 font-medium",
+          "absolute inset-x-4 top-3.5 flex items-center justify-end gap-2 text-ui-12 font-medium",
           tile.preview
             ? "text-white [text-shadow:0_1px_4px_rgb(0_0_0/0.6)]"
             : "text-foreground",
@@ -166,6 +172,15 @@ function PendingTile({ tile }: { tile: WallPending }) {
         <StopRing progress={tile.progress} square={false} />
         <span className="min-w-0 truncate tabular-nums">{tile.label}</span>
       </div>
+      {onOpen && (
+        <button
+          type="button"
+          data-open=""
+          aria-label="Watch it being made"
+          onClick={onOpen}
+          className="absolute inset-0 cursor-zoom-in rounded-[14px] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        />
+      )}
     </div>
   );
 }
@@ -717,8 +732,45 @@ export function MediaWall({
     [active, kind, openFavorites],
   );
 
-  const [settling, setSettling] = useState<readonly WallPending[]>([]);
   const lastRunning = useRef(running);
+  // The items there when the running one was opened: the next new one is it.
+  // Once that is here, `last` stays up under it until it has drawn.
+  const [watched, setWatched] = useState<{
+    known?: ReadonlySet<string>;
+    last?: WallPending;
+  } | null>(null);
+  const watching = useRef(watched);
+  watching.current = watched;
+  const lastTile = useRef(running[0]);
+  if (running[0]) lastTile.current = running[0];
+  const watch = () =>
+    setWatched({ known: new Set(all.map(({ id }) => id)) });
+  useEffect(() => {
+    if (!watched?.last) return;
+    const timer = setTimeout(() => setWatched(null), VIEWER_DRAW_MS);
+    return () => clearTimeout(timer);
+  }, [watched]);
+  const land = useCallback(
+    (ended: boolean) => {
+      const known = watching.current?.known;
+      if (!known) return;
+      const done = finishedItem(
+        useLibraryStore.getState().items,
+        known,
+        kind,
+      );
+      if (!done && (!ended || lastRunning.current.length > 0)) return;
+      setWatched(done ? { last: lastTile.current } : null);
+      if (done) setViewing(done.id);
+    },
+    [kind, setViewing],
+  );
+  // A run of several keeps its tile while each one lands.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: when the items change
+  useEffect(() => land(false), [all, land]);
+  useEffect(() => (active ? () => setWatched(null) : undefined), [active]);
+
+  const [settling, setSettling] = useState<readonly WallPending[]>([]);
   useLayoutEffect(() => {
     const before = lastRunning.current;
     lastRunning.current = running;
@@ -728,13 +780,18 @@ export function MediaWall({
       scroller.current?.scrollTo({ top: 0, behavior: "smooth" });
     } else if (running.length < before.length && active) {
       setSettling(before.slice(running.length));
-      void refresh().finally(() => setSettling([]));
+      void refresh().finally(() => {
+        setSettling([]);
+        land(true);
+      });
     }
-  }, [running, active, refresh, showNew]);
+  }, [running, active, refresh, showNew, land]);
   const pending = useMemo(
     () => (settling.length > 0 ? [...running, ...settling] : running),
     [running, settling],
   );
+
+  const watchedTile = watched && (watched.last ?? pending[0] ?? lastTile.current);
 
   const scrollTop = useRef(0);
   useLayoutEffect(() => {
@@ -1103,7 +1160,10 @@ export function MediaWall({
                         />
                       )}
                       {tile ? (
-                        <PendingTile tile={tile} />
+                        <PendingTile
+                          tile={tile}
+                          onOpen={kind === "audio" ? undefined : watch}
+                        />
                       ) : (
                         <WallTile
                           item={item}
@@ -1129,6 +1189,14 @@ export function MediaWall({
           </>
         )}
       </div>
+      {watchedTile && kind !== "audio" && active && (
+        <RunViewer
+          tile={watchedTile}
+          noun={kind}
+          keepRailRoom={items.length > 0}
+          onClose={() => setWatched(null)}
+        />
+      )}
       {offered && onExample && active && (
         <ExampleViewer examples={offered} onUse={onExample} />
       )}
