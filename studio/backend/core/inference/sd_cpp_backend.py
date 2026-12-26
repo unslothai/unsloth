@@ -753,6 +753,26 @@ def h3_gpu_build_expected(binary: Optional[str], accelerator: str) -> bool:
         return sd_cpp_accelerator_device_verdict(binary) is True
 
 
+def native_package_missing(accelerator: str) -> bool:
+    import platform
+    try:
+        return (
+            _installer_module().host_has_package(
+                system = platform.system(), machine = platform.machine(), accelerator = accelerator
+            )
+            is False
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("native package check failed: %s", exc)
+        return False
+
+
+def native_host_label(accelerator: str) -> str:
+    import platform
+    names = {"cuda": "CUDA", "rocm": "ROCm", "vulkan": "Vulkan"}
+    return f"{platform.system()} {platform.machine()} with {names.get(accelerator, accelerator)}"
+
+
 def accelerator_verdict_keeps_gpu(verdict: Optional[bool]) -> bool:
     return True if verdict is None else verdict
 
@@ -3488,7 +3508,9 @@ def _unmeasured_card_free_mib(
 def _sole_nvidia_card_mib() -> "tuple[Optional[int], Optional[int]]":
     import subprocess
 
-    smi = shutil.which("nvidia-smi")
+    from utils.hardware.nvidia import _nvidia_smi_executable
+
+    smi = shutil.which("nvidia-smi") or shutil.which(_nvidia_smi_executable())
     if not smi:
         return None, None
     out = subprocess.run(
