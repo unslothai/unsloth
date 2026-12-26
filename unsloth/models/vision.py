@@ -206,6 +206,8 @@ from ._utils import (
     _offload_embedding_for_room,
     _prepare_model_for_qat,
     load_layers_to_host,
+    TORCHAO_SWAP_NEEDS_ZOO,
+    block_swap_takes_torchao,
     resolve_model_class,
     resolve_remote_code_model_class,
     attention_class_for_load,
@@ -292,6 +294,7 @@ from ._utils import (
 )
 from ._fp8_experts_sm80 import keep_fp8_experts_below_sm89
 from .loader_utils import (
+    _loaded_quant_method,
     _bnb_bits_requested,
     explain_weight_conversion_error,
     _kwargs_with_resolved_revision,
@@ -1150,7 +1153,8 @@ def _host_offloaded_embeddings(model):
     return [
         module
         for module in model.modules()
-        if getattr(module, "_unsloth_offload_hooks_installed", False)
+        if module.__dict__.get("_unsloth_media_tower_in_ram")  # media_towers.py
+        or getattr(module, "_unsloth_offload_hooks_installed", False)
         and getattr(getattr(module, "weight", None), "device", None) is not None
         and module.weight.device.type == "cpu"
     ]
@@ -1201,12 +1205,26 @@ def _pin_device_to_decoder(model, flag = "_unsloth_embedding_offloaded"):
         if not isinstance(original, property):
             return False
 
+        import weakref
+
+        last = weakref.WeakKeyDictionary()
+
         def _unsloth_device(self):
-            if getattr(self, "_unsloth_embedding_offloaded", False) or getattr(
-                self, "_unsloth_embedding_on_cpu", False
+            media = getattr(self, "_unsloth_media_in_ram", False)
+            if (
+                media
+                or getattr(self, "_unsloth_embedding_offloaded", False)
+                or getattr(self, "_unsloth_embedding_on_cpu", False)
             ):
+                # The walk passes every tower weight (about 0.6 ms) and generate asks twice per token.
+                media = media and not torch.compiler.is_compiling()
+                param = last[self]() if media and self in last else None
+                if param is not None and param.device.type not in ("cpu", "meta"):
+                    return param.device
                 for param in self.parameters():
                     if param.device.type not in ("cpu", "meta"):
+                        if media:
+                            last[self] = weakref.ref(param)
                         return param.device
             return original.fget(self)
 
@@ -5821,6 +5839,12 @@ class FastBaseModel:
             raise RuntimeError(
                 "Unsloth: Can only load in 4bit or 8bit or 16bit, not a combination!"
             )
+        if (
+            _offload_layers
+            and _loaded_quant_method(auto_config) == "torchao"
+            and not block_swap_takes_torchao()
+        ):
+            _offload_layers = refuse_block_swap_load(_offload_layers, TORCHAO_SWAP_NEEDS_ZOO)
         if (
             _offload_layers
             and not _auto_offload_multi_gpu
