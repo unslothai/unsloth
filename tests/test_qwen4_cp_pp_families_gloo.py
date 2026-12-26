@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses CP and native Pipeline Parallel parity across dense Qwen4, Qwen3.5-MoE, Qwen3-Next, and Muse Spark."""
-
 import importlib.machinery
 import importlib.util
 import multiprocessing
@@ -117,7 +115,6 @@ _EXPERTS = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
 
 
 def _build_pp_candidate(kind):
-    """(model, LoRA target_modules, LoRA target_parameters)"""
     torch.manual_seed(0)
     aux = kind.endswith("_aux")
     if kind.startswith("qwen3_next"):
@@ -215,7 +212,6 @@ def _pp_parity_worker(rank, world, port, kinds):
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("pp",))
     try:
         for kind in kinds:
-            # Verify pipeline_sharded_loading preflight on CausalLM variants too.
             if kind in ("qwen3_next_aux", "qwen3_5_moe_aux", "qwen4_causal"):
                 bm_pre, _, _ = _build_pp_candidate(kind)
                 _, _, _, bounds, local = ppl._split_for(bm_pre, mesh["pp"], "1f1b", ppn.PPConfig())
