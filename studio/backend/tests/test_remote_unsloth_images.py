@@ -570,12 +570,14 @@ def test_stop_in_one_tab_spares_the_run_another_tab_ordered_there(studios):
     for tab in tabs:
         tab.start()
     _wait(lambda: len(ri._remote_image_runs) == 2)
-    assert stop("gone") == {"cancelled": False}
-    assert stop("b") == {"cancelled": True}
+    replies = [stop("gone"), stop("b")]
     tabs[1].join(5)
-    assert done == {"b": 409}
+    stopped = dict(done)
+    # Checked last: a failure with an order still open never ends.
     studios.engine.gate.set()
     tabs[0].join(5)
+    assert replies == [{"cancelled": False}, {"cancelled": True}]
+    assert stopped == {"b": 409}
     assert done == {"a": 200, "b": 409}
 
 
