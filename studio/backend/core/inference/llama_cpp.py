@@ -181,6 +181,7 @@ from core.inference.llama_server_args import (
     LLAMA_CTX_CHECKPOINTS_DEFAULT,
     apply_load_mode_policy,
     apply_model_memory_policy,
+    args_that_plan,
     ctx_checkpoints_within_host_budget,
     effective_ctx_checkpoints,
     selects_spec_type,
@@ -9792,7 +9793,7 @@ def _inkling_hip_w1_launch_matches(
         and flash_attn
         and gpu_memory_mode == "auto"
         and not tensor_parallel
-        and not extra_args
+        and not args_that_plan(extra_args)
         and not any(k.startswith("LLAMA_ARG_") for k in env)
         and n_gpus == 1
         and backend == "rocm"
@@ -48643,7 +48644,7 @@ class LlamaCppBackend:
                                 and _spill_shares[0] < _SIDECAR_SPILL_MIN_RESIDENT_SHARE
                             ):
                                 _spec_dropped_no_vram = True
-                                _inkling_spill_extras_priced = bool(extra_args)
+                                _inkling_spill_extras_priced = bool(args_that_plan(extra_args))
                                 _spec_dropped_moe_spill = True
                                 _mtp_will_engage = False
                                 mtp_overhead_fn = None
@@ -49533,7 +49534,7 @@ class LlamaCppBackend:
 
                                             _window_ok = (
                                                 _qwen4_window_ctx_enabled(os.environ)
-                                                and not extra_args
+                                                and not args_that_plan(extra_args)
                                                 and not _user_named_batch
                                                 and not intent.spec_draft_n_max
                                                 and not _kv_named
@@ -51882,7 +51883,14 @@ class LlamaCppBackend:
                                 + _LLAMA_SERVER_HOST_MIB
                             )
                         )
-                        and not extra_args
+                        and not args_that_plan(extra_args)
+                        # NemoChonk on 16 GB keeps its drafter and its longer context with any argument: which launch
+                        # is better there is not measured yet.
+                        and not (
+                            extra_args
+                            and getattr(self, "_architecture", None) == "nemochonk"
+                            and max(total_by_idx.values(), default = 0) <= 17 * 1024
+                        )
                         and self.n_moe_layers > 0
                         and (
                             (
@@ -53414,7 +53422,7 @@ class LlamaCppBackend:
                             else 23 * 1024 <= (total_by_idx.get(gpus[0][0]) or 0) <= 25 * 1024
                         )
                         and not _caller_owns_budget
-                        and not extra_args
+                        and not args_that_plan(extra_args)
                         and not explicit_ctx
                         and not _oom_ctx_cap
                         and not _user_named_batch
@@ -54369,7 +54377,7 @@ class LlamaCppBackend:
                             and _moe_share is not None
                             and _moe_share < _MOE_CACHE_MIN_RESIDENT_SHARE
                             and n_parallel == 1
-                            and not extra_args
+                            and not args_that_plan(extra_args)
                             and self._mtp_draft_gpu_backend(binary) == "cuda"
                             and _gemma_small_card_lends(
                                 getattr(self, "_architecture", None),
@@ -56789,7 +56797,7 @@ class LlamaCppBackend:
                     and effective_ctx
                     == min(_REASONING_SLOT_CTX_FLOOR, _as_auto_cap or _REASONING_SLOT_CTX_FLOOR)
                     and n_parallel == 1
-                    and not extra_args
+                    and not args_that_plan(extra_args)
                     and not _user_named_batch
                     and not gguf_lora_path
                     and not (launch_mmproj_path and not _mmproj_cpu_pinned)
@@ -56983,7 +56991,7 @@ class LlamaCppBackend:
                     and _fit_devices == 1
                     and len(_detected_gpus or ()) == 1
                     and not _user_named_batch
-                    and not extra_args
+                    and not args_that_plan(extra_args)
                     and "LLAMA_ARG_SPEC_DRAFT_N_UBATCH" not in os.environ
                     and server_caps.get("supports_spec_draft_n_ubatch")
                     and self._mtp_draft_gpu_backend(binary) == "cuda"
@@ -57069,7 +57077,7 @@ class LlamaCppBackend:
                     and "ud-q4_k_xl" in os.path.basename(model_path or "").lower()
                     and _spec_canon_requested == "auto"
                     and spec_draft_n_max is None
-                    and not extra_args
+                    and not args_that_plan(extra_args)
                     and n_parallel == 1
                     and _fit_devices == 1
                     and len(_detected_gpus or ()) == 1
@@ -57912,7 +57920,7 @@ class LlamaCppBackend:
                     and _placed_by_fitter
                     and _moe_cache_switch == "auto"
                     and not _moe_cache_lazy_table
-                    and not extra_args
+                    and not args_that_plan(extra_args)
                     and not explicit_ctx
                     and not _user_named_batch
                     and n_batch is None
@@ -57944,7 +57952,7 @@ class LlamaCppBackend:
                     and not os.environ.get(_MOE_CACHE_CPU_SHARE_ENV)
                     and not _moe_cache_lazy_table
                     and _argv_loads_pinned(cmd, _fit_load_mode_env_view)
-                    and not extra_args
+                    and not args_that_plan(extra_args)
                     and not _user_named_batch
                     and n_batch is None
                     and n_ubatch is None
@@ -58016,7 +58024,7 @@ class LlamaCppBackend:
                                     _MOE_CACHE_CPU_SHARE_ENV: _MOE_CACHE_THIN_CPU_SHARE,
                                 },
                             )
-                            and (not extra_args or _inkling_spill_extras_priced)
+                            and (not args_that_plan(extra_args) or _inkling_spill_extras_priced)
                             and sys.platform.startswith("linux")
                             and len(_detected_gpus or ()) == 1
                             and not _MOE_CACHE_THIN_IQUANT_RE.search(
@@ -58361,7 +58369,7 @@ class LlamaCppBackend:
                     and _spill_cache_cap.get("uncapped", 0) >= _QWEN4_WINDOW_CTX
                     and effective_ctx == _KV_RESIDENT_MIN_CTX
                     and not explicit_ctx
-                    and not extra_args
+                    and not args_that_plan(extra_args)
                     and not _user_named_batch
                     and _argv_loads_pinned(cmd, _fit_load_mode_env_view)
                     and not _kv_named
@@ -58411,7 +58419,7 @@ class LlamaCppBackend:
                     if self._is_qwen4_model(model_path)
                     and len(_detected_gpus or ()) == 1
                     and self._mtp_draft_gpu_backend(binary) == "cuda"
-                    and (explicit_ctx or not extra_args)
+                    and (explicit_ctx or not args_that_plan(extra_args))
                     and _qwen4_lends(binary, total_by_idx.get(_detected_gpus[0][0]), model_path)
                     else None
                 )
@@ -59934,7 +59942,7 @@ class LlamaCppBackend:
                             if not label
                             and not _spawn_attempt
                             and not _spawn_cpu_only
-                            and not extra_args
+                            and not args_that_plan(extra_args)
                             and not _user_named_batch
                             and _placed_by_fitter
                             and _detected_gpus
@@ -60030,7 +60038,7 @@ class LlamaCppBackend:
                             (_weak_link_cpu_experts or _thin_cache_cpu_experts)
                             and not label
                             and not _spawn_attempt
-                            and not extra_args
+                            and not args_that_plan(extra_args)
                             and not _user_named_batch
                             and _placed_by_fitter
                             and n_parallel == 1
@@ -60056,7 +60064,7 @@ class LlamaCppBackend:
                             and not label
                             and not _spawn_attempt
                             and not _spawn_cpu_only
-                            and not extra_args
+                            and not args_that_plan(extra_args)
                             and not _user_named_batch
                             and _placed_by_fitter
                             and n_parallel == 1
@@ -60087,7 +60095,7 @@ class LlamaCppBackend:
                             and not label
                             and not _spawn_attempt
                             and not _spawn_cpu_only
-                            and not extra_args
+                            and not args_that_plan(extra_args)
                             and not _user_named_batch
                             and _placed_by_fitter
                             and n_parallel == 1
@@ -60150,7 +60158,7 @@ class LlamaCppBackend:
                             not label
                             and not _spawn_attempt
                             and not _spawn_cpu_only
-                            and not extra_args
+                            and not args_that_plan(extra_args)
                             and not _user_named_batch
                             and _placed_by_fitter
                             and _detected_gpus
@@ -60521,7 +60529,7 @@ class LlamaCppBackend:
                                 and not _spawn_cpu_only
                                 and not label
                                 and not _spawn_attempt
-                                and not extra_args
+                                and not args_that_plan(extra_args)
                                 and not _user_named_batch
                                 and full_offload_tuning_active
                                 and _fit_devices == 1
@@ -60549,7 +60557,7 @@ class LlamaCppBackend:
                             and _moe_cache_on_mmap
                             and not label
                             and not _spawn_cpu_only
-                            and not extra_args
+                            and not args_that_plan(extra_args)
                             and self._architecture == "inkling2_loop"
                             and self._mtp_draft_gpu_backend(binary) != "unified"
                             and _inkling_mapped_fits(
@@ -60599,7 +60607,7 @@ class LlamaCppBackend:
                             and not label
                             and not _spawn_attempt
                             and not _spawn_cpu_only
-                            and not extra_args
+                            and not args_that_plan(extra_args)
                             and not _user_named_batch
                             and _placed_by_fitter
                             and not _moe_cache_on_mmap_rocm

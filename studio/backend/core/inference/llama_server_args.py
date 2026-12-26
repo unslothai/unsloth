@@ -315,6 +315,119 @@ def iter_flag_values(
             yield flag, inline if eq else (tokens[i + 1] if i + 1 < len(tokens) else "")
 
 
+_CACHE_RAM_FLAGS: frozenset[str] = frozenset({"-cram", "--cache-ram"})
+# Flags that change no memory, placement or speed that a plan counts on. A flag missing here is taken to change it.
+_NEUTRAL_VALUE_FLAGS: frozenset[str] = frozenset(
+    {
+        "--samplers",
+        "-s",
+        "--seed",
+        "--sampler-seq",
+        "--sampling-seq",
+        "--temp",
+        "--temperature",
+        "--top-k",
+        "--top-p",
+        "--min-p",
+        "--top-nsigma",
+        "--top-n-sigma",
+        "--xtc-probability",
+        "--xtc-threshold",
+        "--typical",
+        "--typical-p",
+        "--repeat-last-n",
+        "--repeat-penalty",
+        "--presence-penalty",
+        "--frequency-penalty",
+        "--dry-multiplier",
+        "--dry-base",
+        "--dry-allowed-length",
+        "--dry-penalty-last-n",
+        "--dry-sequence-breaker",
+        "--adaptive-target",
+        "--adaptive-decay",
+        "--dynatemp-range",
+        "--dynatemp-exp",
+        "--mirostat",
+        "--mirostat-lr",
+        "--mirostat-ent",
+        "-l",
+        "--logit-bias",
+        "-n",
+        "--predict",
+        "--n-predict",
+        "--log-colors",
+        "-lv",
+        "--verbosity",
+        "--log-verbosity",
+        "--tags",
+        "-to",
+        "--timeout",
+        "--sse-ping-interval",
+        "--threads-http",
+        "--chat-template",
+        "--chat-template-file",
+        "--chat-template-kwargs",
+        "--reasoning-format",
+        "-rea",
+        "--reasoning",
+        "--reasoning-budget",
+        "--reasoning-budget-message",
+        # The planner prices its value, as it does for the setting.
+        *_CACHE_RAM_FLAGS,
+    }
+)
+_NEUTRAL_SWITCHES: frozenset[str] = frozenset(
+    {
+        "--metrics",
+        "--no-metrics",
+        "--props",
+        "--slots",
+        "--no-slots",
+        "--perf",
+        "--no-perf",
+        "--ignore-eos",
+        "--jinja",
+        # Studio passes it itself.
+        "--no-context-shift",
+        "--skip-chat-parsing",
+        "--no-skip-chat-parsing",
+        "--prefill-assistant",
+        "--no-prefill-assistant",
+        "-v",
+        "--verbose",
+        "--log-verbose",
+        "--log-prefix",
+        "--no-log-prefix",
+        "--log-timestamps",
+        "--no-log-timestamps",
+    }
+)
+
+
+def args_that_plan(args: Optional[Iterable[str]]) -> list[str]:
+    """``args`` without the neutral ones. Where nothing is left, Auto plans as if no argument was given."""
+    tokens = [str(a) for a in args or ()]
+    left: list[str] = []
+    i = 0
+    while i < len(tokens):
+        flag = _flag_name(tokens[i])
+        inline = "=" in tokens[i]
+        if flag in _NEUTRAL_SWITCHES and not inline:
+            i += 1
+            continue
+        value = tokens[i].partition("=")[2] if inline else "".join(tokens[i + 1 : i + 2])
+        # Studio turns flash attention on itself.
+        same = flag in ("-fa", "--flash-attn") and value.strip().lower() == "on"
+        given = inline or (i + 1 < len(tokens) and _flag_name(tokens[i + 1]) is None)
+        if given and (flag in _NEUTRAL_VALUE_FLAGS or same):
+            i += 1 if inline else 2
+            continue
+        left.append(tokens[i])
+        i += 1
+    return left
+
+
 def last_flag_text(args: Optional[Iterable[str]], flags: Collection[str]) -> Optional[str]:
     value: Optional[str] = None
     for _flag, value in iter_flag_values(args, flags):
@@ -592,7 +705,6 @@ _UBATCH_FLAGS: frozenset[str] = frozenset({"-ub", "--ubatch-size"})
 _CTX_CHECKPOINTS_FLAGS: frozenset[str] = frozenset(
     {"-ctxcp", "--ctx-checkpoints", "--swa-checkpoints"}
 )
-_CACHE_RAM_FLAGS: frozenset[str] = frozenset({"-cram", "--cache-ram"})
 # One control sets both, so an inherited K/V pair is stripped whole.
 _SPEC_DRAFT_CACHE_K_FLAGS: frozenset[str] = frozenset(
     {"-ctkd", "--cache-type-k-draft", "--spec-draft-type-k"}
