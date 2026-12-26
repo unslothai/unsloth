@@ -48,6 +48,8 @@ def _manifest():
                     "size_bytes": 1024,
                     "sha256": "b" * 64,
                     "archive_prefix": "",
+                    "expanded_size_bytes": 4,
+                    "files": [{"path": "bin/llama-server.exe", "size_bytes": 4, "sha256": "c" * 64}],
                     "provenance": "Synthetic approved digest",
                 }],
             }],
@@ -172,3 +174,27 @@ def test_bundled_catalog_is_explicitly_packaged_in_studio():
     config = tomllib.loads((root / "pyproject.toml").read_text(encoding = "utf-8"))
     package_data = config["tool"]["setuptools"]["package-data"]["studio"]
     assert "backend/utils/prebuilt/runtime_catalog.json" in package_data
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda a: a.pop("files"),
+    lambda a: a.update(expanded_size_bytes = 5),
+    lambda a: a["files"][0].update(path = "bin/../llama-server.exe"),
+    lambda a: a["files"][0].update(path = "bin/COM\u00b9.exe"),
+    lambda a: a["files"][0].update(path = "bin/llama-server.exe:stream"),
+    lambda a: a["files"][0].update(sha256 = "bad"),
+    lambda a: a["files"][0].update(path = "bin/other.exe"),
+    lambda a: a["files"][0].update(path = "bin/setup.ps1"),
+    lambda a: a["files"].append(dict(a["files"][0], path = "BIN/LLAMA-SERVER.EXE")),
+])
+def test_exact_reviewed_archive_layout_is_mandatory(mutate):
+    manifest = _manifest()
+    mutate(_release(manifest)["artifacts"][0])
+    with pytest.raises(ValueError, match = "catalog"):
+        _parse(manifest)
+
+
+def test_exact_artifact_file_metadata_is_retained():
+    artifact = _parse(_manifest()).distributions[0].releases[0].artifacts[0]
+    assert artifact.expanded_size_bytes == 4
+    assert [(f.path, f.size_bytes, f.sha256) for f in artifact.files] == [("bin/llama-server.exe", 4, "c" * 64)]

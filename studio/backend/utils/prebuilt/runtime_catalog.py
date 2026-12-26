@@ -28,6 +28,13 @@ _RESERVED_WIN = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", re.
 
 
 @dataclass(frozen = True)
+class ArchiveFile:
+    path: str
+    size_bytes: int
+    sha256: str
+
+
+@dataclass(frozen = True)
 class Artifact:
     kind: str
     repository: str
@@ -38,6 +45,8 @@ class Artifact:
     size_bytes: int
     sha256: str
     archive_prefix: str
+    expanded_size_bytes: int
+    files: tuple[ArchiveFile, ...]
     provenance: str
 
 
@@ -146,7 +155,8 @@ def _safe_relative(value, *, empty = False):
     if "\\" in value or ":" in value:
         _fail()
     if any(
-        not part or part in (".", "..") or part.endswith((".", " "))
+        not part or part in (".", "..") or part.endswith((".", " ")) or part.startswith(" ")
+        or not part.isascii() or not re.fullmatch(r"[A-Za-z0-9._+ ()-]+", part)
         or _RESERVED_WIN.match(part)
         or any(char in part for char in '<>"|?*')
         for part in value.split("/")
@@ -168,10 +178,44 @@ def _nonfinite(_value):
     _fail()
 
 
+_MAX_ARCHIVE_FILES = 4096
+_SCRIPT_SUFFIXES = (".bat", ".cmd", ".ps1", ".sh", ".py", ".js", ".vbs", ".msi", ".com", ".scr", ".lnk", ".reg")
+
+
+def _archive_file(value):
+    _fields(value, "path size_bytes sha256")
+    path = _safe_relative(value["path"])
+    size = value["size_bytes"]
+    digest = _text(value["sha256"], max_len = 64)
+    if (path.lower().endswith(_SCRIPT_SUFFIXES) or type(size) is not int
+        or not 0 <= size <= _MAX_ARTIFACT_BYTES or not re.fullmatch("[0-9a-f]{64}", digest)):
+        _fail()
+    return ArchiveFile(path, size, digest)
+
+
+def _validate_layout(files):
+    # Register every path segment, not merely full filenames. A case-aliased
+    # directory, duplicate file or prefix collision is invalid on every host.
+    paths, directories = set(), {}
+    if not 1 <= len(files) <= _MAX_ARCHIVE_FILES:
+        _fail()
+    for item in files:
+        parts = item.path.split("/")
+        for i in range(1, len(parts)):
+            directory = "/".join(parts[:i])
+            folded = directory.casefold()
+            if folded in paths or directories.setdefault(folded, directory) != directory:
+                _fail()
+        key = item.path.casefold()
+        if key in paths or key in directories:
+            _fail()
+        paths.add(key)
+
+
 def _artifact(value, tag):
     _fields(
         value, "kind repository asset_id filename url redirect_hosts size_bytes sha256 "
-        "archive_prefix provenance"
+        "archive_prefix expanded_size_bytes files provenance"
     )
     kind = value["kind"]
     if kind not in ("primary", "dependency"):
@@ -199,11 +243,16 @@ def _artifact(value, tag):
     digest = _text(value["sha256"], max_len = 64)
     if not re.fullmatch("[0-9a-f]{64}", digest):
         _fail()
+    files = tuple(_archive_file(item) for item in _items(value["files"]))
+    _validate_layout(files)
+    expanded = _integer(value["expanded_size_bytes"], maximum = _MAX_ARTIFACT_BYTES)
+    if sum(item.size_bytes for item in files) != expanded:
+        _fail()
     return Artifact(
         kind, repository, asset_id, filename, url, redirects,
         _integer(value["size_bytes"], maximum = _MAX_ARTIFACT_BYTES),
         digest, _safe_relative(value["archive_prefix"], empty = True),
-        _text(value["provenance"]),
+        expanded, files, _text(value["provenance"]),
     )
 
 
@@ -246,7 +295,12 @@ def _release(value):
         or len({item.filename.casefold() for item in artifacts}) != len(artifacts)
         or len({(item.repository, item.asset_id) for item in artifacts}) != len(artifacts)
         or sum(item.size_bytes for item in artifacts) > _MAX_RELEASE_BYTES
+        or sum(item.expanded_size_bytes for item in artifacts) > _MAX_RELEASE_BYTES
     ):
+        _fail()
+    _validate_layout(tuple(file for artifact in artifacts for file in artifact.files))
+    if not any(file.path == executable and file.size_bytes > 0
+               for artifact in artifacts if artifact.kind == "primary" for file in artifact.files):
         _fail()
     return Release(
         _slug(value["key"]), source, tag, _integer(value["reviewed_sequence"]),
@@ -293,7 +347,8 @@ def _validate_catalog(catalog):
             seen_sequences.add(sequence_key)
             for artifact in release.artifacts:
                 asset_key = (artifact.repository.casefold(), artifact.asset_id)
-                identity = (artifact.filename, artifact.sha256, artifact.size_bytes)
+                identity = (artifact.filename, artifact.sha256, artifact.size_bytes, artifact.archive_prefix,
+                            artifact.expanded_size_bytes, artifact.files)
                 if seen_assets.setdefault(asset_key, identity) != identity:
                     _fail()
 
@@ -371,5 +426,6 @@ def catalog_options(
                 "platform": release.platform, "architecture": release.architecture,
                 "accelerator": release.accelerator, "status": status, "reason": reason,
                 "download_bytes": sum(item.size_bytes for item in release.artifacts),
+                "expanded_bytes": sum(item.expanded_size_bytes for item in release.artifacts),
             })
     return result
