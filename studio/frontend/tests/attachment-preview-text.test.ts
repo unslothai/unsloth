@@ -1836,6 +1836,13 @@ test("a thumbnail repack restores only image parts the kept elements reference",
   assert.ok(!kept.includes("word/chunk.mht"));
 });
 
+test("a linked-folder text source stays viewable when the name is a relative path", () => {
+  assert.equal(isTextAttachment("Makefile", undefined), true);
+  assert.equal(isTextAttachment("src/Makefile", undefined), true);
+  assert.equal(isTextAttachment("my.folder/README", undefined), true);
+  assert.equal(isTextAttachment("src/notes.txt", undefined), true);
+});
+
 test("the text adapter claims text/plain documents but not real ones", () => {
   const cases: [string, string, boolean][] = [
     ["notes.pdf", "text/plain", true],
