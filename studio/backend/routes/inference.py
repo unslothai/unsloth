@@ -6759,14 +6759,15 @@ _TOOL_CODE_TIP = (
 )
 # Some models say that they cannot make a file, or write plain text into one named .docx.
 _TOOL_FILE_TIP = (
-    "You can create files: when the user asks for a file, write it with the python tool in the "
-    "format they asked for, and the user gets a download link. Word: python-docx, without Markdown "
-    "signs. PDF: write one HTML text per page, then doc = fitz.open(); "
+    "You can create files: when the user asks for a {kinds} file, write it with the python tool, "
+    "and the user gets a download link. Word: python-docx, without Markdown signs. "
+    "PDF: write one HTML text per page, then doc = fitz.open(); "
     "doc.new_page().insert_htmlbox(fitz.Rect(50, 50, 545, 790), html) for each page; doc.save(name)."
 )
 _TOOL_OFFICE_TIP = (
-    "Excel: openpyxl and PowerPoint: python-pptx, after pip install in the terminal tool."
+    " Excel: openpyxl and PowerPoint: python-pptx, after pip install in the terminal tool."
 )
+_ACTIVE_SIZE = re.compile(r"[-_/]a\d+(?:\.\d+)?b\b", re.IGNORECASE)
 # Small models claim to be sandboxed from priors, so state the local environment outright.
 _LOCAL_CODE_TOOLS = ("python", "terminal", "edit_file")
 
@@ -6988,9 +6989,6 @@ def _build_tool_action_nudge(
     has_artifact = "render_html" in tool_names
     has_research = "deep_research" in tool_names
     has_skills = bool({"read_skill", "create_skill"} & tool_names)
-    file_tips = [_TOOL_FILE_TIP] if "python" in tool_names else []
-    if file_tips and "terminal" in tool_names:
-        file_tips.append(_TOOL_OFFICE_TIP)
     memory_tip = _TOOL_MEMORY_TIP if "update_memory" in tool_names and not brief else ""
     ask_tip = _TOOL_ASK_USER_TIP if "ask_user" in tool_names else ""
     if "update_memory" in tool_names and any(
@@ -7005,6 +7003,16 @@ def _build_tool_action_nudge(
     model_size_b = _extract_model_size_b(model_name)
     # Small models get the shorter web tip and the smaller skill catalog.
     compact = brief or (model_size_b is not None and model_size_b < 9)
+    # Larger models make files their own way, and better. A mixture of experts is named after its active part.
+    small = bool(model_size_b and model_size_b < 9) and not _ACTIVE_SIZE.search(model_name)
+    file_tip = ""
+    if small and "python" in tool_names:
+        # pip would put its packages between the user's own files.
+        can_install = "terminal" in tool_names and not user_folder
+        kinds = "Word, PDF, Excel or PowerPoint" if can_install else "Word or PDF"
+        file_tip = _TOOL_FILE_TIP.format(kinds = kinds) + (_TOOL_OFFICE_TIP if can_install else "")
+        if has_artifact:
+            file_tip += " HTML or SVG: render_html instead."
     from core.inference.tools import mcp_server_notes
 
     app_notes = mcp_server_notes(tools, compact = compact)
@@ -7024,7 +7032,7 @@ def _build_tool_action_nudge(
         if brief and has_images:
             tips.append(_TOOL_IMAGES_TIP)
         if brief:
-            tips.extend(file_tips)
+            tips.append(file_tip)
         if full_access and has_code:
             tips.append(_full_access_tip(code_tools))
         if folder_tip:
@@ -7052,7 +7060,8 @@ def _build_tool_action_nudge(
         tool_tip_parts.append(_TOOL_IMAGES_TIP)
     if has_code:
         tool_tip_parts.append(_TOOL_CODE_TIP)
-        tool_tip_parts.extend(file_tips)
+        if file_tip:
+            tool_tip_parts.append(file_tip)
         if full_access:
             tool_tip_parts.append(_full_access_tip(code_tools))
         if folder_tip:
