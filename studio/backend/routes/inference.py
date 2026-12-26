@@ -99,6 +99,7 @@ from urllib.parse import quote as _urlquote, unquote as _urlunquote
 from utils.models import extract_model_size_b as _extract_model_size_b
 from utils.models.model_config import _ACTIVE_SIZE_RE
 from utils.models.checkpoints import is_full_finetune_output
+from utils.models.model_config import gguf_source_name
 
 from utils.api_errors import (
     ANTHROPIC_TYPE_BY_STATUS,
@@ -23107,7 +23108,8 @@ async def _load_model_impl(
         # Offline guard skips soft-failed network checks before the worker starts; off-loop, as its DNS/HEAD can take seconds.
 
         def _resolve_config():
-            with _hf_offline_if_unreachable_for(model_identifier), shared_hub_model_info():
+            source = gguf_source_name(model_identifier, request.gguf_variant)
+            with _hf_offline_if_unreachable_for(source), shared_hub_model_info():
                 return ModelConfig.from_identifier(
                     model_id = model_identifier,
                     hf_token = request.hf_token,
@@ -24328,7 +24330,8 @@ async def validate_model(
         keep_commit_listings()
 
         def _resolve_config():
-            with _hf_offline_if_unreachable_for(model_identifier), shared_hub_model_info():
+            source = gguf_source_name(model_identifier, request.gguf_variant)
+            with _hf_offline_if_unreachable_for(source), shared_hub_model_info():
                 return ModelConfig.from_identifier(
                     model_id = model_identifier,
                     hf_token = request.hf_token,
@@ -25207,7 +25210,7 @@ def _cached_estimate_config(
     # No network retry if disk residency is unknown: the route promises no downloads.
     if config is None and _estimate_disk_residency(model_identifier) != _ESTIMATE_DISK_UNKNOWN:
         try:
-            with _hf_offline_if_unreachable_for(model_identifier):
+            with _hf_offline_if_unreachable_for(gguf_source_name(model_identifier, gguf_variant)):
                 config = _resolve()
         except Exception as exc:
             logger.debug("Memory estimate could not resolve %s: %s", model_identifier, exc)
