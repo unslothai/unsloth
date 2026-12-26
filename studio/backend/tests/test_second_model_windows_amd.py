@@ -76,7 +76,7 @@ def _net(
     moe_mib = 0,
 ):
     backend = B.__new__(B)
-    return backend._net_of_windows_amd_others(rows, None, vulkan, moe_mib * MIB)
+    return backend._net_of_windows_amd_others(rows, None, vulkan, moe_gpu_bytes = moe_mib * MIB)
 
 
 def test_strix_halo_counts_two_idle_servers(amd_windows):
