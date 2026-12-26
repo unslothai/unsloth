@@ -1,0 +1,3 @@
+# SGLang 1.0.0 declares pillow<13, but Pillow 12 has critical image decoder flaws and SGLang uses
+# nothing Pillow 13 removed (checked on GPU before locking).
+pillow>=13.0.0

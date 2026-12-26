@@ -2,8 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """Writes <lock>.compat.json after uv pip compile; shared engine skips a locked package when Studio
-already has a version all constraints accept, so its own graph decides, not the pin; TARGETS
-locks priced from index, requirements not read; .in pins excluded."""
+already has a version all constraints accept, so its own graph and security-floors.constraints
+decide, not the pin; TARGETS locks priced from index, requirements not read; .in pins excluded."""
 
 from __future__ import annotations
 
@@ -59,6 +59,13 @@ def locked(lock: Path) -> dict[str, str]:
         if match:
             pins[normalize(match.group(1))] = match.group(2)
     return pins
+
+
+def floors() -> dict[str, str]:
+    """{name: specifier} of security-floors.constraints, the oldest versions without a serious flaw."""
+    lines = (HERE / "security-floors.constraints").read_text(encoding = "utf-8").splitlines()
+    wanted = [Requirement(line) for line in lines if line and not line.startswith("#")]
+    return {normalize(requirement.name): str(requirement.specifier) for requirement in wanted}
 
 
 def release(name: str, version: str) -> dict:
@@ -162,7 +169,10 @@ def build(stem: str) -> dict:
         sizes[name] = wheel_size(files, None, target["python"], target["glibc"])
     markers = environment(target["python"])
     extras: dict[str, set[str]] = {name: {""} for name in pins}
-    requires: dict[str, set[str]] = {}
+    # A floor counts as a requirement: a shared engine must not reuse an older copy of Studio's.
+    requires: dict[str, set[str]] = {
+        name: {floor} for name, floor in floors().items() if name in pins
+    }
     changed = True
     while changed:
         changed = False

@@ -392,6 +392,55 @@ def test_compat_file_matches_its_lock(engine):
     assert "flashinfer-cubin" in install.profile(engine)["omit"]
 
 
+def _security_floors():
+    from packaging.requirements import Requirement
+
+    lines = (install._REQUIREMENTS / "security-floors.constraints").read_text().splitlines()
+    wanted = [Requirement(line) for line in lines if line and not line.startswith("#")]
+    return {requirement.name: requirement.specifier for requirement in wanted}
+
+
+_ENGINE_LOCKS = sorted(
+    path.stem
+    for path in install._REQUIREMENTS.glob("*-linux-*.txt")
+    if not path.name.endswith(".build.txt")
+)
+
+
+@pytest.mark.parametrize("stem", _ENGINE_LOCKS)
+def test_locks_name_no_version_with_a_known_serious_flaw(monkeypatch, stem):
+    monkeypatch.setattr(
+        install, "requirements", lambda engine: install._REQUIREMENTS / f"{stem}.txt"
+    )
+    pins = {name: version for name, (version, _) in install._pins("vllm").items()}
+    floors = _security_floors()
+    assert floors["pillow"].contains("13.0.0") and not floors["pillow"].contains("12.3.0")
+    assert floors["aiohttp"].contains("3.14.4") and not floors["aiohttp"].contains("3.14.3")
+    assert {"pillow", "aiohttp", "starlette", "python-multipart"} <= pins.keys()
+    below = {n: pins[n] for n, floor in floors.items() if n in pins and not floor.contains(pins[n])}
+    assert not below, "recompile with --constraints security-floors.constraints"
+    # The floor also decides whether a shared engine may reuse Studio's copy.
+    compat = json.loads((install._REQUIREMENTS / f"{stem}.compat.json").read_text())["requires"]
+    for name in floors.keys() & pins.keys():
+        assert str(floors[name]) in compat.get(name, ()), "regenerate with engine_compat.py"
+
+
+@_LOCAL_ENGINE_HOST
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+@pytest.mark.parametrize("pillow, reused", [("12.3.0", False), ("13.0.0", True)])
+def test_shared_engine_does_not_reuse_a_pillow_below_the_floor(
+    isolated, monkeypatch, tmp_path, engine, pillow, reused
+):
+    site = tmp_path / "studio-site"
+    fake_dist(site, "pillow", pillow)
+    studio_with_engine_torch(monkeypatch, engine, pillow = pillow)
+    monkeypatch.setattr(install, "_studio_site", lambda: [str(site)])
+    plan = install.install_plan(engine)
+    assert plan["shared"]
+    assert ("pillow" in plan["provided"]) == reused
+    assert ("pillow==13.0.0" in plan["requirements"]) != reused
+
+
 def test_no_lock_downloads_the_cuda12_cutlass_libraries(monkeypatch):
     # Every release needs driver 580 (CUDA 13), so CUTLASS DSL never loads its cu12 flavour.
     for engine, entry in install.PROFILES.items():

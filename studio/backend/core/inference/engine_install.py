@@ -118,6 +118,8 @@ PROFILES = {
                 "version": "1.0.0",
                 "torch": "2.14.1",
                 "lock": "sglang-linux-cu130-torch214",
+                # SGLang 1.0.0 declares pillow<13; the lock overrides it, as Pillow 12 has critical flaws.
+                "overrides": ("pillow",),
                 "omit": (
                     "outlines",
                     "outlines-core",
