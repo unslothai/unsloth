@@ -414,6 +414,15 @@ def test_another_rank_can_turn_packing_off(failed, mixes, monkeypatch, capsys):
     assert ("failed on another rank" in capsys.readouterr().out) is failed
 
 
+def test_a_failed_check_still_stops_the_prefix_grouper_with_packing_off(monkeypatch, capsys):
+    monkeypatch.setenv("UNSLOTH_GRPO_SEQ_PACKING", "0")
+    model = _tiny("llama")
+    monkeypatch.setattr(model, "forward", lambda **kwargs: 1 / 0)
+    _namespace()[HELPER](_trainer(), model)
+    assert [model.__dict__.get(flag) for flag in FLAGS] == [False, False, True]
+    assert "GRPO" not in capsys.readouterr().out
+
+
 def test_a_blocked_model_votes_too(monkeypatch):
     # The other ranks wait in the same all-reduce, whichever way this rank came to its answer.
     from unsloth import _packed_rows

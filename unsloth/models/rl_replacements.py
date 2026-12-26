@@ -2771,42 +2771,45 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
             wrapped and all(getattr(m, "_unsloth_varlen_wrapped", False) for m, _ in mixers)
         ):
             blocker = "missing_mixer_boundaries"
+        if blocker is None:
+            if packing_on:
+                # Probe with the mask packed forwards use (OPT / AFMoE / XGLM / BioGPT need the position_ids hook).
+                try:
+                    from unsloth.utils.packing import _install_packed_mask_position_ids
+                    _install_packed_mask_position_ids(unwrapped)
+                except Exception:
+                    pass
+            # Compiling these 16 tokens took up to 35 s; a hybrid mixer must show that its compiled code keeps documents apart.
+            with contextlib.nullcontext() if mixers else uncompiled():
+                leaks = _unsloth_grpo_packing_leaks(self, unwrapped)
+            error = unwrapped.__dict__.pop("_unsloth_packing_check_error", None)
+        mixes = (
+            blocker is not None
+            or leaks is True
+            or bool(mixers)
+            and not (leaks is False and all(_hybrid_varlen_dispatched(m) for m, _ in mixers))
+        )
     except Exception as e:
         error = e
+        mixes = blocker is not None or leaks is True or bool(mixers)
     unwrapped._unsloth_packing_boundary_checked = True
-    if blocker is None and error is None:
-        if packing_on:
-            # Probe with the mask packed forwards use (OPT / AFMoE / XGLM / BioGPT need the position_ids hook).
-            try:
-                from unsloth.utils.packing import _install_packed_mask_position_ids
-                _install_packed_mask_position_ids(unwrapped)
-            except Exception:
-                pass
-        # Compiling these 16 tokens took up to 35 s; a hybrid mixer must show that its compiled code keeps documents apart.
-        with contextlib.nullcontext() if mixers else uncompiled():
-            leaks = _unsloth_grpo_packing_leaks(self, unwrapped)
-        error = unwrapped.__dict__.pop("_unsloth_packing_check_error", None)
-    mixes = (
-        blocker is not None
-        or leaks is True
-        or bool(mixers)
-        and not (leaks is False and all(_hybrid_varlen_dispatched(m) for m, _ in mixers))
-    )
     from unsloth._packed_rows import _check_failed, _on_any_rank, _unchecked_packed_rows
 
     # Every rank gets here, whatever its own check said: a vote that one rank skips would hang the others.
     failed, mixes = _on_any_rank(error is not None, mixes)
     reason = None
-    if failed and packing_on:
-        why = (
+    if failed:
+        reason = (
             "the check for mixed rows failed on another rank"
             if error is None
             else _check_failed(error)
         )
-        reason = _unchecked_packed_rows(unwrapped, why)
-        if reason is not None:
-            name = type(unwrapped).__name__
-            print(f"Unsloth: GRPO does not pack rows for {name}: {reason}.", flush = True)
+        if packing_on:
+            if not mixes:
+                reason = _unchecked_packed_rows(unwrapped, reason)
+            if reason is not None:
+                name = type(unwrapped).__name__
+                print(f"Unsloth: GRPO does not pack rows for {name}: {reason}.", flush = True)
     if not mixes and reason is None:
         _unsloth_grpo_enable_packed_varlen(self, unwrapped)
         return

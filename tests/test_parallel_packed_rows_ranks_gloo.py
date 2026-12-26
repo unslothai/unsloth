@@ -96,3 +96,37 @@ def _grpo_worker(rank, port, fails, listed, queue):
 )
 def test_grpo_packs_on_all_ranks_or_on_none(fails, listed, packs):
     assert _run_ranks(_grpo_worker, fails, listed) == [(0, packs), (1, packs)]
+
+
+def _rloo_worker(rank, port, images, listed, queue):
+    from test_grpo_packing_leak_probe import FLAGS, _tiny, _trainer
+    from unsloth.models._fused_rl_logprobs import rloo_fused_logps
+
+    torch.set_num_threads(1)
+    dist.init_process_group(
+        "gloo", init_method = f"tcp://127.0.0.1:{port}", rank = rank, world_size = len(images)
+    )
+    try:
+        packed_rows._measured_to_keep_rows_apart = lambda model: listed
+        model = _tiny("llama")
+        if not images[rank]:
+            model.forward = lambda **kwargs: 1 / 0
+        trainer = _trainer()
+        trainer.temperature = 1.0
+        ids = torch.arange(1, 17).view(2, 8)
+        vision = {"pixel_values": torch.ones(2, 3), "num_images": [1, 1]} if images[rank] else {}
+        traits = {"aux": False, "row_mask": False}
+        try:
+            with torch.no_grad():
+                rloo_fused_logps(
+                    trainer, traits, model, ids, torch.ones_like(ids), 4, 1, False, (), vision
+                )
+        except ZeroDivisionError:
+            pass  # the text rank's scoring forward fails like its check did
+        queue.put((rank, model.__dict__.get(FLAGS[1])))
+    finally:
+        dist.destroy_process_group()
+
+
+def test_rloo_votes_on_a_rank_whose_batch_has_images():
+    assert _run_ranks(_rloo_worker, (True, False), False) == [(0, False), (1, False)]
