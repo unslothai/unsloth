@@ -2185,7 +2185,14 @@ def test_load_forwards_loras_for_the_loaded_family(client, monkeypatch, tmp_path
 
 @pytest.mark.parametrize("on_card", [True, False])
 def test_an_h3_gguf_beside_cpu_torch_claims_the_card_it_renders_on(client, monkeypatch, on_card):
+    import types
+
+    import core.inference.diffusion_device as devmod
+
     _real_family_validation(monkeypatch, "minimax-h3")
+    cpu = types.SimpleNamespace(device = "cpu", backend = "cpu")
+    for module in (devmod, video_module):
+        monkeypatch.setattr(module, "resolve_diffusion_device_target", lambda **_k: cpu)
     monkeypatch.setattr(
         video_module, "h3_gguf_takes_vulkan_card", lambda *_a, **_k: on_card, raising = False
     )
