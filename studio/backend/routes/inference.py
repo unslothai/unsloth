@@ -15853,6 +15853,8 @@ def _effective_load_in_4bit(config: ModelConfig, requested: bool) -> bool:
 
 
 def _lora_base_precision(config: ModelConfig, requested_4bit: bool) -> Optional[str]:
+    if not requested_4bit or not getattr(config, "is_lora", False):
+        return None
     from core.training.low_precision import base_precision_for_chat
     return base_precision_for_chat(config, requested_4bit)
 

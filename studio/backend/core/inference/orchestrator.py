@@ -2464,7 +2464,7 @@ class InferenceOrchestrator:
                 sub_config["anonymous_hf_access"] = True
             if audio_codec_path is not None:
                 sub_config["audio_codec_path"] = audio_codec_path
-            if lora_base_precision is None:
+            if lora_base_precision is None and getattr(config, "is_lora", False):
                 # `unsloth chat` calls this without the route, with the user's own 4-bit switch.
                 from core.training.low_precision import base_precision_for_chat
                 lora_base_precision = base_precision_for_chat(config, load_in_4bit)
