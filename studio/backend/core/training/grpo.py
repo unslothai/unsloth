@@ -158,7 +158,7 @@ def _last_line(text: str) -> Optional[str]:
     return lines[-1] if lines else None
 
 
-_NUMBER = _re.compile(r"-?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?")
+_NUMBER = _re.compile(r"-?(?:\d[\d,]*(?:\.(?:\d+|(?=[eE][-+]?\d)))?|\.\d+)(?:[eE][-+]?\d+)?")
 # "-$5" is negative unless it joins two numbers ("$3-$5"); a spaced "- $5" is a bullet or subtraction.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
 _LATEX_GROUP_COMMA = _re.compile(r"(?<=\d)(?:,\\!|\{,\})(?=\d{3}(?!\d))")
@@ -205,17 +205,23 @@ def _normalize_text(value: str, case_sensitive: bool) -> str:
     return value if case_sensitive else value.casefold()
 
 
-# A fraction is one number: grade it by its value, not by its denominator.
+# A fraction is one number: grade it by its value, not its denominator.
 _INTEGER = r"[+-]?(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)"
-_FRACTION = _re.compile(
-    rf"(?<![\w.,])({_INTEGER})\s*/\s*({_INTEGER})"
-    rf"|([+-]?)\\[dt]?frac\s*\{{\s*({_INTEGER})\s*\}}\s*\{{\s*({_INTEGER})\s*\}}"
+_FRAC_SHORTHAND = _re.compile(
+    rf"(\\[dt]?frac)\s*(?:\{{\s*({_INTEGER})\s*\}}|(\d))"
+    rf"\s*(?:\{{\s*({_INTEGER})\s*\}}|(\d)(?![.,]?\d))"
 )
 _TEX_SPACE = r"(?:\s|~|\\[,:;! ])*"
 # A number may touch these: \approx3 \times 10^8.
 _TEX_RELATION = _re.compile(
     r"\\(?:approx|sim|simeq|cong|equiv|propto|asymp|pm|mp|ll|gg|neq?|[gl]eq?(?:slant)?"
     r"|gtrsim|lesssim|to|Rightarrow|implies|q?quad)(?![A-Za-z])"
+)
+_FRACTION = _re.compile(
+    rf"(?:(?:(?<![\w.,/^+-])|{_TEX_RELATION.pattern})(?P<whole>{_INTEGER})"
+    r"(?:[^\S\r\n]|~|\\[,:;! ])*)?"
+    rf"(?:(?:(?<![\w.,])|(?<=\\,))({_INTEGER})\s*/\s*({_INTEGER})"
+    rf"|([+-]?)\\[dt]?frac\s*\{{\s*({_INTEGER})\s*\}}\s*\{{\s*({_INTEGER})\s*\}})"
 )
 _POWER_OF_TEN = _re.compile(
     r"(?:(?<![\w.,/^+-])|(?<=\\[,:;!])(?<![\w)}\]]\\[,:;!]))"
@@ -224,61 +230,110 @@ _POWER_OF_TEN = _re.compile(
     r"(?:10|(?<!\})\{\s*10\s*\})(?:\s*\^\s*|\*\*(?=[+\d-])|\s\*\*\s)"
     r"(?:\{\s*(?P<braced>[+-]?\d+)\s*\}|(?P<bare>[+-]?\d+))"
 )
-# A sign after a line break, an option label "(C)" or "\text{is }" belongs to the number, not to arithmetic.
-_INSIDE_EXPRESSION = _re.compile(
-    r"(?:(?:\d|(?<!(?<!\w)\([A-Za-z])\)|(?<![A-Za-z:]{2}\s)(?<!(?<!\w)\([A-Z]\))\})"
-    r"(?:[^\S\n]*[-+*xX]|\*\*(?=[({+-]|\Z)|[^\S\n]+\*\*[^\S\n])"
-    r"|[/^×·⋅÷]|\\(?:times|cdot|div)\}?|\\[cdt]?frac|\}\s*\{|\{,\}"
-    r"|(?<![A-Za-z])(?:log|ln|lg|sqrt)(?:_(?:\w+|\{\w+\})|\[\w+\])?)"
-    rf"{_TEX_SPACE}(?:(?:\\left)?[({{]{_TEX_SPACE})*[+-]?$"
-)
 
 
-def _power_of_ten_value(match) -> Optional[float]:
-    exponent = match["braced"] or match["bare"]
-    mantissa = match["mantissa"] or f"{match['sign']}1"
-    fraction = _FRACTION.fullmatch(mantissa)
+def _expression_pattern(*, mixed = False):
+    opening = r"(?:[({\[|]|\\(?:\{|lbrack|lbrace|l?[vV]ert))" if mixed else r"[({]"
+    closing = r"|(?<!(?<!\w)\[[A-Za-z])\]|(?<=\S)\||\\(?:rbrack|rbrace|r?[vV]ert)" if mixed else ""
+    negated_group = rf"|-(?={_TEX_SPACE}(?:\\left)?{opening})" if mixed else ""
+    radicals = "√∛∜" if mixed else ""
+    index = r"\s*(?:_\s*(?:\w+|\{[^{}]+\})|\[[^\[\]]+\])" if mixed else r"_(?:\w+|\{\w+\})|\[\w+\]"
+    # A sign after a line break, an option label "(C)" or "\text{is }" belongs to the number.
+    return _re.compile(
+        r"(?:(?:\d|(?<!(?<!\w)\([A-Za-z])\)|(?<![A-Za-z:]{2}\s)(?<!(?<!\w)\([A-Z]\))\}"
+        rf"{closing})"
+        r"(?:[^\S\n]*[-+*xX]|\*\*(?=[({+-]|\Z)|[^\S\n]+\*\*[^\S\n])"
+        rf"|[/^×·⋅÷{radicals}]{negated_group}"
+        r"|\\(?:times|cdot|div)\}?|\\[cdt]?frac|\}\s*\{|\{,\}"
+        rf"|(?<![A-Za-z])(?:log|ln|lg|sqrt)(?:{index})?)"
+        rf"{_TEX_SPACE}(?:(?:\\left)?{opening}{_TEX_SPACE})*[+-]?$"
+    )
+
+
+_INSIDE_EXPRESSION = _expression_pattern()
+_MIXED_EXPRESSION = _expression_pattern(mixed = True)
+
+
+def _inside_expression(
+    text: str,
+    start: int,
+    pattern = _INSIDE_EXPRESSION,
+) -> bool:
+    digits = start + (text[start] in "+-")
+    return pattern.search(text, 0, digits) is not None
+
+
+def _fraction_value(match) -> tuple[int, Optional[Fraction]]:
+    whole, top, bottom, sign, latex_top, latex_bottom = match.groups()
+    start = match.start(2 if top is not None else 4)
+    top, bottom = top or latex_top, bottom or latex_bottom
     try:
-        if fraction is None:
-            return float(f"{mantissa.replace(',', '')}e{exponent}")
-        top, bottom, sign, latex_top, latex_bottom = fraction.groups()
-        value = Fraction(
-            *(int(part.replace(",", "")) for part in (top or latex_top, bottom or latex_bottom))
-        )
+        value = Fraction(int(top.replace(",", "")), int(bottom.replace(",", "")))
+    except (ValueError, ZeroDivisionError):
+        return start, None
+    if (
+        whole
+        and not sign
+        and top[0] not in "+-"
+        and bottom[0] not in "+-"
+        and 0 < value < 1
+        and not _inside_expression(match.string, match.start("whole"), _MIXED_EXPRESSION)
+    ):
+        value += abs(int(whole.replace(",", "")))
+        start, sign = match.start("whole"), whole[0]
+    return start, -value if sign == "-" else value
+
+
+def _power_of_ten_value(match) -> tuple[int, Optional[float]]:
+    start = match.start()
+    exponent = match["braced"] or match["bare"]
+    fraction = match["mantissa"] and _FRACTION.fullmatch(match.string, *match.span("mantissa"))
+    try:
+        if not fraction:
+            mantissa = match["mantissa"] or f"{match['sign']}1"
+            return start, float(f"{mantissa.replace(',', '')}e{exponent}")
+        start, value = _fraction_value(fraction)
+        if value is None:
+            return start, None
         power = int(exponent)
         # int() reads at most 4300 digits, so |power| > 5000 is out of float range for any mantissa.
         if abs(power) > 5000:
-            return 0.0 if power < 0 or not value else None
-        return float((-value if sign == "-" else value) * Fraction(10) ** power)
-    except (ValueError, OverflowError, ZeroDivisionError):
-        return None
+            return start, 0.0 if power < 0 or not value else None
+        return start, float(value * Fraction(10) ** power)
+    except (ValueError, OverflowError):
+        return start, None
 
 
-def _trailing_power_of_ten(text: str):
-    """The match whose exponent is the last number, else None."""
+def _plain_math(text: str) -> str:
     text = _LATEX_GROUP_COMMA.sub(",", text.replace("\N{MINUS SIGN}", "-"))
+    return _FRAC_SHORTHAND.sub(
+        lambda frac: f"{frac[1]}{{{frac[2] or frac[3]}}}{{{frac[4] or frac[5]}}}", text
+    )
+
+
+def _trailing_power_of_ten(text: str) -> Optional[tuple[int, Optional[float]]]:
+    text = _plain_math(text)
     text = _TEX_RELATION.sub(lambda relation: "=" * len(relation.group()), text)
     number_end = None
     for last in _NUMBER.finditer(text):
         number_end = last.start() + len(last.group().rstrip(","))
     for match in _POWER_OF_TEN.finditer(text):
         if match.end("braced" if match["braced"] else "bare") == number_end:
-            digits = match.start() + (match.group()[0] in "+-")
-            return None if _INSIDE_EXPRESSION.search(text[:digits]) else match
+            start, value = _power_of_ten_value(match)
+            if start != match.start() and not _POWER_OF_TEN.match(text, start):
+                return None
+            return None if _inside_expression(text, start) else (start, value)
     return None
 
 
 def _trailing_fraction(text: str, number_end: int) -> Optional[tuple[int, Optional[float]]]:
     for match in _FRACTION.finditer(text):
-        top, bottom, sign, latex_top, latex_bottom = match.groups()
-        if match.end(2 if top is not None else 5) != number_end:
+        if match.end(match.lastindex) != number_end:
             continue
-        if top is None:
-            top, bottom = latex_top, latex_bottom
         try:
-            value = int(top.replace(",", "")) / int(bottom.replace(",", ""))
-            return match.start(), -value if sign == "-" else value
-        except (ValueError, OverflowError, ZeroDivisionError):
+            start, value = _fraction_value(match)
+            return start, None if value is None else float(value)
+        except (ValueError, OverflowError):
             return match.start(), None
     return None
 
@@ -367,7 +422,7 @@ def parse_number(value: Any) -> Optional[float]:
         return None
     if isinstance(text, (int, float)):
         return float(text) if math.isfinite(float(text)) else None
-    text = _LATEX_GROUP_COMMA.sub(",", text.replace("\N{MINUS SIGN}", "-"))
+    text = _plain_math(text)
     last = None
     for last in _NUMBER.finditer(text):
         pass
@@ -377,7 +432,7 @@ def parse_number(value: Any) -> Optional[float]:
     if "^" in text or "**" in text:
         power = _trailing_power_of_ten(text)
         if power is not None:
-            start, number = power.start(), _power_of_ten_value(power)
+            start, number = power
             if number is None:
                 return None
     # Only a number right after "/" or "{" can be a denominator; skip the scan for the rest.
@@ -431,6 +486,14 @@ def _exact_match(spec: dict) -> Callable:
     return reward
 
 
+def _uses_scientific_notation(text: str) -> bool:
+    """Only the number being graded counts, not earlier steps in the solution."""
+    last = _last_number_text(text.replace("\N{MINUS SIGN}", "-"))
+    if last and "e" in last.lower():
+        return True
+    return ("^" in text or "**" in text) and _trailing_power_of_ten(text) is not None
+
+
 def _numeric_match(spec: dict) -> Callable:
     mode = spec.get("extract") or "auto"
     tolerance = float(spec.get("tolerance", DEFAULT_TOLERANCE) or 0.0)
@@ -453,7 +516,7 @@ def _numeric_match(spec: dict) -> Callable:
             limit = tolerance
             # Absolute, the default would accept 0 for 1.6 \times 10^{-19}; a wider tolerance stays absolute.
             if 0 < abs(want) <= tolerance <= DEFAULT_TOLERANCE and (
-                _trailing_power_of_ten(reference) or _trailing_power_of_ten(text)
+                _uses_scientific_notation(reference) or _uses_scientific_notation(text)
             ):
                 limit = tolerance * abs(want)
             scores.append(1.0 if abs(got - want) <= limit else 0.0)
@@ -808,7 +871,7 @@ class _Row:
 
 
 def map_rows(dataset, rows_of, features: dict, empty: type, desc: str):
-    """Examples that raise `empty` are left out; the schema is fixed because a batch can come out with no rows."""
+    """Examples that raise `empty` are left out; the schema is fixed because a batch can yield no rows."""
     from datasets import Features
 
     columns = list(dataset.column_names)
@@ -1297,7 +1360,7 @@ def merged_rl_metrics(logs: Optional[dict]) -> Optional[dict]:
     return out or None
 
 
-# Each evaluation generates num_generations completions for every eval prompt, so the prompts are capped.
+# Each evaluation generates num_generations completions for every eval prompt, so prompts are capped.
 GRPO_EVAL_MAX_PROMPTS = 64
 
 

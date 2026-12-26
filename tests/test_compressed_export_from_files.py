@@ -123,6 +123,11 @@ def test_stacks_with_turned_matrices(tmp_path, kind, turned, outer, inner):
     assert shards._add_experts(_experts(kind, 3), files) == []
     got = _read_all(files)
     assert len(got) == 9
+    try:
+        for name, matrix in got.items():
+            assert torch.equal(files.read(name, max_rows = 2), matrix[:2])
+    finally:
+        files.close()
     for i in range(3):
         for name, want in (("gate_proj", gate[i]), ("up_proj", up[i]), ("down_proj", down[i])):
             assert torch.equal(got[f"{key}.{i}.{name}.weight"], want)
@@ -584,6 +589,37 @@ def test_a_failed_export_leaves_no_files_and_loads_the_model(tmp_path, monkeypat
     with safe_open(tmp_path / "o" / "model.safetensors", "pt") as file:
         assert file.metadata() == {"format": "pt"}
     assert got and config["quantization_config"]["format"] == "float-quantized"
+
+
+@pytest.mark.parametrize("size", [32, 128])
+def test_int4_export_restores_the_original_groups(tmp_path, monkeypatch, capsys, size):
+    _llm_compressor()
+    folder = tmp_path / "m"
+    _tiny(
+        folder, "qwen3", hidden_size = 128, head_dim = 64, intermediate_size = 192 if size == 32 else 256
+    )
+    path = folder / "model.safetensors"
+    weights = load_file(path)
+    scales = {}
+    for name, weight in weights.items():
+        if not name.endswith("_proj.weight"):
+            continue
+        groups = weight.float().reshape(len(weight), -1, size)
+        scale = (groups.abs().amax(-1) / 7.5).bfloat16()
+        scales[name + "_scale"] = scale
+        codes = (groups / scale[..., None]).round().clamp(-8, 7)
+        weights[name] = (codes * scale[..., None]).reshape_as(weight).bfloat16()
+    save_file(weights, path, metadata = {"format": "pt"})
+    streamed, config = _run(monkeypatch, folder, tmp_path / "files", "W4A16")
+    assert "one at a time from the files" in capsys.readouterr().out
+    loaded, other = _run(monkeypatch, folder, tmp_path / "loaded", "W4A16", from_files = False)
+    _same(streamed, loaded)
+    assert config["quantization_config"] == other["quantization_config"]
+    groups = config["quantization_config"]["config_groups"]
+    assert next(iter(groups.values()))["weights"]["group_size"] == size
+    assert len(scales) == 14
+    for name, expected in scales.items():
+        assert torch.equal(streamed[name], expected), name
 
 
 def test_an_odd_width_does_not_stop_a_block_format(tmp_path, monkeypatch):

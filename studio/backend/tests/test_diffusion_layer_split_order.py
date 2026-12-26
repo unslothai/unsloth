@@ -174,8 +174,8 @@ def test_split_loads_bind_speed_records_after_placement():
 
     image = inspect.getsource(D.DiffusionBackend)
     video = inspect.getsource(V.VideoBackend)
-    for src in (image, video):
-        assert "split_expected = _layer_split_expected(" in src
+    for src, ask in ((image, "_cut_expected("), (video, "_layer_split_expected(")):
+        assert f"split_expected = {ask}" in src
         assert "offload_active = speed_offload" in src
         assert "_restore_step_cache_after_layer_split(" in src
         assert "engage_pinned_denoisers(" in src
@@ -232,9 +232,11 @@ def test_both_backends_force_compile_through_the_one_quant_rule():
     import inspect
 
     from core.inference import video as V
-    for src in (inspect.getsource(D.DiffusionBackend), inspect.getsource(V.VideoBackend)):
+    for backend, ask in (
+        (D.DiffusionBackend, "_cut_expected("),
+        (V.VideoBackend, "_layer_split_expected("),
+    ):
+        src = inspect.getsource(backend)
         assert "quant_forces_compile = " in src and "_native_quant_needs_compile(" in src
         assert "if quant_forces_compile and effective_speed == SPEED_OFF:" in src
-        assert src.index("split_expected = _layer_split_expected(") < src.index(
-            "quant_forces_compile = "
-        )
+        assert src.index(f"split_expected = {ask}") < src.index("quant_forces_compile = ")

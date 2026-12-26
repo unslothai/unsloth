@@ -791,7 +791,7 @@ def tiled_decode(
             raise
         failed = True
     if failed and oom_free_first(vae, z):
-        # The OOM retry freed the card: try the same tiles again before the floor tile.
+        # The OOM retry freed the card: retry the same tiles before the floor tile.
         failed = False
         clear_partial_decode(vae, z)  # the failed attempt's causal state goes before any retry
         try:

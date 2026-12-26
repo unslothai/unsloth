@@ -877,6 +877,8 @@ class TestEveryDeviceUncoveredDownstream:
         assert cmd[cmd.index("--fit") + 1] == "on"
         assert _visibility(env) == {}
 
+    # Counts the questions of one plan.
+    @pytest.mark.usefixtures("one_plan_per_load")
     def test_cuda_host_with_no_gpu_does_not_reprobe(self, tmp_path, monkeypatch, probe_env):
         _apply_os(monkeypatch, "linux", is_rocm = False)
         torch = _fake_torch([], vendor = "nvidia")
@@ -1524,6 +1526,8 @@ class TestGatedNarrowingRechecksTheApuRamGuard:
 
         return _shortfall
 
+    # Counts the questions of one plan.
+    @pytest.mark.usefixtures("one_plan_per_load")
     def test_a_discrete_survivor_waives_the_refusal(self, tmp_path, monkeypatch, probe_env):
         torch = self._apu_and_dgpu(monkeypatch)
         calls: list = []
@@ -1544,6 +1548,8 @@ class TestGatedNarrowingRechecksTheApuRamGuard:
         _cmd, env = launches[0]
         assert _visibility(env) == {"ROCR_VISIBLE_DEVICES": "0", "CUDA_VISIBLE_DEVICES": "0"}
 
+    # Counts the questions of one plan.
+    @pytest.mark.usefixtures("one_plan_per_load")
     def test_a_surviving_apu_still_warns(self, tmp_path, monkeypatch, probe_env):
         torch = self._apu_and_dgpu(monkeypatch)
         calls: list = []

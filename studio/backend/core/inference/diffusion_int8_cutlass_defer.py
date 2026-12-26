@@ -42,7 +42,7 @@ _PRICE_FLOOR = 0.005
 _FIRST_WAIT_MAX_S = 60.0
 _IDLE_S = 2.0
 _IDLE_MAX_S = 600.0
-# 0 = never drain into a back-to-back render, which would stall that render.
+# 0 = never drain into a back-to-back render, which would stall it.
 _MAX_RENDERS = 0
 _PER_RENDER = 1
 # how long a render waits for a resumable quota unit before that unit stops
@@ -572,7 +572,7 @@ def _check_end(
     tri, cut_ = _CHECK["t"].get(key) or [], _CHECK["c"][key]
     if len(tri) < _CHECK_RENDERS or len(cut_) < _CHECK_RENDERS:
         return None
-    # the faster render of each side: what slows one render (a compile, a stalled host) is not the kernel
+    # each side's faster render: what slows one render (a compile, a stalled host) is not the kernel
     t_s, c_s = min(tri), min(cut_)
     fns = _CHECK["fn"]
     _check_clear()
@@ -723,7 +723,7 @@ def render_begin(cancel: Any = None, key: Any = None) -> bool:
         paced = _paced_job() if job is None and not _STATE["active"] else None
         _STATE["waiting"] += 1
         if paced is not None:
-            # Wait for one whole unit: a unit cut at a budget starts over and may never end.
+            # Wait for one whole unit: one cut at a budget starts over and may never end.
             target = paced.finished + 1
             budget = entered + _FIRST_WAIT_MAX_S
             priced_wait = _paid(paced)
@@ -1086,7 +1086,7 @@ class _SliceStop:
 
 
 def unit_stop() -> Any:
-    """None for units a render waits for: a stop adds syncs to the timings."""
+    """None for units a render waits for: a stop adds syncs to timings."""
     job = _STATE["job"]
     if race_idle() and _STATE["trickle"] and not _STATE["drain"]:
         return _SliceStop() if job is not None and job.resumable else None
@@ -1101,7 +1101,7 @@ def rendering() -> bool:
 
 
 def huge_unit_should_yield() -> bool:
-    """Paced 16384-row units run to the end: cut, they start over and never finish."""
+    """Paced 16384-row units run to the end: cut, they restart and never finish."""
     job = _STATE["job"]
     if job is not None and job.pace_after and job.drain and not job.cancelled:
         return False
@@ -1283,7 +1283,7 @@ def _worker() -> None:
                         job.gave_way = 0
                         job.finished += 1
                         if job.priced.pop(unit, None) and _STATE["waiting"]:
-                            # Charged before the next unit is picked on the same credit.
+                            # Charge before picking the next unit on the same credit.
                             job.credit -= took
                             job.charged = True
                 if not job.cancelled:
