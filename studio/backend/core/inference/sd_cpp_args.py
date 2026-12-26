@@ -784,8 +784,6 @@ GRAPH_CUT_AUTO_FLAGS: tuple[str, ...] = GRAPH_CUT_VRAM_FLAGS + GRAPH_CUT_STREAM_
 # The committed -1 is a placeholder that server signatures compare on; a GiB budget replaces it at launch.
 GRAPH_CUT_BUDGET_RESERVE_BYTES = 2 << 30
 GRAPH_CUT_MIN_BUDGET_BYTES = 1 << 30
-# What an image render holds beyond --max-vram (CUDA context, cuBLAS): 300-530 MiB on an RTX 3090.
-LOWERED_BUDGET_OVERHEAD_BYTES = 768 << 20
 GRAPH_CUT_RETRY_SCALE = 0.75
 GRAPH_CUT_EXPLICIT_BUDGET_ENV = "UNSLOTH_SD_CPP_EXPLICIT_VRAM_BUDGET"
 
@@ -814,16 +812,6 @@ def graph_cut_budget_gib(
     if budget < GRAPH_CUT_MIN_BUDGET_BYTES:
         return None
     return int(budget / float(1 << 30) * 100) / 100.0
-
-
-def lowered_vram_budget_gib(free_bytes: int, total_bytes: int, fraction: float) -> float:
-    """``--max-vram`` GiB that leaves a lowered VRAM Budget's share of the card free, and never less than an auto cap
-    does. A budget with too little left gets the 1 GiB minimum, never no cap."""
-    reserve = int(total_bytes * (1.0 - fraction)) + LOWERED_BUDGET_OVERHEAD_BYTES
-    budget = graph_cut_budget_gib(
-        free_bytes, reserve_bytes = max(reserve, GRAPH_CUT_BUDGET_RESERVE_BYTES)
-    )
-    return GRAPH_CUT_MIN_BUDGET_BYTES / float(1 << 30) if budget is None else budget
 
 
 def _format_gib(value: float) -> str:
@@ -959,6 +947,13 @@ _ALLOCATION_FAILURE_MARKERS: tuple[str, ...] = (
 IMAGE_VRAM_RETRY_SCALE = 0.5
 
 
+# The Images page shows this text as is; it must match no failure marker.
+LOW_VRAM_BUDGET_HINT = (
+    "The VRAM Budget setting leaves this render too little memory. Raise the VRAM Budget and load the model again, "
+    "or lower the resolution."
+)
+
+
 def is_vram_refusal_text(text: Optional[str]) -> bool:
     lines = str(text or "").lower().splitlines()
     if not any(marker in line for line in lines for marker in _SEGMENT_REFUSAL_MARKERS):
@@ -976,14 +971,20 @@ def is_vram_refusal_text(text: Optional[str]) -> bool:
 def image_vram_retry_budget(
     planned_free_mib: Optional[Mapping[str, int]],
     render_devices: Iterable[str] = (),
-    cap_gib: Optional[float] = None,
+    cap: Optional[str] = None,
 ) -> Optional[str]:
+    """``cap``: the load's own ``--max-vram``, which the retry never exceeds."""
+    limit = explicit_max_vram_gib(["--max-vram", cap]) if cap else None
     planned = dict(planned_free_mib or {})
     budgets: dict[str, float] = {}
     for name, mib in planned.items():
         gib = graph_cut_budget_gib(int(mib) << 20, reserve_bytes = 0, scale = IMAGE_VRAM_RETRY_SCALE)
         if gib is not None:
-            budgets[name] = gib if cap_gib is None else min(gib, cap_gib)
+            if isinstance(limit, dict):
+                gib = min(gib, limit.get(name, min(limit.values())))
+            elif limit is not None:
+                gib = min(gib, limit)
+            budgets[name] = gib
     if not budgets:
         return None
     known = {name.lower() for name in budgets}
