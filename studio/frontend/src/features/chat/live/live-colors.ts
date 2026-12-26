@@ -112,7 +112,7 @@ function readLiveColors(): LiveColors {
       (root.classList.contains("webkit-cpu-paint") ||
         root.classList.contains("webkit-no-compositing") ||
         softwareCompositing() ||
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches),
+        (!root.classList.contains("force-motion") && window.matchMedia("(prefers-reduced-motion: reduce)").matches)),
   };
 }
 

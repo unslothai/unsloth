@@ -48,6 +48,7 @@ export interface LivePageOptions {
 export interface PageFont {
   family: string;
   face: string;
+  size?: number;
 }
 
 export interface MissingLibrary {
@@ -181,6 +182,7 @@ export function findImports(code: string): { names: string[]; calls: number[] } 
 
 const FONT = 'system-ui,-apple-system,"Segoe UI",sans-serif';
 const mix = (color: string, share: number, base = "transparent") => `color-mix(in srgb,${color} ${share}%,${base})`;
+const words = (name: string) => mix(`var(--${name})`, 75, "var(--ink)");
 const RING = "box-shadow:inset 0 0 0 1px var(--live-edge)";
 const FIELDS = "input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=image],[type=button],[type=submit],[type=reset])";
 const BASE_STYLES = [
@@ -188,14 +190,15 @@ const BASE_STYLES = [
     "--bg:var(--surface);--background:var(--surface);--card:var(--surface);--border:var(--live-edge);" +
     "--text:var(--ink);--fg:var(--ink);--foreground:var(--ink);--primary:var(--accent)}",
   `body{box-sizing:border-box;margin:0 3px;color:var(--ink);accent-color:${mix("var(--accent)", 92, "#000")};` +
-    `font:15px/1.6 var(--live-font,${FONT});-webkit-font-smoothing:antialiased;overflow-wrap:break-word}`,
+    `font:var(--live-size,15px)/1.6 var(--live-font,${FONT});-webkit-font-smoothing:antialiased;overflow-wrap:break-word}`,
   "body>svg,canvas{display:block;max-width:100%}canvas{border-radius:12px}",
   "svg:not([fill]){fill:currentColor}",
   "h1,h2,h3,h4,h5,h6{margin:1.2em 0 .5em;font-weight:600;line-height:1.3;letter-spacing:-.01em;text-wrap:balance}",
   "h1{font-size:1.35em}h2{font-size:1.15em}h3,h4,h5,h6{font-size:1em}",
   "p,ul,ol,table,figure{margin:.75em 0}p,li,figcaption{text-wrap:pretty}",
   "body>:first-child{margin-top:0}body>:last-child{margin-bottom:0}",
-  "a{color:var(--accent)}small,figcaption,th,legend{color:var(--muted);font-size:.87em}",
+  `a{color:${words("accent")}}` +
+    "small,figcaption,th,legend{color:var(--muted);font-size:.87em}",
   `button,${FIELDS},select,textarea{box-sizing:border-box;max-width:100%;min-height:40px;margin:0;border:0;` +
     "color:var(--ink);font:inherit}",
   `${FIELDS},select,textarea{padding:8px 12px;border-radius:10px;background:var(--surface);${RING}}`,
@@ -204,7 +207,8 @@ const BASE_STYLES = [
   `button:hover:enabled{background:${mix("var(--ink)", 14, "var(--surface)")}}button:active:enabled{scale:.96}`,
   "button[aria-pressed=true]{background:var(--ink);color:var(--surface)}",
   "button:disabled{cursor:default}button:disabled:not(.good,.bad){opacity:.5}",
-  ":focus-visible{outline:2px solid var(--accent);outline-offset:2px}",
+  ":focus-visible{outline:2px solid var(--accent);outline-offset:2px}" +
+    `:is(button,${FIELDS},select,textarea):focus-visible{outline-offset:-2px}`,
   "input[type=range]{width:100%;height:24px;margin:0;cursor:pointer}output{font-weight:600}",
   "label:has(>output){display:grid;grid-template-columns:1fr auto;gap:2px 12px}label>output~input{grid-column:1/-1}",
   `progress{appearance:none;display:block;width:100%;height:6px;border:0;border-radius:3px;overflow:hidden;background:var(--live-fill)}`,
@@ -241,8 +245,8 @@ const CLASSES: Record<string, string> = {
     "button.primary{background:var(--ink);color:var(--surface)}" +
     `button.primary:hover:enabled{background:${mix("var(--ink)", 85, "var(--surface)")}}`,
   muted: ".muted{color:var(--muted)}",
-  good: `.good{color:var(--good)}${stated("good")}`,
-  bad: `.bad{color:var(--bad)}${stated("bad")}`,
+  good: `.good{color:${words("good")}}${stated("good")}`,
+  bad: `.bad{color:${words("bad")}}${stated("bad")}`,
 };
 const WHITE_PAGE = "body{margin:20px;background:#fff}";
 
@@ -258,7 +262,7 @@ function styles(
   const classes = Object.entries(CLASSES).map(([name, rules]) =>
     new RegExp(`\\.${name}\\s*[,{]`).test(css) ? "" : rules,
   );
-  const typeface = font ? `${font.face}:root{--live-font:${font.family}}` : "";
+  const typeface = font ? `${font.face}:root{--live-font:${font.family};--live-size:${font.size ?? 15}px}` : "";
   return (
     style(typeface + BASE_STYLES + classes.join("") + (light ? WHITE_PAGE : "")) +
     style(`:root{color-scheme:${scheme};${names.join(";")}}`)

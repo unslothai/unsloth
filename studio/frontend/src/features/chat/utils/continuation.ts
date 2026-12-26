@@ -107,6 +107,7 @@ export function readIncompleteInfo(metadata: unknown): IncompleteInfo | null {
   return null;
 }
 
+/** Every streamed yield carries the incomplete stamp and only a normal finish clears it, so a running reply does not count. */
 export function endedEarlyInPart(
   message: { status?: { type: string }; metadata?: unknown; parts: readonly { type: string }[] },
   partIndex: number,

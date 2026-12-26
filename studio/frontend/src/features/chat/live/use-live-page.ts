@@ -12,6 +12,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -105,7 +106,12 @@ function usePageFile(saved: readonly SavedPage[] | null, wanted: boolean) {
     };
   }, [saved, wanted, found]);
   const [file, fault] = typeof found === "string" ? [null, found] : [found, null];
-  return { file, fault, loadAgain: () => setAnswer(null) };
+  const againRef = useRef(false);
+  const loadAgain = () => {
+    againRef.current = true;
+    setAnswer(null);
+  };
+  return { file, fault, againRef, loadAgain };
 }
 
 export function useLivePage(fence: LiveFence, place: RefObject<HTMLElement | null>, expanded: boolean) {
@@ -130,7 +136,7 @@ export function useLivePage(fence: LiveFence, place: RefObject<HTMLElement | nul
 
   const { source: written, lang: writtenLang, kind } = fence;
   const saved = useSavedPages(written);
-  const { file, fault, loadAgain } = usePageFile(saved, seen && !running);
+  const { file, fault, againRef, loadAgain } = usePageFile(saved, seen && !running);
   const source = saved ? (file?.source ?? null) : written;
   const lang = saved ? "html" : writtenLang;
   const savedKey = saved && savedPageKey(file ?? saved[0]);
@@ -153,16 +159,18 @@ export function useLivePage(fence: LiveFence, place: RefObject<HTMLElement | nul
       messageId,
       hash,
       block: { source, lang, title: titleOf({ source: written, lang: writtenLang, kind }, file, liveNames()) },
-      marked: mark === "pages",
+      startsItself: mark === "pages",
+      clicked: againRef.current,
       python: file ? { sessionId: file.sessionId, file: file.file } : undefined,
       place: place.current,
     });
+    againRef.current = false;
     setPage(added);
     return () => {
       added.remove();
       setPage(null);
     };
-  }, [running, chatId, messageId, hash, source, lang, written, writtenLang, kind, file, mark, place]);
+  }, [running, chatId, messageId, hash, source, lang, written, writtenLang, kind, file, againRef, mark, place]);
   useEffect(() => page?.setOnScreen(inChat), [page, inChat]);
 
   const view = useSyncExternalStore(

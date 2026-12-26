@@ -54,7 +54,15 @@ export function textWidth(text: string, size: number): number {
 export function runsThrough(d: string, thick: number, { x, y, w, h }: Rect): boolean {
   if (!pen) return false;
   const path = new Path2D(d);
-  pen.lineWidth = Math.max(4, thick);
+  const wide = Math.max(4, thick);
+  // Once with a stroke as wide as the words: most lines are nowhere near them.
+  pen.lineCap = pen.lineJoin = "round";
+  pen.lineWidth = wide + Math.hypot(w, h);
+  const near = pen.isPointInStroke(path, x + w / 2, y + h / 2);
+  pen.lineCap = "butt";
+  pen.lineJoin = "miter";
+  if (!near) return false;
+  pen.lineWidth = wide;
   for (let across = 0; across <= w; across += 3) {
     for (const down of [0.25, 0.5, 0.75]) if (pen.isPointInStroke(path, x + across, y + h * down)) return true;
   }
@@ -200,6 +208,7 @@ function inset({ shape, w, h }: Box, beside: number, upright: boolean): number {
 function drawOutline(part: Element, { element, shape, x, y, w, h }: Box, own: string | undefined): void {
   const look = {
     fill: `var(--${own ?? "surface"})`,
+    "fill-opacity": own ? 0.16 : null,
     stroke: element.getAttribute("stroke") ?? (own ? `var(--${own})` : "var(--line)"),
     "stroke-dasharray": element.getAttribute("stroke-dasharray"),
   };
@@ -212,7 +221,7 @@ function drawOutline(part: Element, { element, shape, x, y, w, h }: Box, own: st
   } else if (shape === "cylinder") {
     const bow = `A${w / 2} ${LID} 0 0`;
     add(part, "path", { d: `M${x} ${y + LID}${bow} 1 ${right} ${y + LID}V${bottom - LID}${bow} 1 ${x} ${bottom - LID}Z`, ...look });
-    add(part, "path", { d: `M${x} ${y + LID}${bow} 0 ${right} ${y + LID}`, fill: "none", stroke: own ? "var(--surface)" : look.stroke });
+    add(part, "path", { d: `M${x} ${y + LID}${bow} 0 ${right} ${y + LID}`, fill: "none", stroke: look.stroke });
   }
 }
 
@@ -239,9 +248,9 @@ function drawBox(parent: Element, box: Box): void {
     drawPicture(part, element, x + (w - picture) / 2, top, picture);
     top += picture * 0.6 + 6;
   }
-  write(part, title, x + w / 2, top, "middle", own ? "var(--surface)" : "var(--ink)");
+  write(part, title, x + w / 2, top, "middle", "var(--ink)");
   top += title.h;
-  write(part, note, x + w / 2, top, "middle", own ? "var(--surface)" : "var(--muted)");
+  write(part, note, x + w / 2, top, "middle", own ? "var(--ink)" : "var(--muted)");
   top += note.h;
   for (const one of inner) {
     drawBox(part, { ...one, x: x + (w - one.w) / 2, y: top + 8 });
@@ -551,7 +560,7 @@ function ticksFor(values: number[]): number[] {
   return Array.from({ length: last - first + 1 }, (_, i) => Number(((first + i) * step).toPrecision(12)));
 }
 
-const SERIES = ["var(--accent)", "var(--flow)", "var(--muted)", "var(--good)"];
+const SERIES = ["var(--accent)", "var(--flow)", "var(--muted)", "var(--ink)"];
 const PLOT_HEIGHT = 230;
 
 function drawChart(page: Element, svg: Element, bars: Element[], levels: Element[]): Rect[] {
@@ -623,7 +632,7 @@ function drawChart(page: Element, svg: Element, bars: Element[], levels: Element
     .filter(({ y }) => Number.isFinite(y))
     .sort((a, b) => a.y - b.y)
     .forEach(({ words, y }) => {
-      add(page, "path", { d: `M${left} ${y}H${right}`, stroke: "var(--flow)", "stroke-width": 2, "stroke-dasharray": "6 5" });
+      add(page, "path", { d: `M${left} ${y}H${right}`, stroke: "var(--ink)", "stroke-width": 2, "stroke-dasharray": "6 5" });
       free = Math.max(free, y - words.h / 2);
       write(page, words, right + 8, free, "start", "var(--ink)");
       free += words.h + 2;
@@ -741,7 +750,7 @@ export function layOut(svg: Element, viewBox: ViewBox, writing: boolean): ViewBo
   const [arrows, labels, bars, levels, events] = ["arrow", "label", "bar", "level", "event"].map(named);
   const [, kind] = /(?:^|\s)(sequence|chart|timeline)(?:\s|$)/.exec(svg.getAttribute("class") ?? "") ?? [];
   const asked = Math.min(12, Math.max(0, Math.round(Number(svg.getAttribute("cols"))) || 0));
-  if (boxes.length + labels.length + bars.length + events.length === 0 && !kind && !asked) return viewBox;
+  if (boxes.length + labels.length + bars.length + events.length === 0 && !(writing && (kind || asked))) return viewBox;
   startMeasuring();
   let size = viewBox;
   const own = labels.length === 0 || boxes.length + bars.length + events.length > 0;

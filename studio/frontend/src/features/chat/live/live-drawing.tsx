@@ -4,6 +4,7 @@
 "use client";
 
 import "@/i18n/en/surfaces";
+import { Button } from "@/components/ui/button";
 import { useT } from "@/i18n";
 import { PauseIcon } from "@/lib/media-control-icons";
 import { downloadFile } from "@/lib/native-files";
@@ -32,6 +33,9 @@ import { liveTitle } from "./live-text";
 const MAX_HEIGHT = 512;
 const REDRAW_MS = 500;
 const MAX_REPLY_WIDTH = 1200;
+const SEEN =
+  ":is(circle,ellipse,foreignObject,image,line,path,polygon,polyline,rect,text,use)" +
+  ":not(:is(defs,clipPath,marker,mask,pattern,symbol) *)";
 
 type Size = Pick<Drawing, "viewBox" | "width">;
 type Shown = { src: string; size: Size; card: boolean };
@@ -53,11 +57,15 @@ function copyWidthInWindow({ viewBox: [, , width, height] }: Size): number {
 export function LiveDrawing({
   fence,
   drawing,
+  choice,
+  onChoice,
   onCode,
   onUnreadable,
 }: {
   fence: LiveFence;
   drawing: Drawing | null;
+  choice: "play" | "pause" | null;
+  onChoice: (choice: "play" | "pause") => void;
   onCode: () => void;
   onUnreadable: () => void;
 }) {
@@ -73,7 +81,6 @@ export function LiveDrawing({
       gone = true;
     };
   }, []);
-  const [choice, setChoice] = useState<"play" | "pause" | null>(null);
   const moving = moves && (choice === null ? !calm : choice === "play");
   const colors = onWhite ? white : page;
   const [shown, setShown] = useState<Shown | null>(() =>
@@ -88,9 +95,9 @@ export function LiveDrawing({
   const frame = useRef<HTMLCanvasElement>(null);
   const frameInWindow = useRef<HTMLCanvasElement>(null);
 
-  const latest = useRef({ source: fence.source, page, white, font, onUnreadable });
+  const latest = useRef({ source: fence.source, page, white, font, src: shown?.src, onUnreadable });
   useLayoutEffect(() => {
-    latest.current = { source: fence.source, page, white, font, onUnreadable };
+    latest.current = { source: fence.source, page, white, font, src: shown?.src, onUnreadable };
   });
 
   const writing = drawing === null;
@@ -104,7 +111,7 @@ export function LiveDrawing({
       try {
         const part = source === drawn ? "unreadable" : readDrawing(source, true);
         drawn = source;
-        if (typeof part !== "string") {
+        if (typeof part !== "string" && part.svg.querySelector(SEEN)) {
           const card = needsWhite(part);
           const src = await stillPicture(part, card ? white : page, copyWidth(part, picture.current), { font });
           if (!gone) setShown({ src, size: part, card });
@@ -128,7 +135,8 @@ export function LiveDrawing({
     const prepare = async () => {
       if (still) return stillPicture(drawing, colors, copyWidth(drawing, picture.current), { font });
       const src = drawingAddress(styledDrawing(drawing, colors, { font }));
-      await loadPicture(src);
+      // Loading the address that is shown would start its animation over.
+      if (src !== latest.current.src) await loadPicture(src);
       return src;
     };
     prepare().then(
@@ -155,11 +163,11 @@ export function LiveDrawing({
       }
       setHeld(colors);
     }
-    setChoice("pause");
+    onChoice("pause");
   };
   const play = () => {
     setHeld(null);
-    setChoice("play");
+    onChoice("play");
   };
 
   const title = liveTitle(fence, liveNames());
@@ -178,7 +186,17 @@ export function LiveDrawing({
   });
   return (
     <>
-      <LiveExpand title={title} expansion={expansion}>
+      <LiveExpand
+        title={title}
+        expansion={expansion}
+        buttons={
+          moves && (
+            <Button size="sm" variant="outline" onClick={moving ? pause : play}>
+              {moving ? t("browser.video.pause") : t("browser.video.play")}
+            </Button>
+          )
+        }
+      >
         <div
           className={cn(
             "flex justify-center",

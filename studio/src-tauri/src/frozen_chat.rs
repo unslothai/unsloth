@@ -33,10 +33,9 @@ fn chat_address(address: &str) -> Option<String> {
 }
 
 fn write_note(config_dir: &Path, address: String) -> std::io::Result<()> {
-    fs::create_dir_all(config_dir)?;
-    fs::write(
-        config_dir.join(NOTE_FILE),
-        serde_json::to_vec(&Note { address })?,
+    crate::gpu_rendering::write_atomically(
+        &config_dir.join(NOTE_FILE),
+        &serde_json::to_vec(&Note { address })?,
     )
 }
 

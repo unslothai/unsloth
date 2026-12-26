@@ -111,7 +111,7 @@ function world({ rows = [], network = false }: { rows?: Partial<LivePageRow>[]; 
 
   const open = (
     name: string,
-    { chatId = "chat", marked = true, file = "", onScreen = true, order = ids++ } = {},
+    { chatId = "chat", startsItself = true, clicked = false, file = "", onScreen = true, order = ids++ } = {},
   ) => {
     const place = {
       order,
@@ -122,7 +122,8 @@ function world({ rows = [], network = false }: { rows?: Partial<LivePageRow>[]; 
       messageId: "reply",
       hash: name,
       block: { source: name, lang: "html", title: name },
-      marked,
+      startsItself,
+      clicked,
       python: file ? { sessionId: chatId, file } : undefined,
       place,
     });
@@ -205,11 +206,18 @@ test("a page waits for the screen, then starts with its mark saved before it get
   assert.deepEqual(w.given, [{ page: "a", data: { best: "7" }, network: false }]);
 });
 
+test("a page whose Run was pressed before its file was there starts without another click", async () => {
+  const w = world();
+  const a = w.open("a", { startsItself: false, clicked: true });
+  await w.pass(START_MS);
+  assert.equal(a.shows(), "running");
+});
+
 const NEEDS_CLICK: Record<string, [(w: ReturnType<typeof world>) => object, string]> = {
   "with its mark": [(w) => (w.server.rows.set("reply a", { messageId: "reply", pageKey: "a", startMark: true, height: null, data: null }), {}), "stoppedBefore"],
   "in a chat that froze": [(w) => (w.store.hold("chat"), {}), "stoppedBefore"],
   "in any chat, if nobody knows which one froze": [(w) => (w.store.hold(), {}), "stoppedBefore"],
-  "in a reply without the mark for pages": [() => ({ marked: false }), "pressRun"],
+  "in a reply without the mark for pages": [() => ({ startsItself: false }), "pressRun"],
   "in a temporary or side chat": [(w) => (w.local.add("chat"), {}), "pressRun"],
   "in a chat whose rows can't be read": [(w) => ((w.server.read = "fails"), {}), "pressRun"],
   "in a chat whose rows never come": [(w) => ((w.server.read = "never"), {}), "pressRun"],

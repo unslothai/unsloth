@@ -1188,6 +1188,7 @@ def _strip_rag_sources_sentinel(result: str) -> str:
 
 # Only these emit the file envelope; an MCP tool or fetched page ending in __FILES__ is content.
 _SANDBOX_TOOLS = frozenset({"python", "terminal"})
+# edit_file emits it too, for a file it created or a page it changed, and the media tools for the file they rendered.
 _FILE_SENTINEL_TOOLS = _SANDBOX_TOOLS | {"edit_file"} | MEDIA_CHAT_TOOLS
 
 # Only an MCP result can carry the UI envelope; mcp_client defuses tool-written ones.

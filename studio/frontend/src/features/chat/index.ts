@@ -615,7 +615,7 @@ export {
 } from "./utils/display-visibility";
 export { ArtifactCard } from "./artifacts/artifact-card";
 export { LiveBlock } from "./live/live-block";
-export { LiveReplyProvider, useLiveReply } from "./live/live-reply";
+export { useLiveReply } from "./live/live-reply";
 export { SandboxHtmlPreviews } from "./artifacts/sandbox-html-card";
 export { ReactPreview } from "./artifacts/react-preview/react-preview";
 export { ArtifactHtmlFrame } from "./artifacts/html-frame";

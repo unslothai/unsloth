@@ -4,6 +4,7 @@
 "use client";
 
 import "@/i18n/en/surfaces";
+import { useDetachThreadFromBottom } from "@/components/assistant-ui/use-intent-aware-autoscroll";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { authFetch } from "@/features/auth";
@@ -15,7 +16,7 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { InternetIcon, LayoutAlignRightIcon, Refresh01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect } from "react";
 import {
   ARTIFACT_CARD_ICON_DISC_CLASS,
   ARTIFACT_CARD_SURFACE_CLASS,
@@ -26,7 +27,7 @@ import { buildPageFixPrompt } from "../artifacts/canvas-console";
 import type { LiveFence } from "../artifacts/html-fences";
 import { needsNode } from "../artifacts/react-preview/node-availability";
 import { getArtifactFilename } from "../artifacts/types";
-import { CodeWithNote, LiveActions, LiveButton } from "./live-actions";
+import { CodeWithNote, LiveActions, LiveButton, useCodeView } from "./live-actions";
 import { LiveExpand, useExpansion } from "./live-expand";
 import { LivePageFrame } from "./live-page-frame";
 import { useLiveReply } from "./live-reply";
@@ -81,8 +82,8 @@ function PageCard({
         <HugeiconsIcon icon={InternetIcon} strokeWidth={1.75} className="size-6 text-control-accent" />
       </span>
       <span className={cn(ARTIFACT_CARD_TEXT_CLASS, "basis-44")}>
-        <span className={ARTIFACT_CARD_TITLE_CLASS}>
-          <bdi>{title}</bdi>
+        <span dir="auto" className={cn(ARTIFACT_CARD_TITLE_CLASS, "max-w-full justify-self-start")}>
+          {title}
         </span>
         <span className="text-muted-foreground text-sm leading-snug">
           {busy ? <span className="shimmer motion-reduce:animate-none">{note}</span> : note}
@@ -96,7 +97,7 @@ function PageCard({
 function Note({ text, children }: { text: ReactNode; children: ReactNode }) {
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-      <span className="min-w-0 grow basis-60 break-words">{text}</span>
+      <span className="min-w-0 break-words">{text}</span>
       <span className="flex gap-1.5">{children}</span>
     </div>
   );
@@ -129,7 +130,14 @@ function PageNotes({
         ? t("liveReplies.page.otherSite", { hosts: hostList(sites) })
         : null;
   return (
-    <div role="status" className="grid min-w-0 flex-1 gap-2 py-1.5 text-muted-foreground text-sm">
+    <div role="status" className="grid min-w-0 flex-1 grid-cols-1 gap-2 py-1.5 text-muted-foreground text-sm">
+      {needs && (
+        <Note text={needs}>
+          <Button size="xs" onClick={onOpenBeside}>
+            {t("liveReplies.page.openBeside")}
+          </Button>
+        </Note>
+      )}
       {error && (
         <Note
           text={
@@ -150,18 +158,11 @@ function PageNotes({
             )
           }
         >
-          <Button size="xs" onClick={onFix}>
+          <Button size="xs" title={t("settings.chat.artifacts.errorHint")} onClick={onFix}>
             {t("settings.chat.artifacts.errorBannerAction")}
           </Button>
           <Button size="xs" variant="ghost" onClick={onCode}>
             {t("chatFiles.summary.code")}
-          </Button>
-        </Note>
-      )}
-      {needs && (
-        <Note text={needs}>
-          <Button size="xs" onClick={onOpenBeside}>
-            {t("liveReplies.page.openBeside")}
           </Button>
         </Note>
       )}
@@ -182,10 +183,10 @@ export default function LivePage({
   const lineText = useLineText();
   const addToMessageBox = useAddToMessageBox();
   const { messageId, running: writing } = useLiveReply() ?? { messageId: "", running: true };
-  const place = useRef<HTMLDivElement>(null);
+  const { place, showCode, setShowCode, keepFocus } = useCodeView();
+  const detachFromBottom = useDetachThreadFromBottom();
   const expansion = useExpansion();
   const { open: expanded, close } = expansion;
-  const [showCode, setShowCode] = useState(false);
   const { page, view, height, placeHeight, onScreen, title, source, lang, file, fault, loadAgain } = useLivePage(
     fence,
     place,
@@ -197,6 +198,11 @@ export default function LivePage({
   useEffect(() => {
     if (!running) close();
   }, [running, close]);
+  // A page that grows under the reader's hand grows downwards.
+  useLayoutEffect(() => {
+    const inside = document.activeElement;
+    if (running && inside?.tagName === "IFRAME" && place.current?.contains(inside)) detachFromBottom();
+  }, [running, height, place, detachFromBottom]);
 
   const askModel = useCallback(
     (text: string) => {
@@ -205,7 +211,6 @@ export default function LivePage({
     },
     [close, addToMessageBox],
   );
-  const keepFocus = () => place.current?.focus({ preventScroll: true });
   const run = () => {
     if (fault) loadAgain();
     else page?.run();
@@ -213,6 +218,10 @@ export default function LivePage({
   };
   const stop = () => {
     page?.stop();
+    keepFocus();
+  };
+  const startOver = () => {
+    page?.startOver();
     keepFocus();
   };
   const standalone = async (text: string) => {
@@ -270,6 +279,9 @@ export default function LivePage({
       className={cn("aui-live relative my-4 outline-none", (showCode || !running) && "overflow-y-clip")}
       data-chat-snippet={counted || showCode || fence.source.trim() === "" ? undefined : ""}
     >
+      <span role="status" className="sr-only">
+        {line?.line === "noAnswer" || line?.line === "leftAddress" ? note : ""}
+      </span>
       {showCode ? (
         <CodeWithNote
           code={codeOf(source)}
@@ -296,6 +308,7 @@ export default function LivePage({
           </PageCard>
         )
       )}
+      {placeHeight !== undefined && !showCode && <div className="aui-live-below" />}
       {page && frame && (
         // Behind its code or its card the page stays as it is. Without its box it would load again.
         <div
@@ -325,6 +338,7 @@ export default function LivePage({
                 height={expanded ? "100%" : height}
                 animated={onScreen && !showCode}
                 onAsk={askModel}
+                onLeave={keepFocus}
               />
             </div>
           </LiveExpand>
@@ -345,7 +359,7 @@ export default function LivePage({
             onExpand={expansion.expand}
             more={
               <>
-                <DropdownMenuItem onSelect={page.startOver}>
+                <DropdownMenuItem onSelect={startOver}>
                   <HugeiconsIcon icon={Refresh01Icon} strokeWidth={1.75} />
                   {t("liveReplies.page.startOver")}
                 </DropdownMenuItem>

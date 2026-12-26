@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { removeCode } from "../../../lib/safe-svg.ts";
 import { type Rect, runsThrough, shared, startMeasuring, textWidth } from "./drawing-layout.ts";
-import { type Drawing, elementsIn, SVG_NS } from "./drawing-svg.ts";
+import { type Drawing, elementsIn, SVG_NS, viewBoxOf } from "./drawing-svg.ts";
 
 export const COLOR_NAMES = ["ink", "muted", "line", "surface", "accent", "good", "bad", "flow"] as const;
 export type LiveColorSet = Record<(typeof COLOR_NAMES)[number], string>;
@@ -139,12 +140,18 @@ function inherited(element: Element, property: string, rules: readonly Rule[]): 
   return null;
 }
 
-function staysPut(element: Element, rules: readonly Rule[]): boolean {
-  if (Array.from(element.childNodes).some((node) => SMIL.has((node as Element).localName))) return false;
+function staysPut(element: Element, rules: readonly Rule[], animated: ReadonlySet<Node | null>): boolean {
+  if (lineage(element).some((node) => animated.has(node))) return false;
   return ["transform", "animation", "animation-name", "translate", "offset-path"].every((property) => !inherited(element, property, rules));
 }
 
-const numberOf = (element: Element, name: string) => Number.parseFloat(element.getAttribute(name) ?? "") || 0;
+function numberOf(element: Element, name: string): number {
+  const text = element.getAttribute(name) ?? "";
+  const number = Number.parseFloat(text) || 0;
+  if (!text.trimEnd().endsWith("%")) return number;
+  const [, , width, height] = viewBoxOf((element.ownerDocument as Document).documentElement);
+  return (number / 100) * (/y|height/.test(name) ? height : width);
+}
 
 function roomOf(text: Element, size: number, rules: readonly Rule[]): Rect {
   const lines: { x: number; y: number; words: string }[] = [{ x: numberOf(text, "x"), y: numberOf(text, "y"), words: "" }];
@@ -171,7 +178,7 @@ function roomOf(text: Element, size: number, rules: readonly Rule[]): Rect {
 function freePlace(room: Rect, others: readonly Rect[], within: Rect): Rect {
   const covers = (place: Rect) => others.filter((other) => shared(place, other) > 0);
   const hit = covers(room);
-  if (hit.length === 0) return room;
+  if (hit.length === 0 || hit.length > 8) return room;
   const places = hit
     .flatMap(({ x, y, w, h }) => [
       { ...room, y: y - room.h },
@@ -191,13 +198,15 @@ function clearWords(svg: Element, [left, top, width, height]: Drawing["viewBox"]
   const parts = elementsIn(svg).filter(
     (element) => !isIn(element, ["defs", "mask", "clipPath", "marker", "symbol", "pattern"]) && !pictures.includes(element),
   );
+  const animated = new Set(elementsIn(svg).filter(({ localName }) => SMIL.has(localName)).map(targetOf));
   const boxes = parts
-    .filter((element) => element.localName === "rect" && staysPut(element, rules))
+    .filter((element) => element.localName === "rect" && staysPut(element, rules, animated))
     .map((element) => ({ x: numberOf(element, "x"), y: numberOf(element, "y"), w: numberOf(element, "width"), h: numberOf(element, "height") }));
-  const rooms: Rect[] = [];
+  const rooms: (Rect & { words: string | null })[] = [];
   for (const text of parts) {
-    if (text.localName !== "text" || !staysPut(text, rules)) continue;
-    const size = Number.parseFloat(inherited(text, "font-size", rules) ?? "") || 16;
+    if (text.localName !== "text" || !staysPut(text, rules, animated)) continue;
+    const written = inherited(text, "font-size", rules) ?? "";
+    const size = (Number.parseFloat(written) || 16) * (/%\s*$/.test(written) ? 0.16 : /em\s*$/.test(written) ? 16 : 1);
     let room = roomOf(text, size, rules);
     if (!Number.isFinite(room.w)) continue;
     const [x, y] = [room.x + room.w / 2, room.y + room.h / 2];
@@ -213,15 +222,18 @@ function clearWords(svg: Element, [left, top, width, height]: Drawing["viewBox"]
     const right = Math.max(0, left - room.x) - Math.max(0, room.x + room.w - left - width);
     const down = Math.max(0, top - room.y) - Math.max(0, room.y + room.h - top - height);
     const inside = { ...room, x: room.x + right, y: room.y + down };
-    const place = freePlace(inside, rooms, around ?? { x: left, y: top, w: width, h: height });
+    // The same words twice in one place are an outline or a shadow.
+    const others = rooms.filter(({ words }) => words !== text.textContent);
+    const place = freePlace(inside, others, around ?? { x: left, y: top, w: width, h: height });
     if (place.x !== room.x || place.y !== room.y) {
       text.setAttribute("transform", `translate(${(place.x - room.x).toFixed(1)} ${(place.y - room.y).toFixed(1)})`);
       room = place;
     }
-    rooms.push({ x: room.x - 4, y: room.y - 2, w: room.w + 8, h: room.h + 4 });
+    rooms.push({ x: room.x - 4, y: room.y - 2, w: room.w + 8, h: room.h + 4, words: text.textContent });
   }
-  if (rooms.length === 0 || counted) return;
-  const struck = parts.filter((element) => {
+  const lines = parts.filter(({ localName }) => /^(?:path|line|polyline)$/.test(localName));
+  if (rooms.length === 0 || counted || rooms.length * lines.length > 20_000) return;
+  const struck = lines.filter((element) => {
     const d =
       element.localName === "path"
         ? element.getAttribute("d")
@@ -232,7 +244,7 @@ function clearWords(svg: Element, [left, top, width, height]: Drawing["viewBox"]
             : null;
     if (!d || !/^(?:none)?$/.test(inherited(element, "fill", rules) ?? "") || inherited(element, "mask", rules)) return false;
     const thick = Number.parseFloat(inherited(element, "stroke-width", rules) ?? "") || 2.5;
-    return thick < 10 && staysPut(element, rules) && rooms.some((room) => runsThrough(d, thick, room));
+    return thick < 10 && staysPut(element, rules, animated) && rooms.some((room) => runsThrough(d, thick, room));
   });
   if (struck.length === 0) return;
   const mask = make(svg, "mask", {
@@ -593,6 +605,7 @@ export function styledDrawing(
   const own = counted && styleSheets(svg).find((element) => !element.hasAttribute("media") && !element.hasAttribute("type"));
   if (own) own.textContent = defaults + own.textContent;
   else svg.insertBefore(sheet(defaults), svg.firstChild);
+  if (as?.file) removeCode(svg);
   const text = new XMLSerializer().serializeToString(svg);
   return as?.file
     ? text.replace(OUR_COLOR_RE, (use, name: keyof LiveColorSet) =>

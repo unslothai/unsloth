@@ -23,6 +23,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import {
   type ExtraProps,
   StreamdownContext,
@@ -170,7 +171,8 @@ export function MarkdownTable({
   const toggleChart = async () => {
     try {
       TableChart ??= (await import("./table-chart")).TableChart;
-      setCharted(!charted);
+      flushSync(() => setCharted(!charted));
+      if (!charted) wrapper.current?.querySelector(".aui-md-chart > div")?.scrollIntoView({ block: "nearest" });
     } catch {
       toast.error(t("replyShapes.chartFailed"));
     }
@@ -190,20 +192,17 @@ export function MarkdownTable({
   return (
     <div
       ref={wrapper}
-      className={cn("aui-md-table", large && "aui-md-figures")}
+      dir={large && node ? textDirection(node) : undefined}
+      className={cn("aui-md-table", large && "aui-shape aui-md-figures")}
       style={large ? ({ "--figures": figures } as CSSProperties) : undefined}
       data-streamdown={TABLE_WRAPPER}
       onPointerEnter={repaint}
       onFocus={repaint}
     >
-      <TableScroll
-        className={className}
-        props={large && node ? { ...props, dir: textDirection(node) } : props}
-      >
+      <TableScroll className={className} props={props}>
         {children}
       </TableScroll>
-      <div className="aui-md-table-actions">
-        {figures > 0 && <AsWrittenButton on={written} onChange={setWritten} />}
+      <div className={large ? "aui-shape-actions" : "aui-md-table-actions"}>
         {chart && (
           <button
             type="button"
@@ -215,17 +214,22 @@ export function MarkdownTable({
             <HugeiconsIcon icon={ChartColumnIcon} size={14} />
           </button>
         )}
-        <TableCopyDropdown />
-        <TableDownloadDropdown />
-        <button
-          type="button"
-          title={label}
-          aria-label={label}
-          disabled={isAnimating}
-          onClick={() => setExpanded(true)}
-        >
-          <HugeiconsIcon icon={ExpandArrowsIcon} size={14} />
-        </button>
+        {!large && (
+          <>
+            <TableCopyDropdown />
+            <TableDownloadDropdown />
+            <button
+              type="button"
+              title={label}
+              aria-label={label}
+              disabled={isAnimating}
+              onClick={() => setExpanded(true)}
+            >
+              <HugeiconsIcon icon={ExpandArrowsIcon} size={14} />
+            </button>
+          </>
+        )}
+        {figures > 0 && <AsWrittenButton on={written} onChange={setWritten} />}
       </div>
       {chart && charted && TableChart && <TableChart chart={chart} />}
       <Dialog open={expanded} onOpenChange={setExpanded}>

@@ -52,6 +52,7 @@ export type SandboxHtmlAutoOpenFacts = {
   openFilesInBrowser: boolean;
 };
 
+/** `wait`: the reply is still being written, or the chat has not registered its browser panel yet. */
 export type SandboxHtmlAutoOpen = "open" | "wait" | "declined" | "never";
 
 export function sandboxHtmlAutoOpen(facts: SandboxHtmlAutoOpenFacts): SandboxHtmlAutoOpen {

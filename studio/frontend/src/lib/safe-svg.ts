@@ -17,6 +17,7 @@ export function safeSvg(
   source: string,
   parser: Pick<DOMParser, "parseFromString">,
 ): string | null {
+  // Strip XML declaration: unneeded for data URIs and breaks some renderers.
   const svg = source.replace(/^\s*<\?xml[^?]*\?>\s*/i, "");
   const doc = parser.parseFromString(svg, "image/svg+xml");
   const root = doc.documentElement;
@@ -27,4 +28,20 @@ export function safeSvg(
       !Array.from(element.attributes).some(isRefused),
   );
   return harmless ? svg : null;
+}
+
+const RUNS = new Set(["script", "iframe", "embed", "object", "meta", "base"]);
+
+/** Takes out what could run once a drawing is a file of its own. Words in a foreignObject stay. */
+export function removeCode(svg: Element): void {
+  for (const element of [svg, ...Array.from(svg.getElementsByTagName("*"))]) {
+    if (RUNS.has(element.localName.toLowerCase())) {
+      element.parentNode?.removeChild(element);
+      continue;
+    }
+    for (const attribute of Array.from(element.attributes)) {
+      const value = attribute.value.replace(/[\s\p{Cc}]+/gu, "");
+      if (/^on/i.test(attribute.name) || /(?:^|;)javascript:/i.test(value)) element.removeAttributeNode(attribute);
+    }
+  }
 }

@@ -35,7 +35,8 @@ export type PageRequest = {
   messageId: string;
   hash: string;
   block: PageBlock;
-  marked: boolean;
+  startsItself: boolean;
+  clicked?: boolean;
   python?: SandboxHtmlTarget;
   place: Pick<Node, "compareDocumentPosition">;
 };
@@ -360,8 +361,9 @@ export function createPageManager(deps: PageManagerDeps) {
     const row = store.row(page.id);
     page.height = row?.height ?? null;
     page.state = "stopped";
-    if (row?.startMark || store.isHeld(page.chatId)) page.line = { line: "stoppedBefore" };
-    else if (!page.marked || store.isLocal(page.chatId) || !store.isRead(page.chatId)) page.line = { line: "pressRun" };
+    if (page.clicked) page.state = "waiting";
+    else if (row?.startMark || store.isHeld(page.chatId)) page.line = { line: "stoppedBefore" };
+    else if (!page.startsItself || store.isLocal(page.chatId) || !store.isRead(page.chatId)) page.line = { line: "pressRun" };
     else page.state = "waiting";
     publish(page);
     tryToStart(page);
@@ -478,7 +480,7 @@ export function createPageManager(deps: PageManagerDeps) {
         line: null,
         onScreen: false,
         offSince: clock(),
-        clicked: false,
+        clicked: request.clicked ?? false,
         startOver: false,
         frame: null,
         built: null,

@@ -25,7 +25,7 @@ export function shareMessageBox(box: MessageBox): () => void {
 function addText(box: MessageBox | null, text: string): void {
   if (!box) return;
   const { text: written, dictation } = box.getState();
-  if (dictation != null) return;
+  if (dictation != null || written === text || written.endsWith(`\n\n${text}`)) return;
   box.setText(written.trim() ? `${written}\n\n${text}` : text);
 }
 

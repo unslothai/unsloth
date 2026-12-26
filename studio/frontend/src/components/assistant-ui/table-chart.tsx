@@ -85,8 +85,8 @@ function LinePanel({ chart, panel, measure: { widest } }: PanelProps) {
   });
   const rows = rowsOf(chart, panel).sort((a, b) => a.at - b.at);
   const labels = new Map(rows.map((row) => [row.at, row.label]));
-  const left = widest([rows[0].label]) / 2 - widest(ticks.map((tick) => number.format(tick)));
-  const right = widest([rows[rows.length - 1].label]) / 2;
+  const left = widest([rows[0].label]) / 2 + 2 - widest(ticks.map((tick) => number.format(tick)));
+  const right = widest([rows[rows.length - 1].label]) / 2 + 2;
   return (
     <ChartContainer config={configOf(panel)} className="aui-md-chart-plot aspect-auto">
       <LineChart

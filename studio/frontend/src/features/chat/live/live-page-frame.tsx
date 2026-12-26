@@ -6,7 +6,7 @@
 import { apiUrl } from "@/lib/api-base";
 import { cn } from "@/lib/utils";
 import { hexLuminance } from "../../settings/stores/appearance-custom-store";
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { BuiltPage } from "./build-page";
 import { readFrameMessage } from "./frame-message";
 import { liveColors, subscribeLiveColors } from "./live-colors";
@@ -22,6 +22,7 @@ export function LivePageFrame({
   height,
   animated,
   onAsk,
+  onLeave,
 }: {
   page: ManagedPage;
   frame: NonNullable<PageView["frame"]>;
@@ -31,6 +32,8 @@ export function LivePageFrame({
   height: number | "100%";
   animated: boolean;
   onAsk: (text: string) => void;
+  /** The page ended while it had the keyboard. */
+  onLeave: () => void;
 }) {
   const element = useRef<HTMLIFrameElement>(null);
   const colors = useSyncExternalStore(subscribeLiveColors, liveColors, liveColors);
@@ -38,6 +41,22 @@ export function LivePageFrame({
   const scheme = ground ? (hexLuminance(ground) < 0.2 ? "dark" : "light") : light ? "light" : colors.scheme;
   const inTheme = scheme === colors.scheme && (scheme === "dark" || !light);
   const theme = inTheme ? colors.page : scheme === "dark" ? colors.dark : colors.white;
+  // The page hears of a new theme by message. Until then its frame would show the old one's ground.
+  const [frameScheme, setFrameScheme] = useState(scheme);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setFrameScheme(scheme), 50);
+    return () => window.clearTimeout(timer);
+  }, [scheme]);
+  const leave = useRef(onLeave);
+  useLayoutEffect(() => {
+    leave.current = onLeave;
+  });
+  useLayoutEffect(() => {
+    const frame = element.current;
+    return () => {
+      if (document.activeElement === frame) leave.current();
+    };
+  }, []);
   // The sandbox gives the frame an origin of its own, so only "*" reaches it.
   const post = (message: object) => element.current?.contentWindow?.postMessage(message, "*");
   const give = ({ html, light }: BuiltPage) =>
@@ -71,12 +90,14 @@ export function LivePageFrame({
       referrerPolicy="no-referrer"
       onLoad={() => page.frameLoaded(frame.id, give)}
       className={cn(
-        "block w-full border-0 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+        "block border-0 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+        // A page keeps 3px at its sides for focus rings. Without a ground of its own, its text still lines up.
+        height === "100%" || ground ? "w-full" : "-mx-[3px] w-[calc(100%+6px)]",
         ground && "rounded-xl ring-1 ring-black/10 dark:ring-white/10",
       )}
       // Only with the scheme of its page does a frame let the chat show through. The colour is for the
       // strip that a page keeps free for its scroll bar.
-      style={{ height, colorScheme: scheme, backgroundColor: ground ?? undefined }}
+      style={{ height, colorScheme: frameScheme, backgroundColor: ground ?? undefined }}
     />
   );
 }

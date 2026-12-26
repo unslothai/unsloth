@@ -184,6 +184,7 @@ export function ToolConfirmationControls({
     showControls &&
     pending === null &&
     !((autoAllowed || chatFullAccess) && !failed);
+  // Under a dialog or an expanded page the chords must not answer a call the user cannot see.
   const chatUncovered = () =>
     claimsShortcut() && !isExpanded() && !isSurfaceBackgrounded(COMPOSER_INPUT_SELECTOR);
   useShortcut("approveToolRequest", () => void resolve("allow"), {

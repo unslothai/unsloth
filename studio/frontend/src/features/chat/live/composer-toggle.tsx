@@ -17,6 +17,11 @@ import { refreshContextUsage } from "../utils/refresh-context-usage";
 import { liveRepliesNote } from "./live-replies";
 import { useLiveRepliesState } from "./live-replies-state";
 
+const PROBLEM_TEXT = {
+  needsPrompt: "Needs a system prompt",
+  unsupported: "Needs a model that takes a system prompt",
+};
+
 function setLiveReplies(on: boolean): void {
   useChatRuntimeStore.getState().setLiveRepliesEnabled(on);
   void refreshContextUsage({ invalidate: true });
@@ -27,7 +32,7 @@ function useInRoleplay(): boolean {
   return chat !== null && !chat.soloAssistant;
 }
 
-function useProblem(compare: boolean): "needsPrompt" | "unsupported" | null {
+function useProblem(skip: boolean): "needsPrompt" | "unsupported" | null {
   const model = useChatRuntimeStore((s) => (s.modelLoading ? "" : s.params.checkpoint));
   const loadId = useChatRuntimeStore((s) => s.activeLoadId);
   const threadId = useChatRuntimeStore((s) => s.activeThreadId);
@@ -35,15 +40,16 @@ function useProblem(compare: boolean): "needsPrompt" | "unsupported" | null {
   const hasPrompt = useCharacterChat() !== null || ownPrompt;
   const providerId = parseExternalModelId(model)?.providerId;
   const savedAt = useExternalProvidersStore((s) => s.providers.find((provider) => provider.id === providerId)?.updatedAt);
-  const state = useLiveRepliesState(model, savedAt ?? loadId, threadId, model !== "" && !compare && !hasPrompt);
-  return compare ? null : liveRepliesNote(state, hasPrompt);
+  const state = useLiveRepliesState(model, savedAt ?? loadId, threadId, model !== "" && !skip && !hasPrompt);
+  return skip ? null : liveRepliesNote(state, hasPrompt);
 }
 
-export function LiveRepliesMenuItem() {
+export function LiveRepliesMenuItem({ compare = false }: { compare?: boolean }) {
   const t = useT();
   const disabled = useInRoleplay();
   const enabled = useChatRuntimeStore((s) => s.liveRepliesEnabled);
-  const on = enabled && !disabled;
+  const problem = useProblem(compare || disabled || !enabled);
+  const on = enabled && !disabled && !problem;
   const toggle = usePlusToggle();
   return (
     <DropdownMenuItem
@@ -55,7 +61,13 @@ export function LiveRepliesMenuItem() {
       <PlusItemText
         label={t("settings.chat.menu.liveReplies")}
         description={
-          disabled ? "Off in character chats" : on ? plusOffText("Live replies") : PLUS_ITEM_DESCRIPTIONS.liveReplies
+          disabled
+            ? "Off in character chats"
+            : problem
+              ? PROBLEM_TEXT[problem]
+              : on
+                ? plusOffText("Live replies")
+                : PLUS_ITEM_DESCRIPTIONS.liveReplies
         }
       />
     </DropdownMenuItem>

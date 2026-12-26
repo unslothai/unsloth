@@ -123,7 +123,7 @@ export function LiveExpand({
     <div ref={place} style={{ height }}>
       <div
         ref={view}
-        className={open ? "aui-live-view" : undefined}
+        className={open ? "aui-live-view fade-in animate-in duration-100" : undefined}
         role={open ? "dialog" : undefined}
         aria-modal={open || undefined}
         aria-label={open ? title : undefined}
@@ -132,8 +132,10 @@ export function LiveExpand({
         {open && (
           <div className="flex shrink-0 items-center gap-2 py-2 ps-4 pe-3">
             <ModalDragStrip />
-            <div className="min-w-0 flex-1 truncate font-medium text-sm">
-              <bdi>{title}</bdi>
+            <div className="min-w-0 flex-1 font-medium text-sm">
+              <div dir="auto" className="w-fit max-w-full truncate">
+                {title}
+              </div>
             </div>
             {buttons}
             <Button size="sm" variant="outline" onClick={close}>

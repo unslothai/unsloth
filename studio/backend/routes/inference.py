@@ -95,7 +95,7 @@ from dataclasses import dataclass, fields as dataclass_fields, replace
 
 import re as _re
 from pydantic import BaseModel, BeforeValidator, ValidationError
-from urllib.parse import quote as _urlquote, unquote as _urlunquote
+from urllib.parse import unquote as _urlunquote
 
 # Model size extraction (shared with core/inference/llama_cpp.py)
 from utils.models import extract_model_size_b as _extract_model_size_b
@@ -4366,6 +4366,7 @@ import io
 import base64
 import zlib
 
+from utils.content_disposition import attachment_disposition
 from utils.current_date_prompt_settings import (
     CURRENT_DATE_PROMPT_PREFIX,
     PROBE_RENDER_KEYS,
@@ -44931,12 +44932,6 @@ async def create_sandbox_download_link(
     )
 
 
-def _download_disposition(filename: str) -> str:
-    """RFC 5987: ASCII fallback plus UTF-8 form, so "ventas año.csv" saves."""
-    ascii_name = filename.encode("ascii", "replace").decode("ascii").replace('"', "_")
-    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{_urlquote(filename)}"
-
-
 @router.api_route("/sandbox/{session_id}/{filename:path}", methods = ["GET", "HEAD"])
 async def serve_sandbox_file(
     session_id: str,
@@ -45037,7 +45032,7 @@ async def serve_sandbox_file(
     }
     if media_type is None:
         media_type = "application/octet-stream"
-        headers["Content-Disposition"] = _download_disposition(safe_filename)
+        headers["Content-Disposition"] = attachment_disposition(safe_filename, "download")
 
     headers["Content-Length"] = str(size)
     if head_only:
@@ -45112,7 +45107,7 @@ async def get_sandbox_page(
         media_type = "application/octet-stream",
         headers = {
             "Cache-Control": "private, no-store",
-            "Content-Disposition": _download_disposition(os.path.basename(filename)),
+            "Content-Disposition": attachment_disposition(os.path.basename(filename), "download"),
             "X-Content-Type-Options": "nosniff",
         },
     )

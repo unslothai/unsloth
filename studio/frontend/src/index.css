@@ -5370,7 +5370,7 @@ html[data-chat-font] .aui-root {
 		display: grid;
 		gap: calc(1.25rem * var(--ui-space-scale, 1));
 		margin-top: calc(1rem * var(--ui-space-scale, 1));
-		font-size: calc(11px * var(--ui-font-scale, 1));
+		font-size: calc(12px * var(--ui-font-scale, 1));
 		font-variant-numeric: tabular-nums;
 		line-height: 1.35;
 		color: var(--muted-foreground);
@@ -5379,6 +5379,8 @@ html[data-chat-font] .aui-root {
 
 	.aui-md-chart > div {
 		min-width: 0;
+		/* Opening a chart scrolls it into view, clear of the message box. */
+		scroll-margin-block: 1rem calc(10rem * var(--ui-space-scale, 1));
 	}
 
 	.aui-md-chart-names {
@@ -5413,6 +5415,10 @@ html[data-chat-font] .aui-root {
 		unicode-bidi: plaintext;
 	}
 
+	.aui-md-chart .recharts-cartesian-axis-tick-value {
+		fill: var(--muted-foreground);
+	}
+
 	.aui-md-chart-labels {
 		display: grid;
 		grid-template-columns: repeat(var(--rows), minmax(0, 1fr));
@@ -5432,9 +5438,10 @@ html[data-chat-font] .aui-root {
 	@supports (width: round(1.5px, 1px)) {
 		.aui-md-figures table {
 			--fit: 1;
-			--in-row: min(var(--figures), var(--fit));
+			/* As few rows as fit, evenly filled: six at five a row become three and three. */
+			--in-row: round(up, var(--figures) / round(up, var(--figures) / var(--fit), 1), 1);
 			display: grid;
-			grid-auto-columns: minmax(0, 1fr);
+			grid-auto-columns: minmax(min-content, 1fr);
 			column-gap: calc(1.5rem * var(--ui-space-scale, 1));
 		}
 
@@ -5530,7 +5537,7 @@ html[data-chat-font] .aui-root {
 	.aui-timeline {
 		display: table;
 		width: 100%;
-		margin-block: calc(0.75rem * var(--ui-space-scale, 1));
+		margin-block: calc(1rem * var(--ui-space-scale, 1));
 		padding: 0 !important;
 		border-collapse: collapse;
 		list-style: none;
@@ -5603,9 +5610,30 @@ html[data-chat-font] .aui-root {
 		letter-spacing: 0;
 	}
 
+	/* Forced colours paint every border and drop every background. */
+	@media (forced-colors: active) {
+		.aui-timeline > li + li {
+			border-top-color: Canvas;
+		}
+		.aui-timeline .aui-timeline-date::before,
+		.aui-timeline > li:not(:last-child) .aui-timeline-date::after {
+			background: CanvasText;
+		}
+		.aui-md-chart-names i {
+			forced-color-adjust: none;
+		}
+		/* The rings of these buttons are shadows, which go too. */
+		:is(.aui-live, .aui-live-code, .aui-shape, .aui-md-table) button:focus-visible {
+			outline: 2px solid Highlight !important;
+		}
+	}
+
 	.aui-gallery {
 		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+		grid-template-columns: repeat(
+			auto-fit,
+			minmax(min(calc(50% - 0.25rem * var(--ui-space-scale, 1)), 9rem), 1fr)
+		);
 		gap: calc(0.5rem * var(--ui-space-scale, 1));
 	}
 
@@ -5632,6 +5660,7 @@ html[data-chat-font] .aui-root {
 	:is(.aui-live-actions, .aui-shape-actions) {
 		display: flex;
 		align-items: center;
+		gap: 0.125rem;
 		opacity: 0;
 		pointer-events: none;
 		transition: opacity 120ms ease;
@@ -5656,15 +5685,19 @@ html[data-chat-font] .aui-root {
 	}
 
 	@media (hover: none) {
+		/* Streamdown takes the margin from a first child, which put the button over what comes before. */
 		.aui-shape {
-			margin-top: calc(var(--spacing) * 10);
+			margin-top: calc(var(--spacing) * 12) !important;
 		}
 		:is(.aui-live-actions, .aui-shape-actions) {
 			opacity: 1;
 			pointer-events: auto;
 		}
 		.aui-shape-actions {
-			top: calc(var(--spacing) * -9);
+			top: calc(var(--spacing) * -8);
+			inset-inline-end: 0;
+			background: none;
+			box-shadow: none;
 		}
 	}
 
@@ -5685,6 +5718,18 @@ html[data-chat-font] .aui-root {
 		color: var(--color-chat-icon-fg-hover);
 	}
 
+	:is(.aui-live-actions, .aui-shape-actions) > button:focus-visible,
+	.aui-md-table-actions > button:focus-visible,
+	.aui-md-table-actions > .relative > button:focus-visible {
+		box-shadow: 0 0 0 1px var(--ring-soft);
+	}
+	/* A menu refocusing its button after a click is not keyboard focus. */
+	html[data-input-modality="pointer"]
+		:is(.aui-live-actions, .aui-shape-actions, .aui-md-table-actions)
+		button:focus-visible {
+		box-shadow: none;
+	}
+
 	.aui-live-below {
 		display: flex;
 		align-items: flex-start;
@@ -5697,11 +5742,12 @@ html[data-chat-font] .aui-root {
 	}
 
 	.aui-live-below > :is(:first-child, :empty + .aui-live-actions).aui-live-actions {
-		margin-bottom: calc(var(--spacing) * -3);
+		margin-bottom: calc(var(--spacing) * -5);
 	}
 
+	/* What the row of buttons above takes, or a drawing would move as it finishes. */
 	.aui-live-below:empty {
-		height: calc(var(--spacing) * 5);
+		height: calc(var(--spacing) * 3);
 	}
 
 	.aui-live-view {
@@ -7443,6 +7489,11 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	/* Beats the fontSize presentation attribute. */
 	font-size: calc(0.625rem * var(--ui-font-scale, 1));
 }
+/* As large as the names under the bars, and as wide as the chart measures them. */
+.aui-md-chart .recharts-text {
+	font-size: inherit;
+	letter-spacing: normal;
+}
 .react-flow__edge-text.react-flow__edge-text {
 	/* Doubled class: react-flow's stylesheet loads after this file. */
 	font-size: calc(0.625rem * var(--ui-font-scale, 1));
@@ -7591,7 +7642,9 @@ html.dark .translate-page .hub-tab-toggle-pill {
 
 /* An odd-sized glyph in these 32px buttons sits on a half pixel, which paints it 0.5px right of
    its circle; an even size centers it. After the block above, which it must outrank. */
-:is(.aui-root.aui-thread-root, .aui-md-table.aui-md-table) :is(.aui-chat-icon-btn, .aui-md-table-actions button) svg {
+:is(.aui-root.aui-thread-root, .aui-md-table.aui-md-table)
+	:is(.aui-chat-icon-btn, :is(.aui-md-table-actions, .aui-live-actions, .aui-shape-actions) button)
+	svg {
 	width: round(var(--icon-size), 2px);
 	height: round(var(--icon-size), 2px);
 }

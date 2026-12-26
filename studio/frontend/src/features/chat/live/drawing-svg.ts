@@ -142,6 +142,7 @@ export function readDrawing(source: string, writing = false): Drawing | DrawingF
   const svg = readXml(clean) ?? readHtml(writing ? withoutLastTag(clean) : clean);
   if (!svg) return "unreadable";
   unwrapHtml(svg);
+  if (isTooMuch(svg)) return "unreadable";
   if (!writing && hidesPart(svg)) return "hiddenPart";
   const viewBox = layOut(svg, viewBoxOf(svg), writing);
   const width = widthOf(svg, viewBox);
@@ -154,4 +155,21 @@ export function readDrawing(source: string, writing = false): Drawing | DrawingF
   }
   const doc = (svg.ownerDocument as Document).implementation.createDocument(null, null);
   return { svg: doc.appendChild(doc.importNode(svg, true)), viewBox, width };
+}
+
+// Studio compares each part with the groups around it and with every CSS rule, on its own thread. A
+// model that repeats itself would freeze the window each time the chat opens.
+function isTooMuch(svg: Element): boolean {
+  const all = elementsIn(svg);
+  if (all.length > 3000) return true;
+  const count = (name: string) => svg.getElementsByTagName(name).length;
+  if (count("arrow") > 60) return true;
+  let depth = 0;
+  for (const element of all) {
+    let steps = 0;
+    for (let up: Node | null = element; up && up !== svg; up = up.parentNode) steps += 1;
+    depth = Math.max(depth, steps);
+  }
+  const css = Array.from(svg.getElementsByTagName("style"), ({ textContent }) => textContent ?? "").join("");
+  return all.length * depth * (css.split("{").length + 8) > 200_000;
 }

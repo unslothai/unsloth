@@ -13,6 +13,7 @@ import {
 } from "../src/features/chat/live/build-page.ts";
 import { cssNeedsWhite, type LiveColorSet } from "../src/features/chat/live/drawing-style.ts";
 import { readDrawing } from "../src/features/chat/live/drawing-svg.ts";
+import { liveTitle } from "../src/features/chat/live/live-text.ts";
 
 Object.assign(globalThis, { CSS: { supports: (_: string, word: string) => /^(?:red|white|tomato)$/.test(word) } });
 
@@ -168,6 +169,7 @@ test("long, unfinished or odd code doesn't hold up the app", async () => {
     "a long word in CSS": () => cssNeedsWhite("a".repeat(100_000)),
     "open addresses in CSS": () => cssNeedsWhite(`fill:${"url(".repeat(100_000)}`),
     "open tags in a drawing": () => readDrawing("<b ".repeat(60_000)),
+    "open titles": () => liveTitle({ kind: "page", lang: "html", source: "<title ".repeat(60_000) }, { drawing: "Drawing", page: "Page" }),
     "a long word in a style": () => build(`<style>${"a".repeat(100_000)}</style>`),
     "open styles in JSX": () => jsx(`${"style={{".repeat(60_000)}${"<style>".repeat(60_000)}`),
   };

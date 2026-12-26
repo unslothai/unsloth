@@ -4,6 +4,7 @@
 "use client";
 
 import "@/i18n/en/surfaces";
+import { useDetachThreadFromBottom } from "@/components/assistant-ui/use-intent-aware-autoscroll";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -18,8 +19,25 @@ import { isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import { CodeXmlIcon, Download01Icon, MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useCallback, useRef, useState } from "react";
 import { canExpand } from "./live-expand";
+
+export function useCodeView() {
+  const place = useRef<HTMLDivElement>(null);
+  const [showCode, setCodeShown] = useState(false);
+  const detachFromBottom = useDetachThreadFromBottom();
+  // The button that was pressed goes away, so the block takes the keyboard. A menu or the large view
+  // hands it back to that button as it closes, hence the wait.
+  const keepFocus = useCallback(() => {
+    window.setTimeout(() => place.current?.focus({ preventScroll: true }));
+  }, []);
+  const setShowCode = (code: boolean) => {
+    detachFromBottom();
+    setCodeShown(code);
+    keepFocus();
+  };
+  return { place, showCode, setShowCode, keepFocus };
+}
 
 export function CodeWithNote({ note, code }: { note: ReactNode; code: ReactNode }) {
   return (

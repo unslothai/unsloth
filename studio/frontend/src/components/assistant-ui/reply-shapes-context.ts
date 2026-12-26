@@ -3,6 +3,7 @@
 
 import { type ReactNode, createContext, useContext, useReducer } from "react";
 import type { DatedList, GalleryPicture } from "./reply-shapes";
+import { useDetachThreadFromBottom } from "./use-intent-aware-autoscroll";
 
 export type ReplyShapes = {
   messageId: string;
@@ -23,10 +24,12 @@ export function useReplyChoice(
 ): [on: boolean, set: (on: boolean) => void] {
   const messageId = useContext(ReplyShapesContext)?.messageId ?? "";
   const [, redraw] = useReducer((count: number) => count + 1, 0);
+  const detachFromBottom = useDetachThreadFromBottom();
   const key = JSON.stringify([choice, messageId, text]);
   return [
     chosen.has(key),
     (on) => {
+      detachFromBottom();
       if (on) chosen.add(key);
       else chosen.delete(key);
       redraw();

@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import inter from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
+import { UI_FONT_SIZE_RANGE, useAppearanceCustomStore } from "../../settings/stores/appearance-custom-store";
 import type { PageFont } from "./build-page";
 
 let face: Promise<string> | null = null;
@@ -23,17 +24,18 @@ export const chatFontNow = (): PageFont | null => latest;
 export async function chatFont(): Promise<PageFont> {
   const chat = document.querySelector(".aui-thread-root") ?? document.body;
   const family = getComputedStyle(chat).fontFamily;
+  const size = useAppearanceCustomStore.getState().customization.uiFontSize ?? UI_FONT_SIZE_RANGE.default;
   if (!/^["']?Inter Variable/.test(family)) {
-    if (latest?.family !== family) latest = { family, face: "" };
+    if (latest?.family !== family || latest.size !== size) latest = { family, face: "", size };
     return latest;
   }
   face ??= loadInter();
   try {
     const file = await face;
-    if (latest?.family !== family || latest.face !== file) latest = { family, face: file };
+    if (latest?.family !== family || latest.face !== file || latest.size !== size) latest = { family, face: file, size };
     return latest;
   } catch {
     face = null;
-    return { family, face: "" };
+    return { family, face: "", size };
   }
 }

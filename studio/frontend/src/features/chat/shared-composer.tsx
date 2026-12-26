@@ -2598,7 +2598,7 @@ export function SharedComposer({
     // Two drafts here, nothing single to rewrite.
     enhancePrompt: null,
     createImage: <CreateImageMenuItem />,
-    liveReplies: <LiveRepliesMenuItem />,
+    liveReplies: <LiveRepliesMenuItem compare={true} />,
     browserUse: <BrowserAgentMenuItem />,
     computerUse: <ComputerUseMenuItem />,
     chatWithFiles: (

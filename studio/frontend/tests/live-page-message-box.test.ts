@@ -45,6 +45,16 @@ test("text goes to the box of its own chat, after a blank line", () => {
   assert.deepEqual([own.text, editing.text], ["hello", "an older message"]);
 });
 
+test("the same text again right after changes nothing", () => {
+  const { own, add } = load();
+  add("hello");
+  add("hello");
+  assert.equal(own.text, "mine\n\nhello");
+  own.text = "say hello";
+  add("hello");
+  assert.equal(own.text, "say hello\n\nhello");
+});
+
 test("a page may ask once a second, and only just after a click or key press in it", () => {
   const [frame, other] = [{}, {}];
   let time = 0;

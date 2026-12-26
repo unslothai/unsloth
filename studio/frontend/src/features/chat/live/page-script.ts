@@ -178,6 +178,20 @@ function livePage({ data, close, network }: PageSetup) {
       if (inside) focus.apply((this ?? window) as never, args);
     };
   }
+  for (const owner of [HTMLInputElement.prototype, HTMLTextAreaElement.prototype]) {
+    const { select } = owner;
+    owner.select = function (this: HTMLInputElement | HTMLTextAreaElement) {
+      if (inside) {
+        select.call(this as never);
+        return;
+      }
+      try {
+        this.setSelectionRange(0, this.value.length);
+      } catch {
+        // A number or an address has no selection.
+      }
+    };
+  }
   for (const name of ["show", "showModal"] as const) {
     const open = HTMLDialogElement.prototype[name];
     HTMLDialogElement.prototype[name] = function () {

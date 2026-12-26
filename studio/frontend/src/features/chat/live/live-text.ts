@@ -9,7 +9,7 @@ import { mayHoldLive } from "./live-word.ts";
 
 export type LiveNames = { drawing: string; page: string };
 
-const TITLE_RE = /<title[^>]*>([^<]*)<\/title>/i;
+const TITLE_RE = /<title[^<>]*>([^<]*)<\/title>/i;
 
 export function pageFileName(source: string): string | null {
   const path = source.trim();
@@ -28,14 +28,11 @@ export function liveTitle(fence: LiveFence, names: LiveNames): string {
   return path ? fileNameOf(path) : names[fence.kind];
 }
 
-export function startsPages(
-  message: { role: string; content: unknown; metadata?: unknown },
-  pages?: boolean,
-): boolean {
+export function startsPages(message: { role: string; content: unknown; metadata?: unknown }): boolean {
   if (message.role !== "assistant" || liveMarkOf(message.metadata) !== "pages") return false;
   const parts = Array.isArray(message.content) ? message.content : [];
   return parts.some(
-    (part) => part?.type === "text" && findLiveFences(part.text, pages).some(({ kind }) => kind === "page"),
+    (part) => part?.type === "text" && findLiveFences(part.text).some(({ kind }) => kind === "page"),
   );
 }
 
@@ -52,10 +49,9 @@ export function withLiveTitles(text: string, names: LiveNames, pages?: boolean):
 export function messagesWithLiveTitles<M extends { role: string; content: unknown }>(
   messages: readonly M[],
   names: LiveNames,
-  pages?: boolean,
 ): M[] {
   const titled = (value: unknown): unknown =>
-    typeof value === "string" && mayHoldLive(value) ? withLiveTitles(value, names, pages) : value;
+    typeof value === "string" && mayHoldLive(value) ? withLiveTitles(value, names) : value;
   return messages.map((message) => {
     if (message.role !== "assistant") return message;
     const content = Array.isArray(message.content)
