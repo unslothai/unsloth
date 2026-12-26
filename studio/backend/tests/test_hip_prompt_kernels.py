@@ -206,7 +206,7 @@ def test_strix_halo_on_windows(tmp_path, monkeypatch):
     binary = _build(tmp_path, hip = STRIX_HIP, hip_name = "ggml-hip.dll", llama_name = "llama.dll")
     assert _strix(binary) == STRIX_ALL
     monkeypatch.setattr(lc.sys, "platform", "win32")
-    assert _strix(binary) == {}  # Qwen4, until it has passed there
+    assert _strix(binary) == {}
     monkeypatch.setattr(lc, "_HIP_PROMPT_GFX11_WINDOWS", frozenset({"qwen4exp"}))
     assert _strix(binary) == STRIX_ALL
     assert _strix(binary, [*STRIX, "--cache-type-v", "q8_0"]) == {}

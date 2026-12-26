@@ -16611,7 +16611,7 @@ _HIP_FA_256_GROUP_ENV = "GGML_HIP_FA_256_GROUP"
 _HIP_PROMPT_GFX11_ENV = "GGML_HIP_PROMPT_GFX11"
 _HIP_PROMPT_GFX11_ARCHS = frozenset({"gfx1151"})
 _HIP_PROMPT_GFX11_BACKENDS = frozenset({"rocm", "unified"})
-# Architectures that passed on Strix Halo under Windows too; Qwen4 and Qwen3.6 have no valid run there yet, the Radeon cards none.
+# Archs that passed on Strix Halo under Windows; Qwen4 and Qwen3.6 have no valid run there yet.
 _HIP_PROMPT_GFX11_WINDOWS = frozenset({"lfm2moe"})
 
 
@@ -16639,7 +16639,6 @@ def _hip_prompt_kernels_f16_kv(cmd: Sequence[str], env: Mapping[str, str]) -> bo
 
 
 def _hip_prompt_gfx11_f16_kv(arch: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """_hip_prompt_kernels_f16_kv for Strix Halo, which was timed on Windows as well."""
     if sys.platform != "win32":
         return _hip_prompt_kernels_f16_kv(cmd, env)
     return (
