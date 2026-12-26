@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One-token steps of bitsandbytes' Linear4bit on Unsloth's NF4 kernel, for models without a fast inference forward of
-their own (FastModel). UNSLOTH_GENERIC_NF4_DECODE=0 turns it off."""
+"""One-token Linear4bit steps on our NF4 kernel, for FastModel; UNSLOTH_GENERIC_NF4_DECODE=0 turns it off."""
 
 import functools
 import os
@@ -20,8 +19,7 @@ _PLAIN_EAGER = [
 ]  # unsloth_zoo's check for a raw launch: no tracing, subclass, functorch or dispatch mode
 
 
-# GeForce GPUs by compute capability: (rows, least weight elements) from which our kernel wins clearly end to end.
-# Unlisted GPUs keep bitsandbytes. Not timed at runtime: the kernels round differently, so tokens could change per run.
+# GeForce capability: (least rows, elements) where our kernel wins; fixed, as runtime timing could vary tokens.
 _OWN_FROM = {(8, 9): (4, 40 * 2**20), (12, 0): (4, 0)}
 _NEVER = (1 << 30, 0)
 _OWN_FROM_DEVICE = {}
@@ -94,29 +92,21 @@ def _own_kernel(module, x, quant_state, plain_eager, on_current_cuda):
     return out.squeeze(1) if flat else out
 
 
-def _with_lora(layer, x):
-    """One token per row through PEFT's 4-bit LoRA layer with one rounding, or None: PEFT's forward runs."""
+def lora_step(layer, x):
+    """Returns None when PEFT's own forward must run."""
     if x.dim() != 3 or x.shape[1] != 1 or not x.is_cuda or x.dtype not in _DTYPES:
-        return None
-    rows = x.shape[0]
-    one_launch = K._nf4_lora_linear is not None and K._nf4_lora_takes(rows, x.device.index)
-    least_rows, least_elements = _own_from(x.device)
-    if not one_launch and not least_rows <= rows <= K._gemv_rows_cap(x.device):
         return None
     adapters = layer.active_adapters
     if len(adapters) != 1 or layer.disable_adapters or layer.merged:
         return None
-    adapter, base = adapters[0], layer.base_layer
+    adapter = adapters[0]
     if adapter not in layer.lora_A or adapter in layer.lora_variant or type(x) is not torch.Tensor:
         return None
-    weight = base._parameters.get("weight")
-    quant_state = getattr(weight, "quant_state", None)
-    lora_A, lora_B, bias = layer.lora_A[adapter], layer.lora_B[adapter], base.bias
+    lora_A, lora_B = layer.lora_A[adapter], layer.lora_B[adapter]
     dropout = layer.lora_dropout[adapter]
+    bias = getattr(layer.base_layer, "bias", None)
     if (
-        getattr(quant_state, "quant_type", None) != "nf4"
-        or base.compute_dtype is not x.dtype
-        or lora_A.bias is not None
+        lora_A.bias is not None
         or lora_B.bias is not None
         or (dropout.training and type(dropout) is not torch.nn.Identity)
         or (
@@ -128,8 +118,28 @@ def _with_lora(layer, x):
         or not _PLAIN_EAGER[0](x)
     ):
         return None
-    A, B = K._fast_lora_weights(lora_A.weight, lora_B.weight, x.dtype)
-    args = (x, weight, quant_state, A, B, layer.scaling[adapter], bias)
+    return layer.base_layer, lora_A.weight, lora_B.weight, layer.scaling[adapter]
+
+
+def _with_lora(layer, x):
+    """One token per row through PEFT's 4-bit LoRA layer with one rounding, or None: PEFT's forward runs."""
+    if x.dim() != 3 or x.shape[1] != 1 or not x.is_cuda or x.dtype not in _DTYPES:
+        return None
+    rows = x.shape[0]
+    one_launch = K._nf4_lora_linear is not None and K._nf4_lora_takes(rows, x.device.index)
+    least_rows, least_elements = _own_from(x.device)
+    if not one_launch and not least_rows <= rows <= K._gemv_rows_cap(x.device):
+        return None
+    step = lora_step(layer, x)
+    if step is None:
+        return None
+    base, A, B, scale = step
+    weight = base._parameters.get("weight")
+    quant_state = getattr(weight, "quant_state", None)
+    if getattr(quant_state, "quant_type", None) != "nf4" or base.compute_dtype is not x.dtype:
+        return None
+    A, B = K._fast_lora_weights(A, B, x.dtype)
+    args = (x, weight, quant_state, A, B, scale, base.bias)
     out = K._nf4_lora_linear(*args) if one_launch else None
     # On a card with the one launch kernel, our kernel for few rows is what beats it there.
     if out is None and (

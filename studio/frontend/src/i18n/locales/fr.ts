@@ -3877,6 +3877,7 @@ export const fr = {
             matplotlib: "Cache des polices Matplotlib",
             vllm: "Cache vLLM",
             unslothCompiled: "Modules compilés Unsloth",
+            mlxDiffusion: "Modèles d’image convertis pour Mac",
             hfXet: "Cache de transfert Hugging Face",
             hfAssets: "Cache des ressources Hugging Face",
             hfDatasets: "Cache des jeux de données Hugging Face",
@@ -5050,6 +5051,7 @@ export const fr = {
       configDescription: "Enregistrer et charger des configurations",
       modelLabel: "Modèle",
       methodLabel: "Méthode",
+      methodNeedsTextDataset: "Nécessite un jeu de données texte, sans images ni audio",
       datasetLabel: "Jeu de données",
       modelTooltip: "Le modèle de base que vous souhaitez affiner.",
       methodTooltip: "Comment le modèle est entraîné. LoRA et QLoRA mettent à jour de petits adaptateurs au lieu de tous les poids.",
@@ -5799,8 +5801,8 @@ export const fr = {
         grpoGroupSize: "La taille de lot multipliée par l'accumulation de gradient doit être un multiple des générations GRPO par prompt.",
         grpoPatternRequired: "Chaque récompense regex nécessite un motif valide.",
         grpoCompletionLength: "La longueur maximale de réponse GRPO doit être inférieure à la longueur de contexte.",
-        grpoTextOnly: "GRPO entraîne des modèles de texte sur GPU à partir d'un jeu de données texte ; choisissez un modèle de texte (pas sur Mac).",
-        preferenceTextOnly: "DPO, ORPO et KTO entraînent des modèles de texte sur un GPU à partir d'un jeu de données texte ; choisissez un modèle de texte (pas sur Mac).",
+        grpoTextOnly: "GRPO entraîne des modèles de texte et de vision sur GPU à partir d'un jeu de données texte, sans images, audio ni streaming (pas sur Mac).",
+        preferenceTextOnly: "DPO, ORPO et KTO entraînent des modèles de texte et de vision sur GPU à partir d'un jeu de données texte, sans images, audio ni streaming (pas sur Mac).",
         preferenceBeta: "Bêta doit être supérieur à 0 et au plus 10.",
         preferenceKtoBatchSize: "KTO nécessite une taille de lot d'au moins 2.",
         preferencePromptLength: "La longueur maximale du prompt doit être inférieure à la longueur de contexte.",
@@ -7751,6 +7753,7 @@ export const fr = {
     skippedUpdates: "Mises à jour de {components} ignorées pour l'instant",
     vulkanFaster: "Plus de 10 % plus rapide",
     noRestart: "Aucun redémarrage nécessaire",
+    takenBack: "{component} {version} comporte un défaut et a été retiré. La mise à jour revient à {target}.",
     downloadSize: "Téléchargement de {size}",
     backendChange: "Backend {change}",
     updating: "Mise à jour de {component}...",
@@ -8264,6 +8267,10 @@ export const fr = {
         "Aucun sidecar DFlash correspondant n'a été trouvé. Placez son dflash-*.gguf à côté du modèle, puis rechargez le modèle.",
       dflashNotFoundRemote:
         "Le sidecar DFlash n'a pas pu être téléchargé, ce modèle s'exécute donc sans décodage spéculatif. Vérifiez le réseau ou l'accès à Hugging Face, puis rechargez-le.",
+      drafterNotPublished:
+        "Le dépôt de ce modèle ne contient pas de drafter {drafter}, il s'exécute donc sans décodage spéculatif. Choisissez Auto ou une autre méthode de décodage spéculatif.",
+      mtpNotInModel:
+        "Ce modèle n'a ni tête MTP ni drafter MTP, MTP n'est donc pas utilisé. Choisissez Auto ou une autre méthode de décodage spéculatif.",
       mtpNotFoundLocal:
         "Ce modèle local prend en charge MTP, mais aucun fichier de drafter correspondant n'a été trouvé. Placez son mtp-*.gguf à côté du modèle ou dans son dossier MTP, puis rechargez le modèle.",
       mtpNotFoundRemote:
@@ -8462,8 +8469,6 @@ export const fr = {
     loadingSelectedGguf: "Chargement du modèle GGUF local sélectionné.",
     loadingDroppedGguf: "Chargement du modèle GGUF local déposé.",
     replacingWithDroppedGguf: "Remplacement par le modèle GGUF local déposé.",
-    imageSnippet: "Image",
-    audioSnippet: "Audio",
     project: {
       newChatIn: "Nouveau chat dans {name}",
       chats: "Chats",
@@ -8826,6 +8831,7 @@ export const fr = {
       fastVerifyHint: "Accélère le décodage spéculatif grâce à des vérifications plus rapides des tokens du drafter. Les réponses peuvent légèrement différer du décodage simple, de la même façon à chaque exécution. S'applique uniquement lorsqu'un drafter est chargé ; le modifier recharge le modèle.",
       ggufHint: "Génération plus rapide. Auto choisit la meilleure stratégie pour le modèle et la plateforme, ou choisissez-en une pour la forcer. DSpark et DFlash téléchargent un sidecar de drafter (environ 11 GB et 1,5 GB) et échangent de la VRAM contre de la vitesse ; MTP et ngram ne modifient pas la sortie.",
       ggufDraftTokensHint: "Nombre maximal de tokens de brouillon par étape. Laissez vide pour la valeur par défaut (2 ou 3, selon la stratégie et l'appareil).",
+      noDrafter: "Ce modèle n'a pas de drafter {drafter}.",
     },
     npu: {
       powerSaver: "Économie d'énergie",
@@ -9843,6 +9849,20 @@ export const fr = {
     newFolder: "Nouveau dossier",
     folderName: "Nom du dossier",
     confirm: "Utiliser ce dossier",
+  },
+  recipePackages: {
+    title: "Préparation de Data Recipes",
+    body: "Data Recipes a besoin de quelques paquets supplémentaires. Cela n’arrive qu’une fois et prend environ une demi-minute ; votre recette continue ensuite.",
+    preparing: "Préparation...",
+    waiting: "En attente de la fin d’une autre installation...",
+    downloading: "Téléchargement de {packages}...",
+    installing: "Installation...",
+    failedTitle: "Data Recipes n’a pas pu être préparé",
+    offline: "Unsloth n’a pas pu joindre le serveur de paquets. Vérifiez votre connexion Internet.",
+    diskFull: "L’espace disque libre est insuffisant.",
+    failed: "L’installation ne s’est pas terminée. Les détails se trouvent dans le journal du serveur.",
+    retry: "Réessayer",
+    notInstalled: "Les paquets de Data Recipes ne sont pas encore installés.",
   },
   projectDialog: {
     removeItem: "Retirer {name}",

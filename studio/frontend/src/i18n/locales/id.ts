@@ -4088,6 +4088,7 @@ export const id = {
             matplotlib: "Cache font Matplotlib",
             vllm: "Cache vLLM",
             unslothCompiled: "Modul terkompilasi Unsloth",
+            mlxDiffusion: "Model gambar yang dikonversi untuk Mac",
             hfXet: "Cache transfer Hugging Face",
             hfAssets: "Cache aset Hugging Face",
             hfDatasets: "Cache dataset Hugging Face",
@@ -5282,6 +5283,7 @@ export const id = {
       modelLabel: "Model",
       modelTooltip: "Model dasar yang ingin Anda fine-tune.",
       methodLabel: "Metode",
+      methodNeedsTextDataset: "Perlu dataset teks, tanpa gambar atau audio",
       methodTooltip:
         "Cara model dilatih. LoRA dan QLoRA memperbarui adapter kecil, bukan setiap bobot.",
       trainAsLabel: "Latih sebagai",
@@ -6020,8 +6022,8 @@ export const id = {
         grpoGroupSize: "Ukuran batch dikali akumulasi gradien harus kelipatan generasi GRPO per prompt.",
         grpoPatternRequired: "Setiap reward regex memerlukan pola yang valid.",
         grpoCompletionLength: "Panjang jawaban maks. GRPO harus lebih pendek dari panjang konteks.",
-        grpoTextOnly: "GRPO melatih model teks di GPU dengan dataset teks; pilih model teks (bukan di Mac).",
-        preferenceTextOnly: "DPO, ORPO, dan KTO melatih model teks di GPU dari dataset teks; pilih model teks (tidak di Mac).",
+        grpoTextOnly: "GRPO melatih model teks dan visi di GPU dengan dataset teks, tanpa gambar, audio, atau streaming (tidak di Mac).",
+        preferenceTextOnly: "DPO, ORPO, dan KTO melatih model teks dan visi di GPU dengan dataset teks, tanpa gambar, audio, atau streaming (tidak di Mac).",
         preferenceBeta: "Beta harus lebih dari 0 dan paling banyak 10.",
         preferenceKtoBatchSize: "KTO membutuhkan ukuran batch minimal 2.",
         preferencePromptLength: "Panjang prompt maksimum harus lebih pendek dari panjang konteks.",
@@ -8058,6 +8060,7 @@ export const id = {
     skippedUpdates: "Pembaruan {components} dilewati untuk saat ini",
     vulkanFaster: "Lebih dari 10% lebih cepat",
     noRestart: "Tidak perlu memulai ulang",
+    takenBack: "{component} {version} bermasalah dan telah ditarik. Pembaruan mengembalikan ke {target}.",
     downloadSize: "Unduhan {size}",
     backendChange: "Backend {change}",
     updating: "Memperbarui {component}...",
@@ -8564,6 +8567,10 @@ export const id = {
         "Sidecar DFlash yang cocok tidak ditemukan. Letakkan dflash-*.gguf miliknya di samping model, lalu muat ulang model.",
       dflashNotFoundRemote:
         "Sidecar DFlash tidak dapat diunduh, sehingga model ini berjalan tanpa decoding spekulatif. Periksa jaringan atau akses Hugging Face, lalu muat ulang model.",
+      drafterNotPublished:
+        "Repositori model ini tidak memiliki drafter {drafter}, jadi model berjalan tanpa decoding spekulatif. Pilih Otomatis atau metode decoding spekulatif lain.",
+      mtpNotInModel:
+        "Model ini tidak memiliki head MTP maupun drafter MTP, jadi MTP tidak digunakan. Pilih Otomatis atau metode decoding spekulatif lain.",
       mtpNotFoundLocal:
         "Model lokal ini mendukung MTP, tetapi file drafter yang cocok tidak ditemukan. Letakkan mtp-*.gguf miliknya di samping model atau di folder MTP-nya, lalu muat ulang model.",
       mtpNotFoundRemote:
@@ -8760,8 +8767,6 @@ export const id = {
     loadingSelectedGguf: "Memuat model GGUF lokal yang dipilih.",
     loadingDroppedGguf: "Memuat model GGUF lokal yang diletakkan.",
     replacingWithDroppedGguf: "Mengganti dengan model GGUF lokal yang diletakkan.",
-    imageSnippet: "Gambar",
-    audioSnippet: "Audio",
     project: {
       newChatIn: "Chat baru di {name}",
       chats: "Chat",
@@ -9123,6 +9128,7 @@ export const id = {
       fastVerifyHint: "Mempercepat dekode spekulatif dengan pemeriksaan token drafter yang lebih cepat. Jawaban dapat sedikit berbeda dari dekode biasa, dengan cara yang sama di setiap proses. Hanya berlaku saat drafter dimuat; mengubahnya akan memuat ulang.",
       ggufHint: "Pembuatan teks lebih cepat. Otomatis memilih strategi terbaik untuk model dan platform, atau pilih salah satu untuk memaksakannya. DSpark dan DFlash mengunduh sidecar drafter (sekitar 11 GB dan 1,5 GB) dan menukar VRAM dengan kecepatan; MTP dan ngram tidak mengubah output.",
       ggufDraftTokensHint: "Token draf maksimum per langkah. Biarkan kosong untuk default (2 atau 3, tergantung strategi dan perangkat).",
+      noDrafter: "Model ini tidak memiliki drafter {drafter}.",
     },
     npu: {
       powerSaver: "Hemat daya",
@@ -10140,6 +10146,20 @@ export const id = {
     newFolder: "Folder baru",
     folderName: "Nama folder",
     confirm: "Gunakan folder ini",
+  },
+  recipePackages: {
+    title: "Menyiapkan Data Recipes",
+    body: "Data Recipes memerlukan beberapa paket lagi. Ini hanya terjadi sekali dan memakan waktu sekitar setengah menit; setelah itu resep Anda dilanjutkan.",
+    preparing: "Menyiapkan...",
+    waiting: "Menunggu instalasi lain selesai...",
+    downloading: "Mengunduh {packages}...",
+    installing: "Menginstal...",
+    failedTitle: "Data Recipes tidak dapat disiapkan",
+    offline: "Unsloth tidak dapat menghubungi server paket. Periksa koneksi internet Anda.",
+    diskFull: "Ruang kosong di disk tidak cukup.",
+    failed: "Instalasi tidak selesai. Detailnya ada di log server.",
+    retry: "Coba lagi",
+    notInstalled: "Paket Data Recipes belum terinstal.",
   },
   projectDialog: {
     removeItem: "Hapus {name}",

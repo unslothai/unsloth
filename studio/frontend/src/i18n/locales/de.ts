@@ -3899,6 +3899,7 @@ export const de = {
             matplotlib: "Matplotlib-Schriften-Cache",
             vllm: "vLLM-Cache",
             unslothCompiled: "Kompilierte Unsloth-Module",
+            mlxDiffusion: "Für den Mac konvertierte Bildmodelle",
             hfXet: "Hugging Face-Übertragungs-Cache",
             hfAssets: "Hugging Face-Asset-Cache",
             hfDatasets: "Hugging Face-Datensatz-Cache",
@@ -5045,6 +5046,7 @@ export const de = {
       configDescription: "Konfigurationen speichern und laden",
       modelLabel: "Modell",
       methodLabel: "Methode",
+      methodNeedsTextDataset: "Braucht einen Textdatensatz ohne Bilder oder Audio",
       datasetLabel: "Datensatz",
       modelTooltip: "Das Basismodell, das du feinabstimmen möchtest.",
       methodTooltip: "Wie das Modell trainiert wird. LoRA und QLoRA aktualisieren kleine Adapter statt aller Gewichte.",
@@ -5788,8 +5790,8 @@ export const de = {
         grpoGroupSize: "Batchgröße mal Gradientenakkumulation muss ein Vielfaches der GRPO-Generierungen pro Prompt sein.",
         grpoPatternRequired: "Jede Regex-Belohnung braucht ein gültiges Muster.",
         grpoCompletionLength: "Die maximale GRPO-Antwortlänge muss kürzer als die Kontextlänge sein.",
-        grpoTextOnly: "GRPO trainiert Textmodelle auf einer GPU mit einem Textdatensatz; wähle ein Textmodell (nicht auf dem Mac).",
-        preferenceTextOnly: "DPO, ORPO und KTO trainieren Textmodelle auf einer GPU mit einem Textdatensatz; wähle ein Textmodell (nicht auf dem Mac).",
+        grpoTextOnly: "GRPO trainiert Text- und Vision-Modelle auf einer GPU mit einem Textdatensatz, ohne Bilder, Audio oder Streaming (nicht auf dem Mac).",
+        preferenceTextOnly: "DPO, ORPO und KTO trainieren Text- und Vision-Modelle auf einer GPU mit einem Textdatensatz, ohne Bilder, Audio oder Streaming (nicht auf dem Mac).",
         preferenceBeta: "Beta muss größer als 0 und höchstens 10 sein.",
         preferenceKtoBatchSize: "KTO braucht eine Batchgröße von mindestens 2.",
         preferencePromptLength: "Die maximale Prompt-Länge muss kürzer als die Kontextlänge sein.",
@@ -7739,6 +7741,7 @@ export const de = {
     skippedUpdates: "Die Updates für {components} vorerst übersprungen",
     vulkanFaster: "Über 10 % schneller",
     noRestart: "Kein Neustart nötig",
+    takenBack: "{component} {version} hat einen Fehler und wurde zurückgezogen. Das Update kehrt zu {target} zurück.",
     downloadSize: "{size} Download",
     backendChange: "Backend {change}",
     updating: "{component} wird aktualisiert...",
@@ -8252,6 +8255,10 @@ export const de = {
         "Keine passende DFlash-Sidecar-Datei gefunden. Lege die zugehörige dflash-*.gguf neben das Modell und lade das Modell dann neu.",
       dflashNotFoundRemote:
         "Die DFlash-Sidecar-Datei konnte nicht heruntergeladen werden, daher läuft dieses Modell ohne spekulative Dekodierung. Prüfe das Netzwerk oder den Zugriff auf Hugging Face und lade es dann neu.",
+      drafterNotPublished:
+        "Das Repository dieses Modells enthält keinen {drafter}-Drafter, daher läuft es ohne spekulative Dekodierung. Wähle unter „Spekulative Dekodierung“ Auto oder eine andere Methode.",
+      mtpNotInModel:
+        "Dieses Modell hat weder einen MTP-Kopf noch einen MTP-Drafter, daher wird MTP nicht verwendet. Wähle unter „Spekulative Dekodierung“ Auto oder eine andere Methode.",
       mtpNotFoundLocal:
         "Dieses lokale Modell unterstützt MTP, aber es wurde keine passende Drafter-Datei gefunden. Lege die zugehörige mtp-*.gguf neben das Modell oder in dessen MTP-Ordner und lade das Modell dann neu.",
       mtpNotFoundRemote:
@@ -8451,8 +8458,6 @@ export const de = {
     loadingSelectedGguf: "Ausgewähltes lokales GGUF-Modell wird geladen.",
     loadingDroppedGguf: "Abgelegtes lokales GGUF-Modell wird geladen.",
     replacingWithDroppedGguf: "Wird durch abgelegtes lokales GGUF-Modell ersetzt.",
-    imageSnippet: "Bild",
-    audioSnippet: "Audio",
     project: {
       newChatIn: "Neuer Chat in {name}",
       chats: "Chats",
@@ -8817,6 +8822,7 @@ export const de = {
       fastVerifyHint: "Beschleunigt die spekulative Dekodierung durch schnellere Prüfung der Drafter-Tokens. Antworten können leicht von normaler Dekodierung abweichen, bei jedem Lauf auf dieselbe Weise. Gilt nur, wenn ein Drafter geladen wird; eine Änderung lädt neu.",
       ggufHint: "Schnellere Generierung. Auto wählt die beste Strategie für Modell und Plattform, oder wähle eine, um sie zu erzwingen. DSpark und DFlash laden eine Drafter-Sidecar-Datei herunter (etwa 11 GB bzw. 1,5 GB) und tauschen VRAM gegen Geschwindigkeit; MTP und ngram verändern die Ausgabe nicht.",
       ggufDraftTokensHint: "Max. Draft-Tokens pro Schritt. Leer lassen für den Standard (2 oder 3, je nach Strategie und Gerät).",
+      noDrafter: "Für dieses Modell gibt es keinen {drafter}-Drafter.",
     },
     npu: {
       powerSaver: "Energiesparen",
@@ -9834,6 +9840,20 @@ export const de = {
     newFolder: "Neuer Ordner",
     folderName: "Ordnername",
     confirm: "Diesen Ordner verwenden",
+  },
+  recipePackages: {
+    title: "Data Recipes wird eingerichtet",
+    body: "Data Recipes braucht noch einige Pakete. Das passiert nur einmal und dauert etwa eine halbe Minute, danach geht es mit deinem Rezept weiter.",
+    preparing: "Wird vorbereitet...",
+    waiting: "Eine andere Installation muss erst fertig werden...",
+    downloading: "{packages} wird heruntergeladen...",
+    installing: "Wird installiert...",
+    failedTitle: "Data Recipes konnte nicht eingerichtet werden",
+    offline: "Unsloth konnte den Paketserver nicht erreichen. Prüfe deine Internetverbindung.",
+    diskFull: "Es ist nicht genug Speicherplatz frei.",
+    failed: "Die Installation wurde nicht fertig. Einzelheiten stehen im Serverprotokoll.",
+    retry: "Erneut versuchen",
+    notInstalled: "Die Pakete für Data Recipes sind noch nicht installiert.",
   },
   projectDialog: {
     removeItem: "{name} entfernen",

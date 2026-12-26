@@ -4125,6 +4125,7 @@ export const nl = {
             matplotlib: "Matplotlib-lettertypecache",
             vllm: "vLLM-cache",
             unslothCompiled: "Gecompileerde Unsloth-modules",
+            mlxDiffusion: "Voor Mac geconverteerde afbeeldingsmodellen",
             hfXet: "Hugging Face-overdrachtscache",
             hfAssets: "Hugging Face-assetcache",
             hfDatasets: "Hugging Face-datasetcache",
@@ -5329,6 +5330,7 @@ export const nl = {
       modelLabel: "Model",
       modelTooltip: "Het basismodel dat je wilt finetunen.",
       methodLabel: "Methode",
+      methodNeedsTextDataset: "Heeft een tekstdataset nodig, zonder afbeeldingen of audio",
       methodTooltip:
         "Hoe het model wordt getraind. LoRA en QLoRA werken kleine adapters bij in plaats van elk gewicht.",
       trainAsLabel: "Trainen als",
@@ -6067,8 +6069,8 @@ export const nl = {
         grpoGroupSize: "Batchgrootte maal gradiëntaccumulatie moet een veelvoud zijn van de GRPO-generaties per prompt.",
         grpoPatternRequired: "Elke regex-beloning heeft een geldig patroon nodig.",
         grpoCompletionLength: "De maximale GRPO-antwoordlengte moet korter zijn dan de contextlengte.",
-        grpoTextOnly: "GRPO traint tekstmodellen op een GPU met een tekstdataset; kies een tekstmodel (niet op Mac).",
-        preferenceTextOnly: "DPO, ORPO en KTO trainen tekstmodellen op een GPU met een tekstdataset; kies een tekstmodel (niet op Mac).",
+        grpoTextOnly: "GRPO traint tekst- en visionmodellen op een GPU met een tekstdataset, zonder afbeeldingen, audio of streaming (niet op Mac).",
+        preferenceTextOnly: "DPO, ORPO en KTO trainen tekst- en visionmodellen op een GPU met een tekstdataset, zonder afbeeldingen, audio of streaming (niet op Mac).",
         preferenceBeta: "Beta moet groter dan 0 en hoogstens 10 zijn.",
         preferenceKtoBatchSize: "KTO heeft een batchgrootte van minstens 2 nodig.",
         preferencePromptLength: "De maximale promptlengte moet korter zijn dan de contextlengte.",
@@ -8115,6 +8117,7 @@ export const nl = {
     skippedUpdates: "De updates van {components} voorlopig overgeslagen",
     vulkanFaster: "Meer dan 10% sneller",
     noRestart: "Opnieuw starten niet nodig",
+    takenBack: "{component} {version} bevat een fout en is teruggetrokken. De update gaat terug naar {target}.",
     downloadSize: "{size} downloaden",
     backendChange: "Backend {change}",
     updating: "{component} bijwerken...",
@@ -8630,6 +8633,10 @@ export const nl = {
         "Geen bijpassende DFlash-sidecar gevonden. Zet de bijbehorende dflash-*.gguf naast het model en laad het model opnieuw.",
       dflashNotFoundRemote:
         "De DFlash-sidecar kon niet worden gedownload, dus dit model draait zonder speculatieve decodering. Controleer het netwerk of de toegang tot Hugging Face en laad het opnieuw.",
+      drafterNotPublished:
+        "De repository van dit model bevat geen {drafter}-drafter, dus het draait zonder speculatieve decodering. Kies Auto of een andere methode voor speculatieve decodering.",
+      mtpNotInModel:
+        "Dit model heeft geen MTP-kop en geen MTP-drafter, dus MTP wordt niet gebruikt. Kies Auto of een andere methode voor speculatieve decodering.",
       mtpNotFoundLocal:
         "Dit lokale model ondersteunt MTP, maar er is geen bijpassend drafterbestand gevonden. Zet de bijbehorende mtp-*.gguf naast het model of in de MTP-map ervan en laad het model opnieuw.",
       mtpNotFoundRemote:
@@ -8826,8 +8833,6 @@ export const nl = {
     loadingSelectedGguf: "Geselecteerd lokaal GGUF-model laden.",
     loadingDroppedGguf: "Neergezet lokaal GGUF-model laden.",
     replacingWithDroppedGguf: "Vervangen door neergezet lokaal GGUF-model.",
-    imageSnippet: "Afbeelding",
-    audioSnippet: "Audio",
     project: {
       newChatIn: "Nieuwe chat in {name}",
       chats: "Chats",
@@ -9191,6 +9196,7 @@ export const nl = {
       fastVerifyHint: "Versnelt speculatieve decodering door de tokens van de drafter sneller te controleren. Antwoorden kunnen iets afwijken van gewoon decoderen, bij elke run op dezelfde manier. Geldt alleen als er een drafter wordt geladen; wijzigen laadt het model opnieuw.",
       ggufHint: "Sneller genereren. Automatisch kiest de beste strategie voor het model en platform, of kies er een om die af te dwingen. DSpark en DFlash downloaden een drafter-sidecar (ongeveer 11 GB en 1,5 GB) en ruilen VRAM in voor snelheid; MTP en ngram veranderen de uitvoer niet.",
       ggufDraftTokensHint: "Maximaal aantal drafttokens per stap. Leeg laten voor de standaard (2 of 3, afhankelijk van de strategie en het apparaat).",
+      noDrafter: "Dit model heeft geen {drafter}-drafter.",
     },
     npu: {
       powerSaver: "Energiebesparing",
@@ -10208,6 +10214,20 @@ export const nl = {
     newFolder: "Nieuwe map",
     folderName: "Mapnaam",
     confirm: "Deze map gebruiken",
+  },
+  recipePackages: {
+    title: "Data Recipes wordt voorbereid",
+    body: "Data Recipes heeft nog een paar pakketten nodig. Dit gebeurt maar één keer en duurt ongeveer een halve minuut; daarna gaat je recept verder.",
+    preparing: "Voorbereiden...",
+    waiting: "Wachten tot een andere installatie klaar is...",
+    downloading: "{packages} downloaden...",
+    installing: "Installeren...",
+    failedTitle: "Data Recipes kon niet worden voorbereid",
+    offline: "Unsloth kon de pakketserver niet bereiken. Controleer je internetverbinding.",
+    diskFull: "Er is niet genoeg vrije schijfruimte.",
+    failed: "De installatie is niet voltooid. De details staan in het serverlogboek.",
+    retry: "Opnieuw proberen",
+    notInstalled: "De pakketten voor Data Recipes zijn nog niet geïnstalleerd.",
   },
   projectDialog: {
     removeItem: "{name} verwijderen",

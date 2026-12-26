@@ -3,10 +3,7 @@
 
 import { createLucideIcon } from "lucide-react";
 
-// Play (linear) from the Solar icon set, CC BY 4.0, its points drawn at 80% (the original nearly
-// fills its box) and 1 unit right of centre: a triangle's weight sits on its flat side, so a
-// box-centred one looks left of centre (Lucide's play is offset the same way). Scaled points, not a
-// transform, so the stroke stays the caller's width. No fill, so `fill-current` gives a solid one.
+// Play (linear) from the Solar icon set, CC BY 4.0
 export const PlayIcon = createLucideIcon("play", [
   [
     "path",

@@ -79,7 +79,6 @@ const faceOf = (row: Element): HTMLElement =>
   (row as HTMLElement);
 
 function settleRow(scope: string, key: string, from: number) {
-  // Two frames: measured after the drop re-renders the list.
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
       const row = document.querySelector<HTMLElement>(

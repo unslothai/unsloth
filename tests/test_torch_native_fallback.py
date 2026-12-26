@@ -207,9 +207,27 @@ def test_one_line_has_the_command_of_this_linux(
     command = command.format(*sys.version_info)
     message = record.getMessage()
     assert message.startswith("Unsloth: Training is up to 5 times slower: ")
+    if user and header and not compiler:
+        command += " (without administrator rights: pip install ziglang)"
     assert message.endswith(
         f". Install {'it' if compiler else 'one'}: {command}, then start again."
     )
+
+
+def test_a_zig_that_could_not_be_downloaded_is_a_missing_compiler(
+    setup, monkeypatch, caplog, tmp_path
+):
+    (tmp_path / "Python.h").touch()
+    module, *_ = setup(subprocess.CalledProcessError(1, ["unsloth-zig-cc"]))
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("CC", "/env/bin/unsloth-zig-cc")
+    monkeypatch.delenv("UNSLOTH_TRITON_REFUSED", raising = False)
+    monkeypatch.setattr(module.shutil, "which", lambda name: name if "zig" in name else None)
+    monkeypatch.setattr(module.sysconfig, "get_paths", lambda: {"include": str(tmp_path)})
+    monkeypatch.setattr(module.importlib.util, "find_spec", lambda name: None)
+    with caplog.at_level(logging.WARNING):
+        assert module._driver_ready() is False
+    assert "no C compiler was found. Install one: " in caplog.text
 
 
 def test_a_wrong_cc_is_named_before_the_missing_headers(setup, monkeypatch, caplog, tmp_path):

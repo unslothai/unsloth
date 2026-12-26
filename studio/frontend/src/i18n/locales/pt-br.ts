@@ -3855,6 +3855,7 @@ export const ptBR = {
             matplotlib: "Cache de fontes do Matplotlib",
             vllm: "Cache do vLLM",
             unslothCompiled: "Módulos compilados do Unsloth",
+            mlxDiffusion: "Modelos de imagem convertidos para Mac",
             hfXet: "Cache de transferência do Hugging Face",
             hfAssets: "Cache de recursos do Hugging Face",
             hfDatasets: "Cache de conjuntos de dados do Hugging Face",
@@ -5010,6 +5011,7 @@ export const ptBR = {
       configDescription: "Salve e carregue configurações",
       modelLabel: "Modelo",
       methodLabel: "Método",
+      methodNeedsTextDataset: "Precisa de um conjunto de dados de texto, sem imagens nem áudio",
       datasetLabel: "Dataset",
       modelTooltip: "O modelo base que você quer ajustar.",
       methodTooltip: "Como o modelo é treinado. LoRA e QLoRA atualizam adaptadores pequenos em vez de todos os pesos.",
@@ -5745,8 +5747,8 @@ export const ptBR = {
         grpoGroupSize: "O tamanho do lote vezes a acumulação de gradiente deve ser um múltiplo das gerações GRPO por prompt.",
         grpoPatternRequired: "Toda recompensa regex precisa de um padrão válido.",
         grpoCompletionLength: "O tamanho máximo da resposta GRPO deve ser menor que o tamanho do contexto.",
-        grpoTextOnly: "O GRPO treina modelos de texto em uma GPU com um conjunto de dados de texto; escolha um modelo de texto (não no Mac).",
-        preferenceTextOnly: "DPO, ORPO e KTO treinam modelos de texto em uma GPU com um conjunto de dados de texto; escolha um modelo de texto (não no Mac).",
+        grpoTextOnly: "O GRPO treina modelos de texto e de visão em uma GPU com um conjunto de dados de texto, sem imagens, áudio ou streaming (não no Mac).",
+        preferenceTextOnly: "DPO, ORPO e KTO treinam modelos de texto e de visão em uma GPU com um conjunto de dados de texto, sem imagens, áudio ou streaming (não no Mac).",
         preferenceBeta: "Beta deve ser maior que 0 e no máximo 10.",
         preferenceKtoBatchSize: "KTO precisa de um tamanho de lote de pelo menos 2.",
         preferencePromptLength: "O comprimento máximo do prompt deve ser menor que o comprimento de contexto.",
@@ -7690,6 +7692,7 @@ export const ptBR = {
     skippedUpdates: "Atualizações de {components} puladas por enquanto",
     vulkanFaster: "Mais de 10% mais rápido",
     noRestart: "Não é preciso reiniciar",
+    takenBack: "{component} {version} tem uma falha e foi retirada. A atualização volta para {target}.",
     downloadSize: "Download de {size}",
     backendChange: "Backend {change}",
     updating: "Atualizando {component}...",
@@ -8196,6 +8199,10 @@ export const ptBR = {
         "Nenhum sidecar DFlash correspondente foi encontrado. Coloque o dflash-*.gguf dele ao lado do modelo e recarregue o modelo.",
       dflashNotFoundRemote:
         "Não foi possível baixar o sidecar DFlash, então este modelo está rodando sem decodificação especulativa. Verifique a rede ou o acesso ao Hugging Face e recarregue-o.",
+      drafterNotPublished:
+        "O repositório deste modelo não tem um drafter {drafter}, então ele está rodando sem decodificação especulativa. Escolha Auto ou outro método de decodificação especulativa.",
+      mtpNotInModel:
+        "Este modelo não tem cabeça MTP nem drafter MTP, então o MTP não é usado. Escolha Auto ou outro método de decodificação especulativa.",
       mtpNotFoundLocal:
         "Este modelo local é compatível com MTP, mas nenhum arquivo de drafter correspondente foi encontrado. Coloque o mtp-*.gguf dele ao lado do modelo ou na pasta MTP e recarregue o modelo.",
       mtpNotFoundRemote:
@@ -8392,8 +8399,6 @@ export const ptBR = {
     loadingSelectedGguf: "Carregando o modelo GGUF local selecionado.",
     loadingDroppedGguf: "Carregando o modelo GGUF local solto.",
     replacingWithDroppedGguf: "Substituindo pelo modelo GGUF local solto.",
-    imageSnippet: "Imagem",
-    audioSnippet: "Áudio",
     project: {
       newChatIn: "Novo chat em {name}",
       chats: "Chats",
@@ -8755,6 +8760,7 @@ export const ptBR = {
       fastVerifyHint: "Acelera a decodificação especulativa com verificações mais rápidas dos tokens do drafter. As respostas podem mudar um pouco em relação à decodificação comum, da mesma forma em toda execução. Só vale quando um drafter é carregado; alterar recarrega o modelo.",
       ggufHint: "Geração mais rápida. Automático escolhe a melhor estratégia para o modelo e a plataforma, ou escolha uma para forçá-la. DSpark e DFlash baixam um sidecar de drafter (cerca de 11 GB e 1,5 GB) e trocam VRAM por velocidade; MTP e ngram não mudam a saída.",
       ggufDraftTokensHint: "Máximo de tokens de rascunho por etapa. Deixe em branco para o padrão (2 ou 3, conforme a estratégia e o dispositivo).",
+      noDrafter: "Este modelo não tem um drafter {drafter}.",
     },
     npu: {
       powerSaver: "Economia de energia",
@@ -9772,6 +9778,20 @@ export const ptBR = {
     newFolder: "Nova pasta",
     folderName: "Nome da pasta",
     confirm: "Usar esta pasta",
+  },
+  recipePackages: {
+    title: "Preparando o Data Recipes",
+    body: "O Data Recipes precisa de mais alguns pacotes. Isso acontece só uma vez e leva cerca de meio minuto; depois, sua receita continua.",
+    preparing: "Preparando...",
+    waiting: "Aguardando o término de outra instalação...",
+    downloading: "Baixando {packages}...",
+    installing: "Instalando...",
+    failedTitle: "Não foi possível preparar o Data Recipes",
+    offline: "O Unsloth não conseguiu acessar o servidor de pacotes. Verifique sua conexão com a internet.",
+    diskFull: "Não há espaço livre suficiente no disco.",
+    failed: "A instalação não terminou. Os detalhes estão no log do servidor.",
+    retry: "Tentar novamente",
+    notInstalled: "Os pacotes do Data Recipes ainda não estão instalados.",
   },
   projectDialog: {
     removeItem: "Remover {name}",

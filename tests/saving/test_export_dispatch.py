@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """With save helpers stubbed, each save_method must reach its export path with the right arguments."""
 
 from __future__ import annotations
@@ -258,8 +259,7 @@ class GemmaFixedRotaryEmbedding:
 def test_reused_gemma_checkpoint_hands_the_live_rope_to_the_converter(
     monkeypatch, tmp_path, scaling_factor
 ):
-    """Reusing the loaded folder stages its config.json, the base's unscaled one, so the scaling the
-    live rotary applied past the native window has to reach the GGUF step from the model."""
+    """A reused folder's config.json lacks the live rotary's scaling."""
     checkpoint = tmp_path / "checkpoint"
     checkpoint.mkdir()
     base_config = '{"model_type": "gemma", "max_position_embeddings": 8192, "rope_scaling": null}'
@@ -519,7 +519,13 @@ def test_push_to_hub_gguf_preserves_positional_max_shard_size():
     assert "is_main_process" not in bound.arguments
 
 
-def test_torchao_ptq_routes_to_given_config(monkeypatch, tmp_path):
+@pytest.fixture
+def torchao_counts_as_installed(monkeypatch):
+    from unsloth import import_fixes
+    monkeypatch.setattr(import_fixes, "require_torchao", lambda feature: None)
+
+
+def test_torchao_ptq_routes_to_given_config(monkeypatch, tmp_path, torchao_counts_as_installed):
     seen = {}
     monkeypatch.setattr(
         save_mod, "_unsloth_save_torchao_with_given_config", lambda **kw: seen.update(given = True)
@@ -538,7 +544,7 @@ def test_torchao_ptq_routes_to_given_config(monkeypatch, tmp_path):
     assert seen.get("given") and not seen.get("attached")
 
 
-def test_torchao_qat_routes_to_attached_config(monkeypatch, tmp_path):
+def test_torchao_qat_routes_to_attached_config(monkeypatch, tmp_path, torchao_counts_as_installed):
     seen = {}
     monkeypatch.setattr(
         save_mod, "_unsloth_save_torchao_with_given_config", lambda **kw: seen.update(given = True)
@@ -559,7 +565,7 @@ def test_torchao_qat_routes_to_attached_config(monkeypatch, tmp_path):
     assert seen.get("attached") and not seen.get("given")
 
 
-def test_torchao_requires_config_or_qat(tmp_path):
+def test_torchao_requires_config_or_qat(tmp_path, torchao_counts_as_installed):
     with pytest.raises(AssertionError):
         save_mod.unsloth_save_pretrained_torchao(
             _FakeModel(),
@@ -778,8 +784,7 @@ def test_every_converter_child_env_goes_through_the_token_boundary():
 
 
 def test_non_peft_gguf_leaves_the_users_checkpoint_as_it_was(monkeypatch, tmp_path):
-    """The BOS-stripped template and the sentencepiece fix are for the converter only: written into
-    the loaded checkpoint, they changed how that folder prompts in transformers afterwards."""
+    """Converter-only tokenizer fixes must not change the user's checkpoint."""
     checkpoint = tmp_path / "checkpoint"
     checkpoint.mkdir()
     (checkpoint / "tokenizer_config.json").write_text('{"chat_template": "{{ bos_token }}x"}')
