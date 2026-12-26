@@ -224,14 +224,13 @@ def _source_keys(source: Any) -> list:
         return []
 
 
-def _refuse_dora_scale(source: Any, name: str) -> None:
-    """diffusers drops every dora_scale and would run the rest as a plain LoRA."""
+def _warn_dora_scale(source: Any, name: str) -> None:
+    """diffusers drops every dora_scale and runs the rest as a plain LoRA."""
     if any(key.endswith(".dora_scale") for key in _source_keys(source)):
-        from .diffusion_lora import LoraSelectionError
-        raise LoraSelectionError(
-            f"{name} is a DoRA file whose magnitudes are saved as dora_scale. Studio cannot apply them, and "
-            "without them the pictures would not be the ones the file was trained for. Pick a plain LoRA, or a DoRA "
-            "saved with lora_magnitude_vector names."
+        logger.warning(
+            "diffusion.lora: %s is a DoRA file whose strengths are saved as dora_scale; they are not applied, so it "
+            "runs as a plain LoRA and its pictures differ from the ones it was trained for",
+            name,
         )
 
 
@@ -259,7 +258,7 @@ def _unusable_kind(path: str, exc: BaseException) -> Optional[str]:
 
 
 def _load_lora_weights(pipe: Any, source: Any, name: str) -> None:
-    _refuse_dora_scale(source, name)
+    _warn_dora_scale(source, name)
     header = compatible_lora_header(source) if isinstance(source, (str, os.PathLike)) else None
     with _native_layers_as_linears(getattr(pipe, "transformer", None)):
         if header is None:

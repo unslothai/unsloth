@@ -64,10 +64,6 @@ def _lokr(stem):
 
 
 REFUSED = {
-    "dora_scale": (
-        {**_low_rank(TO_Q, DIM), f"{TO_Q}.dora_scale": torch.ones(DIM, 1)},
-        "DoRA .* dora_scale",
-    ),
     "loha": (_loha("diffusion_model.double_blocks.0.img_attn.proj"), "is a LoHa file"),
     "loha kohya": (_loha("lora_unet_double_blocks_0_img_attn_proj"), "is a LoHa file"),
     "lokr kohya": (_lokr("lora_unet_double_blocks_0_img_attn_qkv"), "is a LoKr file"),
@@ -116,3 +112,13 @@ def test_a_lack_of_memory_keeps_its_own_error(monkeypatch, pipe, tmp_path):
     monkeypatch.setattr(pipe, "load_lora_weights", full)
     with pytest.raises(torch.OutOfMemoryError):
         lora_files.load_adapter(pipe, path, "my_style", "flux.2-klein")
+
+
+def test_a_dora_scale_file_still_runs_and_the_log_says_how(monkeypatch, pipe, tmp_path):
+    said = []
+    monkeypatch.setattr(lora_files.logger, "warning", lambda text, *args: said.append(text % args))
+    path = str(tmp_path / "file.safetensors")
+    save_file({**_low_rank(TO_Q, DIM), f"{TO_Q}.dora_scale": torch.ones(DIM, 1)}, path)
+    lora_files.load_adapter(pipe, path, "my_style", "flux.2-klein")
+    assert pipe.get_list_adapters() == {"transformer": ["my_style"]}
+    assert len(said) == 1 and "my_style is a DoRA file" in said[0] and "plain LoRA" in said[0]
