@@ -280,6 +280,7 @@ h1 { font-size: 18pt; margin: 0 0 4pt 0; }
 .quant { font-weight: normal; }
 .content h1, .content h2, .content h3, .content h4 { font-size: 12pt; margin: 10pt 0 4pt 0; }
 p { margin: 0 0 6pt 0; }
+li > :is(p, h1, h2, h3, h4, h5, h6) { text-align: -webkit-match-parent; text-align: match-parent; }
 pre { background-color: #f6f8fa; padding: 6pt 8pt; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 9pt; white-space: pre-wrap; word-wrap: break-word; }
 code { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 9.5pt; }
 blockquote { margin: 0 0 6pt 0; padding-inline-start: 10pt; border-inline-start: 2pt solid #d0d7de; color: #57606a; }

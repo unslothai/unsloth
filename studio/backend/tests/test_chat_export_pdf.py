@@ -444,6 +444,22 @@ def test_markers_stay_on_the_side_of_their_list(text):
     ]
 
 
+def test_paragraphs_of_an_item_stand_on_the_side_of_their_list():
+    hebrew, english = '<p dir="auto">שלום</p>', '<p dir="auto">English!</p>'
+    body = f'<ul dir="rtl"><li>{hebrew}{english}</li></ul><ul dir="ltr"><li>{english}{hebrew}</li></ul>'
+    response = _client().post("/api/chat-export/pdf", json = {"title": "Chat", "html": body})
+    with pymupdf.open("pdf", response.content) as document:
+        words = [
+            word for word in document[0].get_text("words") if len(word[4]) > 3 and word[1] > 130
+        ]
+    assert [word[0] > 306 for word in sorted(words, key = lambda word: word[1])] == [
+        True,
+        True,
+        False,
+        False,
+    ]
+
+
 def test_every_line_of_a_formula_runs_left_to_right():
     word = "שלום"
     drawn = word[::-1]
@@ -459,6 +475,23 @@ def test_every_line_of_a_formula_runs_left_to_right():
         f"See$a={drawn}+b!.2",
         f"{drawn}=-c!${drawn}ok!",
     ]
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ('<p dir="auto">שלום Run <code>x</code> now!</p>', ["!Runxnowםולש"]),
+        ('<p dir="auto">Hi שלום <code>x</code> אב!</p>', ["Hiבאxםולש!"]),
+        ('<p dir="auto">שלום Large Model (LLM)</p>', ["LargeModel(LLM)םולש"]),
+        (
+            '<ul dir="rtl"><li><span dir="auto">שלום <span class="formula">$a!\nb + אב = -c!$</span></span></li></ul>',
+            ["$a!םולש\u2022", "b+בא=-c!$"],
+        ),
+        ('<p dir="auto">Run (שלום) + 1 {אב}!</p>', ["Run(םולש)+{בא}1!"]),
+    ],
+)
+def test_mixed_lines_are_drawn_in_the_order_a_browser_draws_them(body, expected):
+    assert _drawn_lines(body)[-len(expected) :] == expected
 
 
 @pytest.mark.parametrize(

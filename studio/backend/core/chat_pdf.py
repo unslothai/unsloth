@@ -14,6 +14,7 @@ import json
 import re
 import sys
 import unicodedata
+from dataclasses import dataclass, field
 from pathlib import Path
 
 TOO_LONG_EXIT_CODE = 3
@@ -119,6 +120,7 @@ def _without_code_ligatures(font: bytes) -> bytes:
 _FORMULA = re.compile(r'<span class="formula[^>]*>[^<]*')
 _CHECKBOX = re.compile(r"<input\b[^>]*>")
 _LINE_TAGS = {"p", "h1", "h2", "h3", "h4", "h5", "h6"}
+_INLINE_TAGS = {"a", "code", "del", "em", "img", "span", "strong"}
 _BLOCK_TAGS = _LINE_TAGS | {"blockquote", "details", "div", "hr", "ol", "pre", "table", "ul"}
 
 
@@ -166,6 +168,12 @@ def _direction(node) -> str | None:
     return "rtl" if _first_strong(node) in ("R", "AL") else "ltr"
 
 
+# set_attribute alone leaves the old value in place, where get_attributes still finds it.
+def _set_direction(node, side: str) -> None:
+    node.remove_attribute("dir")
+    node.set_attribute("dir", side)
+
+
 def _first_strong(node) -> str | None:
     if node.is_text:
         kinds = map(unicodedata.bidirectional, node.text)
@@ -179,40 +187,169 @@ def _first_strong(node) -> str | None:
     return None
 
 
-# Story has no bidi isolation, and its bidi algorithm predates U+2066-2069: embed instead.
-def _embed(body, node, direction: str) -> None:
-    if node.first_child is None:
+_MARK = {"ltr": "\u200e", "rtl": "\u200f"}
+_EMBED = {"ltr": "\u202a", "rtl": "\u202b"}
+
+
+@dataclass
+class _Run:
+    # Text of one side, a bracket, or an isolate with its own runs; no side while it is neutral.
+    side: str | None = None
+    char: str = ""
+    offset: int = 0
+    direction: str = ""
+    letter: str = ""
+    written: bool = False
+    after_bracket: bool = False
+    runs: list[_Run] = field(default_factory = list)
+
+
+def _resolve(scope) -> None:
+    runs = scope.runs
+    sides = [run.side for run in runs]
+
+    def before(n):
+        return next(filter(None, reversed(sides[:n])), scope.direction)
+
+    openers, pairs = [], []
+    for n, run in enumerate(runs):
+        if run.char in ("(", "[", "{"):
+            openers.append(n)
+        elif run.char:
+            match = next(
+                (m for m in reversed(openers) if runs[m].char + run.char in ("()", "[]", "{}")),
+                None,
+            )
+            if match is not None:
+                pairs.append((match, n))
+                del openers[openers.index(match) :]
+    for start, end in sorted(pairs):
+        if inside := set(filter(None, sides[start + 1 : end])):
+            sides[start] = sides[end] = (
+                scope.direction if scope.direction in inside else before(start)
+            )
+    for n, run in enumerate(runs):
+        if run.char:
+            run.side = sides[n]
+        elif run.direction:
+            after = next(filter(None, sides[n + 1 :]), scope.direction)
+            run.side = after if before(n) == after else scope.direction
+
+
+# Story's bidi algorithm predates U+2066-2069 and bracket pairs (UAX #9, X5a and N0). So isolates become
+# embeddings between marks of the side a neutral in their place takes, and brackets get marks of their pair's side.
+def _isolate(body, block, side: str) -> None:
+    if own := _direction(block):
+        side = own
+        _set_direction(block, side)
+    scopes, texts, ends = [], [], []
+
+    def enter(direction):
+        scope = _Run(direction = direction, letter = direction)
+        if scopes:
+            scopes[-1].runs.append(scope)
+        scopes.append(scope)
+
+    def leave():
+        scope = scopes.pop()
+        _resolve(scope)
+        return scope
+
+    # Embeddings end with their line; text on the next one opens them again.
+    def end_line():
+        directions = [leave().direction for _ in scopes[:]]
+        for direction in reversed(directions):
+            enter(direction)
+
+    def read(node):
+        opened = [scope for scope in scopes[1:] if not scope.written]
+        for scope in opened:
+            scope.written = True
+        scope, marked = scopes[-1], []
+        for offset, char in enumerate(node.text):
+            kind = unicodedata.bidirectional(char)
+            if char in "()[]{}":
+                marked.append(_Run(char = char, offset = offset))
+                scope.runs.append(marked[-1])
+                scope.after_bracket = True
+                continue
+            if kind in ("L", "R", "AL"):
+                scope.letter = "ltr" if kind == "L" else "rtl"
+                scope.after_bracket = False
+            elif kind not in ("EN", "AN"):
+                continue
+            elif scope.after_bracket:
+                # A number goes with the last letter, not with the marks around the bracket.
+                start = offset
+                while start and unicodedata.bidirectional(node.text[start - 1]) == "ET":
+                    start -= 1
+                marked.append(_Run(side = scope.letter, offset = start))
+                scope.after_bracket = False
+            side = "rtl" if kind == "AN" else scope.letter
+            if not scope.runs or scope.runs[-1].side != side:
+                scope.runs.append(_Run(side = side))
+        texts.append((node, opened, marked))
+
+    def walk(node):
+        child = node.first_child
+        while child is not None:
+            following = child.next
+            if child.is_text:
+                if child.text.strip():
+                    read(child)
+            elif child.tagname in _INLINE_TAGS:
+                classes = child.get_attributes().get("class", "")
+                is_line = "formula-display" in classes
+                if is_line:
+                    end_line()
+                is_ltr = child.tagname == "code" or classes.startswith("formula")
+                if direction := "ltr" if is_ltr else _direction(child):
+                    enter(direction)
+                walk(child)
+                if direction:
+                    child.remove_attribute("dir")
+                    ends.append((child, leave()))
+                if is_line:
+                    end_line()
+            else:
+                end_line()
+                if child.tagname == "pre":
+                    child.set_attribute("dir", "ltr")
+                elif child.tagname != "br":
+                    _isolate(body, child, side)
+            child = following
+
+    enter(side)
+    walk(block)
+    leave()
+    for node, opened, marked in texts:
+        text = node.text
+        for run in reversed(marked):
+            if run.side:
+                mark, start = _MARK[run.side], run.offset
+                bracket = f"{run.char}{mark}" if run.char else ""
+                text = f"{text[:start]}{mark}{bracket}{text[start + len(run.char):]}"
+        text = "".join(_MARK[scope.side] + _EMBED[scope.direction] for scope in opened) + text
+        if text != node.text:
+            node.insert_before(body.create_text_node(text))
+            node.remove()
+    for node, scope in ends:
+        if scope.written:
+            node.append_child(body.create_text_node("\u202c" + _MARK[scope.side]))
+
+
+# As in the HTML export: the paragraph stands on its list's side, its text keeps its own direction.
+def _align_with_list(body, node) -> None:
+    side, direction = _inherited_direction(node), _direction(node)
+    if direction in (None, side) or side is None:
         return
-    mark = "\u202b" if direction == "rtl" else "\u202a"
-    # An embedding ends with its line.
-    for line_break in list(_line_breaks(node)):
-        line_break.insert_after(body.create_text_node(mark))
-    node.first_child.insert_before(body.create_text_node(mark))
-    node.append_child(body.create_text_node("\u202c"))
-
-
-def _line_breaks(node):
-    child = node.first_child
-    while child is not None:
-        if child.tagname == "br":
-            yield child
-        elif not child.is_text:
-            yield from _line_breaks(child)
-        child = child.next
-
-
-def _keep_direction(body, node) -> None:
-    inline_code = node.tagname == "code" and node.parent.tagname != "pre"
-    formula = "formula" in node.get_attributes().get("class", "").split()
-    if not (inline_code or formula):
-        if direction := _direction(node):
-            _embed(body, node, direction)
-        return
-    _embed(body, node, "ltr")
-    # Else `a`, `b` in right-to-left text joins into one left-to-right run.
-    if _inherited_direction(node) == "rtl":
-        node.insert_before(body.create_text_node("\u200f"))
-        node.insert_after(body.create_text_node("\u200f"))
+    text = body.create_element("span")
+    text.set_attribute("dir", direction)
+    while (child := node.first_child) is not None:
+        child.remove()
+        text.append_child(child)
+    node.append_child(text)
+    _set_direction(node, side)
 
 
 def _number_width(number: int) -> float:
@@ -229,11 +366,6 @@ def _hang_marker(body, item, text: str, width: float) -> None:
         node = node.next
     if node is not None and node.tagname in _LINE_TAGS and node.first_child is not None:
         node.set_attribute("style", style)
-        # The marker stays on the list's side, whatever the direction of the item's text.
-        side = _direction(item.parent)
-        if side and (direction := _direction(node)):
-            _embed(body, node, direction)
-            node.set_attribute("dir", side)
         node.first_child.insert_before(marker)
         return
     line = body.create_element("div")
@@ -317,11 +449,10 @@ def render_chat_pdf(
             for node in list(each(name)):
                 if "dir" not in node.get_attributes() and (side := _inherited_direction(node)):
                     node.set_attribute("dir", side)
-        for name in ("code", "span"):
+        for name in _LINE_TAGS:
             for node in list(each(name)):
-                _keep_direction(story.body, node)
-        for pre in each("pre"):
-            pre.set_attribute("dir", "ltr")
+                if node.parent.tagname == "li":
+                    _align_with_list(story.body, node)
     for ordered in list(each("ol")):
         _number_list(story.body, ordered)
     # Story draws bullets on the left whatever the direction.
@@ -330,6 +461,8 @@ def render_chat_pdf(
             for item in _items(listing):
                 _hang_marker(story.body, item, "\u2022 ", 0)
     story.body.find("h1", None, None).set_attribute("dir", "auto")
+    if 'dir="' in body_html:
+        _isolate(story.body, story.body, "ltr")
 
     def tag(node, fill):
         identifier = f"pdf-fill-{len(fills)}"
