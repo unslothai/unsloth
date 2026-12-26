@@ -1227,5 +1227,5 @@ def probe(path: Path) -> dict[str, Any]:
                 "duration_s": round(seconds or frames / rate, 3),
                 "has_audio": bool(clip.streams.audio),
             }
-    except (av.error.FFmpegError, IndexError, ValueError) as exc:
+    except (av.error.FFmpegError, AttributeError, IndexError, ValueError) as exc:
         raise ValueError("The provider's file is not a playable MP4.") from exc

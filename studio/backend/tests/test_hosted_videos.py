@@ -742,9 +742,15 @@ def test_prices_come_from_what_openrouter_publishes(studio):
     assert prices["bytedance/seedance-2.6"] == prices["alibaba/wan-3.0"] == {}
 
 
-def test_a_full_disk_or_a_broken_file_says_the_clip_was_made(studio, monkeypatch):
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_full_disk_or_a_broken_file_says_the_clip_was_made(studio, monkeypatch, damaged):
     connect("minimax")
     studio.cloud.clip = b"not a video"
+    if damaged:
+        # It opens, but its stream has no decoder and so no width.
+        data = bytearray(CLIP)
+        data[data.index(b"hdlr") - 4] = 0xFF
+        studio.cloud.clip = bytes(data)
     done = ended(studio, generate(studio, "minimax").json()["video_id"])
     assert "My minimax made this clip, but Studio could not download it" in done["error"]
     downloads = [r for r in studio.cloud.sent if r.url.host == "203.0.113.7"]
