@@ -62,6 +62,7 @@ import { useApiTunnelPref } from "@/features/settings/components/usage-examples"
 import { remoteApiOrigin } from "@/features/settings/api/remote-access-state";
 import { RemoteAccessSection } from "@/features/settings/components/remote-access-section";
 import { ConnectedModelsPanel } from "./components/connected-models-panel";
+import { ApiUsageHistory } from "./components/api-usage-history";
 import { MultiModelPanel } from "./components/multi-model-panel";
 import { getApiBase, isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
@@ -1890,6 +1891,8 @@ export function ApiMonitorPage(): ReactElement {
         {unloadError ? (
           <Banner onDismiss={() => setUnloadError(null)}>{unloadError}</Banner>
         ) : null}
+
+        {isOwner ? <ApiUsageHistory /> : null}
 
         <section
           aria-label="Traffic summary"
