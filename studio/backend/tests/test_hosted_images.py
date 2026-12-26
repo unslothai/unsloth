@@ -386,7 +386,7 @@ def page(monkeypatch, tmp_path):
     async def draw(
         provider,
         n = 1,
-        request = SimpleNamespace(scope = {}),
+        request = SimpleNamespace(scope = {}, headers = {}),
         **fields,
     ):
         from models.inference import DiffusionGenerateRequest
@@ -543,3 +543,42 @@ def test_a_failed_order_is_sent_once_and_never_shows_the_key(page, reply, said):
         asyncio.run(page.draw("openai"))
     assert said in raised.value.detail and "sk-sec" not in raised.value.detail
     assert len(orders) == 1
+
+
+def test_stop_ends_only_the_run_of_the_page_that_asked(page):
+    def tab(sequence = None):
+        headers = {"x-unsloth-run-sequence": sequence} if sequence else {}
+        return SimpleNamespace(scope = {}, headers = headers)
+
+    async def stop(request):
+        reply = await page.routes.cancel_diffusion_generation("connection", "u", request)
+        return reply["cancelled"]
+
+    async def run():
+        ordered, orders = asyncio.Event(), []
+
+        async def handler(request):
+            orders.append(request)
+            if len(orders) == 3:
+                ordered.set()
+            await asyncio.sleep(30)
+
+        page.connect(handler)
+        mine, other, api = (
+            asyncio.create_task(page.draw("gemini", request = request))
+            for request in (tab("mine"), tab("other"), tab())
+        )
+        await asyncio.wait_for(ordered.wait(), 5)
+        assert await stop(tab("gone")) is False
+        assert await stop(tab("mine")) is True
+        with pytest.raises(page.routes.HTTPException) as stopped:
+            await asyncio.wait_for(mine, 5)
+        assert stopped.value.status_code == 409
+        await asyncio.sleep(0.05)
+        assert not other.done() and not api.done()
+        # An older page and API users send no id: every run of the account ends, as before.
+        assert await stop(tab()) is True
+        ended = await asyncio.wait_for(asyncio.gather(other, api, return_exceptions = True), 5)
+        assert [error.status_code for error in ended] == [409, 409]
+
+    asyncio.run(run())
