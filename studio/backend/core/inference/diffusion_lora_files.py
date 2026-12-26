@@ -1347,9 +1347,14 @@ def _load_flux3(pipe: Any, path: str, name: str) -> None:
 
 
 def load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None:
+    from . import diffusion_lora_dora as dora
     from .diffusion_lora import LoraSelectionError
     try:
+        patched = dora.install()
         _load_adapter(pipe, path, name, family)
+        roots = _lora_components(pipe)
+        if patched and dora.prepare(roots, name):
+            _refresh_group_offload(roots)
     except LoraSelectionError:
         raise
     except Exception as exc:
