@@ -68,7 +68,6 @@ function openChat(first: Search, temporary: string[], startsTemporary = false, o
         isMobile: false,
         runConfigInbox: { getSnapshot: () => sharedLink },
         createThreadNonce: () => "nonce",
-        // Missing where Studio is opened over plain http.
         crypto: {},
         useBrowserStore: { getState: () => ({ openInternal: () => previews.push(address) }) },
         incognito: state.incognito,
@@ -93,7 +92,6 @@ function openChat(first: Search, temporary: string[], startsTemporary = false, o
   render();
   return {
     show,
-    // Opened from the list: its id is known before the address changes.
     open(id: string) {
       state.activeThreadId = id;
       search = { thread: id };
@@ -217,7 +215,6 @@ function chatThreads() {
       if (slow) await new Promise<void>((resolve) => (arrive = resolve));
       main = id;
     },
-    // assistant-ui keeps the thread when it is still unsent.
     switchToNewThread: async () => {
       if (sent.has(main)) main = `unsent-${++made}`;
       slow = false;

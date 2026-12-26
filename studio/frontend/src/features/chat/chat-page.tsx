@@ -3982,15 +3982,13 @@ export function ChatPage({
       setIncognito(false);
     }
   }, [view, incognito, setIncognito]);
-  // Leaving a chat resets the flag for the next new one; a temporary chat shown again is still temporary.
   useEffect(() => {
     if (view.mode !== "single" || view.threadId || !activeThreadId) return;
     // While a new chat opens, the last one's id can still be set.
     if (view.newThreadNonce && view.newThreadNonce !== newChatRef.current?.nonce) return;
     if (isThreadIncognito(activeThreadId)) setIncognito(true);
   }, [activeThreadId, setIncognito, view]);
-  // Studio can open on a temporary chat, and only an address of its own leads back to it. Given once, before
-  // anything is typed, and not while a link opens a chat or the editor preview: both look at the address.
+  // Once per open: a temporary chat with no address gets a new-chat one, unless a link or preview uses the URL.
   const openedRef = useRef(false);
   useEffect(() => {
     if (!active || openedRef.current) return;

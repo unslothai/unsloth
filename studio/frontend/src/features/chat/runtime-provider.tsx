@@ -3627,7 +3627,6 @@ function ThreadNewChatSwitch({
     if (shouldClearAttachments && !clearAfterSwitch) {
       clearAttachments();
     }
-    // Back leads to a temporary chat from a saved one, but not from another new chat.
     if (!returningToOwnChat) requestTemporaryPromptQueueStop();
     // A project landing remounts with the old nonce, so the reopen must be cancellable.
     let reopenClaim: PendingSavedThreadSwitch | null = null;
@@ -3666,7 +3665,6 @@ function ThreadNewChatSwitch({
             switchStateNow.landedAttempt = attempt;
             // An unsent chat keeps its thread under a new address, so no change of thread records it below.
             const { mainThreadId: landed } = aui.threads().getState();
-            // A saved chat opened just before can arrive late; the effect below moves off it again.
             const isLate = switchStateNow.pendingSavedThreadIds.some(({ id }) => id === landed);
             if (landed && !isLate) switchStateNow.nonceThread = { nonce, threadId: landed };
             const store = useChatRuntimeStore.getState();
