@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import ast
+import sys
 import types
 from pathlib import Path
 from typing import Optional, Tuple
@@ -86,3 +87,55 @@ def test_attention_input_is_scaled_by_attention_in_multiplier(generation, multip
     stream = x + mixed
     expected = stream + _rms_norm(layer.pre_ff_layernorm, stream) * 2.0
     torch.testing.assert_close(out, expected)
+
+
+REMEDY = "does not support FalconH1.\nThe minimum required version is 4.53.0."
+
+
+def _try_node(path, needle):
+    text = path.read_text(encoding = "utf-8")
+    for node in ast.parse(text).body:
+        if isinstance(node, ast.Try) and needle in ast.get_source_segment(text, node.body[0]):
+            return ast.Module(body = [node], type_ignores = [])
+    raise AssertionError(f"no try block importing {needle} in {path}")
+
+
+def _run_models_init_falcon_import(monkeypatch, error):
+    pkg = types.ModuleType("fake_unsloth_models")
+    pkg.__path__ = []
+    falcon = types.ModuleType("fake_unsloth_models.falcon_h1")
+
+    def __getattr__(name):
+        raise error
+
+    falcon.__getattr__ = __getattr__
+    monkeypatch.setitem(sys.modules, "fake_unsloth_models", pkg)
+    monkeypatch.setitem(sys.modules, "fake_unsloth_models.falcon_h1", falcon)
+    init_path = SOURCE_PATH.with_name("__init__.py")
+    namespace = {"__name__": "fake_unsloth_models", "__package__": "fake_unsloth_models"}
+    exec(compile(_try_node(init_path, ".falcon_h1"), str(init_path), "exec"), namespace)
+    return namespace
+
+
+def test_models_init_keeps_falcon_h1_upgrade_hint(monkeypatch):
+    namespace = _run_models_init_falcon_import(monkeypatch, ImportError(REMEDY))
+    with pytest.raises(ImportError, match = "4.53.0"):
+        namespace["FastFalconH1Model"].from_pretrained("tiiuae/Falcon-H1-0.5B-Instruct")
+
+
+def test_models_init_does_not_swallow_keyboard_interrupt(monkeypatch):
+    with pytest.raises(KeyboardInterrupt):
+        _run_models_init_falcon_import(monkeypatch, KeyboardInterrupt())
+
+
+@pytest.mark.parametrize("version, match", [("4.52.4", "4.53.0"), ("4.56.0", "falcon_h1")])
+def test_falcon_h1_missing_transformers_module_raises(monkeypatch, version, match):
+    transformers = types.ModuleType("transformers")
+    transformers.__version__ = version
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    monkeypatch.setitem(sys.modules, "transformers.models", None)
+    module = _try_node(SOURCE_PATH, "transformers.models.falcon_h1")
+    from packaging.version import Version
+
+    with pytest.raises(ImportError, match = match):
+        exec(compile(module, str(SOURCE_PATH), "exec"), {"Version": Version})
