@@ -733,8 +733,18 @@ def uncompiled():
     return block_compile.graphs_quiet(stock = True)
 
 
+# Own attention under the name "eager"; training takes a different path than evaluation.
+_OWN_ATTENTION_MODEL_TYPES = ("gpt_oss",)
 # Uncompiled flex attention holds rows x rows scores per head, so longer rows are not scored uncompiled.
 _UNCOMPILED_ROW_MAX_TOKENS = 2048
+
+
+def _uncompiled_scores_are_dense(model) -> bool:
+    config = getattr(model, "config", None)
+    return (
+        getattr(config, "model_type", None) in _OWN_ATTENTION_MODEL_TYPES
+        or getattr(config, "_attn_implementation", None) == "flex_attention"
+    )
 
 
 def packing_reference_forward(model, input_ids, **kwargs):
@@ -756,6 +766,15 @@ def first_packed_batch_diff(model, rows, targets, row_logps):
     if block_compile is None or os.environ.get("UNSLOTH_COMPILE_DISABLE", "0") in ("1", "partial"):
         return None  # nothing compiles
     keep = [i for i, row in enumerate(rows) if len(row) > 1]
+    if _uncompiled_scores_are_dense(model):
+        # Short rows keep dense scores small; the noise rules below need 64 scored tokens.
+        scored_first = sorted(keep, key = lambda i: (targets[i] < 1, len(rows[i])))
+        taken = 2
+        while taken < len(keep) and sum(targets[i] for i in scored_first[:taken]) < 64:
+            taken += 1
+        keep = sorted(scored_first[:taken])
+        if sum(len(rows[i]) for i in keep) > _UNCOMPILED_ROW_MAX_TOKENS:
+            return None
     rows, targets = [rows[i] for i in keep], [min(targets[i], len(rows[i]) - 1) for i in keep]
     lengths = [len(row) for row in rows]
     if len(rows) < 2 or not any(targets) or max(lengths) > _UNCOMPILED_ROW_MAX_TOKENS:
@@ -789,21 +808,77 @@ def first_packed_batch_diff(model, rows, targets, row_logps):
     )
     from ..models.rl_replacements import (
         _unsloth_seq_packing_moe_noise,
+        _unsloth_seq_packing_rows_agree,
         _unsloth_seq_packing_shape_noise,
     )
 
     diff = float((together - alone).abs().max())
-    if diff >= 0.7 and any(
-        noise(model, together, alone, scored)
-        for noise in (_unsloth_seq_packing_moe_noise, _unsloth_seq_packing_shape_noise)
+    if diff >= 0.7 and (
+        any(
+            noise(model, together, alone, scored)
+            for noise in (_unsloth_seq_packing_moe_noise, _unsloth_seq_packing_shape_noise)
+        )
+        # Agreeing rows do not prove no leak; the compiled check that follows does.
+        or _unsloth_seq_packing_rows_agree(together, alone, scored)
     ):
         return 0.0
     return diff
 
 
+def packed_texts_stay_apart(
+    model,
+    input_ids,
+    lengths,
+    autocast = None,
+) -> bool:
+    """Whether texts see only their own tokens, from exact-zero gradients (MoE rounding moves scores)."""
+    if len(lengths) < 2 or (
+        torch.distributed.is_initialized() and torch.distributed.get_world_size() > 1
+    ):
+        return False  # other processes would wait for this backward pass
+    device = input_ids.device
+    sizes = torch.tensor(lengths, device = device)
+    text = torch.arange(len(lengths), device = device).repeat_interleave(sizes)
+    positions = torch.cat([torch.arange(n, device = device) for n in lengths])[None]
+    scored = torch.arange(len(lengths), device = device) % 2 == (len(lengths) - 1) % 2
+    embedded = []
+
+    def start_here(module, args, output):
+        embedded.append(output.detach().requires_grad_())
+        return embedded[-1]
+
+    # backward() and not autograd.grad(): reentrant checkpointing refuses the latter.
+    trained = [(p, p.grad) for p in model.parameters() if p.requires_grad]
+    for p, _ in trained:
+        p.grad = None
+    devices = [device] if device.type == "cuda" else []
+    handle = model.get_input_embeddings().register_forward_hook(start_here)
+    try:
+        with torch.random.fork_rng(devices = devices), torch.enable_grad():
+            with autocast if autocast is not None else contextlib.nullcontext():
+                states = model(
+                    input_ids = input_ids,
+                    position_ids = positions,
+                    packed_seq_lengths = sizes.to(torch.int32),
+                    use_cache = False,
+                ).logits[0]
+            generator = torch.Generator(device = states.device).manual_seed(3407)
+            direction = torch.randn(states.shape[-1], device = states.device, generator = generator)
+            (states.float() @ direction)[scored[text]].sum().backward()
+            grad = embedded[0].grad
+        if grad is None or not bool(grad.isfinite().all()):
+            return False
+        reached = (grad[0] != 0).any(dim = -1).to(sizes.dtype)
+        return torch.equal(torch.zeros_like(sizes).index_add_(0, text, reached) > 0, scored)
+    finally:
+        handle.remove()
+        for p, grad in trained:
+            p.grad = grad
+
+
 _WINDOW_CHECK_MAX_TOKENS = 4096
 # Their own attention code, never checked on packed rows longer than the window.
-_WINDOW_UNCHECKED_MODEL_TYPES = ("gemma2", "gpt_oss")
+_WINDOW_UNCHECKED_MODEL_TYPES = ("gemma2",)
 
 
 class _LayersDone(Exception):
@@ -839,6 +914,15 @@ def _last_token_of_every_layer(model, layers, **inputs):
     return torch.stack(last)
 
 
+def _input_device(model):
+    device = model.get_input_embeddings().weight.device
+    if device.type != "cpu":
+        return device
+    return next(
+        (p.device for p in model.parameters() if p.device.type not in ("cpu", "meta")), device
+    )
+
+
 def packed_rows_keep_window(model) -> bool:
     """True when a document in a packed row sees exactly the model's sliding window, in every layer."""
     driver = sys.modules.get("unsloth.models.pp_driver")
@@ -846,12 +930,14 @@ def packed_rows_keep_window(model) -> bool:
         return False  # the check breaks a forward off halfway, and the other pipeline stages wait in it
     config = getattr(model, "config", None)
     window = getattr(config, "sliding_window", None)
+    own_attention = getattr(config, "model_type", None) in _OWN_ATTENTION_MODEL_TYPES
     if (
         isinstance(window, bool)
         or not isinstance(window, int)
         or not 0 < window <= _WINDOW_CHECK_MAX_TOKENS
         or getattr(config, "model_type", None) in _WINDOW_UNCHECKED_MODEL_TYPES
-        or getattr(config, "_attn_implementation", None) not in ("sdpa", "flex_attention")
+        or not own_attention
+        and getattr(config, "_attn_implementation", None) not in ("sdpa", "flex_attention")
     ):
         return False
     layers = [m for m in model.modules() if hasattr(m, "self_attn")]
@@ -859,7 +945,7 @@ def packed_rows_keep_window(model) -> bool:
     if not layers or len(kinds) != len(layers):
         return False
     embedding = model.get_input_embeddings().weight
-    vocab, device = int(embedding.shape[0]), embedding.device
+    vocab, device = int(embedding.shape[0]), _input_device(model)
     if vocab < 16 or device.type == "meta":
         return False
     first, outside, edge = 8, 64, 8
@@ -880,17 +966,31 @@ def packed_rows_keep_window(model) -> bool:
             packed_seq_lengths = lengths,
         )
 
-    training = [(module, module.training) for module in model.modules()]
-    model.eval()
-    try:
+    def keeps_window():
         with torch.no_grad(), uncompiled():
             alone = last_token(0, 0)
             before = last_token(first, first + outside)
             inside = last_token(first + outside, first + outside + edge)
-        before, inside = ((x - alone).abs().amax(-1).tolist() for x in (before, inside))
+            # Own attention may mix documents, so the first document must not move the last token.
+            other = last_token(0, first) if own_attention else alone
+        before, inside, other = (
+            (x - alone).abs().amax(-1).tolist() for x in (before, inside, other)
+        )
+        if any(o > 0.01 * i for o, i in zip(other, inside)):
+            return False
         # Without the window both changes are of one size. Exactly 0 before it, but for int8's shared scales.
         limited = [i > 0 and b <= 0.01 * i for b, i in zip(before, inside)]
         return limited == [kind == "sliding_attention" for kind in kinds] and any(limited)
+
+    training = [(module, module.training) for module in model.modules()]
+    model.eval()
+    try:
+        if not keeps_window():
+            return False
+        if own_attention:
+            model.train()
+            return keeps_window()
+        return True
     finally:
         # Through train() first: some modules sync state there. Then every flag as it was.
         for module, mode in training:
@@ -901,10 +1001,18 @@ def packed_rows_keep_window(model) -> bool:
 
 def _flash_takes_window(config, device, dtype) -> bool:
     """Without flash attention each long document needs its own mask, not measured faster than a padded batch."""
-    from .attention_dispatch import _torch_varlen_takes
-
     if not torch.backends.cuda.flash_sdp_enabled():
         return False
+    if getattr(config, "model_type", None) in _OWN_ATTENTION_MODEL_TYPES:
+        # Measured faster only in bfloat16 on NVIDIA with flash attention; ROCm recompiles per length.
+        return (
+            device.type == "cuda"
+            and torch.version.hip is None
+            and dtype == torch.bfloat16
+            and torch.cuda.get_device_capability(device)[0] >= 8
+        )
+    from .attention_dispatch import _torch_varlen_takes
+
     head_dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
     query = torch.empty(1, 2, 1, head_dim, device = device, dtype = dtype)
     key = query[:, :1]
@@ -925,9 +1033,10 @@ def pack_rows_past_window(model, trainer) -> None:
         weight = model.get_input_embeddings().weight
         dtype = getattr(trainer, "_autocast_dtype", torch.bfloat16)
         enabled = bool(getattr(trainer, "_autocast_enabled", False))
-        with torch.autocast(weight.device.type, dtype = dtype, enabled = enabled):
+        device = _input_device(model)
+        with torch.autocast(device.type, dtype = dtype, enabled = enabled):
             if _flash_takes_window(
-                model.config, weight.device, dtype if enabled else weight.dtype
+                model.config, device, dtype if enabled else weight.dtype
             ) and packed_rows_keep_window(model):
                 keeps = model.config._attn_implementation
     except Exception as exc:

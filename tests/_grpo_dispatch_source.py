@@ -19,6 +19,7 @@ HELPER_NAMES = (
     "_unsloth_seq_packing_verify_verdict",
     "_unsloth_seq_packing_moe_noise",
     "_unsloth_seq_packing_shape_noise",
+    "_unsloth_seq_packing_rounding",
     "_unsloth_seq_packing_rope_switch",
     "_unsloth_seq_packing_verify_rows",
     "_unsloth_seq_packing_trusted_bound",
@@ -41,7 +42,7 @@ def load_dispatch_helpers():
             )
         wanted.append(found[0])
 
-    namespace: dict = {}
+    namespace: dict = {"UNSLOTH_ENABLE_LOGGING": False}
     exec(compile(ast.Module(body = wanted, type_ignores = []), str(SOURCE_PATH), "exec"), namespace)
     return {name: namespace[name] for name in HELPER_NAMES}
 
