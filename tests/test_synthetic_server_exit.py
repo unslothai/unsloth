@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""SyntheticDataKit's server ends with the Python process that started it, and only then (a stub stands in for vLLM)."""
-
 import os
 import signal
 import subprocess
@@ -20,7 +18,7 @@ linux_only = pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason = "only Linux can tie a process to its parent"
 )
 
-# Leader plus one "engine" child, like `vllm serve`. The child writes the pids once its handlers are set.
+# The engine writes the pids only after its signal handlers are set.
 STUB = """#!{python} -S
 import http.server, os, signal, subprocess, sys, time
 engine = subprocess.Popen([sys.executable, "-S", "-c", '''
@@ -51,7 +49,6 @@ print("Starting vLLM API server on", flush = True)
 server.serve_forever()
 """
 
-# The real module without the rest of Unsloth, so that a fresh interpreter starts in a few seconds.
 PRELUDE = """
 import logging, os, signal, sys, threading, time, types
 for name, path in {packages!r}.items():
@@ -145,7 +142,7 @@ def test_no_server_outlives_the_process(run_script, code):
 
 
 def test_an_interrupted_start_stops_the_server_at_once(run_script):
-    # As in a notebook, where the kernel lives on and keeps the traceback of the last error.
+    # Mimics a notebook, which keeps the last traceback, and so the kit, alive.
     pids, done = run_script(
         """
 def interrupt():
@@ -230,11 +227,9 @@ def test_cleanup_tears_down_vllm_only_once(monkeypatch):
     monkeypatch.setattr(synthetic.os, "killpg", lambda *args: killed.append(args))
     kit = SyntheticDataKit.__new__(SyntheticDataKit)
     kit.vllm_process = _Stopped()
-    # delete_vllm ends in torch.distributed.destroy_process_group().
     kit._delete_vllm = lambda llm: deleted.append(llm)
     kit.cleanup()
     kit.cleanup()
     del kit
     assert deleted == [None]
-    # A process group of -1 would be every process of the user.
     assert killed == []

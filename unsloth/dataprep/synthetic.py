@@ -93,9 +93,9 @@ def terminate_tree(proc: subprocess.Popen, timeout = 15):
 
 
 def _kill_group(proc: subprocess.Popen):
-    """SIGKILL what the stopped server left in the process group it leads: an engine process holds the GPU."""
+    """SIGKILL the server's process group: an engine process can outlive the leader and hold the GPU."""
     pid = getattr(proc, "pid", None)
-    # 0, 1 and -1 would reach our own group or every process.
+    # 0 and 1 would reach our own group or every process.
     if os.name == "nt" or not isinstance(pid, int) or pid <= 1:
         return
     try:
@@ -105,8 +105,7 @@ def _kill_group(proc: subprocess.Popen):
 
 
 def _stop_with_parent():
-    """preexec_fn that has Linux send the server SIGTERM once this process is gone, or None."""
-    # The kernel watches the thread that forked, so a server started by a worker thread would end with that thread.
+    # PDEATHSIG follows the forking thread, so a server started by a worker thread would die with it.
     if (
         not sys.platform.startswith("linux")
         or threading.current_thread() is not threading.main_thread()
@@ -120,7 +119,7 @@ def _stop_with_parent():
     parent_pid = os.getpid()
 
     def arm():
-        prctl(1, signal.SIGTERM, 0, 0, 0)  # PR_SET_PDEATHSIG
+        prctl(1, signal.SIGTERM, 0, 0, 0)
         if os.getppid() != parent_pid:
             os._exit(1)
 
@@ -129,11 +128,11 @@ def _stop_with_parent():
 
 def _stop_vllm_server(vllm_process, owner_pid):
     if os.getpid() != owner_pid:
-        return  # a forked child holds a copy of the kit, not the server
+        return
     print("Attempting to terminate the VLLM server gracefully...")
     try:
         if os.name == "nt":
-            # terminate() ends the launcher alone here, not its children.
+            # On Windows, terminate() ends only the launcher, not its children.
             terminate_tree(vllm_process)
         else:
             vllm_process.terminate()
@@ -155,7 +154,6 @@ def _stop_vllm_server(vllm_process, owner_pid):
         except Exception as kill_e:
             print(f"Error during forceful kill: {kill_e}")
     finally:
-        # Also when Ctrl+C cuts the wait short: this runs only once.
         _kill_group(vllm_process)
 
 
@@ -404,7 +402,7 @@ class SyntheticDataKit:
             start_new_session = True,
             preexec_fn = _stop_with_parent(),
         )
-        # Runs once: from cleanup(), or at interpreter exit, where __del__ is not certain to run.
+        # Runs once: from cleanup(), or at interpreter exit, where __del__ may not run.
         self._stop_server = weakref.finalize(self, _stop_vllm_server, vllm_process, os.getpid())
         # Matches both "Starting vLLM API server on" (<= 0.18) and "Starting vLLM server on" (0.19).
         ready_re = re.compile(r"Starting vLLM(?:\s+API)?\s+server(?:\s+\d+)?\s+on\b")
