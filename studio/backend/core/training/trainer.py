@@ -80,6 +80,7 @@ from utils.datasets.audio_rows import (
     audio_transcription_messages,
     image_slot_count,
     prepare_audio_vlm_image_column,
+    require_audio_columns,
     resolve_audio_columns,
     resolve_audio_vlm_image_column,
 )
@@ -1708,7 +1709,7 @@ class UnslothTrainer:
                 ),
             )
 
-    def _audio_rows(self, writer_batch_size: int = 8) -> ArrowRows:
+    def _audio_rows(self, writer_batch_size: int) -> ArrowRows:
         """A row list for audio preprocessing that keeps its rows on disk; removed when this trainer goes."""
         if getattr(self, "_audio_rows_dir", None) is None:
             import tempfile
@@ -1724,6 +1725,60 @@ class UnslothTrainer:
 
             _register_staging(self._audio_rows_dir.name)
         return ArrowRows(self._audio_rows_dir.name, writer_batch_size)
+
+    def _encode_audio_rows(
+        self,
+        dataset,
+        label: str,
+        status: str,
+        audio_col: str,
+        text_col: str,
+        encode_row,
+        writer_batch_size: int = 100,
+    ):
+        """Encode rows with ``encode_row(example, text, audio_array)``; a None result skips the row."""
+        self._update_progress(status_message = f"{status}...")
+        rows = self._audio_rows(writer_batch_size)
+        skipped = 0
+        last_error = ""
+        for idx in range(len(dataset)):
+            if self.should_stop:
+                logger.info(f"Stopped during {label} preprocessing\n")
+                break
+
+            row = None
+            try:
+                # Opens the clip, so a damaged file raises here.
+                example = dataset[idx]
+                text, audio = example.get(text_col), example.get(audio_col)
+                audio_array = audio["array"] if text and audio is not None else None
+                if audio_array is not None:
+                    row = encode_row(example, text, audio_array)
+            except Exception as e:
+                logger.warning(f"Error processing {label} example {idx}: {e}")
+                last_error = f": {e}"
+
+            # Outside the try: a failed write, such as a full disk, is not a bad clip.
+            if row is None:
+                skipped += 1
+            else:
+                rows.append(row)
+
+            if (idx + 1) % 100 == 0:
+                self._update_progress(status_message = f"{status}... {idx + 1}/{len(dataset)}")
+
+        if not rows:
+            rows.close()
+            raise ValueError(
+                f"No valid examples after {label} preprocessing (skipped {skipped}){last_error}"
+            )
+        logger.info(f"{label} preprocessing complete: {len(rows)} examples ({skipped} skipped)\n")
+        return rows.dataset()
+
+    def _release_audio_codec_memory(self):
+        gc.collect()
+        clear_gpu_cache()
+        self._cuda_audio_used = True
 
     def _cleanup_audio_artifacts(self):
         """Leftover audio modules would make the next dataset.map(num_proc=N) fork children deadlock."""
@@ -2887,15 +2942,9 @@ class UnslothTrainer:
         # A leaked pad_to_multiple_of is rejected by EncodecFeatureExtractor.
         processor.tokenizer.init_kwargs.pop("pad_to_multiple_of", None)
 
-        resolved = resolve_audio_columns(dataset, custom_format_mapping)
-        audio_col = resolved["audio_col"]
-        text_col = resolved["text_col"]
-        speaker_key = resolved["speaker_col"]
-
-        if audio_col is None:
-            raise ValueError(f"No audio column found in dataset. Columns: {dataset.column_names}")
-        if text_col is None:
-            raise ValueError(f"No text column found in dataset. Columns: {dataset.column_names}")
+        audio_col, text_col, speaker_key = require_audio_columns(
+            dataset, custom_format_mapping, "CSM"
+        )
         if speaker_key is None:
             logger.info("No speaker found, adding default 'source' of 0 for all examples\n")
             dataset = dataset.add_column("source", ["0"] * len(dataset))
@@ -2915,75 +2964,54 @@ class UnslothTrainer:
             "input_values_cutoffs",
         ]
 
-        self._update_progress(status_message = "Preprocessing CSM dataset...")
-        processed_examples = self._audio_rows()
-        skipped = 0
-        for idx in range(len(dataset)):
-            if self.should_stop:
-                logger.info("Stopped during CSM preprocessing\n")
-                break
+        def encode_row(example, text, audio_array):
+            conversation = [
+                {
+                    "role": str(example[speaker_key]),
+                    "content": [
+                        {"type": "text", "text": text},
+                        {"type": "audio", "path": audio_array},
+                    ],
+                }
+            ]
+            # pad_to_multiple_of omitted: _merge_kwargs leaks it to EncodecFeatureExtractor.
+            model_inputs = processor.apply_chat_template(
+                conversation,
+                tokenize = True,
+                return_dict = True,
+                output_labels = True,
+                text_kwargs = {
+                    "padding": "max_length",
+                    "max_length": 256,
+                    "padding_side": "right",
+                },
+                audio_kwargs = {
+                    "sampling_rate": 24_000,
+                    "max_length": 240001,
+                    "padding": "max_length",
+                },
+                common_kwargs = {"return_tensors": "pt"},
+            )
 
-            example = dataset[idx]
-            try:
-                conversation = [
-                    {
-                        "role": str(example[speaker_key]),
-                        "content": [
-                            {"type": "text", "text": example.get(text_col, "")},
-                            {"type": "audio", "path": example[audio_col]["array"]},
-                        ],
-                    }
-                ]
-                # pad_to_multiple_of omitted: _merge_kwargs leaks it to EncodecFeatureExtractor.
-                model_inputs = processor.apply_chat_template(
-                    conversation,
-                    tokenize = True,
-                    return_dict = True,
-                    output_labels = True,
-                    text_kwargs = {
-                        "padding": "max_length",
-                        "max_length": 256,
-                        "padding_side": "right",
-                    },
-                    audio_kwargs = {
-                        "sampling_rate": 24_000,
-                        "max_length": 240001,
-                        "padding": "max_length",
-                    },
-                    common_kwargs = {"return_tensors": "pt"},
-                )
+            out = {}
+            for k in required_keys:
+                if k not in model_inputs:
+                    raise KeyError(f"Missing required key '{k}' in model outputs")
+                out[k] = model_inputs[k][0]
 
-                out = {}
-                for k in required_keys:
-                    if k not in model_inputs:
-                        raise KeyError(f"Missing required key '{k}' in model outputs")
-                    out[k] = model_inputs[k][0]
+            if not all(isinstance(out[k], torch.Tensor) for k in out):
+                return None
+            return out
 
-                if not all(isinstance(out[k], torch.Tensor) for k in out):
-                    skipped += 1
-                    continue
-
-                processed_examples.append(out)
-
-            except Exception as e:
-                logger.warning(f"Error processing CSM example {idx}: {e}")
-                skipped += 1
-                continue
-
-            if (idx + 1) % 100 == 0:
-                self._update_progress(
-                    status_message = f"Preprocessing CSM... {idx + 1}/{len(dataset)}"
-                )
-
-        if not processed_examples:
-            processed_examples.close()
-            raise ValueError(f"No valid examples after CSM preprocessing (skipped {skipped})")
-
-        result_dataset = processed_examples.dataset()
-        logger.info(
-            f"CSM preprocessing complete: {len(result_dataset)} examples ({skipped} skipped)\n"
+        return self._encode_audio_rows(
+            dataset,
+            "CSM",
+            "Preprocessing CSM",
+            audio_col,
+            text_col,
+            encode_row,
+            writer_batch_size = 8,
         )
-        return result_dataset
 
     _resolve_audio_vlm_image_column = staticmethod(resolve_audio_vlm_image_column)
 
@@ -2996,17 +3024,13 @@ class UnslothTrainer:
     ):
         from datasets import Audio
 
-        resolved = resolve_audio_columns(dataset, custom_format_mapping)
-        audio_col = resolved["audio_col"]
-        text_col = resolved["text_col"]
-        if not audio_col or not text_col:
-            raise ValueError(
-                f"Audio VLM dataset needs 'audio' and 'text' columns, got: {dataset.column_names}"
-            )
+        audio_col, text_col, speaker_col = require_audio_columns(
+            dataset, custom_format_mapping, "Audio VLM"
+        )
 
         self._audio_vlm_audio_col = audio_col
         image_col = self._resolve_audio_vlm_image_column(
-            dataset, custom_format_mapping, audio_col, text_col, resolved["speaker_col"]
+            dataset, custom_format_mapping, audio_col, text_col, speaker_col
         )
         self._audio_vlm_image_col = image_col
 
@@ -3070,7 +3094,6 @@ class UnslothTrainer:
     ):
         """Interleaves 7 SNAC codes per frame and trains on the full sequence, with no label masking."""
         import torch
-        import torchaudio.transforms as T
 
         SNAC_MODEL_NAME = "hubertsiuzdak/snac_24khz"
         SNAC_SAMPLE_RATE = 24000
@@ -3089,28 +3112,15 @@ class UnslothTrainer:
         END_OF_TEXT = 128009
         AUDIO_OFFSET = 128266
 
-        resolved = resolve_audio_columns(dataset, custom_format_mapping)
-        audio_col = resolved["audio_col"]
-        text_col = resolved["text_col"]
-        speaker_col = resolved["speaker_col"]
+        audio_col, text_col, speaker_col = require_audio_columns(
+            dataset, custom_format_mapping, "SNAC"
+        )
         has_source = speaker_col is not None
-        if not audio_col or not text_col:
-            raise ValueError(
-                f"SNAC dataset needs 'audio' and 'text' columns, got: {dataset.column_names}"
-            )
 
         # Cast audio so datasets 4.x AudioDecoder objects decode to dicts
         from datasets import Audio
 
         dataset = dataset.cast_column(audio_col, Audio(sampling_rate = SNAC_SAMPLE_RATE))
-
-        # Sample rate from first example (after cast, always SNAC_SAMPLE_RATE)
-        first_audio = dataset[0][audio_col]
-        ds_sample_rate = (
-            first_audio.get("sampling_rate", SNAC_SAMPLE_RATE)
-            if isinstance(first_audio, dict)
-            else SNAC_SAMPLE_RATE
-        )
 
         self._update_progress(status_message = "Loading SNAC codec model...")
         logger.info("Loading SNAC codec model...\n")
@@ -3119,128 +3129,77 @@ class UnslothTrainer:
         snac_model = SNAC.from_pretrained(SNAC_MODEL_NAME)
         snac_model = snac_model.to(device).eval()
 
-        resample_transform = (
-            T.Resample(orig_freq = ds_sample_rate, new_freq = SNAC_SAMPLE_RATE)
-            if ds_sample_rate != SNAC_SAMPLE_RATE
-            else None
-        )
-
-        self._update_progress(status_message = "Encoding audio with SNAC...")
         logger.info(
             f"SNAC preprocessing: audio_col='{audio_col}', text_col='{text_col}', "
-            f"has_source={has_source}, ds_sample_rate={ds_sample_rate}\n"
+            f"has_source={has_source}\n"
         )
 
-        processed_examples = self._audio_rows(writer_batch_size = 100)
-        skipped = 0
-        for idx in range(len(dataset)):
-            if self.should_stop:
-                logger.info("Stopped during SNAC preprocessing\n")
-                break
+        def encode_row(example, text, audio_array):
+            waveform = torch.from_numpy(audio_array).to(dtype = torch.float32)
+            waveform = waveform.unsqueeze(0).unsqueeze(0).to(device)
+            with torch.inference_mode():
+                codes = snac_model.encode(waveform)
 
-            example = dataset[idx]
-            try:
-                text = example.get(text_col)
-                if not text:
-                    skipped += 1
-                    continue
+            all_codes = []
+            # One host copy per level: .item() is a device sync per scalar on CUDA.
+            c0, c1, c2 = (level[0].tolist() for level in codes[:3])
+            for i in range(codes[0].shape[1]):
+                all_codes.append(c0[i] + AUDIO_OFFSET)
+                all_codes.append(c1[2 * i] + AUDIO_OFFSET + 4096)
+                all_codes.append(c2[4 * i] + AUDIO_OFFSET + (2 * 4096))
+                all_codes.append(c2[(4 * i) + 1] + AUDIO_OFFSET + (3 * 4096))
+                all_codes.append(c1[(2 * i) + 1] + AUDIO_OFFSET + (4 * 4096))
+                all_codes.append(c2[(4 * i) + 2] + AUDIO_OFFSET + (5 * 4096))
+                all_codes.append(c2[(4 * i) + 3] + AUDIO_OFFSET + (6 * 4096))
 
-                audio_data = example.get(audio_col)
-                if audio_data is None or audio_data.get("array") is None:
-                    skipped += 1
-                    continue
+            if len(all_codes) == 0:
+                return None
 
-                waveform = (
-                    torch.from_numpy(audio_data["array"]).unsqueeze(0).to(dtype = torch.float32)
-                )
-                if resample_transform is not None:
-                    waveform = resample_transform(waveform)
+            deduped = all_codes[:7]
+            for i in range(7, len(all_codes), 7):
+                if all_codes[i] != deduped[-7]:
+                    deduped.extend(all_codes[i : i + 7])
+            all_codes = deduped
 
-                waveform = waveform.unsqueeze(0).to(device)
-                with torch.inference_mode():
-                    codes = snac_model.encode(waveform)
+            text_prompt = (
+                f"{example[speaker_col]}: {text}"
+                if has_source and example.get(speaker_col)
+                else text
+            )
+            text_ids = tokenizer.encode(text_prompt, add_special_tokens = True)
+            text_ids.append(END_OF_TEXT)
 
-                all_codes = []
-                # One host copy per level: .item() is a device sync per scalar on CUDA.
-                c0, c1, c2 = (level[0].tolist() for level in codes[:3])
-                for i in range(codes[0].shape[1]):
-                    all_codes.append(c0[i] + AUDIO_OFFSET)
-                    all_codes.append(c1[2 * i] + AUDIO_OFFSET + 4096)
-                    all_codes.append(c2[4 * i] + AUDIO_OFFSET + (2 * 4096))
-                    all_codes.append(c2[(4 * i) + 1] + AUDIO_OFFSET + (3 * 4096))
-                    all_codes.append(c1[(2 * i) + 1] + AUDIO_OFFSET + (4 * 4096))
-                    all_codes.append(c2[(4 * i) + 2] + AUDIO_OFFSET + (5 * 4096))
-                    all_codes.append(c2[(4 * i) + 3] + AUDIO_OFFSET + (6 * 4096))
+            input_ids = (
+                [START_OF_HUMAN]
+                + text_ids
+                + [END_OF_HUMAN]
+                + [START_OF_AI]
+                + [START_OF_SPEECH]
+                + all_codes
+                + [END_OF_SPEECH]
+                + [END_OF_AI]
+            )
 
-                if len(all_codes) == 0:
-                    skipped += 1
-                    continue
+            input_ids = input_ids[:max_length]
 
-                deduped = all_codes[:7]
-                for i in range(7, len(all_codes), 7):
-                    if all_codes[i] != deduped[-7]:
-                        deduped.extend(all_codes[i : i + 7])
-                all_codes = deduped
+            labels = list(input_ids)
+            attention_mask = [1] * len(input_ids)
 
-                text_prompt = (
-                    f"{example[speaker_col]}: {text}"
-                    if has_source and example.get(speaker_col)
-                    else text
-                )
-                text_ids = tokenizer.encode(text_prompt, add_special_tokens = True)
-                text_ids.append(END_OF_TEXT)
+            return {
+                "input_ids": input_ids,
+                "labels": labels,
+                "attention_mask": attention_mask,
+            }
 
-                input_ids = (
-                    [START_OF_HUMAN]
-                    + text_ids
-                    + [END_OF_HUMAN]
-                    + [START_OF_AI]
-                    + [START_OF_SPEECH]
-                    + all_codes
-                    + [END_OF_SPEECH]
-                    + [END_OF_AI]
-                )
-
-                input_ids = input_ids[:max_length]
-
-                # Labels = input_ids (no masking; Orpheus trains full sequence)
-                labels = list(input_ids)
-                attention_mask = [1] * len(input_ids)
-
-                processed_examples.append(
-                    {
-                        "input_ids": input_ids,
-                        "labels": labels,
-                        "attention_mask": attention_mask,
-                    }
-                )
-
-            except Exception as e:
-                logger.warning(f"Error processing SNAC example {idx}: {e}")
-                skipped += 1
-                continue
-
-            if (idx + 1) % 100 == 0:
-                self._update_progress(status_message = f"Encoding audio... {idx + 1}/{len(dataset)}")
-
-        logger.info("Freeing SNAC codec model from GPU...\n")
-        snac_model.to("cpu")
-        del snac_model
-
-        gc.collect()
-
-        clear_gpu_cache()
-        self._cuda_audio_used = True
-
-        if not processed_examples:
-            processed_examples.close()
-            raise ValueError(f"No valid examples after SNAC preprocessing (skipped {skipped})")
-
-        result_dataset = processed_examples.dataset()
-        logger.info(
-            f"SNAC preprocessing complete: {len(result_dataset)} examples ({skipped} skipped)\n"
-        )
-        return result_dataset
+        try:
+            return self._encode_audio_rows(
+                dataset, "SNAC", "Encoding audio", audio_col, text_col, encode_row
+            )
+        finally:
+            logger.info("Freeing SNAC codec model from GPU...\n")
+            snac_model.to("cpu")
+            del snac_model
+            self._release_audio_codec_memory()
 
     def _preprocess_bicodec_dataset(
         self,
@@ -3268,15 +3227,10 @@ class UnslothTrainer:
             spark_code_dir,
         ).audio_volume_normalize
 
-        resolved = resolve_audio_columns(dataset, custom_format_mapping)
-        audio_col = resolved["audio_col"]
-        text_col = resolved["text_col"]
-        speaker_col = resolved["speaker_col"]
+        audio_col, text_col, speaker_col = require_audio_columns(
+            dataset, custom_format_mapping, "BiCodec"
+        )
         has_source = speaker_col is not None
-        if not audio_col or not text_col:
-            raise ValueError(
-                f"BiCodec dataset needs 'audio' and 'text' columns, got: {dataset.column_names}"
-            )
 
         # Cast so datasets 4.x AudioDecoder yields dicts; skip resample since BiCodec target_sr may differ.
         from datasets import Audio
@@ -3289,7 +3243,6 @@ class UnslothTrainer:
 
         target_sr = audio_tokenizer.config["sample_rate"]
 
-        self._update_progress(status_message = "Encoding audio with BiCodec...")
         logger.info(
             f"BiCodec preprocessing: audio_col='{audio_col}', text_col='{text_col}', "
             f"has_source={has_source}, target_sr={target_sr}\n"
@@ -3320,113 +3273,74 @@ class UnslothTrainer:
             ) / 3
             return feats_mix
 
-        processed_examples = self._audio_rows(writer_batch_size = 100)
-        skipped = 0
-        for idx in range(len(dataset)):
-            if self.should_stop:
-                logger.info("Stopped during BiCodec preprocessing\n")
-                break
+        def encode_row(example, text, audio_array):
+            sampling_rate = example[audio_col].get("sampling_rate", target_sr)
 
-            example = dataset[idx]
-            try:
-                text = example.get(text_col)
-                if not text:
-                    skipped += 1
-                    continue
+            if sampling_rate != target_sr:
+                resampler = T.Resample(orig_freq = sampling_rate, new_freq = target_sr)
+                audio_tensor_temp = torch.from_numpy(audio_array).float()
+                audio_array = resampler(audio_tensor_temp).numpy()
 
-                audio_data = example.get(audio_col)
-                if audio_data is None or audio_data.get("array") is None:
-                    skipped += 1
-                    continue
+            if audio_tokenizer.config.get("volume_normalize", False):
+                audio_array = audio_volume_normalize(audio_array)
 
-                audio_array = audio_data["array"]
-                sampling_rate = audio_data.get("sampling_rate", target_sr)
+            ref_wav_np = audio_tokenizer.get_ref_clip(audio_array)
 
-                if sampling_rate != target_sr:
-                    resampler = T.Resample(orig_freq = sampling_rate, new_freq = target_sr)
-                    audio_tensor_temp = torch.from_numpy(audio_array).float()
-                    audio_array = resampler(audio_tensor_temp).numpy()
+            audio_tensor = torch.from_numpy(audio_array).unsqueeze(0).float().to(device)
+            ref_wav_tensor = torch.from_numpy(ref_wav_np).unsqueeze(0).float().to(device)
 
-                if audio_tokenizer.config.get("volume_normalize", False):
-                    audio_array = audio_volume_normalize(audio_array)
+            feat = extract_wav2vec2_features(audio_tensor)
 
-                ref_wav_np = audio_tokenizer.get_ref_clip(audio_array)
+            batch = {
+                "wav": audio_tensor,
+                "ref_wav": ref_wav_tensor,
+                "feat": feat.to(device),
+            }
 
-                audio_tensor = torch.from_numpy(audio_array).unsqueeze(0).float().to(device)
-                ref_wav_tensor = torch.from_numpy(ref_wav_np).unsqueeze(0).float().to(device)
+            semantic_token_ids, global_token_ids = audio_tokenizer.model.tokenize(batch)
 
-                feat = extract_wav2vec2_features(audio_tensor)
+            global_tokens = "".join(
+                [f"<|bicodec_global_{i}|>" for i in global_token_ids.squeeze().cpu().numpy()]
+            )
+            semantic_tokens = "".join(
+                [f"<|bicodec_semantic_{i}|>" for i in semantic_token_ids.squeeze().cpu().numpy()]
+            )
 
-                batch = {
-                    "wav": audio_tensor,
-                    "ref_wav": ref_wav_tensor,
-                    "feat": feat.to(device),
-                }
+            text_content = (
+                f"{example[speaker_col]}: {text}"
+                if has_source and example.get(speaker_col)
+                else text
+            )
 
-                semantic_token_ids, global_token_ids = audio_tokenizer.model.tokenize(batch)
+            formatted = "".join(
+                [
+                    "<|task_tts|>",
+                    "<|start_content|>",
+                    text_content,
+                    "<|end_content|>",
+                    "<|start_global_token|>",
+                    global_tokens,
+                    "<|end_global_token|>",
+                    "<|start_semantic_token|>",
+                    semantic_tokens,
+                    "<|end_semantic_token|>",
+                    "<|im_end|>",
+                ]
+            )
 
-                global_tokens = "".join(
-                    [f"<|bicodec_global_{i}|>" for i in global_token_ids.squeeze().cpu().numpy()]
-                )
-                semantic_tokens = "".join(
-                    [
-                        f"<|bicodec_semantic_{i}|>"
-                        for i in semantic_token_ids.squeeze().cpu().numpy()
-                    ]
-                )
+            return {"text": formatted}
 
-                text_content = (
-                    f"{example[speaker_col]}: {text}"
-                    if has_source and example.get(speaker_col)
-                    else text
-                )
+        try:
+            result_dataset = self._encode_audio_rows(
+                dataset, "BiCodec", "Encoding audio with BiCodec", audio_col, text_col, encode_row
+            )
+        finally:
+            logger.info("Freeing BiCodec tokenizer from GPU...\n")
+            audio_tokenizer.model.cpu()
+            audio_tokenizer.feature_extractor.cpu()
+            del audio_tokenizer
+            self._release_audio_codec_memory()
 
-                formatted = "".join(
-                    [
-                        "<|task_tts|>",
-                        "<|start_content|>",
-                        text_content,
-                        "<|end_content|>",
-                        "<|start_global_token|>",
-                        global_tokens,
-                        "<|end_global_token|>",
-                        "<|start_semantic_token|>",
-                        semantic_tokens,
-                        "<|end_semantic_token|>",
-                        "<|im_end|>",
-                    ]
-                )
-
-                processed_examples.append({"text": formatted})
-
-            except Exception as e:
-                logger.warning(f"Error processing BiCodec example {idx}: {e}")
-                skipped += 1
-                continue
-
-            if (idx + 1) % 100 == 0:
-                self._update_progress(
-                    status_message = f"Encoding audio with BiCodec... {idx + 1}/{len(dataset)}"
-                )
-
-        logger.info("Freeing BiCodec tokenizer from GPU...\n")
-        audio_tokenizer.model.cpu()
-        audio_tokenizer.feature_extractor.cpu()
-        del audio_tokenizer
-
-        gc.collect()
-
-        clear_gpu_cache()
-        self._cuda_audio_used = True
-
-        if not processed_examples:
-            processed_examples.close()
-            raise ValueError(f"No valid examples after BiCodec preprocessing (skipped {skipped})")
-
-        result_dataset = processed_examples.dataset()
-        logger.info(
-            f"BiCodec preprocessing complete: {len(result_dataset)} examples ({skipped} skipped)\n"
-        )
         sample = result_dataset[0]["text"]
         logger.info(f"Sample text (first 200 chars): {sample[:200]}...\n")
         logger.info(f"Sample text length: {len(sample)} chars\n")
@@ -3443,7 +3357,6 @@ class UnslothTrainer:
         import torch
         import numpy as np
         import soundfile as sf
-        from datasets import Dataset as HFDataset
         from utils.paths import ensure_dir, tmp_root
 
         # OuteTTS DAC/Whisper preprocess unvalidated on Intel XPU; CPU fallback kept.
@@ -3469,13 +3382,7 @@ class UnslothTrainer:
             outetts_code_dir,
         ).text_normalizations
 
-        resolved = resolve_audio_columns(dataset, custom_format_mapping)
-        audio_col = resolved["audio_col"]
-        text_col = resolved["text_col"]
-        if not audio_col or not text_col:
-            raise ValueError(
-                f"DAC dataset needs 'audio' and 'text' columns, got: {dataset.column_names}"
-            )
+        audio_col, text_col, _ = require_audio_columns(dataset, custom_format_mapping, "DAC")
 
         from datasets import Audio
 
@@ -3503,111 +3410,72 @@ class UnslothTrainer:
         prompt_processor.tokenizer = self.tokenizer
         prompt_processor.get_audio_token_map()
 
-        self._update_progress(status_message = "Preprocessing audio with OuteTTS...")
         logger.info(f"DAC preprocessing: audio_col='{audio_col}', text_col='{text_col}'\n")
 
-        processed_examples = self._audio_rows(writer_batch_size = 100)
-        skipped = 0
-        for idx in range(len(dataset)):
-            if self.should_stop:
-                logger.info("Stopped during DAC preprocessing\n")
-                break
+        def encode_row(example, text, audio_array):
+            if not isinstance(text, str):
+                return None
+            audio_array = np.array(audio_array, dtype = np.float32)
+            buf = io.BytesIO()
+            sf.write(buf, audio_array, 24000, format = "WAV", subtype = "FLOAT")
+            buf.seek(0)
+            audio_bytes = buf.getvalue()
 
-            example = dataset[idx]
+            with tempfile.NamedTemporaryFile(
+                suffix = ".wav",
+                delete = False,
+                dir = str(ensure_dir(tmp_root())),
+            ) as tmp:
+                tmp.write(audio_bytes)
+                tmp.flush()
+                tmp_path = tmp.name
             try:
-                text = example.get(text_col)
-                if not text or not isinstance(text, str):
-                    skipped += 1
-                    continue
+                whisper_result = whisper_model.transcribe(tmp_path, word_timestamps = True)
+            finally:
+                Path(tmp_path).unlink(missing_ok = True)
 
-                audio_data = example.get(audio_col)
-                if audio_data is None or audio_data.get("array") is None:
-                    skipped += 1
-                    continue
+            normalized_transcript = text_normalizations(text)
+            words_with_timings = []
+            if whisper_result and "segments" in whisper_result:
+                for segment in whisper_result["segments"]:
+                    for word_info in segment.get("words", []):
+                        cleaned = word_info["word"].strip()
+                        if cleaned:
+                            words_with_timings.append(
+                                {
+                                    "word": cleaned,
+                                    "start": float(word_info["start"]),
+                                    "end": float(word_info["end"]),
+                                }
+                            )
 
-                audio_array = np.array(audio_data["array"], dtype = np.float32)
-                sampling_rate = audio_data.get("sampling_rate", 24000)
+            if not words_with_timings:
+                return None
 
-                buf = io.BytesIO()
-                sf.write(buf, audio_array, sampling_rate, format = "WAV", subtype = "FLOAT")
-                buf.seek(0)
-                audio_bytes = buf.getvalue()
+            speaker_data_dict = {
+                "audio": {"bytes": audio_bytes},
+                "text": normalized_transcript,
+                "words": words_with_timings,
+            }
+            speaker = audio_processor.create_speaker_from_dict(speaker_data_dict)
+            if speaker is None:
+                return None
 
-                with tempfile.NamedTemporaryFile(
-                    suffix = ".wav",
-                    delete = False,
-                    dir = str(ensure_dir(tmp_root())),
-                ) as tmp:
-                    tmp.write(audio_bytes)
-                    tmp.flush()
-                    tmp_path = tmp.name
-                try:
-                    whisper_result = whisper_model.transcribe(tmp_path, word_timestamps = True)
-                finally:
-                    Path(tmp_path).unlink(missing_ok = True)
+            prompt = prompt_processor.get_training_prompt(speaker)
+            return {"text": prompt} if prompt else None
 
-                normalized_transcript = text_normalizations(text)
-                words_with_timings = []
-                if whisper_result and "segments" in whisper_result:
-                    for segment in whisper_result["segments"]:
-                        for word_info in segment.get("words", []):
-                            cleaned = word_info["word"].strip()
-                            if cleaned:
-                                words_with_timings.append(
-                                    {
-                                        "word": cleaned,
-                                        "start": float(word_info["start"]),
-                                        "end": float(word_info["end"]),
-                                    }
-                                )
+        try:
+            result_dataset = self._encode_audio_rows(
+                dataset, "DAC", "Preprocessing audio with OuteTTS", audio_col, text_col, encode_row
+            )
+        finally:
+            logger.info("Moving Whisper model to CPU...\n")
+            whisper_model.to("cpu")
+            del whisper_model
+            del audio_processor
+            del prompt_processor
+            self._release_audio_codec_memory()
 
-                if not words_with_timings:
-                    skipped += 1
-                    continue
-
-                speaker_data_dict = {
-                    "audio": {"bytes": audio_bytes},
-                    "text": normalized_transcript,
-                    "words": words_with_timings,
-                }
-                speaker = audio_processor.create_speaker_from_dict(speaker_data_dict)
-                if speaker is None:
-                    skipped += 1
-                    continue
-
-                prompt = prompt_processor.get_training_prompt(speaker)
-                if prompt:
-                    processed_examples.append({"text": prompt})
-
-            except Exception as e:
-                logger.warning(f"Error processing DAC example {idx}: {e}")
-                skipped += 1
-                continue
-
-            if (idx + 1) % 100 == 0:
-                self._update_progress(
-                    status_message = f"Preprocessing audio with OuteTTS... {idx + 1}/{len(dataset)}"
-                )
-
-        logger.info("Moving Whisper model to CPU...\n")
-        whisper_model.to("cpu")
-        del whisper_model
-        del audio_processor
-        del prompt_processor
-
-        gc.collect()
-
-        clear_gpu_cache()
-        self._cuda_audio_used = True
-
-        if not processed_examples:
-            processed_examples.close()
-            raise ValueError(f"No valid examples after DAC preprocessing (skipped {skipped})")
-
-        result_dataset = processed_examples.dataset()
-        logger.info(
-            f"DAC preprocessing complete: {len(result_dataset)} examples ({skipped} skipped)\n"
-        )
         sample = result_dataset[0]["text"]
         logger.info(f"Sample text (first 200 chars): {sample[:200]}...\n")
         return result_dataset
@@ -3703,13 +3571,7 @@ class UnslothTrainer:
 
         WHISPER_SAMPLE_RATE = 16000
 
-        resolved = resolve_audio_columns(dataset, custom_format_mapping)
-        audio_col = resolved["audio_col"]
-        text_col = resolved["text_col"]
-        if not audio_col or not text_col:
-            raise ValueError(
-                f"Whisper dataset needs 'audio' and 'text' columns, got: {dataset.column_names}"
-            )
+        audio_col, text_col, _ = require_audio_columns(dataset, custom_format_mapping, "Whisper")
 
         dataset = dataset.cast_column(audio_col, Audio(sampling_rate = WHISPER_SAMPLE_RATE))
 
@@ -3743,66 +3605,37 @@ class UnslothTrainer:
             dataset = splits["train"]
             eval_dataset_raw = splits["test"]
 
-        self._update_progress(status_message = "Processing audio for Whisper...")
         logger.info(
             f"Whisper preprocessing: audio_col='{audio_col}', text_col='{text_col}', "
             f"samples={len(dataset)}\n"
         )
 
-        def process_split(ds, split_name = "train"):
-            processed = []
-            skipped = 0
-            for idx in range(len(ds)):
-                if self.should_stop:
-                    logger.info(f"Stopped during Whisper {split_name} preprocessing\n")
-                    break
-
-                example = ds[idx]
-                try:
-                    audio_data = example.get(audio_col)
-                    text = example.get(text_col)
-                    if audio_data is None or audio_data.get("array") is None or not text:
-                        skipped += 1
-                        continue
-
-                    features = self.tokenizer.feature_extractor(
-                        audio_data["array"], sampling_rate = audio_data["sampling_rate"]
-                    )
-                    tokenized_text = self.tokenizer.tokenizer(text)
-
-                    processed.append(
-                        {
-                            "input_features": features.input_features[0],
-                            "labels": tokenized_text.input_ids,
-                        }
-                    )
-                except Exception as e:
-                    logger.warning(f"Error processing Whisper {split_name} example {idx}: {e}")
-                    skipped += 1
-                    continue
-
-                if (idx + 1) % 100 == 0:
-                    self._update_progress(
-                        status_message = f"Processing {split_name} audio... {idx + 1}/{len(ds)}"
-                    )
-
-            logger.info(
-                f"Whisper {split_name} preprocessing: {len(processed)} examples ({skipped} skipped)\n"
+        def encode_row(example, text, audio_array):
+            features = self.tokenizer.feature_extractor(
+                audio_array, sampling_rate = WHISPER_SAMPLE_RATE
             )
-            return processed
+            return {
+                "input_features": features.input_features[0],
+                "labels": self.tokenizer.tokenizer(text).input_ids,
+            }
+
+        def process_split(ds, split_name):
+            rows = self._encode_audio_rows(
+                ds,
+                f"Whisper {split_name}",
+                f"Processing {split_name} audio",
+                audio_col,
+                text_col,
+                encode_row,
+                writer_batch_size = 8,
+            )
+            # Python lists would rebuild 240,000 floats on every read.
+            return rows.with_format("numpy", columns = ["input_features"], output_all_columns = True)
 
         train_data = process_split(dataset, "train")
-        eval_data = process_split(eval_dataset_raw, "eval") if eval_dataset_raw else None
-
-        if not train_data:
-            raise ValueError("No valid examples after Whisper preprocessing")
-
-        if eval_dataset_raw and not eval_data and not self.should_stop:
-            # Every row was skipped; the trainer branch would silently read [] as "no eval".
-            self._record_warning(
-                "No usable rows were left in the eval dataset after preprocessing, so this run "
-                "has no evaluation."
-            )
+        eval_data = self._preprocess_audio_eval_split(
+            eval_dataset_raw or None, lambda ds, _mapping: process_split(ds, "eval"), None
+        )
 
         return (train_data, eval_data)
 
