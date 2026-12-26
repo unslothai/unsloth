@@ -197,7 +197,7 @@ def _desktop(monkeypatch, ram_gib, held_gib):
 
 @pytest.mark.parametrize(
     "ram_gib, desktop_gib, refused, second_run",
-    [(32, 1, True, False), (64, 1, False, False), (64, 2.8, False, True)],
+    [(32, 1, True, False), (64, 1, False, False), (64, 2.8, False, False), (64, 9, False, True)],
 )
 def test_a_gguf_gets_its_answer_before_the_download(
     monkeypatch, sizes, ram_gib, desktop_gib, refused, second_run
@@ -330,7 +330,7 @@ def test_a_size_that_cannot_be_known_is_no_refusal(monkeypatch, sizes):
 
 
 @pytest.mark.parametrize(
-    "ram_gib, desktop_gib, loads", [(32, 1, []), (64, 1, [False]), (64, 2.8, [True])]
+    "ram_gib, desktop_gib, loads", [(32, 1, []), (64, 1, [False]), (64, 9, [True])]
 )
 def test_the_pages_load_downloads_only_what_it_can_hold(
     monkeypatch, sizes, ram_gib, desktop_gib, loads
