@@ -514,6 +514,8 @@ def _tell_transformers() -> None:
         clear = getattr(getattr(utils, f"is_{name}_available", None), "cache_clear", None)
         if clear is not None:
             clear()
+        if hasattr(utils, f"_{name}_available"):  # transformers 4.57
+            setattr(utils, f"_{name}_available", True)
     for module in list(sys.modules.values()):
         missing = getattr(module, "__dict__", {}).get("_object_missing_backend")
         for key in list(missing or ()):

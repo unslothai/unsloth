@@ -632,14 +632,15 @@ def test_a_model_of_transformers_gets_what_its_files_import(unix, monkeypatch, m
 
 def test_transformers_hears_of_a_package_that_another_process_installed(unix, monkeypatch):
     targets = _transformers(unix, monkeypatch, "parakeet_ctc")
+    utils = types.ModuleType("u")
+    utils._librosa_available = utils._scipy_available = False  # 4.57
     lazy = types.ModuleType("transformers.models.parakeet")
     lazy._object_missing_backend = {"A": ["librosa"], "B": ["librosa", "scipy"]}
-    science.sys.modules.update(
-        {"transformers.utils.import_utils": types.ModuleType("u"), "p": lazy}
-    )
+    science.sys.modules.update({"transformers.utils.import_utils": utils, "p": lazy})
     (unix.site / "librosa").mkdir()
     assert science.add_what_model_types_import(targets, None) is None and unix.asked == []
     assert lazy._object_missing_backend == {"B": ["scipy"]}
+    assert utils._librosa_available and not utils._scipy_available
 
 
 @pytest.mark.parametrize("model_type, refused", [("parakeet_ctc", True), ("maskformer", False)])
