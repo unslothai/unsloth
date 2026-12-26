@@ -59,7 +59,6 @@ export function createPackagesGate(deps: {
         status = await deps.ask(action);
         lost = 0;
       } catch (error) {
-        // A busy server can miss a few polls; the install goes on without them.
         lost += 1;
         if (lost > 30) throw error;
         await sleep(POLL_MS);

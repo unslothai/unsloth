@@ -883,7 +883,6 @@ def missing_requirements(
     return missing
 
 
-# There while the first install runs, naming the .dist-info folders from before it.
 DATA_RECIPES_PENDING = ".unsloth-data-recipes-pending"
 DATA_RECIPES_PLUGINS = ("data-designer-unstructured-seed", "data-designer-github-repo-seed")
 
@@ -893,7 +892,6 @@ def data_recipes_pending_path(root: Optional[Path] = None) -> Path:
 
 
 def data_recipes_missing(req_root: Optional[Path] = None) -> List[str]:
-    """What Data Recipes still needs. Another version than the pin is an update's work, not missing."""
     import sysconfig
     from importlib.metadata import PackageNotFoundError, version
 

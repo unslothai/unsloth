@@ -10630,7 +10630,6 @@ _DATA_RECIPES_PREFETCH_ENV = "UNSLOTH_DATA_RECIPES_PREFETCH"
 
 
 def _data_recipes_wanted() -> bool:
-    """The backend adds them on the first use of Data Recipes; from then on, updates keep them current."""
     if os.environ.get(_DATA_RECIPES_PREFETCH_ENV, "").strip().lower() in ("1", "true", "yes", "on"):
         return True
     return bool(_installed_distribution_version("data-designer"))
@@ -10669,9 +10668,7 @@ def _data_recipes_steps() -> "tuple[bool, dict[str, str]]":
             _PASS_EVIDENCE is not None
             and digest is not None
             and recorded.get(key) == digest
-            # The directory name IS the distribution name (each plugin's pyproject.toml).
             and bool(_installed_distribution_version(plugin_dir.name))
-            # ...and the payload: a deleted module leaves version and source digest unchanged.
             and not _local_plugin_payload_is_damaged(plugin_dir.name)
         )
         if not current:
@@ -10689,7 +10686,6 @@ def _data_recipes_steps() -> "tuple[bool, dict[str, str]]":
     return deps_ran or dd_ran, digests
 
 
-# The backend (core/data_recipe/packages.py) shows these lines as progress.
 _DATA_RECIPES_PROGRESS = "UNSLOTH_DATA_RECIPES|"
 
 
@@ -10733,7 +10729,6 @@ def _keep_what_is_installed() -> None:
     atexit.register(shutil.rmtree, folder, ignore_errors = True)
     kept = folder / "installed.txt"
     kept.write_text("".join(sorted(set(lines))), encoding = "utf-8")
-    # Last, so that it wins over the bundled files.
     os.environ["UV_OVERRIDE"] = " ".join(
         filter(None, (os.environ.get("UV_OVERRIDE"), _uv_safe_path(kept)))
     )
