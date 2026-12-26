@@ -7705,6 +7705,7 @@ export const zhTW = {
     skippedUpdates: "已暫時略過 {components} 更新",
     vulkanFaster: "快 10% 以上",
     noRestart: "無須重新啟動",
+    takenBack: "{component} {version} 有缺陷，已被撤回。更新將恢復為 {target}。",
     downloadSize: "下載大小 {size}",
     backendChange: "{change} 後端",
     updating: "正在更新 {component}…",
@@ -8362,8 +8363,6 @@ export const zhTW = {
     loadingSelectedGguf: "正在載入所選的本機 GGUF 模型。",
     loadingDroppedGguf: "正在載入拖入的本機 GGUF 模型。",
     replacingWithDroppedGguf: "正在更換為拖入的本機 GGUF 模型。",
-    imageSnippet: "圖片",
-    audioSnippet: "音訊",
     project: {
       newChatIn: "在 {name} 中新增聊天",
       chats: "聊天",

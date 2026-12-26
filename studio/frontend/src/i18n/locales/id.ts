@@ -8059,6 +8059,7 @@ export const id = {
     skippedUpdates: "Pembaruan {components} dilewati untuk saat ini",
     vulkanFaster: "Lebih dari 10% lebih cepat",
     noRestart: "Tidak perlu memulai ulang",
+    takenBack: "{component} {version} bermasalah dan telah ditarik. Pembaruan mengembalikan ke {target}.",
     downloadSize: "Unduhan {size}",
     backendChange: "Backend {change}",
     updating: "Memperbarui {component}...",
@@ -8761,8 +8762,6 @@ export const id = {
     loadingSelectedGguf: "Memuat model GGUF lokal yang dipilih.",
     loadingDroppedGguf: "Memuat model GGUF lokal yang diletakkan.",
     replacingWithDroppedGguf: "Mengganti dengan model GGUF lokal yang diletakkan.",
-    imageSnippet: "Gambar",
-    audioSnippet: "Audio",
     project: {
       newChatIn: "Chat baru di {name}",
       chats: "Chat",

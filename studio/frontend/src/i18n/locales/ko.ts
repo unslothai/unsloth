@@ -7622,6 +7622,7 @@ export const ko = {
     skippedUpdates: "{components} 업데이트를 이번에는 건너뛰었습니다",
     vulkanFaster: "10% 이상 빠름",
     noRestart: "다시 시작할 필요 없음",
+    takenBack: "{component} {version}에 결함이 있어 배포가 철회되었습니다. 업데이트하면 {target}(으)로 돌아갑니다.",
     downloadSize: "{size} 다운로드",
     backendChange: "{change} 백엔드",
     updating: "{component} 업데이트 중...",
@@ -8290,8 +8291,6 @@ export const ko = {
     loadingSelectedGguf: "선택한 로컬 GGUF 모델을 로드하는 중입니다.",
     loadingDroppedGguf: "끌어다 놓은 로컬 GGUF 모델을 로드하는 중입니다.",
     replacingWithDroppedGguf: "끌어다 놓은 로컬 GGUF 모델로 교체하는 중입니다.",
-    imageSnippet: "이미지",
-    audioSnippet: "오디오",
     project: {
       newChatIn: "{name}에서 새 채팅",
       chats: "채팅",

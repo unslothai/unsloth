@@ -5,7 +5,8 @@
 UNSLOTH_PARALLEL. Writes the losses, the first step's gradients and the trained adapter. argv: out dir, repo
 root, "sft" | "dpo" | "grpo", per-device batch size, architecture ("mm:<name>": the vision language model of that
 name in _tiny_mm.py, through FastModel), and as JSON what differs from eager float LoRA:
-four (4-bit base), full (no adapters), compile (Unsloth's block compile), gc ("unsloth"), args (trainer arguments)."""
+four (4-bit base), full (no adapters), compile (Unsloth's block compile), gc ("unsloth"), args (trainer arguments),
+save (the adapter through model.save_pretrained)."""
 
 import inspect
 import json
@@ -47,12 +48,27 @@ if world > 1 and not dist.is_initialized():
     dist.init_process_group("gloo")
 
 vlm = arch.partition("mm:")[2]
-Loader = FastModel if vlm else FastLanguageModel
+own_layers = vlm or arch in (
+    "nemochonk",
+    "deepseek_v41",
+)  # not a stock *ForCausalLM: FastModel loads it, and picks the targets
+Loader = FastModel if own_layers else FastLanguageModel
 fixture = os.path.join(out, "tiny")
 if not os.path.isdir(fixture):  # the one-process run comes first and writes it
     from tokenizers import Tokenizer, models, pre_tokenizers
 
     V = 512
+    vocab = {"<pad>": 0, "<s>": 1, "</s>": 2, "<unk>": 3, **{f"w{i}": i for i in range(4, V)}}
+    backend = Tokenizer(models.WordLevel(vocab, unk_token = "<unk>"))
+    backend.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    words = transformers.PreTrainedTokenizerFast(
+        tokenizer_object = backend,
+        pad_token = "<pad>",
+        bos_token = "<s>",
+        eos_token = "</s>",
+        unk_token = "<unk>",
+        model_input_names = ["input_ids", "attention_mask"],
+    )
     torch.manual_seed(0)
     shape = dict(
         vocab_size = V,
@@ -78,25 +94,19 @@ if not os.path.isdir(fixture):  # the one-process run comes first and writes it
         import _tiny_mm
 
         _tiny_mm.VOCAB = V
-        tiny = _tiny_mm.build(vlm, layers = 2, lora = False)
+        tiny = _tiny_mm.build(vlm, layers = 3 if vlm.startswith("qwen4") else 2, lora = False)
         for key, value in vars(tiny.config).items():  # out of the way of the words below
             if key.endswith(("_token_id", "_token_index")) and value in range(120, 125):
                 setattr(tiny.config, key, value + 380)
         tiny.save_pretrained(fixture)
+    elif own_layers:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import _tiny_own_layers
+        _tiny_own_layers.save(arch, fixture, words, V)
     else:
         config = getattr(transformers, arch + "Config")(**shape)
         getattr(transformers, arch + "ForCausalLM")(config).save_pretrained(fixture)
-    vocab = {"<pad>": 0, "<s>": 1, "</s>": 2, "<unk>": 3, **{f"w{i}": i for i in range(4, V)}}
-    backend = Tokenizer(models.WordLevel(vocab, unk_token = "<unk>"))
-    backend.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
-    transformers.PreTrainedTokenizerFast(
-        tokenizer_object = backend,
-        pad_token = "<pad>",
-        bos_token = "<s>",
-        eos_token = "</s>",
-        unk_token = "<unk>",
-        model_input_names = ["input_ids", "attention_mask"],
-    ).save_pretrained(fixture)
+    words.save_pretrained(fixture)
 
 if four:
     os.environ["UNSLOTH_CPU_LOAD_IN_4BIT"] = "1"
@@ -129,7 +139,11 @@ if vlm:
     assert type(model).__name__.endswith("ForConditionalGeneration"), type(model)
 if not full:
     targets = "q_proj k_proj v_proj o_proj gate_proj up_proj down_proj".split()
-    where = dict(finetune_vision_layers = False) if vlm else dict(target_modules = targets)
+    if arch == "Phi3":
+        targets = "qkv_proj o_proj gate_up_proj down_proj".split()
+    where = {} if own_layers else dict(target_modules = targets)
+    if vlm:
+        where = dict(finetune_vision_layers = False)
     model = Loader.get_peft_model(
         model,
         r = 8,
@@ -145,16 +159,23 @@ if compiled:  # aot_eager stands in for inductor, whose kernels need a GPU
 
     def aot_eager(fn, **kwargs):
         kwargs.pop("options", None)
-        return real_compile(fn, **{**kwargs, "backend": "aot_eager"})
+        return real_compile(
+            fn, **{**kwargs, "backend": os.environ.get("CP_TP_BACKEND", "aot_eager")}
+        )
 
     _block_compile.torch.cuda.is_available = lambda: True
     _block_compile.torch.compile = aot_eager
     try:
-        assert _block_compile.patch_block_compile(model)
+        # Every layer of DeepSeek-V4.1 has an attention that stays eager under context parallel.
+        patched = _block_compile.patch_block_compile(model)
+        assert bool(patched) == (arch != "deepseek_v41" or world == 1), patched
     finally:
         _block_compile.torch.cuda.is_available = available
         _block_compile.torch.compile = real_compile
 from unsloth.models import tp_native  # noqa: E402
+
+if own_layers:  # not the class the model type maps to: that one reads this word list its own way
+    tok = transformers.PreTrainedTokenizerFast.from_pretrained(fixture)
 
 common = dict(
     output_dir = os.path.join(out, f"{kind}_{world}"),
@@ -193,6 +214,23 @@ if (
     not compiled
 ):  # a counter in a compiled layer is a guard: the profiler counts the exchanges there
     ulysses_hybrid._ulysses_hf_attention = counted
+    from unsloth.utils import ulysses_deepseek_v41, ulysses_nemochonk, ulysses_qwen4
+    for module, name in (
+        (ulysses_hybrid, "ulysses_gated_delta_forward"),
+        (ulysses_qwen4, "ulysses_qwen4_attention_forward"),
+        (ulysses_nemochonk, "_with_earlier_shards"),
+        (ulysses_deepseek_v41, "context_parallel_deepseek_v41_forward"),
+    ):
+
+        def counted_mixer(
+            *args,
+            _original = getattr(module, name),
+            **kwargs,
+        ):
+            exchanges.append(1)
+            return _original(*args, **kwargs)
+
+        setattr(module, name, counted_mixer)
 if kind == "sft":
     from trl import SFTConfig, SFTTrainer
     class Trainer(SFTTrainer):
@@ -337,15 +375,27 @@ def compute_loss(
     return _original(*args, **kwargs)
 
 
-trainer.compute_loss = compute_loss
+if arch == "deepseek_v41":  # its layers pick their own checkpoint function at each call
+    from unsloth_zoo.temporary_patches import deepseek_v41 as own_replay
+    pick = own_replay._non_reentrant_checkpoint
+    own_replay._non_reentrant_checkpoint = lambda layer = None: recomputes_counted(pick(layer))
+else:
+    trainer.compute_loss = compute_loss
 if compiled:
     from torch.profiler import ProfilerActivity, profile
     with profile(activities = [ProfilerActivity.CPU]) as prof:
         trainer.train()
-    exchanges = [1 for e in prof.events() if e.name.endswith(":all_to_all")]
+    exchanges = [1 for e in prof.events() if e.name.endswith((":all_to_all", ":all_gather"))]
 else:
     trainer.train()
 compile_used = compile_counters.since(before)
+if run.get("save"):  # the files a user writes after training, from every rank
+    from unsloth.save import patch_saving_functions
+
+    patch_saving_functions(trainer.model)  # as every GPU load does
+    trainer.model.save_pretrained(os.path.join(out, f"adapter_{world}"))
+    if dist.is_initialized():
+        dist.barrier()
 is_tp = tp_native.is_tensor_parallel(trainer.model)
 if is_tp:
     state = tp_native.tp_full_state_dict(trainer.model, adapters_only = not full)

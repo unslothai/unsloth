@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""No merged QAT-LoRA weight cache entry (and no NVFP4 flashinfer operand entry) is made during a cudagraph tree
-warmup: block CUDA graphs warm up on the tree's stream, which allocates into the tree's private pool, and a cached
-copy left there fails the step. CPU tests fake the tree manager; the CUDA test runs a real tree."""
+"""A cache entry made in cudagraph tree warmup lands in the tree's private pool and fails the step."""
 
 import types
 
@@ -36,7 +34,7 @@ def _fake_tree(
 def armed(monkeypatch):
     from unsloth.models import _qat_lora_merged as qlm
 
-    monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "1")  # cache from the first call, no memory limit
+    monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "1")
     monkeypatch.setitem(qlm._CACHE_STATE, "off", False)
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
     return qlm
@@ -77,8 +75,6 @@ def test_no_flashinfer_operand_entry_during_a_tree_warmup(monkeypatch):
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a real CUDA device")
 def test_a_real_tree_warmup_of_the_merged_op_leaves_the_pool_clean(monkeypatch):
-    """The opaque merged-weight op inside a reduce-overhead region after the cache is armed: warmup, capture and
-    replays run, and nothing is cached while the tree warms up."""
     from unsloth.models import _qat_lora_merged as qlm
 
     monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "1")

@@ -7752,6 +7752,7 @@ export const fr = {
     skippedUpdates: "Mises à jour de {components} ignorées pour l'instant",
     vulkanFaster: "Plus de 10 % plus rapide",
     noRestart: "Aucun redémarrage nécessaire",
+    takenBack: "{component} {version} comporte un défaut et a été retiré. La mise à jour revient à {target}.",
     downloadSize: "Téléchargement de {size}",
     backendChange: "Backend {change}",
     updating: "Mise à jour de {component}...",
@@ -8463,8 +8464,6 @@ export const fr = {
     loadingSelectedGguf: "Chargement du modèle GGUF local sélectionné.",
     loadingDroppedGguf: "Chargement du modèle GGUF local déposé.",
     replacingWithDroppedGguf: "Remplacement par le modèle GGUF local déposé.",
-    imageSnippet: "Image",
-    audioSnippet: "Audio",
     project: {
       newChatIn: "Nouveau chat dans {name}",
       chats: "Chats",

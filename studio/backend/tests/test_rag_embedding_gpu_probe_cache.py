@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto backend choice with no embedder loaded: a found GPU is not re-probed, a miss always is."""
-
 import pytest
 
 from core.rag import config, embeddings
@@ -109,7 +107,6 @@ def test_plan_for_unsaved_model_probes_once(probe, monkeypatch):
 
 
 def test_mask_changed_during_probe_is_not_cached(probe, monkeypatch, tmp_path):
-    """A mask lifted while the probe runs must not mark the masked environment as having a GPU."""
     binary = tmp_path / "llama-server"
     binary.write_text("")
     probe["binary"] = str(binary)

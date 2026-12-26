@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FSDP2 CPUOffloadPolicy keeps parameter shards on the host under a GPU mesh. Optimizer state
-exported by state_dict() or restored by load_state_dict() must stay on the host too:
-DTensor.from_local would move every shard to the mesh device (a whole optimizer state of VRAM, or
-a host / device mismatch in the CPU step). Runs on CPU: a "cuda" mesh over a gloo group is enough
-to build such DTensors, and without a GPU a move to the mesh device raises."""
-
 import copy
 import importlib.util
 import os
@@ -96,7 +90,6 @@ def test_adamw_bf16_resume_keeps_host_moments(mesh):
         assert tuple(moment.shape) == tuple(q.shape)
         assert torch.equal(moment._local_tensor, opt.state[p][key]._local_tensor)
 
-    # The next CPU step continues exactly.
     opt.step()
     opt2.step()
     assert torch.equal(p._local_tensor, q._local_tensor)

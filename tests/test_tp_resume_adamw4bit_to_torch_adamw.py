@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A tensor parallel checkpoint written with Unsloth's AdamW4bit resumes into torch AdamW on the same layout.
-AdamW4bit exports DTensor params as dense moments but keeps a plain param's packed 4-bit codes (a trainable
-embedding next to LoRA): those must be decoded with the saved eps, or torch AdamW fails on the first step."""
+"""AdamW4bit's packed codes for plain params must be decoded with the saved eps."""
 
 import os
 import sys
@@ -50,7 +48,6 @@ def test_adamw4bit_packed_state_resumes_into_torch_adamw(eps):
     assert float(state["step"]) == 3.0
     assert "foreach" in opt.param_groups[0]
 
-    # The first resumed update is torch AdamW's on the decoded moments.
     grad = torch.randn_like(param)
     ref = torch.nn.Parameter(param.detach().clone())
     ref_opt = torch.optim.AdamW([ref], lr = 1e-2, weight_decay = 0.01, eps = eps)
@@ -95,7 +92,7 @@ def test_adamw4bit_packed_state_resumes_into_amsgrad(cls):
     assert group["amsgrad"] is True
     assert torch.equal(opt.state[param]["max_exp_avg_sq"], want_v.view_as(param))
 
-    # The restored group keeps the saved weight_decay (0.01, also for Adam).
+    # The restored group keeps the saved weight_decay, also for Adam.
     ref = torch.nn.Parameter(param.detach().clone())
     ref_opt = cls([ref], lr = 1e-2, amsgrad = True, weight_decay = group["weight_decay"])
     ref_opt.state[ref] = {

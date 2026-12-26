@@ -7670,6 +7670,7 @@ export const hi = {
     skippedUpdates: "{components} अपडेट को फ़िलहाल छोड़ दिया गया",
     vulkanFaster: "10% से ज़्यादा तेज़",
     noRestart: "रीस्टार्ट की ज़रूरत नहीं",
+    takenBack: "{component} {version} में खराबी है और इसे वापस ले लिया गया है। अपडेट करने पर {target} फिर से इंस्टॉल होगा।",
     downloadSize: "{size} डाउनलोड",
     backendChange: "{change} बैकएंड",
     updating: "{component} अपडेट हो रहा है...",
@@ -8364,8 +8365,6 @@ export const hi = {
     loadingSelectedGguf: "चुना गया लोकल GGUF मॉडल लोड हो रहा है।",
     loadingDroppedGguf: "छोड़ा गया लोकल GGUF मॉडल लोड हो रहा है।",
     replacingWithDroppedGguf: "छोड़े गए लोकल GGUF मॉडल से बदला जा रहा है।",
-    imageSnippet: "इमेज",
-    audioSnippet: "ऑडियो",
     project: {
       newChatIn: "{name} में नई चैट",
       chats: "चैट",

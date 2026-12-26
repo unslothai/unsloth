@@ -28,6 +28,7 @@ from utils.process_lifetime import (
     is_process_shutting_down,
 )
 from utils import binary_scan
+from utils.gpu_stop import begin_work, end_work, wake_card
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.rocm_blas_env import strip_torch_blas_env
 from utils.subprocess_compat import (
@@ -263,6 +264,7 @@ def _terminate(proc: "subprocess.Popen") -> None:
     # reap the killed child: callers raise right after _terminate
     try:
         proc.wait(timeout = 5)
+        wake_card()
     except Exception:  # noqa: BLE001 -- best-effort reap; never block teardown
         pass
 
@@ -892,6 +894,7 @@ class SdCppEngine:
 
         reader = threading.Thread(target = _drain, daemon = True)
         reader.start()
+        begin_work(proc.pid)
 
         deadline = None if timeout is None else time.monotonic() + float(timeout)
         stdout_done = False
@@ -922,6 +925,7 @@ class SdCppEngine:
         finally:
             if proc.poll() is None:
                 _terminate(proc)
+            end_work(proc.pid)
             if proc.poll() is not None:
                 forget_pid(proc.pid)
 

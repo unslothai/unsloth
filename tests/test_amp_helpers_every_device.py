@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Both amp helpers are in `_utils.__all__`, so a DEVICE_TYPE whose branch leaves them unbound
-makes `from ._utils import *` raise (mlx did). Sliced with `ast`: importing `_utils` needs a GPU.
-"""
+"""An unbound amp helper breaks `from ._utils import *`."""
 
 import ast
 import types
@@ -27,7 +25,6 @@ def _binds(node, name):
 
 
 def _amp_branch():
-    """The top-level `if` that assigns the amp helpers."""
     tree = ast.parse(UTILS_PATH.read_text(encoding = "utf-8"))
     for node in tree.body:
         if isinstance(node, ast.If) and _binds(node, AMP_NAMES[0]):
@@ -45,7 +42,6 @@ def _fake_torch():
 
 
 def test_the_amp_helpers_are_exported():
-    """Without this the rest of the file would be testing nothing."""
     tree = ast.parse(UTILS_PATH.read_text(encoding = "utf-8"))
     exported = set()
     for node in tree.body:

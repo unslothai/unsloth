@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A flag resolves enabled_tools names shared by hosted and local tools; absent, hosted wins."""
-
 from __future__ import annotations
 
 import asyncio
@@ -34,7 +32,7 @@ def _payload(**overrides):
 
 @pytest.mark.parametrize("provider_type", HOSTED_PROVIDERS)
 def test_search_only_without_the_flag_stays_hosted(provider_type):
-    """An old cached bundle sends exactly this and means the provider's search."""
+    """An old cached bundle sends this and means the provider's search."""
     from routes.inference import _selects_only_provider_hosted_tools
 
     payload = _payload(enabled_tools = ["web_search"])
@@ -44,25 +42,20 @@ def test_search_only_without_the_flag_stays_hosted(provider_type):
 
 @pytest.mark.parametrize("provider_type", HOSTED_PROVIDERS)
 def test_search_only_with_the_flag_runs_here(provider_type):
-    """The current composer sends the same names plus the flag, and means us."""
     from routes.inference import _selects_only_provider_hosted_tools
-
     payload = _payload(enabled_tools = ["web_search"], run_tools_locally = True)
     assert _selects_only_provider_hosted_tools(payload, provider_type) is False
 
 
 @pytest.mark.parametrize("provider_type", HOSTED_PROVIDERS)
 def test_an_explicit_false_is_not_read_as_a_local_request(provider_type):
-    """Only True flips it. False and None both keep the hosted reading."""
     from routes.inference import _selects_only_provider_hosted_tools
-
     payload = _payload(enabled_tools = ["web_search"], run_tools_locally = False)
     assert _selects_only_provider_hosted_tools(payload, provider_type) is True
 
 
 @pytest.mark.parametrize("provider_type", SELF_HOSTED_PROVIDERS)
 def test_self_hosted_providers_are_unaffected(provider_type):
-    """They declare no hosted tools, so this was never ambiguous for them."""
     from routes.inference import _selects_only_provider_hosted_tools
     for flag in (None, True, False):
         payload = _payload(enabled_tools = ["web_search"], run_tools_locally = flag)
@@ -71,17 +64,14 @@ def test_self_hosted_providers_are_unaffected(provider_type):
 
 @pytest.mark.parametrize("provider_type", HOSTED_PROVIDERS)
 def test_a_local_only_name_never_needed_the_flag(provider_type):
-    """python has no hosted counterpart, so it was always unambiguous."""
     from routes.inference import _selects_only_provider_hosted_tools
-
     payload = _payload(enabled_tools = ["python"])
     assert _selects_only_provider_hosted_tools(payload, provider_type) is False
 
 
 @pytest.mark.parametrize("provider_type", HOSTED_PROVIDERS)
 def test_a_hosted_only_name_with_no_local_stand_in_stays_hosted(provider_type):
-    """image_generation has no local implementation, so a local reading would
-    drop it: the flag must not blanket-override the hosted vocabulary."""
+    """image_generation has no local implementation."""
     from core.inference.tools import ALL_TOOLS
     from routes.inference import _selects_only_provider_hosted_tools
 
@@ -93,9 +83,7 @@ def test_a_hosted_only_name_with_no_local_stand_in_stays_hosted(provider_type):
 
 @pytest.mark.parametrize("provider_type", HOSTED_PROVIDERS)
 def test_the_flag_cannot_route_a_hosted_only_selection_into_the_loop(provider_type):
-    """The flag decides ambiguous names only; a hosted-only selection must never enter the tool loop."""
     from routes.inference import _selects_only_provider_hosted_tools
-
     payload = _payload(
         enabled_tools = ["image_generation"],
         run_tools_locally = True,
@@ -106,7 +94,7 @@ def test_the_flag_cannot_route_a_hosted_only_selection_into_the_loop(provider_ty
 
 @pytest.mark.parametrize("provider_type", HOSTED_PROVIDERS)
 def test_code_execution_alone_stays_hosted_because_its_stand_ins_are_unselected(provider_type):
-    """A code_execution stand-in mapping alone must not select the loop, which would skip confirmation."""
+    """A code_execution stand-in alone must not select the loop, which would skip confirmation."""
     from core.inference.providers import LOCAL_STANDINS_FOR_HOSTED_TOOLS
     from core.inference.tools import ALL_TOOLS
     from routes.inference import _select_request_tools, _selects_only_provider_hosted_tools
@@ -125,10 +113,7 @@ def test_code_execution_alone_stays_hosted_because_its_stand_ins_are_unselected(
 
 @pytest.mark.parametrize("provider_type", HOSTED_PROVIDERS)
 def test_code_execution_beside_a_selected_stand_in_still_takes_the_loop(provider_type):
-    """The other half of the rule: web_search is Unsloth's to run and
-    code_execution rides along, so the check above must not sweep this up."""
     from routes.inference import _selects_only_provider_hosted_tools
-
     payload = _payload(
         enabled_tools = ["web_search", "code_execution"],
         run_tools_locally = True,
@@ -138,9 +123,7 @@ def test_code_execution_beside_a_selected_stand_in_still_takes_the_loop(provider
 
 @pytest.mark.parametrize("provider_type", HOSTED_PROVIDERS)
 def test_a_mixed_selection_with_the_flag_still_takes_the_loop(provider_type):
-    """One name Unsloth can run is enough; the hosted one rides along as a flag."""
     from routes.inference import _selects_only_provider_hosted_tools
-
     payload = _payload(
         enabled_tools = ["web_search", "image_generation"],
         run_tools_locally = True,
@@ -149,16 +132,12 @@ def test_a_mixed_selection_with_the_flag_still_takes_the_loop(provider_type):
 
 
 def test_mcp_still_wins_regardless_of_the_flag():
-    """MCP is unambiguous on its own and predates the flag."""
     from routes.inference import _selects_only_provider_hosted_tools
-
     payload = _payload(enabled_tools = ["web_search"], mcp_enabled = True)
     assert _selects_only_provider_hosted_tools(payload, "openai") is False
 
 
 def test_the_field_defaults_to_absent_not_false():
-    """Same decision as False, but the wire must still distinguish "did not know
-    about this" from "asked for hosted"."""
     payload = _payload(enabled_tools = ["web_search"])
     dumped = payload.model_dump(exclude_unset = True)
     assert "run_tools_locally" not in dumped
@@ -166,7 +145,7 @@ def test_the_field_defaults_to_absent_not_false():
 
 @pytest.mark.parametrize("provider_type", HOSTED_PROVIDERS)
 def test_armed_research_is_never_a_purely_hosted_selection(provider_type):
-    """deep_research is Unsloth's own and bypasses enabled_tools; armed turns must not look hosted-only."""
+    """deep_research bypasses enabled_tools."""
     from routes.inference import _selects_only_provider_hosted_tools
 
     payload = _payload(enabled_tools = ["web_search"], deep_research_armed = True)
@@ -181,7 +160,7 @@ def test_an_unarmed_hosted_selection_is_unchanged(provider_type):
 
 
 def test_local_gguf_search_only_is_not_a_hosted_request():
-    """#9730: a loaded GGUF has no provider_type; web_search is Unsloth's tool."""
+    """#9730: a loaded GGUF has no provider_type."""
     from models.inference import ChatCompletionRequest
     from routes.inference import _select_request_tools, _selects_only_provider_hosted_tools
 

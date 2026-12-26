@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.3 distilled vs dev from the checkpoint's weights (a ``proj_out.bias`` fingerprint), the name only as the
-fallback, so a renamed distilled file keeps the distilled recipe and companions."""
-
 from __future__ import annotations
 
 import hashlib
@@ -30,7 +27,6 @@ def _fingerprint(bias: torch.Tensor) -> str:
 
 @pytest.fixture
 def biases(monkeypatch):
-    """Two bf16-exact biases standing in for the distilled and dev releases."""
     gen = torch.Generator().manual_seed(0)
     distilled = torch.randn(128, generator = gen).to(torch.bfloat16)
     dev = torch.randn(128, generator = gen).to(torch.bfloat16)
@@ -117,10 +113,8 @@ def test_the_identifier_drives_defaults_and_the_distilled_recipe(tmp_path, biase
     ids = (variant_id, neutral.name, "local/LTX-2.3-FP8-ComfyUI", "Lightricks/LTX-2")
     assert default_video_generation_params(*ids) == (8, 1.0)
     assert ltx2_distilled_ids(*ids)
-    # Without content the neutral name gets the dev recipe: the regression this closes.
     assert default_video_generation_params(*ids[1:]) == (40, 4.0)
     assert not ltx2_distilled_ids(*ids[1:])
-    # A dev file under a "...distilled..." name stays dev.
     dev = _ltx_file(tmp_path / "ltx-distilled-mirror.safetensors", biases["dev"])
     dev_ids = (ltx23_variant_identifier(dev), dev.name, "Lightricks/LTX-2")
     assert default_video_generation_params(*dev_ids) == (40, 4.0)

@@ -3,10 +3,15 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 import threading
 from collections import Counter
+from pathlib import Path
 from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
 
 LORA_BASE_PRECISION_LOAD_KWARGS: dict[str, dict[str, Any]] = {
     "fp8": {"load_in_4bit": False, "load_in_fp8": True},
@@ -40,6 +45,150 @@ def lora_base_precision_env(precision: str) -> dict[str, str]:
             "Update with `unsloth studio update`, or pick 'fp8_block'."
         )
     return dict(env)
+
+
+# Core reads and writes this note too for FP8 bases (unsloth/_fp8_adapter.py); fp8_lora is left out: its base is restored to 16-bit.
+BASE_PRECISION_NOTE = "unsloth_base_precision.json"
+_MOE_EXPERTS_KEY = "moe_experts_quantize"
+QUANTIZED_LORA_BASE_PRECISIONS = ("fp8", "fp8_block", "fp8_block_experts", "nvfp4", "mxfp4")
+
+
+def _note_of(precision: str) -> dict[str, Any]:
+    note = {k: v for k, v in LORA_BASE_PRECISION_LOAD_KWARGS[precision].items() if v is not False}
+    experts = LORA_BASE_PRECISION_ENV.get(precision, {}).get("UNSLOTH_MOE_EXPERTS_QUANTIZE")
+    return {**note, _MOE_EXPERTS_KEY: experts} if experts else note
+
+
+def applied_base_precision(precision: Any, counts: dict) -> Optional[str]:
+    """``precision`` when the loaded base really has its layers: Core keeps an already quantized checkpoint as it is."""
+    if precision not in QUANTIZED_LORA_BASE_PRECISIONS:
+        return None
+    markers = _FP8_COUNT_MARKERS if precision in _LOAD_IN_FP8_PRECISIONS else ("FP4", "Mxfp4")
+    return precision if any(marker in name for name in counts for marker in markers) else None
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding = "utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def write_base_precision_note(adapter_dir: Any, precision: Optional[str]) -> None:
+    folder = Path(str(adapter_dir))
+    path = folder / BASE_PRECISION_NOTE
+    if precision is None:
+        # Core's note with load_in_fp8 false keeps only the base's pinned revision: leave it.
+        if _read_json(path).get("load_in_fp8") is not False:
+            path.unlink(missing_ok = True)
+        return
+    base = _read_json(folder / "adapter_config.json").get("base_model_name_or_path")
+    written = _read_json(path)
+    revision = written.get("revision") if written.get("model_name") == base else None
+    note = {**_note_of(precision), "model_name": base, "revision": revision}
+    path.write_text(json.dumps(note, indent = 1), encoding = "utf-8")
+
+
+def _base_precision_note(adapter_path: Any) -> dict:
+    folder = Path(str(adapter_path))
+    note = _read_json(folder / BASE_PRECISION_NOTE)
+    if not note and folder.name.startswith("checkpoint-"):
+        note = _read_json(folder.parent / BASE_PRECISION_NOTE)
+    base = note and _read_json(folder / "adapter_config.json").get("base_model_name_or_path")
+    return note if note and note.get("model_name") == base else {}
+
+
+def copy_base_precision_note(adapter_path: Any, exported_dir: Any) -> None:
+    note = _base_precision_note(adapter_path)
+    if note:
+        Path(str(exported_dir), BASE_PRECISION_NOTE).write_text(
+            json.dumps(note, indent = 1), encoding = "utf-8"
+        )
+
+
+def recorded_base_precision(adapter_path: Any) -> Optional[str]:
+    note = _base_precision_note(adapter_path)
+    flags = {k: v for k, v in note.items() if k not in ("model_name", "revision")}
+    return next((p for p in QUANTIZED_LORA_BASE_PRECISIONS if _note_of(p) == flags), None)
+
+
+def base_precision_for_chat(config: Any, load_in_4bit: bool) -> Optional[str]:
+    """The low-bit format Chat loads this LoRA's base in, else None. Torch-free for the server's memory checks; the load itself asks Core."""
+    if (
+        not load_in_4bit
+        or not getattr(config, "is_lora", False)
+        or not getattr(config, "path", None)
+    ):
+        return None
+    precision = recorded_base_precision(config.path)
+    if precision is None:
+        return None
+    from utils.hardware import hardware
+
+    device = hardware.get_device()
+    reason = None
+    if device not in (hardware.DeviceType.CUDA, hardware.DeviceType.XPU):
+        reason = "it needs an NVIDIA or Intel GPU"
+    elif precision in _LOAD_IN_FP8_PRECISIONS:
+        on_cuda = device == hardware.DeviceType.CUDA
+        capability = None
+        if on_cuda and not hardware.IS_ROCM:
+            from utils.hardware.nvidia import _min_compute_capability
+            capability = _min_compute_capability()
+        torchao = (0, 15) if on_cuda else (0, 18)
+        if on_cuda and (hardware.IS_ROCM or (capability is not None and capability < (8, 9))):
+            reason = "FP8 needs an RTX 40 or newer NVIDIA GPU"
+        elif not (_installed("torch", (2, 9)) and _installed("torchao", torchao)):
+            reason = f"FP8 needs torch 2.9 and torchao 0.{torchao[1]} or newer"
+    if reason:
+        logger.warning(_not_applied(precision, reason))
+        return None
+    return precision
+
+
+def _installed(package: str, needed: tuple[int, int]) -> bool:
+    from importlib.metadata import PackageNotFoundError, version
+    try:
+        major, minor = version(package).split(".")[:2]
+        return (int(major), int(minor)) >= needed
+    except (PackageNotFoundError, ValueError):
+        return False
+
+
+def _not_applied(precision: str, reason: Any) -> str:
+    return f"This LoRA was trained on {precision} base weights, which cannot be used here: {reason}. The base loads in 16-bit."
+
+
+def base_precision_load_kwargs(precision: str) -> Optional[dict[str, Any]]:
+    """from_pretrained kwargs for ``precision``, or None where Core refuses it. Sets env vars Core reads: call it only in a process that loads one model."""
+    kwargs = LORA_BASE_PRECISION_LOAD_KWARGS[precision]
+    try:
+        env = lora_base_precision_env(precision)
+        if kwargs.get("load_in_fp8"):
+            from unsloth.models.loader_utils import _get_fp8_mode_and_check_settings
+            _get_fp8_mode_and_check_settings(kwargs["load_in_fp8"], False)
+    except (ImportError, RuntimeError, ValueError) as refusal:
+        logger.warning(_not_applied(precision, refusal))
+        return None
+    os.environ.update(env)
+    return dict(kwargs)
+
+
+def base_precision_weight_share(precision: Optional[str], config: Any) -> float:
+    """Loaded size against the checkpoint: embeddings, norms and the head stay 16-bit, and so do FP8 MoE experts unless fp8_block_experts."""
+    if precision not in QUANTIZED_LORA_BASE_PRECISIONS or getattr(
+        config, "quantization_config", None
+    ):
+        return 1.0
+    if precision not in _LOAD_IN_FP8_PRECISIONS:
+        return 0.4
+    if precision != "fp8_block_experts":
+        from utils.hardware.vram_estimation import extract_arch_config
+        arch = extract_arch_config(config) if config is not None else None
+        if arch is None or (arch.num_experts or 0) > 1:
+            return 1.0
+    return 0.6
 
 
 # Full Finetuning: the float8_training recipe Core trains the Linear layers with.

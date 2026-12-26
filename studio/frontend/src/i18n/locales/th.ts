@@ -7773,6 +7773,7 @@ export const th = {
     skippedUpdates: "ข้ามการอัปเดต {components} ไว้ก่อน",
     vulkanFaster: "เร็วขึ้นมากกว่า 10%",
     noRestart: "ไม่ต้องรีสตาร์ท",
+    takenBack: "{component} {version} มีข้อผิดพลาดและถูกถอนออกแล้ว การอัปเดตจะกลับไปใช้ {target}",
     downloadSize: "ดาวน์โหลด {size}",
     backendChange: "แบ็กเอนด์ {change}",
     updating: "กำลังอัปเดต {component}...",
@@ -8458,8 +8459,6 @@ export const th = {
     loadingSelectedGguf: "กำลังโหลดโมเดล GGUF ภายในเครื่องที่เลือก",
     loadingDroppedGguf: "กำลังโหลดโมเดล GGUF ภายในเครื่องที่วาง",
     replacingWithDroppedGguf: "กำลังแทนที่ด้วยโมเดล GGUF ภายในเครื่องที่วาง",
-    imageSnippet: "รูปภาพ",
-    audioSnippet: "เสียง",
     project: {
       newChatIn: "แชทใหม่ใน {name}",
       chats: "แชท",

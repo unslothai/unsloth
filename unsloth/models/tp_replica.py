@@ -108,6 +108,15 @@ def _refusal(root, what):
             f"Unsloth: `{what}` is not supported on a tensor parallel x native FSDP2 model yet; save the adapter "
             "(model.save_pretrained or save_tp_adapter, on every rank) and run it on one GPU."
         )
+    if what not in ("generate", "for_inference"):
+        from .ep_native import is_expert_parallel
+        if is_expert_parallel(
+            root
+        ):  # the experts stay split: ep_native gathers an adapter save itself
+            return (
+                f"Unsloth: `{what}` is not supported under expert parallel with tensor parallel; save the adapter "
+                "(model.save_pretrained on every rank) and run it on one GPU."
+            )
     if any(tpn._is_dtensor(p) and p.device_mesh.ndim != 1 for p in root.parameters()):
         return f"Unsloth: `{what}` supports 1-D tensor parallel meshes only."
     return None
@@ -230,7 +239,17 @@ def _full_params4bit(weight, base, group, device, keep):
         absmax = _gather_cat(
             state.absmax.float().view(out_local, in_local // blocksize), dim, group, tp
         )
-    if kv:
+    head_rows = getattr(weight, "_unsloth_tp_head_rows", None)
+    if head_rows is not None:  # a head held by several ranks: any copy
+        rows = torch.cat(head_rows).to(codes.device)
+
+        def whole(t):
+            return t.new_empty((sum(parts),) + tuple(t.shape[1:])).index_copy_(0, rows, t)
+
+        codes = whole(codes)
+        absmax = None if absmax is None else whole(absmax)
+        tp = 1
+    elif kv:
         # Replicated key / value heads: tp / num_key_value_heads consecutive ranks hold the same head's rows.
         step = tp // (sum(parts) // out_local)
         codes = torch.cat(codes.split(out_local)[::step])
@@ -309,6 +328,7 @@ class _Replica:
         self.swaps = []  # (module, name, sharded parameter)
         self.attrs = []  # (module __dict__, key, previous value or _MISSING)
         self.hooks = []
+        self.streamed = None  # tp_streamed_replica.Streamed
 
     def set(self, obj, key, value):
         d = obj.__dict__
@@ -346,10 +366,13 @@ def _plan(
     what,
     allow_cpu,
     generation_lora = (),
+    streamed = None,
 ):
     """(items, device, coalesce) once every rank agreed the gather fits; raises with the numbers otherwise."""
     items = _items(root, select)
-    kept = sum(_bytes(p) for p, _ in items) if keep else 0
+    kept = sum(_bytes(p) for p, _ in items if streamed is None or p not in streamed) if keep else 0
+    if streamed is not None:
+        kept += streamed.slot_bytes()
     workspace = _workspace(items)
     device = _device(root)
     free, where = _free_bytes(device)
@@ -415,10 +438,15 @@ def gather_replica(
     if mesh is None:
         raise RuntimeError("Unsloth: this tensor parallel model has no tp mesh.")
     group, tp = mesh.get_group(), mesh.size()
-    if select == "all":
-        from .layout_offload import bring_back
-        bring_back(root, group, what)
     replica = _Replica(select, None)
+    if select == "all":
+        from . import tp_streamed_replica
+        from .layout_offload import bring_back
+
+        if keep and what in ("generate", "for_inference"):
+            replica.streamed = tp_streamed_replica.start(root, group)
+        if replica.streamed is None:
+            bring_back(root, group, what)
     try:
         return _gather(root, replica, group, tp, keep, what, allow_cpu)
     except BaseException:
@@ -429,14 +457,14 @@ def gather_replica(
 
 
 def _gather(root, replica, group, tp, keep, what, allow_cpu):
-    select = replica.select
+    select, streamed = replica.select, replica.streamed
     # generate / for_inference: the LoRA shards go through the coalesced gather too.
     generation_lora = []
     if select == "all" and not allow_cpu and what in ("generate", "for_inference"):
         generation_lora = [
             p for name, p in root.named_parameters() if "lora_" in name and tpn._is_dtensor(p)
         ]
-    items, device, coalesce = _plan(root, select, keep, what, allow_cpu, generation_lora)
+    items, device, coalesce = _plan(root, select, keep, what, allow_cpu, generation_lora, streamed)
     layouts = tpn._param_layouts(root)
     replica.device = device
     with torch.no_grad():
@@ -448,7 +476,9 @@ def _gather(root, replica, group, tp, keep, what, allow_cpu):
             del fulls
         for param, owners in items:
             module = owners[0][0]
-            if tpn._is_dtensor(param):
+            if streamed is not None and param in streamed:
+                new = streamed.gather(param, layouts.get(id(param)), device)
+            elif tpn._is_dtensor(param):
                 full = pre.pop(id(param), None)
                 if full is None:
                     full = tpn._full(param, param, layouts.get(id(param)))
@@ -476,6 +506,8 @@ def _gather(root, replica, group, tp, keep, what, allow_cpu):
     if select == "all":
         _switch_to_one_gpu(root, replica)
     root.__dict__[_REPLICA] = replica
+    if streamed is not None:
+        streamed.attach(replica)
     return replica
 
 
@@ -502,7 +534,10 @@ def _switch_to_one_gpu(root, replica):
                 replica.set(p, "forward", p.__dict__["_unsloth_tp_prior_forward"])
             if "_unsloth_tp_local" in p.__dict__:
                 replica.set(p, "_unsloth_tp_local", tpn._MISSING)
+    left = {id(b) for b in plan.moe_expert_parallel} if plan is not None else ()
     for block in plan.moe_blocks if plan is not None else ():
+        if id(block) in left:
+            continue  # expert parallel keeps routing to every rank's experts
         replica.set(block, "_unsloth_tp_gathered", True)  # replicated MoE: no tp average
         shard = block.__dict__.get("_unsloth_tp_expert_shard")
         for module, key, value in shard.full_attrs if shard is not None else ():
@@ -531,6 +566,8 @@ def release_replica(model):
     if replica is None:
         _put_back(root)
         return False
+    if replica.streamed is not None:
+        replica.streamed.detach()
     for owner, name, param in reversed(replica.swaps):
         owner._parameters[name] = param
     for d, key, value in reversed(replica.attrs):
@@ -542,6 +579,8 @@ def release_replica(model):
         hook.remove()
     replica.swaps.clear()
     replica.attrs.clear()
+    if replica.streamed is not None:
+        replica.streamed.stop()
     gc.collect()
     for name in ("cuda", "xpu"):
         backend = getattr(torch, name, None)

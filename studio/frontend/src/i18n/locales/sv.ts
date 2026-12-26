@@ -7899,6 +7899,7 @@ export const sv = {
     skippedUpdates: "Hoppade över uppdateringarna av {components} tills vidare",
     vulkanFaster: "Över 10 % snabbare",
     noRestart: "Ingen omstart krävs",
+    takenBack: "{component} {version} har ett fel och har dragits tillbaka. Uppdateringen går tillbaka till {target}.",
     downloadSize: "{size} att ladda ned",
     backendChange: "Bakände: {change}",
     updating: "Uppdaterar {component}...",
@@ -8602,8 +8603,6 @@ export const sv = {
     loadingSelectedGguf: "Läser in vald lokal GGUF-modell.",
     loadingDroppedGguf: "Läser in släppt lokal GGUF-modell.",
     replacingWithDroppedGguf: "Ersätter med släppt lokal GGUF-modell.",
-    imageSnippet: "Bild",
-    audioSnippet: "Ljud",
     project: {
       newChatIn: "Ny chatt i {name}",
       chats: "Chattar",

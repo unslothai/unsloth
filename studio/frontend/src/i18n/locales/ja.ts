@@ -7585,6 +7585,7 @@ export const ja = {
     skippedUpdates: "{components} の更新を今回はスキップしました",
     vulkanFaster: "10% 以上高速",
     noRestart: "再起動は不要です",
+    takenBack: "{component} {version} には不具合があり、公開が取り消されました。更新すると {target} に戻ります。",
     downloadSize: "ダウンロードサイズ {size}",
     backendChange: "{change} バックエンド",
     updating: "{component} を更新しています...",
@@ -8253,8 +8254,6 @@ export const ja = {
     loadingSelectedGguf: "選択したローカル GGUF モデルを読み込んでいます。",
     loadingDroppedGguf: "ドロップしたローカル GGUF モデルを読み込んでいます。",
     replacingWithDroppedGguf: "ドロップしたローカル GGUF モデルに置き換えています。",
-    imageSnippet: "画像",
-    audioSnippet: "音声",
     project: {
       newChatIn: "{name} で新しいチャット",
       chats: "チャット",
