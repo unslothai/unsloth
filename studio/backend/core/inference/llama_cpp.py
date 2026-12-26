@@ -15337,7 +15337,7 @@ _QWEN4_LONG_CTX_IQ3_RESERVE_MIB = 80
 _QWEN4_LONG_CTX_MIN_RAM_MIB = 48 * 1024
 # A fuller card has no expert cache left for the KV cache to grow into.
 _QWEN4_LONG_CTX_MIN_FREE_MIB = 10 * 1024
-# 32 GB PCs: half that context, grown in small steps so that the expert cache stays. Measured with this much RAM and an idle card.
+# 32 GB PCs: half the long context, grown in small steps so the expert cache stays; measured with this RAM and an idle card.
 _QWEN4_LEAN_RAM_CTX = 65536
 _QWEN4_LEAN_RAM_START = 8192
 _QWEN4_LEAN_RAM_MIN_MIB = 27 * 1024
@@ -15415,7 +15415,6 @@ def _qwen4_long_context(
 def _qwen4_lean_ram_launch(
     cmd: Sequence[str], env: Mapping[str, str], lib_dir: Optional[Path]
 ) -> bool:
-    """The launch the 65536 tokens were measured with, on a llama.cpp that has every switch it sets."""
     grown = list(cmd)
     grown[grown.index("-c") + 1] = str(_QWEN4_LEAN_RAM_CTX)
     return bool(
@@ -15471,7 +15470,6 @@ def _qwen4_prompt_room_env(
     *,
     lean_ram: bool = False,
 ) -> dict[str, str]:
-    """Only for the launches it was measured on: UD-Q4_K_XL with a lent q8_0 KV cache of 131072 tokens (32 GB PCs: 65536)."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     pool, graphs = _QWEN4_PROMPT_ROOM
     if (

@@ -300,19 +300,16 @@ def test_32gb_pcs_get_64k_only_with_the_measured_launch(tmp_path, monkeypatch):
 
     assert lean() == lean(ram = 48 * 1024 - 1) == (65536, 8192)
     assert lean(ram = 48 * 1024) == (131072, 20480)
-    # Less RAM, a desktop on the card, or another launch than the measured one.
     assert not lean(ram = 27 * 1024 - 1) and not lean(ram = None) and not lean(free = 11519)
     assert not lean(ctx = 20480) and not lean(ctx = 49152) and not lean(np = 2)
     assert not lean(quant = "UD-IQ3_XXS") and not lean(more = (*MTP, *ub))
     assert not lean(more = (*Q8, *ub, "--spec-type", "none"))
     assert not lean(more = (*MTP, *Q8, "--ubatch-size", "1024"))
-    # A llama.cpp without one of the switches, or a switch the user set.
     for name in (b"MoE cache kept", b"LLAMA_KV_LEND_DRAFT", b"LLAMA_MOE_LAYER_MAJOR_POOL_MIB"):
         assert not lean(llama = KEEP.replace(name, b"-"))
     assert not lean(cuda = b"")
     assert not lean(env = {"LLAMA_KV_LEND_KEEP": "0"})
     assert not lean(env = {"GGML_CUDA_GRAPH_RESERVE_MIB": "128"})
-    # A context the user picked keeps its own start.
     assert lean(ctx = 65536, explicit = True) == (65536, 20480)
     monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
     assert not lean()
@@ -343,13 +340,11 @@ def test_32gb_pcs_plan_64k_and_go_back_when_it_does_not_start(tmp_path, profile)
     }
     assert env["LLAMA_MOE_LAYER_MAJOR_POOL_MIB"] == env["GGML_CUDA_GRAPH_RESERVE_MIB"] == "384"
     if profile != "auto":
-        # A picked context goes back to its own launch.
         assert row["retry_env_added"]["LLAMA_KV_LEND"] == "20480"
         retry = row["retry_argv"]
         assert retry[retry.index("-c") + 1] == "65536"
     else:
         assert "LLAMA_KV_LEND" not in row["retry_env_added"]
-        # The drafter, the slot, the KV cache type and the saved prompts stay as they were.
         was = off[cell][2]
         assert was[was.index("-c") + 1] == "32768"
         assert [x if i != argv.index("-c") + 1 else "32768" for i, x in enumerate(argv)] == was
