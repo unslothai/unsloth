@@ -2253,21 +2253,26 @@ def _with_nine_character_call_ids(turns, exact):
         end = i + 1
         while end < len(turns) and turns[end].get("role") in _RESULT_ROLES:
             end += 1
-        results = range(i + 1, end)
+        results = list(range(i + 1, end))
         in_order = len(results) == len(calls)
-        # Results that name their call by id choose first, then by function name, then by position.
-        for j in sorted(
-            results, key = lambda j: (not turns[j].get("tool_call_id"), not turns[j].get("name"))
-        ):
-            old, name = turns[j].get("tool_call_id"), turns[j].get("name")
-            match = [w for w in waiting if w[0] == old] if old else waiting
-            if old and not match:
-                match = [w for w in waiting if not w[0]]
-            match = [w for w in match if w[1] == name] or match if name else match
-            if len(match) == 1 or (match and in_order):
-                call = match[0]
-                waiting.remove(call)
-                turns[j] = {**turns[j], "tool_call_id": call[2]}
+        # A later rule only gets what the earlier ones left, or results of parallel calls are swapped.
+        for rule in ("id", "name", "position"):
+            for j in list(results):
+                old, name = turns[j].get("tool_call_id"), turns[j].get("name")
+                if rule == "id":
+                    match = [w for w in waiting if old and w[0] == old]
+                else:
+                    match = [w for w in waiting if not old or not w[0]]
+                    if rule == "name":
+                        match = [w for w in match if name and w[1] == name]
+                if len(match) == 1 or (match and in_order):
+                    waiting.remove(match[0])
+                    results.remove(j)
+                    turns[j] = {**turns[j], "tool_call_id": match[0][2]}
+        if not all(usable(call.get("id")) for call in calls):
+            # Without an id the template stops, instead of accepting a result that belongs to no call.
+            for j in results:
+                turns[j] = {k: v for k, v in turns[j].items() if k != "tool_call_id"}
     return turns
 
 

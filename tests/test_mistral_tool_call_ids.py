@@ -59,16 +59,11 @@ AT_LEAST = """{%- for message in messages %}
 NO_CHECK = EXACT.replace("!= 9", "== 0").replace("not tool_call.id is defined", "false")
 
 
-def _tokenizer(template):
+def _render(template, turns):
     core = Tokenizer(models.WordLevel({"<unk>": 0}, unk_token = "<unk>"))
     core.pre_tokenizer = pre_tokenizers.Whitespace()
     tokenizer = PreTrainedTokenizerFast(tokenizer_object = core, unk_token = "<unk>")
     tokenizer.chat_template = template
-    return tokenizer
-
-
-def _render(template, turns):
-    tokenizer = _tokenizer(template)
     before = copy.deepcopy(turns)
     text = tokenizer.apply_chat_template(turns, tokenize = False)
     assert turns == before, "the caller's rows are not changed"
@@ -125,6 +120,19 @@ def test_results_whose_id_no_call_has_go_to_calls_without_one():
     assert _render(EXACT, row) == "Q|[call00001]|A=call00001|"
 
 
+def test_a_function_name_goes_before_the_position():
+    calls = _calls(_call("f"), _call("g"))
+    row = [USER, calls, _result("B", "external_id"), _result("A", name = "f")]
+    assert _render(EXACT, row) == "Q|[call00001][call00002]|B=call00002|A=call00001|"
+
+
+@pytest.mark.parametrize("template", [EXACT, AT_LEAST])
+def test_a_result_with_a_good_id_of_no_call_stops(template):
+    row = [USER, _calls(_call("f", "c1"), _call("g", "c2")), _result("A", "abcdefghi")]
+    with pytest.raises(Exception, match = "length 9|too short"):
+        _render(template, row)
+
+
 def test_usable_ids_stay_and_are_not_given_twice():
     row = [USER, _calls(_call("f", "abcdefghi")), _result("A", "abcdefghi")]
     assert _render(EXACT, row) == "Q|[abcdefghi]|A=abcdefghi|"
@@ -159,17 +167,16 @@ def test_a_call_without_content_renders(content):
     assert _render(AT_LEAST, row) == "Q|[abcdefghi]|A=abcdefghi|"
 
 
-@pytest.mark.parametrize("template", [EXACT, NO_CHECK])
-@pytest.mark.parametrize("count", [1, 2])
-def test_calls_in_a_numpy_array_still_render(template, count):
-    np = pytest.importorskip("numpy")
-    calls = np.empty(count, dtype = object)
-    for i in range(count):
-        calls[i] = _call("f", f"abcdefgh{i}")
-    text = "".join(f"[abcdefgh{i}]" for i in range(count))
-    tokenizer = _tokenizer(template)
-    row = [USER, {"role": "assistant", "content": "", "tool_calls": calls}]
-    assert tokenizer.apply_chat_template(row, tokenize = False) == f"Q|{text}|"
+@pytest.mark.parametrize("count", [0, 1, 2])
+def test_calls_in_a_numpy_array_do_not_stop(count):
+    from unsloth.import_fixes import _with_nine_character_call_ids, _without_null_tool_fields
+
+    calls = pytest.importorskip("numpy").empty(count, dtype = object)
+    turn = {"role": "assistant", "content": "", "tool_calls": calls}
+    [[cleaned]] = _without_null_tool_fields([[turn]])
+    assert cleaned["tool_calls"] is calls
+    [with_ids] = _with_nine_character_call_ids([turn], True)
+    assert with_ids["tool_calls"] is calls
 
 
 def test_other_templates_get_the_ids_of_the_data():
