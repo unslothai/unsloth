@@ -18,6 +18,7 @@ interface ServerSettingOptions<T> {
   saveError: ErrorText;
 }
 
+/** Keep unsaved typing in the caller, apart from `settings`, so a read cannot replace it. */
 export function useServerSetting<T>({
   enabled = true,
   reloadKey,
