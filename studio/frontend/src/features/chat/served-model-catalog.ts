@@ -28,16 +28,30 @@ export function reportsServedControls(provider: ExternalProviderConfig): boolean
   );
 }
 
+const openQuestions = new Map<string, ReturnType<typeof listProviderModelCapabilities>>();
+
+/** A vLLM or remote Unsloth can take two minutes, and each open request holds one of the browser's few
+ * connections to Studio, so callers share one per saved state of the connection. */
+function askServer(provider: ExternalProviderConfig) {
+  const ask = () =>
+    listProviderModelCapabilities({
+      providerType: provider.providerType,
+      providerId: provider.id,
+      apiKey: "",
+    });
+  if (provider.providerType !== "vllm" && provider.providerType !== "unsloth_studio") return ask();
+  const key = JSON.stringify([provider.id, provider.baseUrl, provider.updatedAt]);
+  const open = openQuestions.get(key) ?? ask().finally(() => openQuestions.delete(key));
+  openQuestions.set(key, open);
+  return open;
+}
+
 export async function refreshServedModelCatalog(
   provider: ExternalProviderConfig,
   isCurrent?: () => boolean,
 ): Promise<void> {
   try {
-    const models = await listProviderModelCapabilities({
-      providerType: provider.providerType,
-      providerId: provider.id,
-      apiKey: "",
-    });
+    const models = await askServer(provider);
     const partial = PARTIAL.has(provider.providerType);
     if ((partial && models.length === 0) || (isCurrent && !isCurrent())) return;
     const catalogKey = providerLiveCatalogKey(provider.providerType, provider);

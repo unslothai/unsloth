@@ -139,8 +139,8 @@ _published_efforts: dict[tuple[str, str, str, str], tuple[float, list[str]]] = {
 _PROMPT_PROGRESS_OWNERS = frozenset({"llamacpp", "strata"})
 _served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
 _kept_thoughts: dict[tuple[str, str, str], bool] = {}
-# After a failure a server is left alone: a minute, twice as long each time, at most 15 minutes.
 _thought_questions: dict[tuple[str, str, str], asyncio.Task] = {}
+# After a failure a server is left alone: a minute, twice as long each time, at most 15 minutes.
 _thought_pauses: dict[tuple[str, str, str], tuple[float, float]] = {}
 _THOUGHT_WORDS = 250
 _served_engines: dict[
@@ -8665,8 +8665,9 @@ class ExternalProviderClient:
 
             host = urlsplit(self.base_url).hostname
             if len(ids) != 1 or (
-                # A rented server may bill the request.
-                self.api_key and not (is_loopback_host(host) or is_private_host(host))
+                # A rented server may bill the request; its key can also sit in a header.
+                (self.api_key or self.extra_headers)
+                and not (is_loopback_host(host) or is_private_host(host))
             ):
                 return []
             key = (self.base_url, self._credential_digest(), ids[0])
@@ -8683,7 +8684,7 @@ class ExternalProviderClient:
             body = {"messages": messages, "breakdown": True, **controls}
         if key not in _kept_thoughts:
 
-            async def ask() -> dict:
+            async def ask() -> tuple[str, int]:
                 response = await _client().post(
                     f"{self.base_url}{path}",
                     json = body,
@@ -8691,7 +8692,14 @@ class ExternalProviderClient:
                     timeout = 120.0,
                 )
                 response.raise_for_status()
-                return response.json()
+                answer = response.json()
+                if key is None:
+                    tokens = (answer.get("breakdown") or {}).get("messages")
+                else:
+                    tokens = (answer.get("usage") or {}).get("prompt_tokens")
+                if not _positive_int(tokens):
+                    raise ValueError("The answer does not say how long the prompt became")
+                return str(answer.get("model") or ""), tokens
 
             def answered(task) -> None:
                 _thought_questions.pop(asked, None)
@@ -8708,16 +8716,11 @@ class ExternalProviderClient:
                     return []
                 question = _thought_questions[asked] = asyncio.create_task(ask())
                 question.add_done_callback(answered)
-            answer = await asyncio.shield(question)
+            loaded, tokens = await asyncio.shield(question)
             if key is None:
                 # It counts with whatever is loaded; the quant behind the colon shares the template.
-                loaded = str(answer.get("model") or "").lower().split(":")[0]
+                loaded = loaded.lower().split(":")[0]
                 ids = [model for model in ids if model.lower().split(":")[0] == loaded]
-                tokens = (answer.get("breakdown") or {}).get("messages")
-            else:
-                tokens = (answer.get("usage") or {}).get("prompt_tokens")
-            if not _positive_int(tokens):
-                return []
             kept = tokens >= _THOUGHT_WORDS
             if key is not None:
                 _kept_thoughts[key] = kept

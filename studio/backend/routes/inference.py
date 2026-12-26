@@ -36837,7 +36837,11 @@ async def _proxy_to_external_provider(
         default = None,
     )
 
-    def _with_earlier_thoughts_that_fit(messages, tools = _external_fit_tools):
+    def _with_earlier_thoughts_that_fit(
+        messages,
+        tools = _external_fit_tools,
+        refused = False,
+    ):
         """Thoughts go for the rest of the request once the prompt passes half the window (less when
         compacting); no message leaves earlier for them."""
         nonlocal _request_branch
@@ -36849,7 +36853,7 @@ async def _proxy_to_external_provider(
             if payload.compaction_threshold:
                 from core.inference.context_window import prompt_budget
                 line = min(line, prompt_budget(*_external_fit_limits(payload, size)))
-            if size <= line:
+            if size <= line and not refused:
                 return messages
             client.earlier_thoughts_left = True
             _request_branch = _without_thoughts(_request_branch, _earlier_thoughts)
@@ -36962,7 +36966,6 @@ async def _proxy_to_external_provider(
         nonlocal _evicting_payload, _first_payload, _last_fit, _overflow_shrunk
         from core.inference import cloud_compaction
 
-        messages = _with_earlier_thoughts_that_fit(messages, tools)
         if force is None and _manual_summary_pending:
             force = "manual"
         _manual_summary_pending = False
@@ -36970,6 +36973,7 @@ async def _proxy_to_external_provider(
             # Unfitted rounds send the live conversation; _last_fit is then a stale earlier fit.
             refused = _last_fit if _fit_active and _last_fit is not None else messages
             refused_tokens = _external_token_counter(payload, tools)(refused)
+        messages = _with_earlier_thoughts_that_fit(messages, tools, refused = force == "overflow")
         if _evict_only and force == "overflow":
             # Half the refused prompt first, looser only when what the fit keeps is larger; kept for
             # the loop's later passes. The window stays: the fit clamps the reply cap against it.

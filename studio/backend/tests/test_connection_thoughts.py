@@ -10,7 +10,7 @@ import pytest
 from core.inference import external_provider as ep
 from core.inference.external_provider import ExternalProviderClient
 from routes import inference as inf
-from studio.backend.tests.test_external_auto_compaction import _proxy, _truncations
+from studio.backend.tests.test_external_auto_compaction import _Handler, _proxy, _truncations
 
 
 @pytest.fixture
@@ -45,8 +45,9 @@ def _ask(
     kind,
     url = "http://127.0.0.1:8000/v1",
     api_key = "",
+    **options,
 ):
-    client = ExternalProviderClient(kind, url, api_key)
+    client = ExternalProviderClient(kind, url, api_key, **options)
     return {
         entry["id"]: entry["reasoning"]["preserve_thinking_default"]
         for entry in asyncio.run(client.served_model_capabilities())
@@ -107,6 +108,8 @@ def test_the_answer_reaches_the_page(server):
 
 def test_a_server_that_may_bill_or_serves_two_models_is_not_asked(server):
     assert _ask("vllm", "https://vllm.example.com/v1", "key") == {}
+    headers = {"X-Gateway-Token": "key"}
+    assert _ask("vllm", "https://vllm.example.com/v1", extra_headers = headers) == {}
     server["models"] = ["a", "b"]
     assert _ask("vllm") == {}
     assert server["asked"] == []
@@ -128,6 +131,20 @@ def test_a_server_that_fails_is_left_alone_for_a_while(server, kind):
     server["status"] = 200
     assert _ask(kind) == {"org/m": True}
     assert not ep._thought_pauses
+
+
+@pytest.mark.parametrize("kind", ["vllm", "unsloth_studio"])
+def test_an_answer_without_a_length_counts_as_a_failure(monkeypatch, server, kind):
+    post = ep._http_client.post
+
+    async def bare(*args, **kwargs):
+        await post(*args, **kwargs)
+        return httpx.Response(200, json = {}, request = httpx.Request("POST", args[0]))
+
+    monkeypatch.setattr(ep._http_client, "post", bare)
+    with pytest.raises(ValueError):
+        _ask(kind)
+    assert _ask(kind) == {} and len(server["asked"]) == 1
 
 
 def _chat(turns, words, thought):
@@ -209,8 +226,6 @@ def test_a_tool_run_lets_them_go_once_it_passes_the_half(monkeypatch):
     from core.inference import studio_tool_loop
     from starlette.requests import Request
 
-    from studio.backend.tests.test_external_auto_compaction import _Handler
-
     bodies = []
 
     class Calls(_Handler):
@@ -262,3 +277,28 @@ def test_a_tool_run_lets_them_go_once_it_passes_the_half(monkeypatch):
     assert earlier == sorted(earlier, reverse = True) and set(earlier) == {0, 2}
     assert keep == [n == 2 for n in earlier]
     assert sum("step" in (m.get("reasoning_content") or "") for m in bodies[-1]["messages"]) == 5
+
+
+@pytest.mark.parametrize("turns", [1, 4])
+def test_a_refused_prompt_is_sent_again_without_them(turns):
+    bodies = []
+
+    class Refuses(_Handler):
+        def do_POST(self):
+            if bodies:
+                bodies.append(None)
+                return super().do_POST()
+            bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            raw = json.dumps(
+                {"error": {"message": "too long", "code": "context_length_exceeded"}}
+            ).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    fields = {"context_overflow": "truncate_oldest", "compaction_threshold": 7_000}
+    _, thoughts, keep, _ = _send(_chat(turns, 20, 100), True, handler = Refuses, **fields)
+    assert sum("reasoning_content" in m for m in bodies[0]["messages"]) == turns
+    assert len(bodies) > 1 and (thoughts, keep) == (0, False)
