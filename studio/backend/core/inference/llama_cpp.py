@@ -4329,6 +4329,24 @@ if _SLOT_SAVE_HTTP_TIMEOUT <= 0:
 _SLOT_RESUME_STRICT_FLAGS = frozenset({"--override-kv", "--kv-unified-per-slot"})
 
 
+_SLOT_CAP_LINE_RE = re.compile(
+    r"load_model: (?:capping per-slot context|the slot context) \((\d+)\) "
+    r"(?:to --kv-unified-per-slot|exceeds the training context of the model) \((\d+)\)"
+)
+
+
+def _shared_kv_context(lines: list[str], window: int) -> int:
+    """Cells of a K/V that all slots share. /props has only the ``window`` of one slot, which
+    --kv-unified-per-slot or the training length can cap; llama-server logs the size before each cap."""
+    total = capped = window
+    for line in lines:
+        if match := _SLOT_CAP_LINE_RE.search(line):
+            before, after = int(match[1]), int(match[2])
+            total = total if before == capped else before
+            capped = after
+    return max(total, window) if capped == window else window
+
+
 def _slot_rope_regime(lines: list[str]) -> Optional[bool]:
     """llama.cpp chooses rotary factors using n_ctx_seq, before the server caps its slot size."""
     # Trust only unambiguous startup values; drafts log sizes too, older builds may omit them.
@@ -6733,6 +6751,8 @@ _CUDA_FIT_COUNTS_OTHERS_ENV = "UNSLOTH_CUDA_FIT_COUNTS_OTHERS"
 _CUDA_FIT_OTHERS_MIN_GAP_MIB = 512
 # Reserve a new CUDA context (431 MiB) that nvidia-smi misses, or the model loaded first runs at half speed.
 _CUDA_FIT_OWN_CONTEXT_MIB = 512
+# WSL2 at a full context: a 640 MiB reserve left 229 to 297 MiB free (RTX 5090); 704 left 299.
+_CUDA_FIT_OWN_CONTEXT_WSL_MIB = 704
 
 
 def _cuda_fit_counts_others() -> bool:
@@ -6741,7 +6761,8 @@ def _cuda_fit_counts_others() -> bool:
 
 def _cuda_own_context_room_mib(device_free_mib: int, pending_mib: float) -> int:
     room = device_free_mib - _LLAMA_FIT_TARGET_DEFAULT_MIB - pending_mib
-    return int(min(_CUDA_FIT_OWN_CONTEXT_MIB, max(0, room - _VRAM_FLOOR_RESERVE_MIB)))
+    own = _CUDA_FIT_OWN_CONTEXT_WSL_MIB if _is_wsl() else _CUDA_FIT_OWN_CONTEXT_MIB
+    return int(min(own, max(0, room - _VRAM_FLOOR_RESERVE_MIB)))
 
 
 def _windows_cuda_fit_extra_mib(
@@ -6751,9 +6772,9 @@ def _windows_cuda_fit_extra_mib(
     extra_args: Optional[Iterable[str]],
     pending_mib: float = 0,
 ) -> float:
-    """Additional --fit-target MiB for a single Windows CUDA card under WDDM."""
+    """Additional --fit-target MiB for a single CUDA card under WDDM (Windows, WSL2)."""
     min_gap_mib = 0
-    if total_mib < _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB:
+    if total_mib < _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB or _is_wsl():
         if not _cuda_fit_counts_others():
             return 0.0
         min_gap_mib = _CUDA_FIT_OTHERS_MIN_GAP_MIB
@@ -16741,8 +16762,8 @@ _HIP_FA_256_GROUP_ENV = "GGML_HIP_FA_256_GROUP"
 _HIP_PROMPT_GFX11_ENV = "GGML_HIP_PROMPT_GFX11"
 _HIP_PROMPT_GFX11_ARCHS = frozenset({"gfx1151"})
 _HIP_PROMPT_GFX11_BACKENDS = frozenset({"rocm", "unified"})
-# Archs that passed on Strix Halo under Windows; Qwen4 and Qwen3.6 have no valid run there yet.
-_HIP_PROMPT_GFX11_WINDOWS = frozenset({"lfm2moe"})
+# Archs that passed on Strix Halo under Windows.
+_HIP_PROMPT_GFX11_WINDOWS = frozenset({"lfm2moe", "qwen35moe", "qwen4exp"})
 
 
 def _hip_prompt_kernels_on() -> bool:
@@ -32604,7 +32625,15 @@ class LlamaCppBackend:
             self._last_fit_spill_bytes = None
             if not fits(0):
                 priced = self._last_fit_spill_bytes is not None
-                return 0 if cpu_build and priced else unfit
+                if cpu_build and priced:
+                    return 0
+                others = self._other_sized_cache_mib()
+                if others and avail is not None:
+                    # It pages only once the prompt caches of the other loaded models are full: no cache here.
+                    pools[0]["avail_mib"] = avail + others
+                    if fits(0):
+                        return 0
+                return unfit
             low, high = 0, _LLAMA_CACHE_RAM_DEFAULT_MIB - 1
             while low < high:
                 mid = (low + high + 1) // 2
@@ -46211,6 +46240,17 @@ class LlamaCppBackend:
                             _windows_fit_probe = self._lone_cuda_fit_probe(
                                 _single_gpu_row, _raised_by_idx.get(0, 0.0)
                             )
+                    elif (
+                        gpus
+                        and gpu_memory_mode == "auto"
+                        and _is_wsl()
+                        and not is_vulkan_backend
+                        and server_caps.get("supports_fit_target")
+                        and int(gpus[0][0]) not in _integrated_gpus
+                    ):
+                        _windows_fit_probe = self._lone_cuda_fit_probe(
+                            _single_gpu_row, _fit_target_delta_mib
+                        )
 
                     # Each card keeps its own margin plus the headroom a mid-session OOM earned.
                     _oom_headroom_mib = self._gpu_oom_headroom_mib(intent)
@@ -55920,6 +55960,8 @@ class LlamaCppBackend:
                                     self._fit_derived_load_mode(
                                         **{
                                             **_fit_load_mode_kwargs,
+                                            # Not the RAM that the other loaded models' prompt caches may still take.
+                                            "avail_mib": self._host_ram_budget_mib(),
                                             "host_only_bytes": _fit_load_mode_kwargs[
                                                 "host_only_bytes"
                                             ]
@@ -56877,7 +56919,7 @@ class LlamaCppBackend:
                         if _fit_target_delta_by_idx:
                             _fit_target_delta_by_idx[0] += _extra_mib
                         logger.info(
-                            "Windows CUDA: raising --fit-target by %.0f MiB to account for "
+                            "CUDA under WDDM: raising --fit-target by %.0f MiB to account for "
                             "VRAM in use outside llama.cpp.",
                             _extra_mib,
                         )
@@ -67984,8 +68026,11 @@ class LlamaCppBackend:
         actual_n_ctx = self._query_server_n_ctx()
         if not actual_n_ctx or actual_n_ctx <= 0:
             return
-        slots = 1 if self._kv_cache_unified else self.effective_parallel_slots
-        self._kv_cache_context_total = actual_n_ctx * slots
+        self._kv_cache_context_total = (
+            _shared_kv_context(self._stdout_lines, actual_n_ctx)
+            if self._kv_cache_unified
+            else actual_n_ctx * self.effective_parallel_slots
+        )
         effective_n_ctx = self._effective_context_length
         if not effective_n_ctx:
             # Same ceiling as the raise below, or a missing seed advertises past the request.

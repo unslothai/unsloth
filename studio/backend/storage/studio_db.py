@@ -6577,14 +6577,8 @@ def _content_part_attachments(content_json: Optional[str]) -> list[dict]:
     return out
 
 
-def list_chat_attachments_page(
-    limit: int = 50, offset: int = 0
-) -> tuple[list[dict], Optional[int]]:
-    if not 1 <= limit <= 100:
-        raise ValueError("limit must be between 1 and 100")
-    if offset < 0:
-        raise ValueError("offset must be non-negative")
-
+def list_chat_attachments(limit: int = -1, offset: int = 0) -> list[dict]:
+    """The normalized inventory, newest first; SQLite reads a negative limit as no limit."""
     conn = get_connection()
     try:
         _ensure_chat_attachment_inventory_current(conn)
@@ -6599,15 +6593,13 @@ def list_chat_attachments_page(
             ORDER BY m.created_at DESC, m.id ASC, i.attachment_id ASC
             LIMIT ? OFFSET ?
             """,
-            (limit + 1, offset),
+            (limit, offset),
         ).fetchall()
     finally:
         conn.close()
 
-    has_more = len(rows) > limit
-    page_rows = rows[:limit]
     originals = chat_originals.originals_dir()
-    attachments = [
+    return [
         {
             "id": row["attachment_id"],
             "messageId": row["message_id"],
@@ -6624,9 +6616,20 @@ def list_chat_attachments_page(
             and (originals / row["original_sha256"]).is_file(),
             "createdAt": row["created_at"],
         }
-        for row in page_rows
+        for row in rows
     ]
-    return attachments, offset + limit if has_more else None
+
+
+def list_chat_attachments_page(
+    limit: int = 50, offset: int = 0
+) -> tuple[list[dict], Optional[int]]:
+    if not 1 <= limit <= 100:
+        raise ValueError("limit must be between 1 and 100")
+    if offset < 0:
+        raise ValueError("offset must be non-negative")
+
+    attachments = list_chat_attachments(limit + 1, offset)
+    return attachments[:limit], offset + limit if len(attachments) > limit else None
 
 
 def referenced_chat_original_hashes() -> set[str]:
@@ -6660,18 +6663,6 @@ def chat_original_unreferenced(sha256: str) -> Iterator[bool]:
         raise
     finally:
         conn.close()
-
-
-def list_chat_attachments() -> list[dict]:
-    """Compatibility helper returning the full normalized inventory."""
-    attachments: list[dict] = []
-    offset = 0
-    while True:
-        page, next_offset = list_chat_attachments_page(limit = 100, offset = offset)
-        attachments.extend(page)
-        if next_offset is None:
-            return attachments
-        offset = next_offset
 
 
 def get_chat_attachment(message_id: str, attachment_id: str) -> Optional[dict]:
