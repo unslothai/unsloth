@@ -385,6 +385,7 @@ import {
   maxStepsFor,
   loadedRecipeFor,
   residentDefaultsKey,
+  storedRecipeIsChosen,
   type PageSize,
   sameSize,
   startSizeAfterPick,
@@ -3873,6 +3874,10 @@ export function ImagesPage({
       residentSeeded.current = true;
       if (imagePresets.storedRecipe) {
         if (loadStartSize && !sameSize(formSize.current, loadStartSize)) chooseSize();
+        if (!storedRecipeIsChosen(formSettings.current)) {
+          setSteps(localDefaultRecipe.steps);
+          setGuidance(localDefaultRecipe.guidance);
+        }
         return;
       }
     }

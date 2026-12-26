@@ -61,6 +61,11 @@ export function residentRecipeFor(
   return imageDefaultsFor(residentKey);
 }
 
+/** The values an empty page stored on its own are nobody's choice: a model loaded elsewhere still brings its own. */
+export function storedRecipeIsChosen(stored: { steps: number; guidance: number }): boolean {
+  return stored.steps !== IMAGE_DEFAULT_GEN.steps || stored.guidance !== IMAGE_DEFAULT_GEN.guidance;
+}
+
 export function residentDefaultsKey(
   repoId: string,
   baseRepo: string | null | undefined,

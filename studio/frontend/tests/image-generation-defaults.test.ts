@@ -12,6 +12,7 @@ import {
   residentDefaultsKey,
   residentRecipeFor,
   resolutionFor,
+  storedRecipeIsChosen,
 } from "../src/features/images/image-generation-defaults.ts";
 
 import { readSrc } from "./helpers/kit.ts";
@@ -415,4 +416,16 @@ test("Kromoss picks take the MOSS-Image recipe", () => {
     assert.deepEqual(defaultsFor(id), { steps: 25, guidance: 2.5 }, id);
   }
   assert.equal(defaultsKeyFor("molbal/Kromoss-GGUF", null, "kromoss-Q8_0.gguf"), "kromoss-Q8_0.gguf");
+});
+
+test("settings an empty page stored by itself do not outrank a model loaded from the viewer or Chat", () => {
+  assert.equal(storedRecipeIsChosen({ steps: 9, guidance: 0 }), false);
+  assert.equal(storedRecipeIsChosen({ steps: 9, guidance: 1 }), true);
+  assert.equal(storedRecipeIsChosen({ steps: 30, guidance: 0 }), true);
+  const page = readSrc("features/images/images-page.tsx");
+  const seed = page.slice(page.indexOf("if (imagePresets.storedRecipe) {"));
+  assert.match(
+    seed.slice(0, seed.indexOf("return;")),
+    /if \(!storedRecipeIsChosen\(formSettings\.current\)\) \{\s*setSteps\(localDefaultRecipe\.steps\);\s*setGuidance\(localDefaultRecipe\.guidance\);/,
+  );
 });
