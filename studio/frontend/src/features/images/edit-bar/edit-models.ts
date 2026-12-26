@@ -76,11 +76,11 @@ export function editModels(
 export const arrivingModel = ({ offer: { id, label, detail }, ready }: EditDownload): EditModel => ({ kind: "arriving", id, label, detail, ready });
 
 /** Never a connected model in place of a local pick: the picture would leave this computer, and may cost money. */
-export function chosenModel(models: readonly EditModel[], picked: string | null, known: boolean): EditModel | null {
+export function chosenModel(models: readonly EditModel[], picked: string | null, listed: boolean): EditModel | null {
   const own = models.find((option) => option.id === picked);
   if (own) return own;
   const first = models[0];
-  if (!first || (first.kind === "connected" && (!known || picked?.startsWith("local:")))) return null;
+  if (!first || (first.kind === "connected" && (!listed || picked?.startsWith("local:")))) return null;
   return first;
 }
 
@@ -96,6 +96,7 @@ export function useEditModels(busy: boolean) {
   const [status, setStatus] = useState<DiffusionStatus | null>(null);
   const [downloaded, setDownloaded] = useState<ChatImageModel[]>([]);
   const [known, setKnown] = useState(false);
+  const [listed, setListed] = useState(false);
   const [picked, setPicked] = useState(readPick);
   const { models: connected } = useImageConnections();
   const arriving = useEditDownload((state) => state.now);
@@ -103,6 +104,7 @@ export function useEditModels(busy: boolean) {
     const [now, onDisk] = await Promise.allSettled([getDiffusionStatus(), listChatImageModels(true)]);
     if (now.status === "fulfilled") setStatus(now.value);
     if (onDisk.status === "fulfilled") setDownloaded(onDisk.value);
+    setListed(now.status === "fulfilled" && onDisk.status === "fulfilled");
     setKnown(true);
   }, []);
   useEffect(() => {
@@ -112,7 +114,7 @@ export function useEditModels(busy: boolean) {
     () => [...(arriving ? [arrivingModel(arriving)] : []), ...editModels(status, downloaded, connected)],
     [arriving, status, downloaded, connected],
   );
-  const model = chosenModel(models, picked, known);
+  const model = chosenModel(models, picked, listed);
   const pick = (id: string) => {
     setPicked(id);
     try {

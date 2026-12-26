@@ -89,6 +89,14 @@ export async function originalUrl(blob: Blob, picture: HTMLCanvasElement): Promi
   return kept ? blobToDataUrl(blob) : toDataUrl(picture);
 }
 
+function resized(picture: HTMLCanvasElement, to: { width: number; height: number }): HTMLCanvasElement {
+  const canvas = blankCanvas(to.width, to.height);
+  const ctx = context(canvas);
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(picture, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
 function copyOf(picture: HTMLCanvasElement): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const canvas = blankCanvas(picture.width, picture.height);
   const ctx = context(canvas);
@@ -199,14 +207,12 @@ export function erasedFrom(
   strokes: readonly Stroke[],
 ): HTMLCanvasElement {
   const canvas = onWhite(picture);
-  const made = blankCanvas(picture.width, picture.height);
-  const madeCtx = context(made);
-  madeCtx.imageSmoothingQuality = "high";
-  madeCtx.drawImage(edited, 0, 0, made.width, made.height);
+  const made = resized(edited, picture);
+  const seen = resized(resized(canvas, edited), picture);
   const own = pixels(canvas);
   const cover = areaOf(picture, strokes, ERASE_SPREAD * 1.15);
   const ring = areaOf(picture, strokes, ERASE_SPREAD * 2);
-  if (!patchIn(own.data, pixels(made).data, cover, ring)) return edited;
+  if (!patchIn(own.data, pixelsOf(made), cover, ring, pixelsOf(seen))) return edited;
   keepClear(own.data, pixelsOf(picture), cover);
   context(canvas).putImageData(own, 0, 0);
   return canvas;

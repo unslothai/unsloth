@@ -55,6 +55,9 @@ test("an erase changes only what was painted, in the picture's own colours", () 
   const own = original.slice();
   assert.ok(edit.patchIn(own, picture(40, 1, () => [112, 132, 212]), alpha(15, 25), alpha(8, 32)));
   assert.deepEqual(own, picture(40, 1, () => [100, 120, 200]));
+  const grain = picture(40, 1, (x) => (x % 2 ? [255, 255, 255] : [0, 0, 0]));
+  const coarse = picture(40, 1, () => [128, 128, 128]);
+  assert.ok(edit.patchIn(grain.slice(), coarse, alpha(15, 25), alpha(8, 32), coarse), "a fine grain the model cannot draw is not a difference");
   assert.equal(edit.patchIn(original, picture(40, 1, (x) => (x % 2 ? [255, 255, 255] : [0, 0, 0])), alpha(15, 25), alpha(8, 32)), false);
 });
 
@@ -285,4 +288,27 @@ test("leaving a tool drops what was painted for it and keeps the written notes",
   set({ shrink: 0.4 });
   useEditSession.getState().clear();
   assert.deepEqual([useEditSession.getState().shrink, useEditSession.getState().pins], [0.4, []], "the layer of the shown picture sets the scale");
+});
+
+test("a queued edit the server no longer knows is reported, and one lost answer does not end a load", async () => {
+  const said: unknown[] = [];
+  let asked = 0;
+  const job = editJob({
+    "@/lib/toast": { toast: { error: (...words: unknown[]) => said.push(words) } },
+    "../api": {
+      loadDiffusionModel: async () => {},
+      getDiffusionLoadProgress: async () => {
+        asked += 1;
+        if (asked === 1) throw new Error("network");
+        return { phase: "ready" };
+      },
+      getDiffusionStatus: async () => status,
+      enqueueDiffusionImage: async () => ({ id: "j", status: "queued" }),
+      listDiffusionQueue: async () => [],
+    },
+    "./edit-download": { useEditDownload: { getState: () => ({ now: null }) } },
+  });
+  const model = { kind: "downloaded", id: "a", label: "A", detail: null, source: {} };
+  assert.equal(await job.startEdit({ key: "k", tool: "describe", model, request: () => ({}) }), false);
+  assert.deepEqual([asked, said], [2, [["imageEdit.failed", { description: "imageEdit.noResult" }]]]);
 });

@@ -463,11 +463,12 @@ function LibraryView({
     read: () => libraryItemFile(item, MAX_EDIT_SOURCE_BYTES),
     galleryId: galleryIdOf(item),
     before: edited[item.id],
-    onEdited: (image, show) => {
+    onEdited: (image, show, from) => {
       const id = `image:${image.id}`;
       const before = originalOf(image);
       if (before) setEdited((current) => ({ ...current, [id]: before }));
       void refresh().then(() => {
+        useLibraryStore.getState().keepBeside(id, from);
         if (show && useLibraryStore.getState().items.some((other) => other.id === id)) switchPreview(id);
       });
     },

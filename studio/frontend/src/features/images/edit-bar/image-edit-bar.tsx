@@ -652,14 +652,12 @@ export default function ImageEditBar({
     <>
       {mode === "markup" && (
         <>
-          <div role="radiogroup" aria-label={t("imageEdit.color")} className="flex items-center gap-1 pl-1.5">
+          <div role="group" aria-label={t("imageEdit.color")} className="flex items-center gap-1 pl-1.5">
             {ANNOTATION_COLORS.map(({ name, value }) => (
-              // biome-ignore lint/a11y/useSemanticElements: a swatch, not a form field
               <button
                 key={value}
                 type="button"
-                role="radio"
-                aria-checked={color === value}
+                aria-pressed={color === value}
                 aria-label={name}
                 title={name}
                 onClick={() => set({ color: value })}
@@ -680,19 +678,17 @@ export default function ImageEditBar({
         <>
           <ShapeRow />
           <Divider />
-          <div role="radiogroup" aria-label={t("imageEdit.resizeHow")} className="flex shrink-0 rounded-xl bg-wash-8 p-0.5">
+          <div role="group" aria-label={t("imageEdit.resizeHow")} className="flex shrink-0 rounded-xl bg-wash-8 p-0.5">
             {([false, true] as const).map((grow) => (
-              // biome-ignore lint/a11y/useSemanticElements: a two-way switch, not a form field
               <button
                 key={String(grow)}
                 type="button"
-                role="radio"
-                aria-checked={extend === grow}
+                aria-pressed={extend === grow}
                 title={t(grow ? "imageEdit.extendHint" : "imageEdit.cropHint")}
                 onClick={() =>
                   grow ? withModel(t("imageEdit.toolNeedsModel", { tool: t("imageEdit.extend") }), () => set({ extend: true })) : set({ extend: false })
                 }
-                className="h-8 cursor-pointer rounded-[0.6rem] px-2.5 text-sm text-foreground/70 outline-none focus-visible:ring-2 focus-visible:ring-ring aria-checked:bg-wash-12 aria-checked:text-foreground"
+                className="h-8 cursor-pointer rounded-[0.6rem] px-2.5 text-sm text-foreground/70 outline-none focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-wash-12 aria-pressed:text-foreground"
               >
                 {t(grow ? "imageEdit.extend" : "imageEdit.crop")}
               </button>
@@ -767,7 +763,7 @@ export default function ImageEditBar({
   return (
     <div
       data-edit-bar=""
-      className={cn("pointer-events-none absolute inset-x-0 z-20 mx-auto flex w-full max-w-172 flex-col items-center gap-2.5 px-3", className)}
+      className={cn("pointer-events-none absolute inset-x-0 z-20 mx-auto flex max-w-172 flex-col items-center gap-2.5 px-3", className)}
     >
       {!job && (
         <div

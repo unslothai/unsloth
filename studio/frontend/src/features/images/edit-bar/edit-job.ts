@@ -102,7 +102,8 @@ async function load(
   // The load starts in the background, so null can come first.
   for (let quiet = 0; quiet < 6; ) {
     if (stopped()) throw new Stopped();
-    const { phase, error } = await getDiffusionLoadProgress();
+    // One lost answer does not end a load that goes on.
+    const { phase, error } = await getDiffusionLoadProgress().catch(() => ({ phase: null, error: null }));
     if (phase === "error") throw new Error(error || translate("imageEdit.loadFailed", { model: source.label }));
     if (phase === "ready") break;
     if (phase === null) quiet += 1;
@@ -178,7 +179,8 @@ async function runHere(body: DiffusionGenerateRequest, stop: { asked: boolean })
     if (progress?.active) patch({ progress });
     const jobs = await listDiffusionQueue().catch(() => null);
     const now = jobs?.find((other) => other.id === job.id);
-    if (jobs && !now) throw new Stopped();
+    // Gone without a Stop: the server was restarted, or its finished jobs were cleared.
+    if (jobs && !now) throw stop.asked ? new Stopped() : new Error(translate("imageEdit.noResult"));
     if (now) job = now;
   }
   if (job.status === "cancelled") throw new Stopped();
