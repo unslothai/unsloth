@@ -705,6 +705,8 @@ const LEFT_ALONE: [what: string, placed: Placed[]][] = [
   ["two columns of prices, the first without its last", [...column(40, NAILS), ...column(200, NAIL_PRICES.slice(0, 3)), ...column(260, FACE_PRICES)]],
   ["two columns of prices, the second with only the one that the first lacks", [...column(40, NAILS), ...column(200, NAIL_PRICES.slice(0, 3)), ...column(260, ["", "", "", "$8"])]],
   ["money out and money in, one of them per row", [...column(40, [...NAILS, ...FACE]), ...column(200, ["$9", "", "$14", "", "$10", "", "$12"]), ...column(260, ["", "$35", "", "$60", "", "$22", "", "$8"])]],
+  ["two columns of prices, the first with a word as its last", [...column(40, NAILS), ...column(200, [...NAIL_PRICES.slice(0, 3), "Free"]), ...column(260, FACE_PRICES)]],
+  ["two columns of prices, the first with words between its heading and its prices", [...column(40, NAILS), ...column(200, ["Small", "from 9", ...NAIL_PRICES.slice(1)], 315), ...column(260, ["Large", ...FACE_PRICES], 315)]],
   ["two prices alone", [...column(40, NAILS), ...column(200, ["$9", "$14"])]],
   ["two prices on a page with a longer list of numbers", [...column(40, NAILS), ...column(200, ["$9", "$14"]), ...column(40, ["7", "2", "5"], 200)]],
 ];

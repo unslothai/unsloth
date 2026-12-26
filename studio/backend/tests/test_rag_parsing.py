@@ -742,6 +742,11 @@ def test_pdf_markdown_keeps_prices_behind_their_names(tmp_path, monkeypatch, col
             (330, ["$9", "", "$14", "", "$10", "", "$12"]),
             (450, ["", "$35", "", "$60", "", "$22", "", "$8"]),
         ],
+        [(40, _NAILS), (330, [*_NAIL_PRICES[:3], "Free"]), (450, _FACE_PRICES)],
+        [
+            *[(40, ["Item", *_NAILS], 85, 15), (450, ["Large", *_FACE_PRICES], 85, 15)],
+            (330, ["Small", "from 9", *_NAIL_PRICES[1:]], 85, 15),
+        ],
         [(40, _NAILS), (400, ["$9", "$14"])],
     ],
     ids = [
@@ -761,6 +766,8 @@ def test_pdf_markdown_keeps_prices_behind_their_names(tmp_path, monkeypatch, col
         "no last price in the first column",
         "a second column with only the price the first lacks",
         "money out and money in",
+        "a word as the last price",
+        "words between a heading and its prices",
         "two prices alone",
     ],
 )

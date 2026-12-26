@@ -533,14 +533,16 @@ function amountsBesideNames(page: PdfTextItem[]): PdfTextItem[] {
   }
   // An empty cell draws nothing, so beside a column that has one the other price of its row could be of either.
   for (const list of kept) {
-    const [x, namesX] = [extent(list), extent(list.map(nameOf))];
+    const x = extent(list);
+    // From the names to the prices: words in the column of the prices, like "Free", are a price and no name.
+    const row = extent([...list, ...list.map(nameOf)]);
     const steps = list.slice(1).map((l, i) => list[i]!.y - l.y).sort((a, b) => a - b);
     // Rows further away than that are another part of the page.
     const reach = steps[steps.length >> 1]! * 1.9;
     const [top, bottom, em] = [list[0]!.y + reach, list.at(-1)!.y - reach, list[0]!.em];
     const near = byHeight.slice(firstFrom(bottom - em), firstFrom(top + em)).filter((l) => places.get(l)?.name);
     const priced = new Set(near.filter((l) => meets(l, x)).map(nameOf));
-    const alone = near.filter((l) => l.y > bottom && l.y < top && !priced.has(nameOf(l)) && meets(nameOf(l), namesX));
+    const alone = near.filter((l) => l.y > bottom && l.y < top && !priced.has(nameOf(l)) && meets(nameOf(l), row));
     if (alone.length) for (const l of [...list, ...alone]) unsure.push(nameOf(l));
   }
   // Behind a name the prices read left to right, but the headings of their columns keep the order they are read in.

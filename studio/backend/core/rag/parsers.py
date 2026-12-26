@@ -1248,7 +1248,9 @@ def _amounts_beside_names(blocks: list[dict], area_of) -> dict[tuple[int, int], 
     ]
     # An empty cell draws nothing, so beside a column that has one the other price of its row could be of either.
     for amounts in kept.values():
-        x, names_x = _extent(amounts), _extent([places[l][0] for l in amounts])
+        x = _extent(amounts)
+        # From the names to the prices: words in the column of the prices, like "Free", are a price and no name.
+        row = _extent([*amounts, *(places[l][0] for l in amounts)])
         steps = sorted(below.y - l.y for l, below in zip(amounts, amounts[1:]))
         # Rows further away than that are another part of the page.
         reach = steps[len(steps) // 2] * 1.9
@@ -1259,7 +1261,7 @@ def _amounts_beside_names(blocks: list[dict], area_of) -> dict[tuple[int, int], 
         alone = [
             places[l][0]
             for l in near
-            if top < l.y < bottom and places[l][0] not in priced and _meets(places[l][0], names_x)
+            if top < l.y < bottom and places[l][0] not in priced and _meets(places[l][0], row)
         ]
         if alone:
             unsure += [*alone, *(places[l][0] for l in amounts)]
