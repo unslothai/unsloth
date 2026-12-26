@@ -37,6 +37,16 @@ def test_a_gain_inside_the_margin_is_no_gain():
     assert trial.refusal("b", 8000) is None  # much more work: worth its own try
 
 
+def test_the_clock_waits_for_a_graph_capture_in_another_thread(monkeypatch):
+    from core.inference import diffusion_cuda_graph as cg
+
+    waited = []
+    monkeypatch.setattr(cg, "synchronize_outside_capture", waited.append)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda *a: pytest.fail("breaks a recording"))
+    card = torch.device("cuda", 0)
+    assert card_trial.finished(card) > 0 and waited == [card]
+
+
 def test_prompts_of_other_lengths_share_an_answer():
     assert card_trial.near(4000) == card_trial.near(4200) != card_trial.near(8000)
     trial = card_trial.StepTrial()

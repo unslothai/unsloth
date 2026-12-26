@@ -29,8 +29,8 @@ def applies(card: Any) -> bool:
 def finished(card: Any) -> float:
     """The time once everything queued on ``card`` has run."""
     if getattr(card, "type", None) == "cuda":
-        import torch
-        torch.cuda.synchronize(card)
+        from .diffusion_cuda_graph import synchronize_outside_capture
+        synchronize_outside_capture(card)
     return clock()
 
 
