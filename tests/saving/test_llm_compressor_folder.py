@@ -23,6 +23,7 @@ def home(tmp_path, monkeypatch):
         "TRANSFORMERS_OFFLINE",
         "UNSLOTH_DISABLE_LLM_COMPRESSOR_AUTOINSTALL",
         "UNSLOTH_COMPRESSED_QUANTIZE_PYTHONPATH",
+        "UNSLOTH_HOME",
     ):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(folder, "_installed_one_fits", lambda version: False)
@@ -106,6 +107,51 @@ def test_a_failed_download_leaves_nothing_and_says_what_works(home, monkeypatch,
     assert "Could not reach the index" in str(error.value)
     assert save._WITHOUT_LLM_COMPRESSOR in str(error.value)
     assert _left(home) == [] and not (home / "model").exists()
+
+
+@pytest.mark.parametrize("trouble", ["a file", "read-only", "full disk", "no home", "unreadable"])
+def test_a_home_that_cannot_be_used_says_what_works(home, monkeypatch, trouble):
+    _fake_run(monkeypatch)
+    root = home / ".unsloth"
+    monkeypatch.setattr(
+        save, "_transformers_exceeds_llm_compressor_ceiling", lambda: (True, "5.27.1")
+    )
+    monkeypatch.setattr(save, "unsloth_generic_save", lambda **kwargs: pytest.fail("merged"))
+
+    def fails(error):
+        def call(*args, **kwargs):
+            raise error
+
+        return call
+
+    with monkeypatch.context() as patch:
+        if trouble == "a file":
+            root.write_text("")
+        elif trouble == "read-only":
+            if os.name == "nt" or os.geteuid() == 0:
+                pytest.skip("this user may write everywhere")
+            root.mkdir()
+            root.chmod(0o500)
+        elif trouble == "full disk":
+            patch.setattr(Path, "write_text", fails(OSError(28, "No space left on device")))
+        elif trouble == "no home":
+            patch.setattr(Path, "home", fails(RuntimeError("Could not determine home directory.")))
+        else:
+            patch.setattr(Path, "is_dir", fails(PermissionError(13, "Permission denied")))
+        with pytest.raises(RuntimeError) as error:
+            save._unsloth_save_compressed_tensors(None, None, "model", "MXFP8", False, "mxfp8")
+    if trouble == "read-only":
+        root.chmod(0o700)
+    assert "0.16.0" in str(error.value) and save._WITHOUT_LLM_COMPRESSOR in str(error.value)
+    assert _left(home) == []
+
+
+def test_unsloth_home_moves_the_folder(home, monkeypatch):
+    _fake_run(monkeypatch)
+    monkeypatch.setenv("UNSLOTH_HOME", str(home / "elsewhere"))
+    path, problem = folder.llm_compressor_folder("5.27.1")
+    assert problem is None and path == str(home / "elsewhere" / "llm-compressor" / "0.16.0-0.21.0")
+    assert not (home / ".unsloth").exists()
 
 
 @pytest.mark.parametrize(

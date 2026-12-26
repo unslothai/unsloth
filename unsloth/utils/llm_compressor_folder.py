@@ -202,7 +202,20 @@ def llm_compressor_folder(transformers_version, allow_download = True):
     if _installed_one_fits(transformers_version):
         return "", None
     release, tensors = (name.partition("==")[2] for name, _ in packages[:2])
-    place = Path.home() / ".unsloth" / "llm-compressor" / f"{release}-{tensors}"
+    try:
+        return _folder_of(packages, release, f"{release}-{tensors}", allow_download)
+    except (
+        OSError,
+        RuntimeError,
+    ) as error:  # no home folder, one that cannot be read or written, a full disk
+        return None, f"needs llm-compressor {release}, which has no folder to go into ({error})"
+
+
+def _folder_of(packages, release, name, allow_download):
+    # UNSLOTH_HOME moves ~/.unsloth, as for Unsloth Studio's installer.
+    root = os.environ.get("UNSLOTH_HOME", "").strip()
+    root = Path(root).expanduser().absolute() if root else Path.home() / ".unsloth"
+    place = root / "llm-compressor" / name
     if (place / "llmcompressor").is_dir():
         problem = _imports(str(place))
         return (
@@ -235,8 +248,6 @@ def llm_compressor_folder(transformers_version, allow_download = True):
             except OSError:
                 if not (place / "llmcompressor").is_dir():  # else another export was faster
                     raise
-    except OSError as error:
-        problem = str(error)
     finally:
         if made is not None:
             shutil.rmtree(made, ignore_errors = True)
