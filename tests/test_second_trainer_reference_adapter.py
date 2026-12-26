@@ -3,8 +3,10 @@
 
 """TRL's DPO (0.29+) and KTO (1.2+) trainers add a frozen "ref" copy of the adapter; a second trainer on the model adds it again."""
 
+import peft
 import pytest
 import torch
+from packaging.version import Version
 from peft import LoraConfig, get_peft_model
 
 from unsloth.models import lora_init
@@ -67,26 +69,34 @@ def test_each_trainer_gets_the_adapter_as_it_is_then(init, kwargs):
     assert all(torch.equal(after[n], p) for n, p in base.items())
 
 
-def test_a_ref_adapter_of_the_user_is_kept():
+def _add_ref_again(model, config, monkeypatch):
+    """Unsloth must not delete this "ref": PEFT 0.21+ then refuses the name, older PEFT overwrites the adapter."""
+    before, deleted = model.peft_config["ref"], []
+    monkeypatch.setattr(model, "delete_adapter", deleted.append)
+    if Version(peft.__version__) >= Version("0.21.0"):
+        with pytest.raises(ValueError, match = "already exists"):
+            model.add_adapter("ref", config)
+        assert model.peft_config["ref"] is before
+    else:
+        model.add_adapter("ref", config)
+    assert not deleted
+
+
+def test_a_ref_adapter_of_the_user_is_kept(monkeypatch):
     model = _model()
     model.add_adapter("ref", LoraConfig(r = 2, target_modules = ["0"]))
-    with pytest.raises(ValueError, match = "already exists"):
-        model.add_adapter("ref", model.peft_config["default"])
-    assert model.peft_config["ref"].r == 2
+    _add_ref_again(model, model.peft_config["default"], monkeypatch)
 
 
-def test_a_new_ref_config_still_collides_with_the_trainer_copy():
+def test_a_new_ref_config_still_collides_with_the_trainer_copy(monkeypatch):
     model = _model()
     _trl_reference(model)
-    with pytest.raises(ValueError, match = "already exists"):
-        model.add_adapter("ref", LoraConfig(r = 2, target_modules = ["0"]))
+    _add_ref_again(model, LoraConfig(r = 2, target_modules = ["0"]), monkeypatch)
 
 
-def test_a_user_ref_after_the_trainer_copy_was_deleted_is_kept():
+def test_a_user_ref_after_the_trainer_copy_was_deleted_is_kept(monkeypatch):
     model = _model()
     _trl_reference(model)
     model.delete_adapter("ref")
     model.add_adapter("ref", LoraConfig(r = 2, target_modules = ["0"]))
-    with pytest.raises(ValueError, match = "already exists"):
-        model.add_adapter("ref", model.peft_config["default"])
-    assert model.peft_config["ref"].r == 2
+    _add_ref_again(model, model.peft_config["default"], monkeypatch)
