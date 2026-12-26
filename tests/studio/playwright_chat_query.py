@@ -148,7 +148,6 @@ def run(browser):
     expect(page.get_by_role("button", name = "Pasted text:", exact = False)).to_have_count(0)
     composer(page).fill("temporary edit")
     page.wait_for_timeout(400)
-    # A temporary chat keeps its text in memory only: the question's and what was typed before it.
     expect(page.get_by_role("button", name = "Turn off temporary chat", exact = True)).to_be_visible()
     assert page.evaluate(QUERY_KEYS) == []
     assert page.evaluate(f"localStorage.getItem('{NEW_DRAFT}')") is None
