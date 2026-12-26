@@ -2232,8 +2232,13 @@ function createStudioDbAdapter(
       // Read synchronously: a pending attachment may finish after later drafts.
       const attachmentDraft = getAttachmentDraft(newThreadSwitchStateRef?.current, threadId);
       const switchState = newThreadSwitchStateRef?.current;
-      // An address given to a chat that was already open changes no thread, so it is recorded here.
-      if (switchState?.activeNonce && switchState.landedAttempt === switchState.attempt) {
+      // An address given to a chat that was already open changes no thread, so it is recorded here. An address
+      // with a thread keeps it: this can be the late first message of a chat left before.
+      if (
+        switchState?.activeNonce &&
+        switchState.nonceThread?.nonce !== switchState.activeNonce &&
+        switchState.landedAttempt === switchState.attempt
+      ) {
         switchState.nonceThread = { nonce: switchState.activeNonce, threadId };
       }
       // Tracked, not awaited: assistant-ui withholds the first message until this resolves.
