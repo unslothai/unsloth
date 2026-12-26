@@ -161,6 +161,15 @@ def test_cpu_fields_follow_the_listing_not_the_name(monkeypatch, model, kind):
     assert {key: body.get(key) for key in CPU} == CPU
 
 
+@pytest.mark.parametrize("ids", [[0], [1], [2], [0, 1]])
+def test_gpu_pool_reaches_load(monkeypatch, ids):
+    routes = {**PAYLOADS, ("GET", "/api/hub/gguf-variants"): GGUF_FILES}
+    args = {"model": QWEN, "gpu_ids": ids, "alongside": True}
+    _result, _studio, (body,) = _load(monkeypatch, args, routes)
+    assert body["gpu_ids"] == ids
+    assert body["alongside"] is True
+
+
 def test_kv_cache_and_gpu_layers(monkeypatch):
     args = {"model": QWEN, "kv_cache_type": "q8_0", "gpu_layers": 20, "alongside": False}
     routes = {**PAYLOADS, ("GET", "/api/hub/gguf-variants"): GGUF_FILES}

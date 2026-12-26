@@ -399,6 +399,7 @@ async def load_llm(
     alongside: Optional[bool] = None,
     kv_cache_type: Optional[str] = None,
     gpu_layers: Optional[int] = None,
+    gpu_ids: Optional[list[int]] = None,
     is_lora: bool = False,
     precheck: Optional[Callable[[], Awaitable[None]]] = None,
 ) -> LoadResult:
@@ -421,6 +422,8 @@ async def load_llm(
     async def run(job: LoadJob, before: dict[str, list[str]]) -> LoadResult:
         if precheck is not None:
             await precheck()
+        if gpu_ids is not None:
+            body["gpu_ids"] = list(gpu_ids)
         gguf = await place.require_cpu_gguf(caller, kind, model, variant, device, gpu_layers)
         body.update(
             place.llm_fields(
@@ -477,12 +480,21 @@ async def load_llm(
             alongside,
             kv_cache_type,
             gpu_layers,
+            tuple(gpu_ids) if gpu_ids is not None else None,
         ),
         hub_token = token,
         # A load with its own settings never attaches: attaching would skip them and the CPU check.
         attach = all(
             v is None
-            for v in (max_seq_length, load_in_4bit, device, alongside, kv_cache_type, gpu_layers)
+            for v in (
+                max_seq_length,
+                load_in_4bit,
+                device,
+                alongside,
+                kv_cache_type,
+                gpu_layers,
+                gpu_ids,
+            )
         ),
     )
 

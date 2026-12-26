@@ -868,3 +868,15 @@ for the job.
   an account. Anyone with a key who knows the id can read that job's status.
 - Models can be unloaded between calls when an idle timeout is set. Tools then
   say to load the model again.
+
+### Explicit LLM placement in this fork
+
+The agent versions of `plan_load` and `load_model` accept an optional
+`gpu_ids` list. Pass [0], [1] or [2] for an individual card after checking
+the current Studio GPU picker. [0, 1] requests a pool for one model. Omit
+the field for existing automatic placement. CUDA IDs are physical indices,
+Vulkan uses ggml ordinals. Backend visibility and hardware constraints apply.
+This is a request, not verification of residency. Check runtime telemetry.
+For independent models use distinct model IDs, enable multiple residents and
+plan each subsequent load with alongside=true. Check evictions before
+continuing. This does not add duplicate-model aliases or override eviction.
