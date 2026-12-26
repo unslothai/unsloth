@@ -35,9 +35,13 @@ let savedFiles: File[];
 let reading: Promise<void> | undefined;
 
 /** One browser tab with the message box of the chat it shows. A reload is another tab. */
-async function openTab({ share = false, ...start }: { link?: string; thread?: string; comparing?: boolean; share?: boolean } = {}) {
+async function openTab({ share = false, coldFiles = false, ...start }: { link?: string; thread?: string; comparing?: boolean; share?: boolean; coldFiles?: boolean } = {}) {
   const tab = ++tabs;
-  const drafts = (await import(`${CHAT}utils/composer-draft.ts?tab=${tab}`)) as Drafts;
+  const drafts = coldFiles
+    ? loadWithStubs<Drafts>(new URL("utils/composer-draft.ts", CHAT), {
+        "./draft-files.ts": { ...await import("../src/features/chat/utils/draft-files.ts"), draftFiles: async () => (await reading, savedFiles) },
+      })
+    : (await import(`${CHAT}utils/composer-draft.ts?tab=${tab}`)) as Drafts;
   const { useChatRuntimeStore: chat } = (await import(`${CHAT}stores/chat-runtime-store.ts?tab=${tab}`)) as Store;
   const hooks = existsSync(HOOK)
     ? loadWithStubs<Record<string, unknown>>(HOOK, {
@@ -105,6 +109,11 @@ async function openTab({ share = false, ...start }: { link?: string; thread?: st
   await show(start);
   return {
     drafts,
+    restoreFiles: async () => {
+      box.composerHasFiles = savedFiles.length > 0;
+      box.composerAttachmentSignature = savedFiles.map((file) => file.name).join();
+      await settle();
+    },
     show,
     openCompare: async () => {
       compareOverlay = true;
@@ -627,6 +636,22 @@ test("files that stay in the shared draft keep their choice when its text is rep
     assert.deepEqual([tab.text(), tab.isOff()], ["Written there", file]);
   }
 });
+
+for (const file of [true, false]) {
+  test(`Memory stays off while the replaced shared draft's files are checked, file=${file}`, async () => {
+    const tab = await openTab({ coldFiles: true });
+    await tab.write({ text: "New text" });
+    tab.drafts.keepDraftMemoryOff("chat-draft:latest", true);
+    const finish = holdFiles();
+    await tab.setShare(true);
+    savedFiles = file ? [new File(["x"], "private.pdf")] : [];
+    await tab.restoreFiles();
+    assert.equal(tab.store().draftMemoryOff.includes(""), true, "choice captured by a send before the read finishes");
+    await finish();
+    await tab.settle();
+    assert.equal(tab.isOff(), file);
+  });
+}
 
 test("New chat pressed again while the files are read does not switch Memory back on", async () => {
   const tab = await openTab();

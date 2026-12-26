@@ -148,16 +148,17 @@ export function writeComposerDraft(key: string, text: string): void {
 const MEMORY_OFF_PREFIX = "chat-draft-memory-off:";
 // Storage seeds a tab once, as it does the text.
 const memoryOff = new Map<string, boolean>();
-const filesMemoryOff = new Set<string>();
+const pendingFiles = new Map<string, Promise<readonly File[]>>();
 
 /** Whether the draft in this slot was written with Memory off. */
 export function draftMemoryIsOff(key: string): boolean {
   if (!memoryOff.has(key)) memoryOff.set(key, readComposerDraft(MEMORY_OFF_PREFIX + slotId(key)) !== null);
-  return memoryOff.get(key)!;
+  return memoryOff.get(key)! || pendingFiles.has(key);
 }
 
 export function keepDraftMemoryOff(key: string, off: boolean): void {
   if (off && deletedDraftIds.has(slotId(key))) return;
+  pendingFiles.delete(key);
   memoryOff.set(key, off);
   storeMemoryOff(key);
 }
@@ -166,7 +167,7 @@ export function keepDraftMemoryOff(key: string, off: boolean): void {
 function storeMemoryOff(key: string): void {
   const off = memoryOff.get(key);
   const stored = MEMORY_OFF_PREFIX + slotId(key);
-  if (off === undefined) return;
+  if (off === undefined || pendingFiles.has(key)) return;
   const textIsOurs = () => (storageFor(key).getItem(key) ?? "") === latestDraft(key);
   const pasteKey = LEGACY_PASTE_DRAFT_PREFIX + slotId(key);
   const pastesAreOurs = () => JSON.stringify(parsePastes(storageFor(pasteKey).getItem(pasteKey))) === JSON.stringify(latestPasteDraft(pasteKey));
@@ -188,7 +189,7 @@ function storeMemoryOff(key: string): void {
 /** Until the files are saved, a tab with the older ones can clear the choice, so Off is stored again after. */
 export async function saveDraftFiles(key: string, files: readonly File[], append = false): Promise<void> {
   await (append ? addDraftFiles : keepDraftFiles)(key, files);
-  if (draftMemoryIsOff(key)) keepDraftMemoryOff(key, true);
+  if (draftMemoryIsOff(key) && !pendingFiles.has(key)) keepDraftMemoryOff(key, true);
 }
 
 /** Goes with the text and pastes that replace those in the other slot. */
@@ -196,19 +197,17 @@ export function moveDraftMemoryOff(from: string, to: string): void {
   const off = draftMemoryIsOff(from);
   const filesOff = !off && draftMemoryIsOff(to);
   keepDraftMemoryOff(from, false);
-  keepDraftMemoryOff(to, off);
-  if (!filesOff) return;
-  // Files are not replaced, so theirs stays.
-  filesMemoryOff.add(to);
-  void draftFiles(to).then((files) => {
-    filesMemoryOff.delete(to);
-    if (files.length > 0) keepDraftMemoryOff(to, true);
+  if (!filesOff) return keepDraftMemoryOff(to, off);
+  memoryOff.set(to, false);
+  const pending = draftFiles(to);
+  pendingFiles.set(to, pending);
+  void pending.then((files) => {
+    if (pendingFiles.get(to) === pending) keepDraftMemoryOff(to, files.length > 0);
   });
 }
 
-/** Whether files that may wait in the slot were left there with Memory off. */
-export function draftFilesMemoryIsOff(key: string): boolean {
-  return draftMemoryIsOff(key) || filesMemoryOff.has(key);
+export function pendingMemoryFiles(key: string) {
+  return pendingFiles.get(key);
 }
 
 export function adoptLegacyDraft(threadId: string | null, overwrite = false): boolean {
@@ -321,6 +320,7 @@ function dropPerChatDraft(threadId: string): void {
   perChatDrafts.delete(composerDraftKey(threadId));
   perChatPastes.delete(composerPasteDraftKey(threadId));
   memoryOff.delete(composerDraftKey(threadId));
+  pendingFiles.delete(composerDraftKey(threadId));
   void keepDraftFiles(composerDraftKey(threadId), []);
   try {
     const textKey = `${LEGACY_DRAFT_PREFIX}${threadId}`;
@@ -352,7 +352,7 @@ export function takeDraftIntoMemory(nonce: string): void {
   const pasteKey = composerPasteDraftKey(from);
   const text = latestDraft(textKey);
   const pastes = latestPasteDraft(pasteKey);
-  const off = draftFilesMemoryIsOff(textKey);
+  const off = draftMemoryIsOff(textKey);
   beforeTemporary.set(nonce, { text, pastes, files: takeDraftFiles(textKey, composerDraftKey(to)), memoryOff: off });
   writeComposerDraft(composerDraftKey(to), text);
   writePasteDraft(composerPasteDraftKey(to), pastes);

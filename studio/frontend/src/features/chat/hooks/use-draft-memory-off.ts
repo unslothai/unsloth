@@ -3,7 +3,7 @@
 
 import { useEffect, useRef } from "react";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
-import { composerDraftKey, draftFilesMemoryIsOff, draftMemoryIsOff, draftTextWaits, isQueryDraftId, keepDraftMemoryOff } from "../utils/composer-draft";
+import { composerDraftKey, draftMemoryIsOff, draftTextWaits, isQueryDraftId, keepDraftMemoryOff, pendingMemoryFiles } from "../utils/composer-draft";
 import { draftFiles } from "../utils/draft-files";
 
 const linksShown = new Set<string>();
@@ -11,7 +11,7 @@ const linksShown = new Set<string>();
 const slotsShown = new Set<{ key: string }>();
 
 /** The read of an opened chat's files. It counts only if nothing was chosen, or added with Memory off, meanwhile. */
-type Reading = { before: boolean; choices: readonly string[]; added: boolean };
+type Reading = { before: boolean; choices: readonly string[]; initial: string; added: boolean };
 
 function syncDraftMemoryOff(key: string, off: boolean): void {
   keepDraftMemoryOff(key, off);
@@ -63,7 +63,7 @@ export function useDraftMemoryOff(draftId: string | null, shareDraft: boolean, c
     if (same) {
       const off = choices.includes("");
       if (run && choices !== run.choices) reading.current = null;
-      else if (run) run.added ||= off && content !== "";
+      else if (run) run.added ||= off && content !== "" && content !== run.initial;
       if (key && (!reading.current || run?.added)) keepDraftMemoryOff(key, off);
       return;
     }
@@ -78,16 +78,16 @@ export function useDraftMemoryOff(draftId: string | null, shareDraft: boolean, c
       linksShown.add(key);
       if (off && draftTextWaits(key)) keepDraftMemoryOff(key, true);
     }
-    const wasOff = draftMemoryIsOff(key);
-    const filesOff = draftFilesMemoryIsOff(key);
+    const pending = pendingMemoryFiles(key);
+    const filesOff = draftMemoryIsOff(key);
     if (!filesOff && !off) return;
     const textWaits = draftTextWaits(key);
     // Off until the files are read: they can be sent before this knows them.
-    restore(!textWaits || wasOff);
-    if (textWaits && wasOff === filesOff) return;
-    const next = { before: textWaits ? wasOff : off, choices: useChatRuntimeStore.getState().draftMemoryOff, added: false };
+    restore(!textWaits || filesOff);
+    if (textWaits && !pending) return;
+    const next = { before: !textWaits && off, choices: useChatRuntimeStore.getState().draftMemoryOff, initial: textWaits ? content : "", added: false };
     reading.current = next;
-    void draftFiles(key).then((files) => {
+    void (pending ?? draftFiles(key)).then((files) => {
       if (reading.current !== next || useChatRuntimeStore.getState().draftMemoryOff !== next.choices) return;
       reading.current = null;
       if (next.added) return;
