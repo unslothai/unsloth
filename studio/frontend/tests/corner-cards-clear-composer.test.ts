@@ -10,6 +10,7 @@ import {
   cornerInsets,
   watchComposerClearance,
 } from "../src/lib/toast-offset.ts";
+import { readSrc } from "./helpers/kit.ts";
 
 type Box = { left: number; top: number; width: number; height: number };
 
@@ -147,4 +148,9 @@ test("a chat input in the middle of the page does not lift the notice", (t) => {
   assert.equal(at.lift(), 0);
   at.show([448, 480]);
   assert.ok(at.lift() > 0);
+});
+
+test("each menu of the Create prompt bar moves the corner cards out of its way", () => {
+  assert.match(readSrc("features/create/add-menu.tsx"), /create-pill-menu[^"]*"\s*>\s*<ClearCornerCards of="\.create-pill-menu" \/>/);
+  assert.match(readSrc("features/create/composer.tsx"), /<ClearCornerCards of="\.create-popover" \/>/);
 });

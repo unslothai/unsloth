@@ -5,6 +5,7 @@ import { PlusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Fragment, useRef, useState } from "react";
 
+import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -128,6 +129,7 @@ export function AddMenu({
           }}
           className="unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu w-auto min-w-60"
         >
+          <ClearCornerCards of=".create-pill-menu" />
           {title && <DropdownMenuLabel>{title}</DropdownMenuLabel>}
           {choices.map((choice) => (
             <Fragment key={choice.id}>
