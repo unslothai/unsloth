@@ -1072,7 +1072,7 @@ def with_appended_text(content, text: str):
     return f"{content}{text}"
 
 
-def _without_earlier_later_recalls(messages: Sequence[Any]) -> list[Any]:
+def without_earlier_later_recalls(messages: Sequence[Any]) -> list[Any]:
     """The look-up for a later question goes when the next one comes: kept, they fill the window and
     bring on the next compaction. Nothing before that question changes."""
     from core.rag.conversation_archive import LATER_RECALL_PREFIX
@@ -1103,7 +1103,7 @@ def _without_earlier_later_recalls(messages: Sequence[Any]) -> list[Any]:
 
 def restore_replayed_tool_results(messages: Sequence[Any]) -> list[Any]:
     """Tool results as the model saw them on replay, so the cached prefix holds; idempotent."""
-    out = _without_earlier_later_recalls(messages)
+    out = without_earlier_later_recalls(messages)
     for i, message in enumerate(out):
         if not isinstance(message, dict) or message.get("role") != "tool":
             continue

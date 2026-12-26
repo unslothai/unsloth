@@ -34341,6 +34341,10 @@ def _build_external_messages(
                 if emit_message_extra_content and msg.role == "assistant" and msg.extra_content:
                     entry["extra_content"] = msg.extra_content
                 result.append(entry)
+    from core.inference.tool_loop_controller import without_earlier_later_recalls
+
+    # Before a provider's own ids replace the ones it goes by.
+    result = without_earlier_later_recalls(result)
     originals = {
         tc["id"]
         for entry in result
@@ -57253,6 +57257,9 @@ def _merge_stranded_local_assistant_turns(messages: list[tuple[dict, bool]]) -> 
 
 def _strip_provider_synthetic_tool_history(messages: list[dict]) -> list[dict]:
     """Drops provider-synthetic tool calls and their tool replies so no orphan tool_call_id is sent."""
+    from core.inference.tool_loop_controller import without_earlier_later_recalls
+
+    messages = without_earlier_later_recalls(messages)
     dropped_ids: set[str] = set()
     sanitized_assistant: list[tuple[dict, bool]] = []
     for m in messages:

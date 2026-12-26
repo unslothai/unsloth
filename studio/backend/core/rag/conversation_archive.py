@@ -13,12 +13,13 @@ import hashlib
 import itertools
 import logging
 import json
-import os
 import math
+import os
 import re
 import threading
 import time
-from collections import OrderedDict
+from array import array
+from collections import Counter, OrderedDict
 from contextlib import contextmanager
 from typing import Callable, Optional
 
@@ -26,7 +27,7 @@ from core.inference.mcp_images import without_image_names, without_image_notes
 from core.inference.message_content import is_injected, with_attachments
 from storage import rag_db
 
-from . import config, embeddings, retrieval, store, tool
+from . import config, embeddings, retrieval, store, tool, vec_cache
 from .chunking import chunk_pages
 from .parsers import Page
 
@@ -2881,15 +2882,69 @@ def _singular(word: str) -> str:
     return word[:-1] if len(word) > 3 and word.endswith("s") else word
 
 
-def _words_held(words: list[str], texts: list[str]) -> list[set]:
-    """Per text, which of ``words`` it holds as a whole word, with or without an s at the end."""
-    find = {
-        word: store.whole_word(rf"{re.escape(word)}s?" if len(word) > 2 else word) for word in words
-    }
-    return [
-        {word for word in words if word in text and find[word].search(text)}
-        for text in map(str.lower, texts)
-    ]
+# Which parts of a chat hold a word, kept so that a long chat is not read again for each message.
+_WORD_PARTS_MAX = 4
+_word_parts: "OrderedDict[tuple[str, str], tuple]" = OrderedDict()
+_word_parts_lock = threading.Lock()
+
+
+def _parts_by_word(conn, scope: str) -> tuple[dict, dict]:
+    """({chunk id: document id}, {word: places in it}), under ``_word_parts_lock``."""
+    key = (str(rag_db.rag_db_path()), scope)
+    epoch = vec_cache.read_epoch(conn, scope)
+    seen, parts, places = _word_parts.pop(key, (None, {}, {}))
+    if epoch is None or seen is None or seen[:2] != epoch[:2]:
+        seen, parts, places = None, {}, {}
+    if epoch is None or seen != epoch:
+        rows = conn.execute(
+            "SELECT id, document_id, text FROM chunks WHERE scope=? AND rowid>? AND rowid<=? "
+            "ORDER BY rowid",
+            (scope, seen[2] if seen else 0, epoch[2] if epoch else (1 << 63) - 1),
+        )
+        for at, row in enumerate(rows, len(parts)):
+            parts[row["id"]] = row["document_id"]
+            for word in set(store.words(row["text"])):
+                if word in places:
+                    places[word].append(at)
+                else:
+                    places[word] = array("I", (at,))
+    if epoch is not None:
+        _word_parts[key] = epoch, parts, places
+        while len(_word_parts) > _WORD_PARTS_MAX:
+            _word_parts.popitem(last = False)
+    return parts, places
+
+
+def _good_parts(conn, scope: str, words: list[str]) -> tuple[dict, set]:
+    """({chunk id: document id}, the chunks that hold enough of ``words``, with or without an s)."""
+    with _word_parts_lock:
+        parts, places = _parts_by_word(conn, scope)
+        found = {}
+        for word in words:
+            found[word] = places.get(word, ())
+            if len(word) > 2 and word + "s" in places:
+                found[word] = {*found[word], *places[word + "s"]}
+        rare = {w: math.log((len(parts) + 1) / (len(at) + 0.5)) for w, at in found.items()}
+        left = sum(rare.values())
+        enough = _LATER_SHARE * left
+        weight, held = {}, Counter()
+        # Rare words first: soon only a few parts can still reach the share, mostly none.
+        for word in sorted(words, key = rare.get, reverse = True):
+            if left >= enough:
+                holders = found[word]
+            else:
+                weight = {at: sum_ for at, sum_ in weight.items() if sum_ + left >= enough - 1e-9}
+                if not weight:
+                    break
+                holders = weight.keys() & found[word]
+            for at in holders:
+                weight[at] = weight.get(at, 0.0) + rare[word]
+            held.update(holders)
+            left -= rare[word]
+        good = {
+            at for at, sum_ in weight.items() if held[at] >= _LATER_WORDS and sum_ >= enough > 0
+        }
+        return parts, {chunk for at, chunk in enumerate(parts) if at in good} if good else good
 
 
 def holds_an_answer(
@@ -2906,24 +2961,10 @@ def holds_an_answer(
     try:
         conn = rag_db.get_connection()
         scope = store.conversation_archive_scope(thread_id)
-        rows = conn.execute(
-            "SELECT id, document_id, text FROM chunks WHERE scope=?", (scope,)
-        ).fetchall()
-        held = dict(zip((r["id"] for r in rows), _words_held(words, [r["text"] for r in rows])))
-        weight = {
-            word: math.log((len(rows) + 1) / (sum(word in h for h in held.values()) + 0.5))
-            for word in words
-        }
-        enough = _LATER_SHARE * sum(weight.values())
-        good = {
-            i
-            for i, h in held.items()
-            if len(h) >= _LATER_WORDS and sum(weight[word] for word in h) >= enough
-        }
-        if not good or enough <= 0:
+        document, good = _good_parts(conn, scope, words)
+        if not good:
             return False
         # Only what the look-up would quote counts: its first passages on the live branch.
-        document = {r["id"]: r["document_id"] for r in rows}
         transcript, index, live = _recall_transcript(branch_messages, thread_id)
         shown = 0
         for hit in _focused_lexical(
