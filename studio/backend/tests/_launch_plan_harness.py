@@ -2275,7 +2275,6 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
 
     wddm = PROFILES[cell["profile"]].get("wddm")
     if wddm:
-        # The AMD adapter of a Windows PC as its registry and GPU Adapter Memory counters show it (MiB).
         import utils.hardware.hardware as hw
 
         luid = 0x14D00

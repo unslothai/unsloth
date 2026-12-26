@@ -4094,7 +4094,7 @@ def _rocm_windows_adapter_engine_samples(luid: int) -> Optional[list[tuple[str, 
 def _rocm_windows_adapter_memory_bytes(
     luid: int, names: tuple[str, ...] = ("Dedicated Usage", "Shared Usage")
 ) -> Optional[int]:
-    """Dedicated + Shared bytes in use on this adapter by every process, from one in-process PDH read (both are gauges: one collect answers). None unless both counters answer: past the carve-out the usage sits in Shared alone. ``names`` reads other GPU Adapter Memory counters instead."""
+    """Bytes in use on this adapter by every process, summed over ``names`` (default Dedicated + Shared) from one PDH read. None unless every counter answers: past the carve-out the usage sits in Shared alone."""
     from ctypes import byref, wintypes
 
     query = None
@@ -4134,7 +4134,7 @@ def _rocm_windows_adapter_memory_bytes(
 
 
 def windows_amd_others_bytes(card_bytes: Optional[int] = None) -> Optional[int]:
-    """What every process holds on an AMD GPU under Windows, whose driver does not show it. Without ``card_bytes``: the only AMD adapter, a shared-memory one, by "Total Committed", because Windows moves idle models out of Dedicated and Shared Usage while the screen is off (Modern Standby; two idle servers: 1.3 GiB there, 48.9 GiB here, Strix Halo). With it: the discrete card with about that much memory (a Ryzen desktop lists its integrated GPU too) by Dedicated Usage, because its Total Committed also counts page-locked RAM. None elsewhere and when unreadable."""
+    """What every process holds on an AMD GPU that its driver hides. Without card_bytes: the only AMD adapter, by Total Committed (which still counts idle models Windows moved out of Dedicated). With card_bytes: the discrete card of about that size, by Dedicated Usage (its Total Committed counts page-locked RAM). None unless exactly one adapter matches and it reads."""
     records = _windows_amd_adapter_records_by_luid(distinguish_failure = True) or {}
     luids = [
         luid
@@ -4150,7 +4150,6 @@ def windows_amd_others_bytes(card_bytes: Optional[int] = None) -> Optional[int]:
 
 
 def _windows_modified_ram_bytes() -> Optional[int]:
-    """RAM whose contents wait to be written to the page file ("Modified Page List Bytes"), from an in-process PDH read; None when unreadable."""
     import ctypes
     from ctypes import byref, wintypes
 
@@ -4175,7 +4174,7 @@ def _windows_modified_ram_bytes() -> Optional[int]:
         ):
             return None
         return max(0, int(value.largeValue))
-    except Exception as e:  # noqa: BLE001 - no counter, no reading
+    except Exception as e:  # noqa: BLE001
         logger.debug("Modified page list unreadable: %s", e)
         return None
     finally:
@@ -4187,7 +4186,6 @@ def _windows_modified_ram_bytes() -> Optional[int]:
 
 
 def windows_amd_idle_ram_bytes() -> int:
-    """RAM that idle models of the only AMD GPU fill after Windows moved them out of it, which it does while the screen is off. It does not clear by itself (22 to 26 GB for 14 minutes, Strix Halo) and is free again as soon as the model is used. 0 when there is none or a counter is unreadable."""
     committed = windows_amd_others_bytes()
     if not committed:
         return 0

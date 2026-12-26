@@ -19665,16 +19665,9 @@ def _info_once_per_load(msg: str, *args) -> None:
     logger.info(msg, *args)
 
 
-# Windows hides from a Vulkan or HIP process what others hold on an AMD GPU. While the screen is off (Modern
-# Standby) it also moves idle models out of "Dedicated Usage": beside two servers with 48.9 GiB a Strix Halo
-# read 97 of 98 GB free. "Total Committed" counts them. 0 restores the old readings.
 _WINDOWS_AMD_COUNTS_OTHERS_ENV = "UNSLOTH_WINDOWS_AMD_COUNTS_OTHERS"
-# Below this and with no other model of ours loaded it is the desktop (1.5 GiB on that Strix Halo).
 _WINDOWS_AMD_OTHERS_MIN_MIB = 3072
-# Commit a plan beside others leaves: the second server took 2.0 GiB of it outside the GPU (Strix Halo),
-# and Windows and other programs need some.
 _WINDOWS_AMD_COMMIT_LEFT_MIB = 3072
-# A smaller difference between committed and used is bookkeeping (0.3 GiB beside a busy server).
 _WINDOWS_AMD_IDLE_MIN_BYTES = 1024**3
 
 
@@ -19684,7 +19677,7 @@ def _windows_amd_others_bytes(card_bytes: Optional[int] = None) -> Optional[int]
     try:
         from utils.hardware.hardware import windows_amd_others_bytes
         return windows_amd_others_bytes(card_bytes)
-    except Exception as e:  # noqa: BLE001 - an unread counter keeps the old readings
+    except Exception as e:  # noqa: BLE001
         logger.debug("Windows GPU memory counters unreadable: %s", e)
         return None
 
@@ -19695,13 +19688,12 @@ def _windows_amd_idle_ram_mib() -> int:
     try:
         from utils.hardware.hardware import windows_amd_idle_ram_bytes
         return windows_amd_idle_ram_bytes() // (1024 * 1024)
-    except Exception as e:  # noqa: BLE001 - an unread counter keeps the RAM reading
+    except Exception as e:  # noqa: BLE001
         logger.debug("RAM of idle GPU models unreadable: %s", e)
         return 0
 
 
 def _unified_row_for_mib(target_mib: float, frac: float) -> int:
-    """Free MiB of a shared-memory GPU from which a plan at budget ``frac`` may use ``target_mib``."""
     row = target_mib
     for _ in range(3):
         row = max(target_mib / max(frac, 0.1), target_mib + _unified_fit_margin_mib(row))
@@ -19709,7 +19701,6 @@ def _unified_row_for_mib(target_mib: float, frac: float) -> int:
 
 
 def _with_idle_models(used_bytes):
-    """``used_bytes`` of an AMD GPU under Windows plus the idle models that Windows moved out of it."""
     if used_bytes is None:
         return None
     committed = _windows_amd_others_bytes()
@@ -30180,8 +30171,6 @@ class LlamaCppBackend:
                 commit = None
             held = _windows_amd_others_bytes() or 0
             if held >= _WINDOWS_AMD_OTHERS_MIN_MIB * 1024 * 1024:
-                # Beside another model: the RAM that an idle one fills comes back, and the page file
-                # may still grow.
                 if avail is not None:
                     avail += _windows_amd_idle_ram_mib()
                 if commit is not None and _windows_pagefile_state():
@@ -31605,8 +31594,7 @@ class LlamaCppBackend:
     def _net_of_windows_amd_others(
         self, gpu_mem: list[tuple[int, int, int]], binary: Optional[str], is_vulkan_backend: bool
     ) -> tuple[list[tuple[int, int, int]], int]:
-        """(rows, MiB taken off): the only AMD GPU of a Windows PC less what every other process
-        holds on it. llama.cpp's fitter reads the old figure, so --fit-target gets the difference."""
+        """(rows, MiB taken off): free memory less other processes' share, which llama.cpp's fitter cannot see."""
         if sys.platform != "win32" or len(gpu_mem) != 1:
             return gpu_mem, 0
         idx, free_mib, total_mib = gpu_mem[0]
@@ -31623,7 +31611,6 @@ class LlamaCppBackend:
             or "hip" not in self._installed_ggml_backends(binary)
         ):
             return gpu_mem, 0
-        # A ROCm APU row (total 0) is capped by the carve-out and shared-cap readings already.
         held = (
             _windows_amd_others_bytes(None if reserve_mib else total_mib * 1024 * 1024)
             if total_mib > 0
@@ -31641,11 +31628,10 @@ class LlamaCppBackend:
             else 0
         )
         if own_mib * 2 > total_mib:
-            # Two models share the memory set aside for the GPU: past it they would need the RAM that
-            # Windows fills with whichever of them is idle.
+            # Two models share the carve-out; past it they need RAM that Windows fills with the idle one.
             own_left_mib = max(0, own_mib - held_mib)
             left_mib = min(left_mib, _unified_row_for_mib(own_left_mib, _active_vram_fraction()))
-        # Windows charges GPU memory to commit (57 GiB for a 57 GiB model on that Strix Halo).
+        # Windows charges GPU memory to commit (57 GiB for a 57 GiB model).
         commit_mib = self._windows_commit_room_mib() if _windows_pagefile_state() else None
         if commit_mib is not None:
             left_mib = min(left_mib, max(0, commit_mib - _WINDOWS_AMD_COMMIT_LEFT_MIB))
@@ -59685,7 +59671,6 @@ class LlamaCppBackend:
                     _reachable_gpus, _vulkan_igpu_ids, is_vulkan_backend = is_vulkan_backend
                 )
                 if _amd_others_mib and _unified_fit_floor_mib:
-                    # The floor keeps the fitter out of the shared part already.
                     _paged_headroom_mib = max(
                         0.0,
                         _paged_headroom_mib

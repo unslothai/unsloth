@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A model that starts beside another one on an AMD GPU under Windows, whose Vulkan and HIP drivers hide
-what other processes hold and whose idle models leave Dedicated Usage."""
-
 from __future__ import annotations
 
 import sys
@@ -14,7 +11,6 @@ from core.inference import llama_cpp as lc
 from core.inference.llama_cpp import LlamaCppBackend as B
 
 MIB = 1024 * 1024
-# Strix Halo: one idle desktop, then two idle servers.
 VK_TOTAL, VK_ROW, FIXED = 114507, 107820, 98126
 DESKTOP = {"Dedicated Usage": 1035, "Shared Usage": 101, "Total Committed": 1488}
 TWO_IDLE = {"Dedicated Usage": 1120, "Shared Usage": 176, "Total Committed": 50070}
@@ -65,7 +61,6 @@ def amd_windows(monkeypatch):
     own = staticmethod(lambda *a, **k: state["own"] * MIB)
     monkeypatch.setattr(B, "_igpu_dedicated_memory_bytes", own)
     monkeypatch.setattr(hw, "_windows_modified_ram_bytes", lambda: state["modified"] * MIB)
-    # (commit still free, what the page file may grow by)
     monkeypatch.setattr(lc, "_windows_host_commit_headroom_mib", lambda: state["commit"][0])
     monkeypatch.setattr(
         lc, "_windows_pagefile_state", lambda: lc._WindowsPagefile("system", state["commit"][1])
@@ -81,7 +76,6 @@ def _net(rows, *, vulkan = True):
 def test_strix_halo_counts_two_idle_servers(amd_windows):
     assert _net([(0, VK_ROW, 0)]) == ([(0, VK_ROW, 0)], 0)
     amd_windows["read"] = TWO_IDLE
-    # What is left of the GPU's own memory, and the 2 GiB that a plan keeps free of a row.
     left = FIXED - 50070 + 2048
     assert _net([(0, VK_ROW, 0)]) == ([(0, left, 0)], VK_ROW - left)
 
@@ -101,13 +95,9 @@ def test_the_plan_stays_within_the_commit_that_windows_can_give(amd_windows, gro
     "read, modified, commit, want",
     [
         (DESKTOP, 0, (50000, 60000), 2000),
-        # A desktop with a full page file reads as before.
         (DESKTOP, 0, (1500, 60000), 1500),
-        # The idle models fill 23.8 GB of RAM until they are used again.
         (TWO_IDLE, 23800, (18800, 45000), 25800),
-        # Never more than what left the GPU.
         (TWO_IDLE, 90000, (18800, 99000), 2000 + 50070 - 1120 - 176),
-        # A page file that cannot grow stays the limit.
         (TWO_IDLE, 23800, (1500, 0), 1500),
     ],
 )
@@ -121,7 +111,7 @@ def test_the_ram_of_idle_models_counts_as_free(
 
 def test_strix_halo_carve_out_counts_idle_servers(amd_windows):
     used = B._windows_apu_gpu_used_bytes()
-    assert used == (1035 + 101) * MIB  # the desktop, as before
+    assert used == (1035 + 101) * MIB
     amd_windows["read"] = TWO_IDLE
     assert B._windows_apu_gpu_used_bytes() == 50070 * MIB
 
@@ -159,7 +149,6 @@ def test_amd_rows_stay_as_read(amd_windows, monkeypatch, why):
 
 
 def test_a_discrete_radeon_reads_dedicated_memory_of_its_own_adapter(amd_windows, monkeypatch):
-    # A Ryzen desktop lists its integrated GPU too; page-locked RAM is in Total Committed only.
     amd_windows["records"] = {
         0xA: {"dedicated_memory_bytes": 512 * MIB},
         0xB: {"dedicated_memory_bytes": 16304 * MIB},
@@ -195,7 +184,6 @@ def test_a_small_reading_counts_only_beside_a_model_of_ours(
 def test_paged_headroom_uses_the_memory_that_is_left(amd_windows, monkeypatch, read, want):
     amd_windows["read"] = read
     monkeypatch.setattr(lc, "_paged_load_needs_fit_headroom", lambda: True)
-    # The row as _net_of_windows_amd_others leaves it, so both keep the fitter inside the fixed memory.
     row = VK_ROW if read is DESKTOP else 51128
     got = B._paged_fit_headroom_mib([(0, row)], {0}, is_vulkan_backend = True)
     assert got == want
