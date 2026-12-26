@@ -16830,8 +16830,7 @@ class _MeasuredReserve(NamedTuple):
 
 
 _MEASURED_RESERVES = (
-    # RTX 3060 with 10,900 MiB free: 512 left 117 MiB free, 896 left 195, with a floor of 288 251 and with 312 273. Prompts
-    # are read in larger groups with it: 8K 1.29x, 31K 1.44x.
+    # 11 GB card, 8-bit KV cache: 512 leaves about 120 MiB free. 896 kept 303 but wrote 1.5% slower (RTX 3060).
     _MeasuredReserve(
         (10752, 12288),
         _QWEN4_ARCHS,
@@ -16840,8 +16839,9 @@ _MEASURED_RESERVES = (
         "1024",
         False,
         True,
-        896,
-        312,
+        768,
+        344,
+        "q8_0",
     ),
     # RTX 5060 Ti: 512 left 216 MiB free, 576 with the floor 266. The floor alone slowed 8K prompts by 5%.
     _MeasuredReserve(
