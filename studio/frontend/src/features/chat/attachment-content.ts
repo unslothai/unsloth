@@ -1151,7 +1151,7 @@ export async function extractOfficeAttachmentText(
       parts.push(`[Truncated: only the first ${deck.slides.length} slides are included.]`);
     }
   } else {
-    for (const sheet of readXlsx(bytes, undefined, { keepHidden: true })) {
+    for (const sheet of await readXlsx(bytes, undefined, { keepHidden: true })) {
       if (budget.cut) break;
       const lines = [budget.take(`Sheet: ${sheet.name}`)];
       for (const row of sheet.rows) {

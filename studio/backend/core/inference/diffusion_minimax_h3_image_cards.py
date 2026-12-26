@@ -390,7 +390,9 @@ def record(pipe: Any, plan: Any) -> None:
             f"between prompts, the denoiser and VAE on cuda:{selection.primary}"
         )
     if card is not None:
-        parts.append(f"large images share each denoiser step with cuda:{card}")
+        parts.append(
+            f"large images, or several made together, share each denoiser step with cuda:{card}"
+        )
     mg._record_decision(
         pipe,
         selection,
