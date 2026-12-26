@@ -3630,10 +3630,16 @@ def rl_trainer_row_tools_prompts(function_name, function):
             flags = re.MULTILINE,
         )
     if function_name == "_tool_call_loop":
-        # TRL 0.26 to 0.28 measures and cuts overlong rows on this render, so it must match the prompt.
+        # TRL 0.26 to 0.29 renders the unfinished rows again: to measure and cut overlong ones, then to answer.
+        rows = "_unsloth_tool_loop_rows(prompt_completion_tools, idxs_with_tool)"
         function = re.sub(
             r"self\.processing_class\.apply_chat_template\((\s*)prompt_completion_tools,",
-            r"_unsloth_grpo_chat_template(self, prompt_completion_tools)(\1prompt_completion_tools,",
+            rf"_unsloth_grpo_chat_template(self, {rows})(\1prompt_completion_tools,",
+            function,
+        )
+        function = re.sub(
+            r"(self\._generate_single_turn\(\s*)prompt_completion_tools\b",
+            rf"\1{rows}",
             function,
         )
         return function.replace(
@@ -3642,6 +3648,16 @@ def rl_trainer_row_tools_prompts(function_name, function):
         )
     if function_name not in ("_tokenize_prompts", "_generate_single_turn"):
         return function
+    if ".chat(" in function or re.search(
+        r"vllm_generation\.generate\(\s*prompts=prompts,", function
+    ):
+        function = re.sub(
+            r"^( *)if self\.use_vllm:\n",
+            r"\g<0>\1    _unsloth_drop_row_settings(self)\n",
+            function,
+            count = 1,
+            flags = re.MULTILINE,
+        )
     # TRL with environments renders the batch prompt by prompt.
     function = re.sub(
         r"self\.processing_class\.apply_chat_template\((\s*)conversation=\[prompt\],",
@@ -3657,6 +3673,7 @@ def rl_trainer_row_tools_prompts(function_name, function):
 
 _ROW_TOOLS_IMPORT = (
     "from unsloth._row_tools import (\n"
+    "    drop_row_settings as _unsloth_drop_row_settings,\n"
     "    grpo_batch_tools as _unsloth_grpo_batch_tools,\n"
     "    grpo_chat_template as _unsloth_grpo_chat_template,\n"
     "    prompts_with_tools as _unsloth_prompts_with_tools,\n"
@@ -3664,6 +3681,7 @@ _ROW_TOOLS_IMPORT = (
     "    row_template_options as _unsloth_row_template_options,\n"
     "    row_tool_suffix_ids as _unsloth_row_tool_suffix_ids,\n"
     "    row_tools as _unsloth_row_tools,\n"
+    "    tool_loop_rows as _unsloth_tool_loop_rows,\n"
     ")\n"
 )
 

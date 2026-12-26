@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import warnings
 
 import torch
 
@@ -17,6 +18,7 @@ from .import_fixes import _decode_tool_schemas
 
 __all__ = [
     "row_tools",
+    "drop_row_settings",
     "row_template_options",
     "patch_trl_row_tools",
     "grpo_batch_tools",
@@ -24,6 +26,7 @@ __all__ = [
     "prompts_with_tools",
     "row_prompt_text",
     "row_tool_suffix_ids",
+    "tool_loop_rows",
 ]
 
 # Thinking switches read from a plain dataset column. Any other variable goes in `chat_template_kwargs`.
@@ -188,6 +191,14 @@ def _chat_template_text(trainer):
     return None
 
 
+class tool_loop_rows(list):
+    """The prompts of a tool loop with the batch rows they belong to: rows may ask the same question."""
+
+    def __init__(self, prompts, rows):
+        super().__init__(prompts)
+        self.rows = rows
+
+
 def _row_settings(trainer, prompts):
     """(tools, template options) of each prompt, or None when no row sets any."""
     batch = getattr(trainer, "_unsloth_batch_tools", None)
@@ -196,17 +207,17 @@ def _row_settings(trainer, prompts):
     template = _chat_template_text(trainer)
     own_tools = not getattr(trainer, "tools", None)
     settings = []
+    rows = getattr(prompts, "rows", None)
     for index, prompt in enumerate(map(_spoken, prompts)):
-        if index < len(batch) and batch[index][0] == prompt:
+        if rows is not None:
+            row = batch[rows[index]]
+        elif index < len(batch) and batch[index][0] == prompt:
             row = batch[index]
         else:
             row = next((entry for entry in batch if entry[0] == prompt), None)
             if row is None and len(batch) == len(prompts):
                 # SDFT asks the same rows again with a teacher's context added to the prompt.
                 row = batch[index]
-            if row is None and isinstance(prompt, list):
-                # TRL 0.26 to 0.28 renders the unfinished rows again with their tool results.
-                row = next((seen for seen in batch if prompt[: len(seen[0])] == seen[0]), None)
         _, tools, options = row or (None, None, {})
         settings.append((tools if own_tools else None, _readable(options, template)))
     return settings if any(tools or options for tools, options in settings) else None
@@ -321,6 +332,16 @@ def row_prompt_text(trainer, prompts):
         )
 
     return text
+
+
+def drop_row_settings(trainer):
+    """For TRL 0.25 to 0.29 with vLLM, whose `chat` call takes one setting: every later render must match it."""
+    if getattr(trainer, "_unsloth_batch_tools", None):
+        warnings.warn(
+            "Unsloth: with vLLM, this TRL version ignores the tools and the chat template options of single "
+            "dataset rows (reasoning_effort, enable_thinking, chat_template_kwargs). TRL 1.0 or newer reads them."
+        )
+        trainer._unsloth_batch_tools = None
 
 
 def row_tool_suffix_ids(trainer, tool_messages, index):

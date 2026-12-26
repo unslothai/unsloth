@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import types
 
 import pytest
 
@@ -311,18 +312,21 @@ def test_online_dpo_hands_over_columns():
     assert grpo_batch_tools(columns) == [("a", None, {"enable_thinking": False}), ("b", None, {})]
 
 
-def test_the_length_check_of_a_tool_loop_renders_each_rows_options():
+def test_a_tool_loop_renders_the_unfinished_rows_with_their_own_options():
     from unsloth.models.rl_replacements import rl_trainer_row_tools_prompts
-    from unsloth._row_tools import grpo_chat_template
+    from unsloth._row_tools import grpo_chat_template, tool_loop_rows
 
-    # TRL 0.26 to 0.28.
+    # TRL 0.26 to 0.29: the length check, then the next turn.
     source = (
-        "def _tool_call_loop(self, prompt_completion_tools):\n"
-        "    return self.processing_class.apply_chat_template(\n"
+        "def _tool_call_loop(self, prompt_completion_tools, idxs_with_tool):\n"
+        "    pct_ids = self.processing_class.apply_chat_template(\n"
         "        prompt_completion_tools,\n"
         "        tools=self.tools,\n"
         "        return_dict=False,\n"
         "        **self.chat_template_kwargs,\n"
+        "    )\n"
+        "    return pct_ids, self._generate_single_turn(\n"
+        "        prompt_completion_tools\n"
         "    )\n"
     )
 
@@ -335,16 +339,53 @@ def test_the_length_check_of_a_tool_loop_renders_each_rows_options():
         assert tools == ["tool"] and return_dict is False
         return [[len(prompt), enable_thinking] for prompt in conversation]
 
-    user = [[{"role": "user", "content": text}] for text in ("a", "b", "c")]
+    user = [{"role": "user", "content": "Same question"}]
     options = ({"enable_thinking": False}, {}, {"enable_thinking": True})
-    rows = [{"prompt": prompt, **option} for prompt, option in zip(user, options)]
+    rows = [{"prompt": user, **option} for option in options]
     trainer = _trainer(render, rows, tools = ["tool"], chat_template_kwargs = {})
-    scope = {"_unsloth_grpo_chat_template": grpo_chat_template}
+    trainer._generate_single_turn = lambda prompts: grpo_chat_template(trainer, prompts)(
+        conversation = prompts, tools = trainer.tools, return_dict = False
+    )
+    scope = {
+        "_unsloth_grpo_chat_template": grpo_chat_template,
+        "_unsloth_tool_loop_rows": tool_loop_rows,
+    }
     exec(rl_trainer_row_tools_prompts("_tool_call_loop", source), scope)
     turns = [{"role": "assistant", "content": ""}, {"role": "tool", "content": "1"}]
-    # The second row called no tool.
-    unfinished = [user[0] + turns, user[2] + turns]
-    assert scope["_tool_call_loop"](trainer, unfinished) == [[3, False], [3, True]]
+    for called, asked in (([0, 2], [False, True]), ([2], [True]), ([1, 2], [None, True])):
+        want = [[3, option] for option in asked]
+        loop = scope["_tool_call_loop"](trainer, [user + turns for _ in called], called)
+        assert loop == (want, want)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "self.llm.chat(prompts)",
+        "self.vllm_generation.generate(\n            prompts=prompts,\n        )",
+    ],
+)
+def test_a_vllm_chat_call_drops_the_row_settings_with_a_warning(call):
+    from unsloth._row_tools import drop_row_settings, grpo_chat_template
+    from unsloth.models.rl_replacements import rl_trainer_row_tools_prompts
+
+    source = (
+        "def _generate_single_turn(self, prompts):\n"
+        "    if self.use_vllm:\n"
+        f"        return {call}\n"
+    )
+    patched = rl_trainer_row_tools_prompts("_generate_single_turn", source)
+    ids = source.replace("chat(prompts)", "generate(ids)").replace("=prompts", "=prompt_ids")
+    assert rl_trainer_row_tools_prompts("_generate_single_turn", ids) == ids
+
+    scope = {"_unsloth_drop_row_settings": drop_row_settings}
+    exec(patched, scope)
+    rows = [{"prompt": "a", "enable_thinking": False}]
+    engine = types.SimpleNamespace(chat = list, generate = lambda prompts: prompts)
+    trainer = _trainer(None, rows, use_vllm = True, llm = engine, vllm_generation = engine)
+    with pytest.warns(UserWarning, match = "ignores the tools and the chat template options"):
+        assert scope["_generate_single_turn"](trainer, ["a"]) == ["a"]
+    assert grpo_chat_template(trainer, ["a"]) is trainer.processing_class.apply_chat_template
 
 
 def test_an_environment_may_supply_the_prompt():
