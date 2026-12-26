@@ -17687,6 +17687,7 @@ class VideoBackend:
                 [(e[1], e[2]) for e in baked_loras],
                 label = f"{fam.label} denoiser",
                 family = getattr(fam, "name", None),
+                component = denoiser_component,
             )
             video_lora.mark_baked(pipe, tuple(e[:3] for e in baked_loras), lora_specs)
             setattr(

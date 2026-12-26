@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import os
 import types
+from pathlib import Path
 from typing import Any, Optional
 
 # Mirrors diffusers' MINIMAX_H3_MODALITY_NUM.
@@ -14,6 +16,13 @@ ADALN_CURVE_FORM = "curve"
 CURVE_DIM_KEY = "curve_dim"
 CURVE_GRID_KEY = "curve_grid"
 ADALN_OUT_DTYPE_KEY = "adaln_out_dtype"
+
+H3_TIME_EMBED_DIM = 2688
+H3_MODULATION_LORA_ENV = "UNSLOTH_H3_INT8_MODULATION_LORA"
+_TIME_EMBEDDER_FILE = "diffusion_pytorch_model-00001-of-00014.safetensors"
+_TIME_EMBEDDER_LAYERS = ("linear_1.weight", "linear_1.bias", "linear_2.weight", "linear_2.bias")
+# Either released time embedder fits a hosted table to 2e-5, so this cannot tell a wrong ``component``.
+_TIME_BASIS_TOLERANCE = 1e-3
 
 
 def _resolve_torch_dtype(name: Any) -> Any:
@@ -31,6 +40,133 @@ def is_curve_checkpoint(metadata: Any) -> bool:
     if metadata.get(ADALN_FORM_KEY) != ADALN_CURVE_FORM:
         return False
     return bool(metadata.get(CURVE_DIM_KEY)) and bool(metadata.get(CURVE_GRID_KEY))
+
+
+def h3_modulation_lora_enabled() -> bool:
+    return (os.environ.get(H3_MODULATION_LORA_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def h3_curve_table(transformer: Any) -> Any:
+    return getattr(getattr(transformer, "time_embedder", None), "table", None)
+
+
+def _time_basis_path(table_bytes: bytes, component: str) -> Optional[Path]:
+    import hashlib
+
+    try:
+        from utils.paths.storage_roots import cache_root
+    except ImportError:
+        return None
+    name = f"{component}-{hashlib.sha256(table_bytes).hexdigest()}.npy"
+    return cache_root() / "minimax_h3_time_basis" / name
+
+
+def _released_time_embedder(component: str) -> dict:
+    import json
+    import struct
+
+    import torch
+    from huggingface_hub import try_to_load_from_cache
+
+    from hub.utils.gguf_header_delta import hub_range_fetcher
+    from utils.hf_cache_settings import active_hf_hub_cache
+
+    from .diffusion_prequant import _LOCAL_FILES_ONLY
+
+    filename = f"{component}/{_TIME_EMBEDDER_FILE}"
+    names = {name: f"time_embedder.{name}" for name in _TIME_EMBEDDER_LAYERS}
+    for repo_id in ("unsloth/MiniMax-H3", "MiniMaxAI/MiniMax-H3"):
+        cached = try_to_load_from_cache(repo_id, filename, cache_dir = active_hf_hub_cache())
+        if isinstance(cached, str):
+            from safetensors import safe_open
+            with safe_open(cached, framework = "pt", device = "cpu") as f:
+                return {name: f.get_tensor(key).double() for name, key in names.items()}
+    if _LOCAL_FILES_ONLY.get():
+        raise ConnectionError("this load reads local files only")
+    # The mirror is public: a stored token that expired must not refuse it.
+    fetch = hub_range_fetcher("unsloth/MiniMax-H3", filename, False)
+    start = 8 + struct.unpack("<Q", fetch(0, 7))[0]
+    header = json.loads(fetch(8, start - 1))
+    out = {}
+    for name, key in names.items():
+        first, last = header[key]["data_offsets"]
+        raw = bytearray(fetch(start + first, start + last - 1))
+        dtype = getattr(torch, {"F32": "float32", "BF16": "bfloat16"}[header[key]["dtype"]])
+        out[name] = torch.frombuffer(raw, dtype = dtype).reshape(header[key]["shape"]).double()
+    return out
+
+
+def _fit_time_basis(table: Any, embedder: dict) -> tuple:
+    import torch
+    from diffusers.models.embeddings import Timesteps
+
+    silu = torch.nn.functional.silu
+    times = torch.linspace(0, 1, table.shape[0])
+    freqs = Timesteps(256, flip_sin_to_cos = True, downscale_freq_shift = 0)(times).double()
+    hidden = silu(freqs @ embedder["linear_1.weight"].T + embedder["linear_1.bias"])
+    want = silu(hidden @ embedder["linear_2.weight"].T + embedder["linear_2.bias"])
+    rows = torch.cat([table.double(), torch.ones(table.shape[0], 1, dtype = torch.float64)], 1)
+    basis = torch.linalg.lstsq(rows, want).solution
+    return basis.float(), float((rows @ basis - want).norm() / want.norm())
+
+
+def h3_time_basis(table: Any, component: str) -> Any:
+    """Rows X with silu(time embedding) = [table row, 1] @ X, for the released embedder of ``component``."""
+    import numpy as np
+    import torch
+
+    table = table.detach().to("cpu", torch.float32).contiguous()
+    path = _time_basis_path(table.numpy().tobytes(), component)
+    shape = (table.shape[1] + 1, H3_TIME_EMBED_DIM)
+    if path is not None:
+        try:
+            kept = np.load(path, allow_pickle = False)
+            if kept.shape == shape and np.isfinite(kept).all():
+                return torch.from_numpy(kept).float()
+        except (OSError, ValueError, EOFError):
+            pass
+    try:
+        embedder = _released_time_embedder(component)
+    except Exception as exc:
+        raise ValueError(
+            "This LoRA adapts MiniMax-H3's modulation layers, which needs 32 MB of the released model once, and "
+            f"they could not be read ({type(exc).__name__}). Connect to the internet and load again, or load with "
+            "transformer_quant 'none'."
+        ) from exc
+    basis, error = _fit_time_basis(table, embedder)
+    if not error < _TIME_BASIS_TOLERANCE:
+        raise ValueError(
+            "This LoRA adapts MiniMax-H3's modulation layers, and this Unsloth version does not know the pruned "
+            "modulation of the denoiser file. Update Unsloth, or load with transformer_quant 'none'."
+        )
+    _keep_time_basis(path, basis.numpy())
+    return basis
+
+
+def _keep_time_basis(path: Optional[Path], basis: Any) -> None:
+    if path is None:
+        return
+    import secrets
+
+    import numpy as np
+
+    part = path.with_name(f"{path.name}.{secrets.token_hex(4)}.part")
+    try:
+        path.parent.mkdir(parents = True, exist_ok = True)
+        with open(part, "wb") as f:
+            np.save(f, basis)
+        os.replace(part, path)
+    except OSError:
+        part.unlink(missing_ok = True)
+
+
+def fold_modulation_lora(a: Any, basis: Any) -> Any:
+    return a.float() @ basis.t()
 
 
 def _curve_modulation_forward(self: Any, temb: Any) -> tuple:

@@ -68,7 +68,8 @@ _WAN_NONBLOCK_RENAMES |= {
 _H3_FAMILY = "minimax-h3"
 _H3_COMMUNITY_MODULE = re.compile(
     r"^(?:blocks\.\d+\.(?:attn\.(?:qkv_proj|out_proj)|mlp\.(?:fc1|fc2)|adaln_proj\.linear)"
-    r"|token_refiner\.blocks\.\d+\.(?:attn\.(?:qkv_proj|out_proj)|mlp\.(?:fc1|fc2)))$"
+    r"|token_refiner\.blocks\.\d+\.(?:attn\.(?:qkv_proj|out_proj)|mlp\.(?:fc1|fc2))"
+    r"|final_layer\.adaln_proj\.linear)$"
 )
 
 
@@ -245,6 +246,8 @@ def h3_community_key_map(
     per_head_qkv: bool = False,
 ) -> list:
     """qkv splits into to_q / to_k / to_v; gated fc1 [gate; value] becomes ff.net.0.proj [value; gate]."""
+    if module == "final_layer.adaln_proj.linear":
+        return [("norm_out.linear", None)]
     if module.startswith("token_refiner.blocks."):
         name = "token_refiner.refiner_blocks." + module[len("token_refiner.blocks.") :]
     else:
@@ -420,6 +423,13 @@ _H3_CURVE_REPLACED = re.compile(
 )
 
 
+_H3_CURVE_FOLDED = re.compile(
+    r"^(?:(?:transformer_)?blocks\.\d+\.adaln_proj|final_layer\.adaln_proj|norm_out)\.linear$"
+)
+
+_DIFF_SUFFIXES = (".bias.diff", ".diff", ".diff_b")
+
+
 def h3_curve_replaced_target(files: Iterable[str]) -> Optional[str]:
     """Reads safetensors headers only; an unreadable file is left for the load to report."""
     from .diffusion_lora import lora_file_keys
@@ -450,8 +460,21 @@ def _adapted_modules(keys: Iterable[str]) -> Iterable[str]:
 
 
 def _curve_replaced_module(keys: Iterable[str]) -> Optional[str]:
+    """The first layer that needs the released denoiser; None if the hosted int8 one takes the whole LoRA."""
+    from .video_minimax_h3_adaln import h3_modulation_lora_enabled
+
+    keys = list(keys)
     names = (h3_kohya_module(name) or name for name in _adapted_modules(keys))
-    return next((name for name in names if _H3_CURVE_REPLACED.search(name)), None)
+    hits = [name for name in names if _H3_CURVE_REPLACED.search(name)]
+    if not hits:
+        return None
+    cut = ((key, next((s for s in _DIFF_SUFFIXES if key.endswith(s)), None)) for key in keys)
+    whole = (key[: -len(suffix)] for key, suffix in cut if suffix)
+    if not h3_modulation_lora_enabled() or any(
+        _H3_CURVE_REPLACED.search(h3_kohya_module(name) or name) for name in whole
+    ):
+        return hits[0]
+    return next((name for name in hits if not _H3_CURVE_FOLDED.match(name)), None)
 
 
 _LTX2_BLOCK = re.compile(rf"transformer_blocks\.\d+\.(?:{_LTX2_ATTN}|ff|audio_ff)\.")
@@ -1084,8 +1107,10 @@ def _side_branch_deltas(
     import torch
 
     from .diffusion_native_quant import NATIVE_INT8, is_native_linear
+    from .video_minimax_h3_adaln import H3_TIME_EMBED_DIM, h3_curve_table
 
     modules = dict(module.named_modules())
+    curve = family == _H3_FAMILY and h3_curve_table(module) is not None
     deltas = {}
     for m, terms in read_deltas(files, family = family, **read).items():
         layer = modules.get(m)
@@ -1107,7 +1132,8 @@ def _side_branch_deltas(
         native = is_native_linear(layer) and getattr(layer, "scheme", None) == NATIVE_INT8
         if not isinstance(layer, torch.nn.Linear) and not native:
             raise ValueError(f"The {label} layer {m} is a {type(layer).__name__}, not a Linear.")
-        want = (int(layer.out_features), int(layer.in_features))
+        folded = curve and _H3_CURVE_FOLDED.match(m)
+        want = (int(layer.out_features), H3_TIME_EMBED_DIM if folded else int(layer.in_features))
         for a, b, _scale in terms:
             got = (int(b.shape[0]), int(a.shape[1]))
             if got != want or b.shape[1] != a.shape[0]:
@@ -1121,13 +1147,29 @@ def _stacked_b(terms: Iterable[tuple]) -> Any:
 
 
 def _side_branch_factors(
-    module: Any, files: Iterable[tuple[str, float]], *, label: str, family: Optional[str]
+    module: Any,
+    files: Iterable[tuple[str, float]],
+    *,
+    label: str,
+    family: Optional[str],
+    component: str,
 ) -> dict:
     import torch
-    return {
+
+    from .video_minimax_h3_adaln import fold_modulation_lora, h3_curve_table, h3_time_basis
+
+    factors = {
         m: (torch.cat([t[0].float() for t in terms], dim = 0), _stacked_b(terms))
         for m, terms in _side_branch_deltas(module, files, label = label, family = family).items()
     }
+    table = h3_curve_table(module) if family == _H3_FAMILY else None
+    folded = [m for m in factors if table is not None and _H3_CURVE_FOLDED.match(m)]
+    if folded:
+        basis = h3_time_basis(table, component)
+        for m in folded:
+            a, b = factors[m]
+            factors[m] = (fold_modulation_lora(a, basis), b)
+    return factors
 
 
 def attach_side_branch_(
@@ -1137,6 +1179,7 @@ def attach_side_branch_(
     label: str = "denoiser",
     family: Optional[str] = None,
     dtype: Any = None,
+    component: str = "transformer",
 ) -> int:
     """LoRAs attach unmerged, as base(x) + (x @ A.T) @ B.T; the base weights are never rewritten."""
     import torch
@@ -1146,7 +1189,7 @@ def attach_side_branch_(
     from .diffusion_lora_files import _native_layers_as_linears
     from .diffusion_native_quant import is_native_linear
 
-    factors = _side_branch_factors(module, files, label = label, family = family)
+    factors = _side_branch_factors(module, files, label = label, family = family, component = component)
     if not factors:
         return 0
     ranks = {m: int(a.shape[0]) for m, (a, _b) in factors.items()}
@@ -1183,6 +1226,10 @@ def attach_side_branch_(
                 raise ValueError(
                     f"{m}: side-branch scaling is {layer.scaling[SIDE_BRANCH_ADAPTER]}, expected 1"
                 )
+            if int(a.shape[1]) == int(base.in_features) + 1:
+                # A folded modulation layer: the last column is A's bias, which B scales with the rest.
+                a, bias = a[:, :-1], a[:, -1]
+                la.bias = torch.nn.Parameter(bias.to(target).contiguous(), requires_grad = False)
             la.weight = torch.nn.Parameter(a.to(target).contiguous(), requires_grad = False)
             lb.weight = torch.nn.Parameter(b.to(target).contiguous(), requires_grad = False)
     # Must run before any trace, which cannot import PEFT.
