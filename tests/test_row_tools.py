@@ -38,7 +38,14 @@ def _run(out, route):
     return json.loads((out / "prompts.json").read_text(encoding = "utf-8"))
 
 
-@pytest.fixture(scope = "module", params = ["gpu", "cpu"])
+# A route takes a minute or more, so one worker runs it for all its tests.
+GPU, CPU = (
+    pytest.param(route, marks = pytest.mark.xdist_group(f"row_tools_{route}"))
+    for route in ("gpu", "cpu")
+)
+
+
+@pytest.fixture(scope = "module", params = [GPU, CPU])
 def prompts(request, tmp_path_factory):
     return _run(tmp_path_factory.mktemp("row_tools"), request.param)
 
@@ -52,7 +59,7 @@ def test_each_row_is_rendered_with_its_own_tools(prompts, kind):
         assert "# Tools" not in prompts[f"{kind}/none"][name]
 
 
-@pytest.mark.parametrize("prompts", ["gpu"], indirect = True)
+@pytest.mark.parametrize("prompts", [GPU], indirect = True)
 @pytest.mark.parametrize("form", ["list", "json", "none"])
 @pytest.mark.parametrize("kind", ["grpo", "rloo"])
 def test_rollout_prompts_show_each_rows_tools(prompts, kind, form):
@@ -62,7 +69,7 @@ def test_rollout_prompts_show_each_rows_tools(prompts, kind, form):
         assert sum(f'"name": "{name}"' in text for name in NAMES) == (form != "none")
 
 
-@pytest.mark.parametrize("prompts", ["gpu"], indirect = True)
+@pytest.mark.parametrize("prompts", [GPU], indirect = True)
 @pytest.mark.parametrize("kind", ["grpo", "rloo", "online"])
 def test_rollout_prompts_follow_each_rows_template_options(prompts, kind):
     seen = [text[text.index("<user>") :] for text in prompts[f"{kind}/options"]]

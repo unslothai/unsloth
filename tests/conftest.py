@@ -55,6 +55,8 @@ import warnings
 
 import pytest
 
+# Every model load would ask Hugging Face for four repos; past 500 requests in 5 minutes all tests wait.
+os.environ.setdefault("UNSLOTH_DISABLE_STATISTICS", "1")
 os.environ.setdefault("UNSLOTH_NVIDIA_LIBRARY_PROBE", "0")
 os.environ.setdefault("UNSLOTH_VULKAN_DEVICE_PROBE", "0")
 os.environ.setdefault("RAG_VEC_ANN_AUTO_INSTALL", "0")
