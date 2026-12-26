@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MOSS-Image speed-layer fusions (diffusion_moss_fused): one q/k/v GEMM, the int8 runner hook and the fused q/k
-RMSNorm + RoPE kernel. The block reads them only inside a compiled forward, so the tests force that branch."""
+"""The block reads these fusions only in a compiled forward, so tests force that branch."""
 
 from __future__ import annotations
 
@@ -78,7 +77,6 @@ def test_fused_qkv_matches_the_three_projections(mods):
             out = transformer(x, t, e, return_dict = False)[0]
         eager = transformer(x, t, e, return_dict = False)[0]
     assert torch.equal(out, ref) and torch.equal(eager, ref)
-    # the parts are views of the fused weight: no second copy
     block = fused._blocks(transformer)[0]
     linear = block.__dict__[moss.FUSED_QKV_ATTR][0]
     assert (
@@ -164,7 +162,7 @@ def test_bf16_keeps_three_gemms_and_rope_is_opt_in(mods, monkeypatch):
     transformer = _tiny(torch, moss)
     from core.inference import diffusion_int8_fused as i8
 
-    # resident on a (pretend) CUDA device with plain bf16 weights: no runner, so no fused q/k/v and no RoPE kernel
+    # With plain bf16 weights there is no runner, so no fused q/k/v and no RoPE kernel.
     monkeypatch.setattr(i8, "resident_cuda_device", lambda m: torch.device("cuda", 0))
     monkeypatch.setattr(fused, "qk_rope_device_ok", lambda index: True)
     monkeypatch.setattr(fused, "qk_rope_op", lambda: object())
@@ -179,7 +177,7 @@ def test_bf16_keeps_three_gemms_and_rope_is_opt_in(mods, monkeypatch):
     monkeypatch.setenv(fused.MOSS_QK_ROPE_ENV, "1")
     assert (
         fused.install_modules(transformer)["qk_rope"] == 0
-    )  # fp32 tiny norms: not the bf16 kernel's input
+    )  # fp32 norms are not the bf16 kernel's input.
     for block in fused._blocks(transformer):
         for n in (block.q_norm, block.k_norm):
             n.weight.data = n.weight.data.bfloat16()
@@ -199,7 +197,6 @@ def test_qk_rope_kernel_is_the_eager_ops(mods):
     if fused.qk_rope_op() is None:
         pytest.skip("no Triton")
     assert fused.qk_rope_device_ok(torch.cuda.current_device())
-    # block level: the fused path through a real (tiny, bf16) transformer equals the stock eager block
     transformer = _tiny(torch, moss).to("cuda", torch.bfloat16)
     x, t, e = (v.to("cuda") for v in _inputs(torch))
     with torch.no_grad():

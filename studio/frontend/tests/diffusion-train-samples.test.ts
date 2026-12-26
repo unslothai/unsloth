@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Sample images during training: the prompt parser matches the backend's limits, rounds group by
-// step in order, and the panel only offers (and only sends) sampling for a family that renders it.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 

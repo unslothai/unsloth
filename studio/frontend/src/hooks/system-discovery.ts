@@ -4,7 +4,6 @@
 /** Render a verdict only from "ready". */
 export type SystemInfoStatus = "pending" | "ready" | "unavailable";
 
-/** A reading on screen stays; only a placeholder moves off "pending". */
 export function settledFailureStatus(
   previous: SystemInfoStatus,
 ): SystemInfoStatus {

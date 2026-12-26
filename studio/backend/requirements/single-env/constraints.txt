@@ -10,7 +10,7 @@ tokenizers>=0.22.0,<=0.23.0
 trl==0.23.1
 huggingface-hub>=1.32.0,<2.0; python_version >= "3.10"
 huggingface-hub==0.36.2; python_version < "3.10"
-hf-xet>=1.5.2,<2.0; python_version >= "3.10" and (platform_machine == "x86_64" or platform_machine == "amd64" or platform_machine == "AMD64" or platform_machine == "arm64" or platform_machine == "aarch64" or platform_machine == "ARM64")
+hf-xet>=1.5.2,<2.0; python_version >= "3.10" and (platform_machine == "x86_64" or platform_machine == "amd64" or platform_machine == "AMD64" or platform_machine == "arm64" or platform_machine == "aarch64" or platform_machine == "ARM64") and (sys_platform != "win32" or python_version < "3.12")
 
 # Unsloth stack
 datasets==4.3.0
@@ -19,10 +19,15 @@ datasets==4.3.0
 pyarrow==23.0.1; sys_platform != "win32" or platform_machine != "ARM64"
 pyarrow>=21.0.0; sys_platform == "win32" and platform_machine == "ARM64"
 
+# data-designer-engine's cap: Data Recipes is added to a running Studio, which must not lose the fsspec it has loaded.
+fsspec<2026
+
 # FastMCP compat
 fastmcp>=4.1.5,<5
-mcp>=2.3,<3
-websockets>=15.0.1
+mcp>=2.3,<3; sys_platform != "win32"
+# Windows has no pywin32, see overrides-win32.txt. Before raising this: tests/studio/install/test_mcp_without_pywin32.py.
+mcp>=2.3,<=2.4.1; sys_platform == "win32"
+websockets>=15.0.1; sys_platform != "win32" or python_version < "3.12"
 
 # Cap anyio <4.14: 4.14's new asyncio per-task cancel scope (TaskHandle/_run_coro)
 # gets exited in the wrong task on Python 3.13 under starlette's collapsing task
@@ -62,10 +67,48 @@ av>=17.0.0; sys_platform == "win32" and platform_machine == "ARM64"
 # cryptography ships an x86_64-capable macOS wheel again.
 cryptography<49; sys_platform == "darwin" and platform_machine == "x86_64"
 
-# 46.0.3 is the newest cryptography with a win_arm64 wheel; raise the cap when upstream resumes.
-cryptography<=46.0.3; sys_platform == "win32" and platform_machine == "ARM64"
 
 # caio (fastmcp > py-key-value-aio > aiofile) 1.0.0 dropped the pure Python wheel: native ARM64 Python on Windows and
 # Intel Macs have none and compile the sdist. Its new Windows library is one that Smart App Control refuses.
 # Python 3.10 stays on caio 0.9 by itself, and naming caio there makes uv fail on an old aiofile sdist.
 caio<1; python_version >= "3.11" and (sys_platform == "win32" or (sys_platform == "darwin" and platform_machine == "x86_64"))
+
+# Windows: Smart App Control refuses native files it does not know yet, so a package released today can stop a feature.
+# These are the versions a strict Windows 11 accepted (x64 and ARM64). Ask a new version there before raising a row;
+# raise them with every release, since fixed versions get no security updates by themselves.
+aiohttp==3.14.5; sys_platform == "win32" and python_version >= "3.12"
+backports-zstd==1.9.0; sys_platform == "win32" and python_version >= "3.12" and python_version < "3.14"
+brotli==1.2.1; sys_platform == "win32" and python_version >= "3.12"
+cffi==2.1.1; sys_platform == "win32" and python_version >= "3.12"
+charset-normalizer==3.5.3; sys_platform == "win32" and python_version >= "3.12"
+contourpy==1.4.0; sys_platform == "win32" and python_version >= "3.12"
+cryptography==51.0.1; sys_platform == "win32" and python_version >= "3.12"
+duckdb==1.5.6; sys_platform == "win32" and python_version >= "3.12"
+fonttools==4.69.1; sys_platform == "win32" and python_version >= "3.12"
+frozenlist==1.8.0; sys_platform == "win32" and python_version >= "3.12"
+hf-xet==1.8.2; sys_platform == "win32" and python_version >= "3.12"
+jiter==0.21.0; sys_platform == "win32" and python_version >= "3.12"
+kiwisolver==1.5.1; sys_platform == "win32" and python_version >= "3.12"
+lxml==6.2.1; sys_platform == "win32" and python_version >= "3.12"
+markupsafe>=3.0.3,<=3.0.4; sys_platform == "win32" and python_version >= "3.12"
+multidict==7.3.0; sys_platform == "win32" and python_version >= "3.12"
+numpy==2.5.5; sys_platform == "win32" and python_version >= "3.12"
+numpy<2.6; sys_platform != "win32"  # Numba, which Studio installs on demand, needs it
+pillow==13.0.0; sys_platform == "win32" and python_version >= "3.12"
+propcache==0.5.4; sys_platform == "win32" and python_version >= "3.12"
+protobuf==7.37.1; sys_platform == "win32" and python_version >= "3.12"
+psutil==7.2.2; sys_platform == "win32" and python_version >= "3.12"
+pywin32==312; sys_platform == "win32" and python_version >= "3.12"
+# A range, no exact version: `unsloth.exe` up to 2026.8.22 has PyYAML's library loaded during its update. Windows deletes
+# a loaded library only while uv's cache holds a second hard link to it: not with Studio on another drive than the cache,
+# and not after `uv cache clean` (tests/studio/install/test_smart_app_control_pins.py). The same for pydantic in studio.txt.
+pyyaml>=6.0.3,<=6.0.5; sys_platform == "win32" and python_version >= "3.12"
+regex==2026.12.23; sys_platform == "win32" and python_version >= "3.12"
+rpds-py==2026.12.2; sys_platform == "win32" and python_version >= "3.12"
+safetensors==0.8.0; sys_platform == "win32" and python_version >= "3.12"
+sentencepiece==0.2.3; sys_platform == "win32" and python_version >= "3.12"
+watchfiles==1.3.0; sys_platform == "win32" and python_version >= "3.12"
+wcwidth==0.9.6; sys_platform == "win32" and python_version >= "3.12"
+websockets==17.4; sys_platform == "win32" and python_version >= "3.12"
+xxhash==4.1.0; sys_platform == "win32" and python_version >= "3.12"
+yarl==1.25.1; sys_platform == "win32" and python_version >= "3.12"

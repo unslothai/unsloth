@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Traced LoRA backward and forward without copies: the accumulating addmm_ runs in place under
-torch.compile (unsloth::addmm_), and the SwiGLU backward is plain torch math there, so Inductor
-neither copies the accumulator nor the saved activations. Both must match eager."""
-
 import pytest
 import torch
 
@@ -52,7 +48,7 @@ def test_traced_addmm_is_the_in_place_op_and_matches_eager():
 
 
 def test_addmm_keeps_autograd_with_grad_enabled():
-    # The custom op has no derivative; with grad enabled the plain addmm_ must be used.
+    # The custom op has no derivative.
     torch._dynamo.reset()
     X, W, A, B = _inputs(1)
     W.requires_grad_(True)
@@ -61,7 +57,7 @@ def test_addmm_keeps_autograd_with_grad_enabled():
     assert W.grad is not None and torch.isfinite(W.grad).all()
 
 
-# bf16 only where Unsloth trains in it (compute capability 8+); T4 trains in fp16.
+# bf16 needs compute capability 8+; T4 trains in fp16.
 DTYPES = [torch.float16] + ([torch.bfloat16] if torch.cuda.get_device_capability()[0] >= 8 else [])
 
 
@@ -78,6 +74,6 @@ def test_traced_swiglu_backward_matches_the_kernel(dtype):
     ref = swiglu_DWf_DW_dfg_kernel(DW.clone(), e.clone(), gate.clone())
     traced = torch.compile(swiglu_DWf_DW_dfg_kernel, fullgraph = True)(DW, e, gate)
     for name, a, b in zip(("h", "df", "de"), traced, ref):
-        # Inductor keeps the intermediate products in fp32 where the kernel rounds them to dtype.
+        # Inductor keeps intermediates in fp32.
         err = ((a.float() - b.float()).abs().max() / b.float().abs().max()).item()
         assert err < 1e-2, (name, err)

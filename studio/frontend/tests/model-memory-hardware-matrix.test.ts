@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The budget means different things per host; only discrete GPUs are a true VRAM ceiling.
+// Only discrete GPUs are a true VRAM ceiling.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -94,7 +94,7 @@ test("a shared-memory iGPU never draws, however roomy the pool looks", () => {
   const host = HOSTS.find((h) => h.label.includes("Vulkan"));
   assert.ok(host);
   assert.equal(budgetIsDedicatedVram(host), false);
-  // Shared iGPU memory is free RAM at probe time and shrinks as the desktop is used.
+  // Shared iGPU memory is free RAM at probe time and shrinks with desktop use.
   assert.equal(aggregateGpuMemoryTotalGb(host.devices), 12);
 });
 
@@ -118,7 +118,7 @@ test("multi-GPU reports the sum, which only a tensor-split load may use", () => 
   const host = HOSTS.find((h) => h.label === "NVIDIA 2x24 GB");
   assert.ok(host);
   assert.equal(aggregateGpuMemoryTotalGb(host.devices), 48);
-  // A pin must suppress the bar, not rescale it: the model fits neither card alone.
+  // A pin must suppress the bar, not rescale it.
   const summed = computeModelMemory({ weightsBytes: 30 * GB, gpuGb: 48 });
   const oneCard = computeModelMemory({ weightsBytes: 30 * GB, gpuGb: 24 });
   assert.equal(summed.status, "fits");
@@ -137,7 +137,7 @@ test("a shared pool is counted once, not summed with the dedicated cards", () =>
 });
 
 test("the budget follows the loader's fraction, not a hardcoded one", () => {
-  // 24 GiB card: 21.6 usable at 0.90, 23.28 at 0.97; a 22 GiB model sits between.
+  // 24 GiB card: 21.6 usable at 0.90, 23.28 at 0.97; 22 GiB sits between.
   const at90 = computeModelMemory({
     weightsBytes: 22 * GB,
     gpuGb: 24,
