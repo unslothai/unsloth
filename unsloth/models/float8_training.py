@@ -3546,6 +3546,8 @@ def _enable_fp8_lora(
             "Unsloth: no GPU memory left to turn this model's FP8 layers into int8, so they train in FP8."
         )
         _record_engagement(model, recipe, 0, detail = {"skipped": "GPU memory"})
+        if _model_attr(model, "_unsloth_int8_lora_auto", bool) is not True:
+            _require_engagement(recipe, 0, "no GPU memory left for the conversion")
         return []
     uses = {}
     for _, p in model.named_parameters(remove_duplicate = False):

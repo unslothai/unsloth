@@ -79,6 +79,20 @@ def test_fp8_layers_stay_fp8_without_room_for_the_largest(monkeypatch, capsys):
     assert capsys.readouterr().out.count("so they train in FP8") == 1
 
 
+@pytest.mark.parametrize("auto", [True, False])
+def test_strict_engage_refuses_the_fp8_fallback_of_a_requested_base(monkeypatch, auto):
+    model = torch.nn.Sequential(torch.nn.Linear(256, 256))
+    model._unsloth_int8_lora_auto = auto
+    monkeypatch.setenv("UNSLOTH_STRICT_ENGAGE", "1")
+    monkeypatch.setattr(f8t, "_int8_fp8_bases", lambda *a: {id(model[0]): torch.bfloat16})
+    monkeypatch.setattr(f8t, "_cuda_free_bytes", lambda device: 0)
+    if auto:
+        assert f8t.enable_fp8_lora(model, f8t.INT8_LORA_RECIPE, allow_cpu = True) == []
+        return
+    with pytest.raises(RuntimeError, match = "no GPU memory left"):
+        f8t.enable_fp8_lora(model, f8t.INT8_LORA_RECIPE, allow_cpu = True)
+
+
 @pytest.mark.parametrize("short", [True, False])
 def test_the_last_free_memory_is_left_for_the_answer(monkeypatch, capsys, short):
     monkeypatch.setattr(FL, "_OFFLOAD_CPU_WEIGHTS", True)
