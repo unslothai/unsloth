@@ -123,7 +123,6 @@ def _table(value):
 
 
 def test_a_table_in_use_survives_a_second_offload_of_that_name(tmp_path):
-    """Another rank, or another run in this folder, writes the same model's table while the first is mapped."""
     offload = _offload_to_disk()
     first = offload(_table(1), _model("org/model"), "input_embeddings", str(tmp_path))
     second = offload(_table(2), _model("org/model"), "input_embeddings", str(tmp_path))
@@ -156,7 +155,7 @@ def test_another_rank_may_write_between_save_and_load(tmp_path, monkeypatch):
 
     def save_then_other_rank_starts(*args, **kwargs):
         save(*args, **kwargs)
-        target.write_bytes(b"PK")  # torch.save of the other rank has only begun
+        target.write_bytes(b"PK")
 
     monkeypatch.setattr(torch, "save", save_then_other_rank_starts)
     table = _offload_to_disk()(_table(3), _model("org/model"), "input_embeddings", str(tmp_path))

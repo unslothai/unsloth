@@ -6628,9 +6628,7 @@ def _offload_location(temporary_location, name_or_path):
 
 
 def map_through_disk(W, filename):
-    """`W` written to disk and mapped into host RAM, and its file. The ranks of a launch, and other runs in the folder,
-    use the same names while the weights stay mapped, so every call writes a file of its own next to `filename`.
-    A mapped file needs no name: it is deleted here. Windows refuses that, and a later call deletes it."""
+    """Map `W` through a unique file beside `filename` (ranks and runs share its name); Windows keeps it until a sweep."""
     folder, name = os.path.split(filename)
     for old in os.listdir(folder or "."):
         if old.startswith(name + "."):

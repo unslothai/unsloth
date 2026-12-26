@@ -148,7 +148,6 @@ def test_merge_needs_cache_purge(monkeypatch):
 
 
 def test_a_merge_leaves_the_files_of_other_runs_alone(nf4_lora, tmp_path):
-    """The merge parks layers under fixed names: another run may use the same folder at the same time."""
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     (scratch / "model.layers.0.self_attn.q_proj.weight.pt").write_bytes(b"another run")

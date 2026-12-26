@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""modules_to_save = ["embed_tokens"] keeps the frozen original table in host RAM, in front of all other weights: a
-pipeline stage must still find its GPU. The GPU weights are fake tensors, the table is offloaded by the real code."""
-
 from types import SimpleNamespace
 
 import pytest

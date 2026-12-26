@@ -4006,9 +4006,7 @@ def _sync_trainable(
 
 
 def _stage_device(module):
-    """The device `module` computes on; the CPU for a stage without weights of its own."""
     from ._compute_device import compute_device
-
     device = compute_device(module)
     return torch.device("cpu") if device is None or device.type == "meta" else device
 
