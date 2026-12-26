@@ -7,9 +7,12 @@ import types
 
 import pytest
 import torch
-import unsloth  # noqa: F401
-from unsloth.kernels import bnb_override as BNB
-from unsloth.kernels import fp8_lora, int8_lora
+
+pytest.importorskip("triton")
+
+import unsloth  # noqa: E402, F401
+from unsloth.kernels import bnb_override as BNB  # noqa: E402
+from unsloth.kernels import fp8_lora, int8_lora  # noqa: E402
 
 BF16 = torch.bfloat16
 K, N, M = 128, 192, 2048
