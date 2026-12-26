@@ -1052,8 +1052,9 @@ const CODE_OR_SOURCE_RE = /`[^`]+`|https?:\/\/|\[(?:Document|MCP): /i;
 /** `\text{…}` and the like, whose words may hold any of those. */
 const TEX_COMMAND_RE = /\\[a-z]+\s*\{[^{}]*\}/gi;
 
-/** words after the amount, as in "$5 _per request_"; in TeX a command, a sign or one letter follows there. */
-const PRICE_PROSE_RE = /^\d[\d,.]*[KMBkmb]?[,;:)]*\s+[([*_"'\u2018\u201c]*\p{L}{2}/u;
+/** words after the amount, as in "$5 _per request_"; `AB_1` and the like are variables. */
+const PRICE_PROSE_RE = /^\d[\d,.]*[KMBkmb]?[,;:)]*\s+[([*_"'\u2018\u201c]*(?:\p{L}\p{Ll}{2}|\p{Ll}{2}\s)/u;
+const TEX_ONLY_RE = /[\\^]/;
 
 /** math operators excluding `^` and `_`, which LATEX_CHAR_RE checks first. */
 const MATH_OP_RE = /[=+\-<>/*]/;
@@ -1076,7 +1077,7 @@ const SIMPLE_MATH_RE =
  */
 function looksLikeMathBody(body: string): boolean {
   if (CODE_OR_SOURCE_RE.test(body.replace(TEX_COMMAND_RE, ""))) return false;
-  if (LATEX_CHAR_RE.test(body)) return !PRICE_PROSE_RE.test(body);
+  if (LATEX_CHAR_RE.test(body)) return TEX_ONLY_RE.test(body) || !PRICE_PROSE_RE.test(body);
   const trimmed = body.trim().replace(TRAIL_PUNCT_RE, "");
   if (!trimmed) return false;
   if (CURRENCY_BODY_RE.test(trimmed)) return false;
