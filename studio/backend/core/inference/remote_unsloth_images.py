@@ -78,7 +78,7 @@ def _model_label(name: Optional[str]) -> str:
 
 
 def describe_model(status: Mapping[str, Any], steps: int, guidance: float) -> dict[str, Any]:
-    from core.inference.diffusion_conditioning import omitted_txt2img_size
+    from core.inference.diffusion_conditioning import default_txt2img_size
     from core.inference.model_ids import display_model_name
     from hub.utils.gguf import extract_quant_token
 
@@ -86,7 +86,7 @@ def describe_model(status: Mapping[str, Any], steps: int, guidance: float) -> di
     label = _model_label(display_model_name(name))
     filename = status.get("gguf_filename") if status.get("model_kind") == "gguf" else None
     quant = status.get("gguf_variant") or (extract_quant_token(filename) if filename else None)
-    width, height = omitted_txt2img_size(status.get("family")) or (1024, 1024)
+    width, height = default_txt2img_size(status) or (1024, 1024)
     return {
         "id": model_id(status),
         "label": f"{label} {quant}" if quant else label,
