@@ -69,6 +69,9 @@ NUCLEUS = "LLAMA_DEV_TOPK_NUCLEUS"
 ROUTE4 = "GGML_CPU_Q4K_ROUTE4"
 TAIL = "LLAMA_SERVER_LM_TAIL_MERGE"
 ALLOC_PLANS = "GGML_ALLOC_PLANS"
+CHAIN = "LLAMA_MOE_PROMPT_CHAIN"
+EXPERTS_AT = "LLAMA_MOE_EXPERTS_AT"
+GRAPH_RESERVE = "GGML_CUDA_GRAPH_RESERVE_MIB"
 KV_LEND = "LLAMA_KV_LEND"
 KV_LEND_CARRY = "LLAMA_KV_LEND_CARRY"
 LOGITS_PRESERVE = "LLAMA_SHARED_LOGITS_PRESERVE"
@@ -246,6 +249,17 @@ def test_route4_reaches_gemma_q4k_experts_on_the_cpu_only(plans):
         assert _env(plans[key], ROUTE4) == "1", key
     for key in ("g12", "g24", "g16_rocm", "q4", "ink_cpu", "ink12_ot", "g12_stock"):
         assert _env(plans[key], ROUTE4) is None, key
+
+
+def test_prompt_switches_reach_measured_launches_that_keep_256_mib_free(plans):
+    assert H.flag(plans["q4"]["argv"], "--ubatch-size") == "2048"
+    assert H.flag(plans["q4"]["argv"], "--load-mode") == "none"
+    for key in CELLS:
+        floor, graphs = (int(_env(plans[key], name) or 0) for name in (FREE_FLOOR, GRAPH_RESERVE))
+        roomy = floor >= 288 and graphs >= 224
+        measured = key == "q4" or (key in ("q4_16", "q4_16_nomark") and roomy)
+        want = "1" if measured else None
+        assert _env(plans[key], CHAIN) == _env(plans[key], EXPERTS_AT) == want, key
 
 
 def test_nemochonk_spilled_launch_gets_pair_pack_and_mix(plans):

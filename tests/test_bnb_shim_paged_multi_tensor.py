@@ -109,6 +109,7 @@ assert not O._paged_fits(new(), [big], 0, cuda0)      # cannot tell: bitsandbyte
 # concurrent managed access (0 on native Windows and WSL2): queried once per device, platform check without it
 import platform
 real_uname, real_platform = platform.uname, sys.platform
+sys.platform = "linux"
 platform.uname = lambda: types.SimpleNamespace(release = "5.15.167.4-microsoft-standard-WSL2")
 assert O._wsl_or_windows()
 platform.uname = lambda: types.SimpleNamespace(release = "6.8.0-1020-aws")
