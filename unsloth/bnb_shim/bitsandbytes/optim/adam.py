@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""bitsandbytes Adam (plain, 8-bit, 32-bit, paged) for Unsloth's bitsandbytes stand-in, with
-bitsandbytes' constructor signatures and defaults; AdamW lives in adamw.py. All are
-Optimizer2State("adam"). Paged variants keep their state in ordinary device memory here (see
-optimizer.py)."""
+"""Paged variants keep their state in ordinary device memory here."""
 
 from .optimizer import Optimizer2State
 
@@ -25,7 +22,6 @@ def _no_amsgrad(name, amsgrad):
 
 def _fixed_bits(name, optim_bits):
     if optim_bits != 32:
-        # bitsandbytes: the default 32 is accepted for signature compatibility, nothing else.
         raise ValueError(f"{name} only supports optim_bits=32 (default value for compatibility)")
 
 

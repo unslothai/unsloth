@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Offload layers default to Auto and are always off for a full finetune; the VRAM budget is sent
-// only with "auto", per card on multi-GPU runs.
+// The VRAM budget is sent only with "auto", per card on multi-GPU runs.
 
 import assert from "node:assert/strict";
 import test from "node:test";

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.2 klein "Only masked" inpaint: the render is scaled into the crop box, not centre cropped. CPU only."""
-
 from __future__ import annotations
 
 import types
@@ -61,7 +59,6 @@ def test_only_masked_paste_is_scaled_into_the_crop_box(size, box, patch):
     assert np.array_equal(out, expected)
     keep = np.asarray(mask) == 0
     assert np.array_equal(out[keep], np.asarray(init)[keep])
-    # Inside the box: the whole render resized, not a magnified centre of it.
     x, y, x2, y2 = box
     scaled = np.asarray(render.resize((x2 - x, y2 - y), PIL_Image.LANCZOS))
     assert np.array_equal(out[y:y2, x:x2], scaled)
@@ -103,7 +100,7 @@ def test_fix_is_idempotent_and_skips_processors_that_do_not_need_it():
 
 
 def test_tiny_klein_inpaint_pipeline_pastes_scaled_render():
-    """End to end through a tiny Flux2KleinInpaintPipeline, as in diffusers #15186's test."""
+    """As in diffusers #15186's test."""
     import torch
     from unittest import mock
 
@@ -154,7 +151,7 @@ def test_tiny_klein_inpaint_pipeline_pastes_scaled_render():
     )
     pipe.set_progress_bar_config(disable = True)
 
-    # Non-square canvas; the mask box is off centre so a wrong scale also shows as a shift.
+    # The mask box is off centre so a wrong scale also shows as a shift.
     w, h = 48, 32
     image = _noise(w, h, seed = 0)
     mask = np.zeros((h, w), dtype = np.uint8)

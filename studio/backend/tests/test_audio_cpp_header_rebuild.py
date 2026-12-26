@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""audio.cpp loads rebuild a republished GGUF from the cached older copy when only its header changed."""
-
 from __future__ import annotations
 
 import hashlib
@@ -41,7 +39,6 @@ EXTRA = "codec.bin"
 
 @pytest.fixture
 def hub(tmp_path, monkeypatch):
-    """A fake Hub: HEAD answers for COMMIT_NEW, Range reads serve ``hub.data``, downloads are recorded."""
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.setattr("utils.hf_cache_settings.active_hf_hub_cache", lambda: tmp_path)
     state = SimpleNamespace(data = NEW, heads = [], downloads = [], extra_blob = None)
@@ -65,7 +62,7 @@ def hub(tmp_path, monkeypatch):
         state.downloads.append(filename)
         repo_dir = Path(cache_dir) / ("models--" + repo_id.replace("/", "--"))
         snap = repo_dir / "snapshots" / (repo_dir / "refs" / "main").read_text()
-        if filename == EXTRA and state.extra_blob:  # an unchanged blob: link only
+        if filename == EXTRA and state.extra_blob:
             os.symlink(os.path.join("..", "..", "blobs", state.extra_blob), snap / filename)
 
     monkeypatch.setattr("huggingface_hub.get_hf_file_metadata", head)

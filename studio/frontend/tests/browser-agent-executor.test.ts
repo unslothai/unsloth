@@ -16,7 +16,6 @@ const globals = globalThis as Record<string, unknown>;
 
 type Posted = { result: { ok: boolean; url?: string; text?: string; error?: string } };
 
-/** Runs one navigate with the page answering `status` through `onStatus`; returns the posted result. */
 async function navigate(id: string, url: string, onStatus: (tabId: string, call: number) => number) {
   const posted: Posted[] = [];
   globals.__authFetch = async (_url: string, init: { body: string }) => {
@@ -41,7 +40,7 @@ async function navigate(id: string, url: string, onStatus: (tabId: string, call:
 }
 
 test("a router that rewrites the address while a new page fills in is read at its new address", async () => {
-  // The list's request is still open; the router moves the address on, then the list arrives.
+  // The list's request is open; the router moves the address, then the list arrives.
   const { result, calls } = await navigate("a1", "https://example.com/models", (tabId, call) => {
     if (call === 2) useBrowserStore.getState().updateTab(tabId, { displayUrl: "https://example.com/models?search=qwen" });
     return call < 3 ? 1 : 0;
@@ -64,7 +63,6 @@ test("a page that navigates away while it fills in is not read as the new page",
   assert.equal(result.text, undefined);
 });
 
-/** Runs one navigate whose page read calls `onRead`; returns the posted result and the read count. */
 async function navigateReading(id: string, url: string, onRead: (tabId: string, read: number) => void) {
   const posted: Posted[] = [];
   globals.__authFetch = async (_url: string, init: { body: string }) => {

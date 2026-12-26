@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The three smoke workflows must share one script: a drifted copy went unnoticed for months."""
-
 import importlib.util
 import sys
 from pathlib import Path
@@ -24,7 +22,6 @@ def _workflow(name: str) -> str:
 
 @pytest.fixture(scope = "module")
 def script():
-    """Script reads no environment and imports no SDK at module level, so it can be imported."""
     assert SCRIPT.is_file(), f"{SCRIPT} is gone; the three legs have nothing to share"
     spec = importlib.util.spec_from_file_location("multi_turn_chat", SCRIPT)
     module = importlib.util.module_from_spec(spec)
@@ -42,7 +39,6 @@ def test_every_leg_runs_the_shared_script():
 
 
 def test_no_leg_has_grown_its_own_copy_back():
-    """Reverting one leg to an inline block is the regression, and it looks additive."""
     offenders = [name for name in LEGS if "def run_anthropic" in _workflow(name)]
     assert not offenders, (
         f"{offenders} carry an inline copy of the multi-turn check again. Change "
@@ -51,7 +47,6 @@ def test_no_leg_has_grown_its_own_copy_back():
 
 
 def test_a_divergent_second_run_is_a_failure_not_a_warning(script):
-    """A divergent second run must raise, not warn; checked by behaviour so the check may be rewritten."""
     clean = ["1 is 2", "you asked about 2", "paris", "paris"]
     script.check("ok", clean, list(clean))
 
@@ -60,13 +55,11 @@ def test_a_divergent_second_run_is_a_failure_not_a_warning(script):
 
 
 def test_trailing_whitespace_alone_is_still_tolerated(script):
-    """Comparison ignores trailing whitespace because llama-server varies a final newline between runs."""
     clean = ["1 is 2", "you asked about 2", "paris", "paris"]
     script.check("whitespace", clean, [t + "\n" for t in clean])
 
 
 def test_an_empty_reply_is_a_failure_in_either_run(script):
-    """Both runs must be checked for empty turns, since a stripped compare equates empty with newline."""
     clean = ["1 is 2", "you asked about 2", "paris", "paris"]
     with pytest.raises(AssertionError, match = "empty turn"):
         script.check("first", ["", "b", "paris", "paris"], ["", "b", "paris", "paris"])
@@ -79,7 +72,6 @@ def test_an_empty_reply_is_a_failure_in_either_run(script):
 
 
 def test_history_grounding_is_still_checked(script):
-    """Two of four turns need earlier ones, so those checks fail when history is dropped."""
     good2 = "you asked about 2"
     with pytest.raises(AssertionError, match = "history reached the model"):
         script.check("nohistory", ["1 is 2", good2, "c", "d"], ["1 is 2", good2, "c", "d"])
@@ -91,7 +83,7 @@ def test_history_grounding_is_still_checked(script):
 
 
 def test_grounding_is_asserted_on_a_turn_a_270m_model_can_carry(script):
-    """Grounding goes on the last turn: a 270M model's turn 2 may not restate the earlier answer."""
+    """Grounding is on the last turn: a 270M model's turn 2 may not restate the earlier answer."""
     macos = ["58 + 27 = 95", "You haven't provided the previous question.", "paris", "paris"]
     script.check("macos", macos, list(macos))
 
@@ -101,14 +93,12 @@ def test_grounding_is_asserted_on_a_turn_a_270m_model_can_carry(script):
 
 
 def test_turn_1_must_still_answer_with_a_number(script):
-    """Turn 1 makes it multi-turn; a server unable to do arithmetic is not exercising history."""
     broken = ["I cannot do arithmetic.", "b", "paris", "paris"]
     with pytest.raises(AssertionError, match = "should contain a number"):
         script.check("nonumber", broken, list(broken))
 
 
 def test_the_script_needs_no_environment_to_import(script):
-    """Nothing at import time may read env or import the SDKs, or tests cannot reach the checking half."""
     source = SCRIPT.read_text(encoding = "utf-8")
     head = source.split("def _server", 1)[0]
     for forbidden in ("os.environ[", "from openai", "from anthropic"):
@@ -119,7 +109,6 @@ def test_the_script_needs_no_environment_to_import(script):
 
 
 def test_the_replay_retry_cannot_pass_a_truly_nondeterministic_server(script, monkeypatch):
-    """The replay retry is bounded and still fails a server that disagrees on every attempt."""
     clean = ["58 + 27 = 95", "the answer was 95", "paris", "paris"]
 
     calls = {"n": 0}
@@ -149,7 +138,6 @@ def test_the_replay_retry_cannot_pass_a_truly_nondeterministic_server(script, mo
 
 
 def test_a_non_divergence_failure_is_not_retried(script, monkeypatch):
-    """Retries of empty replies or dropped history would still fail and look intermittent."""
     calls = {"n": 0}
 
     def no_history():
@@ -183,7 +171,6 @@ def test_every_leg_pins_the_probe_load_to_a_reproducible_backend():
 
 
 def test_the_probe_refuses_a_backend_that_cannot_be_reproducible(script, monkeypatch):
-    """main() refuses a non-reproducible backend before generating, so a divergence is never a mystery."""
     clean = ["58 + 27 = 95", "the answer was 95", "paris", "paris"]
     monkeypatch.setattr(script, "run_openai", lambda: list(clean))
     monkeypatch.setattr(script, "run_anthropic", lambda: list(clean))

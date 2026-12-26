@@ -1,46 +1,7 @@
-# Unsloth - 2x faster, 60% less VRAM LLM training and finetuning
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Fake quantize a frozen QAT base weight once instead of on every forward.
-
-With LoRA + QAT the base weight never changes, yet torchao's weight fake quantizer recomputes
-fake_quant(W) on every call: the forward, Unsloth's gradient checkpointing replay and every
-gradient accumulation micro batch, each a handful of elementwise passes over the whole base model.
-The fake quantizer is a pure function of W (and its own config), so its output is cached per
-quantizer and served again while W is the same, unmodified tensor. The cached tensor is the
-quantizer's own output, so losses and gradients are bitwise identical.
-
-The cache costs one extra copy of each cached weight, and a run that fits without it must still
-fit with it. So nothing is cached before the first optimizer step: that step runs exactly as
-without the cache and shows the run's own peak. After every optimizer step the cache may hold only
-the memory that stays free at the highest peak seen so far, minus what a full length batch
-(batch rows x max_seq_length) would add over the longest batch seen, minus a margin; a cache over
-that limit is evicted. Eval mode (model.eval(), Trainer evaluation, for_inference) drops the whole
-cache and passes through, so evaluation and generation have the memory they had before. A CUDA out
-of memory error anywhere turns the cache off for the rest of the process. UNSLOTH_QAT_WEIGHT_MEMO=1
-lifts the limit, =0 turns the cache off. A weight is cached on its second call with the same
-tensor, so weights streamed in per forward (offloading) are never held. A cached weight is served
-only on the stream that produced it. Skipped: weights that require grad (full fine-tuning), range
-learning, static scales (quantizer state the key cannot see), inference tensors (no version
-counter), tensor subclasses / DTensors, multi-process runs (FSDP reshards weights), inference-mode
-calls (whose outputs autograd cannot save) and torch.compile traces: a compiled region
-(torch >= 2.11 block compile) keeps fake quantizing inside its graph, unchanged.
-PEFT merge / unmerge write the weight through .data (no version bump) and drop the cache; any other
-in place rewrite of a frozen base weight must bump its version (write it under torch.no_grad(), not
-through .data) or call clear_qat_weight_memo."""
+"""In place rewrites of a frozen base weight must bump its version or call clear_qat_weight_memo."""
 
 import os
 import weakref
@@ -102,7 +63,6 @@ def _unlimited():
 
 
 def _bounded(device):
-    """Accelerators have a cache limit; host memory does not."""
     return device.type != "cpu"
 
 
@@ -136,8 +96,7 @@ def _length_scale():
 
 
 def _cache_limit(free, total, reserved, allocated, used, main_peak, scale):
-    """Bytes the cache may hold: what stays free at the run's own peak, minus the extra a full length
-    batch would need (the observed activation swing scaled up), minus a margin."""
+    """What stays free at the run's own peak, minus a full length batch's extra and a margin."""
     cap = free + reserved  # everything this process can reach now
     base = allocated - used  # model, optimizer state and gradients without the cache
     swing = max(main_peak - base, 0)
@@ -147,7 +106,6 @@ def _cache_limit(free, total, reserved, allocated, used, main_peak, scale):
 
 
 def _evict(device, target):
-    """Drop cached weights on device until at most target bytes stay cached."""
     budget = _BUDGET.get(device)
     if budget is None:
         return
@@ -211,8 +169,7 @@ def _rebudget():
 
 
 def _steps_before_arming():
-    # UNSLOTH_GC_KEEP_LAYERS plans its checkpoint skips from the first step's memory and applies them
-    # from the second step on: arm only once a step has run with that plan in place.
+    # UNSLOTH_GC_KEEP_LAYERS applies its plan from the second step: arm only after a step ran with it.
     keep = os.environ.get("UNSLOTH_GC_KEEP_LAYERS", "").strip().lower()
     return 1 if keep in ("", "0") else 2
 
@@ -258,7 +215,6 @@ def _attach_oom_observer():
 
 
 def _record_batch(module, args, kwargs):
-    """Forward pre hook on the model: largest training batch (tokens, rows) seen so far."""
     if torch.compiler.is_compiling() or not module.training:
         return
     ids = kwargs.get("input_ids", args[0] if args else None)
@@ -284,8 +240,6 @@ def _record_batch(module, args, kwargs):
 
 
 class _WeightMemo:
-    """Per quantizer cache of fake_quant(W) for an unchanged weight; lives in the quantizer's __dict__."""
-
     __slots__ = ("storage", "key", "out", "nbytes", "__weakref__")
 
     def __init__(self):
@@ -323,7 +277,6 @@ class _WeightMemo:
 
 
 def _current_stream(device):
-    """(stream id, device index) of the current stream on an accelerator, None on CPU or if unknown."""
     if device.type == "cpu":
         return None
     current = getattr(getattr(torch, device.type, None), "current_stream", None)
@@ -374,7 +327,7 @@ def _memo_forward(quantizer, w, forward):
     mode = _mode()
     if mode in ("0", "false", "off"):
         if _STATE["live"]:
-            _drop_all()  # switched off mid-run: give the cached copies back
+            _drop_all()
         return forward(quantizer, w)
     if not getattr(quantizer, "enabled", True):
         # Switched off for a moment (QAT distillation teacher): pass through and keep the cached copy.
@@ -440,7 +393,6 @@ _RECOMPUTED = "_unsloth_qat_trainable_recompute"
 
 
 def _headroom(device):
-    """Bytes this process can still allocate on device (host: available RAM), None if unknown."""
     if device.type == "cpu":
         try:
             import psutil
@@ -455,8 +407,7 @@ def _headroom(device):
 
 
 def _recompute_trainable(quantizer, w):
-    """Recompute a trainable weight's fake quantization per row block in backward? auto: once torchao's four
-    saved float32 temporaries would not fit twice over, then for the rest of the run (the replay costs time)."""
+    """auto: recompute for the rest of the run once torchao's four saved float32 temporaries would not fit twice."""
     mode = os.environ.get(_RECOMPUTE_ENV, "auto").strip().lower()
     if mode in ("0", "false", "off"):
         return False
@@ -470,16 +421,14 @@ def _recompute_trainable(quantizer, w):
 
 
 def _patch_quantizer_class(cls):
-    """Class-level forward wrapper: one function for every instance, so a torch.compile trace sees the
-    original forward (no per-instance guard or recompile) and eager calls of uncached instances pass through."""
+    """One class-level function: a torch.compile trace sees the original forward, without per-instance guards."""
     owner = next((c for c in cls.__mro__ if "forward" in c.__dict__), None)
     forward = None if owner is None else owner.__dict__["forward"]
     if forward is None or getattr(forward, "_unsloth_qat_weight_memo", False):
         return
     from ._qat_lora_merged import _no_autocast
 
-    # On a memo miss torchao's bf16 INT4 fake quantizer widens the whole weight to several float32 temporaries
-    # (lm_head sized ones set the step peak). Groups never cross a row, so row blocks are bitwise the same.
+    # Row blocks avoid whole-weight float32 temporaries; groups never cross a row, so results are bitwise equal.
     def weight_forward(self, w):
         trainable = w.requires_grad
         if (
@@ -506,7 +455,7 @@ def _patch_quantizer_class(cls):
         if trainable and not _recompute_trainable(self, w):
             return forward(self, w)
         if trainable:
-            # Autograd would keep those float32 temporaries until backward: recompute them per row block.
+            # Autograd would keep the float32 temporaries until backward: recompute them per row block.
             from copy import copy
             from .tp_native import _torch_checkpoint
 
@@ -557,7 +506,6 @@ def _memo_of(module):
 
 
 def clear_qat_weight_memo(model):
-    """Free every cached fake quantized weight under model (they are rebuilt on the next forwards)."""
     for module in model.modules():
         memo = _memo_of(module)
         if memo is not None:
@@ -602,8 +550,7 @@ def _patch_peft_merge():
 
 
 def install_qat_weight_memo(model):
-    """Cache fake_quant(W) on every non-adapter QAT module whose weight fake quantizer is a plain torchao one, and
-    quantize those weights with autocast off (also with the cache off). Idempotent."""
+    """Base weights are quantized with autocast off, even with the cache off."""
     memo_on = _mode() not in ("0", "false", "off")
     try:
         from torchao.quantization.qat.fake_quantizer import FakeQuantizerBase
@@ -634,8 +581,7 @@ def install_qat_weight_memo(model):
 
 
 def _rearm_for_new_model():
-    """A newly prepared model profiles its own first step uncached: the previous model's budget and arming,
-    measured on different activations and optimizer state, must not admit its weights early."""
+    """The previous model's budget and arming must not admit a new model's weights early."""
     _drop_all()
     _BUDGET.clear()
     _DEVICE.clear()

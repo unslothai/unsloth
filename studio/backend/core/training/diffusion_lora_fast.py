@@ -1,17 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Eager DiT LoRA forward without PEFT's per-call casts, plus a budgeted dequant cache for nf4 and int8 bases.
-
-Matches PEFT bit for bit per LoRA linear (same GEMMs, roundings and add); a folded ``addmm`` gained nothing.
-The int8 entries hold the cast int8 values torchao rebuilds per call (not ``q * scale``), so its GEMM, scale and
-bias add run unchanged and the result is bit-identical.
-A frozen W8A8 int8 / fp8 base (FrozenInt8Linear / FrozenFp8Linear) keeps its own kernel; only the LoRA branch
-takes the fast path, and the base sees the same autocast-dtype input it casts to itself under PEFT.
-Kill switches: ``UNSLOTH_DIFFUSION_FAST_LORA=0``, ``UNSLOTH_DIFFUSION_DEQUANT_CACHE=0``,
-``UNSLOTH_DIFFUSION_INT8_DEQUANT_CACHE=0`` (int8 only), ``UNSLOTH_DIFFUSION_FAST_LORA_LOWP=0`` (W8A8 / fp8 bases
-stay on PEFT); ``UNSLOTH_DIFFUSION_DEQUANT_CACHE_GB=N`` pins the budget.
-"""
+"""Eager DiT LoRA forward matching PEFT bit for bit, plus a base dequant cache; UNSLOTH_DIFFUSION_FAST_LORA=0 is off."""
 
 from __future__ import annotations
 
@@ -23,10 +13,9 @@ import torch
 
 
 def _mem_get_info() -> tuple[int, int]:
-    """(free, total) for the cache budget: Studio's trusted reading (Windows ROCm's WDDM free capped), else torch."""
     try:
         from utils.hardware import trusted_mem_get_info
-    except ImportError:  # the trainer outside Studio's backend
+    except ImportError:
         return torch.cuda.mem_get_info()
     return trusted_mem_get_info()
 
@@ -35,7 +24,6 @@ GIB = 1 << 30
 _MARGIN_MIN_BYTES = 2 * GIB
 _MARGIN_FRAC = 0.10
 _BUDGET_FRAC = 0.85
-# Hysteresis before regrowing a shrunk budget (avoids evict / refill churn).
 _GROW_HYSTERESIS = 1 * GIB
 
 
@@ -60,7 +48,7 @@ def int8_dequant_cache_enabled() -> bool:
 
 
 class _LoraProduct(torch.autograd.Function):
-    """``x @ a.T @ b.T`` on the bf16 copies; the backward runs PEFT's GEMMs and returns fp32 grads to the masters."""
+    """Runs PEFT's GEMMs on the low-precision copies; backward returns fp32 grads to the masters."""
 
     @staticmethod
     def forward(ctx, x, a_master, b_master, a_lp, b_lp):
@@ -145,8 +133,7 @@ def _is_bnb4(base) -> bool:
 
 
 def _lowp_base_kind(base) -> Optional[str]:
-    """ "int8_w8a8" / "fp8" for a Studio frozen low-precision base (it casts its input to the autocast dtype itself,
-    returns that dtype and keeps its own GEMMs), else None."""
+    """Studio's frozen low-precision bases cast their input to the autocast dtype themselves."""
     name = type(base).__name__
     if name not in ("FrozenInt8Linear", "FrozenFp8Linear"):
         return None
@@ -163,8 +150,7 @@ def _lowp_base_kind(base) -> Optional[str]:
 
 
 def _int8_parts(w):
-    """``(qdata, scale)`` of a torchao weight-only per-row int8 weight whose linear is ``mm(x, q.t().to(x.dtype)) *
-    scale + bias`` (torchao 0.14-0.17 ``AffineQuantizedTensor`` plain layout, 0.18+ ``Int8Tensor``), else None."""
+    """(qdata, scale) of a torchao weight-only per-row int8 weight (0.14-0.17 and 0.18+ layouts), else None."""
     name = type(w).__name__
     try:
         if name == "Int8Tensor":
@@ -218,7 +204,7 @@ def _fast_forward(self, x, *args, **kwargs):
         return orig(x, *args, **kwargs)
     dev = x.device.type
     if not torch.is_autocast_enabled(dev):
-        # No autocast (CPU, fp32 runs): PEFT's own fp32 path is the reference, keep it.
+        # Without autocast, PEFT's own fp32 path is the reference.
         STATS["fallback"] += 1
         return orig(x, *args, **kwargs)
     adapter = adapters[0]
@@ -263,7 +249,7 @@ def _int8_scale(self, dtype: torch.dtype) -> torch.Tensor:
 
 
 def _int8_cached_linear(self, x, w_t):
-    """torchao's weight-only int8 linear with the cast weight ``w_t`` (``q.t().to(x.dtype)``) taken from the cache."""
+    """w_t is the cached q.t().to(x.dtype); mirrors torchao's weight-only int8 linear."""
     m = torch.mm(x.reshape(-1, x.shape[-1]), w_t)
     y = m * _int8_scale(self, m.dtype)
     y = y.reshape(*x.shape[:-1], y.shape[-1])
@@ -315,9 +301,6 @@ def install_fast_lora(
     dequant_cache: Optional["Nf4DequantCache"] = None,
     int8: bool = False,
 ) -> int:
-    """Route plain LoRA linears (dense, nf4 or frozen W8A8 int8 / fp8 base) through ``_fast_forward``; returns the
-    count patched (``fast_lora_lowp_layers`` counts those over a W8A8 / fp8 base). ``int8``: the cache also takes
-    torchao weight-only int8 linears (``int8_dequant_cache_enabled`` gates it)."""
     classes = _lora_linear_classes()
     if not classes:
         return 0
@@ -346,7 +329,6 @@ def install_fast_lora(
         n += 1
     if dequant_cache is not None:
         int8 = int8 and int8_dequant_cache_enabled()
-        # Every nf4 / int8 linear, LoRA base or not (FLUX.2's untargeted feed-forwards dequantise every call too).
         for mod in model.modules():
             if "_unsloth_orig_forward" in mod.__dict__ or _is_fp32_island(mod):
                 continue
@@ -367,7 +349,6 @@ def install_fast_lora(
 
 
 def fast_lora_lowp_layers(model) -> dict:
-    """Patched LoRA linears per frozen low-precision base kind, e.g. ``{"int8_w8a8": 196}`` (the engagement count)."""
     out: dict = {}
     for mod in model.modules():
         kind = mod.__dict__.get("_unsloth_lowp")
@@ -420,7 +401,7 @@ def plan_dequant_cache(
     pre_opt_alloc: int,
     act_scale: float = 1.0,
 ) -> None:
-    """Size ``cache`` after step 1's optimizer step: activations scaled to the largest bucket plus new optimizer state."""
+    """Call after step 1's optimizer step, so new optimizer state is counted."""
     pinned = None
     override = os.environ.get("UNSLOTH_DIFFUSION_DEQUANT_CACHE_GB", "").strip()
     if override:
@@ -447,7 +428,6 @@ def plan_dequant_cache(
 
 
 def rebalance_dequant_cache(cache) -> int:
-    """Evict if another process took memory since the plan, regrow when it returns. Returns bytes evicted."""
     try:
         free, _total = _mem_get_info()
         allocated = torch.cuda.memory_allocated()
@@ -464,7 +444,6 @@ def attach_training_hooks(
     on_planned = None,
     on_event = None,
 ):
-    """Every step bumps the LoRA generation; the first plans ``cache``, later ones rebalance it."""
     state = {"pending": cache is not None}
 
     def pre(_opt, _args, _kwargs):
@@ -494,7 +473,7 @@ def attach_training_hooks(
     return (optimizer.register_step_pre_hook(pre), optimizer.register_step_post_hook(post))
 
 
-# ``DiffusionTrainingService.lend_vram`` requests arrive via the stop queue; no handler = plain ack.
+# VRAM requests arrive via the stop queue; no handler = plain ack.
 _VRAM_HANDLER: list = []
 
 
@@ -503,7 +482,7 @@ def set_vram_request_handler(handler) -> None:
 
 
 def handle_vram_request(kind: str) -> dict:
-    """``kind`` is "lend" or "return". Runs between steps, where no graph holds a cache entry."""
+    """Runs between steps, where no graph holds a cache entry."""
     if _VRAM_HANDLER:
         return _VRAM_HANDLER[0](kind)
     return {"kind": kind, "cached_gib": 0.0, "freed_gib": 0.0}
@@ -524,8 +503,6 @@ def cache_vram_handler(cache: "Nf4DequantCache"):
 
 
 class Nf4DequantCache:
-    """Dequantised (frozen) nf4 and int8 base weights kept while they fit in ``budget`` bytes."""
-
     def __init__(self, budget: int = 0):
         self.budget = int(budget)
         self.used = 0
@@ -534,17 +511,17 @@ class Nf4DequantCache:
         self.hits = 0
         self.misses = 0
         self.full = False
-        self.layers = 0  # nf4 + int8 linears routed through the cache
+        self.layers = 0
         self.int8_layers = 0
-        # None until the first int8 entry is checked against torchao's own forward; False turns int8 caching off.
+        # None until the first int8 entry is checked against torchao; False turns int8 caching off.
         self.int8_exact: Optional[bool] = None
-        self.paused = False  # preview render
+        self.paused = False
         self.lent = False  # another Studio GPU load asked for the room
         self.cap = int(budget)  # the step-1 plan: rebalancing never grows past it
         self.transient = 0  # the next step's activations, from step 1
         self.margin = _MARGIN_MIN_BYTES
-        self.extra_reserved = 0  # bytes another planner keeps for itself (see ``reserve``)
-        self.planned = int(budget)  # the step-1 plan before any reservation
+        self.extra_reserved = 0
+        self.planned = int(budget)
         self.pinned = False
         self.shrinks = 0
 
@@ -564,8 +541,7 @@ class Nf4DequantCache:
         nbytes: int,
         from_plan: bool = False,
     ) -> int:
-        """Bytes budgeted checkpointing holds from step 2 on. ``from_plan``: re-plan to the plan less our share of
-        them (never for a pinned budget). Returns the bytes evicted."""
+        """Reserves the bytes budgeted checkpointing holds from step 2 on; returns the bytes evicted."""
         self.extra_reserved = max(0, int(nbytes))
         if not from_plan or self.pinned:
             return 0
@@ -591,7 +567,6 @@ class Nf4DequantCache:
         room = free + (reserved - allocated) - self.transient - self.extra_reserved - self.margin
         pending = 0 if self.full else max(0, self.budget - self.used)
         if room < pending:
-            # Stop growing first (pending entries would take this room), then evict the shortfall.
             self.budget = self.used
             self.full = True
             evicted = self._evict(-room) if room < 0 else 0
@@ -644,7 +619,6 @@ class Nf4DequantCache:
                     import bitsandbytes.functional as bnbF
                     w = bnbF.dequantize_4bit(weight.data, weight.quant_state).to(dtype)
                 else:
-                    # Exactly the tensor torchao builds per call: the transposed int8 view cast to the input dtype.
                     w = int8[0].t().to(dtype)
                     if self.int8_exact is None:
                         self.int8_exact = _int8_matches_torchao(base, w, dtype)
@@ -696,8 +670,7 @@ class Nf4DequantCache:
 
 
 def _int8_matches_torchao(base, w_t, dtype) -> bool:
-    """One small forward through torchao and through the cached path; anything but bit equality (a torchao layout
-    this module does not mirror) turns int8 caching off for the run."""
+    """Any mismatch with torchao's own forward turns int8 caching off for the run."""
     try:
         with torch.no_grad():
             # Its own generator: the training noise draws must not shift.

@@ -15,8 +15,6 @@ import {
 
 import { readText } from "./helpers/kit.ts";
 
-/* Marker on the maths rehype pass, stylesheet class/attribute, and main.tsx setup must agree. */
-
 const MARKDOWN_TEXT = readText(
   "../src/components/assistant-ui/markdown-text.tsx",
 );
@@ -98,7 +96,7 @@ test("the stylesheet rule names the class, the attribute and both declarations",
     );
   }
 
-  /* The two placeholder heights differ on purpose (paragraph vs display); equal values regress scroll. */
+  /* The paragraph and display placeholder heights differ on purpose; equal values regress scroll. */
   assert.ok(
     marked.includes("contain-intrinsic-size: auto 8.5rem"),
     "the paragraph placeholder, near the measured 138px mean",
@@ -115,14 +113,12 @@ test("the stylesheet rule names the class, the attribute and both declarations",
 });
 
 test("the rule is armed by nothing except that attribute", () => {
-  // An ungated content-visibility: visible already exists on code blocks.
   assert.ok(
     INDEX_CSS.includes("content-visibility: visible !important"),
     "the code-block flicker rule is still there",
   );
 
-  // Two gated copies of `auto`, one per population, plus the engine-gated ones on windowed code
-  // bodies, settled reasoning chunks, distant message rows and unwrapped diff chunks; an ungated one would make the flag decoration.
+  // An ungated content-visibility: auto would make the flag decoration.
   const declarations = INDEX_CSS.split("content-visibility: auto;").length - 1;
   assert.equal(
     declarations,
@@ -138,7 +134,7 @@ test("the rule is armed by nothing except that attribute", () => {
 });
 
 test("a print turns the containment off, for both populations", () => {
-  /* WebKit does not render skipped content when printing, so a print media rule is required. */
+  /* WebKit does not print skipped content, so a print rule is required. */
   const printBlocks: string[] = [];
   for (
     let start = INDEX_CSS.indexOf("@media print");
@@ -190,7 +186,6 @@ test("a print turns the containment off, for both populations", () => {
 });
 
 test("no comment anywhere claims this feature ships off", () => {
-  // Searches whole files, comments included, for stale statements of the default.
   const STALE = [
     /OFF BY DEFAULT/i,
     /never arms this rule/i,
@@ -224,7 +219,6 @@ test("no comment anywhere claims this feature ships off", () => {
 });
 
 test("every override name a comment advertises is one the code actually reads", () => {
-  // Vite substitutes the literal name, so docs must use the exact _CONTAINMENT override names.
   const BUILD = "VITE_UNSLOTH_MATH_BLOCK_CONTAINMENT";
   const RUNTIME = "__UNSLOTH_MATH_BLOCK_CONTAINMENT__";
   assert.ok(
@@ -232,7 +226,7 @@ test("every override name a comment advertises is one the code actually reads", 
     "PRECONDITION: the build flag really is read under this name",
   );
   assert.ok(
-    CONTAINMENT.includes(RUNTIME),
+    MATH_BLOCK_MODE.includes(`global: "${RUNTIME}"`),
     "PRECONDITION: the runtime flag really is read under this name",
   );
 

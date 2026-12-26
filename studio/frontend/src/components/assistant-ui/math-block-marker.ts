@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/*
- * Marks the block holding inline maths so index.css can apply content-visibility. KaTeX positions make
- * WebKitGTK scroll walk every layer; inline .katex cannot take size containment, so hoist to the block.
- * Runs inside the maths plugin's rehype pass: a rehypePlugins prop would drop Streamdown's sanitizer, and
- * mdast classes get sanitized. The class is emitted even when the feature is off so DOM stays identical.
- */
+/* A rehypePlugins prop would drop Streamdown's sanitizer. */
 
 interface HastProperties {
   className?: unknown;
@@ -20,18 +15,15 @@ interface HastNode {
   children?: HastNode[];
 }
 
-/** The marker. Read by `index.css`, and by nothing else. */
 export const MATH_BLOCK_CLASS = "aui-math-block";
 
-/* Only un-numbered displays: style containment scopes katexEqnNo, renumbering (1)(1)(1) on Chromium. */
+/* No numbered displays: containment renumbers them on Chromium. */
 export const MATH_DISPLAY_CLASS = "aui-math-display";
 
 const EQN_NUM_CLASSES = new Set(["eqn-num", "mml-eqn-num"]);
 
-/** What survives `rehype-sanitize` on a maths `code` element. */
 const MATH_CLASS = "language-math";
 
-/* Containable blocks prose with inline maths can sit in; `pre` holds display maths only. */
 const BLOCK_TAGS = new Set([
   "p",
   "div",
@@ -46,7 +38,6 @@ const BLOCK_TAGS = new Set([
   "h6",
 ]);
 
-/* Table internals and li cannot be contained, so maths there is abandoned rather than hoisted. */
 const UNCONTAINABLE_TAGS = new Set([
   "li",
   "ol",
@@ -60,7 +51,6 @@ const UNCONTAINABLE_TAGS = new Set([
   "tr",
 ]);
 
-/* Bounded walk: an unbounded one over a malformed tree is worse than marking nothing. */
 const MAX_HOPS = 12;
 
 const classListOf = (node: HastNode): string[] => {
@@ -84,7 +74,6 @@ const isInlineMath = (node: HastNode, parent: HastNode | undefined): boolean =>
   classListOf(node).includes(MATH_CLASS) &&
   parent?.tagName !== "pre";
 
-/** Marks the nearest containable ancestor in `stack`; null for tables, list items or > MAX_HOPS. */
 export const markNearestBlock = (stack: HastNode[]): HastNode | null => {
   let hops = 0;
   for (let i = stack.length - 1; i >= 0 && hops < MAX_HOPS; i -= 1, hops += 1) {
@@ -92,8 +81,7 @@ export const markNearestBlock = (stack: HastNode[]): HastNode | null => {
     const tagName = candidate.tagName ?? "";
     if (UNCONTAINABLE_TAGS.has(tagName)) return null;
     if (!BLOCK_TAGS.has(tagName)) continue;
-    /* Streamdown makes a list item's p inline, and li cannot be contained, so abandon; checked by
-     * tests/math-block-marker.test.ts against the installed Streamdown build. */
+    /* Streamdown inlines li p, and li can't be contained. */
     if (tagName === "p" && i > 0 && stack[i - 1].tagName === "li") return null;
     addClass(candidate);
     return candidate;
@@ -101,7 +89,6 @@ export const markNearestBlock = (stack: HastNode[]): HastNode | null => {
   return null;
 };
 
-/** Mark every block that holds inline maths; returns the count, for testing without a DOM. */
 export const markMathBlocks = (tree: HastNode): number => {
   const stack: HastNode[] = [];
   let marked = 0;
@@ -129,7 +116,6 @@ type Attacher = (
   ...options: unknown[]
 ) => Transformer | undefined;
 
-/** Does this subtree carry a KaTeX equation number? */
 const hasEquationNumber = (node: HastNode): boolean => {
   if (node.type === "element" && classListOf(node).some((c) => EQN_NUM_CLASSES.has(c))) {
     return true;
@@ -140,10 +126,6 @@ const hasEquationNumber = (node: HastNode): boolean => {
   return false;
 };
 
-/**
- * Runs after KaTeX: marks un-numbered displays, and unmarks blocks holding a numbered display
- * (markMathBlocks ran before .eqn-num existed). Returns counts, for testing without a browser.
- */
 export const guardEquationNumbers = (tree: HastNode): { marked: number; unmarked: number } => {
   let marked = 0;
   let unmarked = 0;
@@ -171,7 +153,7 @@ export const guardEquationNumbers = (tree: HastNode): { marked: number; unmarked
   return { marked, unmarked };
 };
 
-// Returns ONE attacher: Streamdown appends it as one entry, and an array would read as a tuple.
+// Streamdown would read a returned array as a tuple.
 export const withMathBlockMarker = (mathRehypePlugin: unknown): Attacher => {
   const [attacher, options] = (
     Array.isArray(mathRehypePlugin) ? mathRehypePlugin : [mathRehypePlugin]
@@ -181,7 +163,6 @@ export const withMathBlockMarker = (mathRehypePlugin: unknown): Attacher => {
     return (tree: HastNode, file: unknown) => {
       markMathBlocks(tree);
       const rendered = renderMaths ? renderMaths(tree, file) : undefined;
-      // After KaTeX, because equation numbers do not exist until it has run.
       guardEquationNumbers(tree);
       return rendered;
     };

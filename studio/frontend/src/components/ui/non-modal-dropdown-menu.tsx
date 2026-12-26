@@ -11,8 +11,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { MenuDismissGuard } from "@/lib/menu-dismiss-guard";
 
-/** Non-modal: a modal menu writes inherited `pointer-events` on <body>, restyling everything.
- *  In a list, pass the items as a function: they are built once the menu opens, not with every row drawn. */
+/** Pass list items as a function so they are built only once the menu opens. */
 export function NonModalDropdownMenu({
   trigger,
   children,
@@ -23,12 +22,10 @@ export function NonModalDropdownMenu({
   children: ReactNode | (() => ReactNode);
 } & Omit<ComponentProps<typeof DropdownMenuContent>, "children">) {
   const triggerRef = useRef<HTMLButtonElement>(null);
-  // Gates the guard: the content outlives the close, and a lingering guard swallows the next click.
+  // `open` gates the guard: the content outlives the close, and a lingering guard swallows the next click.
   const [open, setOpen] = useState(false);
-  // Stays once opened: the content animates out after the close.
   const [opened, setOpened] = useState(false);
   if (open && !opened) setOpened(true);
-  // Radix pins the content once the trigger scrolls out; close on a scroll of a trigger ancestor.
   const closedByScroll = useRef(false);
   useEffect(() => {
     if (!open) return;
@@ -50,14 +47,12 @@ export function NonModalDropdownMenu({
       {opened ? (
         <DropdownMenuContent
           {...contentProps}
-          // Focus alone: returning it would scroll the trigger back and undo the closing scroll.
           onCloseAutoFocus={(event) => {
             onCloseAutoFocus?.(event);
             if (!closedByScroll.current) return;
             closedByScroll.current = false;
             if (event.defaultPrevented) return;
             event.preventDefault();
-            // Preventing Radix's restore skips its check that focus moved elsewhere, so do it here.
             const active = document.activeElement;
             const claimedByTheUser =
               active !== null &&
@@ -68,7 +63,7 @@ export function NonModalDropdownMenu({
             triggerRef.current?.focus({ preventScroll: true });
           }}
         >
-          {/* Arming survives this unmount: `arm` registers on `document`. */}
+          {/* The guard's arming survives this unmount, as `arm` registers on `document`. */}
           {open ? <MenuDismissGuard triggerRef={triggerRef} /> : null}
           {typeof children === "function" ? children() : children}
         </DropdownMenuContent>

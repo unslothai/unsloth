@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Text-prompted SAM 3 masks like ComfyUI SAM3_Detect, score = sigmoid(logit) * sigmoid(presence);
-dropped when the GPU arbiter loads, evicts the image model or training starts; CPU while training"""
+"""SAM 3 masks: model dropped on GPU arbiter load, image-model eviction or training start; CPU while training."""
 
 from __future__ import annotations
 
@@ -24,9 +23,7 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# ── weights ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 SEGMENTER_WEIGHTS_FILE = "model.safetensors"
-# Only what Sam3Model and its tokenizer read: facebook/sam3 also holds sam3.pt, the same weights in the original format.
 SEGMENTER_CONFIG_FILES = (
     "config.json",
     "processor_config.json",
@@ -41,8 +38,7 @@ SEGMENTER_FILES = SEGMENTER_CONFIG_FILES + (SEGMENTER_WEIGHTS_FILE,)
 
 @dataclass(frozen = True)
 class SegmenterPrequant:
-    """One pre-quantized detector file of a variant (scripts/build_segmenter_prequant_checkpoint.py): it replaces
-    model.safetensors, next to the same configs and tokenizer. ``tag`` names its download spec."""
+    """A pre-quantized detector file that replaces model.safetensors (same configs, tokenizer); tag names its spec."""
 
     precision: str
     filename: str
@@ -56,8 +52,7 @@ class SegmenterPrequant:
 
 @dataclass(frozen = True)
 class SegmenterVariant:
-    """One downloadable transformers-format SAM 3 checkpoint. ``revision`` is a full commit sha, or "main" for a repo
-    whose pin is not set yet (the download then records the commit it resolved)."""
+    """revision is a commit sha, or "main" until pinned; the download records the commit it resolved."""
 
     id: str
     label: str
@@ -72,19 +67,14 @@ class SegmenterVariant:
     prequant_revision: Optional[str] = None
 
 
-# SAM 3.1's detector in transformers' Sam3Model format, BF16 (converted from facebook/sam3.1's sam3.1_multiplex.pt).
+# SAM 3.1's detector in Sam3Model format, BF16, converted from facebook/sam3.1's sam3.1_multiplex.pt.
 SAM31_REPO = "unsloth/sam3.1"
-# The unsloth/sam3.1 commit the files below were verified at.
 SAM31_REVISION = "6cfffd097f83c94fdedf56e8d09d4f89174b733e"
-# 1_680_935_372 bytes of bf16 safetensors plus the configs and tokenizer.
 SAM31_CONFIG_BYTES = 5_037_537
 SAM31_SIZE_BYTES = 1_680_935_372 + SAM31_CONFIG_BYTES
-# The commit of unsloth/sam3.1 that holds the pre-quantized files (with the configs and tokenizer). None offers no
-# pre-quantized download and every load uses bf16 unless a file is already on disk; a file missing at this commit
-# downloads bf16 instead.
+# None offers no pre-quantized download; a file missing at this commit downloads bf16.
 SAM31_PREQUANT_REVISION: Optional[str] = "6cfffd097f83c94fdedf56e8d09d4f89174b733e"
-# Built by scripts/build_segmenter_prequant_checkpoint.py from the bf16 model.safetensors above; accuracy gate,
-# exclusions and the auto rule in diffusion_segment_quant. int8 is the ConvRot build unless UNSLOTH_SAM3_INT8_CONVROT=0.
+# Built by scripts/build_segmenter_prequant_checkpoint.py from the bf16 model.safetensors.
 SAM31_PREQUANT = (
     SegmenterPrequant("int8", "sam3.1-INT8-ConvRot.safetensors", 1_047_746_476, rotated = True),
     SegmenterPrequant("int8", "sam3.1-INT8.safetensors", 992_371_564),
@@ -93,7 +83,6 @@ SAM31_PREQUANT = (
 
 SAM3_REPO = "facebook/sam3"
 SAM3_REVISION = "3c879f39826c281e95690f02c7821c4de09afae7"
-# fp32 safetensors as published (half of it once loaded in bf16 / fp16), plus the tokenizer and configs.
 SAM3_SIZE_BYTES = 3_439_938_512 + 5_060_000
 
 SEGMENTER_VARIANTS: dict[str, SegmenterVariant] = {
@@ -126,10 +115,10 @@ ENV_KEEP_ALIVE = "UNSLOTH_SAM3_KEEP_ALIVE"
 # Seconds a host-RAM parked model is kept; 0 never parks.
 ENV_PARK_SECONDS = "UNSLOTH_SAM3_PARK_SECONDS"
 PARK_SECONDS = 600.0
-# Unset: registered host memory (torch's pinned allocator took minutes for 1.7 GB on a loaded host); "1" torch's, "0" pageable.
+# Unset: registered host memory (torch's pinned allocator can take minutes); "1" torch's, "0" pageable.
 ENV_PARK_PIN = "UNSLOTH_SAM3_PARK_PIN"
 
-# ── ComfyUI SAM3_Detect defaults ────────────────────────────────────────────────────────────────────────────────────
+# ComfyUI SAM3_Detect defaults.
 IMAGE_SIZE = 1008
 DEFAULT_THRESHOLD = 0.5
 MAX_CONCEPTS = 16
@@ -137,14 +126,13 @@ MAX_CONCEPTS = 16
 MAX_DETECTIONS = 200
 TEXT_MAX_LENGTH = 32
 
-# ── memory ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 KEEP_ALIVE_SECONDS = 120.0
 # bf16 weights (~1.7 GB) plus the 1008x1008 ViT activations and the allocator's slack.
 _GPU_NEED_MIB = 4096
 # Tight rule: after a call, unload below this free MiB or fraction; denoising never overlaps.
 _TIGHT_FREE_MIB = 6144
 _TIGHT_FREE_FRACTION = 0.20
-# bf16 drop after a Find, not read as tight; auto goes 8-bit only if free minus it reads tight.
+# Free-memory drop from resident bf16 after a Find; auto goes 8-bit only if free minus this reads tight.
 _BF16_RESIDENT_MIB = 2560
 
 
@@ -164,7 +152,6 @@ class SegmenterReleaseTimeoutError(RuntimeError):
     """A GPU handover waited out a call still running on the accelerator: the card is not free yet."""
 
 
-# ── prompt syntax ───────────────────────────────────────────────────────────────────────────────────────────────────
 @dataclass(frozen = True)
 class Concept:
     text: str
@@ -175,9 +162,7 @@ _MAX_SUFFIX = re.compile(r"^(.+?)\s*:\s*([\d.]+)\s*$")
 
 
 def parse_prompt(text: Optional[str]) -> list[Concept]:
-    """ComfyUI's ``_parse_prompts`` (comfy/text_encoders/sam3_clip.py): drop parentheses, split on commas, and read a
-    trailing ``:N`` as that concept's maximum detections (rounded, at least 1; 1 when absent). Duplicates are kept,
-    as ComfyUI keeps them. Capped at MAX_CONCEPTS concepts and MAX_DETECTIONS per concept."""
+    """ComfyUI's _parse_prompts (comfy/text_encoders/sam3_clip.py): keeps duplicates, :N caps detections."""
     text = (text or "").replace("(", "").replace(")", "")
     parts = [p.strip() for p in text.split(",") if p.strip()]
     concepts: list[Concept] = []
@@ -187,7 +172,7 @@ def parse_prompt(text: Optional[str]) -> list[Concept]:
             label = match.group(1).strip()
             try:
                 count = max(1, round(float(match.group(2))))
-            except (ValueError, OverflowError):  # "1.2.3", or hundreds of digits (float -> inf)
+            except (ValueError, OverflowError):
                 label, count = part, 1
         else:
             label, count = part, 1
@@ -198,15 +183,12 @@ def parse_prompt(text: Optional[str]) -> list[Concept]:
     return concepts
 
 
-# ── availability and files ──────────────────────────────────────────────────────────────────────────────────────────
 def transformers_supports_sam3() -> bool:
-    """Whether the installed transformers ships SAM 3 (5.x), read from the package layout: the status route must not
-    import the model code, and an attribute probe on transformers' lazy module during another thread's import of it
-    can read as missing."""
+    """Reads the package layout: probing transformers' lazy module during another thread's import can misreport."""
     try:
         import importlib.util
 
-        # A --no-torch install ships transformers without torch: SAM 3 has the code there and still cannot run.
+        # A --no-torch install has transformers' SAM 3 code but cannot run it.
         if importlib.util.find_spec("torch") is None:
             return False
         return importlib.util.find_spec("transformers.models.sam3.modeling_sam3") is not None
@@ -215,13 +197,11 @@ def transformers_supports_sam3() -> bool:
 
 
 def _override_dir() -> Optional[str]:
-    """The override directory when it holds what Sam3Model and its tokenizer load (a config, the weights, single or
-    sharded, and a tokenizer), else None: a partial or unrelated folder must not read as downloaded."""
     value = (os.environ.get(ENV_PATH_OVERRIDE) or "").strip()
     if not value:
         return None
     path = Path(value).expanduser()
-    # Only the variant the override is reported (and loaded) as: another variant's file would plan no weights.
+    # The override loads as this variant: another variant's file would plan no weights.
     variant = SEGMENTER_VARIANTS[requested_variant_id() or DEFAULT_VARIANT]
     has = lambda *names: any((path / name).is_file() for name in names)  # noqa: E731
     complete = (
@@ -235,14 +215,13 @@ def _override_dir() -> Optional[str]:
                 for a in variant.prequant
             )
         )
-        # AutoTokenizer (CLIPTokenizer for sam3) loads tokenizer.json, else needs vocab.json and merges.txt together.
+        # CLIPTokenizer loads tokenizer.json, else needs vocab.json and merges.txt together.
         and (has("tokenizer.json") or (has("vocab.json") and has("merges.txt")))
     )
     return str(path) if complete else None
 
 
 def _shards_complete(index: Path) -> bool:
-    """A sharded checkpoint's index is present and every shard its weight_map names is beside it."""
     try:
         weight_map = json.loads(index.read_text(encoding = "utf-8")).get("weight_map")
     except Exception:  # noqa: BLE001 -- missing or unreadable: not a checkpoint
@@ -261,11 +240,10 @@ def _commit(revision: Optional[str]) -> Optional[str]:
 
 
 def pinned_revision(variant: SegmenterVariant) -> Optional[str]:
-    """The variant's commit pin, or None while it is a branch ("main"): the download then pins what it resolves."""
+    """None while the pin is a branch: the download then pins what it resolves."""
     return _commit(variant.revision)
 
 
-# A pre-quantized file's download spec id: "<variant>@<tag>", e.g. "sam3.1@int8-convrot".
 _SPEC_SEP = "@"
 
 
@@ -274,7 +252,6 @@ def prequant_spec_id(variant: SegmenterVariant, artifact: SegmenterPrequant) -> 
 
 
 def split_spec_id(model_id: str) -> tuple[SegmenterVariant, Optional[SegmenterPrequant]]:
-    """(variant, pre-quantized file or None) for a variant id or a pre-quantized spec id; KeyError when unknown."""
     variant_id, _, tag = str(model_id).partition(_SPEC_SEP)
     variant = SEGMENTER_VARIANTS[variant_id]
     if not tag:
@@ -286,8 +263,7 @@ def split_spec_id(model_id: str) -> tuple[SegmenterVariant, Optional[SegmenterPr
 
 
 def variant_artifact(variant: SegmenterVariant, precision: str) -> Optional[SegmenterPrequant]:
-    """The file ``precision`` loads for ``variant``, or None: int8 is the ConvRot build unless
-    UNSLOTH_SAM3_INT8_CONVROT=0 picks the plain one (never the other as a stand-in)."""
+    """int8 means ConvRot unless UNSLOTH_SAM3_INT8_CONVROT=0 (plain); neither ever stands in for the other."""
     from core.inference.diffusion_segment_quant import PRECISION_INT8, int8_convrot_enabled
 
     rotated = int8_convrot_enabled() if precision == PRECISION_INT8 else False
@@ -298,8 +274,7 @@ def variant_artifact(variant: SegmenterVariant, precision: str) -> Optional[Segm
 
 
 def requested_variant_id() -> Optional[str]:
-    """The variant UNSLOTH_SAM3_VARIANT names (its id or repo, any case), else None. An unknown name is logged and
-    ignored, so a typo falls back to the default instead of breaking the status route."""
+    """An unknown name is ignored so a typo does not break the status route."""
     value = (os.environ.get(ENV_VARIANT) or "").strip().lower()
     if not value:
         return None
@@ -321,9 +296,7 @@ def _cached_snapshot(
     hub_cache: Optional[Path] = None,
     revision: Optional[str] = None,
 ) -> Optional[str]:
-    """The snapshot directory holding every file of ``model_id`` (a variant's bf16 files, or a pre-quantized spec's
-    configs and file) at one revision (the pin first, then the recorded one, then any cached commit), else None.
-    Without *hub_cache* and *revision*, every cache find_in_hub_caches covers."""
+    """Every file must come from one revision: the pin first, then the recorded one, then any cached commit."""
     if hub_cache is None and revision is None:
         from core.inference.model_cache_search import find_in_hub_caches
         return find_in_hub_caches(
@@ -383,7 +356,6 @@ def _broken(folder: Optional[str], artifact: SegmenterPrequant) -> bool:
 
 
 def _variant_snapshot(variant_id: str) -> Optional[str]:
-    """Cached Sam3Model snapshot: bf16 files, else a pre-quantized file plus configs and tokenizer."""
     path = _cached_snapshot(variant_id)
     if path is not None:
         return path
@@ -398,9 +370,7 @@ def _variant_snapshot(variant_id: str) -> Optional[str]:
 
 
 def _resolve_active() -> tuple[SegmenterVariant, Optional[str]]:
-    """(the active variant, its cached snapshot or None). UNSLOTH_SAM3_VARIANT decides when set; else the default,
-    unless only another variant is already downloaded (an install that fetched facebook/sam3 keeps using it). With
-    UNSLOTH_SAM3_PATH set the cache is never read: the chosen (or default) variant is reported, with no snapshot."""
+    """With UNSLOTH_SAM3_PATH set the cache is never read, so no snapshot is returned."""
     chosen = requested_variant_id()
     if (os.environ.get(ENV_PATH_OVERRIDE) or "").strip():
         return SEGMENTER_VARIANTS[chosen or DEFAULT_VARIANT], None
@@ -422,7 +392,7 @@ def active_variant() -> SegmenterVariant:
 
 
 def model_dir() -> Optional[str]:
-    """Env override if set, so a typo'd path is never replaced by the cache; else the active snapshot."""
+    """An env override wins even if incomplete, so a typo'd path is never replaced by the cache."""
     if (os.environ.get(ENV_PATH_OVERRIDE) or "").strip():
         return _override_dir()
     return _resolve_active()[1]
@@ -433,7 +403,6 @@ class _SegmenterSpec:
     repo: str
     files: tuple
     label: str
-    # A commit sha pins the download; "main" resolves (and records) the newest commit.
     revision: Optional[str] = None
     model_file: str = SEGMENTER_WEIGHTS_FILE
     mmproj_file: str = "config.json"
@@ -466,7 +435,6 @@ SEGMENTER_SPECS = _build_specs()
 
 
 def _resolve_segmenter_id(model_id: Optional[str]) -> str:
-    """A variant id (the active one when None) or a pre-quantized spec id."""
     if model_id is None:
         return active_variant().id
     if model_id not in SEGMENTER_SPECS:
@@ -475,7 +443,6 @@ def _resolve_segmenter_id(model_id: Optional[str]) -> str:
 
 
 def describe_download_error(model_id: str, error: object) -> Optional[str]:
-    """Only a gated refusal names the license to accept; the rest keep the generic message."""
     try:
         variant = split_spec_id(model_id)[0]
     except KeyError:
@@ -528,7 +495,6 @@ def _get_download_state():
 
 
 def start_download(hf_token: Optional[str] = None, variant: Optional[str] = None) -> str:
-    """Background download of ``variant`` (active if None): this host's weights, else bf16."""
     model_id = _resolve_segmenter_id(variant)
     if _SPEC_SEP not in model_id:
         model_id = download_plan(SEGMENTER_VARIANTS[model_id])["spec"]
@@ -543,12 +509,9 @@ def cancel_download(download_id: Optional[str] = None) -> bool:
     return _get_download_state().cancel(None, download_id)
 
 
-# ── precision ──────────────────────────────────────────────────────────────────────────────────────────────────────
 @dataclass(frozen = True)
 class WeightsPlan:
-    """Which weights a load uses. ``weights`` is a pre-quantized file (None: the bf16 model.safetensors in
-    ``model_dir``); ``dequantize`` loads that file as dense weights (no bf16 file on disk, and the device cannot run
-    it quantized, or its quantized load failed)."""
+    """weights None means the bf16 model.safetensors; dequantize loads the pre-quantized file as dense weights."""
 
     precision: str
     model_dir: Optional[str]
@@ -559,9 +522,7 @@ class WeightsPlan:
 
 
 def _loadable(variant: SegmenterVariant, artifact: SegmenterPrequant) -> bool:
-    """``artifact`` is a file the current UNSLOTH_SAM3_PRECISION may load: the file its precision loads here, and
-    under auto one that passed the accuracy gate, under fp8 / int8 that precision's, under bf16 none. Anything else
-    on disk is ignored (not used, not even dequantized), so the selection's own file is offered for download."""
+    """Files rejected here are not even dequantized, so the selection's own file is offered for download."""
     from core.inference.diffusion_segment_quant import (
         PRECISION_AUTO,
         PRECISION_BF16,
@@ -573,7 +534,7 @@ def _loadable(variant: SegmenterVariant, artifact: SegmenterPrequant) -> bool:
 
     if artifact != variant_artifact(variant, artifact.precision):
         return False
-    # An install that cannot read the files (no torchao, or the Windows ROCm stub) cannot even dequantize them.
+    # Without torchao, or with the Windows ROCm stub, the files cannot even be dequantized.
     if not safetensors_prequant_supported():
         return False
     requested = requested_precision()
@@ -594,7 +555,6 @@ def _has_dense_weights(path: Optional[str]) -> bool:
 def _local_artifacts(
     variant: SegmenterVariant, path: Optional[str], *, use_cache: bool
 ) -> list[tuple[SegmenterPrequant, str]]:
-    """Pre-quantized (file, folder) pairs of ``variant`` beside path, or cached when use_cache."""
     found = []
     for artifact in variant.prequant:
         if path and (Path(path) / artifact.filename).is_file():
@@ -616,10 +576,7 @@ def plan_weights(
     use_cache: bool = True,
     memory_tight: bool = False,
 ) -> WeightsPlan:
-    """The weights a load on ``device`` uses: the precision UNSLOTH_SAM3_PRECISION asks for (auto: bf16, or the gated
-    order in diffusion_segment_quant when ``memory_tight``) when its file is on disk and the device runs it, else
-    bf16. bf16 with no bf16 file on disk dequantizes a pre-quantized one the selection may load (never one it
-    rejected)."""
+    """With no bf16 file on disk, bf16 dequantizes a pre-quantized file the selection may load."""
     from core.inference.diffusion_segment_quant import PRECISION_BF16, resolve_precision
 
     variant = variant or active_variant()
@@ -648,7 +605,7 @@ def plan_weights(
 
 
 def _host_device() -> str:
-    """Planning device: current CUDA card, else Metal, else CPU; creates no CUDA context."""
+    """Creates no CUDA context."""
     try:
         import torch
         if torch.cuda.is_available():
@@ -666,13 +623,12 @@ def download_plan(
     *,
     memory_tight: Optional[bool] = None,
 ) -> dict:
-    """Pre-quantized files only when published and runnable here; the spec falls back to bf16 if absent."""
     from core.inference.diffusion_segment_quant import PRECISION_BF16, resolve_precision
 
     offered = {}
     if variant.prequant_revision:
         for artifact in variant.prequant:
-            # A cached copy that already failed to load would only be "downloaded" again: offer bf16 instead.
+            # Offering a cached copy that already failed to load would not fetch anything new, so offer bf16.
             if _loadable(variant, artifact) and not _broken(
                 _cached_snapshot(prequant_spec_id(variant, artifact)), artifact
             ):
@@ -701,7 +657,6 @@ def download_plan(
 
 
 def variant_summary(variant: SegmenterVariant) -> dict:
-    """What the status and download routes report about a variant."""
     return {
         "variant": variant.id,
         "label": variant.label,
@@ -714,7 +669,6 @@ def variant_summary(variant: SegmenterVariant) -> dict:
 
 
 def status() -> dict:
-    """Status: can it run, which variant, downloaded, loaded (and where), download progress."""
     supported = transformers_supports_sam3()
     override = bool((os.environ.get(ENV_PATH_OVERRIDE) or "").strip())
     if supported:
@@ -748,7 +702,6 @@ def _precision_summary(
     supported: bool,
     override: bool,
 ) -> dict:
-    """Loaded model, else on-disk load, else download; size_bytes: download size until on disk."""
     from core.inference.diffusion_segment_quant import requested_precision
 
     body = {"precision_requested": requested_precision()}
@@ -791,9 +744,7 @@ def _precision_summary(
     return body
 
 
-# ── device choice ───────────────────────────────────────────────────────────────────────────────────────────────────
 def _resident_cuda_ordinal() -> Optional[int]:
-    """The CUDA card the resident image model sits on, else None."""
     try:
         from core.inference.diffusion_engine_router import get_active_diffusion_engine
         ordinal = getattr(
@@ -805,11 +756,7 @@ def _resident_cuda_ordinal() -> Optional[int]:
 
 
 def _cuda_free_mib(ordinal: int) -> tuple[Optional[int], Optional[int]]:
-    """(free, total) MiB on CUDA card ``ordinal``: driver free plus this process's reusable allocator cache, the same
-    credit the render's memory check gives (diffusion_memory.cuda_reclaimable_bytes), less the user's VRAM Budget
-    reserve (raw at the default), so the segmenter neither lands on nor stays resident in that reserve. Parking leaves
-    SAM's emptied weights in that cache on purpose, so driver free alone would send the next detection to the CPU on a
-    warm card (ComfyUI's get_free_memory likewise adds reserved minus active bytes)."""
+    """Adds this process's allocator cache: parking leaves SAM's emptied weights there, so driver free reads low."""
     try:
         from utils.hardware import trusted_mem_get_info
         free, total = trusted_mem_get_info(ordinal)
@@ -840,8 +787,7 @@ def vram_is_tight(free_mib: Optional[int], total_mib: Optional[int]) -> bool:
 
 
 def auto_memory_tight(device: str) -> bool:
-    """The CUDA card ``device`` would read as tight with the bf16 segmenter on it. False off CUDA, when unreadable, and
-    before this process initialised CUDA (never create a context just to plan)."""
+    """False before this process initialised CUDA: never create a context just to plan."""
     if not device.startswith("cuda"):
         return False
     try:
@@ -858,8 +804,7 @@ def auto_memory_tight(device: str) -> bool:
 
 
 def _other_owner_on(ordinal: Optional[int]) -> Optional[str]:
-    """Other owner on CUDA card ordinal (unknown GPUs count on every card; None is Apple's Metal
-    device); called under the run lock after the handover fence, so later handovers wait."""
+    """Call under the run lock, after the handover fence; ordinal None is Apple's Metal device."""
     try:
         from core.inference import gpu_arbiter
         held = gpu_arbiter.residents()
@@ -875,8 +820,6 @@ def _other_owner_on(ordinal: Optional[int]) -> Optional[str]:
 
 
 def choose_device(allow_gpu: bool = True) -> tuple[str, Any]:
-    """(torch device string, dtype): the image model's CUDA card (else the current one) in bf16 (fp16 where bf16 is
-    not supported) when it has room for the segmenter, Apple's MPS in fp32, else the CPU in fp32."""
     import torch
 
     if allow_gpu and torch.cuda.is_available():
@@ -885,11 +828,14 @@ def choose_device(allow_gpu: bool = True) -> tuple[str, Any]:
             ordinal = torch.cuda.current_device()
         other = _other_owner_on(ordinal)
         if other is not None:
-            # A chat / video / other model owns the card: it grows its working memory without knowing about SAM 3.
+            # A chat / video / other model on the card grows its working memory without knowing about SAM 3.
             logger.info("images.segment: cuda:%s is held by %s, running on the CPU", ordinal, other)
             return "cpu", torch.float32
         free_mib, _total = _cuda_free_mib(ordinal)
         if free_mib is None or free_mib >= _GPU_NEED_MIB:
+            from utils.rocm_blas_env import protect_torch_matmuls
+
+            protect_torch_matmuls(torch)
             bf16 = False
             with suppress(Exception):
                 # is_bf16_supported reads the CURRENT card; the segmenter runs on ``ordinal``.
@@ -909,7 +855,6 @@ def choose_device(allow_gpu: bool = True) -> tuple[str, Any]:
     return "cpu", torch.float32
 
 
-# ── inference ───────────────────────────────────────────────────────────────────────────────────────────────────────
 @dataclass
 class Instance:
     concept: str
@@ -927,7 +872,7 @@ class SegmentResult:
     device: str = "cpu"
     elapsed_ms: float = 0.0
     precision: Optional[str] = None
-    # Per-instance CPU mask logits (instance_masks only, never in the route body); None for filtered planes.
+    # CPU mask logits per instance, only with instance_masks, never in the route body; None for filtered planes.
     instance_logits: list = field(default_factory = list)
 
     def to_json(self) -> dict:
@@ -951,7 +896,6 @@ class SegmentResult:
 
 
 def model_image_size(model: Any) -> int:
-    """The square input the checkpoint was built for (1008 for SAM 3)."""
     try:
         return int(model.config.vision_config.backbone_config.image_size)
     except Exception:  # noqa: BLE001
@@ -964,7 +908,7 @@ def preprocess(
     dtype: Any,
     size: int = IMAGE_SIZE,
 ) -> Any:
-    """RGB [0,1] to 1008x1008 bilinear (no crop or antialias), then mean/std 0.5 normalised."""
+    """SAM 3 preprocessing: plain bilinear resize, no crop or antialias."""
     import numpy as np
     import torch
     import torch.nn.functional as F
@@ -984,9 +928,7 @@ def select_detections(
     threshold: float,
     presence_logit: Any = None,
 ) -> tuple[Any, Any, Any]:
-    """ComfyUI's keep rule for one concept: score > threshold, best first, at most ``max_detections``, with the score
-    sigmoid(logit) * sigmoid(presence) when the presence logit is given. Takes one image's (Q,), (Q, 4) normalised
-    xyxy and (Q, h, w) logits; returns the kept scores, boxes, masks."""
+    """ComfyUI's keep rule; takes one image's (Q,), (Q, 4) normalised xyxy and (Q, h, w) logits."""
     probs = pred_logits.float().sigmoid()
     if presence_logit is not None:
         probs = probs * presence_logit.float().sigmoid().reshape(-1)[0]
@@ -997,7 +939,6 @@ def select_detections(
 
 
 def union_mask(masks: Any, height: int, width: int) -> Any:
-    """(N, h, w) mask logits -> one (height, width) bool mask: bilinear upsample, > 0, any."""
     import torch
     import torch.nn.functional as F
 
@@ -1020,15 +961,13 @@ def mask_to_png(mask: Any) -> bytes:
 
     array = (mask.to("cpu").numpy().astype("uint8")) * 255
     buffer = io.BytesIO()
-    # Every zlib level is lossless; optimize=True only buys a few KB for several times the encode time.
+    # optimize=True saves only a few KB for several times the encode time.
     Image.fromarray(array, mode = "L").save(buffer, format = "PNG", compress_level = 1)
     return buffer.getvalue()
 
 
 def _free_device_cache(device: Optional[str]) -> None:
-    """Collect what nothing references any more, then hand ``device``'s cached blocks back to the driver."""
     import gc
-
     gc.collect()
     if device and device.startswith("cuda"):
         with suppress(Exception):
@@ -1042,8 +981,7 @@ def _free_device_cache(device: Optional[str]) -> None:
 
 
 class _HostWeights:
-    """Parked weights as one host buffer and one device storage every weight views (via ``Tensor.set_``), so
-    park/unpark is one copy instead of ~1,500 allocations, which on a busy host is slower than rereading the file."""
+    """One host buffer and one device storage, so park/unpark is one copy, not ~1,500 slow allocations."""
 
     _ALIGN = 256
 
@@ -1075,7 +1013,7 @@ class _HostWeights:
                 return
             out.append(t)
 
-        # The registered objects themselves, not ``.data`` aliases: set_ has to re-point the tensor the module uses.
+        # The registered objects, not .data aliases: set_ must re-point the tensor the module uses.
         for param in model.parameters():
             _visit(param)
         for buffer in model.buffers():
@@ -1133,7 +1071,6 @@ class _HostWeights:
                 continue
             size, stride, start = leaf.size(), leaf.stride(), leaf.storage_offset()
             placed.append((leaf, slot[1] // leaf.element_size() + start, size, stride))
-        # Re-pointed only once every offset is known; the old storages go with their last reference.
         for leaf, start, size, stride in placed:
             with torch.no_grad():
                 leaf.set_(packed, start, size, stride)
@@ -1161,7 +1098,7 @@ class _HostWeights:
 
 
 class MaskSegmenter:
-    """One lazily loaded Sam3Model + its tokenizer. ``_run_lock`` serialises loads, calls and unloads."""
+    """_run_lock serialises loads, calls and unloads."""
 
     def __init__(self, keep_alive_seconds: Optional[float] = None) -> None:
         if keep_alive_seconds is None:
@@ -1178,18 +1115,14 @@ class MaskSegmenter:
         self._weights_key: Optional[tuple] = None
         self.device: Optional[str] = None
         self._dtype = None
-        # What the loaded model runs: "bf16" / "fp8" / "int8", why, and the weights file it came from.
         self.precision: Optional[str] = None
         self.precision_reason: Optional[str] = None
         self.weights_file: Optional[str] = None
-        # Why the last pre-quantized load fell back to bf16, if one did.
         self.last_prequant_failure: Optional[str] = None
         # Reused while loaded: a reading taken with the model resident would flip auto's choice and reload it.
         self._memory_tight: Optional[bool] = None
-        # Planning reads the Hub cache only for the active variant's own snapshot, not an explicit folder.
         self._use_cache = True
         self._timer: Optional[threading.Timer] = None
-        # Batch holds (hold()): while one is open a call keeps the model loaded; the holder releases it at the end.
         self._holds = 0
         self._release_pending = False
         self._release_epoch = 0
@@ -1197,13 +1130,12 @@ class MaskSegmenter:
         self._handover_epoch = 0
         # The device of the call in flight: "" until it is chosen, None when no call runs.
         self._call_device: Optional[str] = None
-        # Set under _state_lock once read; a later timed-out release waits out the tail.
+        # Set under _state_lock once the call has read _release_pending.
         self._call_settled = False
-        # A GPU model moved to host RAM by release(park = True), with what _load matches it against; the next call on
-        # the same card, weights and dtype moves it back instead of reading the files again. Never counts as loaded.
+        # A model parked in host RAM, with what _load matches it against; never counts as loaded.
         self._parked: Optional[dict] = None
         self._park_timer: Optional[threading.Timer] = None
-        # The weights' host copy, kept while the same model is loaded so a later park copies nothing back.
+        # Host copy of the weights, kept while loaded so a later park copies nothing back.
         self._host: Optional[_HostWeights] = None
         try:
             self.park_seconds = max(0.0, float(os.environ.get(ENV_PARK_SECONDS) or PARK_SECONDS))
@@ -1221,7 +1153,6 @@ class MaskSegmenter:
     def parked(self) -> bool:
         return self._parked is not None
 
-    # -- lifecycle -------------------------------------------------------------------------------------------------
     def _load(self, path: str, device: str, dtype: Any) -> None:
         if self._model is not None and self.device == device and self._memory_tight is not None:
             memory_tight = self._memory_tight
@@ -1252,7 +1183,6 @@ class MaskSegmenter:
         try:
             model, plan = self._load_weights(plan, path, device, dtype)
         except BaseException:
-            # Weights placed before the failure are referenced nowhere else: drop them and their cached blocks.
             model = None
             _free_device_cache(device)
             raise
@@ -1278,7 +1208,6 @@ class MaskSegmenter:
     def _load_weights(
         self, plan: WeightsPlan, path: str, device: str, dtype: Any
     ) -> tuple[Any, WeightsPlan]:
-        """(model, plan); bad prequant falls back to bf16, else dequantized; no partial load."""
         from transformers import Sam3Model
 
         from core.inference.diffusion_segment_quant import (
@@ -1335,7 +1264,6 @@ class MaskSegmenter:
                     dequantize = True,
                 )
             except Exception as exc:
-                # Fails even dequantized: stop counting it as downloaded so bf16 is offered.
                 _BROKEN_PREQUANT.add(_prequant_key(plan.model_dir, plan.artifact))
                 _free_device_cache(device)
                 raise RuntimeError(
@@ -1344,7 +1272,6 @@ class MaskSegmenter:
                 ) from exc
             return model, plan
         if device.startswith("cuda"):
-            # Straight onto the card: about a third faster than loading on the CPU and moving it.
             model = Sam3Model.from_pretrained(
                 plan.model_dir or path, dtype = dtype, device_map = device
             )
@@ -1355,7 +1282,6 @@ class MaskSegmenter:
         return model, plan
 
     def _unpark_locked(self, path: str, key: tuple, device: str, dtype: Any) -> bool:
-        """Unpark when weights, card and dtype match (else drop the parked copy); False when nothing was usable."""
         parked = self._parked
         if parked is None:
             return False
@@ -1398,8 +1324,7 @@ class MaskSegmenter:
         return True
 
     def _park_locked(self, reason: str) -> bool:
-        """Move the GPU model to host RAM and free its VRAM, keeping it for the next call. Falls back to an unload
-        on a CPU / MPS model, with parking off, or when the move fails. True when the weights left the device."""
+        """True when the weights left the device; unloads on CPU / MPS, with parking off or when the move fails."""
         if self._model is None:
             return False
         device = self.device
@@ -1444,7 +1369,7 @@ class MaskSegmenter:
         self._path = self._weights_key = self.device = self._dtype = None
         self.precision = self.precision_reason = self.weights_file = None
         del model
-        # No empty_cache: the flush took minutes on a busy card; the cache counts as free for the render's check.
+        # No empty_cache: it can take minutes on a busy card; the render's check counts the cache as free.
         self._arm_park_timer()
         logger.info(
             "images.segment: parked in host RAM from %s in %.2fs (copy %.2fs) (%s)",
@@ -1483,7 +1408,6 @@ class MaskSegmenter:
 
     def _park_expire(self) -> None:
         if not self._run_lock.acquire(blocking = False):
-            # A call is running: it either takes the parked copy or leaves it for a new timer.
             if self._parked is not None:
                 self._arm_park_timer()
             return
@@ -1514,7 +1438,6 @@ class MaskSegmenter:
         return True
 
     def _call_on_accelerator(self) -> bool:
-        """A call is in flight on the GPU / MPS, or has not chosen its device yet."""
         device = self._call_device
         return device is not None and device != "cpu"
 
@@ -1527,11 +1450,7 @@ class MaskSegmenter:
         handover: bool = False,
         park: bool = False,
     ) -> bool:
-        """Unload now if idle. A call in flight unloads when it ends (``wait`` waits up to ``timeout`` for it
-        instead). True when the weights left now. ``handover`` (the GPU is changing hands) raises
-        SegmenterReleaseTimeoutError when the wait ran out on a call still on the accelerator. ``park`` (an image
-        render takes the GPU back) moves a GPU model to host RAM for the next call instead of dropping it; without
-        it any parked copy is dropped too."""
+        """A handover raises if the wait ran out on a call still on the accelerator."""
         with self._state_lock:
             self._release_epoch += 1
             if handover:
@@ -1548,7 +1467,7 @@ class MaskSegmenter:
                 honoured = self._call_device is not None and not self._call_settled
                 on_accelerator = self._call_on_accelerator()
             if wait and not honoured:
-                # Call ended without seeing the flag: wait out its short tail, then unload.
+                # The call ended without seeing the flag: wait out its short tail.
                 acquired = self._run_lock.acquire(timeout = _SETTLE_TIMEOUT_SECONDS)
         if not acquired:
             if handover and on_accelerator:
@@ -1598,7 +1517,7 @@ class MaskSegmenter:
             self._run_lock.release()
 
     def _after_call(self) -> None:
-        """Under ``_run_lock``: honour mid-call release; drop GPU copy if tight, else keep it."""
+        """Call under _run_lock."""
         with self._state_lock:
             pending, self._release_pending = self._release_pending, False
             self._call_settled = True
@@ -1619,7 +1538,6 @@ class MaskSegmenter:
             return
         self._arm_keep_alive()
 
-    # -- inference -------------------------------------------------------------------------------------------------
     def segment(
         self,
         image: Any,
@@ -1632,7 +1550,7 @@ class MaskSegmenter:
         plane_filter: Optional[Callable[[tuple[float, float, float, float]], bool]] = None,
         max_planes: Optional[int] = None,
     ) -> SegmentResult:
-        """With ``plane_filter`` / ``max_planes``, only those planes leave the device and no union mask is built."""
+        """With plane_filter / max_planes no union mask is built."""
         concepts = parse_prompt(prompt)
         if not concepts:
             raise ValueError("Describe what to mask, for example: sofa, red lamp, pillow:2")
@@ -1697,8 +1615,7 @@ class MaskSegmenter:
                 raise
             oom = True
         if oom:
-            # Out of the except block: the OOM's traceback (and the frames pinning the failed attempt's tensors) is
-            # gone, so the unload and the cache release below actually free the card before the call reads CPU-only.
+            # Outside the except block: the traceback would pin the failed attempt's tensors on the card.
             logger.warning("images.segment: out of memory on %s, retrying on the CPU", device)
             self._unload_locked("out of memory")
             _free_device_cache(device)  # also when the OOM hit mid-load, before any model was kept
@@ -1709,7 +1626,6 @@ class MaskSegmenter:
             try:
                 result = self._segment_on(image, concepts, threshold, path, device, dtype, **extra)
             except Exception:
-                # The CPU copy and any release asked for mid-call are settled here too, not left resident.
                 self._after_call()
                 raise
         result.elapsed_ms = (time.perf_counter() - started) * 1000.0
@@ -1743,7 +1659,6 @@ class MaskSegmenter:
         with torch.inference_mode():
             pixels = preprocess(image, device, dtype, model_image_size(model))
             vision = model.get_vision_features(pixel_values = pixels)
-            # Duplicates are encoded once; each concept keeps its own cap, as ComfyUI runs them one by one.
             texts = list(dict.fromkeys(c.text for c in concepts))
             tokens = tokenizer(
                 texts,
@@ -1752,12 +1667,10 @@ class MaskSegmenter:
                 truncation = True,
                 return_tensors = "pt",
             ).to(device)
-            # Only each text's kept detections (best first, up to its largest cap) outlive its forward, never the raw
-            # output's 200 mask planes; a repeat with a smaller cap takes the best of them, as its own run would.
+            # Only kept detections outlive a forward, never the raw output's 200 mask planes.
             caps: dict[str, int] = {}
             for concept in concepts:
                 caps[concept.text] = max(caps.get(concept.text, 0), concept.max_detections)
-            # Per text, OR of the best-cap masks covers every best-k (k <= cap); then dropped.
             kept: dict[str, tuple[Any, Any, list]] = {}
             for concept in concepts:
                 if concept.text not in kept:
@@ -1829,12 +1742,11 @@ class MaskSegmenter:
         )
 
 
-# How long a timed-out release waits for a call that already settled (unload / keep-alive, then the lock) to let go.
 _SETTLE_TIMEOUT_SECONDS = 5.0
 
 
 def _gpu_handover_in_progress() -> bool:
-    """The arbiter is handing the GPU to a new owner (its load still registering). Never imports the arbiter."""
+    """Never imports the arbiter."""
     arbiter = sys.modules.get("core.inference.gpu_arbiter")
     probe = getattr(arbiter, "handover_in_progress", None)
     try:
@@ -1867,7 +1779,6 @@ def release_segmenter(
     handover: bool = False,
     park: bool = False,
 ) -> bool:
-    """Drops the weights if loaded; never creates the segmenter. See MaskSegmenter.release."""
     segmenter = _segmenter
     if segmenter is None:
         return False
@@ -1882,7 +1793,7 @@ _renders_lock = threading.Lock()
 
 @contextmanager
 def render_fence() -> Iterator[None]:
-    """Held by an image render from before it releases the segmenter until it ends: no Find starts meanwhile."""
+    """Hold from before the render releases the segmenter until it ends, so no Find starts meanwhile."""
     global _renders_pending
     with _renders_lock:
         _renders_pending += 1
@@ -1894,7 +1805,6 @@ def render_fence() -> Iterator[None]:
 
 
 def _take_render_slot() -> tuple[Any, str]:
-    """Take the active generation lock, else (None, why): generating or loading; never blocks."""
     try:
         from core.inference.diffusion_engine_router import get_active_diffusion_engine
         engine = get_active_diffusion_engine()
@@ -1922,7 +1832,6 @@ def segment_image(
     threshold: float = DEFAULT_THRESHOLD,
     allow_gpu: bool = True,
 ) -> dict:
-    """Route work: decode upload (EXIF-upright), refuse while image model renders/loads."""
     from core.inference.diffusion import decode_b64_image
 
     if not parse_prompt(prompt):
@@ -1930,7 +1839,7 @@ def segment_image(
     image = decode_b64_image(image_b64, mode = "RGB")
     slot, why = _take_render_slot()
     if not why and _renders_pending:
-        # A render released SAM 3 and is on its way to the slot: a Find taking it first would reload SAM 3 under it.
+        # A Find taking the slot before the pending render would reload SAM 3 under it.
         if slot is not None:
             slot.release()
         slot, why = None, "generating"

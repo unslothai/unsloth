@@ -333,8 +333,7 @@ def _git_env(root: str) -> dict:
 
 
 def _account_confinement():
-    """A managed account's tools write this folder, so its git runs under their confinement too;
-    None for the owner (unchanged) and where the account's tools cannot run anyway."""
+    """A managed account's git runs under its tools' confinement."""
     if os.name == "nt":
         return None
     try:
