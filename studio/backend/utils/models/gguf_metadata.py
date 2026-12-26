@@ -42,7 +42,6 @@ _WANTED_GENERAL_KEYS: frozenset[str] = frozenset(
 
 
 _CacheKey = Tuple[str, int, int, int, int, int]
-# (parser, file cache key, arguments) -> answer. Failed parses are kept too, so a broken file is not retried each scan.
 _CACHE: Dict[tuple, Any] = {}
 _CACHE_LOCK = threading.Lock()
 _CACHE_MAX_ENTRIES = 1 << 15
@@ -68,7 +67,6 @@ def _cache_key(path: str) -> Optional[_CacheKey]:
 
 
 def _cached(parse: Callable[..., Any], path: str, *args) -> Any:
-    """``parse(path, *args)``, remembered until the file changes; ``None`` if the file is missing."""
     file_key = _cache_key(path)
     if file_key is None:
         return None
@@ -85,7 +83,6 @@ def _cached(parse: Callable[..., Any], path: str, *args) -> Any:
 
 
 def read_gguf_general_metadata(path: str) -> Optional[Dict[str, str]]:
-    """None if missing, unreadable or not GGUF; {} if valid but without the wanted keys."""
     return _cached(_parse_gguf_header, path)
 
 
@@ -157,7 +154,6 @@ def _parse_gguf_arch_uint(path: str, suffix: str) -> Optional[int]:
 
 
 def read_gguf_arch_uint(path: str, suffix: str) -> Optional[int]:
-    """The cached ``{arch}.{suffix}`` uint, or ``None`` when absent / unreadable. The walk stops at the key instead of crossing the tokenizer."""
     return _cached(_parse_gguf_arch_uint, path, suffix)
 
 
@@ -225,7 +221,6 @@ _FIXED_VTYPE_SIZES: Dict[int, int] = {
     11: 8,
     12: 8,
 }
-# GGUF scalar type id -> struct code; GGUF is little-endian, so every read prefixes "<".
 _INT_FORMATS = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 10: "Q", 11: "q"}
 
 _U64_AT = struct.Struct("<Q").unpack_from
@@ -460,7 +455,6 @@ def _unpack(f, fmt: str) -> tuple:
 
 
 def read_gguf_counts(f) -> Tuple[int, int]:
-    """``(tensors, key/value pairs)`` from the start of a GGUF, leaving ``f`` at the first pair. This and the readers below raise ValueError on a file that is not a GGUF, damaged or cut off."""
     magic, _version, tensor_count, kv_count = _unpack(f, "<IIQQ")
     if magic != _GGUF_MAGIC:
         raise ValueError("not a GGUF file")
@@ -495,7 +489,6 @@ def iter_gguf_kv(f, kv_count: int) -> Iterator[Tuple[str, int]]:
 
 
 def iter_gguf_tensors(f, tensor_count: int) -> Iterator[Tuple[bytes, Tuple[int, ...], int]]:
-    """Yield ``(name, dims, ggml type)`` from the tensor table, which follows the key/value pairs."""
     if tensor_count > _MAX_COUNT:
         raise ValueError(f"GGUF with {tensor_count} tensors")
     for _ in range(tensor_count):
@@ -508,7 +501,6 @@ def iter_gguf_tensors(f, tensor_count: int) -> Iterator[Tuple[bytes, Tuple[int, 
 
 
 def _parse_gguf_has_tensor(path: str, matches: Callable[[bytes], bool]) -> Optional[bool]:
-    """Whether the GGUF tensor table lists a matching name, without mapping the tensor data in. ``None`` means the file could not be read or parsed, so callers can fail closed or open."""
     try:
         with open(path, "rb") as f:
             tensor_count, kv_count = read_gguf_counts(f)
@@ -578,7 +570,7 @@ def _parse_gguf_bool(path: str, wanted_key: str) -> Optional[bool]:
             for key, vtype in iter_gguf_kv(f, kv_count):
                 if key == wanted_key and vtype == 7:
                     return _unpack(f, "<?")[0]
-                if key == wanted_key and vtype == 9:  # BOOL array: whether any is set
+                if key == wanted_key and vtype == 9:
                     atype, alen = _unpack(f, "<IQ")
                     if atype != 7 or alen > 1 << 20:
                         return None

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every Studio reader of a GGUF header goes through one walk: what each one answers for a cut-off
-or damaged file, and that none of them reads a tokenizer entry by entry."""
-
 from __future__ import annotations
 
 import io
@@ -57,7 +54,6 @@ ARCH = (b"general.architecture", STRING, _s(b"nomic-bert"))
 
 @pytest.fixture
 def walked(monkeypatch):
-    """The sizes of the string arrays skipped in one buffered walk."""
     sizes: list[int] = []
     real = gm.skip_gguf_strings
     monkeypatch.setattr(gm, "skip_gguf_strings", lambda f, n: sizes.append(n) or real(f, n))
@@ -107,7 +103,6 @@ def test_a_cut_off_header_keeps_what_each_reader_kept(tmp_path):
     assert gguf_lora.is_adapter_gguf(path)
     header = audio_cpp_models.read_local_header(path)
     assert (header.architecture, header.complete) == ("nomic-bert", False)
-    # These cannot tell a missing answer from one past the cut.
     assert gm.read_gguf_ints(path, {"split.no", "split.count"}) == {}
     assert gm.read_gguf_split_count(path) is None
     assert gm.gguf_has_mrope_sections(path) is None
@@ -141,7 +136,6 @@ def test_a_damaged_length_reads_as_unreadable(tmp_path):
 
 @pytest.mark.parametrize("at", [8, 16])
 def test_an_impossible_count_reads_as_unreadable(tmp_path, at):
-    """The rest of the file is zeros, which parse as entries, so a walk without a bound runs on and on."""
     data = bytearray(_gguf(tensors = (TENSOR,)) + bytes(1 << 16))
     data[at : at + 8] = struct.pack("<Q", (1 << 20) + 1)
     path = _file(tmp_path, bytes(data))

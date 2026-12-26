@@ -39,7 +39,6 @@ def _both(tmp_path, monkeypatch, data: bytes, name: str):
     fast = dc._read_gguf_header(str(path))
     monkeypatch.undo()
     with monkeypatch.context() as m:
-        # No entry walked ahead: every string is skipped with its own read.
         m.setattr(gguf_metadata, "skip_gguf_strings", lambda f, n: 0)
         slow = dc._read_gguf_header(str(path))
     return fast, slow, walked
