@@ -233,7 +233,7 @@ from .diffusion_torchao_patches import install_torchao_int_mm_patch
 from .media_decode_phase import decode_phase as _decode_phase
 from .media_decode_phase import denoise_phase as _denoise_phase
 from . import diffusion_bg_compile
-from . import video_lora
+from . import video_lora, video_lora_diffs
 from . import diffusion_render_thread as render_thread
 from .rocm_card_room import (
     ask_again,
@@ -17106,9 +17106,11 @@ class VideoBackend:
                     layers = video_lora.rescale_side_branch_(
                         denoiser, files, family = state.family.name
                     )
-                    if video_lora.lora_off_in_place() and video_lora.skip_side_branch_(
+                    switched = video_lora.lora_off_in_place() and video_lora.skip_side_branch_(
                         denoiser, off = not any(w for _path, w in files)
-                    ):
+                    )
+                    # A recorded step can hold a cached copy of a bias.
+                    if switched or hasattr(denoiser, video_lora_diffs.ORIGINALS_ATTR):
                         from .diffusion_cuda_graph import reset_all
                         reset_all(getattr(state.pipe, "_unsloth_cuda_graphs", ()))
                 except Exception as exc:  # noqa: BLE001 -- the reload builds the branch anew

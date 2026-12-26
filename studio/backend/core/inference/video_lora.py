@@ -674,6 +674,9 @@ def resolve(
     """With ``expert_pair`` every spec must be a catalog pair, whose ``path_2`` adapts ``transformer_2``."""
     from core.inference import diffusion_lora
 
+    from . import video_lora_diffs
+    from .video_gguf_lora import WAN_FAMILIES
+
     resolved = diffusion_lora.resolve_specs(
         [(i, w) for (i, w) in specs if w != 0],
         family = family,
@@ -699,6 +702,11 @@ def resolve(
         for path in filter(None, (r.path, r.path_2)):
             _fetch_hub_adapter_config(path, hf_token, local_files_only)
             unsupported = _unbakeable_feature(path)
+            if unsupported == _FULL_WEIGHT and family in WAN_FAMILIES:
+                refusal = video_lora_diffs.refusal(r.id, _extra_keys(path))
+                if refusal:
+                    raise diffusion_lora.LoraSelectionError(refusal)
+                continue
             if unsupported:
                 raise diffusion_lora.LoraSelectionError(
                     f"'{r.id}' is a {unsupported} adapter; video loads bake plain LoRA deltas into the weights only, so "
@@ -739,6 +747,10 @@ def recommended_params(pipe: Any) -> Optional[tuple[int, float]]:
     )
 
 
+_LORA_SUFFIXES = _A_SUFFIXES + _B_SUFFIXES + (".alpha",)
+_FULL_WEIGHT = "full-weight (modules_to_save or diff)"
+
+
 def _unbakeable_feature(path: str) -> Optional[str]:
     """What a plain ``scale * B @ A`` weight bake cannot reproduce; None for a plain adapter."""
     meta = _file_metadata(path)
@@ -759,10 +771,12 @@ def _unbakeable_feature(path: str) -> Optional[str]:
     if meta.get("fan_in_fan_out"):
         return "fan_in_fan_out"
     # The bake would skip anything but A / B / alpha.
-    known = _A_SUFFIXES + _B_SUFFIXES + (".alpha",)
-    if any(not k.endswith(known) for k in keys):
-        return "full-weight (modules_to_save or diff)"
-    return None
+    return _FULL_WEIGHT if any(not k.endswith(_LORA_SUFFIXES) for k in keys) else None
+
+
+def _extra_keys(path: str) -> list[str]:
+    from .diffusion_lora import lora_file_keys
+    return [k for k in lora_file_keys(str(path)) if not k.endswith(_LORA_SUFFIXES)]
 
 
 def _hub_cache_location(path: str) -> Optional[tuple[str, str, str, str]]:
@@ -991,8 +1005,11 @@ def bake_into_module_(
     """Merges in place (``packed``: kept beside GGUF weights); a missing or non-float layer: ValueError, none merged."""
     import torch
 
+    from . import video_lora_diffs
     from .lora_rounding import round_merged
+    from .video_gguf_lora import WAN_FAMILIES
 
+    files = list(files)
     # 16-bit factors as stored: an fp32 copy of a multi-GB LoRA would double its host footprint.
     deltas = read_deltas(files, family = family, as_stored = True)
     adapted = len(deltas)
@@ -1012,6 +1029,8 @@ def bake_into_module_(
             ),
         ]
     # Every target is checked before any weight changes.
+    changes = video_lora_diffs.read(files) if family in WAN_FAMILIES else {}
+    video_lora_diffs.check(module, changes, label)
     if packed:
         from . import video_gguf_lora
 
@@ -1019,6 +1038,7 @@ def bake_into_module_(
         video_gguf_lora.check(module, beside, label)
         del deltas  # attach_ frees each layer's factors as it goes
     checked = [(mod, part, _checked_params(mod, part, lab)) for mod, lab, part in targets]
+    video_lora_diffs.apply_(module, changes, keep = packed)
     if packed:
         video_gguf_lora.attach_(module, beside)
     fresh = bake_fresh_host_weights_enabled()
@@ -1334,9 +1354,11 @@ def rescale_side_branch_(
     """Rewrites every B in place. Not while a render runs; raises before the first write on a mismatch."""
     import torch
 
+    from . import diffusion_gguf_dense_cache, video_lora_diffs
     from .diffusion_memory import _BG_PIN_ATTR, _KEEP_ATTR, TOP_GROUP_HOST_ATTR, _offload_groups
     from .diffusion_offload_prefetch import module_prefetcher
 
+    files = list(files)
     deltas = _side_branch_deltas(
         module, files, label = label, family = family, keep_zero = True, as_stored = True
     )
@@ -1354,6 +1376,7 @@ def rescale_side_branch_(
         ):
             raise ValueError(f"{m}: the LoRA's weights were moved or cast since the load")
         writes.append((modules[m], weight, terms))
+    changed = video_lora_diffs.rewrites(module, files)
     kept = getattr(module, "__dict__", {}).get(_KEEP_ATTR) or {}
     pinner = kept.get("pinner") and kept["pinner"]()
     if pinner is not None:
@@ -1376,6 +1399,12 @@ def rescale_side_branch_(
     whole = kept.get("host") or {}
     held.append({p: whole[name] for name, p in (kept.get("owner") or {}).items() if name in whole})
     swapped = getattr(module, "_unsloth_pinned_swap", None) or {}
+
+    def write(param: Any, value: Any) -> None:
+        copies = [param.data, swapped.get(id(param)), *(cpu.get(param) for cpu in held)]
+        for copy in {t.data_ptr(): t for t in copies if t is not None}.values():
+            copy.copy_(value)
+
     # Inference mode: a host copy rebuilt during a render is an inference tensor, read-only outside it.
     with torch.inference_mode():
         if torch.cuda.is_available():
@@ -1383,10 +1412,11 @@ def rescale_side_branch_(
         for layer, weight, terms in writes:
             if hasattr(type(layer), "idle"):
                 layer.idle = not any(float(scale) for _a, _b, scale in terms)
-            b = _stacked_b(terms).to(weight.dtype)
-            copies = [weight.data, swapped.get(id(weight)), *(cpu.get(weight) for cpu in held)]
-            for copy in {t.data_ptr(): t for t in copies if t is not None}.values():
-                copy.copy_(b)
+            write(weight, _stacked_b(terms).to(weight.dtype))
+        for param, value in changed:
+            write(param, value)
+        if changed:
+            diffusion_gguf_dense_cache.invalidate(module)
         if torch.cuda.is_available():
             torch.cuda.synchronize()
     return len(writes)
