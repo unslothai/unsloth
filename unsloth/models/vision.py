@@ -195,6 +195,7 @@ from ..kernels import (
 from ..kernels.bnb_override import install_bnb_nf4_override as _install_bnb_nf4_override
 from ..kernels.rocm_patch_conv import install_patch_conv_matmul
 from ..kernels.rope_embedding import register_split_model
+from ..kernels.utils import invalidate_lora_casts
 from ._compute_device import compute_device
 from ._cache_kwarg import get_cache_kwarg
 from ..utils.per_layer_config import kv_heads_and_head_dim
@@ -5008,8 +5009,15 @@ def apply_vision_tower_checkpoint_policy(model):
     return switched
 
 
+_LARGE_HEAD_DIMS = (512,)  # _SUPPORTED_HEAD_DIMS of kernels/large_head_attention.py
+
+
 def _patch_large_head_attention(model):
     """head_dim 512 layers (Gemma-4 globals) otherwise fall to SDPA's efficient / math kernels."""
+    if model is not None:
+        head_dims = (getattr(module, "head_dim", 0) for module in model.modules())
+        if not any(isinstance(dim, int) and dim in _LARGE_HEAD_DIMS for dim in head_dims):
+            return False
     # Lazy: the kernel module defines Triton autotuners, which need a driver at import.
     try:
         from ..kernels.large_head_attention import patch_large_head_attention
@@ -5203,6 +5211,7 @@ class FastBaseModel:
                     device_map = device_map,
                     variant = kwargs.get("variant"),
                     cache_dir = kwargs.get("cache_dir"),
+                    use_safetensors = kwargs.get("use_safetensors"),
                     code_revision = kwargs.get("code_revision"),
                 )
             if remote_text_only is not None:
@@ -8025,6 +8034,7 @@ class FastBaseModel:
         from ..kernels.dequant_cache import clear_dequant_cache
 
         clear_dequant_cache()
+        invalidate_lora_casts()
         from ..kernels.nf4_generic_decode import install_lora_decode
         from ..kernels.radeon_generic_decode import install_radeon_lora_decode
 

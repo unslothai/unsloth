@@ -65,7 +65,6 @@ FLASHINFER_RELEASES = (
 FLASHINFER_VERSION = FLASHINFER_RELEASES[0].version
 FLASHINFER_VERSIONS = tuple(release.version for release in FLASHINFER_RELEASES)
 FLASHINFER_JIT_CACHE_CUDA = FLASHINFER_RELEASES[0].jit_cache_cuda
-# Compute capability -> the split jit-cache provider that holds its NVFP4 kernels.
 FLASHINFER_JIT_CACHE_ARCH = {(10, 0): "sm100a", (10, 3): "sm103a", (12, 0): "sm120f"}
 
 _PYPI_PROBE_URL = "https://pypi.org/simple/flashinfer-python/"
@@ -78,7 +77,7 @@ _INSTALL_TIMEOUT_S = 1800
 _VERIFY_TIMEOUT_S = 300
 
 _INSTALL_LOCK = threading.Lock()
-# Outcome of this process's one install; policy refusals are not recorded, so a changed env can still install.
+# This process's one install outcome; policy refusals aren't recorded, so a changed env can still install.
 _OUTCOME: Optional[tuple[bool, str]] = None
 _LAST_REASON: Optional[str] = None
 _REASONS: "weakref.WeakKeyDictionary[Any, Optional[str]]" = weakref.WeakKeyDictionary()
@@ -347,7 +346,7 @@ def jit_cache_provider(release: FlashinferRelease, capability: Any) -> Optional[
 
 
 def _nvfp4_capabilities(device: Any) -> list[tuple[int, int]]:
-    """Covers every visible NVFP4-capable card: a later load on another arch finds flashinfer already importable."""
+    """Covers every visible NVFP4-capable card, as a later load on another arch finds flashinfer importable."""
     from .diffusion_nvfp4_ops import NVFP4_FLASHINFER_CAPS, _device_capability
 
     caps: list[tuple[int, int]] = []
@@ -1215,7 +1214,7 @@ def _ensure(
             return _finish(True, f"flashinfer {detail} already installed", None, None)
         installed = _dist_version(FLASHINFER_PACKAGE)
         if installed is not None:
-            # A broken flashinfer install is not repaired: the user may have built or pinned it.
+            # A broken install is not repaired: the user may have built or pinned it.
             return _finish(
                 False,
                 f"flashinfer-python {installed} is installed but does not import ({detail})",

@@ -18,7 +18,7 @@ _BLOCK_BYTES = 1 << 30
 _MIN_BLOCKS = 2
 _MIN_TENSOR_BYTES = 1 << 20
 _MAX_HEADER_BYTES = 100 << 20
-# Loads run in 16 bits, so wider tensors in the file shrink by these factors.
+# Loads run in 16 bits, so wider tensors shrink by these factors.
 _WIDE = {"F32": 2, "F64": 4}
 
 
@@ -99,7 +99,7 @@ def start(
             return False
         total = weight_bytes(paths)
         blocks = total // _BLOCK_BYTES
-        # Twice, so the load's later choices from the remaining RAM do not change.
+        # Twice, so the load's later choices from free RAM do not change.
         if blocks < _MIN_BLOCKS or not _host_room_for(2 * total, device)[0]:
             return False
         drop()
@@ -115,13 +115,12 @@ def start(
 
 
 def held_bytes() -> int:
-    """Memory readings count this as free."""
     room = _room
     return 0 if room is None else len(room.blocks) * _BLOCK_BYTES
 
 
 def settle() -> None:
-    """Call before a timing that decides: side threads keep the card busy."""
+    """Call before a deciding timing: side threads keep the card busy."""
     room = _room
     if room is not None and room.thread.ident is not None:
         room.thread.join()

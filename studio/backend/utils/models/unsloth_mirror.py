@@ -23,7 +23,7 @@ def _unsloth_models_dir() -> Optional[Path]:
 
 @lru_cache(maxsize = 1)
 def _mapper_tables() -> Optional[tuple[dict, dict, dict]]:
-    # Load the data file directly to avoid initializing Unsloth's GPU stack.
+    # Load the data file directly to avoid starting Unsloth's GPU stack.
     try:
         models_dir = _unsloth_models_dir()
         if models_dir is None:

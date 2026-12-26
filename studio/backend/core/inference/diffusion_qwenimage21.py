@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Q21 forward, layout built once; per-row RoPE for mixed lengths. UNSLOTH_DIFFUSION_Q21_{FAST_STEP,ROW_LAYOUT}=0"""
+"""Fast Q21 forward; per-row RoPE for mixed lengths. Off: UNSLOTH_DIFFUSION_Q21_{FAST_STEP,ROW_LAYOUT}=0"""
 
 from __future__ import annotations
 
@@ -124,7 +124,7 @@ def _layout_rope(rope: Any, shapes: list, mask: Any, device: Any) -> Any:
     if positive <= 8192 and negative <= 1024:
         return rope(shapes, mask, device = device)
 
-    # Diffusers' RoPE table misreads positions 8192..9215 and raises at 9216+; use a private copy, shared one stays stock.
+    # Diffusers' RoPE table misreads positions 8192..9215, raises at 9216+: use a private copy, not the shared.
     import copy
 
     import torch
@@ -173,7 +173,6 @@ def _prompt_tokens(pipe: Any, prompt: str) -> Optional[int]:
 
 
 def row_layout_supported(pipe_or_model: Any) -> bool:
-    """Whether one forward can lay out rows of different prompt lengths (stock uses row 0's layout for all)."""
     model = getattr(pipe_or_model, "transformer", pipe_or_model)
     if type(model).__name__ != _CLASS or fast_step_disabled() or row_layout_disabled():
         return False
@@ -225,7 +224,7 @@ def _note_mixed_forward(model: Any, rows: int) -> None:
 
 
 def mixed_lengths_batch(pipe: Any, rows: Optional[int] = None) -> bool:
-    """Mixed batches default on only when streamed (key mask keeps attention off int8 kernel); MIXED_BATCH=1/0 forces."""
+    """Mixed batches default on only if streamed (key mask keeps attention off int8 kernel); MIXED_BATCH=1/0 forces."""
     if not row_layout_supported(pipe):
         return False
     forced = (os.environ.get(MIXED_BATCH_ENV) or "").strip().lower()

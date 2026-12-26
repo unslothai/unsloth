@@ -35,7 +35,6 @@ _SOURCES = ("diffusion_rocm_compile.py",)
 _STORE: list = []
 # Failures a rerun repeats on the same card and toolchain; an exception may not repeat.
 _DURABLE = ("compiled block disagrees with eager", "non-finite compiled output")
-# One load's own OOM answers, so it never re-probes a busy card.
 _load_oom: contextvars.ContextVar[Optional[dict[Any, tuple[bool, str]]]] = contextvars.ContextVar(
     "rocm_probe_load_oom", default = None
 )
@@ -81,7 +80,7 @@ def rocm_block_compile_known(device: Any = None) -> Optional[bool]:
     setting = rocm_compile_setting()
     if setting != "auto":
         return setting == "on"
-    # Lock-free: _lock is held for the whole multi-second probe, and a status read must not wait on it.
+    # Lock-free: _lock is held for the whole probe, and a status read must not wait on it.
     hit = _result.get(_index(device))
     return None if hit is None else hit[0]
 
@@ -98,7 +97,7 @@ def probe_when_idle(
     wanted: Callable[[], bool],
     mark: Callable[[], Any],
 ) -> bool:
-    """Run the check on a side thread once renders go idle, holding the render lock; True if a thread started."""
+    """Runs the check on a side thread once renders go idle, holding the render lock; True if one started."""
     index = _index(device)
     with _lock_idle:
         running = _IDLE_THREADS.get(index)
@@ -169,7 +168,7 @@ def rocm_block_compile_probe(device: Any = None) -> tuple[bool, str]:
     if hit is not None:
         return hit
     with _lock:
-        # This load's own OOM answer wins: a concurrent load's later success must not send it into a compile.
+        # This load's own OOM answer wins: a concurrent load's success must not send it into a compile.
         if memo is not None and index in memo:
             return memo[index]
         if index in _result:
@@ -262,7 +261,7 @@ def _inductor_compile_threads(inductor_cfg: Any) -> Any:
 
 
 def probe_compile_threads(current: Any) -> Optional[int]:
-    """1 compiles the probe in-process when Inductor's pool outgrows the cgroup CPU quota; None leaves its choice."""
+    """1 (in-process) when Inductor's pool outgrows the cgroup CPU quota; None keeps its choice."""
     try:
         current = int(current)
     except Exception:  # noqa: BLE001

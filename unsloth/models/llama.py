@@ -190,7 +190,7 @@ from unsloth.models._attn_mask_compat import (
 )
 from transformers.cache_utils import DynamicCache, Cache
 from ..kernels import *
-from ..kernels.utils import has_mxfp4_base, is_llm_int8_linear
+from ..kernels.utils import has_mxfp4_base, invalidate_lora_casts, is_llm_int8_linear
 from ..kernels.rope_embedding import decode_rope_inplace
 from ..kernels.fused_add_rms_layernorm import (
     fast_add_rms_layernorm_inference,
@@ -6446,6 +6446,7 @@ class FastLlamaModel:
         from ..kernels.dequant_cache import clear_dequant_cache
 
         clear_dequant_cache()
+        invalidate_lora_casts()
 
         def _for_inference(m):
             if hasattr(m, "gradient_checkpointing"):

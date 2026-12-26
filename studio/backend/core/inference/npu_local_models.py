@@ -181,7 +181,6 @@ def _own_file(path: Path) -> bool:
 
 
 def _size(path: Path) -> int:
-    # An export republishing the folder can remove a file between listing and stat.
     try:
         return path.stat().st_size
     except OSError:
@@ -325,7 +324,7 @@ def link_files(model: LocalQ4nx, staged: Path) -> None:
                 child.unlink(missing_ok = True)
     for name in model.files:
         source, target = model.folder / name, staged / name
-        # Checked again here: the folder can change between listing and load.
+        # The folder can change between listing and load.
         if not _own_file(source):
             raise OSError(f"{name} is a link or outside this account")
         try:

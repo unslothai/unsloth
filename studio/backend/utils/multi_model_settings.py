@@ -21,7 +21,7 @@ DEFAULT_MULTI_MODEL_ENABLED = False
 _CACHE_TTL_S = 2.0
 _cache_lock = threading.Lock()
 _cache: tuple[float, str] | None = None
-# Bumped on every write, so an older read never caches a stale value.
+# Bumped on write, so an older read never caches a stale value.
 _generation = 0
 _MAX_REREADS = 3
 

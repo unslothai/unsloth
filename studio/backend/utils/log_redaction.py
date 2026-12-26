@@ -11,7 +11,7 @@ REDACTED = "<redacted>"
 # Output must match the old lazy regex; fixing truncated cases moved a leak.
 _CSI_7BIT_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _CSI_8BIT_RE = re.compile(r"\x9b[0-?]*[ -/]*[@-~]")
-# Fe also matches the "]" or "P" of an unterminated control string, so try it last.
+# Fe also matches an unterminated control string's "]" or "P", so try it last.
 _FE_RE = re.compile(r"\x1b[@-Z\\-_]")
 _ANSI_INTRODUCER_RE = re.compile(r"[\x1b\x90\x98\x9b\x9d-\x9f]")
 _C1_STRING_INTRODUCERS = "\x9d\x90\x98\x9e\x9f"
@@ -88,7 +88,7 @@ _SECRET_KEYS = (
 _KEY_START = r"(?<![A-Za-z0-9])"
 
 _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    # No \b: an escaped " hf_..." or "Bearer%20hf_..." still carries the token.
+    # No \b: escaped " hf_..." or "Bearer%20hf_..." still has the token.
     (re.compile(r"hf_(?:oauth_[A-Za-z0-9._~+/=-]{20,}|[A-Za-z0-9]{20,})"), "hf_" + REDACTED),
     # No \b before sk-: it fires after a hyphen and eats filenames.
     (
@@ -133,7 +133,7 @@ _FLAG_RE = re.compile(
 )
 
 _SCHEMES = ("bearer", "basic", "digest", "token", "apikey")
-# Require an Authorization header: bare "digest sha256:..." is ordinary log content.
+# Require an Authorization header: bare "digest sha256:..." is ordinary.
 _CREDENTIAL = r"[^\s\"',}\]]+"
 _AUTH_HEADER_RE = re.compile(
     r"(?i)((?:proxy-)?authorization[\"']?\s*[:=]\s*[\"']?"
@@ -292,7 +292,7 @@ def _mask_json_strings(text: str, *, inside_message: bool = False) -> str:
                 continue
             masked = _mask_json_strings(message, inside_message = True)
             if masked != message:
-                # Keep non-ASCII raw for redact_native_paths; lone surrogates stay escaped.
+                # Keep non-ASCII for redact_native_paths; lone surrogates stay escaped.
                 encoded = json.dumps(masked, ensure_ascii = token.isascii())
                 if not token.isascii():
                     encoded = _SURROGATE_RE.sub(lambda m: f"\\u{ord(m[0]):04x}", encoded)
@@ -316,7 +316,7 @@ def redact_log_text(text: str) -> str:
         if gate is None or gate.search(text) is not None:
             text = pattern.sub(replacement, text)
     lowered = _lowered(text)
-    # Must run before _KV_RE, which would mask "Basic" and leave the credential.
+    # Before _KV_RE, which would mask "Basic" and leave the credential.
     if _has_folded(text, lowered, ("authorization",)):
         text = _AUTH_HEADER_RE.sub(r"\1\2" + REDACTED, text)
         lowered = _lowered(text)

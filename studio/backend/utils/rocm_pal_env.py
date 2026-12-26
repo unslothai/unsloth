@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""PAL's SDMA copies can silently run before earlier kernels on Windows ROCm (ROCm/rocm-systems#12571)."""
+"""Windows ROCm: PAL SDMA copies can silently overtake earlier kernels (ROCm/rocm-systems#12571)."""
 
 from __future__ import annotations
 
@@ -11,11 +11,10 @@ from pathlib import Path
 from typing import Callable, MutableMapping, Optional, Union
 
 PAL_DISABLE_SDMA_ENV = "PAL_DISABLE_SDMA"
-# AMD_SERIALIZE_COPY=3 makes HIP wait before and after each copy, so none overlaps surrounding kernels.
 AMD_SERIALIZE_COPY_ENV = "AMD_SERIALIZE_COPY"
 AMD_SERIALIZE_COPY_DEFAULT = "3"
 
-# The marker lets a spawned worker strip an inherited Studio default (#20432).
+# Lets a spawned worker strip an inherited Studio default (#20432).
 AMD_SERIALIZE_COPY_MARKER_ENV = "UNSLOTH_AMD_SERIALIZE_COPY_DEFAULTED"
 
 # MiB. HIP otherwise keeps freed GPU memory, up to an eighth of shared memory.
@@ -27,7 +26,6 @@ LLAMA_RESOURCE_CACHE_SWITCH_ENV = "UNSLOTH_LLAMA_RESOURCE_CACHE"
 LLAMA_RESOURCE_CACHE_ENV = "GPU_MAX_RESOURCE_CACHE_SIZE"
 LLAMA_RESOURCE_CACHE_MIB = "1024"
 _SMALL_PC_BYTES = 40 * 1024**3
-# Radeon GPUs inside a processor; never sold as a card.
 _APU_ARCHES = frozenset({"gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153"})
 
 

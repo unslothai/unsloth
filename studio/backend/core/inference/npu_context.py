@@ -151,7 +151,7 @@ def _largest_fitting(budget: int, kv: KvLayout, ceiling: int) -> int:
 def plan_context(
     model: NpuModel, files: Optional[FlmModelFiles], requested: Optional[int]
 ) -> ContextPlan:
-    """Call after releasing the previous model, since this samples free RAM."""
+    """Call after releasing the previous model: this samples free RAM."""
     limit = model.max_context_length
     requested = requested if requested and requested > 0 else None
     floor = min(DEFAULT_CONTEXT_LENGTH, limit or DEFAULT_CONTEXT_LENGTH)

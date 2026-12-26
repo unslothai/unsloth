@@ -21,13 +21,13 @@ DEFAULT_STALL_TIMEOUT = 30.0
 DEFAULT_CONNECT_TIMEOUT = 90.0
 DEFAULT_HTTP_STALL_TIMEOUT = 180.0
 DEFAULT_XET_ATTEMPTS = 2
-# A kill restarts the in-flight Xet file from zero, so once bytes flow wait out hf_xet's 300s read timeout.
+# A kill restarts the Xet file from zero; once bytes flow, outwait hf_xet's 300s read timeout.
 XET_DATA_PATIENCE = 300.0
 
 _shared: Any = None
 _shared_available: Optional[bool] = None
 _shared_import_error: Optional[BaseException] = None
-# RLock also guards GPU-init env restore, so interleaved restores cannot leave it set.
+# RLock also guards GPU-init env restore against interleaving.
 _load_lock = threading.RLock()
 
 
@@ -66,7 +66,7 @@ def _media_import_window(reason: str):
 
 
 def _import_light(module_name: str) -> Any:
-    """Prefers a loaded unsloth_zoo module, else unsloth_zoo_downloads (unsloth-zoo#1752), else None."""
+    """Loaded unsloth_zoo module, else unsloth_zoo_downloads (unsloth-zoo#1752), else None."""
     import sys as _sys
 
     module = _sys.modules.get(module_name)
@@ -159,7 +159,7 @@ def _load_shared() -> bool:
                     _gpu_init_override_depth -= _ours
 
 
-# Memoize failure too, so an old zoo does not reopen the GPU-init env window every call.
+# Memoize failure too, so an old zoo does not reopen the GPU-init env window.
 _UNTRIED = object()
 _optional_modules: "dict[str, Any]" = {}
 
@@ -253,7 +253,7 @@ class _EnvXetHealth:
 
 
 def _env_xet_health() -> Any:
-    """Env checks for when hf_xet_health cannot load, so Auto does not override the operator's HF_HUB_DISABLE_XET."""
+    """Fallback without hf_xet_health, so Auto honors the operator's HF_HUB_DISABLE_XET."""
 
     def _on(name: str) -> bool:
         return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
@@ -344,7 +344,6 @@ def _as_int(value: str) -> "Optional[int]":
         return None
 
 
-# Reservations cover the gap before a child allocates.
 _budget_lock = threading.RLock()
 # token -> [bytes, pid or None, monotonic stamp]
 _budget_reservations: "dict[int, list]" = {}
@@ -352,7 +351,7 @@ _budget_token_seq = 0
 _UNBOUND_RESERVATION_TTL = 60.0
 # Backstop against pid reuse keeping a dead reservation alive.
 _BOUND_RESERVATION_TTL = 12 * 60 * 60.0
-# Consumed by the spawn that follows the sizing call on the SAME thread.
+# Consumed by the next spawn on the SAME thread.
 _pending_reservation = threading.local()
 
 
@@ -386,7 +385,7 @@ def _worker_rss(pid: int) -> int:
 
 
 def _live_reserved_locked() -> int:
-    """Only promised bytes not yet resident, so resident RAM is not charged twice."""
+    """Promised bytes not yet resident, so RAM is not charged twice."""
     now = time.monotonic()
     total = 0
     for token, entry in list(_budget_reservations.items()):
@@ -459,7 +458,7 @@ def clamp_to_available_ram(
             unclaimed = max(0, available - _live_reserved_locked())
             budget = max(floor, unclaimed // _AVAILABLE_RAM_SHARE)
             if limit <= budget:
-                # Still reserved: unclamped workers would otherwise each promise a full budget.
+                # Still reserved, or unclamped workers would each promise a full budget.
                 _reserve_worker_budget(limit)
                 return sized
 
@@ -964,7 +963,7 @@ def hf_hub_download_with_xet_fallback(
             raise RuntimeError("Cancelled")
         return path
     if gguf_header_delta and str(filename).lower().endswith(".gguf"):
-        # A rebuilt file has the Hub's sha256, so it satisfies a forced fetch too.
+        # A rebuilt file has the Hub's sha256, so it satisfies a forced fetch.
         try:
             from hub.utils.gguf_header_delta import prepare_media_gguf
             if prepare_media_gguf(
@@ -979,7 +978,7 @@ def hf_hub_download_with_xet_fallback(
                 force_download = False
         except Exception:  # noqa: BLE001 - an optimisation only: the normal download follows
             pass
-    # Omit, not None: an older unsloth_zoo hands `interval` straight to Event.wait()
+    # Omit, not None: older unsloth_zoo passes `interval` to Event.wait()
     optional: dict[str, Any] = {
         "stall_timeout": xet_data_patience() if stall_timeout is None else stall_timeout
     }

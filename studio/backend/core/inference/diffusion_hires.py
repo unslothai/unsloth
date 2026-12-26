@@ -328,7 +328,6 @@ class SdCppHiresPlan:
     base_width: int
     base_height: int
     target: tuple[int, int]
-    # Steps the Hires pass actually samples.
     refine_steps: int
     # The steps sent so sd.cpp samples the requested count; None = requested.
     request_steps: Optional[int] = None
@@ -859,7 +858,7 @@ def run_hires(
                 refine = True,
             )
             pass_ctx.stats["refine_steps"] = refine_steps
-            pass_kwargs["steps"] = refine_steps  # converted to num_inference_steps inside the call
+            pass_kwargs["steps"] = refine_steps
             try:
                 from core.inference import diffusion_bg_compile
                 with diffusion_bg_compile.no_record():
