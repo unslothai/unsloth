@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The FP8 copy of a model whose experts Transformers splits again when it saves (OLMoE, Qwen3 MoE)."""
-
 import types
 
 import pytest
@@ -69,7 +67,7 @@ def test_nothing_moves_without_expert_stacks_on_a_card(tmp_path):
     model = transformers.LlamaForCausalLM(config)
     assert not loader_utils._experts_split_in_host_ram(model, 0)
     model = _loaded(_olmoe(), tmp_path / "source")
-    assert not loader_utils._experts_split_in_host_ram(model)  # nothing on a card
+    assert not loader_utils._experts_split_in_host_ram(model)
 
 
 def test_stacks_that_are_saved_as_they_are_stay(tmp_path):
@@ -90,7 +88,6 @@ def test_stacks_that_are_saved_as_they_are_stay(tmp_path):
 
 
 def test_the_conversion_writes_the_moved_stacks(monkeypatch, tmp_path):
-    """Through the whole conversion: Transformers ignores a state dict for a quantized model."""
     pytest.importorskip("torchao.quantization", exc_type = ImportError)
     import torchao.float8.inference as inference
     import torchao.quantization.quant_api as quant_api

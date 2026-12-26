@@ -3272,8 +3272,7 @@ def _fp8_copy_incomplete(folder):
 
 
 def _experts_split_in_host_ram(model, free = None):
-    """Transformers 5 writes a 16-bit expert stack as its single experts again, a second copy of it. Moves the stacks to
-    host RAM when the card has no room for that; the model is only saved after this. A state dict would be ignored."""
+    """Moves the stacks to host RAM if the card lacks room for split copies. Call before save: a state dict is ignored."""
     # Renames alone (Granite MoE), or none of this (Transformers 4), split nothing.
     conversions = getattr(model, "_weight_conversions", None) or ()
     if not any(getattr(x, "operations", None) for x in conversions):
@@ -3323,8 +3322,7 @@ def _copy_tokenizer_files(
     revision = None,
     token = None,
 ):
-    """Tokenizer and processor files of `source` as they are, so the copy loads its tokenizer the way the source does.
-    Returns the number of vocabulary files: without one (half a download) the copy would never load."""
+    """Copies tokenizer files as they are. Returns the vocabulary-file count; zero means the copy would never load."""
     import fnmatch
 
     if not os.path.isdir(source):
@@ -3467,7 +3465,7 @@ def _offline_quantize_to_fp8(
             text = config.get_text_config()
             to_host = load_layers_to_host(range(getattr(text, "num_hidden_layers", None) or 1024))
         elif device_map == "auto" and _one_real_cuda_card():
-            # "auto" may keep room by moving the last layers to the CPU, and a split FP8 model cannot be saved.
+            # "auto" may offload the last layers to the CPU; a split FP8 model cannot be saved.
             load_kwargs["device_map"] = {"": torch.cuda.current_device()}
         with sync_load_when_quantizing(qconfig, config), to_host as held:
             model = auto_model.from_pretrained(
@@ -3492,7 +3490,7 @@ def _offline_quantize_to_fp8(
             )
         except Exception as error:
             no_tokenizer = (
-                error  # Qwen4: code of the repository, which the load itself does not need
+                error  # Qwen4: the tokenizer needs repo code that the model load does not.
             )
         # Atomic publish: the isdir check above must never see another rank's half-written artifact.
         partial = tempfile.mkdtemp(prefix = cache_name + ".partial-", dir = temp_dir)

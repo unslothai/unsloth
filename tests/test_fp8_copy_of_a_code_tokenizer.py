@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""load_in_fp8 of a model whose tokenizer is code of its repository (Qwen4), without trust_remote_code."""
-
 import json
 
 import pytest
