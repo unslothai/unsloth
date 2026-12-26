@@ -384,7 +384,7 @@ def test_the_windows_rocm_torchao_stub_is_not_safetensors_support(monkeypatch):
 
     for name in [k for k in list(sys.modules) if k == "torchao" or k.startswith("torchao.")]:
         monkeypatch.delitem(sys.modules, name, raising = False)
-    # Read once per process: with the real torchao already seen, the stub would not be asked.
+    # Cached once per process: with the real torchao already seen, the stub would not be asked.
     monkeypatch.setattr(pq, "_SAFE_GLOBALS_REGISTERED", None)
     monkeypatch.setattr(pq, "_RESOLVED_SAFE_GLOBALS", set())
     monkeypatch.setattr(stub, "_is_windows_rocm", lambda: True)
