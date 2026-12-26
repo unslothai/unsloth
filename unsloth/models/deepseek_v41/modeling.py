@@ -996,7 +996,10 @@ class _DeepseekV41Experts(nn.Module):
         if self._mxfp4:
             # fp4 experts kept packed; finalize_packed() turns them into Mxfp4ExpertParam after loading.
             def raw(*shape):
-                return nn.Parameter(torch.zeros(shape, dtype = torch.uint8), requires_grad = False)
+                # Not zeros(): an offload plan builds the model on meta and only catches empty().
+                return nn.Parameter(
+                    torch.empty(shape, dtype = torch.uint8).zero_(), requires_grad = False
+                )
 
             self.gate_up_blocks = raw(E, 2 * I, H // 32, 16)
             self.gate_up_scales = raw(E, 2 * I, H // 32)
