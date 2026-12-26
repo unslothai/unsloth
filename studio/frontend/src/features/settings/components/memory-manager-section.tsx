@@ -22,7 +22,11 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { listChatProjects, useChatRuntimeStore } from "@/features/chat";
+import {
+  listStoredChatProjects,
+  refreshContextUsage,
+  useChatRuntimeStore,
+} from "@/features/chat";
 import { toast } from "@/lib/toast";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -41,6 +45,12 @@ import {
   saveMemorySettings,
   saveMemorySummary,
 } from "../api/memory-manager";
+import {
+  type MemoryDraft,
+  updateMemoryDrafts,
+  usePersonalizationDraftsStore,
+} from "../stores/personalization-drafts-store";
+import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 
@@ -64,22 +74,64 @@ function StatusPill({ record }: { record: MemoryRecord }) {
   );
 }
 
+const NO_DRAFTS: MemoryDraft[] = [];
+
+/** Unsaved text belongs to one project, account and profile, and never shows under another. */
+function draftScopeOf(
+  data: Pick<MemoryManagerData, "project_id" | "account_id" | "profile">,
+): string {
+  return JSON.stringify([data.project_id ?? "", data.account_id, data.profile]);
+}
+
+function lastDraftedProject(): string {
+  const scope = Object.keys(
+    usePersonalizationDraftsStore.getState().memories,
+  ).at(-1);
+  return scope?.startsWith("[") ? JSON.parse(scope)[0] : "";
+}
+
 export function MemoryManagerSection() {
+  const ref = useRef<HTMLElement>(null);
+  const scrollTarget = useSettingsDialogStore((state) => state.scrollTarget);
   const threadId = useChatRuntimeStore((state) => state.activeThreadId);
   const incognito = useChatRuntimeStore((state) => state.incognito);
   const [data, setData] = useState<MemoryManagerData | null>(null);
   const [projects, setProjects] = useState<
-    Awaited<ReturnType<typeof listChatProjects>>
+    Awaited<ReturnType<typeof listStoredChatProjects>>
   >([]);
-  const [projectId, setProjectId] = useState("");
+  const scopeRequested = useSettingsDialogStore(
+    (state) => state.memoryScopeRequested,
+  );
+  const [draftProject] = useState(() =>
+    scopeRequested ? "" : lastDraftedProject(),
+  );
+  const [projectId, setProjectId] = useState(
+    scopeRequested?.projectId ?? draftProject,
+  );
+  useEffect(() => {
+    if (scrollTarget !== "chat-memory" && !scopeRequested) return;
+    const frame = requestAnimationFrame(() => {
+      const dialog = useSettingsDialogStore.getState();
+      if (scopeRequested) {
+        setProjectId(scopeRequested.projectId ?? "");
+        dialog.consumeMemoryScopeRequest();
+      }
+      if (scrollTarget === "chat-memory") {
+        ref.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+        dialog.consumeScrollTarget("chat-memory");
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [scopeRequested, scrollTarget]);
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<MemoryRecord | null>(null);
-  const [draftFact, setDraftFact] = useState("");
-  const [draftKey, setDraftKey] = useState("");
-  const [newFact, setNewFact] = useState("");
-  const [summaryDraft, setSummaryDraft] = useState("");
+  const [typedKey, setTypedKey] = useState<{ id: string; value: string }>();
+  const [typedSummary, setTypedSummary] = useState<{
+    base: string;
+    value: string;
+  }>();
   const [contextBytes, setContextBytes] = useState("4096");
   const [confirmDelete, setConfirmDelete] = useState<MemoryRecord | null>(null);
   const [confirmClear, setConfirmClear] = useState<"scope" | "all" | null>(
@@ -108,9 +160,20 @@ export function MemoryManagerSection() {
       if (seq !== loadSeq.current) return;
       setConfirmClear(null);
       setConfirmDelete(null);
-      setEditing(null);
+      const drafts =
+        usePersonalizationDraftsStore.getState().memories[draftScopeOf(loaded)];
+      const unsaved = (drafts ?? NO_DRAFTS).flatMap((draft) =>
+        loaded.records.filter(
+          (record) => record.id === draft.key && record.status === "active",
+        ),
+      );
+      setEditing(
+        (open) =>
+          unsaved.find((record) => record.id === open?.id) ??
+          unsaved.at(-1) ??
+          null,
+      );
       setData(loaded);
-      setSummaryDraft(loaded.summary.text);
       setContextBytes(String(loaded.settings.context_bytes));
     } catch (cause) {
       if (seq !== loadSeq.current) return;
@@ -134,11 +197,63 @@ export function MemoryManagerSection() {
       : null;
   const writeDisabled = !target || busy;
 
+  const draftScope = target && data ? draftScopeOf(data) : null;
+  const drafts =
+    usePersonalizationDraftsStore((state) =>
+      draftScope ? state.memories[draftScope] : undefined,
+    ) ?? NO_DRAFTS;
+  const newFact = drafts.find((draft) => draft.kind === "new")?.value ?? "";
+  const draftFact =
+    drafts.find((draft) => draft.key === editing?.id)?.value ??
+    editing?.fact ??
+    "";
+  const draftKey =
+    typedKey && typedKey.id === editing?.id
+      ? typedKey.value
+      : (editing?.key ?? "");
+  // Typed text holds only while the summary it was typed over is unchanged.
+  const summaryBase = JSON.stringify([draftScope, data?.summary]);
+  const summaryDraft =
+    typedSummary?.base === summaryBase
+      ? typedSummary.value
+      : (data?.summary.text ?? "");
+
+  function setDraft(record: MemoryRecord | null, value: string) {
+    if (!draftScope) return;
+    const key = record?.id ?? "";
+    // Mid-save, the saved text is about to change.
+    const unsaved = value !== (record?.fact ?? "") || (busy && record);
+    updateMemoryDrafts(draftScope, (current) => [
+      ...current.filter((draft) => draft.key !== key),
+      ...(unsaved
+        ? [{ kind: record ? "edit" : "new", key, value } as const]
+        : []),
+    ]);
+  }
+
+  function dropDraft(key: string) {
+    if (!draftScope) return;
+    updateMemoryDrafts(draftScope, (current) =>
+      current.filter((draft) => draft.key !== key),
+    );
+  }
+
+  function reload() {
+    void refreshContextUsage({ invalidate: true });
+    return refresh();
+  }
+
   useEffect(() => {
-    void listChatProjects()
-      .then(setProjects)
+    void listStoredChatProjects()
+      .then((loaded) => {
+        setProjects(loaded);
+        // A draft can outlive its project.
+        if (!loaded.some((project) => project.id === draftProject)) {
+          setProjectId((id) => (id === draftProject ? "" : id));
+        }
+      })
       .catch(() => {});
-  }, []);
+  }, [draftProject]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void refresh(), 180);
@@ -154,39 +269,41 @@ export function MemoryManagerSection() {
         current ? { ...current, settings: saved } : current,
       );
       toast.success("Memory settings saved.");
-      void refresh();
+      void reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
   }
 
-  async function saveRecord() {
-    if (!data || !target || busy) return;
+  async function saveRecord(record: MemoryRecord | null) {
+    if (!target || !draftScope || busy) return;
     setBusy(true);
     setError("");
+    const fact = record ? draftFact : newFact;
     try {
-      const scope = editing
-        ? editing.scope
-        : projectId
-          ? "project"
-          : "personal";
       await saveMemoryRecord(
         {
-          ...(editing ? { id: editing.id, revision: editing.revision } : {}),
-          scope,
-          project_id: editing ? editing.project_id : projectId || null,
-          fact: editing ? draftFact : newFact,
-          key: (editing ? draftKey : "").trim() || null,
-          category: editing?.category ?? (projectId ? "project" : "preference"),
+          ...(record ? { id: record.id, revision: record.revision } : {}),
+          scope: record?.scope ?? (projectId ? "project" : "personal"),
+          project_id: record ? record.project_id : projectId || null,
+          fact,
+          key: (record ? draftKey : "").trim() || null,
+          category: record?.category ?? (projectId ? "project" : "preference"),
         },
         target,
       );
-      setEditing(null);
-      setDraftFact("");
-      setDraftKey("");
-      setNewFact("");
+      // Keep anything typed while the save was in flight.
+      updateMemoryDrafts(draftScope, (current) =>
+        current.filter(
+          ({ key, value }) => key !== (record?.id ?? "") || value !== fact,
+        ),
+      );
+      if (record) {
+        setEditing(null);
+        setTypedKey(undefined);
+      }
       toast.success("Memory saved.");
-      await refresh();
+      await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -201,7 +318,7 @@ export function MemoryManagerSection() {
     try {
       if (!target) return;
       await actOnMemoryRecord(record, action, target);
-      await refresh();
+      await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -211,7 +328,7 @@ export function MemoryManagerSection() {
     try {
       if (!target) return;
       await resolveMemoryConflict(conflict, accept, target);
-      await refresh();
+      await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -221,8 +338,9 @@ export function MemoryManagerSection() {
     try {
       if (!target) return;
       await deleteMemoryRecord(record, target);
+      dropDraft(record.id);
       toast.success("Memory deleted.");
-      await refresh();
+      await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -240,7 +358,7 @@ export function MemoryManagerSection() {
       toast.success(
         `Consolidated: ${String(result.expired ?? 0)} expired, ${String(result.deduped ?? 0)} duplicate(s) merged.`,
       );
-      await refresh();
+      await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -250,15 +368,37 @@ export function MemoryManagerSection() {
 
   async function clearScope(scope: "scope" | "all") {
     try {
-      if (!target) return;
+      if (!target || !draftScope) return;
+      // Settings can reopen before this finishes; keep anything typed since.
+      const covered = Object.entries(
+        usePersonalizationDraftsStore.getState().memories,
+      ).filter(([key]) =>
+        scope === "all"
+          ? key.endsWith(
+              `,${JSON.stringify(target.accountId)},${JSON.stringify(target.profile)}]`,
+            )
+          : key === draftScope,
+      );
+      // A project's list also shows personal facts, which clearing it leaves.
+      const stays = ({ key }: MemoryDraft) =>
+        scope === "scope" &&
+        projectId !== "" &&
+        data?.records.some(
+          (record) => record.id === key && record.scope === "personal",
+        );
       const removed = await clearMemoryScope(
         scope === "all" ? "all" : projectId ? "project" : "personal",
         projectId || null,
         target,
       );
+      for (const [key, before] of covered) {
+        updateMemoryDrafts(key, (current) =>
+          current.filter((draft) => !before.includes(draft) || stays(draft)),
+        );
+      }
       toast.success(`Deleted ${removed} memor${removed === 1 ? "y" : "ies"}.`);
       setConfirmClear(null);
-      await refresh();
+      await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -299,7 +439,7 @@ export function MemoryManagerSection() {
         target,
       );
       toast.success("Summary saved.");
-      await refresh();
+      await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -311,6 +451,7 @@ export function MemoryManagerSection() {
 
   return (
     <SettingsSection
+      ref={ref}
       title="Memory manager"
       description="Review, correct and control what Studio remembers. Memories stay in this account's SQLite database and are never sent to a memory service."
     >
@@ -486,6 +627,14 @@ export function MemoryManagerSection() {
         </Button>
       </div>
 
+      {projects.find((project) => project.id === projectId)?.memoryMode ===
+      "off" ? (
+        <p className="pb-2 text-xs text-muted-foreground">
+          Memory is off for this project, so its chats don't use these. Change
+          it in the project's Settings tab.
+        </p>
+      ) : null}
+
       {error ? (
         <p role="alert" className="py-2 text-sm text-destructive">
           {error}
@@ -509,7 +658,9 @@ export function MemoryManagerSection() {
           rows={3}
           value={summaryDraft}
           disabled={!target}
-          onChange={(event) => setSummaryDraft(event.target.value)}
+          onChange={(event) =>
+            setTypedSummary({ base: summaryBase, value: event.target.value })
+          }
           className="text-sm"
         />
         <p className="mt-1 text-xs text-muted-foreground">
@@ -527,13 +678,15 @@ export function MemoryManagerSection() {
               disabled={!target}
               rows={2}
               value={draftFact}
-              onChange={(event) => setDraftFact(event.target.value)}
+              onChange={(event) => setDraft(editing, event.target.value)}
             />
             <Input
               aria-label="Edit memory key"
               disabled={!target}
               value={draftKey}
-              onChange={(event) => setDraftKey(event.target.value)}
+              onChange={(event) =>
+                setTypedKey({ id: editing.id, value: event.target.value })
+              }
               placeholder="key (optional)"
               className="h-8 max-w-xs font-mono text-xs"
             />
@@ -541,14 +694,18 @@ export function MemoryManagerSection() {
               <Button
                 size="sm"
                 disabled={writeDisabled || !draftFact.trim()}
-                onClick={() => void saveRecord()}
+                onClick={() => void saveRecord(editing)}
               >
                 Save changes
               </Button>
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={() => setEditing(null)}
+                onClick={() => {
+                  dropDraft(editing.id);
+                  setTypedKey(undefined);
+                  setEditing(null);
+                }}
               >
                 Cancel
               </Button>
@@ -607,11 +764,7 @@ export function MemoryManagerSection() {
               variant="ghost"
               size="sm"
               disabled={writeDisabled}
-              onClick={() => {
-                setEditing(record);
-                setDraftFact(record.fact);
-                setDraftKey(record.key ?? "");
-              }}
+              onClick={() => setEditing(record)}
             >
               Edit
             </Button>
@@ -647,14 +800,14 @@ export function MemoryManagerSection() {
                 ? "e.g. This project uses FastAPI and pytest."
                 : "e.g. I prefer concise answers with code examples."
             }
-            onChange={(event) => setNewFact(event.target.value)}
+            onChange={(event) => setDraft(null, event.target.value)}
           />
           <div className="flex justify-end">
             <Button
               variant="outline"
               size="sm"
               disabled={writeDisabled || !newFact.trim()}
-              onClick={() => void saveRecord()}
+              onClick={() => void saveRecord(null)}
             >
               Add memory
             </Button>

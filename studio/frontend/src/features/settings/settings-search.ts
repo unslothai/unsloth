@@ -624,6 +624,8 @@ type UntranslatedRow = {
   before?: TranslationKey;
 };
 
+const LEARNED_MEMORY_KEYWORDS =
+  "memories remember recall forget facts preferences personal project personalization personalisation";
 
 const UNTRANSLATED_ROWS: Partial<
   Record<SettingsTab, readonly UntranslatedRow[]>
@@ -631,8 +633,12 @@ const UNTRANSLATED_ROWS: Partial<
   personalization: [
     {
       label: "Memory manager",
-      keywords:
-        "memory manager records edit pin archive delete summary consolidate dreaming profile remember forget facts preferences personal project",
+      keywords: LEARNED_MEMORY_KEYWORDS + " records edit pin archive delete summary consolidate dreaming profile scope",
+      before: "settings.chat.memory.title",
+    },
+    {
+      label: "Use memory",
+      keywords: LEARNED_MEMORY_KEYWORDS,
       before: "settings.chat.memory.title",
     },
     {
@@ -650,7 +656,6 @@ const UNTRANSLATED_ROWS: Partial<
       keywords: "memory query retrieval ranking recency",
       before: "settings.chat.memory.title",
     },
-
   ],
 };
 

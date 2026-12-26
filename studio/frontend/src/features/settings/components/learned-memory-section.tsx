@@ -21,16 +21,13 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import {
-  listChatProjects,
-  refreshContextUsage,
-  useChatRuntimeStore,
-} from "@/features/chat";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
+import { refreshContextUsage, useChatRuntimeStore } from "@/features/chat";
+import { listChatProjects } from "@/features/chat/api/chat-api";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import {
-  type LearnedMemory,
   getMemoryContext,
+  type LearnedMemory,
   requestLearnedMemory as requestMemory,
 } from "../api/learned-memory";
 import {
@@ -73,21 +70,19 @@ export function LearnedMemorySection() {
   const memoryScopeRequested = useSettingsDialogStore(
     (state) => state.memoryScopeRequested,
   );
-  const [draftScope] = useState(() => {
-    if (memoryScopeRequested) return "";
-    const last = Object.keys(usePersonalizationDraftsStore.getState().memories).at(-1);
-    return last ? (JSON.parse(last)[0] as string) : "";
-  });
+  const [draftScope] = useState(() =>
+    memoryScopeRequested
+      ? ""
+      : (Object.keys(usePersonalizationDraftsStore.getState().memories).at(-1) ??
+        ""),
+  );
   const [projectId, setProjectId] = useState(
     memoryScopeRequested?.projectId ?? draftScope,
   );
   useEffect(() => {
     if (!memoryScopeRequested) return;
-    const frame = requestAnimationFrame(() => {
-      setProjectId(memoryScopeRequested.projectId ?? "");
-      useSettingsDialogStore.getState().consumeMemoryScopeRequest();
-    });
-    return () => cancelAnimationFrame(frame);
+    setProjectId(memoryScopeRequested.projectId ?? "");
+    useSettingsDialogStore.getState().consumeMemoryScopeRequest();
   }, [memoryScopeRequested]);
   const [projects, setProjects] = useState<
     Awaited<ReturnType<typeof listChatProjects>>
@@ -170,11 +165,8 @@ function MemoryEditor({
   const [memory, setMemory] = useState<LearnedMemory | null>(null);
   // Untouched text stays here; the store holds only what was typed.
   const [blank, setBlank] = useState(newMemoryDraft);
-  const draftKey = memory
-    ? JSON.stringify([projectId, memory.account_id, memory.profile])
-    : "";
   const typed = usePersonalizationDraftsStore((state) =>
-    state.memories[draftKey]?.at(-1),
+    state.memories[projectId]?.at(-1),
   );
   const draft = blank.kind === "edit" ? blank : (typed ?? blank);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -203,14 +195,13 @@ function MemoryEditor({
   }, [query]);
   useEffect(() => {
     let cancelled = false;
+    setOmitted(0);
     if (threadId && memory?.enabled && memory.thread_enabled)
       void getMemoryContext(threadId, contextLength)
         .then(({ omitted }) => {
           if (!cancelled) setOmitted(omitted);
         })
-        .catch(() => {
-          if (!cancelled) setOmitted(0);
-        });
+        .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -227,24 +218,14 @@ function MemoryEditor({
     setError("");
     try {
       setMemory(
-        await requestMemory(query, {
-          revision: memory.revision,
-          expected_account: memory.account_id,
-          ...(memory.profile ? { profile: memory.profile } : {}),
-          ...patch,
-        }),
+        await requestMemory(query, { revision: memory.revision, ...patch }),
       );
       void refreshContextUsage({ invalidate: true });
       return true;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
       try {
-        const latest = await requestMemory(query);
-        if (latest.account_id !== memory.account_id || latest.profile !== memory.profile) {
-          setBlank(newMemoryDraft());
-          setConfirmClear(false);
-        }
-        setMemory(latest);
+        setMemory(await requestMemory(query));
       } catch {
         /* Keep the last readable state. */
       }
@@ -254,7 +235,7 @@ function MemoryEditor({
     }
   }
   function discardDraft(discarded: MemoryDraft) {
-    updateMemoryDrafts(draftKey, (drafts) =>
+    updateMemoryDrafts(projectId, (drafts) =>
       drafts.filter(
         ({ key, value }) =>
           key !== discarded.key || value !== discarded.value,
@@ -271,9 +252,9 @@ function MemoryEditor({
     // Settings can reopen before this finishes; keep anything typed since.
     const covered = usePersonalizationDraftsStore
       .getState()
-      .memories[draftKey]?.filter((other) => key === undefined || other.key === key);
+      .memories[projectId]?.filter((other) => key === undefined || other.key === key);
     if (await save(key === undefined ? { clear: true } : { key, value: null })) {
-      updateMemoryDrafts(draftKey, (drafts) =>
+      updateMemoryDrafts(projectId, (drafts) =>
         drafts.filter((other) => !covered?.includes(other)),
       );
       if (key === undefined || key === blank.key) setBlank(newMemoryDraft());
@@ -325,7 +306,7 @@ function MemoryEditor({
       >
         {scopeControl}
       </SettingsRow>
-      {memory?.enabled && memory.thread_enabled && omitted > 0 && (
+      {omitted > 0 && (
         <p aria-live="polite" className="text-xs">
           {omitted} older memories won't be included in this chat because its
           context is small.
@@ -349,9 +330,9 @@ function MemoryEditor({
               onClick={() => {
                 const kept = usePersonalizationDraftsStore
                   .getState()
-                  .memories[draftKey]?.find(({ key }) => key === entryKey);
+                  .memories[projectId]?.find(({ key }) => key === entryKey);
                 if (kept) {
-                  updateMemoryDrafts(draftKey, (drafts) => [
+                  updateMemoryDrafts(projectId, (drafts) => [
                     ...drafts.filter((other) => other !== kept),
                     kept,
                   ]);
@@ -407,7 +388,7 @@ function MemoryEditor({
           disabled={!memory || busy}
           onChange={(event) => {
             const next = { ...draft, value: event.target.value };
-            updateMemoryDrafts(draftKey, (drafts) => [
+            updateMemoryDrafts(projectId, (drafts) => [
               ...drafts.filter(({ key }) => key !== next.key),
               ...(next.kind === "edit" || next.value ? [next] : []),
             ]);
