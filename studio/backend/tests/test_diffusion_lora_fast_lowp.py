@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The eager DiT LoRA fast path over a frozen W8A8 int8 / fp8 base (FrozenInt8Linear / FrozenFp8Linear).
-
-The trainer swaps those bases in after add_adapter, so every LoraLinear.base_layer is one of them. The base keeps
-its own kernel; only the LoRA branch takes the fast path, which must stay bit-identical to PEFT's.
-CPU only: bf16 autocast on CPU drives the same code as CUDA autocast, and both frozen GEMMs run on CPU."""
-
 import copy
 import sys
 from pathlib import Path
@@ -22,9 +16,13 @@ if str(_BACKEND) not in sys.path:
 
 from peft import LoraConfig, inject_adapter_in_model  # noqa: E402
 
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
 from core.training import diffusion_lora_fast as fl  # noqa: E402
 from core.training.diffusion_frozen_fp8 import FrozenFp8Linear, convert_frozen_fp8  # noqa: E402
 from core.training.diffusion_frozen_int8 import FrozenInt8Linear, convert_frozen_int8  # noqa: E402
+
+# peft imports a class torchao 0.18 removed.
+install_peft_torchao_dispatch_guard()
 
 BF16 = torch.bfloat16
 
@@ -51,8 +49,6 @@ KINDS = {
 
 
 class _Block(torch.nn.Module):
-    """fp32 LayerNorm output into two LoRA linears (an input cast), a bf16 product into the third (no cast)."""
-
     def __init__(
         self,
         d = 64,
@@ -73,7 +69,7 @@ def _model(
     alpha = 16,
     seed = 0,
 ):
-    """LoRA attached first, then the base swapped for the frozen low-precision linear, as the trainer does."""
+    """The base is swapped after LoRA attaches, as the trainer does."""
     torch.manual_seed(seed)
     model = inject_adapter_in_model(
         LoraConfig(
@@ -132,7 +128,6 @@ def test_install_patches_lora_linears_over_frozen_lowp_bases(kind):
     model = _model(kind)
     assert fl.install_fast_lora(model) == 3
     assert fl.fast_lora_lowp_layers(model) == {kind: 3}
-    # The base keeps its own module and kernel: only the LoRA wrapper is patched.
     assert all(
         "_unsloth_orig_forward" not in getattr(model, n).base_layer.__dict__
         for n in ("q", "k", "o")
@@ -159,7 +154,6 @@ def test_bit_identical_to_peft_forward_and_backward(kind, rows, in_dtype, alpha)
 
 @pytest.mark.parametrize("kind", sorted(KINDS))
 def test_training_steps_and_checkpoint_recompute_match_peft(kind):
-    """Loss, LoRA grads and weights after AdamW steps with gradient checkpointing: bit-equal to PEFT."""
     _skip_without_fp8_gemm(kind)
     xs = [torch.randn(2, 16, 64, generator = torch.Generator().manual_seed(i)) for i in range(3)]
     peft_model = _model(kind)
@@ -202,7 +196,6 @@ def test_kill_switch_keeps_peft_on_lowp_bases(monkeypatch):
     model = _model("int8_w8a8")
     assert fl.install_fast_lora(model) == 0
     assert fl.fast_lora_lowp_layers(model) == {}
-    # A dense base is unaffected by the lowp switch.
     dense = inject_adapter_in_model(
         LoraConfig(r = 4, target_modules = ["q", "k", "o"]), _Block().to(BF16)
     )

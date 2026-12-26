@@ -308,7 +308,7 @@ def test_base_z_image_on_a_new_install_downloads_no_16_bit_weights_and_runs_in_i
     _write_gguf(hub / name, model)
     model.save_pretrained(str(hub / "transformer"))
     weights = "transformer/diffusion_pytorch_model.safetensors"
-    files = {str(f.relative_to(hub)): f for f in hub.rglob("*") if f.is_file()}
+    files = {f.relative_to(hub).as_posix(): f for f in hub.rglob("*") if f.is_file()}
     assert weights in files
 
     class _Hub:
@@ -384,8 +384,16 @@ def test_base_z_image_on_a_new_install_downloads_no_16_bit_weights_and_runs_in_i
             "unsloth/FLUX.2-klein-9B-GGUF",
             "black-forest-labs/FLUX.2-klein-9B",
             "flux-2-klein-9b",
-            False,
+            True,
         ),
+        (
+            "unsloth/FLUX.2-klein-base-9B-GGUF",
+            "black-forest-labs/FLUX.2-klein-base-9B",
+            "flux-2-klein-base-9b",
+            True,
+        ),
+        # the plan names the stock 9B as base of a KV repo, and the file need not say KV
+        ("x/FLUX.2-klein-9B-KV-GGUF", "black-forest-labs/FLUX.2-klein-9B", "m", False),
         (
             "unsloth/flux-3-image-klein-base-GGUF",
             "black-forest-labs/flux-3-image-klein-base",
@@ -418,7 +426,7 @@ def test_a_lora_picked_before_the_load_stages_no_full_transformer(
     monkeypatch.setattr(d, "_dense_transformer_cached", lambda *a, **k: on_disk[0])
     decide = lambda name, auto: d.DiffusionBackend()._dense_quant_prefetch_decision(  # noqa: E731
         fam,
-        dict(gguf_filename = name, loras = [("style", 1.0)], base_repo = base),
+        dict(repo_id = repo, gguf_filename = name, loras = [("style", 1.0)], base_repo = base),
         auto = auto,
         mode = "auto" if auto else "int8",
     )

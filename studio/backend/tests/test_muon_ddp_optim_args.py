@@ -13,7 +13,7 @@ _TRAINER = _TRAINING / "trainer.py"
 
 
 def _load(name):
-    """By path: the core.training package import pulls in the whole Studio backend."""
+    """By path: the core.training package import pulls in the whole backend."""
     spec = importlib.util.spec_from_file_location(f"_st_{name}", _TRAINING / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -45,7 +45,6 @@ def test_muon_ddp_optim_args(optim, optim_args, full, ranks, expected):
 
 
 def _apply_method():
-    """trainer.py's _apply_muon_ddp_optim_args, run without importing Unsloth."""
     tree = ast.parse(_TRAINER.read_text(encoding = "utf-8"))
     fn = next(
         n

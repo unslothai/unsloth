@@ -1,7 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Logic tests for studio/install_audio_cpp_prebuilt.py -- the self-contained audiocpp_server installer.
-# No network/GPU: asset lists are the real upstream v0.8.2 release names, archives are built in a tmp dir,
-# and release lookups are served from trimmed copies of the published v0.9.1-unsloth.1 manifest and index.
 
 import importlib.util
 import json
@@ -66,7 +63,6 @@ def test_resolves_the_host_bundle(system, machine, accel, expected):
 
 
 def test_no_bundle_for_an_unbuilt_host():
-    # Upstream publishes no Linux arm64 or Windows arm64 bundles: the caller must fall back, not install x64.
     assert pick("Linux", "aarch64", "cpu") is None
     assert pick("Windows", "ARM64", "cpu") is None
     assert pick("Windows", "AMD64", "metal") is None
@@ -74,7 +70,6 @@ def test_no_bundle_for_an_unbuilt_host():
 
 def test_cuda_takes_the_newest_line_the_driver_runs():
     assert pick("Windows", "AMD64", "cuda", driver_cuda = (13, 4)).endswith("cuda13.3.zip")
-    # A 12.x driver cannot load a 13.3 bundle.
     assert pick("Windows", "AMD64", "cuda", driver_cuda = (12, 8)).endswith("cuda12.4.zip")
     assert pick("Windows", "AMD64", "cuda", driver_cuda = (11, 8)) is None
 
@@ -173,7 +168,6 @@ def test_driver_cuda_version_reads_both_spellings(monkeypatch, smi, expected):
 
 
 def test_driver_cuda_version_is_read_once_per_binary(monkeypatch, tmp_path):
-    # detect_accelerator and the release pick both ask; nvidia-smi runs once.
     exe = tmp_path / "nvidia-smi"
     exe.write_text("")
     calls = []
@@ -194,7 +188,6 @@ def test_driver_cuda_version_is_read_once_per_binary(monkeypatch, tmp_path):
 
 
 def test_driver_cuda_version_keeps_no_failed_answer(monkeypatch, tmp_path):
-    # A driver that did not answer can recover without a restart (in-app update): ask again.
     exe = tmp_path / "nvidia-smi"
     exe.write_text("")
     outputs = [
@@ -211,7 +204,7 @@ def test_driver_cuda_version_keeps_no_failed_answer(monkeypatch, tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "fake nvidia-smi is a shell script")
 def test_driver_cuda_version_survives_a_process_path_cut_mid_character(monkeypatch, tmp_path):
-    # A real subprocess decodes a process row cut on half of a two-byte character.
+    # A real subprocess is needed to decode a process row cut mid-character.
     exe = tmp_path / "nvidia-smi"
     cut = "/home/u/Документы/Telegram".encode("utf-8")[:-11] + "Документы".encode("utf-8")[:3]
     exe.write_bytes(
@@ -297,9 +290,6 @@ def test_a_failing_compute_cap_query_keeps_cuda(monkeypatch):
     assert M.detect_accelerator() == "cuda"
 
 
-# Install flow. Archives are real zips in tmp_path; the download copies them, the staged-server check
-# is stubbed (its own tests below), and every release carries its own sha256 index, as the fork's do.
-
 FORK = M.DEFAULT_REPO
 FORK_TAG = "v0.9.1-unsloth.1"
 OLDER_TAG = "v0.9.0-unsloth.1"
@@ -325,15 +315,13 @@ def _isolated_env(monkeypatch):
     monkeypatch.setattr(M.core, "sleep_backoff", lambda *a, **k: None)
     monkeypatch.setattr(M, "_LATEST_TAG_MEMO", {})
     monkeypatch.setattr(M, "_RELEASE_INDEX_MEMO", {})
-    # The host's torch decides this for real; tests opt in to the chat-only path explicitly.
     monkeypatch.setattr(M, "_cuda_runtime_wheels_installable", lambda: False)
     monkeypatch.setattr(M, "_windows_runtime_from_wheels", lambda major, cufft = True: False)
-    # /releases/latest names FORK_TAG unless a test says otherwise.
     heads = []
     monkeypatch.setattr(
         M, "_latest_tag_via_download_host", lambda repo: heads.append(repo) or FORK_TAG
     )
-    # Nothing reaches the network: a seam a test forgot to replace fails the test here.
+    # Nothing reaches the network: a seam a test forgot to replace fails the test.
     hits = []
 
     class _NoNetwork:
@@ -357,7 +345,6 @@ def _isolated_env(monkeypatch):
 
 @pytest.fixture
 def heads(_isolated_env):
-    """Repos the stubbed ``/releases/latest`` HEAD was asked for."""
     return _isolated_env
 
 
@@ -373,8 +360,6 @@ def _release(
     extra = (),
     min_os = None,
 ):
-    """What ``_release_index`` returns for a release whose one bundle is a real zip in tmp_path,
-    with the index and manifest digests both naming that zip."""
     archive = tmp_path / "src" / bundle_name
     archive.parent.mkdir(parents = True, exist_ok = True)
     with zipfile.ZipFile(archive, "w") as zf:
@@ -401,7 +386,6 @@ def _release(
 
 
 def _names_release(tag, names):
-    """A release index with these asset names and no archives behind them (lookup-only tests)."""
     return {
         "tag_name": tag,
         "assets": [
@@ -426,7 +410,6 @@ def _stub_install_io(monkeypatch, version = "audio.cpp test\nbackends: cpu"):
     monkeypatch.setattr(M, "smoke_test_staged_server", lambda server, **kw: version)
     monkeypatch.setattr(M, "detect_accelerator", lambda: "cpu")
     monkeypatch.setattr(M, "_linux_cuda_runtime_available", lambda major, cufft = True: True)
-    # The spec fetch is offline here; the model_specs tests below put the real one back.
     monkeypatch.setattr(M, "_fetch_model_specs", lambda *a: False)
 
 
@@ -449,13 +432,11 @@ def _tree_digest(root):
 
 
 def _windows_host(monkeypatch):
-    # The real resolver picks by host; the fixture archives are Windows zips.
     monkeypatch.setattr(M.platform, "system", lambda: "Windows")
     monkeypatch.setattr(M.platform, "machine", lambda: "AMD64")
 
 
 def _real_head(monkeypatch, answer):
-    """The real memoized ``_latest_tag_via_download_host`` over a counted prebuilt_core HEAD seam."""
     calls = []
 
     def head(repo):
@@ -470,7 +451,6 @@ def _real_head(monkeypatch, answer):
 
 
 def _serve_index(monkeypatch, releases):
-    """Replace ``_release_index`` with a ``{(repo, tag): release}`` table; returns what was asked."""
     asked = []
 
     def index(
@@ -488,8 +468,6 @@ def _serve_index(monkeypatch, releases):
 
 
 def _lookup_fails(monkeypatch, exc):
-    """prebuilt_core's release lookup (reached through _OPS) raises ``exc``."""
-
     def fetch(repo, *, published_release_tag):
         raise exc
 
@@ -516,9 +494,6 @@ def test_install_swaps_in_a_complete_tree_and_records_it(monkeypatch, tmp_path):
     assert (root / M.OWNERSHIP_MARKER).is_file()
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".audio.cpp-staging-")]
     assert M.core.install_lock_path(root) == tmp_path / ".audio.cpp.install.lock"
-
-
-# G2: a no-op re-run does no download, one HEAD when tracking the newest, nothing when pinned
 
 
 def test_rerun_on_the_newest_install_asks_one_head_and_nothing_else(monkeypatch, tmp_path, capsys):
@@ -610,7 +585,7 @@ def test_a_newer_latest_release_is_looked_up_once_and_installed(monkeypatch, tmp
     asked = _serve_index(monkeypatch, {(FORK, FORK_TAG): new})
     calls = _real_head(monkeypatch, FORK_TAG)
     server = M.install(install_dir = tmp_path / "audio.cpp", accelerator = "cpu")
-    # One HEAD: the re-run check asked it, and the lookup reused its answer as the tag.
+    # One HEAD: the lookup reuses the re-run check's answer as the tag.
     assert calls == [FORK]
     assert asked == [(FORK, FORK_TAG, False)]
     record = M.read_install_record(server.parent.parent)
@@ -621,14 +596,12 @@ def test_a_newer_latest_release_is_looked_up_once_and_installed(monkeypatch, tmp
     )
 
 
-# A6: an intact install is never replaced by an older release a lookup names
-
-
 def test_an_older_latest_never_replaces_a_newer_install(monkeypatch, tmp_path, capsys):
     _install(monkeypatch, tmp_path, _release(tmp_path, CPU_ZIP), accelerator = "auto")
     root = tmp_path / "audio.cpp"
     before = _tree_digest(root)
     calls = _real_head(monkeypatch, HOTFIX_TAG)
+    monkeypatch.setattr(M, "_fetch_release", lambda *a, **k: {"prerelease": False, "body": ""})
     monkeypatch.setattr(M, "resolve", lambda *a, **k: pytest.fail("no lookup expected"))
     monkeypatch.setattr(M, "_download", lambda *a: pytest.fail("no download expected"))
     capsys.readouterr()
@@ -638,11 +611,78 @@ def test_an_older_latest_never_replaces_a_newer_install(monkeypatch, tmp_path, c
     assert _tree_digest(root) == before
 
 
+WITHDRAWN = {"prerelease": True, "body": "Notes\n\nwithdrawn: no sound on some cards\n"}
+
+
+def _newer_than_latest(monkeypatch, tmp_path, answer, **install):
+    _install(monkeypatch, tmp_path, _release(tmp_path, CPU_ZIP), accelerator = "auto", **install)
+    _real_head(monkeypatch, HOTFIX_TAG)
+    asked = []
+
+    def fetch(
+        repo,
+        tag,
+        token,
+        timeout = 30.0,
+    ):
+        asked.append((repo, tag))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(M, "_fetch_release", fetch)
+    older = _release(tmp_path / "older", OLDER_ZIP, tag = HOTFIX_TAG)
+    monkeypatch.setattr(M, "resolve", lambda accel, token, tag = None: (FORK, older, OLDER_ZIP))
+    return asked
+
+
+def test_setup_leaves_a_release_that_was_taken_back(monkeypatch, tmp_path, capsys):
+    asked = _newer_than_latest(monkeypatch, tmp_path, WITHDRAWN)
+    root = tmp_path / "audio.cpp"
+    assert M.main(["--install-dir", str(root)]) == M.EXIT_OK
+    assert M.read_install_record(root)["release_tag"] == HOTFIX_TAG
+    assert f"{FORK_TAG} has a fault and was taken back" in capsys.readouterr().out
+    before = _tree_digest(root)
+    monkeypatch.setattr(M, "resolve", lambda *a, **k: pytest.fail("no lookup expected"))
+    assert M.main(["--install-dir", str(root)]) == M.EXIT_OK
+    assert asked == [(FORK, FORK_TAG)] and _tree_digest(root) == before
+
+
+@pytest.mark.parametrize(
+    "answer, env",
+    [
+        ({"prerelease": True, "body": "hold: tests"}, {}),
+        ({**WITHDRAWN, "prerelease": False}, {}),
+        (None, {}),
+        (OSError("offline"), {}),
+        (WITHDRAWN, {"UNSLOTH_KEEP_WITHDRAWN_ENGINE": "1"}),
+    ],
+)
+def test_setup_keeps_every_other_newer_release(monkeypatch, tmp_path, answer, env):
+    _newer_than_latest(monkeypatch, tmp_path, answer)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    root = tmp_path / "audio.cpp"
+    before = _tree_digest(root)
+    assert M.main(["--install-dir", str(root)]) == M.EXIT_OK
+    assert _tree_digest(root) == before
+
+
+def test_setup_keeps_a_withdrawn_release_the_user_named(monkeypatch, tmp_path):
+    monkeypatch.setenv("UNSLOTH_AUDIO_CPP_TAG", FORK_TAG)
+    asked = _newer_than_latest(monkeypatch, tmp_path, WITHDRAWN)
+    root = tmp_path / "audio.cpp"
+    assert M.read_install_record(root)["release_pinned"] is True
+    monkeypatch.delenv("UNSLOTH_AUDIO_CPP_TAG")
+    before = _tree_digest(root)
+    assert M.main(["--install-dir", str(root)]) == M.EXIT_OK
+    assert asked == [] and _tree_digest(root) == before
+
+
 def test_a_lookup_naming_an_older_release_does_not_downgrade(monkeypatch, tmp_path, capsys):
     _install(monkeypatch, tmp_path, _release(tmp_path, CPU_ZIP), accelerator = "auto")
     root = tmp_path / "audio.cpp"
     before = _tree_digest(root)
-    # No HEAD answer, so the full lookup runs, and the API's newest is an older release.
     _real_head(monkeypatch, M.urllib.error.URLError("offline"))
     older = _release(tmp_path / "older", OLDER_ZIP, tag = OLDER_TAG)
     monkeypatch.setattr(M, "resolve", lambda accel, token, tag = None: (FORK, older, OLDER_ZIP))
@@ -681,7 +721,6 @@ def test_a_pinned_older_release_is_installed(monkeypatch, tmp_path):
 
 
 def test_keep_newer_keeps_a_newer_install_over_the_pinned_offer(monkeypatch, tmp_path, capsys):
-    # The in-app update pins the release it offered; a setup run that installed a newer one under the lock first wins.
     _install(monkeypatch, tmp_path, _release(tmp_path, CPU_ZIP))
     root = tmp_path / "audio.cpp"
     before = _tree_digest(root)
@@ -728,7 +767,6 @@ def test_release_version_key(tag, key):
         (OLDER_TAG, FORK_TAG, False),
         # Upstream's v0.9.0 is older than the fork's packaging of it.
         ("v0.9.0", OLDER_TAG, False),
-        # Unparseable never counts as newer.
         ("b123", FORK_TAG, False),
         (FORK_TAG, "b123", False),
         (FORK_TAG, None, False),
@@ -737,9 +775,6 @@ def test_release_version_key(tag, key):
 )
 def test_record_is_current_never_takes_an_older_latest(installed, latest, current):
     assert M._record_is_current(installed, latest) is current
-
-
-# G2/AC3: a lookup that cannot answer keeps a complete install; an integrity failure never does
 
 
 def _offline(monkeypatch):
@@ -752,7 +787,6 @@ def _installed_then_stale(
     tmp_path,
     accelerator = "auto",
 ):
-    """A complete install whose record names an older release, so the run must look up."""
     release = _release(tmp_path, CPU_ZIP)
     _install(monkeypatch, tmp_path, release, accelerator = accelerator)
     root = tmp_path / "audio.cpp"
@@ -817,7 +851,6 @@ def test_a_lookup_that_cannot_answer_keeps_a_complete_install(monkeypatch, tmp_p
 def test_a_pinned_release_never_keeps_the_old_tree_when_the_lookup_cannot_answer(
     monkeypatch, tmp_path, capsys, exc, how
 ):
-    # A pin names the release to install; exit 0 would report a release that was never installed.
     root = _installed_then_stale(monkeypatch, tmp_path)
     before = _tree_digest(root)
     _lookup_fails(monkeypatch, exc)
@@ -1034,7 +1067,6 @@ def test_print_asset_resolves_like_install(monkeypatch, tmp_path, capsys):
 
 
 def test_print_asset_takes_the_pin_flag(monkeypatch, capsys):
-    # The flag overrides the env pin and asks no HEAD.
     monkeypatch.setenv("UNSLOTH_AUDIO_CPP_TAG", HOTFIX_TAG)
     monkeypatch.setattr(
         M, "_latest_tag_via_download_host", lambda repo: pytest.fail("a pin asks no HEAD")
@@ -1044,11 +1076,8 @@ def test_print_asset_takes_the_pin_flag(monkeypatch, capsys):
     argv = ["--print-asset", "--accelerator", "cpu", "--published-release-tag", OLDER_TAG]
     assert M.main(argv) == M.EXIT_OK
     assert capsys.readouterr().out.strip() == f"{FORK} {OLDER_TAG} {OLDER_ZIP}"
-    # The env pin is the user's pick, so an index-less release could fall back to GitHub's digest.
+    # The env pin is the user's pick, so an index-less release may fall back to GitHub's digest.
     assert asked == [(FORK, OLDER_TAG, True)]
-
-
-# G12: UNSLOTH_AUDIO_CPP_ACCELERATOR
 
 
 def test_accelerator_env_is_an_explicit_request(monkeypatch, tmp_path):
@@ -1125,12 +1154,9 @@ def test_an_unknown_accelerator_env_keeps_the_installed_request(monkeypatch, tmp
     assert M._accelerator_from_env(tmp_path) == "cpu"
 
 
-# G11: which release, from which repo
-
-
 def test_the_default_repo_is_the_fork_with_no_fallback_repo():
     assert M.DEFAULT_REPO == "unslothai/audio.cpp" and M._repo() == M.DEFAULT_REPO
-    # No upstream rung and no in-repo digest table: the fork's own release index is the trust anchor.
+    # The fork's own release index is the trust anchor: no upstream rung or in-repo digest table.
     assert not [name for name in vars(M) if "UPSTREAM" in name or "PINS" in name.upper()]
 
 
@@ -1157,7 +1183,7 @@ def test_an_exact_tag_pins_the_release(monkeypatch, heads):
         },
     )
     assert M.resolve("cpu", None) == (FORK, _names_release(OLDER_TAG, [OLDER_ZIP]), OLDER_ZIP)
-    # --published-release-tag beats the env pin; trust still follows the user's pick from the env.
+    # The flag beats the env pin, but trust still follows the user's env pick.
     assert M.resolve("cpu", None, FORK_TAG)[2] == CPU_ZIP
     assert asked == [(FORK, OLDER_TAG, True), (FORK, FORK_TAG, True)]
     assert heads == []
@@ -1180,9 +1206,7 @@ def test_a_repo_override_tracks_that_repos_newest_release(monkeypatch):
         ("glibc-2.35", ("glibc", "2.39"), False),
         ("glibc-2.35", ("", ""), False),
         ("glibc-2.35", ("glibc", "weird"), False),
-        # The floor is the manifest's, not a constant.
         ("glibc-2.39", ("glibc", "2.35"), True),
-        # No manifest (a user-picked release without one): no check.
         (None, ("glibc", "2.31"), False),
     ],
 )
@@ -1207,9 +1231,6 @@ def test_old_glibc_is_refused_before_the_bundle_download(
     else:
         assert M._install_locked(target, "cpu", None, False).is_file()
         assert len(downloads) == 1
-
-
-# A3: every archive is checked against the release's own sha256 index
 
 
 def _install_via_main(monkeypatch, tmp_path, release, *argv):
@@ -1254,7 +1275,6 @@ def test_a_download_that_does_not_hash_to_the_index_is_refused(monkeypatch, tmp_
 
 
 def _installed_at_an_older_release(monkeypatch, tmp_path):
-    """What an update replaces: a Studio-managed tree of an older release."""
     old = _release(tmp_path, f"audio-{HOTFIX_TAG}-bin-windows-x64-cpu-portable.zip", tag = HOTFIX_TAG)
     _install(monkeypatch, tmp_path, old)
     return tmp_path / "audio.cpp"
@@ -1287,7 +1307,6 @@ CUDART_ZIP = f"audio-{FORK_TAG}-cudart-windows-x64-cuda12.zip"
 
 
 def _cuda_release(monkeypatch, tmp_path):
-    """A Windows CUDA bundle plus its cudart archive, on a Python whose torch ships no CUDA runtime."""
     release = _release(tmp_path, WIN_CUDA_ZIP)
     runtime = tmp_path / "src" / CUDART_ZIP
     with zipfile.ZipFile(runtime, "w") as zf:
@@ -1335,7 +1354,6 @@ def test_a_cuda_runtime_archive_the_index_does_not_cover_is_refused(monkeypatch,
     del release["checksums"][CUDART_ZIP]
     with pytest.raises(M.core.ReleaseIntegrityError, match = "not covered"):
         M.install(install_dir = tmp_path / "audio.cpp", accelerator = "cuda")
-    # Refused before either archive is fetched.
     assert downloads == [] and not (tmp_path / "audio.cpp").exists()
 
 
@@ -1345,9 +1363,6 @@ def test_a_cuda_runtime_download_that_does_not_hash_to_the_index_is_refused(monk
     with pytest.raises(RuntimeError, match = f"sha256 mismatch for {CUDART_ZIP}"):
         M.install(install_dir = tmp_path / "audio.cpp", accelerator = "cuda")
     assert downloads == [WIN_CUDA_ZIP, CUDART_ZIP] and not (tmp_path / "audio.cpp").exists()
-
-
-# User-picked releases without an index: GitHub's digest, and only for the user's own pick
 
 
 UPSTREAM = "0xShug0/audio.cpp"
@@ -1360,7 +1375,6 @@ def _unindexed_upstream(
     *,
     publishes_index = False,
 ):
-    """The fork-style lookup fails (no manifest, no index); the API release lists GitHub digests."""
     _lookup_fails(
         monkeypatch,
         M.core.PrebuiltFallback(f"release {UPSTREAM}@v0.9.1 has no {M.MANIFEST_ASSET_NAME}"),
@@ -1434,8 +1448,7 @@ def test_the_pin_flag_never_skips_the_index_of_the_default_repo(monkeypatch, tmp
 
 
 def test_the_in_app_pin_installs_from_a_user_picked_repo_without_an_index(monkeypatch, tmp_path):
-    # The in-app update passes the tag it offered; setup accepted this repo on GitHub's digest, so the
-    # update must too, or the offer could never be applied.
+    # Setup accepted this repo on GitHub's digest, so the in-app update must too.
     monkeypatch.setenv("UNSLOTH_AUDIO_CPP_REPO", UPSTREAM)
     fetched = _unindexed_upstream(monkeypatch, tmp_path)
     repo, release, chosen = M.resolve("cpu", None, "v0.9.1")
@@ -1451,8 +1464,7 @@ def test_a_user_picked_release_that_publishes_an_index_never_skips_it(monkeypatc
     assert fetched == [(FORK, "v0.9.1")]
 
 
-# _release_index through prebuilt_core's real lookup and parsers, fed the published v0.9.1-unsloth.1
-# manifest and sha256 index (trimmed to three of their artifacts; digests as published).
+# Published v0.9.1-unsloth.1 manifest and sha256 index, trimmed to three artifacts.
 
 _V091 = "v0.9.1-unsloth.1"
 _V091_COMMIT = "cf124a67cc55d8f65a9a15eec69edbff0fb212c8"
@@ -1543,7 +1555,6 @@ def _download_host(
     manifest = None,
     latest = _V091,
 ):
-    """Serve the fork release from the download host; every api.github.com fetch fails (offline)."""
     import copy
 
     files = {
@@ -1583,14 +1594,12 @@ def test_the_newest_fork_release_resolves_through_its_own_sha256_index(monkeypat
     assert assets[_V091_LINUX_CPU]["min_os"] == "glibc-2.35"
     for name in (_V091_LINUX_CPU, _V091_WIN_CUDA, _V091_CUDART):
         assert M._expected_sha256(release, assets[name]) == _V091_SHA[name]
-    # The index first, then the manifest, from the download host: no API call.
     assert requests == [
         ("HEAD", f"https://github.com/{FORK}/releases/latest"),
         ("GET", _cdn(M.SHA256_ASSET_NAME)),
         ("GET", _cdn(M.MANIFEST_ASSET_NAME)),
     ]
     assert f"resolved {FORK}@{_V091} via the download host" in capsys.readouterr().err
-    # Memoized per (repo, tag): the CPU-fallback re-resolve fetches nothing again.
     assert M._release_index(FORK, _V091) is release
     assert len(requests) == 3
 
@@ -1614,7 +1623,6 @@ def test_an_index_bound_to_another_release_is_rejected(monkeypatch):
     requests = _download_host(monkeypatch, index = index)
     with pytest.raises(M.ReleaseLookupUnavailable):
         M.resolve("cpu", None)
-    # The download host refused it; the API fallback (offline here) was asked for the same tag.
     assert requests[-1] == ("API", f"https://api.github.com/repos/{FORK}/releases/tags/{_V091}")
     assert ("GET", _cdn(M.MANIFEST_ASSET_NAME)) not in requests
 
@@ -1708,8 +1716,7 @@ def test_staged_server_check_puts_the_bundle_dir_first_and_records_the_version(
 def test_a_cuda_bundle_is_checked_with_the_wheel_cuda_runtime_on_the_loader_path(
     monkeypatch, tmp_path
 ):
-    # The Linux CUDA server links libcublas/libcudart/libcufft/libnccl dynamically: without torch's
-    # nvidia-* wheel dirs the check would refuse every CUDA install.
+    # The Linux CUDA server links CUDA libs dynamically, so it needs torch's nvidia-* wheel dirs.
     import types
 
     fake = types.ModuleType("install_llama_prebuilt")
@@ -1734,7 +1741,7 @@ def test_staged_server_check_times_out(monkeypatch, tmp_path):
 def test_a_cuda_build_is_not_refused_for_a_missing_driver_it_gets_at_run_time(
     monkeypatch, tmp_path
 ):
-    # A Docker image build sees no GPU; libcuda.so.1 comes with the driver when the container runs.
+    # A Docker image build sees no GPU; libcuda.so.1 arrives with the driver at run time.
     monkeypatch.setattr(
         M.subprocess,
         "run",
@@ -1747,6 +1754,17 @@ def test_a_cuda_build_is_not_refused_for_a_missing_driver_it_gets_at_run_time(
     monkeypatch.setattr(M, "nvidia_driver_cuda_version", lambda: (12, 8))
     with pytest.raises(RuntimeError, match = "libcuda"):
         SMOKE(tmp_path / M.SERVER_NAME, backend = "cuda")
+
+
+@pytest.mark.parametrize("missing, named", [("libgomp.so.1", True), ("libcurl.so.4", False)])
+def test_a_server_stopped_by_a_missing_libgomp_names_the_package(
+    monkeypatch, tmp_path, missing, named
+):
+    said = f"error while loading shared libraries: {missing}: cannot open shared object file"
+    monkeypatch.setattr(M.subprocess, "run", lambda *a, **k: _Ran(127, stderr = said))
+    with pytest.raises(RuntimeError, match = missing) as err:
+        SMOKE(tmp_path / M.SERVER_NAME, backend = "cpu")
+    assert str(err.value).endswith(M.core.LIBGOMP_INSTALL_HINT) == named
 
 
 @pytest.mark.skipif(
@@ -1820,9 +1838,6 @@ def test_release_lookups_are_retried(monkeypatch):
     monkeypatch.setattr(M.urllib.request, "urlopen", urlopen)
     assert M._fetch_release("o/r", "t", None)["tag_name"] == "t"
     assert len(attempts) == 3
-
-
-# Carried over from the first installer
 
 
 def test_refuses_to_replace_a_directory_it_does_not_own(monkeypatch, tmp_path):
@@ -1943,7 +1958,6 @@ def test_tar_extraction_without_filters_still_refuses_traversal(monkeypatch, tmp
 
 
 def test_an_upstream_record_is_replaced_by_the_forks_newest(monkeypatch, tmp_path):
-    # A 0xShug0 install (the old fallback rung, or a UNSLOTH_AUDIO_CPP_REPO pick) is not this repo's release.
     up_zip = "audio-v0.9.0-bin-windows-x64-cpu-portable.zip"
     _install(
         monkeypatch,
@@ -2006,6 +2020,7 @@ _FORK_ASSETS = [
         "macos-arm64-metal.tar.gz",
         "macos-x64-metal.tar.gz",
         "ubuntu-arm64-cpu.tar.gz",
+        "ubuntu-arm64-cuda13.tar.gz",
         "ubuntu-x64-cpu-portable.tar.gz",
         "ubuntu-x64-cpu.tar.gz",
         "ubuntu-x64-cuda12.tar.gz",
@@ -2030,7 +2045,8 @@ _FORK_ASSETS = [
         ("Linux", "x86_64", "cuda", (12, 4), None, "ubuntu-x64-cuda12.tar.gz", None),
         ("Linux", "x86_64", "cuda", (11, 8), None, None, None),
         ("Linux", "aarch64", "cpu", None, None, "ubuntu-arm64-cpu.tar.gz", None),
-        ("Linux", "aarch64", "cuda", (13, 0), 13, None, None),
+        ("Linux", "aarch64", "cuda", (13, 0), 13, "ubuntu-arm64-cuda13.tar.gz", None),
+        ("Linux", "aarch64", "cuda", (12, 9), 12, None, None),
         ("Windows", "AMD64", "cpu", None, None, "windows-x64-cpu-portable.zip", None),
         ("Windows", "AMD64", "vulkan", None, None, "windows-x64-vulkan.zip", None),
         ("Windows", "AMD64", "cuda", (13, 2), None, "windows-x64-cuda13.zip", "cuda13"),
@@ -2054,9 +2070,6 @@ def test_the_fork_release_covers_every_host(system, machine, accel, driver, pref
     assert got == f"audio-{_FORK_T}-bin-{want}"
     rt = M.cudart_asset_for(_FORK_ASSETS, got)
     assert rt == (f"audio-{_FORK_T}-cudart-windows-x64-{cudart}.zip" if cudart else None)
-
-
-# #13042: an AMD GPU auto-installs the Vulkan bundle, and the CPU one when Vulkan finds no GPU
 
 
 def _fake_host(
@@ -2100,7 +2113,6 @@ def _fake_host(
         (dict(vendors = ("0x8086",)), "cpu"),
         (dict(), "cpu"),
         (dict(vendors = ("0x1002",), smi = True, cuda = (12, 8)), "cuda"),
-        # An NVIDIA card nvidia-smi or the driver lists without a CUDA version keeps the CPU build.
         (dict(vendors = ("0x1002",), smi = True), "cpu"),
         (dict(vendors = ("0x1002",), proc_nvidia = True), "cpu"),
     ],
@@ -2165,7 +2177,6 @@ def test_the_vulkan_check_needs_a_listed_vulkan_gpu(monkeypatch, tmp_path, liste
         with pytest.raises(M.NoVulkanDevice):
             SMOKE(server, backend = "vulkan", require_vulkan_device = True)
     calls.clear()
-    # Not asked (an explicit request, another backend): devices are never listed.
     SMOKE(server, backend = "vulkan")
     assert "--list-devices" not in calls
 
@@ -2205,6 +2216,7 @@ def _vulkan_host(monkeypatch, tmp_path, *, device):
     monkeypatch.setattr(M, "smoke_test_staged_server", smoke)
     monkeypatch.setattr(M, "resolve", resolve)
     monkeypatch.setattr(M, "detect_accelerator", lambda: "vulkan")
+    monkeypatch.setattr(M, "_vulkan_host_state", lambda: [M._NO_VULKAN_LOADER], raising = False)
     return asked, checked
 
 
@@ -2229,7 +2241,6 @@ def test_auto_vulkan_without_a_vulkan_gpu_installs_the_cpu_build_once(
     assert checked == [("vulkan", True), ("cpu", False)]
     assert "finds no Vulkan GPU on this host; installing the CPU build" in capsys.readouterr().out
     assert _record(tmp_path) == (CPU_ZIP, "cpu", "auto", "vulkan")
-    # The record names the detected Vulkan host, so the next setup run is a no-op.
     monkeypatch.setattr(
         M, "resolve", lambda *a, **k: pytest.fail("a matching rerun must not look up")
     )
@@ -2237,7 +2248,6 @@ def test_auto_vulkan_without_a_vulkan_gpu_installs_the_cpu_build_once(
 
 
 def test_an_existing_cpu_install_on_an_amd_gpu_moves_to_vulkan(monkeypatch, tmp_path):
-    # What every AMD host has before #13042: auto, detected "cpu", the CPU bundle.
     asked, _ = _vulkan_host(monkeypatch, tmp_path, device = True)
     monkeypatch.setattr(M, "detect_accelerator", lambda: "cpu")
     assert M.main(["--install-dir", str(tmp_path / "audio.cpp")]) == M.EXIT_OK
@@ -2245,6 +2255,137 @@ def test_an_existing_cpu_install_on_an_amd_gpu_moves_to_vulkan(monkeypatch, tmp_
     monkeypatch.setattr(M, "detect_accelerator", lambda: "vulkan")
     assert M.main(["--install-dir", str(tmp_path / "audio.cpp")]) == M.EXIT_OK
     assert _record(tmp_path) == (VK_ZIP, "vulkan", "auto", "vulkan")
+
+
+def _update(tmp_path):
+    assert M.main(["--install-dir", str(tmp_path / "audio.cpp")]) == M.EXIT_OK
+
+
+@pytest.mark.parametrize("old_record", [False, True])
+def test_a_cpu_fallback_moves_to_vulkan_once_the_driver_is_there(monkeypatch, tmp_path, old_record):
+    _vulkan_host(monkeypatch, tmp_path, device = False)
+    _update(tmp_path)
+    if old_record:
+        path = tmp_path / "audio.cpp" / M.INSTALL_RECORD
+        rec = json.loads(path.read_text())
+        rec.pop("vulkan_unusable", None)
+        path.write_text(json.dumps(rec))
+    monkeypatch.undo()
+    asked, _ = _vulkan_host(monkeypatch, tmp_path / "again", device = True)
+    if not old_record:
+        monkeypatch.setattr(
+            M, "_vulkan_host_state", lambda: ["libvulkan.so.1 found"], raising = False
+        )
+    _update(tmp_path)
+    assert asked == ["vulkan"]
+    assert _record(tmp_path) == (VK_ZIP, "vulkan", "auto", "vulkan")
+
+
+def test_a_failed_recheck_keeps_the_cpu_build_and_is_not_repeated(monkeypatch, tmp_path, capsys):
+    asked, _ = _vulkan_host(monkeypatch, tmp_path, device = False)
+    _update(tmp_path)
+    assert "audio runs on the CPU: Vulkan finds no GPU; " in capsys.readouterr().out
+    server = M._intact_install(
+        tmp_path / "audio.cpp", M.read_install_record(tmp_path / "audio.cpp")
+    )
+    before = server.stat().st_ino
+    monkeypatch.setattr(M, "_vulkan_host_state", lambda: ["libvulkan.so.1 found"])
+    asked.clear()
+    _update(tmp_path)
+    assert asked == ["vulkan"]
+    assert server.stat().st_ino == before
+    asked.clear()
+    capsys.readouterr()
+    _update(tmp_path)
+    assert asked == []
+    out = capsys.readouterr().out
+    assert "already matches" in out and "audio runs on the CPU" in out
+
+
+def test_two_sessions_with_different_access_check_vulkan_once_each(monkeypatch, tmp_path):
+    asked, _ = _vulkan_host(monkeypatch, tmp_path, device = False)
+    ssh, desktop = ["/dev/dri/renderD128 closed"], ["/dev/dri/renderD128 open"]
+    checks = []
+    for state in (ssh, desktop, ssh, desktop, ssh):
+        monkeypatch.setattr(M, "_vulkan_host_state", lambda state = state: list(state))
+        asked.clear()
+        _update(tmp_path)
+        checks.append(asked.count("vulkan"))
+    assert checks == [1, 1, 0, 0, 0]
+    record = M.read_install_record(tmp_path / "audio.cpp")
+    assert record["vulkan_unusable"] == [ssh, desktop]
+
+
+def test_a_failed_recheck_keeps_a_newer_cpu_install(monkeypatch, tmp_path):
+    _vulkan_host(monkeypatch, tmp_path, device = False)
+    monkeypatch.setattr(M, "_was_withdrawn", lambda *_: False)
+    _update(tmp_path)
+    path = tmp_path / "audio.cpp" / M.INSTALL_RECORD
+    newer = {**json.loads(path.read_text()), "release_tag": "v99.0.0-unsloth.1"}
+    path.write_text(json.dumps({**newer, "asset": "newer", "asset_sha256": "0" * 64}))
+    monkeypatch.setattr(M, "_vulkan_host_state", lambda: ["libvulkan.so.1 found"])
+    _update(tmp_path)
+    assert M.read_install_record(tmp_path / "audio.cpp")["asset"] == "newer"
+
+
+def test_a_release_without_a_vulkan_bundle_is_not_rechecked(monkeypatch, tmp_path, capsys):
+    asked, checked = _vulkan_host(monkeypatch, tmp_path, device = True)
+    cpu = _release(tmp_path / "only", CPU_ZIP)
+
+    def resolve(
+        accel,
+        token,
+        tag = None,
+    ):
+        asked.append(accel)
+        return FORK, cpu, None if accel == "vulkan" else CPU_ZIP
+
+    monkeypatch.setattr(M, "resolve", resolve)
+    _update(tmp_path)
+    assert _record(tmp_path) == (CPU_ZIP, "cpu", "auto", "vulkan")
+    asked.clear()
+    monkeypatch.setattr(M, "_vulkan_host_state", lambda: ["libvulkan.so.1 found"])
+    _update(tmp_path)
+    assert asked == []
+    assert "audio runs on the CPU" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "state, fix",
+    [
+        (["libvulkan.so.1 missing"], "libvulkan1 mesa-vulkan-drivers"),
+        (["libvulkan.so.1 found", "/dev/dri/renderD128 open"], "libvulkan1 mesa-vulkan-drivers"),
+        (["/dev/dri/renderD128 closed", "/usr/share/vulkan/icd.d/r.json 1"], "render group"),
+        (["/usr/share/vulkan/icd.d/r.json 1"], "--device /dev/dri"),
+        (["/dev/dri/renderD128 open", "/usr/share/vulkan/icd.d/r.json 1"], "update the Vulkan"),
+    ],
+)
+def test_the_cpu_hint_names_what_is_missing(monkeypatch, state, fix):
+    monkeypatch.setattr(M.sys, "platform", "linux")
+    assert fix in M._vulkan_missing_hint(state)
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_a_new_vulkan_driver_changes_the_host_state(monkeypatch, tmp_path, platform):
+    import types
+
+    manifest = tmp_path / "amd-vulkan64.json"
+    manifest.write_text("{}")
+    found = []
+    fake = types.ModuleType("install_llama_prebuilt")
+    fake._amd_vulkan_icd_manifest_paths = lambda: found
+    monkeypatch.setitem(sys.modules, "install_llama_prebuilt", fake)
+    monkeypatch.setattr(M.sys, "platform", platform)
+    before = M._vulkan_host_state()
+    assert before and before == M._vulkan_host_state()
+    found.append(str(manifest))
+    assert M._vulkan_host_state() != before
+
+
+@pytest.mark.parametrize("script", ["setup.sh", "setup.ps1"])
+def test_setup_shows_the_cpu_hint(script):
+    text = (PACKAGE_ROOT / "studio" / script).read_text(encoding = "utf-8").replace("\\", "")
+    assert f"{M.CPU_FALLBACK_LINE.split(': ')[1]}: " in text
 
 
 def test_explicit_vulkan_is_not_checked_for_a_device(monkeypatch, tmp_path):
@@ -2257,8 +2398,6 @@ def test_explicit_vulkan_is_not_checked_for_a_device(monkeypatch, tmp_path):
     assert checked == [("vulkan", False)]
     assert _record(tmp_path)[:3] == (VK_ZIP, "vulkan", "vulkan")
 
-
-# model_specs: fetched at the manifest's source_commit, verified per git blob sha, all or nothing.
 
 _REAL_FETCH_MODEL_SPECS = M._fetch_model_specs
 _SPEC_COMMIT = "0097d365a00b52a6991ad7618f0a04e8d2935e47"
@@ -2277,7 +2416,6 @@ def _spec_repo(
     fail = None,
     bad_sha = None,
 ):
-    """Serve ``files`` ({name: bytes}) through the tree/blob seams; returns the calls made."""
     if files is None:
         files = {
             "chatterbox.json": b'{"family": "chatterbox"}',
@@ -2340,7 +2478,6 @@ def test_install_fetches_model_specs_at_the_source_commit(monkeypatch, tmp_path,
     server, calls = _install_with_specs(monkeypatch, tmp_path)
     root = tmp_path / "audio.cpp"
     specs = server.parent / "model_specs"
-    # Windows bundles keep the server under bin/; the folder sits beside it.
     assert server.parent == root / "bin"
     assert sorted(p.name for p in specs.iterdir()) == ["chatterbox.json", "seed_vc.json"]
     assert json.loads((specs / "seed_vc.json").read_text()) == {"family": "seed_vc"}
@@ -2393,7 +2530,6 @@ def test_a_failed_spec_fetch_leaves_no_folder_and_installs_anyway(
     assert not list(tmp_path.rglob("model_specs")) and not list(tmp_path.rglob(".model_specs-*"))
     assert "model specs at 0097d365a00b not fetched" in capsys.readouterr().err
     assert "source_commit" in json.loads((tmp_path / "audio.cpp" / M.INSTALL_RECORD).read_text())
-    # Unsafe or non-blob entries are never requested.
     assert not any(
         c[0] == "blob" and c[3] in ("../x.json", "README.md", "nested.json") for c in calls
     )
@@ -2434,7 +2570,6 @@ def test_an_offline_spec_fetch_still_installs(monkeypatch, tmp_path):
     monkeypatch.setattr(M.core, "_URL_OPENER", _Offline())
     server = M.install(install_dir = tmp_path / "audio.cpp", accelerator = "cpu")
     assert server.is_file() and not (server.parent / "model_specs").exists()
-    # The real seams ask one trees URL, once, by commit; no retry and no blob.
     assert asked == [f"https://api.github.com/repos/{FORK}/git/trees/{_SPEC_COMMIT}:model_specs"]
     assert not list(tmp_path.rglob(".model_specs-*"))
 
@@ -2453,11 +2588,11 @@ def test_an_existing_specs_folder_is_kept_without_a_fetch(monkeypatch, tmp_path)
     assert calls == []
 
 
-# #14052: a tree an elevated run staged under mkdtemp's ACL is unreadable to the same account unelevated
+# #14052: a tree staged under mkdtemp's ACL by an elevated run is unreadable unelevated.
 
 
 def test_windows_staging_dirs_inherit_the_parent_acl(monkeypatch, tmp_path):
-    # mkdtemp's 0o700 is a protected owner-only ACL on Windows, which a tree renamed out of it keeps.
+    # On Windows, mkdtemp's 0o700 is a protected owner-only ACL that a renamed-out tree keeps.
     made = []
     real_mkdir = M.core.os.mkdir
 
@@ -2523,7 +2658,7 @@ def test_the_sweep_skips_a_retired_tree_it_cannot_read(monkeypatch, tmp_path):
         stuck.chmod(0o755)
 
 
-# #17638: the Docker image keeps audio.cpp on an image layer, which overlayfs will not rename.
+# #17638: overlayfs will not rename audio.cpp on a Docker image layer.
 
 
 def _siblings(root):
@@ -2536,7 +2671,6 @@ def _refuse_renaming_the_install(
     root,
     err = None,
 ):
-    """Only the installed tree's first rename is refused (EXDEV unless ``err``), as overlayfs does."""
     real = M.os.replace
     refused = []
 
@@ -2633,7 +2767,6 @@ def test_a_rename_refused_for_another_reason_is_not_copied(monkeypatch, tmp_path
 
 
 def test_driver_cuda_version_is_asked_again_after_the_memo_window(monkeypatch, tmp_path):
-    # A later install in the same Studio process reads the driver again.
     exe = tmp_path / "nvidia-smi"
     exe.write_text("")
     calls = []
@@ -2714,8 +2847,8 @@ def test_print_asset_never_installs_the_runtime_wheels(monkeypatch):
     "installable, record_extra, fits",
     [
         (True, {}, False),  # an older chat-only CPU fallback: look the GPU build up again
-        (True, {"cuda_runtime_wheels_tried": True}, True),  # already tried once: no lookup
-        (False, {}, True),  # a torch install keeps the existing rule
+        (True, {"cuda_runtime_wheels_tried": True}, True),
+        (False, {}, True),
     ],
 )
 def test_chat_only_cpu_fallback_record_is_looked_up_once(
@@ -2781,12 +2914,13 @@ def test_runtime_wheel_install_is_a_no_op_off_chat_only_linux(monkeypatch, insta
     [
         ("linux", "x86_64", None, True),
         ("linux", "x86_64", 12, False),
-        ("linux", "aarch64", None, False),
+        ("linux", "aarch64", None, True),
+        ("linux", "aarch64", 13, False),
         ("win32", "AMD64", None, False),
         ("darwin", "arm64", None, False),
     ],
 )
-def test_wheels_installable_only_on_linux_x86_64_without_torch(
+def test_wheels_installable_only_on_linux_without_torch(
     monkeypatch, platform_name, machine, torch_major, installable
 ):
     monkeypatch.undo()
@@ -2815,7 +2949,7 @@ def test_an_old_chat_only_cpu_install_kept_after_a_failed_wheel_install_is_marke
     monkeypatch.setattr(M, "_cuda_runtime_wheels_installable", lambda: True)
     asked.clear()
     assert M.main(["--install-dir", str(target)]) == M.EXIT_OK
-    assert asked == ["cuda", "cpu"]  # looked up once, wheels failed, same CPU asset kept
+    assert asked == ["cuda", "cpu"]
     assert json.loads(record_path.read_text())["cuda_runtime_wheels_tried"] is True
     monkeypatch.setattr(
         M, "resolve", lambda *a, **k: pytest.fail("a marked rerun must not look up")
@@ -2845,6 +2979,67 @@ def test_a_cpu_fallback_that_tried_the_wheels_does_not_retry_them_for_a_new_rele
     record["release_tag"] = "v0.0.1-unsloth.1"  # a newer release is now published
     record_path.write_text(json.dumps(record))
     assert M.main(["--install-dir", str(target)]) == M.EXIT_OK
+    assert len(attempts) == 1
+
+
+@pytest.mark.parametrize("wheels_work", [True, False])
+@pytest.mark.parametrize("old_record", [False, True])
+def test_chat_only_arm64_takes_the_first_release_with_a_cuda_bundle(
+    monkeypatch, tmp_path, old_record, wheels_work
+):
+    def release(tag, *kinds):
+        parts = [
+            _release(tmp_path / tag, f"audio-{tag}-bin-ubuntu-arm64-{kind}.zip", tag = tag)
+            for kind in kinds
+        ]
+        checksums = {k: v for part in parts for k, v in part["checksums"].items()}
+        return {
+            **parts[0],
+            "assets": [a for part in parts for a in part["assets"]],
+            "checksums": checksums,
+        }
+
+    _stub_install_io(monkeypatch)
+    published = [release("v0.9.1-unsloth.1", "cpu")]
+    runtime, attempts, lookups = [], [], []
+
+    def pip_install(wheels, what):
+        attempts.append(wheels)
+        runtime.extend(wheels if wheels_work else ())
+
+    monkeypatch.setattr(M.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(M.platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(M, "torch_cuda_major", lambda: None)
+    monkeypatch.setattr(M, "preferred_cuda_major", lambda: None)
+    monkeypatch.setattr(M, "nvidia_driver_cuda_version", lambda: (13, 0))
+    monkeypatch.setattr(M, "detect_accelerator", lambda: "cuda")
+    monkeypatch.setattr(M, "_cuda_runtime_wheels_installable", lambda: True)
+    monkeypatch.setattr(M, "_linux_cuda_runtime_available", lambda major, cufft = True: bool(runtime))
+    monkeypatch.setattr(M, "_pip_install_wheels", pip_install)
+    monkeypatch.setattr(M, "_release_index", lambda *a, **k: lookups.append(a) or published[-1])
+    monkeypatch.setattr(M, "_latest_tag_via_download_host", lambda repo: published[-1]["tag_name"])
+    target = tmp_path / "audio.cpp"
+    record_path = target / M.INSTALL_RECORD
+
+    def install():
+        assert M.main(["--install-dir", str(target)]) == M.EXIT_OK
+        return json.loads(record_path.read_text())
+
+    record = install()
+    if old_record:
+        record["cuda_runtime_wheels_tried"] = False
+        record.pop("cuda_bundle_missing", None)
+        record_path.write_text(json.dumps(record))
+        install()
+    asked = len(lookups)
+    assert install()["backend"] == "cpu"
+    assert (len(lookups), attempts) == (asked, [])
+
+    published.append(release("v0.9.2-unsloth.1", "cpu", "cuda13"))
+    assert install()["backend"] == ("cuda" if wheels_work else "cpu")
+    assert len(attempts) == 1
+    published.append(release("v0.9.3-unsloth.1", "cpu", "cuda13"))
+    assert install()["release_tag"] == "v0.9.3-unsloth.1"
     assert len(attempts) == 1
 
 
@@ -2899,7 +3094,7 @@ def test_windows_keeps_the_cudart_archive_when_cufft_does_not_install(monkeypatc
 
 
 def test_windows_without_the_line_installs_llamas_runtime_wheels_plus_cufft(monkeypatch, tmp_path):
-    # The same wheels (and pins) llama.cpp installs, so a later llama.cpp on this line shares them.
+    # The same wheels and pins as llama.cpp, so a later llama.cpp on this line shares them.
     installs = _windows_chat_only_host(
         monkeypatch,
         tmp_path,
@@ -2944,7 +3139,7 @@ def test_windows_cuda12_asks_for_the_cu12_cufft_wheel(monkeypatch, tmp_path):
     "platform_name, machine, torch_major, major",
     [
         ("win32", "ARM64", None, 13),  # no wheels for Windows ARM64 cuBLAS: keep the archive
-        ("win32", "AMD64", 13, 13),  # torch decides, as before
+        ("win32", "AMD64", 13, 13),
         ("linux", "x86_64", None, 13),
         ("win32", "AMD64", None, None),
     ],
@@ -2986,9 +3181,6 @@ def test_a_wheel_runtime_install_stays_intact_only_while_the_wheels_are_there(mo
     assert M._cuda_runtime_satisfied(record) is True
     monkeypatch.setattr(M, "_windows_wheel_runtime_present", lambda major, cufft = True: False)
     assert M._cuda_runtime_satisfied(record) is False
-
-
-# Sharing llama.cpp's CUDA runtime instead of installing a second copy
 
 
 def _llama_install(

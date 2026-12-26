@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""fp32 tables built in ``__init__`` (Qwen-Image-2.1 timestep ``freqs``, MiniMax-H3 RoPE ``inv_freq``) stay fp32.
-``from_pretrained`` leaves them as built; ``from_single_file`` ends with ``model.to(torch_dtype)``, rounding them."""
+"""Keeps fp32 tables built in __init__: from_single_file ends with model.to(torch_dtype), rounding them."""
 
 from __future__ import annotations
 
@@ -32,7 +31,7 @@ def _rounded(model: Any) -> bool:
 
 
 def restore_fp32_init_buffers(model: Any, logger: Any = None) -> list:
-    """Rebuilds the fp32 tables a cast rounded; call before offload hooks, which hold their own tensor refs."""
+    """Call before offload hooks, which hold their own tensor refs."""
     if not callable(getattr(type(model), "from_config", None)) or not _rounded(model):
         return []
     from accelerate import init_empty_weights
@@ -65,7 +64,6 @@ def restore_fp32_init_buffers(model: Any, logger: Any = None) -> list:
 
 
 def install_single_file_fp32_buffers(logger: Optional[Any] = None) -> bool:
-    """Wraps ``FromOriginalModelMixin.from_single_file`` (every model / pipeline single-file load) once."""
     try:
         from diffusers.loaders.single_file_model import FromOriginalModelMixin
     except Exception:  # noqa: BLE001

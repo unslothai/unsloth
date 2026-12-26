@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Child process warms Triton cache for fused VAE kernels without weights; parent never waits;
-UNSLOTH_DIFFUSION_VAE_PREBUILD=0 disables. On ROCm the video load's child builds the Triton conv3d router's
-variants instead (``diffusion_rocm_triton_conv3d.prebuild``)."""
-
 from __future__ import annotations
 
 import os
@@ -14,17 +10,17 @@ from .rocm_bf16 import is_rocm_torch
 
 _ENV = "UNSLOTH_DIFFUSION_VAE_PREBUILD"
 _FALSE = ("0", "false", "no", "off")
-# Multiple of 16 at every decoder stage, well under 1 GiB.
+# Multiple of 16 at every decoder stage.
 _LATENT_SIDE = 64
-# A 32x video VAE (LTX-2.x) decodes [1, C, 2, 8, 8] to 9 frames of 256 px: every fused kernel, a few hundred MiB.
+# Latent (frames, height, width); small, but it still reaches every fused kernel.
 _VIDEO_LATENT = (2, 8, 8)
-# Video loads have no compile bundle, so a marker under the Triton cache dir says a build already ran there.
+# Video loads have no compile bundle, so a marker under the Triton cache dir records a finished build.
 _VIDEO_CLASSES = frozenset({"AutoencoderKLLTX2Video"})
 _MARKER_DIR = "unsloth_vae_prebuild"
 # Free VRAM needed after the load before a second CUDA context opens.
 _MIN_FREE_BYTES = 6 * 1024**3
 _CHILD_TIMEOUT_S = 180.0
-# Card-wide VRAM a video prebuild child holds while it builds (measured 2.4 GiB on B200 for LTX-2.5), with margin.
+# Card-wide VRAM a video prebuild child holds, with margin.
 _CHILD_BYTES = 3 * 1024**3
 # Live children -> (owner, device): an image unload must not cancel a video load's child, nor the reverse.
 _LIVE: dict = {}
@@ -46,7 +42,6 @@ def _jsonable(value: Any) -> Any:
 
 
 def plan(pipe: Any) -> Optional[dict]:
-    """What the child needs to rebuild ``pipe.vae``'s fused decode, or None when there is nothing to prebuild."""
     import torch
 
     vae = getattr(pipe, "vae", None)
@@ -89,7 +84,7 @@ def maybe_kick(
     compile_ctx: Any,
     logger: Any = None,
 ) -> bool:
-    """Spawn the prebuild child for a first-start load (no compile-bundle hit). Never blocks, never raises."""
+    """Never blocks, never raises."""
     if not enabled():
         return False
     try:
@@ -134,7 +129,7 @@ def _triton_cache_dir() -> Optional[str]:
 
 
 def _fused_source_digest() -> Optional[str]:
-    """The fused kernels' source: an edited kernel is a new Triton cache entry, so it must be a new marker too."""
+    """An edited kernel is a new Triton cache entry, so it must be a new marker too."""
     import hashlib
     try:
         from . import diffusion_vae_fused
@@ -145,7 +140,7 @@ def _fused_source_digest() -> Optional[str]:
 
 
 def _marker_path(job: dict) -> Optional[str]:
-    """One file per (VAE class, config, dtype, latent, torch, Triton, card arch): wiping the Triton cache drops it."""
+    """The marker lives inside the Triton cache dir, so wiping the cache drops it."""
     import hashlib
     import json
 
@@ -169,7 +164,7 @@ def _marker_path(job: dict) -> Optional[str]:
             triton_version,
             list(torch.cuda.get_device_capability(job["device"])),
             _fused_source_digest(),
-            # Triton keys its cache on these too (TRITON_DISABLE_LINE_INFO, TRITON_DEFAULT_FP_FUSION, ...).
+            # Triton keys its cache on these too.
             sorted((k, v) for k, v in os.environ.items() if k.startswith("TRITON_")),
         ],
         sort_keys = True,
@@ -178,8 +173,7 @@ def _marker_path(job: dict) -> Optional[str]:
 
 
 def maybe_kick_video(pipe: Any, logger: Any = None) -> bool:
-    """The video load's prebuild: same child and gates as ``maybe_kick``, skipped once this Triton cache holds the
-    build (no compile bundle to say so). Never blocks, never raises."""
+    """Skipped once this Triton cache holds the build. Never blocks, never raises."""
     if not enabled():
         return False
     try:
@@ -211,8 +205,6 @@ def maybe_kick_video(pipe: Any, logger: Any = None) -> bool:
 
 
 def _maybe_kick_rocm_conv3d(pipe: Any, logger: Any) -> bool:
-    """ROCm gfx11: the Triton conv3d router's variants (``diffusion_rocm_triton_conv3d.prebuild``); a no-op unless
-    the router wrapped this VAE."""
     import sys
 
     router = sys.modules.get(f"{__package__}.diffusion_rocm_triton_conv3d")
@@ -222,7 +214,7 @@ def _maybe_kick_rocm_conv3d(pipe: Any, logger: Any) -> bool:
 
 
 def _pending_runtime_bytes(pipe: Any) -> int:
-    """Streamed-tier seed + prefetch window: budgeted but not yet allocated when this gate reads free memory."""
+    """Streamed-tier seed + prefetch window: budgeted but not yet allocated when the gate reads free memory."""
     reserve = getattr(pipe, "_unsloth_measured_reserve", None)
     if not reserve or len(reserve) <= 12 or not reserve[12]:
         return 0
@@ -246,7 +238,7 @@ def _spawn(
     )
     from utils.process_lifetime import adopt_pid, is_process_shutting_down, spawn_on_lifetime_thread
 
-    # A quit during the load: the sweep may already have run, so a child started now would outlive the server.
+    # The shutdown sweep may already have run, so a child started now would outlive the server.
     if is_process_shutting_down():
         return False
     ctx = mp.get_context("spawn")
@@ -256,8 +248,7 @@ def _spawn(
             args = (target[0], target[1], {}, job),
             daemon = True,
         )
-        # PR_SET_PDEATHSIG follows the spawning thread: started from the load thread, the child was SIGTERMed as soon
-        # as the load returned, so the kernels were never built.
+        # PR_SET_PDEATHSIG follows the spawning thread: a child of the load thread dies when the load returns.
         spawn_on_lifetime_thread(proc.start)
     with _LIVE_LOCK:
         _LIVE[proc] = (job.get("owner", "image"), int(job["device"]))
@@ -265,7 +256,7 @@ def _spawn(
         adopt_pid(proc.pid)
     except Exception:  # noqa: BLE001
         pass
-    # Recheck once the pid is recorded: the latch can be set between the gate above and the adoption.
+    # Recheck once the pid is recorded: shutdown can begin between the gate above and the adoption.
     if is_process_shutting_down():
         _stop(proc)
         return False
@@ -306,7 +297,7 @@ def _stop(proc: Any) -> None:
 
 
 def cancel_all(owner: Optional[str] = None) -> int:
-    """Kill ``owner``'s ("image" / "video"; None = all) live prebuild children on unload. Never raises."""
+    """Kill the live prebuild children of owner ("image" / "video"; None = all). Never raises."""
     if owner in (None, "video"):
         import sys
         router = sys.modules.get(f"{__package__}.diffusion_rocm_triton_conv3d")
@@ -326,7 +317,7 @@ def cancel_all(owner: Optional[str] = None) -> int:
 
 
 def yield_to_render(owner: str, logger: Any = None) -> int:
-    """Stops owner's building children when VRAM is too tight for child + render; never raises."""
+    """Stops owner's children when VRAM is too tight for child + render."""
     stopped = 0
     try:
         import torch
@@ -355,13 +346,12 @@ def yield_to_render(owner: str, logger: Any = None) -> int:
 
 
 def _child_entry(job: dict) -> None:
-    """Child side: same VAE class and config, no weights, the same fused passes, one decode of zeros."""
     import diffusers
     import torch
 
     from core.inference import diffusion_vae_fused
 
-    # Only diffusers' own exported VAE classes: the job names a class, it never picks a module to import.
+    # Only diffusers' own exported VAE classes: the job must never pick a module to import.
     cls = getattr(diffusers, job["name"], None)
     if cls is None or getattr(cls, "__module__", None) != job["module"]:
         return

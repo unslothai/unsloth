@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 import { useEffect, useLayoutEffect, useSyncExternalStore } from "react";
 
-// Counted, not a flag: Compare mounts one welcome per pane.
 let shown = 0;
 const listeners = new Set<() => void>();
 function emit() {
@@ -15,11 +14,7 @@ function subscribe(listener: () => void) {
 	};
 }
 
-/*
- * Root flags for the wallpaper CSS. A descendant :has() on the workspace re-walks the whole
- * thread on every keystroke, so the welcome and compare states are mirrored onto <html>
- * in the same commit as the DOM they describe.
- */
+/* Mirrored onto <html> because a :has() on the workspace would rescan the thread on every keystroke. */
 export const ROOT_WELCOME = "data-chat-welcome";
 export const ROOT_COMPARE = "data-chat-compare";
 const rootCounts = new Map<string, number>();

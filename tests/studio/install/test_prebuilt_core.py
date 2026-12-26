@@ -656,8 +656,6 @@ def test_write_and_match_marker(component, tmp_path):
 
 
 def test_slim_selection_fields_are_additive(component, tmp_path):
-    """The slim pairing identity rides InstallSelection additively: it never
-    enters the fingerprint, and only a slim selection writes marker fields."""
     manifest = component.ops.parse_manifest(
         manifest_for(component, [artifact(backend = "cpu", asset = "cpu.tar.gz")]), label = "m"
     )
@@ -1096,9 +1094,7 @@ def test_a_kept_install_that_changes_under_the_lock_is_re_validated(tmp_path):
 
 @pytest.mark.skipif(not hasattr(core.os, "chown"), reason = "os.chown is POSIX only")
 def test_a_live_marker_rewrite_keeps_the_group_when_the_owner_is_refused(tmp_path, monkeypatch):
-    """Non-root members can set the group but not the owner; the combined chown is tried first for
-    root, and group-only is the fallback, since a refused combined call would leave the primary
-    group."""
+    """A refused combined chown would leave the primary group, hence the group-only fallback."""
     marker = tmp_path / "MARKER.json"
     marker.write_text('{"a": 1}', encoding = "utf-8")
     original = marker.stat()
@@ -1117,8 +1113,6 @@ def test_a_live_marker_rewrite_keeps_the_group_when_the_owner_is_refused(tmp_pat
 
 
 def test_a_walk_back_is_recorded_with_the_host_version_that_decided_it():
-    """prebuilt_core WalkBack: a marker-only re-check keeps a Mac below the newest release's floor
-    current only if the newest release was skipped on the same macOS version."""
     mac = SimpleNamespace(is_macos = True, macos_version = (14, 7))
     assert core.macos_version_label(mac) == "14.7"
     assert core.macos_version_label(SimpleNamespace(is_macos = True, macos_version = None)) is None

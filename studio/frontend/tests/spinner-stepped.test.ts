@@ -30,7 +30,7 @@ test("spinners turn in steps instead of drawing at the display refresh rate (#24
 			`${r.selector} overrides the stepped spinner timing`,
 		);
 	}
-	// The reduced-motion exemptions only restore duration and iteration count, so the steps survive them.
+	// Reduced-motion exemptions restore only duration and iteration count, keeping steps.
 	const exemptions = spinRules.filter((r) => /animation-duration\s*:[^;]*!important/.test(r.body));
 	assert.deepEqual(exemptions.map((r) => r.selector).sort(), [
 		"html.force-reduced-motion :is(.animate-spin, svg.animate-spin > *)",

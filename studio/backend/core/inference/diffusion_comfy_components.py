@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ComfyUI text-encoder and VAE files beside a single-file DiT; fp8, nvfp4 and mxfp8 dequantize,
-int8 ConvRot stays int8, other ComfyUI quant formats are refused by name"""
+"""ComfyUI text encoders and VAE for single-file DiTs; unsupported quant formats are refused by name."""
 
 from __future__ import annotations
 
@@ -46,11 +45,11 @@ TE_KIND_CLASSES: dict[str, frozenset] = {
     "gemma2": frozenset({"Gemma2Model", "Gemma2ForCausalLM"}),
     "gemma3": frozenset({"Gemma3ForConditionalGeneration", "Gemma3Model", "Gemma3ForCausalLM"}),
 }
-# File kind -> diffusers VAE classes it can fill. Qwen-Image's VAE is the Wan 2.1 layout.
+# Qwen-Image's VAE is the Wan 2.1 layout.
 VAE_KIND_CLASSES: dict[str, frozenset] = {
     "ldm_kl": frozenset({"AutoencoderKL", "AutoencoderKLFlux2"}),
     "wan": frozenset({"AutoencoderKLWan", "AutoencoderKLQwenImage"}),
-    # Wan 2.2 / Qwen-Image-2.1: residual blocks and the resampler nested under one ``downsamples.<i>`` stage.
+    # Wan 2.2 / Qwen-Image-2.1 nest residual blocks and resampler under one downsamples.<i> stage.
     "wan_nested": frozenset({"AutoencoderKLWan", "AutoencoderKLQwenImage21"}),
     "diffusers": frozenset(
         {
@@ -63,10 +62,10 @@ VAE_KIND_CLASSES: dict[str, frozenset] = {
     ),
 }
 
-# Slots a family loads from their own repo (not ``<base>/<slot>``), so a supplied file has no config to fit.
+# Slots loaded from their own repo, not <base>/<slot>, so a supplied file has no config to fit.
 _STANDALONE_TE_SLOTS: dict[str, tuple[str, ...]] = {"hidream-i1": ("text_encoder_4",)}
 
-# Tensors a ComfyUI file may carry that the diffusers-side class never reads. Everything else must match.
+# Tensors the diffusers-side class never reads; everything else must match.
 _DEAD_UNEXPECTED = (
     re.compile(r"(^|\.)position_ids$"),
     re.compile(r"^logit_scale$"),
@@ -86,8 +85,6 @@ class ComponentFileError(ValueError):
 
 @dataclass(frozen = True)
 class ComponentFileRef:
-    """One request-supplied file: a local path, or ``owner/repo/path/in/repo.safetensors`` on the Hub."""
-
     spec: str
     local_path: Optional[str] = None
     repo_id: Optional[str] = None
@@ -105,7 +102,6 @@ class ComponentFileRef:
 
 
 def normalize_text_encoder_files(value: Any) -> list[str]:
-    """The request's ``text_encoder_file`` (one string or a list) as a deduplicated list of specs."""
     if value is None:
         return []
     items = [value] if isinstance(value, str) else list(value)
@@ -139,7 +135,7 @@ def parse_component_file(
     trusted_repo: Optional[Callable[[str], bool]] = None,
     what: str = "text_encoder_file",
 ) -> ComponentFileRef:
-    """Network-free check: local files resolve against model_path; Hub specs must be in trusted_repo."""
+    """Network-free: local files resolve against model_path; Hub specs must pass trusted_repo."""
     spec = (spec or "").strip()
     if not spec:
         raise ComponentFileError(f"{what} is empty")
@@ -204,7 +200,6 @@ def parse_component_file(
 
 
 def read_safetensors_header(path: str) -> tuple[dict[str, dict], dict]:
-    """``({tensor: {"dtype", "shape", "data_offsets"}}, metadata)`` from the file header alone."""
     from .diffusion_comfy_quant import _read_header
 
     try:
@@ -218,7 +213,6 @@ def read_safetensors_header(path: str) -> tuple[dict[str, dict], dict]:
 
 
 def weight_keys(header: dict[str, Any]) -> list[str]:
-    """The header's weight tensors: quant companions, tokenizer blobs and markers left out."""
     return [
         k for k in header if k not in _NON_WEIGHT_KEYS and not k.endswith(_QUANT_COMPANION_SUFFIXES)
     ]
@@ -227,7 +221,6 @@ def weight_keys(header: dict[str, Any]) -> list[str]:
 def classify_text_encoder(
     keys: Iterable[str], shapes: Optional[dict[str, Sequence[int]]] = None
 ) -> Optional[str]:
-    """The text-encoder kind of a ComfyUI / original-layout header, or None when it is not one."""
     keyset = set(keys)
 
     def has(prefix: str) -> bool:
@@ -251,7 +244,7 @@ def classify_text_encoder(
     if not has(lm_prefix + "layers."):
         return None
     if has(lm_prefix + "layers.0.linear_attn."):
-        # Qwen3.5's layer 0 is gated-delta (no q_norm there), so the checks below would read it as Qwen2.5-VL.
+        # Qwen3.5's layer 0 is gated-delta with no q_norm, so later checks would read it as Qwen2.5-VL.
         return "qwen3_5"
     q_norm = has(lm_prefix + "layers.0.self_attn.q_norm.")
     if has(lm_prefix + "layers.0.pre_feedforward_layernorm."):
@@ -313,8 +306,7 @@ _VL_KEEP = (
 
 
 def _rule_nest_language_model(key: str) -> str:
-    # transformers >= 4.52 (and 5.x) nest the decoder under ``model.language_model`` and the vision tower under
-    # ``model.visual`` / ``model.vision_tower``; ComfyUI keeps the flat pre-4.52 layout.
+    # transformers >= 4.52 nests decoder and vision tower under model.*; ComfyUI keeps the flat layout.
     if key.startswith(_VL_KEEP) or key.startswith("lm_head."):
         return key
     if key.startswith("visual."):
@@ -357,7 +349,7 @@ def match_keys(
     tied_missing: Iterable[str] = (),
     rules: Sequence[tuple[str, Callable[[str], Optional[str]]]] = KEY_RULES,
 ) -> KeyMapping:
-    """First rename rule that loads the file strictly; tied_missing names tensors re-tied after loading."""
+    """First rename rule that loads strictly wins; tied_missing tensors must be re-tied after loading."""
     tied = set(tied_missing)
     best: Optional[tuple[int, str, list, list, list]] = None
     for name, rule in rules:
@@ -412,7 +404,6 @@ def match_keys(
 
 
 def quant_layers(path: str) -> dict[str, Any]:
-    """``{layer name (file naming, no .weight): ComfyQuantLayer}``; raises for a format Studio cannot run."""
     from .diffusion_comfy_quant import scan_comfy_quant
 
     scan = scan_comfy_quant(
@@ -467,8 +458,7 @@ def resident_bytes(
     dtype_itemsize: int = 2,
     kind: str = "text_encoder",
 ) -> int:
-    """What the loaded component holds: int8 ConvRot Linears at stored size (+ scales), every other weight
-    (dequantized fp8 / nvfp4 / mxfp8 included) at the compute dtype, at its logical shape. Header-only."""
+    """Header-only: int8 ConvRot Linears at stored size plus scales, all else at compute dtype, logical shape."""
     header, _ = read_safetensors_header(path)
     layers = quant_layers(path) if kind != COMPONENT_VAE else {}
     total = 0
@@ -510,7 +500,7 @@ def _expected_shapes(module: Any) -> dict[str, tuple]:
 
 
 def _logical_shape(layer: Any, shape: Sequence[int]) -> tuple:
-    """The dense shape of a quantized layer's stored weight: nvfp4 packs two columns per byte."""
+    """Dense shape of a quantized layer's stored weight (nvfp4, for one, packs two columns per byte)."""
     from .diffusion_comfy_block import NVFP4
 
     dims = tuple(int(d) for d in shape)
@@ -541,7 +531,6 @@ def _strip_meta(module: Any) -> list[str]:
 def _fit_text_encoder(
     path: str, header: dict, encoder_cls: Any, config: Any, trim_lm_head: bool
 ) -> tuple[Any, KeyMapping, tuple]:
-    """``encoder_cls`` on the meta device plus the strict key mapping of ``header`` onto it."""
     from accelerate import init_empty_weights
 
     from .diffusion_text_encoder_trim import config_ties_lm_head, trim_text_encoder
@@ -573,8 +562,7 @@ def build_text_encoder(
     trim_lm_head: bool = False,
     logger: Any = None,
 ) -> Any:
-    """``encoder_cls`` (a transformers class) built from ``config`` and loaded from the ComfyUI file at
-    ``path``, strictly. CPU; the pipeline assembly places it."""
+    """Build encoder_cls from config and load the ComfyUI file strictly on CPU; pipeline assembly places it."""
     import torch
     from safetensors import safe_open
 
@@ -607,7 +595,7 @@ def build_text_encoder(
             scale = handle.get_tensor(scale_key) if scale_key else None
             codes = handle.get_tensor(src)
             if getattr(layer, "packed_bits", 0):
-                # W4A8 / W6A8: the int8 grid and the channel scale make it an int8 ConvRot layer
+                # W4A8 / W6A8: the int8 grid and channel scale make it an int8 ConvRot layer.
                 from .diffusion_grouped_int8 import decode_int8_torch
 
                 book_key = stem + ".weight_codebook"
@@ -686,7 +674,7 @@ def build_text_encoder(
                 state[key] = tensor.to(dtype)
     from .prequant_safetensors import _unviewed
 
-    # Views of the file mapping would keep it alive through the streaming pin's ``.data =`` re-point.
+    # Views of the file mapping would keep it alive through the streaming pin's .data re-point.
     state = {key: _unviewed(tensor) for key, tensor in state.items()}
     missing, unexpected = encoder.load_state_dict(state, strict = False, assign = True)
     bad_missing = [k for k in missing if k not in tied and not _is_dead(k, _DEAD_MISSING)]
@@ -698,7 +686,7 @@ def build_text_encoder(
     tie = getattr(encoder, "tie_weights", None)
     if callable(tie):
         tie()
-    # T5 / UMT5: ``encoder.embed_tokens`` IS ``shared``; re-point a meta leftover rather than trust tie_weights.
+    # T5 / UMT5 embed_tokens IS shared; re-point a meta leftover rather than trust tie_weights.
     inner = getattr(encoder, "encoder", None)
     shared = getattr(encoder, "shared", None)
     if (
@@ -717,7 +705,7 @@ def build_text_encoder(
     encoder.requires_grad_(False)
     encoder.eval()
     if kept_int8:
-        # float16 only, like the hosted loader: the unscaled int8 dot product overflows 65504 into NaN conditioning.
+        # float16 only: the unscaled int8 dot product overflows 65504 into NaN conditioning.
         from .video_minimax_h3_te import scale_int8_weights_first
         scale_int8_weights_first(encoder, dtype)
         # Already quantized: the runtime text-encoder cast must leave it alone and report it as int8.
@@ -748,9 +736,6 @@ _WAN_RESIDUAL = {
 
 
 def _convert_wan_nested_vae(state: dict) -> dict:
-    """Wan 2.2-layout VAE (Qwen-Image-2.1's too) -> diffusers ``AutoencoderKLWan`` / ``AutoencoderKLQwenImage21``
-    naming. Each ``downsamples.<i>`` stage nests its residual blocks and its resampler as numbered children; the
-    residual children become ``resnets.<n>`` in order and the resampler ``downsampler`` / ``upsampler``."""
     out: dict = {}
     stage = re.compile(
         r"^(encoder|decoder)\.(downsamples|upsamples)\.(\d+)\.(downsamples|upsamples)\.(\d+)\.(.+)$"
@@ -802,8 +787,7 @@ def _convert_wan_nested_vae(state: dict) -> dict:
 
 
 def fit_conv_shapes(state: dict, expected: dict) -> dict:
-    """A causal-3D conv stored with a singleton time axis (``[out, in, 1, k, k]``) loads into a 2-D conv
-    (``[out, in, k, k]``): squeeze exactly that axis, nothing else."""
+    """Squeeze only the singleton time axis of a causal-3D conv stored for a 2-D conv."""
     out = {}
     for key, value in state.items():
         want = expected.get(key)
@@ -816,14 +800,13 @@ def fit_conv_shapes(state: dict, expected: dict) -> dict:
 
 
 def convert_vae_state_dict(state: dict, kind: str, config: dict) -> dict:
-    """ComfyUI / original VAE layout -> diffusers naming, through diffusers' own single-file converters."""
     if kind == "wan_nested":
         return _convert_wan_nested_vae(state)
     if kind == "ldm_kl":
         from diffusers.loaders.single_file_utils import convert_ldm_vae_checkpoint
 
         converted = convert_ldm_vae_checkpoint(state, dict(config))
-        # FLUX.2's VAE adds a latent BatchNorm the LDM converter does not know; it keeps its name.
+        # The LDM converter does not know FLUX.2's latent BatchNorm; it keeps its name.
         for key, value in state.items():
             if key.startswith("bn."):
                 converted.setdefault(key, value)
@@ -835,8 +818,7 @@ def convert_vae_state_dict(state: dict, kind: str, config: dict) -> dict:
 
 
 def _fit_vae(name: str, raw: dict, kind: str, vae_cls: Any, config: dict) -> tuple[Any, dict, dict]:
-    """``vae_cls`` on the meta device and ``raw`` converted to its naming, checked strictly. ``raw`` may hold meta
-    tensors (a header-only check)."""
+    """raw may hold meta tensors (a header-only check)."""
     from accelerate import init_empty_weights
 
     converted = convert_vae_state_dict(raw, kind, config)
@@ -865,7 +847,6 @@ def build_vae(
     dtype: Any,
     logger: Any = None,
 ) -> Any:
-    """``vae_cls`` from ``config``, loaded strictly from the supplied VAE file."""
     from safetensors.torch import load_file
 
     name = os.path.basename(path)
@@ -905,14 +886,12 @@ def build_vae(
 
 @dataclass
 class ComponentOverrides:
-    """The supplied files of one load, assigned to base pipeline components, plus the built modules."""
-
     files: dict[str, ComponentFileRef] = field(default_factory = dict)  # component -> file
     paths: dict[str, str] = field(default_factory = dict)  # component -> resolved local path
     classes: dict[str, str] = field(default_factory = dict)  # component -> class name
     kinds: dict[str, str] = field(default_factory = dict)  # component -> detected file kind
     modules: dict[str, Any] = field(default_factory = dict)
-    # Found beside a ComfyUI DiT rather than named by the request: status keeps the caller's own precision ask.
+    # Found beside a ComfyUI DiT, not requested: status keeps the caller's own precision ask.
     discovered: bool = False
     te_quant_request: Optional[str] = None
 
@@ -962,7 +941,6 @@ def reset_active_component_overrides(token: Any) -> None:
 
 
 def component_classes_from_index(index: dict) -> dict[str, str]:
-    """``{component: class name}`` for the text encoders and VAE a ``model_index.json`` declares."""
     out: dict[str, str] = {}
     for component, value in (index or {}).items():
         if component != COMPONENT_VAE and component not in TEXT_ENCODER_COMPONENTS:
@@ -979,13 +957,12 @@ def assign_components(
     *,
     family: str = "",
 ) -> tuple[dict[str, ComponentFileRef], dict[str, str]]:
-    """Header-only: raises when a file fits no slot or two want one; CLIP-L and CLIP-G split by width."""
     assigned: dict[str, ComponentFileRef] = {}
     kinds: dict[str, str] = {}
     for ref, header in te_headers:
         keys = weight_keys(header)
         shapes = {k: header[k].get("shape") for k in keys}
-        # Tokenizer blobs (``tekken_model``) are evidence too, so classify on every non-companion name.
+        # Tokenizer blobs (tekken_model) are evidence too, so classify on every non-companion name.
         kind = classify_text_encoder(keys + [k for k in header if k in _NON_WEIGHT_KEYS], shapes)
         if kind is None:
             raise ComponentFileError(f"'{ref.name}' is not a recognised text-encoder file")
@@ -1035,9 +1012,7 @@ def assign_components(
 
 
 def hub_header(ref: ComponentFileRef, hf_token: Optional[str]) -> dict:
-    """A Hub file's safetensors header without downloading its weights."""
     from huggingface_hub import HfApi
-
     try:
         info = HfApi().parse_safetensors_file_metadata(ref.repo_id, ref.filename, token = hf_token)
     except Exception as exc:  # noqa: BLE001
@@ -1061,9 +1036,7 @@ def plan_component_overrides(
     resolve_hub: Optional[Callable[[ComponentFileRef], str]] = None,
     resolve_hub_all: Optional[Callable[[Sequence[ComponentFileRef]], list[str]]] = None,
 ) -> Optional[ComponentOverrides]:
-    """Parse, classify and assign. ``resolve_hub`` turns a Hub ref into a local path (the load's download);
-    None plans from the Hub header alone (the download plan). ``resolve_hub_all`` fetches every Hub ref in one call
-    (paths in order), so the files can download together."""
+    """resolve_hub None plans from Hub headers only; resolve_hub_all returns paths in input order."""
     te_specs = list(text_encoder_files or ())
     if not te_specs and not vae_file:
         return None
@@ -1081,7 +1054,6 @@ def plan_component_overrides(
     paths: dict[int, str] = {}
     if resolve_hub_all is not None:
         hub_refs = [r for r in [*refs, vae_ref] if r is not None and not r.local_path]
-        # One download per Hub file, even when two specs name it.
         unique = list({(r.repo_id, r.filename): r for r in hub_refs}.values())
         fetched = dict(zip(((r.repo_id, r.filename) for r in unique), resolve_hub_all(unique)))
         for ref in hub_refs:
@@ -1182,8 +1154,7 @@ def verify_override_fit(
     cache_dir: Optional[str] = None,
     text_encoder_quant: Optional[str] = None,
 ) -> None:
-    """Header-only strict fit of every supplied file against the base repo's real class, plus the precision
-    request, so a wrong-size or un-castable file is refused before the resident pipeline is unloaded."""
+    """Runs before the resident pipeline is unloaded, so unusable files are refused first."""
     import torch
 
     from .diffusion_precision import TE_QUANT_INT8, normalize_te_quant
@@ -1236,7 +1207,6 @@ def load_override_modules(
     cache_dir: Optional[str] = None,
     logger: Any = None,
 ) -> dict[str, Any]:
-    """Build every supplied component once per load (cached on ``overrides``) and return the pipe kwargs."""
     missing = [c for c in overrides.files if c not in overrides.modules]
     if not missing:
         return dict(overrides.modules)
@@ -1305,7 +1275,6 @@ def read_model_index(
 
 
 def scanned_component_bytes(sizes: dict[str, int], components: Iterable[str]) -> dict[str, int]:
-    """The ``{relative path: bytes}`` entries of a base-repo scan that ``components`` replace."""
     wanted = set(components)
     return {rel: size for rel, size in sizes.items() if rel.split("/", 1)[0] in wanted}
 
@@ -1313,7 +1282,7 @@ def scanned_component_bytes(sizes: dict[str, int], components: Iterable[str]) ->
 def hub_repo_ids(
     text_encoder_files: Sequence[str], vae_file: Optional[str], *, model_path: Optional[str]
 ) -> tuple[str, ...]:
-    """Hub repos the supplied specs name; unparseable specs are left to validation."""
+    """Unparseable specs are left to validation."""
     out: list[str] = []
     for spec in [*(text_encoder_files or ()), *([vae_file] if vae_file else [])]:
         try:
@@ -1332,9 +1301,7 @@ def validate_component_specs(
     model_path: Optional[str],
     trusted_repo: Optional[Callable[[str], bool]] = None,
 ) -> list[ComponentFileRef]:
-    """Network-free request validation, run before anything is evicted: every spec parses and clears the trust
-    bar, and every LOCAL file is a text encoder / VAE Studio recognises in a quantization it can load. The slot
-    assignment needs the base repo's ``model_index.json`` and happens at load time."""
+    """Network-free, run before eviction; slot assignment needs model_index.json and happens at load."""
     refs: list[ComponentFileRef] = []
     for spec in text_encoder_files or ():
         ref = parse_component_file(spec, model_path = model_path, trusted_repo = trusted_repo)
@@ -1373,8 +1340,7 @@ def validate_component_specs(
 
 
 def _file_precision(path: str) -> str:
-    """``dense`` / ``fp8`` / ``int8`` (ConvRot, stays int8 in memory) / ``int8_dequant`` (loads dense) / ``mixed``
-    from the header; raises for a format Studio cannot load."""
+    """int8 (ConvRot) stays int8 in memory; int8_dequant loads dense."""
     from .diffusion_comfy_quant import FP8_FORMATS, INT8_TENSORWISE
 
     layers = quant_layers(path).values()
@@ -1399,7 +1365,7 @@ def pick_comfy_text_encoders(
     fits: Callable[[ComponentOverrides], None],
     auto_scheme: Optional[str] = None,
 ) -> list[str]:
-    """Best-precision fitting file per slot; under auto_scheme only in-scheme files count; ties keep base"""
+    """Best-precision fitting file per slot; under auto_scheme only in-scheme files count; ties keep the base."""
     classes = component_classes_from_index(model_index)
     standalone = _STANDALONE_TE_SLOTS.get(family, ())
     wanted = {classes[c] for c in TEXT_ENCODER_COMPONENTS if c in classes and c not in standalone}

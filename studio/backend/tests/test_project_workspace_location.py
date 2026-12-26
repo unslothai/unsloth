@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Project workspaces are the only thing written to Documents, and OneDrive can repoint that folder."""
-
 import os
 import re
 from pathlib import Path
@@ -19,7 +17,6 @@ from utils.paths.storage_roots import (
 
 
 def test_a_redirected_documents_folder_is_read_as_written():
-    """REG_SZ is already absolute, including the OneDrive case this is for."""
     assert _documents_from_registry_value(r"C:\Users\t\OneDrive\Documents", False) == Path(
         r"C:\Users\t\OneDrive\Documents"
     )
@@ -40,7 +37,6 @@ def test_expansion_uses_windows_syntax(monkeypatch):
 
 @pytest.mark.parametrize("value", [None, "", "   ", 123])
 def test_an_unusable_registry_value_falls_through(value):
-    """Anything but a real string has to fall back, not become Path('.')."""
     assert _documents_from_registry_value(value, True) is None
 
 
@@ -50,7 +46,6 @@ def test_the_registry_is_only_read_on_windows():
 
 
 def test_the_override_still_wins(tmp_path, monkeypatch):
-    """Whatever Documents resolves to, this is the documented way out."""
     monkeypatch.setenv("UNSLOTH_STUDIO_DOCUMENTS_HOME", str(tmp_path / "elsewhere"))
     assert documents_root() == tmp_path / "elsewhere"
     assert project_workspaces_root() == (tmp_path / "elsewhere" / "Unsloth Studio" / "Projects")
@@ -76,7 +71,7 @@ def test_the_studio_images_keep_project_folders_on_the_studio_volume(
     monkeypatch.setenv("HOME", str(tmp_path / "root"))
 
     assert project_workspaces_root().is_relative_to(image_env["UNSLOTH_STUDIO_HOME"])
-    # The owner has no OS confinement and its project root is silent, so it must not contain Accounts/.
+    # The owner has no OS confinement, so its project root must not contain Accounts/.
     assert not shared_project_workspaces_root().is_relative_to(project_workspaces_root())
 
 
@@ -93,13 +88,13 @@ def _probe_payload():
 
 
 def test_the_workspace_error_carries_the_folder_it_could_not_make(tmp_path, monkeypatch):
-    """Name the failing folder itself: an existing project's rootPath can sit outside the projects root."""
+    """An existing project's rootPath can sit outside the projects root."""
     from storage import studio_db
     from storage.studio_db import ProjectWorkspaceError, _ensure_project_workspace
 
     blocked = tmp_path / "read-only" / "child"
 
-    # Stubbed, not chmod: root ignores read-only dirs and Windows does not enforce it.
+    # Not chmod: root ignores read-only dirs and Windows does not enforce it.
     def refuse(path):
         raise PermissionError(13, "Permission denied", str(path))
 
@@ -110,7 +105,6 @@ def test_the_workspace_error_carries_the_folder_it_could_not_make(tmp_path, monk
 
 
 def test_creating_a_project_says_which_folder_failed(tmp_path, monkeypatch):
-    """A project folder that cannot be created must yield an error naming that folder, not a bare 500."""
     from fastapi import HTTPException
 
     from routes import chat_history
@@ -136,9 +130,7 @@ def test_creating_a_project_says_which_folder_failed(tmp_path, monkeypatch):
 
 
 def test_a_database_folder_failure_is_not_blamed_on_the_projects_folder(monkeypatch):
-    """A studio.db folder failure must not blame UNSLOTH_STUDIO_PROJECTS_HOME, which is not that folder."""
     from routes import chat_history
-
     monkeypatch.setattr(
         chat_history,
         "upsert_chat_project",

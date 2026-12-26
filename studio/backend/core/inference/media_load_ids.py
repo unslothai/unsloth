@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""load_token and expected_load_id: unload only while that load still owns the slot, else answer
-superseded or cancelled without touching it; check and unload share the admission lock; loads
-without a token and unloads without expected_load_id behave as before."""
-
 from __future__ import annotations
 
 import threading
@@ -15,21 +11,17 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-# A cancellation waits for its load or a day; no hard bound on a load POST exists to derive it.
 _CANCELLED_TTL_S = 24 * 3600.0
-# Per (slot, account) guard: a newer token evicts only its own account's entries.
+# Per (slot, account): a newer token evicts only its own account's entries.
 _PER_ACCOUNT = 4096
 _now = time.monotonic
 # Bumped under _lock on each admission and token unload, so a status read can spot a change.
 _generation = 0
-# Status reads snapshot() tries before answering with no load id (an admission landed in each).
 _SNAPSHOT_TRIES = 3
 MAX_TOKEN_LEN = 128
 
 
 class LoadCancelledError(RuntimeError):
-    """A load whose token an unload already cancelled; the load routes answer it as a 409."""
-
     def __init__(self) -> None:
         super().__init__("This load was cancelled by an unload before it started.")
 
@@ -39,12 +31,10 @@ class _Record:
     token: Optional[str]
     engine: Any
     epoch: Any
-    # A weak reference to the state resident before this load (see _weak), never the model itself.
     prior: Callable[[], Any]
 
 
 def _weak(state: Any) -> Callable[[], Any]:
-    """Holds state weakly so a torn-down model is freed; unweakrefable state is held strongly."""
     if state is None:
         return lambda: None
     try:
@@ -57,9 +47,7 @@ _lock = threading.Lock()
 _current: dict[str, _Record] = {}
 # Previous publisher (token, engine, state) of the resident state; a failed load keeps it.
 _published: dict[str, tuple[str, Any, Any]] = {}
-# Per (slot, account) admitted tokens; losing one turns a superseded answer into cancelled.
 _seen: dict[tuple[str, str], "OrderedDict[str, None]"] = {}
-# Per (slot, account) that unloaded: token to expiry; cancels only that account's tokens.
 _cancelled: dict[tuple[str, str], "OrderedDict[str, float]"] = {}
 
 
@@ -104,8 +92,7 @@ def refuse_cancelled(modality: str, load_token: Optional[str]) -> None:
 
 
 def admitting(modality: str, engine: Any, load_token: Optional[str]) -> Any:
-    """Refuses a cancelled token and snapshots resident state before begin_load, under
-    media_load_lock; every image and video load goes through it, with or without a token"""
+    """Call under media_load_lock before begin_load, for every load, with or without a token."""
     refuse_cancelled(modality, load_token)
     with _lock:
         record = _current.get(modality)
@@ -118,9 +105,8 @@ def admitting(modality: str, engine: Any, load_token: Optional[str]) -> Any:
             and not in_flight
             and _describes(record, engine)
         ):
-            # The resident model's load: still named while a newer load fails to replace it.
             _published[modality] = (record.token, engine, _weak(state))
-    # Before the worker starts: a cached load can publish its state before begin_load returns.
+    # A cached load can publish its state before begin_load returns.
     return state
 
 
@@ -132,12 +118,10 @@ def admitted(modality: str, engine: Any, load_token: Optional[str], prior: Any) 
         _current[modality] = _Record(
             token, engine, getattr(engine, "_load_token", None), _weak(prior)
         )
-        # Per account, like _cancelled: other accounts' tokens never supersede this one.
         _remember(_seen, modality, token)
 
 
 def _describes(record: _Record, engine: Any) -> bool:
-    # Engine still holds this record's load, in flight or published, with no unload since.
     if record.engine is not engine or getattr(engine, "_load_token", None) != record.epoch:
         return False
     loading = getattr(engine, "loading_repo_ids", None)
@@ -148,7 +132,7 @@ def _describes(record: _Record, engine: Any) -> bool:
 
 
 def _slot_token(modality: str, engine: Any) -> Optional[str]:
-    # The token of the load in flight or resident in ``engine``, if Studio can name it (under _lock).
+    # Call under _lock.
     record = _current.get(modality)
     if record is not None and _describes(record, engine):
         return record.token
@@ -164,7 +148,7 @@ def _slot_token(modality: str, engine: Any) -> Optional[str]:
 
 
 def _resident_token(modality: str, engine: Any) -> Optional[str]:
-    # Resident token under _lock; in-flight loads don't hide it, as a failed load keeps it.
+    # Call under _lock; a load in flight does not hide the resident token.
     state = getattr(engine, "_state", None)
     if state is None:
         return None
@@ -182,8 +166,7 @@ def _resident_token(modality: str, engine: Any) -> Optional[str]:
 def snapshot(
     modality: str, engine: Any, read_status: Callable[[], Any]
 ) -> tuple[Any, Optional[str]]:
-    """Pairs status with load_id only if no admission or token unload landed during the read
-    (lock-free, retried up to _SNAPSHOT_TRIES); else load_id is None."""
+    """load_id is None when an admission or token unload landed during every read."""
     status, load_id, _ = snapshot_ids(modality, engine, read_status)
     return status, load_id
 
@@ -191,8 +174,6 @@ def snapshot(
 def snapshot_ids(
     modality: str, engine: Any, read_status: Callable[[], Any]
 ) -> tuple[Any, Optional[str], Optional[str]]:
-    """``snapshot`` plus ``resident_load_id``: the token of the model resident under a load still in
-    flight (the same as ``load_id`` when none is), taken under the same generation check."""
     status = None
     for _ in range(_SNAPSHOT_TRIES):
         with _lock:
@@ -210,8 +191,7 @@ def current_id(modality: str, engine: Any) -> Optional[str]:
 
 
 def _in_flight_unlocked(engine: Any) -> bool:
-    # Read inside the engine's own lock (from its unload), so never through loading_repo_ids(),
-    # which takes that lock: its in-flight marker, as loading_repo_ids() reads it.
+    # Runs inside the engine's own lock, which loading_repo_ids() would take again.
     if not hasattr(engine, "_loading"):
         loading = getattr(engine, "loading_repo_ids", None)
         return bool(callable(loading) and loading())
@@ -220,7 +200,6 @@ def _in_flight_unlocked(engine: Any) -> bool:
 
 
 def _still_named(record: Optional[_Record], published: Any, engine: Any) -> Callable[[], bool]:
-    """Recheck under the load worker's lock: the named load is still in flight or resident."""
     if record is not None:
 
         def guard() -> bool:
@@ -232,7 +211,7 @@ def _still_named(record: Optional[_Record], published: Any, engine: Any) -> Call
             return state is not None and state is not record.prior()
 
         return guard
-    # The weak reference, so this recheck does not keep alive the model the unload tears down.
+    # Weak, so this recheck does not keep alive the model the unload tears down.
     resident = published[2]
 
     def guard_resident() -> bool:
@@ -245,8 +224,6 @@ def _still_named(record: Optional[_Record], published: Any, engine: Any) -> Call
 def unload_if_current(
     modality: str, engine: Any, load_token: str, unload: Callable[[Callable[[], bool]], Any]
 ) -> tuple[str, Any]:
-    """Unload only the load load_token names; returns (unloaded, status), (superseded, None) or
-    (cancelled, None); a failed replacement leaves the previous model resident"""
     global _generation
     with _media_lock():
         with _lock:
@@ -254,8 +231,6 @@ def unload_if_current(
             if _slot_token(modality, engine) != load_token:
                 if load_token in _seen.get((modality, _account()), ()):
                     return "superseded", None
-                # Not admitted yet: refuse it when it comes, which a lost POST response cannot stop.
-                # Only for this account, so no account can cancel another's load in advance.
                 _cancel(modality, load_token)
                 return "cancelled", None
             named = record if record is not None and record.token == load_token else None

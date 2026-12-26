@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Streamed /v1/messages client-tool passthrough: the message_start prompt count overlaps the
-upstream request instead of delaying it, and the SSE bytes keep their order."""
-
 from __future__ import annotations
 
 import asyncio
@@ -114,7 +111,6 @@ def test_count_runs_while_the_upstream_request_is_in_flight(monkeypatch):
     seen = {}
 
     def count(*_args, **_kwargs):
-        # Overlap: the upstream request arrives while the count is still running.
         seen["overlapped"] = sent.wait(timeout = 5)
         return 1234
 

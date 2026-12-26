@@ -5,9 +5,6 @@ import { offloadHardwareSupported } from "../../training/api/mappers.ts";
 
 export type DiffusionBlockSwapMode = "off" | "auto" | "count";
 
-/** Whether the Train tab offers block swap: a family the backend flags (DiT trainer with bf16 on this host),
- * the bf16 base it streams, gradient checkpointing, and the hardware rule core's layer swap uses (a discrete
- * CUDA / ROCm card). The start route refuses every other case itself. */
 export function diffusionBlockSwapApplies(opts: {
   supportsBlockSwap: boolean | undefined;
   basePrecision: string;
@@ -22,7 +19,7 @@ export function diffusionBlockSwapApplies(opts: {
   );
 }
 
-/** Omitted when hidden or off, so an older backend and today's default see the same request. */
+/** Omit when hidden or off, so older backends see no change. */
 export function diffusionBlockSwapPayload(
   applies: boolean,
   mode: DiffusionBlockSwapMode,

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An unauthenticated client must not learn account existence from lockout scope."""
-
 from studio.backend.tests.test_account_lifecycle import auth_env, login
 from auth import storage
 

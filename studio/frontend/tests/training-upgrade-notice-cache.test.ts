@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The cached answer must be invalidated by an install, which provisions a persistent 16-bit sidecar.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -90,7 +88,6 @@ test("a different copy or token is still a different answer", () => {
     ),
     false,
   );
-  // A cached row can have a null path; the backend still resolves the pin from cache roots.
   assert.equal(
     hasUpgradeNoticeCache(3, upgradeNoticeCacheKey(3, MODEL, true, null, "")),
     false,
@@ -99,7 +96,6 @@ test("a different copy or token is still a different answer", () => {
 });
 
 test("a check still in flight across the install cannot rewind the cache", () => {
-  // A late pre-install check must drop its write, or nothing re-asks and the notice vanishes.
   const stale = upgradeNoticeCacheKey(4, MODEL, false, null, "");
   const fresh = upgradeNoticeCacheKey(5, MODEL, false, null, "");
   writeUpgradeNoticeCache(5, fresh, AFTER_INSTALL);

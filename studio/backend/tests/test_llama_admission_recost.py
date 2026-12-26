@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Re-costing a live lease as the loop grows instead of reserving the whole KV cache up front."""
-
 from __future__ import annotations
 
 import asyncio
@@ -30,7 +28,7 @@ def _lease(
     tokens,
     budget,
 ):
-    """reserve() reads the running loop, so every test here is async."""
+    """reserve() reads the running loop, so tests here are async."""
     reservation = _reserve(queue, capacity = capacity, tokens = tokens, budget = budget)
     lease = reservation.lease_nowait()
     assert lease is not None, "expected this reservation to be admitted"
@@ -57,8 +55,6 @@ class TestTheQueueSide:
 
     @pytest.mark.asyncio
     async def test_a_lone_holder_may_grow_past_the_budget(self):
-        """The escape admission uses: refusing the only holder stalls a conversation
-        nothing else can unblock, and llama.cpp surfaces a real overflow itself."""
         queue = LlamaAdmissionQueue("test")
         _lease(queue, tokens = 2000, budget = 4096)
         assert queue.try_recost(2000, 9000) is True
@@ -90,8 +86,6 @@ class TestTheLeaseSide:
 
     @pytest.mark.asyncio
     async def test_a_refused_recost_leaves_release_correct(self):
-        """The leak this guards: if the queue took the growth while the lease kept the old
-        number, release would hand back less than it holds and strand the difference."""
         queue = LlamaAdmissionQueue("test")
         first = _lease(queue, tokens = 3000, budget = 4096)
         second = _lease(queue, tokens = 1000, budget = 4096)
@@ -118,8 +112,6 @@ class TestTheLeaseSide:
 
     @pytest.mark.asyncio
     async def test_concurrent_recost_and_release_do_not_strand_tokens(self):
-        """release() takes the lease lock and then the queue's; recost takes them in the
-        same order, which is what keeps this from deadlocking or leaking."""
         for _ in range(40):
             queue = LlamaAdmissionQueue("test")
             lease = _lease(queue, tokens = 1000, budget = 1_000_000)
@@ -148,7 +140,6 @@ class TestTheLeaseSide:
 class TestFourToolChatsTogether:
     @pytest.mark.asyncio
     async def test_four_tool_chats_are_admitted_and_can_each_grow_a_little(self):
-        """The behaviour the change exists for, end to end at the queue level."""
         queue = LlamaAdmissionQueue("test")
         budget = 262144
         share = budget // 4
@@ -160,8 +151,6 @@ class TestFourToolChatsTogether:
 
 
 class TestWaitingForRoomInsteadOfRunningOverIt:
-    """``recost`` alone only accounts for growth; ``recost_waiting`` is what makes it binding."""
-
     @pytest.mark.asyncio
     async def test_growth_that_fits_never_touches_the_wait_line(self):
         queue = LlamaAdmissionQueue("test")
@@ -194,8 +183,7 @@ class TestWaitingForRoomInsteadOfRunningOverIt:
 
     @pytest.mark.asyncio
     async def test_four_loops_growing_together_do_not_overcommit(self):
-        """Deadlock case: every holder wants more than a share, so blocking while holding deadlocks
-        all four; yielding first lets _committed fall so somebody fits."""
+        """Holders that block while holding deadlock; yielding first lets committed fall."""
         queue = LlamaAdmissionQueue("test")
         budget = 4096
         leases = [_lease(queue, tokens = budget // 4, budget = budget) for _ in range(4)]
@@ -222,7 +210,7 @@ class TestWaitingForRoomInsteadOfRunningOverIt:
 
     @pytest.mark.asyncio
     async def test_the_budget_is_never_exceeded_while_they_wait(self):
-        """One reparker may take the committed-is-zero escape; four racers would all admit."""
+        """Only one reparker may take the committed-is-zero escape."""
         queue = LlamaAdmissionQueue("test")
         budget = 4096
         leases = [_lease(queue, tokens = budget // 4, budget = budget) for _ in range(4)]
@@ -252,8 +240,6 @@ class TestWaitingForRoomInsteadOfRunningOverIt:
 
     @pytest.mark.asyncio
     async def test_cancelling_a_waiting_round_restores_its_commitment(self):
-        """Stop pressed while waiting. Until the run releases it still occupies
-        llama-server's cache, so the pool must know about it."""
         queue = LlamaAdmissionQueue("test")
         first = _lease(queue, tokens = 3000, budget = 4096)
         second = _lease(queue, tokens = 1000, budget = 4096)
@@ -279,8 +265,6 @@ class TestWaitingForRoomInsteadOfRunningOverIt:
 
     @pytest.mark.asyncio
     async def test_a_reparker_is_not_overtaken_by_a_new_arrival(self):
-        """An in-flight conversation beats one that has not started. Otherwise a steady
-        arrival rate holds a growing run at its opening size indefinitely."""
         queue = LlamaAdmissionQueue("test")
         first = _lease(queue, tokens = 2000, budget = 4096)
         second = _lease(queue, tokens = 2000, budget = 4096)
@@ -311,8 +295,6 @@ class TestWaitingForRoomInsteadOfRunningOverIt:
 
 
 class TestGivingUpTheWait:
-    """Giving up a wait restores the old commitment as a correction a full cache must never refuse."""
-
     @pytest.mark.asyncio
     async def test_a_full_cache_cannot_refuse_the_restore(self):
         queue = LlamaAdmissionQueue("test")
@@ -337,7 +319,7 @@ class TestGivingUpTheWait:
         thread.join(5)
         assert out == [False]
         assert queue._reparking == 0
-        # both figures are really resident at llama-server, so record them even over budget
+        # Both figures are resident at llama-server, so record them even over budget.
         assert (
             queue.snapshot().committed == 4096 + 1024
         ), "a restore the cache could not fit was dropped instead of recorded"
@@ -356,7 +338,6 @@ class TestGivingUpTheWait:
 
     @pytest.mark.asyncio
     async def test_a_released_lease_restores_nothing(self):
-        """release() already returned the parked 0; re-committing would strand the difference."""
         queue = LlamaAdmissionQueue("test")
         holder = _lease(queue, tokens = 2000, budget = 4096)
         _lease(queue, tokens = 2000, budget = 4096)
@@ -378,11 +359,10 @@ class TestGivingUpTheWait:
 
 
 class TestYieldingIsGatedOnTheServerActuallyClearing:
-    """Idle slots keep KV cells under --kv-unified until prompt_clear(), which --cache-ram 0 disables."""
+    """Idle slots keep KV cells under --kv-unified until prompt_clear(); --cache-ram 0 disables it."""
 
     @pytest.mark.asyncio
     async def test_growth_that_fits_does_not_care(self):
-        """The cheap path never yields anything, so gating must not disturb it."""
         queue = LlamaAdmissionQueue("test")
         holder = _lease(queue, tokens = 1000, budget = 4096)
         assert holder.recost_waiting(2000, allow_yield = False) is True
@@ -401,7 +381,6 @@ class TestYieldingIsGatedOnTheServerActuallyClearing:
 
     @pytest.mark.asyncio
     async def test_it_does_not_block(self):
-        """Declining is pre-existing behaviour: do not wait for room that is not coming back."""
         queue = LlamaAdmissionQueue("test")
         holder = _lease(queue, tokens = 2000, budget = 4096)
         _lease(queue, tokens = 2000, budget = 4096)
@@ -412,7 +391,6 @@ class TestYieldingIsGatedOnTheServerActuallyClearing:
 
     @pytest.mark.asyncio
     async def test_yielding_is_still_the_default(self):
-        """Old callers, and every server that does clear, keep the waiting behaviour."""
         queue = LlamaAdmissionQueue("test")
         holder = _lease(queue, tokens = 2000, budget = 4096)
         other = _lease(queue, tokens = 2000, budget = 4096)

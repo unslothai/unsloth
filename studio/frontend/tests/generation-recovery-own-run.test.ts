@@ -41,7 +41,7 @@ test("runs are tracked independently", () => {
 });
 
 test("the recovery scheduler refuses a run this tab is streaming", () => {
-  // The guard must come BEFORE the scheduler registers itself, or the early return is unreachable.
+  // The guard must precede registration, or its early return is unreachable.
   const provider = readText("../src/features/chat/runtime-provider.tsx");
   const guard = provider.indexOf("if (isLiveGenerationRun(runId)) return;");
   const register = provider.indexOf("runtime.registerThreadServerCancel(threadId, serverCancel)");
@@ -52,9 +52,8 @@ test("the recovery scheduler refuses a run this tab is streaming", () => {
 });
 
 test("the adapter claims the run BEFORE admission, not after the response", () => {
-  // Claim before awaiting the create POST: a recovery could start inside that round trip.
+  // A recovery could start during the create POST round trip.
   const adapter = readText("../src/features/chat/api/chat-adapter.ts");
-  // Matched without the closing paren: the call carries an options object and wraps.
   const claim = adapter.indexOf("claimLiveGenerationRun(cancelId, resolvedThreadId!,");
   const admission = adapter.indexOf("generationRun = await createChatGenerationRunUntilAbort(");
 
@@ -81,7 +80,6 @@ test("the adapter claims the run and releases it in a finally", () => {
     adapter.includes("claimLiveGenerationRun(generationRunId, resolvedThreadId!)"),
     "nothing claims the run, so the guard above can never fire",
   );
-  // The release must be in a finally, or a failed stream leaves the run claimed forever.
   const release = adapter.indexOf("releaseLiveGenerationRun(generationRunId)");
   assert.ok(release > 0);
   const before = adapter.slice(0, release);

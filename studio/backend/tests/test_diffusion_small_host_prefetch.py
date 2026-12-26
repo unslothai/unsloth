@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Prefetch order, budget and fallback are CPU-tested with fake groups; end-to-end needs CUDA."""
-
 from __future__ import annotations
 
 import threading
@@ -74,7 +72,7 @@ class _FakeGroup:
 
 
 class _FakePrefetcher(sh._EncoderPrefetcher):
-    """The real ordering / budget / fallback logic with the CUDA copy replaced by a recorded fake."""
+    """Real ordering, budget and fallback logic; the CUDA copy is a recorded fake."""
 
     def __init__(
         self,
@@ -159,7 +157,7 @@ def test_prefetch_stays_within_the_byte_budget():
 
 
 def test_prefetch_with_no_budgeted_room_starts_no_worker(monkeypatch):
-    """#14816 r9: a zero budget copies every group synchronously instead of one group ahead."""
+    """#14816: a zero budget copies every group synchronously, not one group ahead."""
     monkeypatch.setattr(sh, "_prefetch_budget_bytes", lambda device: 0)
     groups = [_FakeGroup(f"g{i}", 10) for i in range(6)]
     pf = _FakePrefetcher(groups)
@@ -186,7 +184,7 @@ def test_prefetch_one_oversized_group_still_progresses():
 
 
 def test_lowered_budget_copies_a_group_over_the_window_synchronously(monkeypatch):
-    """Codex #14816 r10: under a lowered Budget a whole next group larger than the window would eat the reserve."""
+    """#14816: under a lowered budget, a next group larger than the window would eat the reserve."""
     monkeypatch.setattr(sh, "_prefetch_budget_bytes", lambda device: 256 * sh._MIB)
     monkeypatch.setattr(sh, "_prefetch_budget_lowered", lambda device: True, raising = False)
     big = 1536 * sh._MIB
@@ -210,8 +208,7 @@ def test_lowered_budget_copies_a_group_over_the_window_synchronously(monkeypatch
 
 
 def test_lowered_budget_sync_copy_and_worker_never_share_a_staging_slot(monkeypatch):
-    """#14816: a skipped group copies on the forward thread while the worker stages the next one. Without one copy
-    lock the worker wraps the ring and overwrites a staging slot the forward thread wrote but has not enqueued."""
+    """#14816: without one copy lock the worker wraps the ring over a written, not yet enqueued slot."""
     import contextlib
 
     class Event:
@@ -465,7 +462,6 @@ def test_prefetched_encoder_is_bit_identical_to_diffusers_stream(tmp_path):
 
 
 def _mapped_streamed(enc, path):
-    """The small-host setup: weights view a safetensors file mapping, diffusers leaf-level stream offload."""
     pytest.importorskip("diffusers")
     from diffusers.hooks import apply_group_offloading
     from safetensors.torch import load_file, save_file
@@ -597,7 +593,7 @@ def test_dropped_prefetch_never_lands_in_a_reused_block(tmp_path, drop):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
 def test_released_resident_groups_are_fenced():
-    # resident groups go back to diffusers' onload_, whose copy runs on diffusers' own stream
+    # Resident groups go back to diffusers' onload_, which copies on diffusers' own stream.
     pytest.importorskip("diffusers")
     import copy
 

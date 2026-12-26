@@ -12,8 +12,6 @@ import {
 const META = "/hub/profile/logo/meta.svg";
 
 test("Unsloth re-uploads of Muse models show the Meta mark", () => {
-  // The row the Model hub actually lists. Owner is unsloth, so the org rule
-  // never fires and the repo name has to carry it.
   assert.equal(
     resolveOwnerProviderLogo("unsloth", "Muse-Glimmer-30B-GGUF")?.logoPath,
     META,

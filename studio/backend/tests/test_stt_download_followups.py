@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pinned STT downloads write no refs/main, and a cancelled run must not hold the shared repository."""
-
 import subprocess
 import sys
 import threading
@@ -20,16 +18,12 @@ from core.inference import stt_sidecar as snapshot_mod
 
 
 class _FakeMeta:
-    """One Hub file's metadata, pinned to an immutable commit."""
-
     commit_hash = "a" * 40
     etag = "etag"
     size = 1
 
 
 class _FakeInfo:
-    """One repo's metadata, pinned to an immutable commit."""
-
     sha = "a" * 40
 
 
@@ -43,7 +37,7 @@ _TRACKERS = [
 
 @pytest.fixture
 def hub_metadata(monkeypatch):
-    """Answer every metadata lookup: offline, _run fails before the code under test."""
+    """Offline, _run would fail before reaching the code under test."""
     import huggingface_hub
 
     monkeypatch.setattr(huggingface_hub, "get_hf_file_metadata", lambda *a, **k: _FakeMeta())
@@ -65,7 +59,6 @@ def hub_metadata(monkeypatch):
 
 
 def _write_snapshot(hub_cache: Path, repo: str, revision: str, filename: str) -> Path:
-    """Lay out one finished pinned download: a blob plus its snapshot entry."""
     repo_cache = hub_cache / f"models--{repo.replace('/', '--')}"
     blob = repo_cache / "blobs" / "etag"
     blob.parent.mkdir(parents = True, exist_ok = True)
@@ -77,7 +70,7 @@ def _write_snapshot(hub_cache: Path, repo: str, revision: str, filename: str) ->
 
 
 def test_a_lost_revision_record_still_finds_the_downloaded_model(tmp_path, monkeypatch):
-    """Pinned downloads skip refs/main and can lose the record; the snapshot is the fallback."""
+    """Pinned downloads skip refs/main, so the snapshot is the fallback."""
     revision = "a" * 40
     repo = ggml_mod.GGML_STT_REPOS["tiny"]
     _write_snapshot(tmp_path, repo, revision, ggml_mod.GGML_STT_MODELS["tiny"])
@@ -93,7 +86,6 @@ def test_a_lost_revision_record_still_finds_the_downloaded_model(tmp_path, monke
 
 
 def test_fallback_revisions_prefers_refs_main_and_skips_junk(tmp_path):
-    """refs/main first when it exists, and only 40-hex snapshot dirs qualify."""
     repo = "owner/repo"
     repo_cache = tmp_path / "models--owner--repo"
     (repo_cache / "snapshots" / ("b" * 40)).mkdir(parents = True)
@@ -108,7 +100,6 @@ def test_fallback_revisions_prefers_refs_main_and_skips_junk(tmp_path):
 def test_a_cancel_during_metadata_leaves_the_shared_cache_alone(
     module, state_factory, model_id, monkeypatch, tmp_path, hub_metadata
 ):
-    """A cancel during metadata resolution must not claim the repository or purge the cache."""
     claims, prepares, spawns = [], [], []
     monkeypatch.setattr(
         module, "_claim_stt_repository", lambda repo: claims.append(repo) or (None, None)
@@ -351,7 +342,7 @@ def test_status_never_stats_the_cache_under_the_download_lock(module, state_fact
 def test_progress_cannot_mix_a_new_runs_bytes_with_the_old_runs_total(
     module, state_factory, model_id, tmp_path
 ):
-    """status() reads bytes_total under the lock: a run starting before the cache probe would mix totals."""
+    """status() reads bytes_total under the lock; starting before the cache probe would mix totals."""
     state = state_factory()
     state._model_id = model_id
     state._repo = "org/repo"
@@ -380,7 +371,7 @@ def test_progress_cannot_mix_a_new_runs_bytes_with_the_old_runs_total(
 
 
 def test_mtmd_rejects_a_revision_that_is_not_an_immutable_commit(monkeypatch, tmp_path):
-    """Other backends check the SHA; a bad one pinned into --revision is silently dropped."""
+    """A bad SHA pinned into --revision is silently dropped."""
 
     class _Meta:
         commit_hash = "main"
@@ -466,7 +457,7 @@ def test_a_cancel_stops_the_remaining_metadata_lookups(
 
 
 def test_audio_progress_counts_every_file_of_the_model(monkeypatch, tmp_path, hub_metadata):
-    """A model can ship its encoder as a second GGUF; the total must cover both files."""
+    """A model can ship its encoder as a second GGUF."""
     import huggingface_hub
 
     sizes = {"model.gguf": 80, "mmproj.gguf": 20}

@@ -177,3 +177,41 @@ def test_older_receipts_stay_paired_bounded_and_idempotent(tool):
     assert [m["tool_call_id"] for m in fit(True) if m.get("role") == "tool"] == ["e1", "t1"]
     history[2]["tool_call_id"] = "another"
     assert "R17" not in json.dumps(fit(True))
+
+
+@pytest.mark.parametrize("newer_id", ["c2", "c1"])
+@pytest.mark.parametrize("tool", ["web_search", "search_conversation"])
+def test_a_newer_call_leaves_the_front_of_the_prompt_as_it_was(tool, newer_id):
+    from core.inference import llama_cpp
+
+    history = [
+        {"role": "user", "content": "First question"},
+        *_pair(tool, "c1", "The first result."),
+        {"role": "assistant", "content": "note " * 4000},
+        {"role": "user", "content": "Second question"},
+        {"role": "assistant", "content": "Second answer."},
+        {"role": "user", "content": "Third question"},
+    ]
+
+    def fit():
+        return llama_cpp._fit_context(
+            history,
+            context_length = 4096,
+            max_tokens = None,
+            count_tokens = lambda messages: len(json.dumps(messages)) // 4,
+            can_reset = False,
+            sticky_dropped = 4,
+            context_policy = "checkpoint",
+            retain_tool_receipts = True,
+        )[0]
+
+    before = fit()
+    assert [m["tool_call_id"] for m in before if m["role"] == "tool"] == ["c1"]
+    history.extend(
+        [
+            *_pair(tool, newer_id, "The second result."),
+            {"role": "assistant", "content": "Third answer."},
+            {"role": "user", "content": "Last question"},
+        ]
+    )
+    assert fit()[: len(before)] == before

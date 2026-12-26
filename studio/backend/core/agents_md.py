@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AGENTS.md instructions for Studio chats: Studio's own global file, then the project folder's, as Codex reads them."""
-
 from __future__ import annotations
 
 import logging
 import os
 import stat
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
@@ -22,7 +21,7 @@ TRUNCATED_NOTE = "\n[AGENTS.md truncated at 32 KiB]"
 _DISABLE_ENV = "UNSLOTH_STUDIO_AGENTS_MD"
 _MAX_BYTES_ENV = "UNSLOTH_STUDIO_AGENTS_MD_MAX_BYTES"
 MEMORY_ENABLED_KEY = "chat_memory_enabled"
-# The editor loads the whole file, not the chat's 32 KiB cut: saving a prefix would drop the rest.
+# The editor loads the whole file: saving a truncated prefix would drop the rest.
 MAX_MEMORY_EDIT_BYTES = 1024 * 1024
 
 
@@ -35,7 +34,7 @@ def max_agents_md_bytes() -> int:
         value = int(os.environ.get(_MAX_BYTES_ENV, "").strip())
     except ValueError:
         return MAX_AGENTS_MD_BYTES
-    # The editor loads at most MAX_MEMORY_EDIT_BYTES, so a larger cap could save a cut file.
+    # A cap above the editor's limit could let it save a cut file.
     return min(value, MAX_MEMORY_EDIT_BYTES) if value > 0 else MAX_AGENTS_MD_BYTES
 
 
@@ -67,10 +66,9 @@ def _read(
     with os.fdopen(fd, "rb") as handle:
         try:
             status = os.fstat(handle.fileno())
-            # A hard link is the other way to plant a host file in the sandbox.
+            # A hard link can also plant a host file in the sandbox.
             if not stat.S_ISREG(status.st_mode) or (confine is not None and status.st_nlink > 1):
                 return b""
-            # One byte over the cap is enough to know it was cut.
             return handle.read(limit + 1)
         except OSError:
             return b""
@@ -79,7 +77,6 @@ def _read(
 def _first(
     paths: tuple[Path, ...], confine: Optional[Path], limit: int
 ) -> tuple[Optional[Path], bytes]:
-    # A later name only stands in for a missing or empty earlier one, never adds to it.
     for path in paths:
         raw = _read(path, confine, limit).strip()
         if raw:
@@ -88,7 +85,7 @@ def _first(
 
 
 def _label(path: Path) -> str:
-    # Tells the model which file to edit without sending the account's home directory to a cloud provider.
+    # Avoids sending the account's home directory to a cloud provider.
     home = os.path.abspath(_owner_home())
     text = os.path.abspath(path)
     if text == home or text.startswith(home + os.sep):
@@ -124,9 +121,28 @@ def read_memory() -> str:
     return raw.decode("utf-8", errors = "ignore")
 
 
-def write_memory(text: str) -> str:
-    """Replace the global file with ``text``; empty text removes it. Saving the same text twice is a no-op."""
-    body = text.replace("\r\n", "\n").strip()
+class MemoryChanged(ValueError):
+    pass
+
+
+_replace_lock = threading.Lock()
+
+
+def _memory_body(text: str) -> str:
+    return text.replace("\r\n", "\n").strip()
+
+
+def write_memory(text: str, *, base: Optional[str] = None) -> str:
+    body = _memory_body(text)
+    with _replace_lock:
+        if base is not None and _memory_body(read_memory()) not in (_memory_body(base), body):
+            raise MemoryChanged(
+                "Custom instructions were changed somewhere else. Load the latest text and try again."
+            )
+        return _write_memory(body)
+
+
+def _write_memory(body: str) -> str:
     data = (body + "\n").encode("utf-8") if body else b""
     limit = max_agents_md_bytes()
     if len(data) > limit:
@@ -138,9 +154,8 @@ def write_memory(text: str) -> str:
     if not data:
         path.unlink(missing_ok = True)
         return ""
-    # Retirement-aware: a late save must not recreate a deleted account's workspace.
+    # A late save must not recreate a deleted account's workspace.
     ensure_dir(path.parent)
-    # Atomic, so a chat sending meanwhile reads the old notes or the new ones, never half of them.
     fd, tmp = tempfile.mkstemp(dir = path.parent, prefix = ".AGENTS.md.", suffix = ".tmp")
     try:
         with os.fdopen(fd, "wb") as handle:
@@ -154,7 +169,6 @@ def write_memory(text: str) -> str:
 
 def _project_sources(project: Optional[dict]) -> list[tuple[tuple[Path, ...], Optional[Path]]]:
     sources: list[tuple[tuple[Path, ...], Optional[Path]]] = []
-    # Host project folders are single-user only (see tools._get_project_workdir).
     if (
         not project
         or project.get("archived")
@@ -164,7 +178,6 @@ def _project_sources(project: Optional[dict]) -> list[tuple[tuple[Path, ...], Op
         return sources
     root = Path(project["rootPath"])
     sources.append(((root / "AGENTS.md", root / "CLAUDE.md"), None))
-    # Where the chat's tools run, so the model can keep notes there; after the user's file, which it refines.
     from storage.studio_db import available_project_working_folder
 
     working = available_project_working_folder(project)
@@ -216,11 +229,10 @@ def _capped(sources: list[tuple[tuple[Path, ...], Optional[Path]]], limit: int) 
 
 
 def agents_md_text(project: Optional[dict]) -> str:
-    """Global then project AGENTS.md, capped separately at max_agents_md_bytes(); "" if none."""
     if not agents_md_enabled():
         return ""
     limit = max_agents_md_bytes()
-    # Studio's own file only: other tools' ~/.claude or ~/.codex rules would change existing chats.
+    # Studio's own file only: ~/.claude or ~/.codex rules would change existing chats.
     global_sources = [((global_agents_md_path(),), None)] if memory_enabled() else []
     parts = [_capped(global_sources, limit), _capped(_project_sources(project), limit)]
     return "\n\n".join(part for part in parts if part)

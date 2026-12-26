@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An imatrix calibration file ending in .gguf is not a model, so no GGUF surface may list it."""
-
 from __future__ import annotations
 
 import os
@@ -41,7 +39,7 @@ IMATRIX_NAMES = [
     "Qwen3.5-9B-NEO-IMATRIX-MAX-MTP.imatrix.gguf",
     # A float label is no quant: llama.cpp has no imatrix-weighted F16.
     "Qwen3-8B-BF16-imatrix.gguf",
-    # mradermacher's calibration file, even when the model name carries a quant-like token.
+    # mradermacher's calibration file, even with a quant-like token in the model name.
     "GPT-oss-20B-RoleplaySFT-mxfp4.imatrix.gguf",
     "gemma-4-12B-it-qat-q4_0-unquantized-uncensored-heretic-v3.imatrix.gguf",
 ]
@@ -49,10 +47,10 @@ IMATRIX_NAMES = [
 MODEL_NAMES = [
     "Qwen3.8-27B-UD-Q4_K_XL.gguf",
     "BF16/Qwen3.8-27B-BF16-00001-of-00002.gguf",
-    # The word inside a name is not the file: only a leading or trailing token is.
+    # Only a leading or trailing imatrix token marks the file.
     "Qwen3-Imatrix-Tuned-Q4_K_M.gguf",
     "imatrixed-model-Q8_0.gguf",
-    # Imatrix-weighted quants named for it (#14695): a quant label before the trailing token.
+    # A quant label before the trailing token marks a real imatrix-weighted quant (#14695).
     "Kunocchini-7b-128k-test-Q4_K_M-imatrix.gguf",
     "Qwen3.5-4B-heretic-IQ4_NL-imatrix.gguf",
     "DeepSeek-V4.1-Flash-1017-IQ2_XXS-Q2_K-imatrix.gguf",
@@ -122,7 +120,6 @@ def test_the_imatrix_is_neither_planned_nor_downloaded():
 
     assert list(plans) == ["ud-q4_k_xl"]
     plan = plans["ud-q4_k_xl"]
-    # llama-quantize reads an imatrix, llama-server never does, so no variant needs it.
     assert plan.target_filenames == ("Qwen3.8-27B-UD-Q4_K_XL.gguf",)
     assert plan.download_size_bytes == 17_559_178_144
     assert not is_main_gguf_variant_path("imatrix_unsloth.gguf", "ud-q4_k_xl")
@@ -177,7 +174,7 @@ def test_the_models_dir_scanner_does_not_publish_an_imatrix_only_child(tmp_path)
 
 
 def test_a_recommended_folder_chip_matches_what_the_picker_would_show(tmp_path):
-    # _dir_has_downloaded_model mirrors the scanners so a chip never leads to an empty picker.
+    # _dir_has_downloaded_model must mirror the scanners.
     from hub.services.models import local_inventory
     from routes.models import _dir_has_downloaded_model
 
@@ -242,7 +239,6 @@ def test_a_downloaded_imatrix_is_not_a_downloaded_gguf_repo(tmp_path):
 
 
 def test_a_lora_repo_weight_named_like_an_imatrix_is_still_picked(monkeypatch):
-    # The exclusion applies only to the .gguf fallback, not .safetensors candidates.
     from core.inference import diffusion_lora
 
     files = ["imatrix-tuned.safetensors", "imatrix_unsloth.gguf", "README.md"]
@@ -292,7 +288,7 @@ def _state_sources(monkeypatch, manifests, markers, manifest_for):
 
 
 def test_interrupted_imatrix_state_does_not_come_back_as_a_row(monkeypatch):
-    # An older build offered the imatrix as a variant, so a cancelled download may be on disk.
+    # An older build offered the imatrix as a variant, so partial state may be on disk.
     manifest = SimpleNamespace(
         expected_files = [SimpleNamespace(path = "imatrix_unsloth.gguf", size = 13_642_656)]
     )
@@ -308,7 +304,6 @@ def test_interrupted_imatrix_state_does_not_come_back_as_a_row(monkeypatch):
 
 
 def test_a_marker_only_imatrix_variant_is_dropped_but_a_real_quant_survives(monkeypatch):
-    # A cancel marker has no manifest; the stored variant key is the only evidence.
     _state_sources(
         monkeypatch,
         manifests = [],

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Diffusers prewarm must cost nothing on chat-only installs and skip quietly on any failure."""
-
 from __future__ import annotations
 
 import ast
@@ -19,7 +17,7 @@ _BACKEND = Path(__file__).resolve().parent.parent
 
 @pytest.fixture
 def restore_diffusers_modules():
-    """Restore every diffusers* sys.modules entry: monkeypatch cannot undo the real purge's removals."""
+    """monkeypatch cannot undo the purge's removals, so restore sys.modules by hand."""
     saved = {name: mod for name, mod in sys.modules.items() if name.split(".")[0] == "diffusers"}
     try:
         yield
@@ -31,7 +29,6 @@ def restore_diffusers_modules():
 
 @pytest.fixture
 def warm(monkeypatch):
-    """``utils.torch_warmup`` with the prewarm latch reset, so each test starts cold."""
     from utils import torch_warmup
 
     monkeypatch.setattr(torch_warmup, "_diffusers_prewarmed", False, raising = False)
@@ -46,7 +43,7 @@ def _stub_gate(
     raises = False,
     engine = "diffusers",
 ):
-    """The engine argument matters: CPU and MPS hosts route a supported GGUF to sd.cpp, not diffusers."""
+    """Engine matters: CPU and MPS hosts route a supported GGUF to sd.cpp, not diffusers."""
     idx = types.ModuleType("core.inference.media_model_index")
 
     def _available(task):
@@ -75,7 +72,6 @@ def _stub_gate(
 
 
 def _stub_diffusers(monkeypatch, *, raises = False):
-    """A diffusers that records whether it was imported, without importing the real one."""
     seen = {"imported": False, "quieted": False}
     if raises:
         monkeypatch.setitem(sys.modules, "diffusers", None)
@@ -104,8 +100,6 @@ def _stub_diffusers(monkeypatch, *, raises = False):
 
 
 def test_an_install_with_no_image_models_pays_nothing(warm, monkeypatch):
-    """The gate is the entire justification for doing this at boot. A chat-only or
-    training-only user must not pay diffusers' 316 MB for a page they never open."""
     _stub_gate(monkeypatch, {"text-to-image": [], "text-to-video": []})
     monkeypatch.delitem(sys.modules, "diffusers", raising = False)
 
@@ -122,7 +116,6 @@ def test_it_prewarms_when_an_image_model_is_present(warm, monkeypatch):
 
 
 def test_a_video_only_install_also_prewarms(warm, monkeypatch):
-    """Both media backends go through the same diffusers import."""
     _stub_gate(monkeypatch, {"text-to-image": [], "text-to-video": ["some/video-model"]})
     _stub_diffusers(monkeypatch)
 
@@ -130,7 +123,7 @@ def test_a_video_only_install_also_prewarms(warm, monkeypatch):
 
 
 def test_a_video_only_install_of_an_h3_gguf_pays_nothing(warm, monkeypatch):
-    """MiniMax H3 GGUF video loads return before the import of diffusers, so prewarm must skip it."""
+    """MiniMax H3 GGUF video loads return before importing diffusers, so prewarm skips them."""
     _stub_gate(monkeypatch, {"text-to-image": [], "text-to-video": ["unsloth/MiniMax-H3-GGUF"]})
     seen = _stub_diffusers(monkeypatch)
     seen["imported"] = False
@@ -140,7 +133,6 @@ def test_a_video_only_install_of_an_h3_gguf_pays_nothing(warm, monkeypatch):
 
 
 def test_an_h3_gguf_named_only_by_its_filename_pays_nothing(warm, monkeypatch):
-    """The family token can live only in the checkpoint filename, so video.py tries both."""
     _stub_gate(monkeypatch, {"text-to-image": [], "text-to-video": ["custom-video"]})
     sys.modules["core.inference.media_model_index"].resolve_local_media_model = (
         lambda model_id, task: types.SimpleNamespace(
@@ -157,7 +149,6 @@ def test_an_h3_gguf_named_only_by_its_filename_pays_nothing(warm, monkeypatch):
 
 
 def test_a_video_family_we_cannot_identify_still_prewarms(warm, monkeypatch):
-    """The H3 skip is an exception: every other video load reaches `import diffusers`."""
     _stub_gate(monkeypatch, {"text-to-image": [], "text-to-video": ["someone/private-repack"]})
     _stub_diffusers(monkeypatch)
 
@@ -192,7 +183,6 @@ def test_it_latches_so_a_second_call_is_free(warm, monkeypatch):
 
 
 def test_concurrent_callers_prewarm_once(warm, monkeypatch):
-    """Single-flight is checked by how many callers did the work; lock entries would race."""
     _stub_gate(monkeypatch, {"text-to-image": ["m"]})
     _stub_diffusers(monkeypatch)
 
@@ -209,13 +199,11 @@ def test_concurrent_callers_prewarm_once(warm, monkeypatch):
 
 
 def test_a_gate_that_raises_means_skip_not_crash(warm, monkeypatch):
-    """A broken or absent model index must not take the post-warm worker down with it."""
     _stub_gate(monkeypatch, {}, raises = True)
     assert warm.prewarm_diffusers_if_image_models_exist() is False
 
 
 def test_a_diffusers_that_cannot_import_means_skip_not_crash(warm, monkeypatch):
-    """A --no-torch host or broken diffusers returns False; the load path reports the error."""
     _stub_gate(monkeypatch, {"text-to-image": ["m"]})
     _stub_diffusers(monkeypatch, raises = True)
     assert warm.prewarm_diffusers_if_image_models_exist() is False
@@ -265,7 +253,7 @@ def test_the_windows_rocm_stubs_are_installed_before_the_import(warm, monkeypatc
 def test_a_failed_prewarm_leaves_no_half_imported_diffusers(
     warm, monkeypatch, restore_diffusers_modules
 ):
-    """A failed diffusers import leaves submodules behind, so purge them or the next import is broken."""
+    """A failed import leaves submodules behind; purge them or the next import breaks."""
     _stub_gate(monkeypatch, {"text-to-image": ["m"]})
     monkeypatch.delitem(sys.modules, "diffusers", raising = False)
     leftover = types.ModuleType("diffusers.pipelines")
@@ -296,7 +284,7 @@ def test_a_failed_prewarm_leaves_no_half_imported_diffusers(
 def test_the_diffusers_import_lock_is_held_across_the_failure_cleanup(
     warm, monkeypatch, restore_diffusers_modules
 ):
-    """Hold the diffusers import lock through the purge: a waiter could republish the malformed parent."""
+    """Hold the import lock through the purge, or a waiter republishes the malformed parent."""
     from importlib._bootstrap import _get_module_lock
 
     _stub_gate(monkeypatch, {"text-to-image": ["m"]})
@@ -307,7 +295,7 @@ def test_the_diffusers_import_lock_is_held_across_the_failure_cleanup(
     real_purge = warm.purge_partial_import
 
     def _checking_purge(package):
-        # The purged package's own lock; reading .owner does not disturb it as acquiring would.
+        # Read .owner, not acquire: acquiring the package lock would disturb it.
         lock = _get_module_lock(package)
         held_during_purge.append(getattr(lock, "owner", None) == threading.get_ident())
         return real_purge(package)
@@ -422,7 +410,6 @@ def test_the_parent_and_child_import_locks_are_never_held_together(
 def test_a_concurrent_submodule_import_does_not_deadlock_the_prewarm(
     warm, monkeypatch, restore_diffusers_modules
 ):
-    """The same inversion from the other side, with two real threads and the real locks."""
     from importlib._bootstrap import _ModuleLockManager as LM
 
     _stub_gate(monkeypatch, {"text-to-image": ["m"]})
@@ -456,7 +443,6 @@ def test_a_concurrent_submodule_import_does_not_deadlock_the_prewarm(
 
     p = threading.Thread(target = _prewarm, daemon = True)
     p.start()
-    # Prewarm must not be blocked behind a thread that holds a lock while waiting on a prewarm lock
     release.set()
     assert done.wait(20), "the prewarm deadlocked against a concurrent submodule import"
     assert finished.wait(20), "the concurrent submodule import deadlocked against the prewarm"
@@ -467,7 +453,6 @@ def test_a_concurrent_submodule_import_does_not_deadlock_the_prewarm(
 def test_the_lock_is_never_released_between_a_failed_import_and_its_purge(
     warm, monkeypatch, restore_diffusers_modules
 ):
-    """The lock stays held from failed import to purge; releasing in between is the bug."""
     _stub_gate(monkeypatch, {"text-to-image": ["m"]})
     monkeypatch.delitem(sys.modules, "diffusers", raising = False)
     monkeypatch.setitem(sys.modules, "diffusers.pipelines", types.ModuleType("diffusers.pipelines"))
@@ -514,7 +499,6 @@ def test_the_lock_is_never_released_between_a_failed_import_and_its_purge(
     purge_at = next(
         i for i, (what, name) in enumerate(timeline) if what == "purge" and name == "diffusers"
     )
-    # Before the purge only acquisitions may appear (reentrant ones are fine); a release is the gap.
     enter_at = next(
         i for i, (what, name) in enumerate(timeline) if what == "enter" and name == "diffusers"
     )
@@ -530,7 +514,6 @@ def test_the_lock_is_never_released_between_a_failed_import_and_its_purge(
 
 
 def test_a_host_that_routes_to_sd_cpp_pays_nothing(warm, monkeypatch):
-    """Native binary or UNSLOTH_DIFFUSION_ENGINE=sd_cpp serves GGUF via sd.cpp, no diffusers."""
     _stub_gate(monkeypatch, {"text-to-image": ["unsloth/Z-Image-GGUF"]}, engine = "sd_cpp")
     monkeypatch.delitem(sys.modules, "diffusers", raising = False)
 
@@ -539,8 +522,7 @@ def test_a_host_that_routes_to_sd_cpp_pays_nothing(warm, monkeypatch):
 
 
 def test_a_non_gguf_model_still_prewarms_on_a_native_host(warm, monkeypatch):
-    """Only a GGUF can go native, so a dense checkpoint lands on diffusers even where sd.cpp is
-    the preferred engine. Gating the whole host off would lose the speedup for it."""
+    """Only a GGUF goes native, so gating the whole host would lose the dense checkpoint's speedup."""
     _stub_gate(monkeypatch, {"text-to-image": ["some/dense-sdxl"]}, engine = "sd_cpp")
     idx = sys.modules["core.inference.media_model_index"]
     monkeypatch.setattr(
@@ -560,9 +542,7 @@ def test_a_non_gguf_model_still_prewarms_on_a_native_host(warm, monkeypatch):
 
 
 def test_a_gguf_whose_family_is_only_in_its_filename_is_still_recognised():
-    """The layout `detect_family` cannot see: the family keyword is only in the filename."""
     from core.inference.media_locality import detected_image_family
-
     opaque = types.SimpleNamespace(
         model_id = "local/custom",
         model_path = "/models/custom",
@@ -576,7 +556,7 @@ def test_a_gguf_whose_family_is_only_in_its_filename_is_still_recognised():
 
 
 def test_the_gate_uses_the_pick_aware_family_resolver():
-    """Not `detect_family(pick.model_id)`: that misses the filename-only layout above."""
+    """Not detect_family(pick.model_id): it misses filename-only families."""
     import inspect
     from utils import torch_warmup
 
@@ -586,8 +566,6 @@ def test_the_gate_uses_the_pick_aware_family_resolver():
 
 
 def test_the_gate_uses_the_routers_own_prediction():
-    """Not a reimplementation of the routing policy: predict_engine is what selection and the
-    download planner use, and it is documented to activate nothing and install nothing."""
     import inspect
     from utils import torch_warmup
 
@@ -597,8 +575,7 @@ def test_the_gate_uses_the_routers_own_prediction():
 
 
 def test_the_gate_asks_for_the_catalogs_real_task_identifiers():
-    """``_build_index`` matches ``_local_model_task(info) == task`` exactly, so a friendly
-    ``"image"``/``"video"`` builds an EMPTY index while every stubbed test still passes."""
+    """_build_index matches task names exactly, so friendly image/video names build an empty index."""
     from hub.services.models.catalog_classification import _LOADABLE_MEDIA_GGUF_TASKS
     from utils import torch_warmup
 
@@ -606,7 +583,6 @@ def test_the_gate_asks_for_the_catalogs_real_task_identifiers():
 
 
 def test_the_real_index_answers_our_task_strings_and_not_the_friendly_ones(monkeypatch):
-    """Through the REAL index: a stub keyed on the gate's own strings cannot catch this."""
     from core.inference import media_model_index as idx
     from utils import torch_warmup
 
@@ -656,7 +632,6 @@ def _post_warm_source() -> str:
 
 
 def test_it_runs_from_the_post_warm_worker_and_last():
-    """POST-warm, so it cannot delay a stage or the bind, and last: it is latency work."""
     src = _post_warm_source()
     assert (
         "prewarm_diffusers_if_image_models_exist" in src
@@ -669,10 +644,8 @@ def test_it_runs_from_the_post_warm_worker_and_last():
 
 
 def test_the_coordinated_warm_stages_do_not_import_diffusers():
-    """The warm stages gate a usable backend, so diffusers there delays every boot."""
     from utils import torch_warmup
     import inspect
-
     for name, fn in torch_warmup._STAGES:
         body = inspect.getsource(fn)
         assert "diffusers" not in body, f"warm stage {name!r} imports diffusers"

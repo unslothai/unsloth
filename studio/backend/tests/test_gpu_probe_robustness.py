@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A working GPU survives a failing probe or a missing name (XPU, Linux Arc, WSL nvidia-smi); all faked."""
-
 from __future__ import annotations
 
 import sys
@@ -137,7 +135,7 @@ def test_an_xpu_class_intel_record_establishes_a_mismatch(monkeypatch):
     ("system", "vendors", "pinned"),
     [
         ("Linux", {"intel"}, True),
-        ("Windows", {"intel"}, False),  # install.ps1 autodetects Arc
+        ("Windows", {"intel"}, False),
         ("Linux", {"nvidia"}, False),
         ("Linux", {"intel", "nvidia"}, False),
     ],

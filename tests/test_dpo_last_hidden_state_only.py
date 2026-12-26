@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL < 0.29 DPO asks for every layer's hidden states and never reads them. The trainer Unsloth generates must not ask
-for them, and must train the same."""
-
 from __future__ import annotations
 
 import ast

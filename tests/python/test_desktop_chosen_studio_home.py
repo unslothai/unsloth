@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""install.ps1 under --tauri: the desktop's chosen install folder is accepted, an inherited
-UNSLOTH_STUDIO_HOME / STUDIO_HOME is still refused, and the Rust side passes the folder."""
-
 from __future__ import annotations
 
 import os
@@ -106,8 +103,7 @@ def test_desktop_passes_the_chosen_root_only_to_the_installer_with_its_flag():
 
 
 def _custom_uninstall_roots(tmp_path: Path, pointer: str | None) -> list[str]:
-    # Function definitions are lifted out of uninstall.ps1 by AST; its body stops processes and
-    # edits the registry, so it is never run here.
+    # Functions are lifted by AST; running uninstall.ps1's body would stop processes and edit the registry.
     profile = tmp_path / "profile"
     (profile / ".unsloth").mkdir(parents = True)
     if pointer is not None:

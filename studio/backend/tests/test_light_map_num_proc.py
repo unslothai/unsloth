@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cheap formatting maps over an in-memory dataset run in this process; Arrow-backed datasets and
-explicit worker counts keep the pool."""
-
 from __future__ import annotations
 
 import hashlib
@@ -75,7 +72,6 @@ def _on_disk(dataset, tmp_path):
 
 @pytest.fixture
 def map_calls(monkeypatch):
-    """Record num_proc of every Dataset.map, with the policy wanting a pool of POOL workers."""
     want = lambda desired = None, **_k: POOL if desired is None else desired
     monkeypatch.setattr(hw, "dataset_map_num_proc", want)
     monkeypatch.setattr(utils.hardware, "dataset_map_num_proc", want)
@@ -98,7 +94,6 @@ def map_calls(monkeypatch):
 
 
 def _run_all(make):
-    """The four cheap maps of the formatting path, on datasets made by make(dataset)."""
     standardize_chat_format(make(_sharegpt(6)))
     convert_alpaca_to_chatml(make(_alpaca(6)))
     convert_chatml_to_alpaca(make(_chatml(6)))
@@ -145,7 +140,6 @@ def test_the_escape_hatch_keeps_the_pool(map_calls, monkeypatch):
 
 
 def test_the_template_map_keeps_the_pool(map_calls):
-    """Rendering a chat template per row is the costly map; only the cheap ones moved in process."""
     info = {
         "dataset": _chatml(6),
         "detected_format": "chatml_messages",
@@ -167,7 +161,6 @@ def _digest(dataset):
 @pytest.mark.skipif(sys.platform == "win32", reason = "needs a fork pool to compare against")
 @pytest.mark.parametrize("make", [_alpaca, _sharegpt], ids = ["alpaca", "sharegpt"])
 def test_in_process_rows_and_fingerprint_match_the_pool(make, monkeypatch):
-    """Same rows, order, columns and fingerprint as the pooled map it replaces."""
     multiprocess = pytest.importorskip("multiprocess")
     if "fork" not in multiprocess.get_all_start_methods():
         pytest.skip(reason = "no fork start method, so no real worker pool to compare against")

@@ -27,7 +27,6 @@ class Job:
     error: Optional[str] = None
     result: Any = None
     finished_at: Optional[float] = None
-    # Held here so the task outlives the tool call that started it.
     task: Optional[asyncio.Task] = field(default = None, repr = False)
 
     @property

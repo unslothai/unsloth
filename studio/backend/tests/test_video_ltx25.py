@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The ltx-2.5 video family: routing (names, model_index.json, headers), defaults, the base-pack file selection, the
-Gemma 4 encoder worker path, the euler-ancestral sampler and the two-stage render orchestration. LTX-2.0 / 2.3 keep
-resolving to ltx-2, and neither family ever loads the other's weights."""
-
 from __future__ import annotations
 
 import copy
@@ -35,8 +31,7 @@ from core.inference.video_families import (
 
 _FIXTURES = Path(__file__).parent / "fixtures"
 _FIXTURE = json.loads((_FIXTURES / "comfy_checkpoint_headers.json").read_text(encoding = "utf-8"))
-# Range-read header of the official distilled DiT (Lightricks/LTX-2.5, via an ungated mirror), trimmed to the
-# non-block tensors and block 0. Shapes only.
+# Real distilled DiT header trimmed to non-block tensors and block 0; shapes only.
 _LTX25_REAL = json.loads((_FIXTURES / "ltx25_checkpoint_headers.json").read_text(encoding = "utf-8"))
 _LTX25_REAL_KEY = (
     "Lightricks/LTX-2.5/diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors"
@@ -75,9 +70,6 @@ LTX2X_NAMES = [
     "ltxv",
     "ltx2",
 ]
-
-
-# ── release -> family ────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -119,7 +111,6 @@ def test_ltx25_names_resolve_to_the_ltx25_family(name):
     assert unsupported_ltx_version(name) is None
     assert ltx_family_by_name(name) == LTX25_FAMILY
     if name.lower() == v25.LTX25_SINGLE_FILE_REPO.lower():
-        # The split release has no Diffusers pipeline: a load without a DiT file is refused before any download.
         with pytest.raises(ValueError, match = "single files, not a Diffusers pipeline"):
             _detect_load_family(name, None, None)
         with pytest.raises(ValueError, match = "single files, not a Diffusers pipeline"):
@@ -169,7 +160,6 @@ def test_picked_file_name_outranks_the_folder_both_ways():
         ).name
         == LTX25_FAMILY
     )
-    # A version-free file defers to the repo.
     assert _detect_load_family("Lightricks/LTX-2.5", "model.safetensors", None).name == LTX25_FAMILY
 
 
@@ -182,7 +172,6 @@ def test_an_override_never_crosses_releases():
     with pytest.raises(ValueError, match = "loads as the 'ltx-2' family, not 'ltx-2.5'"):
         _detect_load_family("Lightricks/LTX-2.3", "ltx-2.3-22b-distilled.safetensors", "ltx-2.5")
     assert _detect_load_family("Lightricks/LTX-2.5-Diffusers", None, "ltx-2.5").name == LTX25_FAMILY
-    # A non-LTX family never trips on an LTX token.
     fam = _detect_load_family(
         "someone/wan-ltx-2.5-style",
         "wan-ltx-2.5-style.safetensors",
@@ -248,7 +237,6 @@ def test_training_routes_ltx25_to_its_own_family(tmp_path):
 
     for family in (None, "ltx-2.5"):
         assert resolve_trainable_family("Lightricks/LTX-2.5-Diffusers", family) == "ltx-2.5"
-    # The LTX-2 trainer never takes 2.5 weights, by name or by model_index.json.
     with pytest.raises(ValueError, match = r"ltx-2\.5|LTX-2\.5"):
         resolve_trainable_family("Lightricks/LTX-2.5-Diffusers", "ltx-2")
     folder = tmp_path / "my-video-base"
@@ -259,9 +247,6 @@ def test_training_routes_ltx25_to_its_own_family(tmp_path):
         resolve_trainable_family(str(folder), "ltx-2")
     _write_index(folder, "Gemma3ForConditionalGeneration")
     assert resolve_trainable_family(str(folder), "ltx-2") == "ltx-2"
-
-
-# ── model_index.json ─────────────────────────────────────────────────────────
 
 
 def _write_index(folder: Path, encoder: str, **extra) -> None:
@@ -314,7 +299,6 @@ def test_a_local_split_release_is_a_companion_base(tmp_path):
         "vantagewithai/LTX-2.5-GGUF", base_repo = str(split), **ltx25
     )
     assert fam.name == LTX25_FAMILY
-    # Any other folder without a model_index.json is still refused as a base.
     other = tmp_path / "not-a-base"
     other.mkdir()
     with pytest.raises(ValueError):
@@ -342,14 +326,11 @@ def test_local_diffusers_folder_answers_by_its_model_index(tmp_path):
     assert _detect_load_family(str(folder), None, None).name == LTX25_FAMILY
     _write_index(folder, "Gemma3ForConditionalGeneration", duration_head = [None, None])
     assert _detect_load_family(str(folder), None, None).name == "ltx-2"
-    # A folder named after 2.3 still answers by its index.
     named = tmp_path / "ltx-2.3-copy"
     named.mkdir()
     _write_index(named, "Gemma4UnifiedForConditionalGeneration")
     assert _detect_load_family(str(named), None, None).name == LTX25_FAMILY
 
-
-# ── headers ──────────────────────────────────────────────────────────────────
 
 _LTX23_KEYS = [
     "Lightricks/LTX-2.3/ltx-2.3-22b-distilled.safetensors",
@@ -424,7 +405,6 @@ def test_renamed_local_ltx25_file_loads_as_ltx25_by_its_header(tmp_path):
     assert (
         _detect_load_family(str(tmp_path), bad.name, None, None, "single_file").name == LTX25_FAMILY
     )
-    # Forced into ltx-2 it still never reaches the 2.3 assembly.
     with pytest.raises(ValueError, match = "'ltx-2.5' family, not 'ltx-2'"):
         assert_not_ltx25_checkpoint(bad)
     good23, _ = _shapes("Lightricks/LTX-2.3/ltx-2.3-22b-distilled.safetensors")
@@ -459,9 +439,6 @@ def test_a_forced_ltx_family_still_reads_a_local_header(tmp_path):
     )
 
 
-# ── registry + defaults ──────────────────────────────────────────────────────
-
-
 def test_family_carries_the_reference_defaults():
     fam = detect_video_family("", override = LTX25_FAMILY)
     assert fam.base_repo == "Lightricks/LTX-2.5-Diffusers"
@@ -476,7 +453,6 @@ def test_family_carries_the_reference_defaults():
     assert all(w % 64 == 0 and h % 64 == 0 for w, h in fam.resolution_presets)
     assert snap_video_size(fam, 1280, 720) == (1280, 704)
     assert snap_num_frames(fam, 121) == 121
-    # Never the LTX-2 registry entry.
     assert detect_video_family("", override = "ltx-2").base_repo == "Lightricks/LTX-2"
 
 
@@ -526,7 +502,7 @@ def test_dev_detection_reads_the_leaf_only():
 def test_keyframe_canvas_and_fit():
     from PIL import Image
 
-    # Rounding both sides up must not leave the pixel cap (an aspect of ~0.3284 used to give 576x1664).
+    # Rounding both sides up must not exceed the pixel cap.
     for i in range(2500, 40001):
         ratio = i / 10000
         w, h = v25.ltx25_canvas_for_aspect(ratio, 1.0)
@@ -538,7 +514,7 @@ def test_keyframe_canvas_and_fit():
     assert w % 64 == 0 and h % 64 == 0 and w == h
     with pytest.raises(ValueError, match = "1:4 to 4:1"):
         v25.ltx25_canvas_for_aspect(5000, 100)
-    # The start image keeps its aspect: the condition pipeline crops it to each stage's canvas after the CRF.
+    # The condition pipeline crops the start image to each stage's canvas, so its aspect is kept here.
     assert v25.prepare_ltx25_first_frame(Image.new("RGB", (300, 100))).size == (1536, 512)
     assert v25.prepare_ltx25_first_frame(Image.new("RGB", (1080, 3840))).size == (432, 1536)
     same = Image.new("RGB", (1536, 864))
@@ -554,7 +530,7 @@ def test_ltx25_start_frame_honors_display_p3(monkeypatch):
     from core.inference.video import VideoBackend
 
     cms = pytest.importorskip("PIL.ImageCms")
-    # Display P3 = sRGB curves with P3's D50 XYZ colorants (s15Fixed16), built locally.
+    # Display P3 = sRGB curves with P3's D50 XYZ colorants (s15Fixed16).
     srgb = cms.ImageCmsProfile(cms.createProfile("sRGB")).tobytes()
     p3 = bytearray(srgb)
     xyz = {
@@ -615,7 +591,6 @@ def test_last_frame_is_refused_and_canvas_follows_the_image():
     b64 = base64.b64encode(buf.getvalue()).decode()
     with pytest.raises(ValueError, match = "takes no last frame"):
         VideoBackend._resolve_keyframes(fam, None, b64, b64, None, None)
-    # The same pure check the generate route applies before switching models; a first frame alone passes.
     from core.inference.video_families import (
         validate_video_keyframe_conditioning,
         video_family_accepts_first_frame,
@@ -627,12 +602,12 @@ def test_last_frame_is_refused_and_canvas_follows_the_image():
         validate_video_keyframe_conditioning(fam, None, has_keyframes = True, has_last_frame = True)
     validate_video_keyframe_conditioning(fam, None, has_keyframes = True, has_last_frame = False)
     assert video_family_accepts_first_frame(fam) and not video_family_accepts_last_frame(fam)
-    # Its first frame goes through its own two-stage render, not the generic image-to-video pipeline.
+    # The first frame uses LTX-2.5's own two-stage render, not the generic i2v pipeline.
     assert not video_family_uses_i2v_pipeline(fam)
     h3 = detect_video_family("", override = "minimax-h3")
     assert video_family_accepts_last_frame(h3)
     first, last, w, h, mode = VideoBackend._resolve_keyframes(fam, None, b64, None, None, None)
-    # The canvas is 1280x704; the image itself only gets its longer side at 1536, for the condition pipeline to fit.
+    # The canvas is 1280x704; the image only gets its longer side at 1536 for later fitting.
     assert (w, h) == (1280, 704) and first.size == (1536, 864) and last is None and mode == "i2va"
     first, _, w, h, mode = VideoBackend._resolve_keyframes(fam, None, None, None, None, None)
     assert first is None and (w, h) == (1280, 704) and mode == "t2va"
@@ -795,9 +770,7 @@ def test_ltx25_cover_bound_borderline_cases():
     assert v25.prepare_ltx25_first_frame(Image.new("RGB", (1536, 8))).size == (1536, 8)
 
 
-# ── base-pack file selection ─────────────────────────────────────────────────
-
-# The real Lightricks/LTX-2.5-Diffusers listing (model_info, readable without accepting the gate).
+# The real Lightricks/LTX-2.5-Diffusers file listing.
 _PACK = [
     ("README.md", 29971),
     ("audio_vae/config.json", 505),
@@ -846,7 +819,6 @@ _PACK = [
     ("vae/diffusion_pytorch_model.safetensors", 1452233194),
     ("vocoder/config.json", 1478),
     ("vocoder/diffusion_pytorch_model.safetensors", 258305056),
-    # The real pack also ships a modular index (MiniMax-H3's marker elsewhere in the plan).
     ("modular_model_index.json", 3093),
 ]
 
@@ -1024,7 +996,7 @@ def test_download_plan_reads_the_pack_indexes(monkeypatch, tmp_path):
 
     pack = _PACK
     indexes = {
-        # Pointing at the 8-shard set proves the plan follows the index rather than the listing-only choice.
+        # The 8-shard index proves the plan follows the index over the listing-only choice.
         "transformer/diffusion_pytorch_model.safetensors.index.json": {
             "weight_map": {
                 f"w{i}": f"diffusion_pytorch_model-0000{i}-of-00008.safetensors"
@@ -1054,7 +1026,6 @@ def test_download_plan_reads_the_pack_indexes(monkeypatch, tmp_path):
     monkeypatch.setattr(hf_xet_fallback, "hf_hub_download_with_xet_fallback", fake_download)
     info = _info(pack)
     shards = VideoBackend._ltx25_plan_shards(info, "Lightricks/LTX-2.5-Diffusers", None)
-    # Only the components a load stages: never transformer_full/.
     assert (
         "Lightricks/LTX-2.5-Diffusers",
         "transformer/diffusion_pytorch_model.safetensors.index.json",
@@ -1074,7 +1045,6 @@ def test_download_plan_reads_the_pack_indexes(monkeypatch, tmp_path):
 
     monkeypatch.setattr(hf_xet_fallback, "hf_hub_download_with_xet_fallback", offline)
     assert VideoBackend._ltx25_plan_shards(info, "Lightricks/LTX-2.5-Diffusers", None) is None
-    # Another family's repo never reads anything.
     fetched.clear()
     monkeypatch.setattr(hf_xet_fallback, "hf_hub_download_with_xet_fallback", fake_download)
     ltx2 = _info(
@@ -1105,7 +1075,6 @@ def test_dev_loads_skip_the_latent_upsampler(monkeypatch):
         )
     ]
     assert sorted(single) == sorted(set(v25.LTX25_SINGLE_COMPANIONS) - {v25.LTX25_SINGLE_UPSAMPLER})
-    # The two-stage switch off: no load attaches the upsampler, so no plan stages it.
     monkeypatch.setenv(v25.TWO_STAGE_ENV, "0")
     assert upsampler not in {n for n, _ in VideoBackend._base_download_files(_info(_PACK), "gguf")}
     monkeypatch.delenv(v25.TWO_STAGE_ENV)
@@ -1116,7 +1085,6 @@ def test_dev_loads_skip_the_latent_upsampler(monkeypatch):
     assert not _ltx25_dev_load(
         fam, "single_file", "ltx-2.5-22b-distilled-bf16.safetensors", "Lightricks/LTX-2.5"
     )
-    # A pipeline decides by its display / repo id; the official pack is distilled.
     assert not _ltx25_dev_load(fam, "pipeline", None, "Lightricks/LTX-2.5-Diffusers")
     assert _ltx25_dev_load(fam, "pipeline", None, "/models/opaque", "someone/LTX-2.5-dev-Diffusers")
     assert not _ltx25_dev_load(
@@ -1137,9 +1105,6 @@ def test_other_packs_are_untouched():
     names = {n for n, _ in VideoBackend._base_download_files(_info(ltx2), "pipeline")}
     assert "transformer_full/config.json" in names
     assert "connectors/diffusion_pytorch_model.safetensors" in names
-
-
-# ── the Gemma 4 encoder path ─────────────────────────────────────────────────
 
 
 def test_missing_sidecar_is_a_named_refusal(monkeypatch):
@@ -1240,7 +1205,7 @@ def test_remote_encode_prompt_keeps_diffusers_semantics():
         max_sequence_length = 4,
     )
     assert client.calls == [(["a fox"], 4)]
-    # The stage calls read the client's cached tensors without a host clone; every op makes a new tensor.
+    # No host clone is safe because every op in the stage calls makes a new tensor.
     assert client.copies == [False]
     assert pe.shape == (2, 4, 6) and pe.dtype == torch.bfloat16 and pm.shape == (2, 4)
     assert ne is None and nm is None
@@ -1286,7 +1251,6 @@ def test_client_caches_recent_encodes_and_reports_a_dead_worker(monkeypatch):
     a = client.encode(["p"], 2)
     b = client.encode(["p"], 2)
     assert client._seq == 1 and torch.equal(a[0], b[0])
-    # A read-only hit hands back the cached tensors; the default still returns private copies.
     shared = client.encode(["p"], 2, copy = False)
     assert shared is client._cache[-1][1] and client.encode(["p"], 2, copy = False)[0] is shared[0]
     assert a[0] is not shared[0] and b[0] is not shared[0]
@@ -1368,7 +1332,6 @@ def test_an_abandoned_encodes_error_does_not_fail_the_next_one():
     client._cmd.put = fake_put
     embeds, _mask = client.encode(["p"], 2)
     assert embeds.shape == (1, 2, 3) and client._seq == 2
-    # Its own error still fails it.
     client._cmd.put = lambda msg: client._resp.put(
         {"type": "error", "id": msg["id"], "error": "boom"}
     )
@@ -1376,11 +1339,8 @@ def test_an_abandoned_encodes_error_does_not_fail_the_next_one():
         client.encode(["q"], 2)
 
 
-# ── sampler ──────────────────────────────────────────────────────────────────
-
-
 def test_ancestral_step_matches_diffusers_rf_reference():
-    pytest.importorskip("diffusers")  # Backend CI has no diffusers; this path runs on it
+    pytest.importorskip("diffusers")  # Backend CI has no diffusers
     import torch
     from diffusers import FlowMatchEulerDiscreteScheduler
     from diffusers.schedulers.scheduling_ltx_euler_ancestral_rf import LTXEulerAncestralRFScheduler
@@ -1406,7 +1366,7 @@ def test_ancestral_step_matches_diffusers_rf_reference():
 
 
 def test_keep_tokens_step_deterministically_and_copies_share_the_generator():
-    pytest.importorskip("diffusers")  # Backend CI has no diffusers; this path runs on it
+    pytest.importorskip("diffusers")
     import torch
     from diffusers import FlowMatchEulerDiscreteScheduler
 
@@ -1453,7 +1413,7 @@ def test_ltx25_audio_keeps_ancestral_noise_at_the_video_token_count(per_row):
 
 
 def test_prepare_scheduler_per_variant(monkeypatch):
-    pytest.importorskip("diffusers")  # Backend CI has no diffusers; this path runs on it
+    pytest.importorskip("diffusers")
     from diffusers import FlowMatchEulerDiscreteScheduler
 
     pipe = SimpleNamespace(scheduler = FlowMatchEulerDiscreteScheduler(use_dynamic_shifting = False))
@@ -1469,12 +1429,7 @@ def test_prepare_scheduler_per_variant(monkeypatch):
     assert v25.prepare_scheduler(pipe, dev = False) == "euler"
 
 
-# ── render orchestration ─────────────────────────────────────────────────────
-
-
 class _FakePipe:
-    """Records each call; returns latents shaped like the real stage-1 output."""
-
     vae_spatial_compression_ratio = 32
     vae_temporal_compression_ratio = 8
     audio_sampling_rate = 16000
@@ -1681,7 +1636,7 @@ def test_two_stage_t2v_follows_the_reference_recipe():
 
 
 def test_each_stage_names_its_size_before_it_runs(monkeypatch):
-    # Live previews unpack the packed latents with the stage size: half for stage 1, full for stage 2.
+    # Live previews unpack packed latents with the stage size.
     pipe = _FakePipe(SimpleNamespace(keep_tokens = None))
     stages = []
     v25.render(
@@ -1692,7 +1647,6 @@ def test_each_stage_names_its_size_before_it_runs(monkeypatch):
         on_stage = lambda w, h: stages.append((w, h)),
     )
     assert stages == [(640, 352), (1280, 704)]
-    # dev: one full-size stage
     stages.clear()
     v25.render(
         pipe,
@@ -1702,7 +1656,6 @@ def test_each_stage_names_its_size_before_it_runs(monkeypatch):
     )
     assert stages == [(1280, 704)]
 
-    # a failing hint never fails the render
     def _boom(w, h):
         raise RuntimeError("preview")
 
@@ -1712,7 +1665,7 @@ def test_each_stage_names_its_size_before_it_runs(monkeypatch):
 
 
 class _OffloadedPipe(_FakePipe):
-    """A model-offloaded pipe: like diffusers, every call ends by resetting the offload hooks."""
+    """Like diffusers, every call of this offloaded pipe ends by resetting the offload hooks."""
 
     def __init__(self, scheduler):
         super().__init__(scheduler)
@@ -1734,15 +1687,13 @@ class _OffloadedPipe(_FakePipe):
 def test_model_offload_holds_the_dit_across_the_stage_boundary_only_when_stage_two_fits(
     monkeypatch, fits
 ):
-    # Stage 1's call ends by offloading every component; stage 2 then re-uploaded the whole DiT.
     monkeypatch.setattr(MS, "companions_fit_beside_denoiser", lambda pipe, companions: fits)
     pipe = _OffloadedPipe(SimpleNamespace(keep_tokens = None))
     v25.render(pipe, _kwargs(), dev = False, upsampler = _Upsampler())
     assert len(pipe.calls) == 2
-    # Held: only stage 2's own reset ran. Not held: both stages reset, as before.
+    # free_log lists the stages after which the hooks reset.
     assert pipe.free_log == ([2] if fits else [1, 2])
     assert "maybe_free_model_hooks" not in pipe.__dict__
-    # No model offload: nothing is patched or checked.
     plain = _FakePipe(SimpleNamespace(keep_tokens = None))
     monkeypatch.setattr(
         MS, "companions_fit_beside_denoiser", lambda *a: pytest.fail("checked without offload")
@@ -1753,8 +1704,8 @@ def test_model_offload_holds_the_dit_across_the_stage_boundary_only_when_stage_t
 
 @pytest.mark.parametrize("fits", [True, False])
 def test_image_to_video_frees_between_stages_only_when_stage_two_does_not_fit(monkeypatch, fits):
-    pytest.importorskip("diffusers")  # the image path builds diffusers' LTX2VideoCondition
-    # Condition pipeline has no hook list; hooks reset at stage end only if stage 2 won't fit.
+    pytest.importorskip("diffusers")
+    # The condition pipeline has no hook list.
     monkeypatch.setattr(MS, "companions_fit_beside_denoiser", lambda pipe, companions: fits)
     pipe = _OffloadedPipe(SimpleNamespace(keep_tokens = None))
     cond = _FakePipe(pipe.scheduler)
@@ -1778,7 +1729,6 @@ def test_a_text_render_cancelled_between_stages_resets_the_offload_hooks(monkeyp
     pipe = _OffloadedPipe(SimpleNamespace(keep_tokens = None))
     with pytest.raises(RuntimeError, match = "cancelled"):
         v25.render(pipe, _kwargs(), dev = False, upsampler = _CancellingUpsampler(), cancel = cancel)
-    # Stage 1 held the DiT; the cancel resets the hooks instead of leaving it on the card.
     assert pipe.freed == 1 and len(pipe.calls) == 1
 
 
@@ -1797,8 +1747,6 @@ def test_the_hold_passes_the_connectors_and_the_upsampler_as_companions(monkeypa
 
 
 class _EncodingPipe(_FakePipe):
-    """Calls encode_prompt like the LTX-2 pipelines (keywords only) and records what each stage got."""
-
     def __init__(self, scheduler):
         super().__init__(scheduler)
         self.encodes = 0
@@ -1818,9 +1766,7 @@ class _EncodingPipe(_FakePipe):
             prompt = prompt, negative_prompt = None, device = "cpu", prompt_embeds = None
         )
         self.got.append(embeds[0].clone())
-        embeds[0].add_(
-            100
-        )  # a stage editing its own tensors in place must not reach the next stage
+        embeds[0].add_(100)  # a stage editing its tensors in place must not reach the next stage
         return super().__call__(prompt = prompt, **kw)
 
 
@@ -1834,12 +1780,11 @@ def test_both_stages_share_one_encode():
         pipe.got[1], torch.full((1, 2, 3), 1.0)
     )
     assert "encode_prompt" not in pipe.__dict__
-    # A later request encodes again (the memo lives for one render), and a dev render never memoises.
     v25.render(pipe, _kwargs(), dev = False, upsampler = _Upsampler())
     assert pipe.encodes == 2
     v25.render(pipe, dict(_kwargs(), num_inference_steps = 30), dev = True)
     assert pipe.encodes == 3
-    # An instance-level encode_prompt (the remote encoder / prompt cache wrapper) is restored as it was.
+    # An instance-level encode_prompt (remote encoder / prompt cache wrapper) must be restored.
     own = pipe.encode_prompt
     pipe.encode_prompt = own
     v25.render(pipe, _kwargs(), dev = False, upsampler = _Upsampler())
@@ -1847,7 +1792,7 @@ def test_both_stages_share_one_encode():
 
 
 def test_two_stage_i2v_conditions_both_stages(monkeypatch):
-    pytest.importorskip("diffusers")  # Backend CI has no diffusers; this path runs on it
+    pytest.importorskip("diffusers")
     pipe = _FakePipe(SimpleNamespace(keep_tokens = None))
     cond = _FakePipe(pipe.scheduler)
     pipe._unsloth_ltx25_condition_pipe = cond
@@ -1864,16 +1809,14 @@ def test_two_stage_i2v_conditions_both_stages(monkeypatch):
 
 
 def test_every_image_path_resets_the_offload_hooks(monkeypatch):
-    pytest.importorskip("diffusers")  # Backend CI has no diffusers; this path runs on it
+    pytest.importorskip("diffusers")
     import threading
 
     image = object()
-    # dev, single stage
     pipe = _FakePipe(SimpleNamespace(keep_tokens = None))
     pipe._unsloth_ltx25_condition_pipe = _FakePipe(pipe.scheduler)
     v25.render(pipe, dict(_kwargs(), num_inference_steps = 30), dev = True, image = image)
     assert pipe.freed == 1
-    # a cancel during the upsample
     cancel = threading.Event()
 
     class _CancellingUpsampler(_Upsampler):
@@ -1888,13 +1831,11 @@ def test_every_image_path_resets_the_offload_hooks(monkeypatch):
             pipe, _kwargs(), dev = False, image = image, upsampler = _CancellingUpsampler(), cancel = cancel
         )
     assert pipe.freed == 1
-    # distilled with the two-stage recipe off
     monkeypatch.setenv(v25.TWO_STAGE_ENV, "0")
     pipe = _FakePipe(SimpleNamespace(keep_tokens = None))
     pipe._unsloth_ltx25_condition_pipe = _FakePipe(pipe.scheduler)
     v25.render(pipe, _kwargs(), dev = False, image = image)
     assert pipe.freed == 1
-    # text-to-video runs pipe itself, whose own call resets its hooks
     pipe = _FakePipe(SimpleNamespace(keep_tokens = None))
     v25.render(pipe, _kwargs(), dev = False)
     assert pipe.freed == 0
@@ -1922,8 +1863,6 @@ def test_two_stage_without_an_upsampler_is_a_clear_error():
 
 
 class _OffloadedUpsampler(_Upsampler):
-    """Starts off the latents' device; ``to`` swaps the parameter's device in place, as Module.to() does."""
-
     def __init__(self):
         import torch
 
@@ -1997,9 +1936,6 @@ def test_an_offloaded_upsampler_goes_back_where_it_was():
     assert upsampler.param.device == torch.device("meta")
 
 
-# ── the real 2.5 DiT layout lands on the 2.5 diffusers transformer ───────────
-
-# diffusers' scripts/convert_ltx2_to_diffusers.py, version "2.5" (what Lightricks/LTX-2.5-Diffusers transformer/ holds).
 _LTX25_TRANSFORMER_CONFIG = {
     "in_channels": 128,
     "out_channels": 128,
@@ -2056,11 +1992,8 @@ _LTX25_TRANSFORMER_CONFIG = {
     ],
 )
 def test_real_ltx25_header_converts_onto_the_ltx25_transformer(key):
-    """Every DiT tensor of the official file and of a community GGUF (non-block tensors + block 0, by name and logical
-    shape; range-read headers) lands on a parameter of
-    the same shape after load_ltx25_transformer's key handling (2.3 pre-rename + diffusers' converter), with nothing
-    missing; the connector stacks in the file are dropped (they come from the pack)."""
-    pytest.importorskip("diffusers")  # Backend CI has no diffusers; this path runs on it
+    """Range-read headers of the official file and a community GGUF; connector stacks are dropped."""
+    pytest.importorskip("diffusers")  # Backend CI has no diffusers.
     import torch
     from accelerate import init_empty_weights
     from diffusers import LTX2VideoTransformer3DModel
@@ -2082,9 +2015,6 @@ def test_real_ltx25_header_converts_onto_the_ltx25_transformer(key):
     assert got == expected
 
 
-# ── the split single-file release as its own base ───────────────────────────
-
-# Lightricks/LTX-2.5's listing (sizes rounded).
 _SINGLE_REPO = [
     (".gitattributes", 1600),
     ("README.md", 9000),
@@ -2120,7 +2050,6 @@ def test_single_file_release_is_its_own_base(tmp_path):
     assert v25.is_ltx25_single_file_base("lightricks/ltx-2.5")
     assert not v25.is_ltx25_single_file_base("Lightricks/LTX-2.5-Diffusers")
     assert not v25.is_ltx25_single_file_base("")
-    # A DiT picked from the release defaults to it; an explicit base wins; any other pick keeps the pack.
     assert resolve_video_base_repo(fam, None, "Lightricks/LTX-2.5") == "Lightricks/LTX-2.5"
     assert resolve_video_base_repo(fam, "Lightricks/LTX-2.5-Diffusers", "Lightricks/LTX-2.5") == (
         "Lightricks/LTX-2.5-Diffusers"
@@ -2130,7 +2059,6 @@ def test_single_file_release_is_its_own_base(tmp_path):
     )
     ltx2 = detect_video_family("Lightricks/LTX-2")
     assert resolve_video_base_repo(ltx2, None, "Lightricks/LTX-2.5") == ltx2.base_repo
-    # A local folder counts once the encoder file and the conv VAE sit in it.
     assert not v25.is_ltx25_single_file_base(str(tmp_path))
     for name in (v25.LTX25_SINGLE_TEXT_ENCODER, v25.LTX25_SINGLE_VIDEO_VAE):
         (tmp_path / name).parent.mkdir(parents = True, exist_ok = True)
@@ -2162,7 +2090,7 @@ def test_text_encoder_key_mapping_reaches_the_gemma4_names():
             key = re.sub(pattern, repl, key)
         return key
 
-    # Real names from the encoder file -> the pack's text_encoder/ names (checked on the full headers).
+    # Real names from the encoder file, mapped to the pack's text_encoder/ names.
     assert (
         mapped("model.layers.0.mlp.down_proj.weight")
         == "model.language_model.layers.0.mlp.down_proj.weight"
@@ -2192,7 +2120,7 @@ def test_config_dir_survives_a_concurrent_writer(monkeypatch, tmp_path):
     nested = []
 
     def replace(src, dst):
-        # Another load in this process writes the same config between this one's scratch write and its replace.
+        # Another load in this process writes the config between the scratch write and replace.
         if not nested:
             nested.append(True)
             v25.ltx25_transformer_config_dir()
@@ -2206,7 +2134,6 @@ def test_config_dir_survives_a_concurrent_writer(monkeypatch, tmp_path):
 
 
 def test_embedded_transformer_config_matches_the_tested_layout():
-    # The config the real-header conversion test builds on, plus the two keys the pack's config spells out.
     expected = {
         k: (list(v) if isinstance(v, tuple) else v) for k, v in _LTX25_TRANSFORMER_CONFIG.items()
     }
@@ -2224,7 +2151,7 @@ def test_embedded_transformer_config_matches_the_tested_layout():
 
 
 def test_single_file_assembly_refuses_quantized_connectors(tmp_path):
-    pytest.importorskip("diffusers")  # Backend CI has no diffusers; this path runs on it
+    pytest.importorskip("diffusers")  # Backend CI has no diffusers.
     import torch
     from safetensors.torch import save_file
 
@@ -2296,7 +2223,6 @@ def test_encoder_worker_reads_the_single_file_release(tmp_path):
     finally:
         import shutil
         shutil.rmtree(folder)
-    # A pack base keeps the subfolder layout.
     pack_client = v25.Ltx25TextEncoderClient(
         repo = "Lightricks/LTX-2.5-Diffusers",
         hf_token = None,
@@ -2352,7 +2278,7 @@ def test_encoder_worker_links_without_symlink_rights(monkeypatch, tmp_path):
         shutil.rmtree(folder)
     assert path.is_file()
 
-    # The temp dir on another volume: the scratch folder goes beside the weights, and is the caller's to remove.
+    # Temp dir on another volume: the scratch folder goes beside the weights; caller removes it.
     real_link = os.link
 
     def link_beside_only(src, dst):
@@ -2382,12 +2308,11 @@ def test_a_failed_load_stops_only_its_own_encoder_worker():
     backend = vid.VideoBackend()
     newer = _Client()
     backend._ltx25_pending_encoder = (2, newer)
-    # A superseded load (token 1) unwinding after the newer load started its worker leaves that worker alone.
+    # A superseded load (token 1) must leave the newer load's worker alone.
     backend._close_pending_ltx25_encoder(1)
     assert not newer.closed and backend._ltx25_pending_encoder == (2, newer)
     backend._close_pending_ltx25_encoder(2)
     assert newer.closed and backend._ltx25_pending_encoder is None
-    # Untokened, whichever load started it.
     other = _Client()
     backend._ltx25_pending_encoder = (3, other)
     backend._close_pending_ltx25_encoder()
@@ -2407,13 +2332,12 @@ def test_unload_stops_a_pending_encoder_worker():
     pending = _Client()
     backend._ltx25_pending_encoder = (backend._load_token, pending)
     backend.unload()
-    # Stopped by unload itself, not when the cancelled load thread finally unwinds.
+    # unload itself must stop it, not the cancelled load thread when it unwinds.
     assert pending.closed and backend._ltx25_pending_encoder is None
 
 
 def test_encoder_worker_is_spawned_on_the_lifetime_thread(monkeypatch):
-    """The child arms PR_SET_PDEATHSIG, which follows the spawning thread; a worker started from the (short-lived)
-    load thread died as soon as the load returned, so the first generate restarted it."""
+    """PR_SET_PDEATHSIG follows the spawning thread, so a short-lived load thread would kill the worker."""
     import multiprocessing
     import threading
 
@@ -2459,16 +2383,13 @@ def test_encoder_worker_is_spawned_on_the_lifetime_thread(monkeypatch):
     assert len(spawned_via) == 1 and spawned_via[0] == client._proc.start
 
 
-# ── the encoder worker inside the memory plan ────────────────────────────────
-
-
 @pytest.mark.parametrize(
     "policy, stream_te, resident",
     [
         ("none", False, True),
-        ("group", False, True),  # companions resident: the plan budgeted the encoder on the card
+        ("group", False, True),  # The plan budgeted the encoder on the card.
         ("group", True, False),  # streamed text encoders: the plan did not
-        ("model", False, False),  # one module on the card at a time
+        ("model", False, False),
         ("streaming", True, False),
         ("sequential", False, False),
     ],
@@ -2533,7 +2454,6 @@ def _balanced_sidecar_plan(
 @pytest.mark.parametrize("total_mib", [24560, 24564, 24576, 23034, 16376, 32624])
 @pytest.mark.parametrize("te_gb", [23.9, 13.1])
 def test_balanced_streams_the_worker_encoder_when_it_does_not_fit(total_mib, te_gb):
-    """Balanced leaves companions unchecked; the worker would onload all of Gemma 4 and hold it through the denoise."""
     fam = detect_video_family("", override = LTX25_FAMILY)
     plan = _balanced_sidecar_plan(fam, total_mib, te_gb = te_gb)
     est = plan.estimates
@@ -2602,8 +2522,7 @@ def test_load_plan_runs_the_balanced_fit():
 
 
 def test_family_table_prices_the_worker_encoder():
-    """The plan counts the worker's Gemma 4 as the family's text encoder term: the pack's text_encoder/ weights are
-    22.28 GiB (23.9 GB), the table's second entry."""
+    """The pack's text_encoder/ weights are 22.28 GiB, the table's second entry."""
     fam = detect_video_family("Lightricks/LTX-2.5-Diffusers")
     assert fam.bf16_components_gb[1] == pytest.approx(22.28 * 2**30 / 1e9, rel = 0.01)
 
@@ -2675,10 +2594,9 @@ def test_offloaded_encoder_onloads_only_when_the_card_has_room(monkeypatch):
     assert worker._encode_device(offloaded, model) == "cuda:0"
     _patch_free(monkeypatch, 11)
     assert worker._encode_device(offloaded, model) == "cpu"
-    _patch_free(monkeypatch, None)  # unreadable: keep the planned onload
+    _patch_free(monkeypatch, None)
     assert worker._encode_device(offloaded, model) == "cuda:0"
     _patch_free(monkeypatch, 0)
-    # A resident encoder is already on the card; other devices are not probed.
     assert worker._encode_device({"device": "cuda:0", "resident": True}, model) == "cuda:0"
     assert worker._encode_device({"device": "mps", "resident": False}, model) == "mps"
 
@@ -2702,7 +2620,7 @@ def test_offloaded_encoder_on_xpu_is_budgeted_too(monkeypatch):
     assert worker._encode_device(offloaded, model) == "xpu:0"
     free["mib"] = 11
     assert worker._encode_device(offloaded, model) == "cpu"
-    # Neither a free reading nor a budget: an XPU cannot be judged, so the encode stays on the CPU.
+    # With neither a free reading nor a budget, an XPU encode stays on the CPU.
     free["mib"] = None
     assert worker._encode_device(offloaded, model) == "cpu"
     budgeted = dict(offloaded, budget_mib = 1000)
@@ -2722,7 +2640,6 @@ def test_short_card_encodes_on_the_cpu_without_moving_the_encoder(monkeypatch):
         _FakeTokenizer(), model, {"device": "cuda:0", "resident": False}, ["a fox"], 6
     )
     assert device == "cpu" and model.moves == []
-    # Same packing as the GPU path: every hidden state stacked on a last axis, flattened.
     assert embeds.shape == (1, 6, 4 * 3) and embeds.dtype == torch.bfloat16
     assert mask.shape == (1, 6)
     assert worker._encode(_FakeTokenizer(), model, {"device": "cpu", "resident": False}, ["a"], 2)[
@@ -2745,7 +2662,7 @@ def test_worker_reports_its_own_memory():
     [("linux", 600 << 10, True), ("darwin", 600 << 20, False), ("win32", None, False)],
 )
 def test_worker_memory_stats_are_mib_on_every_platform(platform, maxrss, has_proc, monkeypatch):
-    """getrusage's ru_maxrss is KiB on Linux and bytes on macOS; Windows has neither it nor /proc."""
+    """ru_maxrss is KiB on Linux, bytes on macOS; Windows has neither it nor /proc."""
     import builtins
     import sys as real_sys
 
@@ -2759,7 +2676,6 @@ def test_worker_memory_stats_are_mib_on_every_platform(platform, maxrss, has_pro
 
     monkeypatch.setattr(psutil, "Process", lambda: SimpleNamespace(memory_info = lambda: _Info()))
     monkeypatch.setattr(real_sys, "platform", platform)
-    # A stand-in module either way, so the test runs on Windows, which has no `resource`.
     fake = (
         None
         if maxrss is None
@@ -2784,8 +2700,6 @@ class _Planned(Exception):
 
 
 def _ltx25_pack_plan(monkeypatch, total_gib):
-    """Drive ``load_pipeline`` for the LTX-2.5 pack on a card of ``total_gib`` up to the encoder worker's start; return
-    the plan it is placed by, the plan inputs and the placement."""
     import core.inference.diffusion_auto_policy as auto_policy
     import core.inference.diffusion_te_prequant as te_prequant
     import core.inference.video as vid
@@ -2807,7 +2721,7 @@ def _ltx25_pack_plan(monkeypatch, total_gib):
         lambda _t: DeviceMemory("cuda", "cuda", "discrete_vram", total - 600, total),
     )
     monkeypatch.setattr(te_prequant, "te_prequant_budget_scale", lambda *a, **k: 1.0)
-    # The family table, not whatever pack sizes this machine's cache holds.
+    # Use the family table, not the pack sizes in this machine's cache.
     monkeypatch.setattr(auto_policy, "base_repo_bf16_components_gb", lambda *_a, **_k: None)
     inputs = []
     real = vid.plan_diffusion_memory
@@ -2835,13 +2749,10 @@ def _ltx25_pack_plan(monkeypatch, total_gib):
 @pytest.mark.parametrize(
     "total_gib, policy, stream_te, stream_dit, resident",
     [
-        # Companions alone exceed the card: the DiT and the encoder both stream; the worker never holds Gemma 4.
         (24, "group", True, True, False),
-        # The DiT streams, the companions (Gemma 4 included) stay: the worker keeps it on the card.
         # Whole-module misses: worker context beside the whole DiT is 47152 of 46504 MiB.
         (48, "group", False, True, True),
         (50, "model", False, True, False),
-        # The DiT fits once the encoder is not resident: the worker onloads only for an encode, when there is room.
         (80, "group", True, False, False),
         (180, "none", False, True, True),
     ],
@@ -2849,7 +2760,7 @@ def _ltx25_pack_plan(monkeypatch, total_gib):
 def test_plan_counts_the_encoder_worker_per_card(
     monkeypatch, total_gib, policy, stream_te, stream_dit, resident
 ):
-    pytest.importorskip("diffusers")  # Backend CI has no diffusers; this path runs on it
+    pytest.importorskip("diffusers")  # Backend CI has no diffusers.
     from core.inference.video_ltx25 import LTX25_WORKER_RESIDENT_GB
 
     plan, inputs, placed_resident = _ltx25_pack_plan(monkeypatch, total_gib)
@@ -2866,7 +2777,6 @@ def test_plan_counts_the_encoder_worker_per_card(
     )
     assert placed_resident is resident
     if resident:
-        # Whatever keeps the encoder resident budgeted its bytes on the card.
         budget = plan.estimates["safe_device_budget_mib"]
         floor = (
             plan.estimates["resident_required_mib"]
@@ -2913,8 +2823,6 @@ def test_whole_module_phases_count_the_always_resident_share():
 
 
 class _DeviceTensor:
-    """Input ids / mask that accept a move to any device (no accelerator in CPU CI)."""
-
     def __init__(self, real):
         self.real = real
         self.shape = real.shape
@@ -2943,31 +2851,27 @@ def test_offloaded_encoder_is_released_after_each_encode_and_reloaded_for_the_ne
             _AnyDeviceTokenizer(), model, config, ["a fox"], 4
         )
         assert device == "cuda:0"
-    # Onto the card for each encode, back to the host after it.
     assert model.moves == ["cuda:0", "cpu", "cuda:0", "cpu"]
     resident = _FakeEncoderModel()
     worker._encode_on(
         _AnyDeviceTokenizer(), resident, {"device": "cuda:0", "resident": True}, ["a fox"], 4
     )
-    assert resident.moves == []  # loaded onto the card once, at worker start
+    assert resident.moves == []
 
 
 def test_offloaded_encoder_borrows_only_budget_the_server_leaves(monkeypatch):
-    """Free VRAM is not enough: the encoder may use budget the server leaves at encode time."""
     from core.inference import video_ltx25_te_worker as worker
 
     model = _FakeEncoderModel()  # 2 MiB
     monkeypatch.setattr(worker, "ENCODE_MARGIN_MIB", 10)
     monkeypatch.setattr(worker, "WORKER_CONTEXT_MIB", 100)
-    _patch_free(monkeypatch, 1 << 20)  # the card itself is wide open (a shared or larger card)
+    _patch_free(monkeypatch, 1 << 20)
     config = {"device": "cuda:0", "resident": False, "budget_mib": 1000}
     assert (
         worker._encode_device(config, model, server_reserved_mib = 888) == "cuda:0"
     )  # 1000 - 888 - 100 = 12
     assert worker._encode_device(config, model, server_reserved_mib = 889) == "cpu"
-    # No server figure: the card's free memory decides, as before.
     assert worker._encode_device(config, model, server_reserved_mib = None) == "cuda:0"
-    # No free figure: the budget alone decides.
     _patch_free(monkeypatch, None)
     assert worker._encode_device(config, model, server_reserved_mib = 889) == "cpu"
     assert worker._encode_device(config, model, server_reserved_mib = 0) == "cuda:0"
@@ -2990,7 +2894,7 @@ def test_client_sends_the_budget_and_the_servers_share():
 
 
 def test_the_client_lets_the_worker_pin_only_after_a_render(monkeypatch):
-    """The first render pins the server's own host weights; the encoder's pin must not take that RAM first."""
+    """The server's host weights are pinned first, so the encoder's pin cannot take that RAM."""
     import torch
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
@@ -3043,8 +2947,6 @@ def test_the_client_lets_the_worker_pin_only_after_a_render(monkeypatch):
 def test_client_frees_the_servers_cached_blocks_before_an_encode(
     monkeypatch, resident, unified, free_mib, frees
 ):
-    """A cache miss releases the server's cached blocks before its reservation is sent; for a worker that keeps its
-    weights on the card, only when the card is short (its own memory or shared)."""
     import torch
 
     events = []
@@ -3104,7 +3006,6 @@ def test_release_cached_device_memory_skips_hosts_without_a_card(monkeypatch):
     assert calls == ["cuda"]
 
 
-# ── the encoder worker spawn consults the shutdown latch ─────────────────────
 class _FakeEncoderProc:
     def __init__(self, *args, **kwargs):
         self.pid = 424242
@@ -3191,8 +3092,7 @@ def test_encoder_worker_starts_while_the_latch_is_clear(monkeypatch):
 
 
 def test_an_ltx25_image_render_counts_as_image_to_video_for_the_background_compile():
-    # LTX-2.5 conditions through its own render, never the i2v swap, so the swap flag alone would let its per-token
-    # timesteps seed the background compile and leave an image-only session pending. The check is family-agnostic.
+    # LTX-2.5 never uses the i2v swap, so the swap flag alone would seed an image-only compile wrongly.
     from core.inference import diffusion_bg_compile as bgc
     from core.inference.video import _bg_i2v_render, _settle_bg_compile
 
@@ -3214,9 +3114,7 @@ def test_the_hidden_state_encode_builds_no_kv_cache():
 
 
 def _stack_model(width = 8, layers = 4):
-    """Miniature Gemma 4 layout with a buffer, a vision tower and a tied lm_head."""
     import torch
-
     class StackModel(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -3258,7 +3156,6 @@ def _stack_model(width = 8, layers = 4):
 
 
 def test_a_streamed_encode_runs_each_layer_onloaded_alone_and_matches(monkeypatch):
-    """One layer onloaded at a time, never the vision tower, host tensors restored, output bit-identical."""
     import torch
 
     from core.inference import video_ltx25_te_worker as worker
@@ -3305,7 +3202,6 @@ def test_a_streamed_encode_runs_each_layer_onloaded_alone_and_matches(monkeypatc
 
 
 def test_a_whole_onload_keeps_the_host_copy_and_restores_it_without_a_copy(monkeypatch):
-    """Onload restores the same host tensors (no ``model.to``) and matches a host encode."""
     import torch
 
     from core.inference import video_ltx25_te_worker as worker
@@ -3313,7 +3209,7 @@ def test_a_whole_onload_keeps_the_host_copy_and_restores_it_without_a_copy(monke
     model = _stack_model()
     moves = []
     monkeypatch.setattr(model, "to", lambda *a, **k: moves.append(a) or model)
-    # A distinct device string the onload path takes, while the compute stays on the host.
+    # A distinct device string takes the onload path while compute stays on the host.
     monkeypatch.setattr(worker, "_encode_plan", lambda config, m, reserved = None: ("cpu:0", None))
     monkeypatch.setattr(worker, "_discrete_card", lambda device: True)
     host = {id(t): t.data_ptr() for t in list(model.parameters()) + list(model.buffers())}
@@ -3321,7 +3217,6 @@ def test_a_whole_onload_keeps_the_host_copy_and_restores_it_without_a_copy(monke
     handle = model.model.language_model.layers[0].register_forward_pre_hook(
         lambda module, _args: seen.append(module.weight.data_ptr() != host[id(module.weight)])
     )
-    # The host copy is already the process's own (see the next test): every encode restores it as is.
     config = {"device": "cuda:0", "resident": False, "_owned_host": True}
     try:
         for _ in range(2):
@@ -3342,8 +3237,7 @@ def test_a_whole_onload_keeps_the_host_copy_and_restores_it_without_a_copy(monke
 
 
 def test_the_first_card_encode_owns_the_host_copy_once_when_it_is_not_pinned(monkeypatch):
-    """A checkpoint-mapped host copy is page cache the server's pins can evict; it is copied into process memory once
-    (as base's copy back did), ties kept, values unchanged; a pinned copy skips it."""
+    """A checkpoint-mapped host copy is page cache the server's pins can evict, so it is copied once."""
     import torch
 
     from core.inference import video_ltx25_te_worker as worker
@@ -3384,18 +3278,16 @@ def test_the_first_card_encode_owns_the_host_copy_once_when_it_is_not_pinned(mon
         6,
     )
     assert owned == [1]
-    # unified memory keeps model.to, which copies anyway: no extra host copy there
+    # Unified memory keeps model.to, which already copies.
     monkeypatch.setattr(worker, "_discrete_card", lambda device: False)
     worker._encode_on(
         _FakeTokenizer(), _stack_model(), {"device": "cuda:0", "resident": False}, ["a"], 6
     )
     assert owned == [1]
-    # a host without room above the reserve keeps the mapping (as base's streamed encode did)
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 1)
     short = _stack_model()
     ptrs = [t.data_ptr() for t in short.parameters()]
     assert real(short) is False and [t.data_ptr() for t in short.parameters()] == ptrs
-    # a CPU encode never copies
     monkeypatch.setattr(worker, "_encode_plan", lambda config, m, reserved = None: ("cpu", None))
     worker._encode_on(
         _FakeTokenizer(), _stack_model(), {"device": "cuda:0", "resident": False}, ["a"], 6
@@ -3404,8 +3296,7 @@ def test_the_first_card_encode_owns_the_host_copy_once_when_it_is_not_pinned(mon
 
 
 def test_unified_memory_keeps_moving_the_encoder_with_model_to(monkeypatch):
-    """No kept host copy where the card is host RAM (integrated GPU, any non-CUDA device): one copy, as before.
-    Apple streams a non-resident encoder from its file instead (test_video_ltx25_te_apple_staged)."""
+    """Apple streams a non-resident encoder from its file instead."""
     from core.inference import host_pinning
     from core.inference import video_ltx25_te_worker as worker
 
@@ -3482,7 +3373,7 @@ def test_the_host_copy_is_pinned_once_before_the_first_card_encode(monkeypatch):
     monkeypatch.setattr(diffusion_memory, "_exact_pin_supported", lambda device = None: True)
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 64 << 10)
     monkeypatch.setattr(diffusion_memory, "_host_ram_capacity_mib", lambda: 128 << 10)
-    # Windows also reads its commit headroom, which on a small runner is below the reserve of a 128 GB host.
+    # Windows also reads commit headroom, which a small runner may lack for a 128 GB host.
     monkeypatch.setattr(diffusion_memory, "_windows_commit_headroom_mib", lambda: 128 << 10)
     monkeypatch.setattr(worker, "_discrete_card", lambda device: True)
     model = _stack_model()
@@ -3498,7 +3389,6 @@ def test_the_host_copy_is_pinned_once_before_the_first_card_encode(monkeypatch):
     assert "model.language_model.layers.0.weight" in calls[0][0]
     assert calls[0][1] == ["model.language_model.scale"]
     assert config["_pinned_bytes"] == 3 << 20
-    # A CPU encode, a resident encoder, the kill switch and a platform without registered pins never pin.
     calls.clear()
     monkeypatch.setattr(worker, "_encode_plan", lambda config, m, reserved = None: ("cpu", None))
     worker._encode_on(
@@ -3512,7 +3402,7 @@ def test_the_host_copy_is_pinned_once_before_the_first_card_encode(monkeypatch):
     monkeypatch.setattr(diffusion_memory, "_exact_pin_supported", lambda device = None: False)
     assert worker._pin_host_copy(model, {"device": "cuda:0", "resident": False}) == 0
     assert calls == []
-    # Room for one copy but not the transient second one above the reserve: stay pageable.
+    # Room for one copy, but not the transient second one above the reserve.
     monkeypatch.setattr(diffusion_memory, "_exact_pin_supported", lambda device = None: True)
     nbytes = sum(
         t.numel() * t.element_size() for t in list(model.parameters()) + list(model.buffers())
@@ -3585,11 +3475,11 @@ def test_an_encoder_too_big_to_onload_whole_streams_before_it_falls_back_to_the_
         device, stream = worker._encode_plan(config, model)
         return device, stream is not None
 
-    assert plan(whole) == ("cuda:0", False)  # fits whole: onload whole, as before
+    assert plan(whole) == ("cuda:0", False)
     assert plan(whole - 1) == ("cuda:0", True)
     assert plan(streamed) == ("cuda:0", True)
     assert plan(streamed - 1) == ("cpu", False)
-    assert plan(None) == ("cuda:0", False)  # unreadable: the planned whole onload
+    assert plan(None) == ("cuda:0", False)
     assert plan(0, {"device": "cuda:0", "resident": True}) == ("cuda:0", False)
     assert plan(0, {"device": "mps", "resident": True}) == ("mps", False)
     assert plan(0, {"device": "mps", "resident": False}) == (
@@ -3598,7 +3488,7 @@ def test_an_encoder_too_big_to_onload_whole_streams_before_it_falls_back_to_the_
     )  # Apple: only a staged encoder is not resident
     monkeypatch.setenv(worker.STREAM_ENCODE_ENV, "0")
     assert plan(streamed) == ("cpu", False)
-    # The fake encoder (no layer stack) cannot stream: a short card still encodes on the CPU.
+    # The fake encoder has no layer stack, so it cannot stream.
     monkeypatch.delenv(worker.STREAM_ENCODE_ENV)
     _patch_free(monkeypatch, 1)
     assert worker._encode_plan(offloaded, _FakeEncoderModel()) == ("cpu", None)
@@ -3642,8 +3532,6 @@ def test_a_streamed_encode_never_moves_the_whole_encoder(monkeypatch):
 
 
 class _CachedClient:
-    """Hands back the same cached tensors every call, as the real client does with ``copy = False``."""
-
     def __init__(self, dtype):
         import torch
         self.embeds = torch.arange(24, dtype = dtype).view(1, 4, 6)
@@ -3683,13 +3571,12 @@ def test_one_video_per_prompt_skips_the_repeat_copy_unless_it_would_alias_the_ca
             max_sequence_length = 4,
         )[0]
 
-    # A casting .to already made a private copy: no second (embedding-sized) copy.
     client = _CachedClient(torch.float32)
     pe = encode(client, 1)
     assert [r for r in repeats if len(r) == 3] == []
     assert pe.dtype == torch.bfloat16 and pe.shape == (1, 4, 6) and pe.is_contiguous()
     assert torch.equal(pe, client.embeds.to(torch.bfloat16))
-    # A no-op .to aliases the cache: the copy stays, so an in-place edit cannot reach the cache.
+    # A no-op .to aliases the cache, so the copy must stay.
     repeats.clear()
     client = _CachedClient(torch.bfloat16)
     pe = encode(client, 1)
@@ -3778,7 +3665,6 @@ def test_lend_streams_resident_blocks_only_when_the_encoder_then_fits_or_room_is
 
     pipe = SimpleNamespace(transformer = object())
     whole = 22811 + ENCODE_MARGIN_MIB
-    # lending 6 GiB of the 20 GiB resident makes the whole encoder fit: stream exactly the shortfall
     released = _lend_env(monkeypatch, free_mib = whole - 6000, held_mib = 20000)
     restore = v25.lend_resident_dit_for_encode(pipe, _LendClient())
     assert released == [6000] and callable(restore)
@@ -3786,18 +3672,15 @@ def test_lend_streams_resident_blocks_only_when_the_encoder_then_fits_or_room_is
     assert released == [6000, "restored"]
     released = _lend_env(monkeypatch, free_mib = whole + 1, held_mib = 20000)
     assert v25.lend_resident_dit_for_encode(pipe, _LendClient()) is None and released == []
-    # room already clears the worker's streamed need: nothing lent
     released = _lend_env(monkeypatch, free_mib = 6900, held_mib = 4000)
     assert v25.lend_resident_dit_for_encode(pipe, _LendClient()) is None and released == []
-    # below the worker's streamed need: lend up to it
     released = _lend_env(monkeypatch, free_mib = 5000, held_mib = 4000)
     assert v25.lend_resident_dit_for_encode(pipe, _LendClient()) is not None
     assert released == [6900 - 5000]
-    # an encoder that never streams: no streamed target
     released = _lend_env(monkeypatch, free_mib = 5000, held_mib = 4000)
     assert v25.lend_resident_dit_for_encode(pipe, _LendClient(stream_need_mib = None)) is None
     assert released == []
-    # the load budget minus what this process reserves caps the room, as in the worker
+    # The load budget minus this process's reserved memory caps the room.
     released = _lend_env(monkeypatch, free_mib = whole + 5000, held_mib = 20000, reserved_mib = 10000)
     client = _LendClient(budget_mib = whole + 10000)
     from core.inference.video_ltx25_te_worker import WORKER_CONTEXT_MIB
@@ -3824,7 +3707,7 @@ def _park_pipe():
     hooked._hf_hook = object()
     nested = torch.nn.Sequential(torch.nn.Linear(4, 4))
     nested[0]._diffusers_hook = SimpleNamespace(hooks = {"group_offloading": object()})
-    # an empty diffusers registry holds no hook: still parkable
+    # An empty diffusers hook registry is still parkable.
     connectors[0]._diffusers_hook = SimpleNamespace(hooks = {})
     return SimpleNamespace(
         components = {
@@ -3851,7 +3734,7 @@ def test_parking_moves_only_plain_companions_and_restores_the_same_tensors(monke
     monkeypatch.setattr(dm, "registered_pinned_empty", lambda nbytes, fill = None: None)
     pipe = _park_pipe()
     names = [name for name, _m, _mib in v25._parkable_components(pipe, "cpu")]
-    # no transformer (it lends blocks), no VAE (compiled decode), no hook on the module or a child, no non-module
+    # Excluded: transformer (lends blocks), VAE (compiled decode), hooked modules, non-modules.
     assert names == ["connectors", "vocoder"]
     connectors = pipe.components["connectors"]
     params = list(connectors.parameters())
@@ -3860,7 +3743,7 @@ def test_parking_moves_only_plain_companions_and_restores_the_same_tensors(monke
     for _ in range(2):
         restore = v25._park_for_encode(pipe, "cpu", 1)
         assert callable(restore)
-        # largest first, and only as much as asked: the connectors went, the vocoder stayed
+        # Parking is largest first and only as much as asked.
         kept = connectors.__dict__[v25._PARK_HOST_ATTR][1]
         host = {k.data_ptr() for k in kept}
         assert {t.data_ptr() for t in params} | {connectors.table.data_ptr()} == host
@@ -3872,15 +3755,14 @@ def test_parking_moves_only_plain_companions_and_restores_the_same_tensors(monke
             for a, b in zip(list(connectors.parameters()) + [connectors.table], before)
         )
         assert not ({t.data_ptr() for t in connectors.parameters()} & host)
-    assert ptrs  # the module still runs
+    assert ptrs
     connectors(torch.ones(1, 8))
-    # The kill switch, nothing asked, or a host that cannot hold the copy: nothing moves.
     monkeypatch.setenv(v25.PARK_COMPANIONS_ENV, "0")
     assert v25._park_for_encode(pipe, "cpu", 10) is None
     monkeypatch.delenv(v25.PARK_COMPANIONS_ENV)
     assert v25._park_for_encode(pipe, "cpu", 0) is None
     fresh = _park_pipe()
-    # Windows: free RAM is not enough when the commit limit has no room for the copy.
+    # Windows: the commit limit may lack room even when RAM is free.
     monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: 1)
     assert v25._park_for_encode(fresh, "cpu", 10) is None
     monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: None)
@@ -3890,7 +3772,6 @@ def test_parking_moves_only_plain_companions_and_restores_the_same_tensors(monke
 
 
 def test_lend_parks_companions_only_when_blocks_alone_leave_the_stream_short(monkeypatch):
-    """16 GiB A100: lent blocks still leave the stream short, so the connectors park."""
     pipe = SimpleNamespace(transformer = object(), components = {})
     events = []
     monkeypatch.setattr(
@@ -3910,26 +3791,22 @@ def test_lend_parks_companions_only_when_blocks_alone_leave_the_stream_short(mon
     restore()
     # companions back before the blocks are pinned again
     assert events[-1] == "unpark" and released[-1] == "restored"
-    # nothing resident in the denoiser (the first encode): the connectors alone make the room
     events.clear()
     released = _lend_env(monkeypatch, free_mib = 4914, held_mib = 0)
     monkeypatch.setattr(v25, "_encode_room_mib", lambda client: 4914)
     assert v25.lend_resident_dit_for_encode(pipe, _LendClient()) is not None
     assert released == [] and events == [("park", 6900 - 4914)]
-    # blocks alone are enough: nothing parks
     events.clear()
     released = _lend_env(monkeypatch, free_mib = 5000, held_mib = 4000)
     rooms = iter([5000, 6900])
     monkeypatch.setattr(v25, "_encode_room_mib", lambda client: next(rooms))
     assert v25.lend_resident_dit_for_encode(pipe, _LendClient()) is not None
     assert released == [1900] and events == []
-    # even everything lent is short: blocks go as before, the companions stay
     monkeypatch.setattr(v25, "_parkable_components", lambda pipe, device: [("vae", None, 1000)])
     released = _lend_env(monkeypatch, free_mib = 100, held_mib = 2000)
     monkeypatch.setattr(v25, "_encode_room_mib", lambda client: 100)
     assert v25.lend_resident_dit_for_encode(pipe, _LendClient()) is not None
     assert released == [6800] and events == []
-    # the kill switch keeps the companions
     monkeypatch.setenv(v25.PARK_COMPANIONS_ENV, "0")
     released = _lend_env(monkeypatch, free_mib = 4914, held_mib = 0)
     assert v25.lend_resident_dit_for_encode(pipe, _LendClient()) is None and events == []
@@ -3960,7 +3837,6 @@ def test_remote_encode_prompt_pins_lent_blocks_back_after_the_encode_and_skips_c
     pipe.encode_prompt(prompt = "a fox", do_classifier_free_guidance = False, max_sequence_length = 4)
     assert events == ["encode"]
 
-    # a failed encode still pins the lent blocks back
     def boom(*a, **k):
         events.append("encode")
         raise RuntimeError("worker died")
@@ -3975,7 +3851,6 @@ def test_remote_encode_prompt_pins_lent_blocks_back_after_the_encode_and_skips_c
 
 
 def test_a_cancelled_encode_stops_the_busy_worker_and_a_finished_one_does_not(monkeypatch):
-    """Only a worker still computing an abandoned encode is stopped; one that answered (embeds or error) is kept."""
     import threading
 
     import torch
@@ -4029,8 +3904,7 @@ def test_a_cancelled_encode_stops_the_busy_worker_and_a_finished_one_does_not(mo
 
 
 def _partial_move_model(monkeypatch, fail):
-    """Real ``Module.to`` (float64 = card, float32 = home); ``layers[1]`` raises after earlier modules moved. ``cpu:0``
-    is neither ``"cpu"`` nor a discrete card, so the worker takes the plain ``model.to`` onload as on MPS."""
+    """cpu:0 is neither "cpu" nor a discrete card, so the worker uses plain model.to as on MPS."""
     import torch
 
     model = _stack_model()
@@ -4064,7 +3938,6 @@ def _partial_move_model(monkeypatch, fail):
 
 @pytest.mark.parametrize("kind", ["oom", "error"])
 def test_te_partial_whole_move_restores_before_cpu_retry(monkeypatch, kind):
-    """A plain ``model.to`` onload failing part way returns every weight home: OOM retries on the CPU, else raises."""
     import torch
 
     from core.inference import video_ltx25_te_worker as worker

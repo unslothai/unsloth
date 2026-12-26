@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Batched multi-LoRA on an FP8 base (transformers FP8Linear): the base matmul must apply the weight's block
-scales. Compared against an fp64 reference built from the exact fp8 codes and scales."""
 
 from __future__ import annotations
 
@@ -21,7 +19,7 @@ def _fp8_linear(
     seed = 0,
 ):
     g = torch.Generator().manual_seed(seed)
-    # transformers 4.x FP8Linear rejects block_size=None (per-tensor): build with one block, then clear it.
+    # transformers 4.x FP8Linear rejects block_size=None: build with one block, then clear it.
     base = fp8.FP8Linear(
         in_features, out_features, block_size = block_size or (out_features, in_features)
     )

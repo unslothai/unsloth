@@ -19,7 +19,6 @@ interface ConfirmArgs {
   onApprove: (fingerprint: string | null) => void;
 }
 
-/** Scan, ask for consent, and call onApprove with the pinning fingerprint. False if declined. */
 export async function confirmRemoteCodeIfNeeded({
   modelName,
   hfToken,
@@ -63,7 +62,7 @@ export async function confirmRemoteCodeIfNeeded({
     };
   }
 
-  // Models needing remote code ship auto_map and hit the dialog, so the flag is only set via approval.
+  // auto_map models hit the dialog, so the flag is only set via approval.
   if (!scan.requiresTrustRemoteCode && scan.unsafeFiles.length === 0) {
     return true;
   }
@@ -81,7 +80,7 @@ export async function confirmRemoteCodeIfNeeded({
     .getState()
     .requestConsent(scan);
   if (!confirmed) {
-    // Declined: purge every repo the scan first downloaded (a LoRA scan pulls adapter + base).
+    // A LoRA scan downloads adapter and base.
     const toPurge =
       scan.scanCreatedRepos.length > 0
         ? scan.scanCreatedRepos

@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Resume torch AdamW / AdamW4bit from a checkpoint whose AdamW4bit (embedding_bits = 32) moved the embedding
-and lm_head into their own trailing group:
-
-* tensor parallel (gloo, 2 CPU ranks) AdamW4bit 32 -> torch AdamW matched the saved ids to the wrong
-  parameters (AttributeError '_local_tensor' on a replicated weight)
-* the name-keyed optimizer.pt a TP run writes, read on one CPU by torch AdamW or AdamW4bit 8 / 4, was refused
-  ("groups with different hyperparameters (optim_bits = 32 ... vs '<unset>' ...)")
-
-Now every group follows the saved schedule and keeps its saved eps / weight decay, float32 moments are
-restored bit for bit, and quantized ones stay within the codec's error of the saved float32 moments."""
 
 from __future__ import annotations
 
@@ -307,7 +297,7 @@ def _run(tmp_path, layout, plan, extra_env):
     return [json.loads(f.read_text()) for f in files]
 
 
-# 8-bit embedding state from float32 moments: blockwise error ~1%; 4-bit tables / weights: the codec's own error
+# 8-bit embedding state: blockwise error ~1%; 4-bit tables and weights: the codec's own error.
 _BOUND = {"table8": 0.03, "table4": 0.25, "other4": 0.25}
 
 

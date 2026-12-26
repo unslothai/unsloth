@@ -14,14 +14,12 @@ _CATALOG = (
     Path(__file__).resolve().parents[2]
     / "frontend/src/features/model-picker/components/model-selector/model-catalog.ts"
 )
-# bf16Mirror rows already carry the unsloth id; matched only so their options are not read into the row before.
 _HELPER_CALL = re.compile(
     r"\b(bf16Pipeline|bf16Mirror|bf16Single|fp8Pipeline|bnb4bit|gguf)\(\s*\"([^\"]+)\""
 )
 
 
 def _media_rows() -> list[tuple[str, dict[str, str]]]:
-    """(repoId, options) per IMAGE / VIDEO artifact, options read up to the next artifact helper call."""
     source = _CATALOG.read_text(encoding = "utf-8")
     start = source.index("export const IMAGE_CATALOG")
     end = source.index("export const AUDIO_CATALOG")
@@ -55,7 +53,7 @@ def test_fetched_from_is_the_mirror_the_backend_downloads():
 
 
 def test_every_mirrored_vendor_row_names_its_mirror():
-    # Gated rows keep fetchedFrom unset (network check would judge the open mirror); toast uses the plan instead.
+    # Gated rows keep fetchedFrom unset; a network check would judge the open mirror.
     missing = [
         repo
         for repo, opts in _media_rows()

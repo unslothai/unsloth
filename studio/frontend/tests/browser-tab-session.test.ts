@@ -27,11 +27,10 @@ const { TAB_SESSION_KEY, loadTabSession, parseTabSession, serializeTabSession } 
 const { accountDatabaseName } = await import("../src/lib/account-transition.ts");
 
 let reloads = 0;
-// A reload whose shown chat is a single: chat asks storage whether that chat was saved (tab-session.ts
-// chatIsUnsaved); the stub answers through __storedThreads.has, so the two counts say when every answer is in.
+// Reloading on a single: chat looks it up in storage; these counts show when lookups finish.
 let lookupsStarted = 0;
 let lookupsAnswered = 0;
-// The store as a reload of the page builds it: a new module instance reading the same sessionStorage.
+// A reload is a new module instance reading the same sessionStorage.
 const reloaded = async (): Promise<StoreModule> => {
   if (loadTabSession().shown?.startsWith("single:")) lookupsStarted++;
   return import(`../src/features/browser/store.ts?reload=${++reloads}`);
@@ -52,8 +51,7 @@ class StoredThreads extends Set<string> {
 }
 Object.assign(globalThis, { __storedThreads: new StoredThreads(["a", "b"]) });
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
-// The lookup starts with a dynamic import through the test's module hooks, which can take longer than one
-// timer tick on a loaded runner, so wait for the answers themselves rather than a fixed delay.
+// The lookup's dynamic import can outlast a timer tick on loaded runners, so await the answers.
 const settled = async () => {
   const deadline = Date.now() + 10_000;
   while (lookupsAnswered < lookupsStarted && Date.now() < deadline) await tick();
@@ -91,7 +89,6 @@ test("a reload restores the chat's web and new tabs with its panel open, and kee
     [0, "Mine", 1.5, true, false, null],
   );
 
-  // Loaded on another chat: its panel stays shut, and chat a's comes back with it.
   const second = await reloaded();
   second.useBrowserStore.getState().showChat(B);
   assert.equal(second.useBrowserStore.getState().open, false);
@@ -191,7 +188,7 @@ test("an unsaved chat's tabs follow it to the key a reload gives it, by either w
   await settled();
   first.useBrowserStore.getState().showChat(chatKeyOfThread("draft-2"));
   assert.deepEqual([first.useBrowserStore.getState().open, shownUrls(first)], [true, ["https://draft.example/"]]);
-  // Unnamed first, then adopted once the thread id is known; the lookup may land after either.
+  // Adoption by thread id must work whether the lookup lands before or after it.
   for (const late of [false, true]) {
     const next = await reloaded();
     if (!late) await settled();

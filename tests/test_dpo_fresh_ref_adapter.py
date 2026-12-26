@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL >= 0.29 DPOTrainer (and KTOTrainer >= 1.10) with ref_model = None copies the "default" adapter into a
-frozen "ref" adapter and scores the reference with it. When the adapter is still untrained (zero lora_B) that copy
-computes base + 0 * LoRA, which is exactly the disabled-adapter forward TRL uses when there is no "ref" adapter,
-so Unsloth skips the copy: every reference forward loses its LoRA launches and the copy's memory. A trained,
-DoRA, trainable-token or changed modules_to_save adapter keeps TRL's copy, and UNSLOTH_DPO_REF_ADAPTER_COPY=1
-keeps it always."""
-
 import importlib.util
 
 import pytest
@@ -58,7 +51,6 @@ def _no_kill_switch(monkeypatch):
 def test_fresh_adapter_is_the_reference():
     model = _tiny()
     assert U._unsloth_fresh_adapter_is_reference(model)
-    # The guard TRL's generated __init__ calls skips the copy off tensor parallel too.
     assert U._unsloth_tp_skip_ref_adapter(model, "DPOTrainer") is True
     assert U._unsloth_tp_skip_ref_adapter(model, "KTOTrainer") is True
 
@@ -92,7 +84,6 @@ def test_adapter_that_is_not_the_base_keeps_trl_copy(case, monkeypatch):
 
 
 def test_disabled_adapter_equals_trl_ref_copy_of_a_fresh_adapter():
-    """The equivalence the skip relies on, bit for bit: TRL's ref copy of a zero-B adapter vs disable_adapter."""
     model = _tiny()
     model.add_adapter("ref", model.peft_config["default"])
     with torch.no_grad():
@@ -111,7 +102,7 @@ def test_disabled_adapter_equals_trl_ref_copy_of_a_fresh_adapter():
 
 
 def _trl_dpo_source():
-    """TRL's own dpo_trainer.py text (import unsloth swaps DPOTrainer for a generated subclass)."""
+    """import unsloth swaps DPOTrainer for a generated subclass, so read TRL's own file."""
     spec = (
         importlib.util.find_spec("trl.trainer.dpo_trainer")
         if importlib.util.find_spec("trl")
@@ -124,7 +115,6 @@ def _trl_dpo_source():
 
 
 def test_generated_dpo_init_guards_the_ref_copy():
-    """TRL >= 0.29 spells the copy the way the guard matches; older TRL has no copy (nothing to do)."""
     source = _trl_dpo_source()
     if source is None or 'add_adapter("ref"' not in source:
         pytest.skip("this TRL scores the DPO reference with the adapter disabled already")
@@ -132,3 +122,31 @@ def test_generated_dpo_init_guards_the_ref_copy():
 
     guarded = rl._guard_ref_adapter_for_tp(source, "DPOTrainer")
     assert guarded.count("_unsloth_tp_skip_ref_adapter(model, 'DPOTrainer')") == 1
+
+
+@pytest.mark.parametrize("trainer", ["DPOTrainer", "KTOTrainer"])
+def test_dora_under_tensor_parallel_is_refused_by_name(trainer, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_TP_SIZE", "2")
+    with pytest.raises(ValueError, match = "does not support DoRA") as error:
+        U._unsloth_tp_skip_ref_adapter(_tiny(use_dora = True), trainer)
+    assert "already trained" not in str(error.value)
+    assert U._unsloth_tp_skip_ref_adapter(_tiny(), trainer) is True
+
+
+def test_the_support_table_refuses_dora_under_tensor_parallel():
+    import types
+
+    from peft import LoraConfig
+    from unsloth import parallel_capabilities as caps
+
+    tp, ddp = types.SimpleNamespace(tp = 2), types.SimpleNamespace(tp = 1, dp = 2)
+    dora, plain = _tiny(use_dora = True), _tiny()
+    for trainer in ("SFTTrainer", "DPOTrainer", "KTOTrainer", "GRPOTrainer"):
+        with pytest.raises(NotImplementedError, match = "tp x adapter.*DoRA.*use_dora = False"):
+            caps.check_layout(tp, type(trainer, (), {}), dora, cells = False)
+        caps.check_layout(tp, type(trainer, (), {}), plain, cells = False)
+        caps.check_layout(ddp, type(trainer, (), {}), dora, cells = False)
+    pending = LoraConfig(r = 4, use_dora = True, target_modules = TARGETS)
+    assert caps.query_from(tp, None, plain.get_base_model(), peft_config = pending).dora
+    head = _tiny(use_dora = True, target_modules = ["lm_head"])
+    assert not caps.query_from(tp, None, head).dora  # tensor parallelism leaves lm_head whole

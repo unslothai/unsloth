@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A direct packed call (no use_cache=False) must keep documents apart: a cache makes transformers drop the
-per-document mask. Unpacked and generation calls stay as they were."""
+"""A cache drops the per-document mask."""
 
 from types import SimpleNamespace
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Regression tests for preserving the eval split on the Whisper and audio-VLM paths."""
-
 from __future__ import annotations
 
 import sys
@@ -81,7 +79,6 @@ def _texts(dataset):
 
 
 def test_whisper_uses_the_uploaded_eval_split(audio_trainer, tmp_path, monkeypatch):
-    """eval_split is None for a local upload, so nothing used to reach Whisper."""
     audio_trainer._audio_type = "whisper"
     seen = {}
 
@@ -150,7 +147,7 @@ class _FakeWhisperTokenizer:
 
 
 class _FakeAudioDataset:
-    """Dataset stand-in: real Audio() casting needs torchcodec, absent on CPU runners."""
+    """Real Audio() casting needs torchcodec, absent on CPU runners."""
 
     def __init__(
         self,
@@ -167,7 +164,7 @@ class _FakeAudioDataset:
         return base + list(getattr(self, "_phantom_columns", []))
 
     def cast_column(self, column, feature):
-        """Real cast_column silently adds a missing column as all-null for Audio features."""
+        """Real cast_column silently adds a missing Audio column as all-null."""
         if column not in self.column_names:
             phantom = _FakeAudioDataset(self._texts, with_audio = False)
             phantom._phantom_columns = list(getattr(self, "_phantom_columns", [])) + [column]
@@ -432,7 +429,6 @@ def _drive_whisper_branch(
     eval_rows,
     eval_steps = 0.25,
 ):
-    """Runs the real Whisper _train_worker; only train() is stubbed, so args are real objects."""
     transformers = pytest.importorskip("transformers")
     torch = pytest.importorskip("torch")
     use_muon_stand_in(monkeypatch)
@@ -521,7 +517,6 @@ def test_whisper_trainer_branch_omits_eval_for_an_empty_split(audio_trainer, tmp
 def test_whisper_trainer_branch_refuses_an_unusable_cadence(
     audio_trainer, tmp_path, monkeypatch, bad
 ):
-    """inf raised inside Seq2SeqTrainingArguments, NaN and 0 never ran, True ran every step."""
     trainer = _drive_whisper_branch(
         audio_trainer,
         tmp_path,
@@ -552,7 +547,6 @@ def test_whisper_trainer_branch_normalises_a_numeric_string_cadence(
 
 
 def test_whisper_carve_out_is_skipped_when_the_cadence_is_unusable(audio_trainer, monkeypatch):
-    """The 6% carve-out keys off eval_split, so no rows are extracted for a refused eval."""
     seen = {}
 
     def fake(
@@ -628,7 +622,6 @@ def test_whisper_cancel_does_not_warn_about_the_eval_file(audio_trainer):
 
 
 def test_cast_column_really_does_not_validate_the_column_name():
-    """Pins the datasets behaviour the explicit column check guards, so the fake cannot drift."""
     datasets = pytest.importorskip("datasets")
 
     ds = datasets.Dataset.from_dict({"path": ["/a.wav"], "text": ["x"]})

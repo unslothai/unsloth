@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""ROCm archs without fp8 matrix cores run block FP8 GEMMs as dequant + 16-bit matmul."""
 
 import types
 
 import pytest
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 import torch
 
 from unsloth.kernels import fp8
@@ -50,8 +49,8 @@ def _simulate(
         ("gfx90a:sramecc+:xnack-", True),  # MI210 / MI250X (CDNA2)
         ("gfx942:sramecc+:xnack-", False),  # MI300X
         ("gfx950", False),  # MI350X / MI355X
-        ("gfx1200", False),  # RX 9060 XT (RDNA4)
-        ("gfx1201", False),  # R9700 / RX 9070 XT (RDNA4)
+        ("gfx1200", False),
+        ("gfx1201", False),
     ],
 )
 def test_rocm_fp8_mma_by_arch(monkeypatch, gcn_arch, lacks):

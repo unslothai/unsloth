@@ -21,7 +21,6 @@ _setup_anchor_path() {
             *:*) entry=${remaining%%:*}; remaining=${remaining#*:} ;;
             *) entry=$remaining; last=true ;;
         esac
-        # Bash expands a leading ~ in PATH itself, so a literal ~/bin is not relative.
         case "$entry" in
             /*|\~*) ;;
             ""|.) entry=$_SETUP_START_PWD ;;
@@ -76,8 +75,6 @@ else
     C_TITLE= C_DIM= C_OK= C_WARN= C_ERR= C_RST=
 fi
 
-# ── Output helpers ──
-# Usage: step <label> <message> [color]; substep <message> [color]
 step()    { printf "  ${C_DIM}%-15.15s${C_RST}${3:-$C_OK}%s${C_RST}\n" "$1" "$2"; }
 substep() { printf "  %-15s${2:-$C_DIM}%s${C_RST}\n" "" "$1"; }
 
@@ -93,16 +90,18 @@ setup_fail() {
     case "${UNSLOTH_TAURI_MODE:-0}" in 1|true) tauri_marker=1 ;; esac
     case "${UNSLOTH_TAURI_UPDATE:-0}" in 1|true) tauri_marker=1 ;; esac
     if [ "$tauri_marker" -eq 1 ]; then printf '[TAURI:ERROR] %s\n' "$message"; fi
-    # A rerun right after this must not find the old build still writing (#8818).
     [ -z "${_FRONTEND_BG_PID:-}" ] || _frontend_bg_cancel
     exit "$exit_code"
 }
 
 # ── Helper: can the controlling terminal actually be opened for reading? ──
 # `test -r` passes in containers where open() fails with ENXIO; probe with a real open.
-# Mirrors install.sh's _can_read_tty (setup.sh runs as its own process).
+# Mirrors install.sh's _can_read_tty (setup.sh runs as its own process). Not this script's own
+# input: install.sh always gives it /dev/null, and says here whether its own input was that too.
+_UNATTENDED="${_UNSLOTH_UNATTENDED:-false}"
+unset _UNSLOTH_UNATTENDED
 _can_read_tty() {
-    ( : </dev/tty ) >/dev/null 2>&1
+    [ "$_UNATTENDED" != true ] && ( : </dev/tty ) >/dev/null 2>&1
 }
 
 _is_verbose() {
@@ -141,14 +140,11 @@ _remove_agent_instruction_files() {
     done
 }
 
-# Frontend build overlapped with the Python and llama.cpp steps (#8818).
 _FRONTEND_BG_PID=""
 _FRONTEND_BG_LOG=""
-# Build state, not a source input, so the CI dist cache key rightly leaves it out.
 _FRONTEND_BUILD_MARK="$SCRIPT_DIR/frontend/.unsloth-build.local"
 
-# Serial for Desktop, staged updates and verbose runs. `tsc -b && vite build` alone peaks near
-# 7 GB RSS, so ask for 4 CPUs and 12 GiB usable (cgroup-aware); an unreadable probe = serial.
+# `tsc -b && vite build` peaks near 7 GB RSS; an unreadable probe means serial.
 _frontend_can_build_in_background() {
     case "${UNSLOTH_STUDIO_SERIAL_SETUP:-0}" in 1|true) return 1 ;; esac
     _is_verbose && return 1
@@ -162,11 +158,9 @@ _frontend_can_build_in_background() {
     [ ! -r /proc/meminfo ] || grep -q '^MemAvailable:' /proc/meminfo || return 1
     _mb=$(_usable_ram_mb)
     [ "${_mb:-0}" -ge 12288 ] 2>/dev/null || return 1
-    # A rerun waits for a build still being stopped by the identity in its marker.
     [ -n "$(_frontend_proc_id "$$")" ]
 }
 
-# Put back an ancestor .gitignore a killed build hid.
 _frontend_build_cleanup() {
     local _dir="$SCRIPT_DIR/frontend"
     while [ "$_dir" != "/" ]; do
@@ -177,13 +171,11 @@ _frontend_build_cleanup() {
     done
 }
 
-# "<pid> <start time>" of a process, the identity a build marker records.
+# "<pid> <start time>" identifies a build's process.
 _frontend_proc_id() {
     ps -o pid= -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//'
 }
 
-# Mark set before a build touches the tree, cleared only on success. Wait (up to 10 min, zombies
-# excluded) for a live marked build, then 30 s for its group, and undo what it hid.
 _frontend_build_begin() {
     local _owner="" _pid _n=0 _self
     _self=$(exec sh -c 'echo "$PPID"')
@@ -197,7 +189,7 @@ _frontend_build_begin() {
         sleep 1
         _n=$((_n + 1))
     done
-    # Still alive after that: a hung background build (its own group), so stop it, never share the tree.
+    # A hung background build leads its own group; kill it, never share the tree.
     if [ "$_n" -ge "${_FRONTEND_OWNER_POLLS:-600}" ] && [ "$(ps -o pgid= -p "$_pid" 2>/dev/null | tr -d ' ')" = "$_pid" ]; then
         kill -KILL -- "-$_pid" 2>/dev/null || :
     fi
@@ -224,7 +216,6 @@ _frontend_bg_stop() {
     kill -KILL -- "-$1" 2>/dev/null || :
 }
 
-# Own process group; a watcher ignoring HUP/INT/TERM stops it if setup dies (errexit, Ctrl-C).
 _frontend_bg_start() {
     local _monitor=off
     case "$-" in *m*) _monitor=on ;; esac
@@ -268,7 +259,6 @@ _frontend_bg_join() {
     fi
     wait "$_pid" || _rc=$?
     _FRONTEND_BG_PID=""
-    # The watcher still holds the group: this takes it and anything the build left running.
     kill -KILL -- "-$_pid" 2>/dev/null || :
     [ "$_rc" -eq 0 ] || _frontend_build_cleanup
     cat "$_FRONTEND_BG_LOG" 2>/dev/null || :
@@ -276,7 +266,6 @@ _frontend_bg_join() {
     [ "$_rc" -eq 0 ] || setup_fail "$_rc" "Frontend build failed (exit code $_rc)"
 }
 
-# Surface a finished build (above all a failed one) at a step boundary, not at the end.
 _frontend_bg_reap() {
     [ -n "$_FRONTEND_BG_PID" ] || return 0
     kill -0 "$_FRONTEND_BG_PID" 2>/dev/null && return 0
@@ -342,7 +331,6 @@ _setup_probe_version() {
     "$1" "${3:---version}" >"$_supe_out" 2>/dev/null </dev/null &
     _supe_pid=$!
     [ "$_supe_monitor" = on ] || set +m 2>/dev/null || :
-    # Signal a group only if it differs from setup's own group.
     _supe_target="$_supe_pid"
     if command -v ps >/dev/null 2>&1; then
         _supe_pgid=$(ps -o pgid= -p "$_supe_pid" 2>/dev/null)
@@ -695,9 +683,7 @@ _mirror_spare_export() {
 }
 # ── END mirror fallback ──
 
-# ── Corporate-mirror / proxy escape hatch for the frontend npm/bun install (#6491) ──
-# studio/frontend/.npmrc pins the registry (supply-chain lock); UNSLOTH_NPM_REGISTRY opts into
-# --registry for npm/bun installs. Empty array expands to nothing under set -u.
+# Corporate-mirror / proxy escape hatch for the frontend npm/bun install (#6491)
 _NPM_REGISTRY_ARGS=()
 if [ -n "${UNSLOTH_NPM_REGISTRY:-}" ]; then
     _NPM_REGISTRY_ARGS=(--registry "$UNSLOTH_NPM_REGISTRY")
@@ -711,8 +697,7 @@ _npm_mirror_retry() {
     _NPM_REGISTRY_ARGS=(--registry "$UNSLOTH_NPM_REGISTRY")
 }
 
-# Match local errno on npm's code line only, before the network check (FetchError names the
-# registry even on local errors). Keep in sync with setup.ps1.
+# Match errno on npm's code line only, before the network check. Keep in sync with setup.ps1.
 _NPM_LOCAL_FAILURE_RE='npm (error|ERR!) code (EACCES|EPERM|EBUSY|ENOSPC|ENFILE|EMFILE)|operation was rejected by your operating system'
 
 _suggest_npm_local_failure() {
@@ -727,7 +712,6 @@ _suggest_npm_local_failure() {
     return 0
 }
 
-# Guidance only when the registry lock is the likely cause; the mirror fallback does any switching.
 _suggest_npm_registry() {
     local _log="${1:-}"
     local _plain=""
@@ -777,7 +761,6 @@ run_maybe_quiet() {
     fi
 }
 
-# ── Helper: run command quietly, show output only on failure ──
 _run_quiet() {
     local on_fail=$1
     local label=$2
@@ -830,7 +813,7 @@ run_quiet_no_exit() {
     _run_quiet return "$@"
 }
 
-# Best-effort: the visual server is an example target, so examples are configured in only here, after every other build.
+# Best effort: only this step configures the examples, after every other build.
 _build_diffusion_visual_server() {
     local _label=${1:-}
     run_quiet_no_exit "configure diffusion visual server$_label" cmake -S "$_BUILD_TMP" -B "$_BUILD_TMP/build" -DLLAMA_BUILD_EXAMPLES=ON || return 0
@@ -838,7 +821,7 @@ _build_diffusion_visual_server() {
 }
 
 _nvcc_meets_llama_minimum() {
-    # Echo ok|too_old|unknown then X.Y. llama.cpp needs CUDA toolkit >= 12.4.
+    # Echoes ok|too_old|unknown, then X.Y; llama.cpp needs CUDA >= 12.4.
     _nvcc_bin=$1
     [ -n "$_nvcc_bin" ] || { echo "unknown"; echo ""; return 0; }
     _raw=$("$_nvcc_bin" --version 2>/dev/null \
@@ -860,7 +843,7 @@ _nvcc_meets_llama_minimum() {
     echo "$_raw"
 }
 
-# Empty capability list means build CPU, not a PTX-only binary; a partial list yields nothing.
+# An empty list means build CPU, not PTX-only; a partial probe must yield nothing.
 _probe_compute_caps() {
     [ -f "$SCRIPT_DIR/nvidia_probe.py" ] && command -v python3 >/dev/null 2>&1 || return 0
     _setup_run_smi python3 -I "$SCRIPT_DIR/nvidia_probe.py" 2>/dev/null | awk '
@@ -892,8 +875,7 @@ _resolve_cuda_archs() {
     printf '%s' "$_archs"
 }
 
-# The build dir is renamed into place, so CMake's build-tree RUNPATH dies; use $ORIGIN.
-# USE_LINK_PATH keeps toolchain dirs (ROCm, CUDA, Nix).
+# The build dir gets renamed, so use $ORIGIN; USE_LINK_PATH keeps toolchain dirs.
 _llama_relocatable_rpath_args() {
     case "$(uname -s 2>/dev/null)" in
         Linux) printf '%s' '-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_INSTALL_RPATH=$ORIGIN -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON' ;;
@@ -901,11 +883,10 @@ _llama_relocatable_rpath_args() {
     esac
 }
 
-# MiB for the OS and per compile job; 2048 is above measured nvcc peaks to cover MSVC, hipcc, link.
+# MiB reserved for the OS and per compile job.
 _LLAMA_BUILD_RESERVE_MB=2048
 _LLAMA_BUILD_MB_PER_JOB=2048
 
-# Pure (args: cores, RAM MiB) so tests can drive it. UNSLOTH_LLAMA_BUILD_JOBS wins.
 _llama_jobs_for() {
     local _cores=$1 _mem_mb=$2 _jobs
     if [[ "${UNSLOTH_LLAMA_BUILD_JOBS:-}" =~ ^[0-9]+$ ]] && [ "$UNSLOTH_LLAMA_BUILD_JOBS" -ge 1 ]; then
@@ -923,7 +904,7 @@ _llama_jobs_for() {
     printf '%s' "$_jobs"
 }
 
-# Builtin read, not `head | tr`: a failing pipeline under set -euo pipefail aborted installs.
+# A failing `head | tr` pipeline under pipefail aborted installs; keep the builtin read.
 _cg_read() {
     local _v=""
     [ -f "$1" ] && [ -r "$1" ] || return 0
@@ -932,7 +913,7 @@ _cg_read() {
     return 0
 }
 
-# v2 writes "max", v1 a near-2^63 sentinel. Zero is a real limit (memory.high).
+# v1 writes a near-2^63 sentinel for unlimited; zero is a real limit.
 _cg_limit() {
     [[ "$1" =~ ^[0-9]+$ ]] || return 0
     [ "$1" -lt 4611686018427387904 ] && printf '%s' "$1"
@@ -973,14 +954,13 @@ _cg_unesc_prog() {
 _CG_AWK_UNESC
 }
 
-# Decode late: \011 and \012 decode to the delimiters of the records below.
+# Decode late: \011 and \012 are the record delimiters below.
 _cg_unesc() {
     [ -n "$1" ] || return 0
     printf '%s\n' "$1" | awk "$(_cg_unesc_prog)"'{ printf "%s", unesc($0); exit }' || true
     return 0
 }
 
-# v1 hierarchies are found by controller name in super options, not assumed at <root>/<name>.
 _cg_mounts() {
     [ -r "$1" ] || return 0
     awk -v want="$2" '
@@ -998,7 +978,6 @@ _cg_mounts() {
     return 0
 }
 
-# Map the process cgroup path under a bind-mounted subtree root.
 _cg_rel() {
     local _root=$1 _rel=$2
     [ -n "$_rel" ] || return 0
@@ -1011,7 +990,15 @@ _cg_rel() {
     return 0
 }
 
-# Every containing mount is inspected and the smallest allowance wins (nested rootless podman).
+# "/../..": the namespace hides our group's names; find the cgroup.procs listing this shell.
+_cg_find() {
+    local _root=$1 _point=$2 _rel=${3%/} _found
+    [[ "$_root" =~ ^(/\.\.)+$ ]] || return 0
+    _found=$(grep -lxs "$$" "$_point"${_root//../*}"$_rel/cgroup.procs" | head -n 1) || true
+    _found=${_found%/cgroup.procs}
+    printf '%s' "${_found#"$_point"}"
+}
+
 _cg_pick_mounts() {
     local _rel=$1 _root _point _droot _any="" _firstroot="" _firstpoint=""
     while IFS=$'\t' read -r _root _point; do
@@ -1026,8 +1013,7 @@ _cg_pick_mounts() {
     return 0
 }
 
-# Free MiB under the binding cgroup limit. Mirrors dataset_num_proc.py: each limit pairs with
-# its own directory's usage, and the smallest remaining allowance wins.
+# Free MiB under the tightest cgroup limit, each paired with its own dir's usage. Mirrors dataset_num_proc.py.
 _cgroup_free_mb() {
     local _root=$1 _proc=$2 _mnt=${3:-} _rel _dir _used _limit _free _name _min=""
     local _v2rel _v1rel _v2mnts _v1mnts _mroot _mpoint
@@ -1059,6 +1045,7 @@ _cgroup_free_mb() {
         _mpoint=$(_cg_unesc "$_mpoint"; printf X); _mpoint=${_mpoint%X}
         [ -d "$_mpoint" ] || continue
         _rel=$(_cg_rel "$_mroot" "$_v2rel")
+        [ -n "$_rel" ] || _rel=$(_cg_find "$_mroot" "$_mpoint" "$_v2rel")
         while IFS= read -r -d '' _dir; do
             _used=$(_cg_read "$_dir/memory.current")
             for _name in memory.max memory.high; do
@@ -1074,6 +1061,7 @@ _cgroup_free_mb() {
         _mpoint=$(_cg_unesc "$_mpoint"; printf X); _mpoint=${_mpoint%X}
         [ -d "$_mpoint" ] || continue
         _rel=$(_cg_rel "$_mroot" "$_v1rel")
+        [ -n "$_rel" ] || _rel=$(_cg_find "$_mroot" "$_mpoint" "$_v1rel")
         while IFS= read -r -d '' _dir; do
             _used=$(_cg_read "$_dir/memory.usage_in_bytes")
             _limit=$(_cg_limit "$(_cg_read "$_dir/memory.limit_in_bytes")")
@@ -1085,8 +1073,7 @@ _cgroup_free_mb() {
     return 0
 }
 
-# free + inactive, page size from the header (not 4096 on Apple Silicon); speculative and
-# purgeable are already counted, so adding them double-counts.
+# Speculative pages are already counted; page size is not 4096 on Apple Silicon.
 _vm_stat_avail_mb() {
     awk '
         /page size of/ {
@@ -1104,12 +1091,12 @@ _vm_stat_avail_mb() {
 _usable_ram_mb() {
     local _meminfo=${1:-/proc/meminfo} _bytes _mb="" _free _avail
     if [ -r "$_meminfo" ]; then
-        # Absent before Linux 3.14. `|| true`: errexit applies to a failing assignment in POSIX mode.
+        # `|| true`: errexit applies to a failing assignment in POSIX mode.
         _mb=$(awk '/^MemAvailable:/ { printf "%d", $2 / 1024; exit }' "$_meminfo") || true
         [ -n "$_mb" ] || _mb=$(awk '/^MemTotal:/ { printf "%d", $2 / 1024; exit }' "$_meminfo") || true
     elif _bytes=$(sysctl -n hw.memsize 2>/dev/null); then
         [[ "$_bytes" =~ ^[0-9]+$ ]] && _mb=$(( _bytes / 1048576 ))
-        # macOS: vm_stat, falling back to hw.memsize. Zero is kept so a busy Mac builds at 1 job.
+        # Zero is kept so a busy Mac builds at 1 job.
         _avail=$(vm_stat 2>/dev/null | _vm_stat_avail_mb || true)
         if [[ "$_avail" =~ ^[0-9]+$ ]]; then _mb=$_avail; fi
     fi
@@ -1127,10 +1114,10 @@ _llama_build_jobs() {
         "$(_usable_ram_mb)"
 }
 
-# Opt-in: llama-server's first GPU pass JIT-compiles CUDA kernels and stalls installs.
+# Opt-in: the first GPU pass JIT-compiles CUDA kernels and stalls installs.
 _staged_validation_enabled() {
     local _raw="${UNSLOTH_LLAMA_STAGED_VALIDATION:-}"
-    # Match install_llama_prebuilt.py staged_validation_enabled(): strip + lowercase.
+    # Match install_llama_prebuilt.py staged_validation_enabled().
     _raw="$(printf '%s' "$_raw" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
     case "$_raw" in
         1|true|yes|on) return 0 ;;
@@ -1155,7 +1142,6 @@ _source_smoke_install_kind() {
     esac
 }
 
-# 10s timeout so a wedged NVIDIA driver cannot hang setup.
 _setup_run_smi() {
     if command -v timeout >/dev/null 2>&1; then
         timeout 10 "$@"
@@ -1171,7 +1157,7 @@ _setup_cvd_hides_nvidia() {
     [ -z "$_setup_cvd_trim" ] || [ "$_setup_cvd_trim" = "-1" ]
 }
 
-# Present regardless of mask; falls back to /proc/driver/nvidia/gpus. Mirrors install.sh.
+# Ignores CUDA_VISIBLE_DEVICES. Mirrors install.sh.
 _setup_has_physical_nvidia_gpu() {
     _setup_nv_smi_wedged=""
     _setup_nvsmi=""
@@ -1196,7 +1182,6 @@ _setup_has_physical_nvidia_gpu() {
        [ -n "$(ls -A /proc/driver/nvidia/gpus 2>/dev/null)" ]; then
         return 0
     fi
-    # Last: NVML / the CUDA driver API, which ship with the driver and not with nvidia-smi.
     if [ "${UNSLOTH_NVIDIA_LIBRARY_PROBE:-1}" != "0" ] && [ -f "$SCRIPT_DIR/nvidia_probe.py" ] \
             && command -v python3 >/dev/null 2>&1; then
         _setup_run_smi python3 -I "$SCRIPT_DIR/nvidia_probe.py" >/dev/null 2>&1 && return 0
@@ -1204,26 +1189,22 @@ _setup_has_physical_nvidia_gpu() {
     return 1
 }
 
-# NVIDIA allows a UUID abbreviated to any unique leading portion.
 _setup_nv_idx_from_uuid() {
-    # A prefix matching two cards selects no device, so count matches.
     _setup_run_smi "$_setup_nvsmi" --query-gpu=uuid --format=csv,noheader 2>/dev/null \
         | awk -v want="$1" '
             NF { gsub(/^[[:space:]]+|[[:space:]]+$/,""); if (index($0, want) == 1) { hits++; idx = NR-1 } }
             END { if (hits == 1) print idx }' || true
 }
 
-# Bounded, and uses the nvidia-smi already resolved: a wedged driver blocks it indefinitely.
 _setup_nv_banner_fields() {
     _setup_nv_name=""; _setup_nv_sm=""; _setup_nv_driver=""
     _setup_nv_row=""; _setup_nv_cc=""; _setup_nv_ambiguous=""
     [ -n "${_setup_nvsmi:-}" ] || return 0
     [ -z "${_setup_nv_smi_wedged:-}" ] || return 0
-    # nvidia-smi ignores CUDA_VISIBLE_DEVICES, so resolve the mask against its rows.
     _setup_nv_idx=0
     _setup_nv_by_ordinal=1
     _setup_nv_vis="${CUDA_VISIBLE_DEVICES:-}"
-    # Only the first entry decides: CUDA stops at the first invalid index (`2,-1` = device 2).
+    # CUDA stops at the first invalid index, so the first entry picks the reported card.
     _setup_nv_tok="${_setup_nv_vis%%,*}"
     case "$_setup_nv_tok" in
         '') ;;
@@ -1254,8 +1235,7 @@ _setup_nv_banner_fields() {
     _setup_nv_row=$(printf '%s\n' "$_setup_nv_all" \
         | awk -v idx="$_setup_nv_idx" 'NF { a[n++]=$0 } END { if(idx>=n) idx=0; if(n>0) print a[idx+0] }')
     [ -n "$_setup_nv_row" ] || return 0
-    # CUDA defaults to FASTEST_FIRST but nvidia-smi lists in PCI order, so an ordinal maps to a row
-    # only under PCI_BUS_ID or identical cards. An ordinal past the last row exposes no device.
+    # CUDA defaults to FASTEST_FIRST, nvidia-smi to PCI order: ordinals map only under PCI_BUS_ID or same cards.
     _setup_nv_rowcount=$(printf '%s\n' "$_setup_nv_all" | awk 'NF { n++ } END { print n+0 }')
     if [ -n "$_setup_nv_by_ordinal" ] && [ "$_setup_nv_idx" -ge "$_setup_nv_rowcount" ]; then
         _setup_nv_ambiguous=1
@@ -1273,7 +1253,6 @@ _setup_nv_banner_fields() {
     _setup_nv_cc=$(printf '%s' "$_setup_nv_row" | awk -F, 'NF>=3 { gsub(/^[[:space:]]+|[[:space:]]+$/,"",$(NF-1)); print $(NF-1) }')
     _setup_nv_name=$(printf '%s' "$_setup_nv_row" | awk -F, 'NF>=3 { out=$1; for(i=2;i<=NF-2;i++) out=out","$i; gsub(/^[[:space:]]+|[[:space:]]+$/,"",out); print out }')
     [ -n "$_setup_nv_name" ] || _setup_nv_name=$(printf '%s' "$_setup_nv_row" | awk -F, '{ gsub(/^[[:space:]]+|[[:space:]]+$/,"",$1); print $1 }')
-    # Old nvidia-smi answers unsupported fields with a placeholder.
     case "$_setup_nv_name"   in '[N/A]'|'[Not Supported]'|'[Unknown Error]') _setup_nv_name="" ;; esac
     case "$_setup_nv_driver" in '[N/A]'|'[Not Supported]'|'[Unknown Error]') _setup_nv_driver="" ;; esac
     if [ -n "$_setup_nv_ambiguous" ]; then _setup_nv_name=""; _setup_nv_cc=""; fi
@@ -1334,7 +1313,7 @@ _cuda_toolkit_major_gt_driver() {
     [ "$_toolkit_major" -gt "$_driver_major" ]
 }
 
-# ggml's -compress-mode=size (toolkit >= 12.8) does not load on a driver below 12.4 (#12842).
+# ggml -compress-mode=size (toolkit >= 12.8) output fails to load on drivers below 12.4 (#12842).
 _cuda_driver_needs_uncompressed_fatbin() {
     _cuda_version_gt "12.4" "${1:-}"
 }
@@ -1460,7 +1439,6 @@ print_installed_llama_prebuilt_release() {
     fi
 }
 
-# ── Banner ──
 echo ""
 printf "  ${C_TITLE}%s${C_RST}\n" "🦥 Unsloth Studio Setup"
 printf "  ${C_DIM}%s${C_RST}\n" "$RULE"
@@ -1472,14 +1450,12 @@ fi
 if [ "${STUDIO_LOCAL_INSTALL:-0}" = "1" ]; then
     substep "local mode: overlaying $REPO_ROOT (editable) + unsloth-zoo from git main"
 fi
-# ── Clean up stale caches ──
 rm -rf "$REPO_ROOT/unsloth_compiled_cache"
 rm -rf "$SCRIPT_DIR/backend/unsloth_compiled_cache"
 rm -rf "$SCRIPT_DIR/tmp/unsloth_compiled_cache"
 
-# Cache-only: storage, cookies, settings, models and the database are untouched.
 _clear_webview_caches() {
-    # No HOME: bail rather than let `set -u` abort or "" expand to /Library and /.cache.
+    # Without HOME, `set -u` aborts or "" expands to /Library and /.cache.
     [ -n "${HOME:-}" ] || return 0
     _wvc_bid="ai.unsloth.studio"
     _wvc_paths=()
@@ -1491,7 +1467,7 @@ _clear_webview_caches() {
             _wvc_root="$HOME/Library/Application Support/$_wvc_bid"
             ;;
         Linux)
-            # A relative XDG_DATA_HOME is invalid per XDG: use the default, never rm -rf under the cwd.
+            # A relative XDG_DATA_HOME is invalid; never rm -rf under the cwd.
             _wvc_data="${XDG_DATA_HOME:-$HOME/.local/share}"
             case "$_wvc_data" in /*) ;; *) _wvc_data="$HOME/.local/share" ;; esac
             _wvc_data="$_wvc_data/$_wvc_bid"
@@ -1504,13 +1480,12 @@ _clear_webview_caches() {
             ;;
         *) return 0 ;;
     esac
-    # Drop the version stamp first so the app retries the clear. `if`, not `&&`, under set -e.
+    # Drop the version stamp first so the app retries the clear.
     if [ -n "$_wvc_root" ]; then
         rm -f "$_wvc_root/.webview-cache-cleared" 2>/dev/null || true
     fi
     _wvc_cleared=false
     for _wvc_p in "${_wvc_paths[@]}"; do
-        # -L too: a dangling symlink still occupies the path.
         [ -e "$_wvc_p" ] || [ -L "$_wvc_p" ] || continue
         rm -rf "$_wvc_p" 2>/dev/null && _wvc_cleared=true || true
     done
@@ -1519,9 +1494,8 @@ _clear_webview_caches() {
     fi
     return 0
 }
-# Not called here: a typo'd STUDIO_HOME override must be validated before clearing.
+# Not called here: a typo'd STUDIO_HOME override must be validated first.
 
-# ── Detect Colab ──
 IS_COLAB=false
 keynames=$'\n'$(printenv | cut -d= -f1)
 if [[ "$keynames" == *$'\nCOLAB_'* ]]; then
@@ -1553,7 +1527,6 @@ case "$_studio_override" in
     "~/"*) _studio_override="$HOME/${_studio_override#'~/'}" ;;
 esac
 if [ -n "$_studio_override" ]; then
-    # A typo in the override must fail fast instead of creating an empty dir. Mirrors setup.ps1.
     if [ ! -d "$_studio_override" ]; then
         echo "ERROR: $_studio_override_var=$_studio_override does not exist." >&2
         echo "       Run install.sh to create the install root before 'unsloth studio update'." >&2
@@ -1582,7 +1555,7 @@ fi
 # Same uv cache install.sh chose: `unsloth studio update` runs this script alone, and a
 # second cache would copy every wheel across filesystems. Reads the LIVE marker; never writes.
 _uv_no_cache_requested() {
-    # --no-cache outranks --cache-dir. Same spelling as install.sh's _uv_no_cache_requested.
+    # Same spelling as install.sh's _uv_no_cache_requested.
     case "$(printf '%s' "${UV_NO_CACHE:-}" | tr '[:upper:]' '[:lower:]')" in
         1|y|yes|t|true|on) return 0 ;;
     esac
@@ -1607,7 +1580,7 @@ _uv_is_bucket_name() {
 }
 
 _uv_cache_probe_writable() {
-    # mktemp (O_EXCL), not $$: a predictable name can be pre-created as a symlink.
+    # mktemp, not $$: a predictable name can be pre-created as a symlink.
     _uv_cache_probe=""
     if ! mkdir -p "$1" 2>/dev/null \
        || ! _uv_cache_probe=$(mktemp "$1/.unsloth-write-probe.XXXXXX" 2>/dev/null); then
@@ -1615,7 +1588,7 @@ _uv_cache_probe_writable() {
         unset _uv_cache_probe
         return 1
     fi
-    # An ACL may allow create but deny unlink; retry, then trust whether the file is gone.
+    # An ACL may allow create but deny unlink.
     _uv_cache_tries=0
     while :; do
         rm -f "$_uv_cache_probe" 2>/dev/null || true
@@ -1631,8 +1604,7 @@ _uv_cache_probe_writable() {
     return 0
 }
 
-_uv_cache_folds_case() {  # <dir>
-    # Measured, not assumed: a Mac can mount APFS (folds) or ext4.
+_uv_cache_folds_case() {
     _uvf_probe="$1/.unsloth-case-probe.$$-A"
     mkdir "$_uvf_probe" 2>/dev/null || { unset _uvf_probe; return 1; }
     if [ -d "$1/.unsloth-case-probe.$$-a" ]; then
@@ -1645,7 +1617,7 @@ _uv_cache_folds_case() {  # <dir>
     return 1
 }
 
-_uv_store_key() {  # <entry name> <folds:1|0>  -> the name uv opens it as, or nonzero
+_uv_store_key() {
     if _uv_is_bucket_name "$1"; then
         printf '%s' "$1"
         return 0
@@ -1663,7 +1635,6 @@ _uv_store_key() {  # <entry name> <folds:1|0>  -> the name uv opens it as, or no
 }
 
 _uv_cache_usable() {
-    # Only uv's stores: a 0555 archive-* or interpreter-v4 aborts uv.
     _uv_cache_probe_writable "$1" || return 1
     _uv_cache_folds_case "$1" && _uvu_fold=1 || _uvu_fold=0
     for _uvu_bucket in "$1"/*; do
@@ -1675,7 +1646,6 @@ _uv_cache_usable() {
             *) continue ;;
         esac
         if [ ! -d "$_uvu_bucket" ]; then
-            # A file or symlink at a store path makes uv's mkdir fail.
             if [ -e "$_uvu_bucket" ] || [ -L "$_uvu_bucket" ]; then
                 unset _uvu_bucket
                 return 1
@@ -1686,15 +1656,13 @@ _uv_cache_usable() {
             unset _uvu_bucket _uvu_name _uvu_fold _uvu_ctl
             return 1
         fi
-        # sdists-* .git is the one measured to abort when read-only. Index stores are probed one level
-        # deep: uv rewrites that metadata on every resolve (0.12.1 and 0.10.7).
+        # uv rewrites index-store metadata on every resolve, so probe one level deep.
         case "$_uvu_name" in
             simple-* | wheels-*)
                 for _uvu_shard in "$_uvu_bucket"/* "$_uvu_bucket"/index/*; do
-                    # index/<hash> is used with --index-url (torch wheels) and must be writable too.
                     [ "${_uvu_shard#"$_uvu_bucket"/index/}" != "*" ] || continue
                     if [ ! -d "$_uvu_shard" ]; then
-                        # A file or dangling symlink at a shard also aborts uv; a `*/` glob would skip it.
+                        # A file or dangling symlink at a shard aborts uv; a `*/` glob would skip it.
                         { [ -e "$_uvu_shard" ] || [ -L "$_uvu_shard" ]; } || continue
                         unset _uvu_bucket _uvu_name _uvu_fold _uvu_ctl _uvu_shard
                         return 1
@@ -1718,15 +1686,13 @@ _uv_cache_usable() {
     return 0
 }
 
-_uv_control_files_writable() {  # <dir> <name>...
-    # Only names uv needs writable (root .lock, sdists-v9/.git); rejecting more loses the warm cache.
-    # Re-measure on a pin bump.
+_uv_control_files_writable() {
+    # Only names uv needs writable; rejecting more loses the warm cache. Re-measure on pin bump.
     _uvc_dir=$1
     shift
     for _uvc_name in "$@"; do
         _uvc_path="$_uvc_dir/$_uvc_name"
         { [ -e "$_uvc_path" ] || [ -L "$_uvc_path" ]; } || continue
-        # A .lock directory also breaks uv; -f alone missed it.
         if [ ! -f "$_uvc_path" ] || [ ! -r "$_uvc_path" ] || [ ! -w "$_uvc_path" ]; then
             unset _uvc_dir _uvc_name _uvc_path
             return 1
@@ -1737,25 +1703,22 @@ _uv_control_files_writable() {  # <dir> <name>...
 }
 
 _uv_cache_warm() {
-    # Package bytes, not metadata. Mirrors install.sh and unsloth_cli's _uv_cache_has_packages.
+    # Mirrors install.sh and unsloth_cli's _uv_cache_has_packages.
     [ -n "${1:-}" ] && [ -d "$1" ] && [ -r "$1" ] || return 1
-    # On a case-folding filesystem Archive-V0 is archive-v0, and a glob does not fold.
     _uv_cache_folds_case "$1" && _uvw_fold=1 || _uvw_fold=0
     for _uvw_bucket in "$1"/*; do
         [ -d "$_uvw_bucket" ] || continue
-        # Stricter than the probe, as install.sh: archive-v0.backup is not reusable.
         _uvw_base=$(_uv_store_key "${_uvw_bucket##*/}" "$_uvw_fold") || continue
         case "${_uvw_base%-v*}" in
             archive|builds|built-wheels|wheels|sdists) ;;
             *) continue ;;
         esac
         [ -r "$_uvw_bucket" ] && [ -x "$_uvw_bucket" ] || continue
-        # -print -quit, not `| head`: under pipefail SIGPIPE on a large bucket reads as cold.
+        # Not `| head`: under pipefail, SIGPIPE on a large bucket reads as cold.
         _uvw_hit=$(find -L "$_uvw_bucket" -type f \
             ! -name CACHEDIR.TAG ! -name .git ! -name .gitignore \
             ! -name '*.lock' ! -name '*.msgpack' ! -name '*.http' ! -name '*.rev' \
             -print -quit 2>/dev/null) || true
-        # find exits nonzero after an unreadable leaf even after printing the hit.
         if [ -n "$_uvw_hit" ]; then
             unset _uvw_bucket _uvw_hit _uvw_base _uvw_fold
             return 0
@@ -1766,7 +1729,6 @@ _uv_cache_warm() {
 }
 
 _recorded_uv_cache() {
-    # One absolute path plus newline; tolerates a BOM and CR. The sentinel preserves trailing newlines.
     _ruc_raw=$(cat "$STUDIO_HOME/cache/uv-cache-dir" 2>/dev/null && printf x) || return 1
     _ruc_raw=${_ruc_raw%x}
     _ruc_raw=${_ruc_raw%"$_UV_MARKER_LF"}
@@ -1787,7 +1749,6 @@ _UV_MARKER_CR=$(printf '\r')
 _UV_MARKER_LF=$(printf '\n.')
 _UV_MARKER_LF=${_UV_MARKER_LF%.}
 
-# Tiers: caller value, --no-cache, then the recorded marker or the Studio cache.
 _uv_caller_value=false
 # All-whitespace is not a caller's choice; must agree with install.sh's test.
 case "${UV_CACHE_DIR-}" in
@@ -1796,14 +1757,13 @@ esac
 if [ "$_uv_caller_value" = true ]; then
     :
 elif _uv_no_cache_requested; then
-    # Unset, not left alone: uv parses an exported EMPTY value as `--cache-dir ''` and fails.
+    # Unset: uv parses an exported empty value as `--cache-dir ''` and fails.
     unset UV_CACHE_DIR
 else
     _uv_recorded=$(_recorded_uv_cache && printf x) || _uv_recorded=""
     _uv_recorded=${_uv_recorded%x}
     if [ -n "$_uv_recorded" ] && _uv_cache_warm "$_uv_recorded" \
        && _uv_cache_usable "$_uv_recorded"; then
-        # Only while it holds packages and is writable: uv aborts on a read-only cache.
         UV_CACHE_DIR="$_uv_recorded"
         export UV_CACHE_DIR
     else
@@ -1842,32 +1802,29 @@ _STUDIO_HOME_IS_CUSTOM=false
 if [ "$_studio_home_canon" != "$_LEGACY_STUDIO_HOME" ]; then
     _STUDIO_HOME_IS_CUSTOM=true
 fi
-# Runtimes sit beside studio/ under UNSLOTH_HOME; captured before section 7 reassigns it.
-# Stripped before anything else, like _studio_override above: " " counts as unset.
+# Stripped before anything else: " " counts as unset. Captured before section 7 reassigns it.
 _MASTER_ROOT=$(printf '%s' "${UNSLOTH_HOME:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
 if [ -n "$_MASTER_ROOT" ]; then
     case "$_MASTER_ROOT" in
         "~") _MASTER_ROOT="$HOME" ;;
         "~/"*) _MASTER_ROOT="$HOME/${_MASTER_ROOT#'~/'}" ;;
     esac
-    # Absolutised against the caller's cwd: node and llama.cpp are chosen from different cwds.
+    # Absolutised now: node and llama.cpp are chosen from different cwds.
     case "$_MASTER_ROOT" in
         /*) ;;
         *) _MASTER_ROOT="$PWD/$_MASTER_ROOT" ;;
     esac
     if [ -d "$_MASTER_ROOT" ]; then
-        # Keep the expanded value when it cannot be canonicalised, as the Python resolver does.
         _master_root_canon=$(CDPATH= cd -P -- "$_MASTER_ROOT" 2>/dev/null && pwd -P) || _master_root_canon=""
         [ -z "$_master_root_canon" ] || _MASTER_ROOT="$_master_root_canon"
         unset _master_root_canon
     fi
 fi
 
-# "false" licenses installers to replace/rm unmarked runtime trees, so track it separately.
+# "false" lets installers replace or rm unmarked runtime trees.
 _RUNTIME_ROOT_IS_CUSTOM="$_STUDIO_HOME_IS_CUSTOM"
-# Keyed on where runtimes land; staging excluded because STAGE_ROOT takes precedence.
 if [ -z "${STAGE_ROOT:-}" ] && [ -n "$_MASTER_ROOT" ]; then
-    # Canonicalised like _MASTER_ROOT, or a symlinked $HOME reads as custom.
+    # Canonicalised, or a symlinked $HOME reads as custom.
     _rrc_legacy="$HOME/.unsloth"
     if [ -d "$_rrc_legacy" ]; then
         _rrc_canon=$(CDPATH= cd -P -- "$_rrc_legacy" 2>/dev/null && pwd -P) || _rrc_canon=""
@@ -1881,22 +1838,21 @@ if [ -z "${STAGE_ROOT:-}" ] && [ -n "$_MASTER_ROOT" ]; then
     fi
     unset _rrc_legacy
 fi
-# Directory-local evidence Unsloth created "$1": only prebuilt-installer metadata counts,
-# since this runs right before an rm -rf.
+# Directory-local evidence only: prebuilt-installer metadata, since an rm -rf follows.
 _studio_owned_adoptable() {
     [ -f "$1/UNSLOTH_PREBUILT_INFO.json" ] && return 0
     [ -f "$1/UNSLOTH_NODE_PREBUILT_INFO.json" ] && return 0
     [ -f "$1/UNSLOTH_WHISPER_PREBUILT_INFO.json" ] && return 0
     return 1
 }
-# Marker probes need search (+x), not read (+r): in an unsearchable dir every probe reports absent, so our install looks foreign.
+# Marker probes need +x: in an unsearchable dir our install looks foreign.
 _studio_dir_unsearchable() {
     [ -d "$1" ] || return 1
     ( cd -- "$1" ) 2>/dev/null && return 1
     return 0
 }
 
-# Also needs +r for callers that list or replace the tree: mode 111 is searchable but still fails install_llama_prebuilt.py.
+# Mode 111 is searchable but still fails install_llama_prebuilt.py.
 _studio_dir_unreadable() {
     [ -d "$1" ] || return 1
     _studio_dir_unsearchable "$1" && return 0
@@ -1904,7 +1860,7 @@ _studio_dir_unreadable() {
     return 0
 }
 
-# Mirrors Exit-PathAccessDenied in setup.ps1. owner-unverified: do not claim or advise deleting.
+# Mirrors setup.ps1. owner-unverified: do not claim or advise deleting.
 _path_access_denied() {
     _pad_dir="$1"
     _pad_label="$2"
@@ -1926,7 +1882,7 @@ _path_access_denied() {
     setup_fail 1 "Permission denied reading the existing $_pad_label at $_pad_dir. Delete or rename that folder (Unsloth reinstalls it) or restore access, then re-run setup. Reinstalling the app does not reset it."
 }
 
-# POSIX follows a final symlink when the path ends in /, so "link/" is never -L. Strip it, but never past the root.
+# "link/" is never -L, so strip the slash.
 _studio_rstrip_slash() {
     _srs_path="$1"
     while [ "$_srs_path" != "/" ] && [ "${_srs_path%/}" != "$_srs_path" ]; do
@@ -1935,12 +1891,10 @@ _studio_rstrip_slash() {
     printf '%s' "$_srs_path"
 }
 
-# An unsearchable ancestor makes a real path read as missing; report the deepest stat-able one.
 _report_denied_ancestor() {
     _rda_probe="$(_studio_rstrip_slash "$1")"
     _rda_hops=0
     while [ ! -e "$_rda_probe" ] && [ "$_rda_probe" != "/" ] && [ "$_rda_probe" != "." ]; do
-        # The hop cap breaks symlink cycles.
         if [ -L "$_rda_probe" ] && [ "$_rda_hops" -lt 40 ]; then
             _rda_hops=$((_rda_hops + 1))
             _rda_target="$(readlink -- "$_rda_probe")" || break
@@ -1985,7 +1939,7 @@ _assert_studio_owned_or_absent() {
             : > "$_aso_dir/$_STUDIO_OWNED_MARKER" 2>/dev/null || true
             return 0
         fi
-        # An unsearchable tree hides its own marker: report permissions, not ownership.
+        # An unsearchable tree hides its marker: report permissions, not ownership.
         if _studio_dir_unsearchable "$_aso_dir"; then
             _path_access_denied "$_aso_dir" "$_aso_label" owner-unverified
         fi
@@ -1997,14 +1951,12 @@ _assert_studio_owned_or_absent() {
 
 
 _packaged_frontend_available() {
-    # Mode 0 trusts the wheel's dist (extraction mtimes are meaningless), unless a pyproject.toml
-    # beside studio/ shows a source checkout (editable overlay).
+    # A pyproject.toml marks a source checkout; otherwise the wheel's dist is trusted in mode 0.
     [ "${STUDIO_LOCAL_INSTALL:-}" = "0" ] &&
         [ ! -f "$REPO_ROOT/pyproject.toml" ] &&
         [ -f "$SCRIPT_DIR/frontend/dist/index.html" ]
 }
 
-# ── oxc-validator runtime ──
 _install_oxc_runtime() {
 # Skip when the user opted out of Node (NODE_SOURCE=skip): there is no suitable
 # Node, so do not run npm install against an unsuitable/absent system Node.
@@ -2019,8 +1971,6 @@ elif [ -d "$_OXC_DIR" ] && [ "${NODE_SOURCE:-}" != skip ] && command -v npm &>/d
     rm -f "$_OXC_DIR/node_modules/.unsloth-install-stamp.json" 2>/dev/null || :
     _OXC_INSTALL_LOG=$(mktemp)
     _CAPTURE_LOG="$_OXC_INSTALL_LOG"
-    # `|| _oxc_install_rc=$?` keeps this off `set -e`'s exit path so the hint branch
-    # below is reachable; it also captures the exact exit code.
     _oxc_install_rc=0
     _NPM_INSTALL=install
     [ -f package-lock.json ] && _NPM_INSTALL=ci
@@ -2038,15 +1988,13 @@ elif [ -d "$_OXC_DIR" ] && [ "${NODE_SOURCE:-}" != skip ] && command -v npm &>/d
     [ "$_NPM_INSTALL" != ci ] || node "$_OXC_DIR/install-stamp.mjs" write >/dev/null 2>&1 || :
     cd "$SCRIPT_DIR"
 elif [ -d "$_OXC_DIR" ] && [ "${NODE_SOURCE:-}" != skip ]; then
-    # No npm on PATH: skip rather than abort; the backend Node resolver degrades
-    # the validator gracefully. Mirrors setup.ps1's elseif on this block.
+    # Skip, don't abort: the backend degrades the validator gracefully. Mirrors setup.ps1.
     substep "OXC validator runtime skipped (no npm found); code validation degrades until Node is available" "$C_WARN"
 fi
 }
 
 if [ "$_LLAMA_ONLY" != "1" ]; then
-# ── Detect whether frontend needs building ──
-# Tauri owns its bundle; PyPI installs use the wheel's dist; only source installs rebuild by mtime.
+# Detect whether frontend needs building; only source installs rebuild by mtime.
 if [ "${SKIP_STUDIO_FRONTEND:-0}" = "1" ]; then
     _NEED_FRONTEND_BUILD=false
     step "frontend" "bundled (Tauri)"
@@ -2065,11 +2013,10 @@ if [ -d "$SCRIPT_DIR/frontend/dist" ]; then
     fi
     [ -z "$_changed" ] && _NEED_FRONTEND_BUILD=false
 fi
-# An earlier build that never finished (killed, failed) left its mark: redo it.
 [ ! -e "$_FRONTEND_BUILD_MARK" ] || _NEED_FRONTEND_BUILD=true
 fi  # end packaged/Tauri guard
 
-# OXC validator runtime needs node/npm whenever its dir exists, regardless of dist staleness.
+# OXC validator needs node/npm whenever its dir exists, even if dist is current.
 _OXC_DIR="$SCRIPT_DIR/backend/core/data_recipe/oxc-validator"
 if [ "$_NEED_FRONTEND_BUILD" = false ] && [ ! -d "$_OXC_DIR" ]; then
     step "frontend" "up to date"
@@ -2083,7 +2030,6 @@ decide_node_source() {
     _dns_node="${1#v}"
     _dns_npm="$2"
     _dns_skip="$3"
-    # A managed Node inherited on PATH still needs the pin check on every setup.
     if [ "${4:-0}" = 1 ] && [ "$_dns_skip" != 1 ]; then
         echo bundled
         return 0
@@ -2126,7 +2072,6 @@ else
 fi
 NODE_DIR="$_NODE_PARENT/node"
 
-# Bound system node/npm probes so a broken binary on PATH cannot stall setup.
 _probe_system_node_tool() {
     _PROBED_VER=""
     command -v "$1" >/dev/null 2>&1 || return 0
@@ -2147,7 +2092,7 @@ if [ -n "$_SYS_NODE_VER" ]; then
     _probe_system_node_tool npm
     _SYS_NPM_VER="$_PROBED_VER"
 fi
-# Only installer metadata marks a PATH Node managed (wherever NODE_DIR is); a bare path match may be a user's link.
+# Only installer metadata marks a PATH Node managed; a path match may be a user's link.
 _NODE_ON_PATH_IS_MANAGED=0
 _node_on_path="$(command -v node || true)"
 if [ -n "$_node_on_path" ]; then
@@ -2163,12 +2108,10 @@ if [ "$NODE_SOURCE" = system ]; then
     step "node" "$_SYS_NODE_VER | npm $_SYS_NPM_VER (system)"
 elif [ "$NODE_SOURCE" = bundled ]; then
     mkdir -p "$_NODE_PARENT"
-    # install_node_prebuilt.py uses os.replace(); never displace a user-owned node dir.
     if [ "$_RUNTIME_ROOT_IS_CUSTOM" = true ]; then
         _assert_studio_owned_or_absent "$NODE_DIR" "Node install" "$_RUNTIME_ROOT_IS_CUSTOM"
     fi
     substep "installing isolated Node (system Node/npm left untouched)..."
-    # Runs before venv activation, so bare `python` may be absent.
     if [ -x "$VENV_DIR/bin/python" ]; then
         _NODE_PY="$VENV_DIR/bin/python"
     elif command -v python3 >/dev/null 2>&1; then
@@ -2227,21 +2170,19 @@ fi
 verbose_substep "node source: $NODE_SOURCE (sys node=${_SYS_NODE_VER:-none} npm=${_SYS_NPM_VER:-none}) dir=$NODE_DIR"
 
 if [ "$_FRONTEND_SKIP" = true ]; then
-    : # no suitable Node (skip source): message already shown above; nothing to build
+    :
 elif [ "$_NEED_FRONTEND_BUILD" = false ]; then
     step "frontend" "up to date"
     verbose_substep "frontend dist is newer than source inputs"
 else
 
-# ── Install bun (optional, faster package installs) ──
-# Install bun only into the isolated Node prefix; never globally on a system Node.
 if command -v bun &>/dev/null; then
     substep "bun already installed ($(bun --version))"
 elif [ -f "$SCRIPT_DIR/frontend/package-lock.json" ]; then
     verbose_substep "skipping global bun install (package-lock.json installs with npm ci)"
 elif [ "$NODE_SOURCE" = bundled ]; then
     substep "installing bun..."
-    # --allow-scripts=bun: npm >=11.16 gates install scripts and bun's postinstall fetches its binary.
+    # npm >=11.16 gates install scripts, and bun's postinstall fetches its binary.
     if run_maybe_quiet npm install -g bun --allow-scripts=bun "${_NPM_REGISTRY_ARGS[@]+"${_NPM_REGISTRY_ARGS[@]}"}" && command -v bun &>/dev/null; then
         substep "bun installed ($(bun --version))"
     else
@@ -2251,7 +2192,6 @@ else
     verbose_substep "skipping global bun install on system Node (npm will be used)"
 fi
 
-# ── Build frontend ──
 substep "building frontend..."
 _build_frontend() {
 _frontend_build_begin
@@ -2280,7 +2220,6 @@ _try_bun_install() {
     _log=$(mktemp)
     bun install --frozen-lockfile "${_NPM_REGISTRY_ARGS[@]+"${_NPM_REGISTRY_ARGS[@]}"}" >"$_log" 2>&1 || _exit_code=$?
 
-    # bun may create .exe shims on Windows (Git Bash / MSYS2)
     if [ "$_exit_code" -eq 0 ] \
         && { [ -x node_modules/.bin/tsc ] || [ -f node_modules/.bin/tsc.exe ] || [ -f node_modules/.bin/tsc.bunx ]; } \
         && { [ -x node_modules/.bin/vite ] || [ -f node_modules/.bin/vite.exe ] || [ -f node_modules/.bin/vite.bunx ]; }; then
@@ -2318,7 +2257,6 @@ if [ ! -f package-lock.json ] && [ -f bun.lock ] && command -v bun &>/dev/null; 
     fi
 fi
 if [ "$_bun_install_ok" = false ]; then
-    # `|| rc=$?` keeps this off set -e's exit path so the hint branch is reachable.
     _npm_install_rc=0
     run_quiet_no_exit "npm $_NPM_INSTALL" npm "$_NPM_INSTALL" --no-fund --no-audit --loglevel=error "${_NPM_REGISTRY_ARGS[@]+"${_NPM_REGISTRY_ARGS[@]}"}" || _npm_install_rc=$?
     if [ "$_npm_install_rc" -ne 0 ] && _npm_mirror_retry "npm $_NPM_INSTALL"; then
@@ -2336,7 +2274,7 @@ run_quiet "npm run build" npm run build
 
 _restore_gitignores
 trap - EXIT
-# The background job keeps the mark until the OXC install it runs next is done too.
+# The background job keeps the mark until its OXC install is done too.
 [ -n "${_FRONTEND_IN_JOB:-}" ] || rm -f "$_FRONTEND_BUILD_MARK"
 
 _MAX_CSS=$(find "$SCRIPT_DIR/frontend/dist/assets" -name '*.css' -exec wc -c {} + 2>/dev/null | sort -n | tail -1 | awk '{print $1}')
@@ -2358,18 +2296,15 @@ else
     _build_frontend
 fi
 
-fi  # end _FRONTEND_SKIP guard (Node available: system or isolated)
+fi
 
-fi  # end frontend build check
+fi
 
-# A background build runs this itself: it shares the npm mirror the build may have switched to.
 if [ -z "$_FRONTEND_BG_PID" ]; then
     _install_oxc_runtime
     _remove_agent_instruction_files "$SCRIPT_DIR/frontend/node_modules"
     _remove_agent_instruction_files "$_OXC_DIR/node_modules"
 fi
-
-# ── Python venv + deps ──
 
 [ -d "$REPO_ROOT/.venv" ] && rm -rf "$REPO_ROOT/.venv"
 [ -d "$REPO_ROOT/.venv_overlay" ] && rm -rf "$REPO_ROOT/.venv_overlay"
@@ -2381,7 +2316,6 @@ fi
 _COLAB_NO_VENV=false
 if [ ! -x "$VENV_DIR/bin/python" ]; then
     if [ "$IS_COLAB" = true ]; then
-        # Colab: strip version constraints so pip keeps pre-installed packages.
         substep "Colab detected, installing Unsloth backend dependencies..."
         _COLAB_REQS_TMP="$(mktemp)"
         sed 's/[><=!~;].*//' "$SCRIPT_DIR/backend/requirements/studio.txt" \
@@ -2412,7 +2346,7 @@ elif [ -n "$STAGE_ROOT" ]; then
 else
     source "$VENV_DIR/bin/activate"
 fi
-# A PYTHONPATH torch would answer the probes below instead of the venv's (#11980); Colab has no venv.
+# A PYTHONPATH torch would answer the probes instead of the venv's (#11980); Colab has no venv.
 [ "$_COLAB_NO_VENV" = true ] || unset PYTHONPATH
 
 install_python_stack() {
@@ -2420,8 +2354,6 @@ install_python_stack() {
     python "$SCRIPT_DIR/install_python_stack.py"
 }
 
-# UNSLOTH_HNSW_PREFETCH=1 only: by default the backend fetches the pair when a knowledge base needs
-# it. A skipped (current) Python stack leaves it unchecked; --check-only is offline.
 _hnsw_backfill() {
     case "${UNSLOTH_HNSW_PREFETCH:-0}" in 1|true|yes|on) ;; *) return 0 ;; esac
     case "${RAG_VEC_ANN_AUTO_INSTALL:-1}" in 0|false|no|off) return 0 ;; esac
@@ -2437,7 +2369,7 @@ _hnsw_backfill() {
     step "HNSW search" "${_status:-failed}" "$([ "$_status" = ready ] || printf '%s' "$C_WARN")"
 }
 
-# Phases a release adds below would be skipped by the update installing it; exec keeps the CLI's PID.
+# Rerun so phases added by the update are not skipped; exec keeps the CLI's PID.
 _setup_rerun_if_replaced() {
     if [ "${UNSLOTH_SETUP_RERUN:-}" = 1 ] || [ -z "$_SETUP_SELF_SUM" ]; then
         return 0
@@ -2448,13 +2380,13 @@ _setup_rerun_if_replaced() {
     if [ -z "$_now" ] || { [ "$_now" = "$_SETUP_SELF_SUM" ] && [ "$_now_pins" = "$_SETUP_NODE_PINS_SUM" ]; }; then
         return 0
     fi
-    # exec keeps this PID, so the watcher would not stop a build the new script then repeats.
+    # exec keeps this PID, so the watcher would not stop a build the new script repeats.
     _frontend_bg_join
     step "setup" "the update changed setup or its Node pin; finishing with the new version"
     export UNSLOTH_SETUP_RERUN=1
     unset UNSLOTH_STUDIO_FULL_DEPS
     cd "$_SETUP_START_PWD" 2>/dev/null || :
-    # execfail alone is not enough: under set -e a failed exec still ends the shell.
+    # Under set -e a failed exec still ends the shell, even with execfail.
     shopt -s execfail
     set +e
     exec "${BASH:-bash}" "$_SETUP_SELF" ${_SETUP_ARGV[@]+"${_SETUP_ARGV[@]}"}
@@ -2465,9 +2397,6 @@ _setup_rerun_if_replaced() {
     substep "could not start the updated setup script; continuing with this one" "$C_WARN"
 }
 
-# ── HTTP GET to stdout (supports curl and wget) ──
-# install.sh takes either transport everywhere, so a wget-only box installs fine
-# and then stalled here, where curl was the only way to fetch anything.
 _setup_http_get() {
     if command -v curl >/dev/null 2>&1; then
         curl -LsSf "$1"
@@ -2478,7 +2407,7 @@ _setup_http_get() {
     fi
 }
 
-# wget --timeout is per operation with 20 retries; --tries=1 plus outer timeout gives 5s.
+# wget --timeout is per operation with 20 retries, hence --tries=1 and an outer timeout.
 _setup_http_get_timed() {
     if command -v curl >/dev/null 2>&1; then
         curl -fsSL --max-time 5 "$1"
@@ -2502,10 +2431,9 @@ _setup_http_get_timed() {
 # Only the four mainstream targets are pinned; the rest fall through to the existing path
 # rather than risk a binary for the wrong triple.
 _SETUP_UV_PINNED_VERSION="0.13.5"
-# sha256 of astral's versioned install.sh for that release; the fallback below runs only those exact bytes.
+# sha256 of astral's versioned install.sh, checked by the fallback.
 _SETUP_UV_INSTALLER_SH_SHA256="1c6e7f025499664633ac2dce43a210800510e9ef0625c52e034a8afdf8bf177a"
 
-# Mirrors _uv_glibc_minor in install.sh: astral uses musl-static below its glibc floor.
 _setup_uv_glibc_minor() {
     _sugm_line=$( (ldd --version 2>/dev/null || true) | head -1 )
     case "$_sugm_line" in *[Mm]usl*) return 1 ;; esac
@@ -2541,7 +2469,7 @@ _setup_uv_pinned_asset() {
             esac
             ;;
         Darwin)
-            # Rosetta 2 reports x86_64 from a translated shell; astral reads the same sysctl.
+            # Rosetta 2 reports x86_64 from a translated shell.
             if [ "$_supa_arch" = "x86_64" ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = "1" ]; then
                 _supa_arch=arm64
             fi
@@ -2572,7 +2500,6 @@ _setup_uv_pinned_wheel() {
     esac
 }
 
-# GNU tar cannot read a wheel and minimal images lack unzip.
 _setup_uv_unzip() {
     if command -v unzip >/dev/null 2>&1 && unzip -qo "$1" -d "$2" >/dev/null 2>&1; then return 0; fi
     case "$(tar --version 2>/dev/null)" in
@@ -2590,7 +2517,6 @@ _setup_uv_sha256() {
     fi
 }
 
-# Cleanup on interrupt: no other trap is active here.
 _setup_uv_cleanup_temporaries() {
     [ -n "${_SIUP_WORK:-}" ] && rm -rf "$_SIUP_WORK" 2>/dev/null || true
     [ -n "${_SIUP_STAGE:-}" ] && rm -f "$_SIUP_STAGE" 2>/dev/null || true
@@ -2618,7 +2544,6 @@ _setup_install_uv_pinned() {
     [ -n "$(_setup_uv_sha256 /dev/null)" ] || return 1
     [ -n "${HOME:-}" ] || return 1
 
-    # astral's full destination priority, including XDG_DATA_HOME.
     _siup_dest="${_SETUP_UV_PRIVATE_DIR:-${UV_INSTALL_DIR:-${UV_UNMANAGED_INSTALL:-${XDG_BIN_HOME:-}}}}"
     if [ -z "$_siup_dest" ] && [ -n "${XDG_DATA_HOME:-}" ]; then _siup_dest="$XDG_DATA_HOME/../bin"; fi
     [ -n "$_siup_dest" ] || _siup_dest="$HOME/.local/bin"
@@ -2667,7 +2592,6 @@ https://github.com/astral-sh/uv/releases/download/$_SETUP_UV_PINNED_VERSION"
             if [ -d "$_siup_dest/$_siup_exe" ]; then _siup_ready=0; break; fi
             _siup_src=$(find "$_siup_work" -type f -name "$_siup_exe" 2>/dev/null | head -1)
             if [ -z "$_siup_src" ]; then _siup_ready=0; break; fi
-            # Per-process staging name so racing installers cannot publish each other's file.
             _siup_stage=$(mktemp "$_siup_dest/.$_siup_exe.XXXXXX" 2>/dev/null) || { _siup_ready=0; break; }
             if [ "$_siup_exe" = "uv" ]; then _SIUP_STAGE="$_siup_stage"; else _SIUP_STAGE2="$_siup_stage"; fi
             if ! cp -f "$_siup_src" "$_siup_stage" 2>/dev/null; then _siup_ready=0; break; fi
@@ -2699,8 +2623,7 @@ https://github.com/astral-sh/uv/releases/download/$_SETUP_UV_PINNED_VERSION"
     return "$_siup_rc"
 }
 
-# Unpinned hosts: astral's versioned installer, run only if it is the exact pinned script (a host with no sha256 tool
-# runs it as before). Non-zero when it is not run or fails.
+# Runs astral's installer only on a sha256 match, or unchecked if no sha256 tool exists.
 _setup_uv_fallback_run() {
     _suf_tmp=$(mktemp) || return 1
     if ! _setup_http_get "https://astral.sh/uv/$_SETUP_UV_PINNED_VERSION/install.sh" > "$_suf_tmp"; then
@@ -2744,8 +2667,7 @@ _setup_path_has_dir() {
     return "$_sphd_found"
 }
 
-# Repoint a persisted prepend inside conda (#5871). Exact whole-line match only; content is
-# copied back into the original file so a symlinked rc keeps its link, mode and owner.
+# Repoint a persisted prepend inside conda (#5871); write in place to keep the rc's link, mode and owner.
 _unsloth_repoint_rc_line() {
     [ -f "$1" ] || return 1
     # Only lines under our `# Added by Unsloth` marker; never demote a user's own export.
@@ -2754,7 +2676,7 @@ _unsloth_repoint_rc_line() {
         { prev = $0 }
         END { exit(found ? 0 : 1) }
     ' "$1" 2>/dev/null || return 1
-    # Staged and renamed onto the resolved path; `readlink -f` is GNU-only, hence the walk.
+    # `readlink -f` is GNU-only, hence the walk.
     _urrl_real="$1"
     _urrl_hops=0
     while [ -L "$_urrl_real" ] && [ "$_urrl_hops" -lt 40 ]; do
@@ -2792,8 +2714,7 @@ _setup_persist_uv_path() {
     [ -n "${HOME:-}" ] || return 0
     [ -z "${UV_NO_MODIFY_PATH:-}" ] || return 0
     [ -z "${UV_UNMANAGED_INSTALL:-}" ] || return 0
-    # Compare against the login PATH entry by entry (globs in case patterns). Repoint before
-    # the early return; _setup_repoint_only makes the rest a no-op.
+    # Repoint before the early return; _setup_repoint_only makes the rest a no-op.
     _setup_repoint_only=false
     if _setup_path_has_dir "${_SETUP_LOGIN_PATH:-$PATH}" "$_supp_dir"; then
         _unsloth_conda_env_active || return 0
@@ -2804,18 +2725,15 @@ _setup_persist_uv_path() {
     if mkdir -p "$_supp_fish_dir" 2>/dev/null; then
         _supp_fish="$_supp_fish_dir/unsloth.fish"
         _supp_quoted=$(printf '%s' "$_supp_dir" | sed "s/\\\\/\\\\\\\\/g; s/'/\\\\'/g")
-        # fish_add_path prepends; the conda arm appends. -a -P makes it a PATH append, -m moves an
-        # existing universal entry. https://fishshell.com/docs/current/cmds/fish_add_path.html
+        # fish_add_path prepends; -a -P makes it a PATH append and -m moves an existing entry: https://fishshell.com/docs/current/cmds/fish_add_path.html
         _supp_fish_line="fish_add_path '$_supp_quoted'"
         if _unsloth_conda_env_active; then
             _supp_fish_line="fish_add_path -a -P -m '$_supp_quoted'"
-            # Earlier spellings all prepend, so they are repointed rather than accepted.
             for _supp_stale in "fish_add_path '$_supp_quoted'" "fish_add_path -a '$_supp_quoted'" \
                                "fish_add_path -a -P '$_supp_quoted'"; do
                 _unsloth_repoint_rc_line "$_supp_fish" "$_supp_stale" "$_supp_fish_line" || true
             done
         fi
-        # Exact line, any spelling counts as present, so no duplicate line is added.
         if [ "$_setup_repoint_only" != true ] && ! grep -v '^[[:space:]]*#' "$_supp_fish" 2>/dev/null \
             | grep -qxF -e "fish_add_path '$_supp_quoted'" -e "fish_add_path -a '$_supp_quoted'" \
                         -e "fish_add_path -a -P '$_supp_quoted'" \
@@ -2824,10 +2742,8 @@ _setup_persist_uv_path() {
             echo "$_supp_fish_line" >> "$_supp_fish"
         fi
     fi
-    # Must be active, whole and on a line that sets PATH (not PYTHONPATH or a comment).
     _supp_path_line='(^|[^[:alnum:]_])(PATH[[:space:]]*=|fish_add_path|pathmunge|path_helper)'
     _supp_grep=$(printf '%s' "$_supp_dir" | sed 's/[].[\\()*+?{}|^$\/]/\\&/g')
-    # Escaped: the line is double-quoted in the profile.
     _supp_literal=$(printf '%s' "$_supp_dir" | sed 's/[\\"$`]/\\&/g')
     # Inside conda, write an APPEND so conda's ordering survives (#5871).
     _supp_export_line="export PATH=\"$_supp_literal:\$PATH\""
@@ -2856,11 +2772,9 @@ _setup_persist_uv_path() {
         done
         return 0
     fi
-    # Every startup file astral's installer wired: ~/.profile, each existing bash file, zsh under ZDOTDIR.
     for _supp_profile in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.bash_profile" \
                          "$HOME/.bash_login" "${ZDOTDIR:-$HOME}/.zshrc" "${ZDOTDIR:-$HOME}/.zshenv"; do
         if [ "$_supp_profile" != "$HOME/.profile" ] && [ ! -f "$_supp_profile" ]; then continue; fi
-        # Repoint before the presence check: the check cannot see the $HOME-relative prepend.
         if _unsloth_conda_env_active; then
             _unsloth_repoint_rc_line "$_supp_profile" "$_supp_export_prepend" \
                 "$_supp_export_line" || true
@@ -2884,8 +2798,7 @@ _SETUP_UV_PROBE_MISS=""
 _SETUP_UV_LOOKED=""
 _SETUP_UV_DIR=""
 _SETUP_UV_TOO_OLD=""
-# install.sh's UV_MIN_VERSION, for its reason: below it uv's bundled roots still trust the
-# compromised emSign CAs.
+# install.sh's UV_MIN_VERSION: older uv roots still trust the compromised emSign CAs.
 _SETUP_UV_MIN_VERSION="0.13.4"
 _SETUP_UV_CAP_VERSION="0.14.0"
 _SETUP_UV_TOO_NEW=""
@@ -2954,14 +2867,12 @@ _setup_uv_version_at_least() {
 
 # Answers in _SETUP_UV_DIR: diagnostics would die with a command-substitution subshell.
 _setup_find_installed_uv() {
-    # Find a uv a previous run installed but this PATH lacks; it must run, not merely exist.
-    # Cleared on entry so a second search does not report the first one's misses.
     _SETUP_UV_PROBE_MISS=""
     _SETUP_UV_LOOKED=""
     _SETUP_UV_DIR=""
     _SETUP_UV_TOO_OLD=""
     _sfu_seen=""
-    # A file, not $(): a descendant holding the pipe open is the hang the ceiling prevents.
+    # A file, not $(): a descendant holding the pipe open would hang past the time limit.
     _sfu_ver_file=""
     if command -v mktemp >/dev/null 2>&1; then
         _sfu_ver_file=$(mktemp 2>/dev/null) || _sfu_ver_file=""
@@ -2969,7 +2880,6 @@ _setup_find_installed_uv() {
     for _sfu_dir in "${UV_INSTALL_DIR:-}" "${UV_UNMANAGED_INSTALL:-}" "${XDG_BIN_HOME:-}" \
         "${XDG_DATA_HOME:+$XDG_DATA_HOME/../bin}" "${HOME:+$HOME/.local/bin}" "${STUDIO_HOME:+$STUDIO_HOME/uv}"; do
         [ -n "$_sfu_dir" ] || continue
-        # Once per directory, so a hanging candidate costs the ceiling once.
         case "$_sfu_seen" in *"|$_sfu_dir|"*) continue ;; esac
         _sfu_seen="$_sfu_seen|$_sfu_dir|"
         _SETUP_UV_LOOKED="${_SETUP_UV_LOOKED:+$_SETUP_UV_LOOKED, }$_sfu_dir/uv"
@@ -3012,11 +2922,9 @@ _setup_find_installed_uv() {
 }
 
 USE_UV=false
-# A uv on PATH below the floor is passed over like an installed one, and kept only when the
-# download fails (offline). One that hangs, fails or answers no version counts as old. A staged run
-# never downloads: it keeps the old uv, as before, behind the OS trust store.
+# An old or hung PATH uv is kept only if no download happens (offline or staged run).
 _SETUP_UV_PATH_OLD=""
-# A different program named uv on PATH (#21474) is never used, not even offline; the pinned uv goes beside Studio.
+# A non-astral uv on PATH (#21474) is never used, not even offline.
 _SETUP_UV_PATH_FOREIGN=""
 if command -v uv &>/dev/null && command -v mktemp >/dev/null 2>&1; then
     _spu_file=$(mktemp 2>/dev/null) || _spu_file=""
@@ -3051,7 +2959,6 @@ elif _setup_find_installed_uv; then
     # Appended: a python beside uv must not shadow the staged $VENV_DIR/bin/python.
     export PATH="$PATH:$_setup_uv_dir"
     if [ -n "$_SETUP_UV_PATH_OLD" ]; then
-        # In front of the old uv on PATH, with the venv's bin still first.
         PATH="$_setup_uv_dir:$PATH"
         [ -z "${VIRTUAL_ENV:-}" ] || PATH="$VIRTUAL_ENV/bin:$PATH"
         export PATH
@@ -3095,9 +3002,8 @@ elif {
     fi
     command -v uv &>/dev/null && USE_UV=true
 fi
-# No download (offline): the old uv on PATH still beats pip, as it did before the floor moved.
 [ -z "$_SETUP_UV_PATH_OLD" ] || [ "$USE_UV" = true ] || ! command -v uv &>/dev/null || USE_UV=true
-# Run astral's uv by its path: PATH order (the venv's bin, ~/.local/bin) could put the other program first.
+# Run astral's uv by its path: PATH order (the venv's bin, ~/.local/bin) may differ.
 _SETUP_UV_EXE=""
 if [ "$USE_UV" = true ] && [ -n "$_SETUP_UV_PATH_FOREIGN" ]; then
     for _setup_uv_try in "$(command -v uv 2>/dev/null)" "${_SETUP_UV_DIR:+$_SETUP_UV_DIR/uv}" \
@@ -3114,15 +3020,12 @@ if [ "$USE_UV" = true ] && [ -n "$_SETUP_UV_PATH_FOREIGN" ]; then
         [ "${_SETUP_UV_ASTRAL_UNCHECKED:-false}" = false ] || _setup_uv_why="could not be checked (mktemp failed)"
         step "uv" "using pip: the uv at $_SETUP_UV_PATH_FOREIGN $_setup_uv_why"
     elif [ "$(command -v uv 2>/dev/null)" != "$_SETUP_UV_EXE" ]; then
-        # Helpers that look uv up by name find this one too, behind the venv's bin.
         PATH="${_SETUP_UV_EXE%/*}:$PATH"
         [ -z "${VIRTUAL_ENV:-}" ] || PATH="$VIRTUAL_ENV/bin:$PATH"
         export PATH
     fi
 fi
-# Still on a uv below the floor: its bundled roots trust the compromised emSign CA, so the OS store
-# decides instead, where there is one (UV_NATIVE_TLS too: uv before 0.11 reads only that).
-# A download that failed while online lands here too; UV_SYSTEM_CERTS=0 opts out.
+# Still on a uv below the floor: use the OS trust store (emSign CA); UV_SYSTEM_CERTS=0 opts out.
 if [ "$USE_UV" = true ] && [ -n "${_SETUP_UV_TOO_OLD:-}${_SETUP_UV_PATH_OLD}" ] && [ "${UV_SYSTEM_CERTS:-1}" != 0 ] \
    && command -v mktemp >/dev/null 2>&1; then
     _spu_file=$(mktemp 2>/dev/null) || _spu_file=""
@@ -3152,7 +3055,6 @@ fast_install_sidecar() (
     unset UV_OVERRIDE
     fast_install "$@" && return 0
     _fis_rc=$?
-    # A pin the PyPI mirror has not synced yet: one rerun with pypi.org behind it.
     for _fis_entry in ${_UNSLOTH_MIRROR_SPARE:-}; do
         [ "${_fis_entry%%|*}" = unsynced ] || continue
         for _fis_pair in $(printf '%s' "${_fis_entry#*|}" | tr '|' ' '); do export "$_fis_pair"; done
@@ -3169,10 +3071,7 @@ if [ "$_COLAB_NO_VENV" = true ]; then
     substep "continuing to Unsloth optimized llama.cpp install for GGUF inference support"
 fi
 
-# ── Check if Python deps need updating ──
-# Fast update path: skip Python deps when the installed version matches PyPI.
 _setup_install_is_verified() {
-    # Single definition of a complete install, shared by the incomplete-install guard and offline rule.
     "$VENV_DIR/bin/python" -c "
 import os, sys
 sys.path.insert(0, sys.argv[1])
@@ -3193,7 +3092,6 @@ sys.exit(0 if install_manifest.verify_install(**deep)['ok'] else 1)
 }
 
 _uv_offline_requested() {
-    # uv's boolish UV_OFFLINE spellings (uv 0.10.7): y, yes, t, true, on, 1.
     _uvo=${UV_OFFLINE:-}
     _uvo=${_uvo#"${_uvo%%[![:space:]]*}"}
     _uvo=${_uvo%"${_uvo##*[![:space:]]}"}
@@ -3218,7 +3116,6 @@ _fast_path_escapes() {
     esac
     unset _fpe_full
 
-    # A pre-#6483 install stuck on anyio>=4.14 would never reach the anyio repair (#6797).
     if "$VENV_DIR/bin/python" -c "
 import re, sys
 from importlib.metadata import version, PackageNotFoundError
@@ -3252,7 +3149,6 @@ sys.exit(0 if windows and installed not in windows[0] else 1)
         substep "installed transformers rejects the installed tokenizers -- forcing dependency pass to repair..."
         _SKIP_PYTHON_DEPS=false
     fi
-    # Failures and timeouts keep the fast path.
     _fpe_missing_torch=false
     if command -v timeout >/dev/null 2>&1; then
         timeout -k 5 180 "$VENV_DIR/bin/python" \
@@ -3274,7 +3170,6 @@ sys.exit(0 if windows and installed not in windows[0] else 1)
         fi
     fi
     unset _fpe_missing_torch
-    # The pinned Diffusers main build is installed only by the pass.
     _fpe_diffusers=false
     if command -v timeout >/dev/null 2>&1; then
         timeout -k 5 180 "$VENV_DIR/bin/python" \
@@ -3310,14 +3205,12 @@ sys.exit(0 if installed is not None and required is not None and installed >= re
             _SKIP_PYTHON_DEPS=false
         fi
     fi
-    # Only the dependency pass acts on an XPU pin. Mirrors setup.ps1.
     _setup_pin="${UNSLOTH_TORCH_INDEX_URL:-${UNSLOTH_TORCH_INDEX_FAMILY:-}}"
-    # Strip query/fragment first: an authenticated mirror (…/whl/xpu?token=...) is a supported pin.
+    # Strip query/fragment first: an authenticated mirror (?token=) is a supported pin.
     _setup_pin="${_setup_pin%%\#*}"
     _setup_pin="${_setup_pin%%\?*}"
-    # ALL trailing slashes, like the shared leaf parsers: a single %/ leaves "…/xpu/" behind.
     while [ "${_setup_pin%/}" != "$_setup_pin" ]; do _setup_pin="${_setup_pin%/}"; done
-    # Exact, lowercased leaf: a suffix match (…/private-xpu) would force a pass _ensure_xpu_torch declines.
+    # Exact leaf: a suffix match would force a pass _ensure_xpu_torch declines.
     _setup_pin_leaf=$(printf '%s' "${_setup_pin##*/}" | tr '[:upper:]' '[:lower:]')
     # Read from disk with no interpreter: a wedged Intel driver cannot hang import torch.
     _setup_pin_ok=false
@@ -3340,13 +3233,12 @@ sys.exit(0 if installed is not None and required is not None and installed >= re
         esac
         break
     done
-    # A leftover generic triton shadows the XPU build. Non-XPU leaves matched exactly.
+    # A leftover generic triton shadows the XPU build. Non-XPU index leaves are matched exactly.
     _setup_known_nonxpu_leaf() {
         case "$1" in
             cpu|gfx[0-9]*) return 0 ;;
             cu[0-9]*) case "${1#cu}" in *[!0-9]*) return 1 ;; esac ;;
             rocm[0-9]*)
-                # Both parts non-empty all-digits: rocm7., rocm7.2.1 are custom pins.
                 _setup_rocm_rest="${1#rocm}"
                 case "$_setup_rocm_rest" in
                     *.*.*) return 1 ;;
@@ -3379,7 +3271,7 @@ sys.exit(0 if installed is not None and required is not None and installed >= re
         substep "$_setup_pin_leaf pinned over an XPU wheel -- forcing dependency pass to migrate..."
         _SKIP_PYTHON_DEPS=false
     fi
-    # Explicit cu*/rocm*/cpu pin over a torch labelled with another family; untagged torch is left alone.
+    # An explicit cu*/rocm*/cpu pin overrides other-family tags; untagged torch is left alone.
     _setup_pin_have_family=""
     case "${_setup_pin_ver:-}" in
         *+cu[0-9]*) _setup_pin_have_family=cu ;;
@@ -3401,7 +3293,6 @@ sys.exit(0 if installed is not None and required is not None and installed >= re
         substep "$_setup_pin_leaf pinned over a +$_setup_pin_have_family torch wheel -- forcing dependency pass to reinstall torch from the pin..."
         _SKIP_PYTHON_DEPS=false
     fi
-    # Explicit under `set -e`: the decision is in _SKIP_PYTHON_DEPS.
     return 0
 }
 
@@ -3439,7 +3330,6 @@ sys.exit(2 if conflict else (0 if version else 1))
     elif [ -n "$INSTALLED_VER" ] && [ -n "$LATEST_VER" ] && [ "$INSTALLED_VER" = "$LATEST_VER" ]; then
         step "python" "$_PKG_NAME $INSTALLED_VER is up to date"
         _SKIP_PYTHON_DEPS=true
-        # An interrupted install leaves the package current while studio.txt never finished.
         if ! _setup_install_is_verified; then
             substep "studio install incomplete -- forcing dependency pass to repair..."
             _SKIP_PYTHON_DEPS=false
@@ -3448,7 +3338,6 @@ sys.exit(2 if conflict else (0 if version else 1))
     elif [ -n "$INSTALLED_VER" ] && [ -n "$LATEST_VER" ]; then
         substep "$_PKG_NAME $INSTALLED_VER -> $LATEST_VER available, updating..."
     elif [ -z "$LATEST_VER" ]; then
-        # UV_OFFLINE is not a blip: keep a verified tree, still held to the fast-path escapes.
         if [ -n "$INSTALLED_VER" ] && _uv_offline_requested && _setup_install_is_verified; then
             substep "PyPI is unreachable and UV_OFFLINE is set -- keeping the verified install"
             _SKIP_PYTHON_DEPS=true
@@ -3478,7 +3367,6 @@ if [ "$_SKIP_PYTHON_DEPS" = true ] && [ -x "$VENV_DIR/bin/python" ]; then
     fi
 fi
 
-# Same for an NVIDIA host left on a CPU wheel. setup.ps1 heals this at its stale-venv check.
 if [ "$_SKIP_PYTHON_DEPS" = true ] && [ -x "$VENV_DIR/bin/python" ]; then
     _setup_cuda_torch_stale=false
     if command -v timeout >/dev/null 2>&1; then
@@ -3490,7 +3378,6 @@ if [ "$_SKIP_PYTHON_DEPS" = true ] && [ -x "$VENV_DIR/bin/python" ]; then
         _setup_cuda_torch_stale=true
     fi
     if [ "$_setup_cuda_torch_stale" = true ]; then
-        # Offline the pass can only fail, and failing it loses the verified install.
         if [ "${_OFFLINE_FAST_PATH:-false}" = true ] || _uv_offline_requested; then
             substep "installed PyTorch cannot use this NVIDIA GPU but UV_OFFLINE is set -- left for the next online update"
         else
@@ -3501,8 +3388,7 @@ if [ "$_SKIP_PYTHON_DEPS" = true ] && [ -x "$VENV_DIR/bin/python" ]; then
     fi
 fi
 
-# Same for an install that chose XPU torch for its Intel GPU (install.sh's auto route, recorded
-# in the manifest) but now holds another wheel: _ensure_xpu_torch runs only inside the pass.
+# Only the dependency pass runs _ensure_xpu_torch, which fixes a non-XPU torch on XPU installs.
 if [ "$_SKIP_PYTHON_DEPS" = true ] && [ -x "$VENV_DIR/bin/python" ]; then
     _setup_xpu_torch_stale=false
     if command -v timeout >/dev/null 2>&1; then
@@ -3531,17 +3417,16 @@ if [ "$_SKIP_PYTHON_DEPS" = false ]; then
 else
     step "python" "dependencies up to date"
     verbose_substep "python deps check: installed=$_PKG_NAME@${INSTALLED_VER:-unknown} latest=${LATEST_VER:-unknown}"
-    # The pass remembers UNSLOTH_FORCE_ROCM_TORCH; skipped, an explicit =1 or =0 would be forgotten.
     if [ -n "$(printf '%s' "${UNSLOTH_FORCE_ROCM_TORCH:-}" | tr -d '[:space:]')" ] && [ -x "$VENV_DIR/bin/python" ]; then
         "$VENV_DIR/bin/python" "$SCRIPT_DIR/install_python_stack.py" --record-rocm-torch-request \
             >/dev/null 2>&1 || true
     fi
     _hnsw_backfill || true
+    "$VENV_DIR/bin/python" "$SCRIPT_DIR/install_python_stack.py" --retry-security-floors || true
 fi
 _frontend_bg_reap
 
-# ── 6b. Pre-install transformers 5.x into .venv_t5_530/, .venv_t5_550/, and .venv_t5_510/ ──
-# Separate dirs avoid runtime pip overhead; training prepends the right one to sys.path.
+# ── 6b. Pre-install transformers 5.x sidecars ──
 _target_has_pkg_version() {
     _thpv_dir="$1"
     _thpv_pkg="$2"
@@ -3557,10 +3442,9 @@ _target_has_pkg_version() {
     done
     return 1
 }
-# Audited AND installed from here: a name the audit cannot reach on disk reads stale forever.
+# Audited AND installed from here: a name the audit cannot find on disk reads stale forever.
 _SIDECAR_COMMON_PINS="huggingface_hub==1.8.0 hf_xet==1.4.2"
 
-# Remnants of a failed tiktoken install shadow the ambient copy and nothing else clears them.
 _sidecar_drop_tiktoken() {
     for _sdt_entry in "$1"/tiktoken "$1"/tiktoken_ext "$1"/tiktoken.libs "$1"/tiktoken-*.dist-info; do
         [ -e "$_sdt_entry" ] && rm -rf "$_sdt_entry" 2>/dev/null
@@ -3592,7 +3476,7 @@ _sidecar_top_up_tiktoken() {
     # RECORD is written last; a recordless dist-info goes first since uv cannot uninstall it.
     for _stt_info in "$_stt_dir"/tiktoken-*.dist-info; do
         if [ -d "$_stt_info" ] && [ ! -f "$_stt_info/RECORD" ]; then
-            rm -rf "$_stt_info" || true   # `|| true`: set -e; the reinstall below handles a leftover
+            rm -rf "$_stt_info" || true
         fi
     done
     unset _stt_info
@@ -3637,7 +3521,6 @@ _sidecar_current() {
         _target_has_pkg_version "$_sc_dir" "transformers" "$_sc_ver"
         return $?
     fi
-    # Bounded where timeout exists: the shim cannot interrupt a stalled read.
     # shellcheck disable=SC2086  # the pins are a deliberate word-split list
     if command -v timeout >/dev/null 2>&1; then
         _sc_out=$(timeout -k 5 60 "$_sc_python" "$SCRIPT_DIR/install_manifest.py" sidecar "$_sc_dir" \
@@ -3685,12 +3568,10 @@ _install_sidecar() {
     mkdir -p "$_is_dir"
     : > "$_is_dir/$_STUDIO_OWNED_MARKER" 2>/dev/null || true
     run_quiet "install transformers $_is_ver" fast_install_sidecar --target "$_is_dir" --no-deps "transformers==$_is_ver"
-    # From $_SIDECAR_COMMON_PINS, not a copy: a pin demanded but never installed reads stale forever.
     for _is_pin in $_SIDECAR_COMMON_PINS; do
         run_quiet "install ${_is_pin%%==*} for $_is_label" fast_install_sidecar --target "$_is_dir" --no-deps "$_is_pin"
     done
     unset _is_pin
-    # Optional, as in setup.ps1; _sidecar_top_up_tiktoken retries it later.
     if ! run_quiet_no_exit "install tiktoken for $_is_label" fast_install_sidecar --target "$_is_dir" --no-deps "tiktoken"; then
         if _sidecar_drop_tiktoken "$_is_dir"; then
             substep "could not install tiktoken into the $_is_label sidecar -- Qwen tokenizers may fail"
@@ -3704,7 +3585,6 @@ _install_sidecar() {
 _NEED_T5_530=false
 _NEED_T5_550=false
 _NEED_T5_510=false
-# Under UV_OFFLINE the legacy-tree migration (wipe + rebuilds) waits for an online update.
 if [ -d "$STUDIO_HOME/.venv_t5" ] && { [ "${_OFFLINE_FAST_PATH:-false}" = true ] || _uv_offline_requested; }; then
     substep "legacy transformers sidecar left in place -- UV_OFFLINE is set, migration waits for the next online update"
 elif [ -d "$STUDIO_HOME/.venv_t5" ]; then
@@ -3720,7 +3600,6 @@ fi
 _sidecar_current "$VENV_T5_530_DIR" "5.3.0" || _NEED_T5_530=true
 _sidecar_current "$VENV_T5_550_DIR" "5.5.4" || _NEED_T5_550=true
 _sidecar_current "$VENV_T5_510_DIR" "5.15.1" || _NEED_T5_510=true
-# Sidecar rebuilds reach the network; defer under offline keep. Deferred tiers are not reported current.
 _DEFER_T5_530=false
 _DEFER_T5_550=false
 _DEFER_T5_510=false
@@ -3793,7 +3672,7 @@ _setup_rocr_uuid_declined=0
 _setup_mkt=""
 _setup_amd_records=""
 
-# Pair each rocminfo gfx id with its marketing name. Keep in sync with install.sh.
+# Keep in sync with install.sh.
 _setup_rocminfo_gpu_records() {
     awk '
         # Split at the first colon so embedded colons survive.
@@ -3831,8 +3710,7 @@ _setup_rocminfo_gpu_records() {
 # amd-smi lists in discovery order but HIP/ROCR masks index HIP order; map via `amd-smi list -e`
 # (HIP_ID). Keep in sync with install.sh.
 _setup_amd_smi_hip_order() {
-    # POSIX awk forbids a newline in a -v value (fatal under gawk --posix), so records arrive
-    # on stdin before the map, sentinel-separated. Line 1 names the index space.
+    # POSIX awk forbids a newline in a -v value, so records arrive on stdin.
     { printf '%s\n' "$1"; echo "@@hip-map@@"; cat; } | awk '
         function value(line,   v) {
             v = line
@@ -3903,7 +3781,7 @@ for _setup_tv in "$VENV_DIR"/lib/python*/site-packages/torch/version.py; do
     [ -f "$_setup_tv" ] || continue
     grep -q "^__version__ = '[^']*+xpu" "$_setup_tv" 2>/dev/null || continue
     _setup_torch_is_xpu=true
-    # Bounded: a stalled Intel driver wedges `import torch`. SIGALRM covers hosts without timeout.
+    # Bounded: a stalled Intel driver wedges `import torch`; SIGALRM covers no-timeout hosts.
     _setup_xpu_probe='import signal; signal.alarm(60); import torch,sys; sys.exit(0 if torch.xpu.is_available() else 1)'
     if command -v timeout >/dev/null 2>&1; then
         timeout 60 "$VENV_DIR/bin/python" -c "$_setup_xpu_probe" >/dev/null 2>&1 && _setup_xpu_ready=true
@@ -3913,9 +3791,8 @@ for _setup_tv in "$VENV_DIR"/lib/python*/site-packages/torch/version.py; do
     break
 done
 
-# bitsandbytes has XPU kernels only from 0.50.0; `studio update` runs this file, not install.sh.
 if [ "$_setup_torch_is_xpu" = true ]; then
-    # run_quiet_no_exit, NOT run_quiet: the latter aborts the update on a best-effort step.
+    # run_quiet would abort the update on this best-effort step.
     run_quiet_no_exit "install bitsandbytes (xpu)" fast_install --no-deps "bitsandbytes>=0.50.0" || \
         substep "[WARN] could not install an XPU-capable bitsandbytes; 4-bit QLoRA may be unavailable."
 fi
@@ -3926,25 +3803,24 @@ _setup_supported_gfx_from_name() {
     _sup_gfx_out=""
     case "$_sup_gfx_in" in
         *9070*|*9080*|*"R9700"*|*"R9600D"*)                                                                       _sup_gfx_out="gfx1201" ;;  # RDNA 4 (Navi 48: RX 9070 / 9080, Radeon AI PRO R9700)
-        *9060*|*"RX 9050"*)                                                                                        _sup_gfx_out="gfx1200" ;;  # RDNA 4 (Navi 44)
+        *9060*|*"RX 9050"*)                                                                                        _sup_gfx_out="gfx1200" ;;
         *"8065S"*|*"8060S"*|*"8050S"*|*"8040S"*|*"Strix Halo"*|*"Ryzen AI Max"*|*"AI Max"*) _sup_gfx_out="gfx1151" ;;  # RDNA 3.5 (Strix Halo + Gorgon Halo: Radeon 8065S/8060S/8050S/8040S iGPU, Ryzen AI Max / Max+)
-        *"890M"*|*"880M"*|*"Strix Point"*|*"HX 37"*|*"AI 9 HX"*|*"AI 9 36"*|*"Z2 Extreme"*) _sup_gfx_out="gfx1150" ;;  # RDNA 3.5 (Strix Point: Radeon 890M/880M, Ryzen AI 9 HX 370/375)
-        *"860M"*|*"840M"*|*"Krackan"*|*"AI 7 35"*|*"AI 5 34"*|*"AI 7 PRO 35"*) _sup_gfx_out="gfx1152" ;;  # RDNA 3.5 (Krackan Point: Radeon 860M/840M, Ryzen AI 7 350 / AI 5 340)
-        *"RX 7600"*|*"RX 7700S"*|*"RX 7650"*|*"PRO W7600"*|*"PRO W7500"*|*"RX 7400"*|*"RX 7300"*|*"PRO W7400"*|*"Pro W7400"*|*"Steam Machine"*)                              _sup_gfx_out="gfx1102" ;;  # RDNA 3 (Navi 33)
-        *"RX 7800"*|*"RX 7700"*|*"PRO W7700"*|*"PRO V710"*)                                            _sup_gfx_out="gfx1101" ;;  # RDNA 3 (Navi 32)
-        *"RX 7900"*|*"PRO W7900"*|*"PRO W7800"*)                                                       _sup_gfx_out="gfx1100" ;;  # RDNA 3 desktop / workstation (Navi 31)
-        *"780M"*|*"760M"*|*"740M"*|*"Phoenix"*|*"Hawk Point"*|*"Z1 Extreme"*)            _sup_gfx_out="gfx1103" ;;  # RDNA 3 iGPU (Phoenix / Hawk Point)
-        *"RX 6750 GRE 10"*|*"RX 6800S"*|*"RX 6700S"*|*"RX 6650"*|*"RX 6600"*|*"PRO W6600"*|*"PRO W6650"*) _sup_gfx_out="gfx1032" ;;  # RDNA 2 (Navi 23)
-        *"RX 6850"*|*"RX 6800M"*|*"RX 6750"*|*"RX 6700"*)                                _sup_gfx_out="gfx1031" ;;  # RDNA 2 (Navi 22)
-        *"RX 6950"*|*"RX 6900"*|*"RX 6800"*|*"PRO W6800"*|*"PRO W6900"*|*"PRO V620"*|*"Pro V620"*)                 _sup_gfx_out="gfx1030" ;;  # RDNA 2 (Navi 21)
-        *"6550S"*|*"RX 6550"*|*"RX 6500"*|*"RX 6450"*|*"RX 6400"*|*"RX 6300"*|*"PRO W6400"*|*"PRO W6500"*|*"PRO W6300"*)                    _sup_gfx_out="gfx1034" ;;  # RDNA 2 (Navi 24)
+        *"890M"*|*"880M"*|*"Strix Point"*|*"HX 37"*|*"AI 9 HX"*|*"AI 9 36"*|*"Z2 Extreme"*) _sup_gfx_out="gfx1150" ;;
+        *"860M"*|*"840M"*|*"Krackan"*|*"AI 7 35"*|*"AI 5 34"*|*"AI 7 PRO 35"*) _sup_gfx_out="gfx1152" ;;
+        *"RX 7600"*|*"RX 7700S"*|*"RX 7650"*|*"PRO W7600"*|*"PRO W7500"*|*"RX 7400"*|*"RX 7300"*|*"PRO W7400"*|*"Pro W7400"*|*"Steam Machine"*)                              _sup_gfx_out="gfx1102" ;;
+        *"RX 7800"*|*"RX 7700"*|*"PRO W7700"*|*"PRO V710"*)                                            _sup_gfx_out="gfx1101" ;;
+        *"RX 7900"*|*"PRO W7900"*|*"PRO W7800"*)                                                       _sup_gfx_out="gfx1100" ;;
+        *"780M"*|*"760M"*|*"740M"*|*"Phoenix"*|*"Hawk Point"*|*"Z1 Extreme"*)            _sup_gfx_out="gfx1103" ;;
+        *"RX 6750 GRE 10"*|*"RX 6800S"*|*"RX 6700S"*|*"RX 6650"*|*"RX 6600"*|*"PRO W6600"*|*"PRO W6650"*) _sup_gfx_out="gfx1032" ;;
+        *"RX 6850"*|*"RX 6800M"*|*"RX 6750"*|*"RX 6700"*)                                _sup_gfx_out="gfx1031" ;;
+        *"RX 6950"*|*"RX 6900"*|*"RX 6800"*|*"PRO W6800"*|*"PRO W6900"*|*"PRO V620"*|*"Pro V620"*)                 _sup_gfx_out="gfx1030" ;;
+        *"6550S"*|*"RX 6550"*|*"RX 6500"*|*"RX 6450"*|*"RX 6400"*|*"RX 6300"*|*"PRO W6400"*|*"PRO W6500"*|*"PRO W6300"*)                    _sup_gfx_out="gfx1034" ;;
     esac
     [ -n "$_sup_gfx_out" ] || return 1
     printf '%s\n' "$_sup_gfx_out"
 }
 
-# Held to install.sh by tests/studio/install/test_rocm_arch_table_parity.py, which looks
-# helpers up by install.sh's names: keep the _amd_* prefix.
+# helpers here keep install.sh's _amd_* names: a parity test under tests/studio/install looks them up.
 _amd_gfx_is_shadowing_integrated() {
     case "$1" in
         gfx90c|gfx1013|gfx1033|gfx1035|gfx1036|gfx1103|gfx1153) return 0 ;;
@@ -3952,7 +3828,7 @@ _amd_gfx_is_shadowing_integrated() {
     return 1
 }
 
-# gfx906 is never a candidate. No torch-wheel-route filter here, unlike install.sh: do not "restore" it.
+# No torch-wheel-route filter here, unlike install.sh: do not "restore" it.
 _amd_prefer_discrete_gfx() {
     _apdg_devs="$1"
     _apdg_sel="$2"
@@ -3960,13 +3836,13 @@ _amd_prefer_discrete_gfx() {
         printf '%s' "$_apdg_sel"
         return 0
     fi
-    # A mask the user SET is their own device choice: `+x`, not `-n`, so empty still counts.
+    # `+x`, not `-n`: a mask the user set, even empty, is their own device choice.
     if [ -n "${HIP_VISIBLE_DEVICES+x}" ] || [ -n "${ROCR_VISIBLE_DEVICES+x}" ] || \
        [ -n "${CUDA_VISIBLE_DEVICES+x}" ]; then
         printf '%s' "$_apdg_sel"
         return 0
     fi
-    # Here-doc, not a pipe: a piped `while` is a subshell, and an early break SIGPIPEs under pipefail.
+    # Here-doc, not a pipe: an early break would SIGPIPE under pipefail.
     _apdg_pick=""
     while IFS= read -r _apdg_g; do
         if [ -n "$_apdg_g" ] && [ "$_apdg_g" != gfx906 ] && \
@@ -3981,8 +3857,7 @@ EOF
     printf '%s' "$_apdg_pick"
 }
 
-# Skip AMD probes on a usable-NVIDIA host (mirrors _has_rocm_gpu in install_python_stack.py),
-# unless ROCm torch is forced or installed: then llama.cpp follows AMD, as the prebuilt helper does.
+# Skip AMD probes on a usable-NVIDIA host, unless ROCm torch is forced or installed.
 if _setup_has_physical_nvidia_gpu; then
     _setup_nvidia_physical=true
 fi
@@ -3990,7 +3865,6 @@ if _setup_has_usable_nvidia_gpu; then
     _setup_nvidia_usable=true
 fi
 _setup_follow_rocm_torch=false
-# The helper runs only where an AMD probe below could fire.
 if [ "$_setup_nvidia_usable" = true ] && \
    { command -v rocminfo >/dev/null 2>&1 || command -v amd-smi >/dev/null 2>&1 || [ -e /dev/kfd ]; } && \
    python "$SCRIPT_DIR/install_llama_prebuilt.py" --follows-rocm-torch >/dev/null 2>&1; then
@@ -4011,10 +3885,10 @@ if [ "$_setup_nvidia_usable" != true ] || [ "$_setup_follow_rocm_torch" = true ]
         if [ -n "$_setup_amd_records" ]; then
             _setup_amd_smi_out=$(_setup_run_smi amd-smi list -e 2>/dev/null \
                 | _setup_amd_smi_hip_order "$_setup_amd_records" || true)
-            # Expansion, not `| head -n 1`: head exiting early SIGPIPEs printf under pipefail.
+            # Expansion, not `| head -n 1`, which can SIGPIPE printf under pipefail.
             _setup_amd_space=${_setup_amd_smi_out%%$'\n'*}
             _setup_amd_records=$(printf '%s\n' "$_setup_amd_smi_out" | tail -n +2)
-            # No HIP map and unlike adapters: any ordinal is a guess, so decline rather than forward --rocm-gfx.
+            # Without a HIP map, unlike adapters make any ordinal a guess, so decline.
             if [ "$_setup_amd_space" != hip ] && \
                [ "$(printf '%s\n' "$_setup_amd_records" | awk -F'|' \
                     'NF { k = ($1 != "" ? $1 : "name:" $2); if (!(k in seen)) { seen[k]; n++ } }
@@ -4092,7 +3966,7 @@ elif [ "$_setup_amd_detected" = true ]; then
         _setup_gfx=$(printf '%s\n' "$_setup_gfx_all" | awk -v idx="$_setup_vis_idx" \
             'NF && !seen[$0]++ { a[n++]=$0 } END { if(idx>=n) idx=0; if(n>0) print a[idx+0] }')
     fi
-    # An iGPU enumerated first would take the ROCm bundle (#7776). Skipped under UNSLOTH_ROCM_GFX_ARCH.
+    # An iGPU enumerated first would take the ROCm bundle (#7776).
     _setup_gfx_pref=""
     if [ -z "${UNSLOTH_ROCM_GFX_ARCH:-}" ]; then
         _setup_gfx_cands="$_setup_gfx_all"
@@ -4112,11 +3986,9 @@ elif [ "$_setup_amd_detected" = true ]; then
     if [ -n "${UNSLOTH_ROCM_GFX_ARCH:-}" ]; then
         _setup_gfx="${UNSLOTH_ROCM_GFX_ARCH}"
         substep "gfx arch from UNSLOTH_ROCM_GFX_ARCH env override: $_setup_gfx"
-    # Name-based arch inference when tools don't report gfx (mirrors setup.ps1 nameArchTable)
     elif [ -z "$_setup_gfx" ] && [ -n "$_setup_mkt" ]; then
         _setup_gfx=$(_setup_supported_gfx_from_name "$_setup_mkt") || _setup_gfx=""
-        # amd-smi names only the first device: a covered lspci peer decides the arch, as in
-        # _setup_unsupported_gfx_any and install.sh; a lone Krackan Point 2 is gfx1153.
+        # Krackan Point 2: amd-smi names only the first device, so a covered lspci peer decides the arch.
         _setup_k2_name_ere='820M|Krackan ?(Point ?)?2|AI 5 (PRO )?330'
         if printf '%s\n' "$_setup_mkt" | grep -Eqi "$_setup_k2_name_ere"; then
             _setup_k2_peer=""
@@ -4125,7 +3997,7 @@ elif [ "$_setup_amd_detected" = true ]; then
                     [ -n "$_setup_k2_ln" ] || continue
                     printf '%s\n' "$_setup_k2_ln" | grep -Eqi "$_setup_k2_name_ere" && continue
                     if _setup_k2_peer_gfx=$(_setup_supported_gfx_from_name "$_setup_k2_ln" 2>/dev/null); then
-                        # The APU's own line can carry the Krackan die name it shares with gfx1152 (install.sh skips it too).
+                        # The APU's own line may carry the Krackan die name it shares with gfx1152.
                         [ "$_setup_k2_peer_gfx" = gfx1152 ] && continue
                         _setup_k2_peer=$_setup_k2_peer_gfx
                         break
@@ -4163,23 +4035,19 @@ EOF
         case "$1" in
             *"Radeon Pro V520"*|*"Radeon Pro 5600M"*) echo gfx1011 ;;  # RDNA 1
             *"RX 5700"*|*"RX 5600"*|*"Radeon Pro 5600 XT"*|*"Radeon Pro 5700"*|*"Radeon Pro W5700"*) echo gfx1010 ;;  # RDNA 1 (Navi 10)
-            *"RX 5500"*|*"RX 5300"*|*"Radeon Pro W5500"*|*"Radeon Pro W5300"*) echo gfx1012 ;;  # RDNA 1 (Navi 14)
-            *"RX 470"|*"RX 470"[!0]*|*"RX 480"|*"RX 480"[!0]*|*"RX 570"|*"RX 570"[!0]*|*"RX 580"|*"RX 580"[!0]*|*"RX 590"|*"RX 590"[!0]*|*"Radeon Pro WX 7100"*|*"Radeon Pro WX 5100"*) echo gfx803 ;;  # Polaris 10/20/30
+            *"RX 5500"*|*"RX 5300"*|*"Radeon Pro W5500"*|*"Radeon Pro W5300"*) echo gfx1012 ;;
+            *"RX 470"|*"RX 470"[!0]*|*"RX 480"|*"RX 480"[!0]*|*"RX 570"|*"RX 570"[!0]*|*"RX 580"|*"RX 580"[!0]*|*"RX 590"|*"RX 590"[!0]*|*"Radeon Pro WX 7100"*|*"Radeon Pro WX 5100"*) echo gfx803 ;;
             *) return 1 ;;
         esac
     }
     # Not written back into _setup_mkt: that would feed --rocm-gfx on the KFD path.
     _setup_unsupported_gfx_any() {
-        _setup_k2_ere='820M|Krackan ?(Point ?)?2|AI 5 (PRO )?330'  # install.sh's _krackan2_ere
-        # Peer guard FIRST, so it covers the named hit too: amd-smi reports one market name,
-        # the first device's, so where an RX 5700 precedes an RX 7900 the name IS the 5700.
-        # Only when lspci can answer: with no adapter list there is no peer to find, and
-        # suppressing there would silence the single-card host this report exists for.
+        _setup_k2_ere='820M|Krackan ?(Point ?)?2|AI 5 (PRO )?330'
+        # Check lspci peers even on a name hit: amd-smi names only the first GPU.
         _setup_unsup_pci=""
         if command -v lspci >/dev/null 2>&1; then
             _setup_unsup_pci=$(lspci -nn 2>/dev/null | grep -E 'VGA compatible controller|3D controller|Display controller' | grep -E 'AMD|ATI' || true)
-            # Beside a Krackan Point 2 CPU the APU's own line may carry the Krackan die name it
-            # shares with gfx1152 (1002:1114), so a gfx1152 answer there is not a peer (install.sh).
+            # Beside a Krackan Point 2 CPU, a gfx1152 answer may be the APU itself, not a peer.
             _setup_unsup_k2cpu=""
             if printf '%s\n' "$1" | grep -Eqi "$_setup_k2_ere" \
                || grep -Eqi "$_setup_k2_ere" /proc/cpuinfo 2>/dev/null; then
@@ -4197,8 +4065,7 @@ EOF
 $_setup_unsup_pci
 EOF
         fi
-        # Krackan Point 2 (gfx1153) before the name tables, which map its names to gfx1152; the
-        # CPU name counts only beside an AMD display adapter, as in install.sh.
+        # Krackan Point 2 (gfx1153) goes before the name tables, which map its names to gfx1152.
         if printf '%s\n%s\n' "$1" "$_setup_unsup_pci" | grep -Eqi "$_setup_k2_ere" \
            || { [ -n "$_setup_unsup_pci" ] && grep -Eqi "$_setup_k2_ere" /proc/cpuinfo 2>/dev/null; }; then
             echo gfx1153
@@ -4245,8 +4112,6 @@ EOF
         _setup_unsup_cur="$_setup_unsup_hsa"
         _setup_unsup_inv=""
     fi
-    # A ROCm torch already in the venv is kept by the update (a TheRock or hand-installed build
-    # may run here), so only a non-ROCm one is reported as CPU-only. Read off disk, no import.
     _setup_unsup_torch_rocm=false
     for _setup_unsup_tv in "$VENV_DIR"/lib/python*/site-packages/torch/version.py; do
         [ -f "$_setup_unsup_tv" ] || continue
@@ -4268,8 +4133,6 @@ EOF
         step "gpu" "AMD ROCm ($_setup_gfx)"
     elif [ -n "$_setup_unsup_gfx" ] || _setup_unsup_gfx=$(_setup_unsupported_gfx_any "$_setup_mkt"); then
         step "gpu" "AMD GPU detected ($_setup_unsup_gfx) -- no ROCm PyTorch wheels Unsloth installs"
-        # unsloth raises at import without CUDA/XPU (unsloth/device_type.py). An explicit index pin
-        # changes that. Trimmed like get_torch_index_url; distinct name from the XPU block's _setup_pin.
         _setup_unsup_pin="${UNSLOTH_TORCH_INDEX_URL:-}${UNSLOTH_TORCH_INDEX_FAMILY:-}"
         _setup_unsup_pin=$(printf '%s' "$_setup_unsup_pin" | tr -d '[:space:]')
         if [ -n "$_setup_unsup_pin" ]; then
@@ -4293,12 +4156,11 @@ EOF
             _setup_gfx=gfx1153
         fi
     elif [ -n "$_setup_mkt" ]; then
-        # Deliberately below the unsupported arm, so the training warning is not dropped.
         step "gpu" "$_setup_mkt"
     else
         step "gpu" "AMD ROCm"
     fi
-    # /opt/rocm is a fallback, not a detection: only claim a path that exists, matching install.sh.
+    # /opt/rocm is a fallback, not a detection: only claim a path that exists.
     _setup_rocm_root="${ROCM_PATH:-${HIP_PATH:-/opt/rocm}}"
     if [ -d "$_setup_rocm_root" ]; then
         substep "ROCm: $_setup_rocm_root"
@@ -4325,9 +4187,7 @@ fi
 
 _frontend_bg_reap
 
-# ── 7. Prefer prebuilt llama.cpp bundles before any source build path ──
-# Nest llama.cpp under $STUDIO_HOME only for real env-overrides; legacy
-# default keeps ~/.unsloth/llama.cpp so pre-PR builds are still discovered.
+# The legacy default stays ~/.unsloth so older llama.cpp builds are still discovered.
 if [ -n "$STAGE_ROOT" ]; then
     UNSLOTH_HOME="$RUNTIME_ROOT"
 elif [ -n "$_MASTER_ROOT" ]; then
@@ -4340,13 +4200,11 @@ fi
 mkdir -p "$UNSLOTH_HOME"
 # Record the master root inside the Studio tree, for the uninstaller, only when readers honour it.
 _master_root_note_is_honoured() {
-    # Re-canonicalised: the root may have been created after the earlier resolution.
     _mrn_root=$(CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P) || _mrn_root=""
     [ -n "$_mrn_root" ] || return 1
-    # The legacy default root is refused by both uninstallers; writing it would enable portable mode.
+    # Both uninstallers refuse the legacy default root; recording it would enable portable mode.
     _mrn_legacy=$(CDPATH= cd -P -- "${HOME:-}/.unsloth" 2>/dev/null && pwd -P) || _mrn_legacy="${HOME:-}/.unsloth"
     [ "$_mrn_root" != "$_mrn_legacy" ] || return 1
-    # Readers decline any note in ~/.unsloth/studio, so do not write one there.
     _mrn_studio=$(CDPATH= cd -P -- "$STUDIO_HOME" 2>/dev/null && pwd -P) || _mrn_studio="$STUDIO_HOME"
     _mrn_legacy_studio=$(CDPATH= cd -P -- "${HOME:-}/.unsloth/studio" 2>/dev/null && pwd -P) \
         || _mrn_legacy_studio="${HOME:-}/.unsloth/studio"
@@ -4358,7 +4216,7 @@ _master_root_note_is_honoured() {
         echo "      you run Unsloth." >&2
         return 1
     fi
-    # Reject split layouts: readers require Studio inside the recorded root to prevent deleting another install.
+    # Readers require Studio inside the recorded root, to prevent deleting another install.
     case "$STUDIO_HOME" in
         "$_mrn_root"|"$_mrn_root"/*) return 0 ;;
     esac
@@ -4370,7 +4228,7 @@ _master_root_note_is_honoured() {
 }
 if [ -n "$_MASTER_ROOT" ] && [ -z "$STAGE_ROOT" ] && _master_root_note_is_honoured "$UNSLOTH_HOME"; then
     if mkdir -p "$STUDIO_HOME/share" 2>/dev/null; then
-        # Staged then renamed via mktemp: this note licenses deletions.
+        # Staged then renamed: this note licenses deletions.
         if ! _mrn_tmp=$(mktemp "$STUDIO_HOME/share/.unsloth-master-root.XXXXXX" 2>/dev/null); then
             _mrn_tmp=""
         fi
@@ -4383,7 +4241,7 @@ if [ -n "$_MASTER_ROOT" ] && [ -z "$STAGE_ROOT" ] && _master_root_note_is_honour
         unset _mrn_tmp
     fi
 fi
-# Clear a stale note naming the legacy default root; it would keep portable mode on forever.
+# A stale note naming the legacy default root would keep portable mode on forever.
 if [ -f "$STUDIO_HOME/share/.unsloth-master-root" ]; then
     _mrn_old=$(head -n 1 "$STUDIO_HOME/share/.unsloth-master-root" 2>/dev/null \
         | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//') || _mrn_old=""
@@ -4409,6 +4267,7 @@ _LLAMA_CPP_NO_SPACE=false
 _LLAMA_KEEP_PREBUILT_ACTIVE=false
 _LLAMA_KEPT_GPU_PREBUILT=""
 _LLAMA_UPDATE_FAIL_REASON=""
+_LLAMA_NVIDIA_NOT_USED=""
 _LLAMA_CPU_ONLY_ON_GPU_HOST=false
 _LLAMA_FORCE_COMPILE="${UNSLOTH_LLAMA_FORCE_COMPILE:-0}"
 _REQUESTED_LLAMA_TAG="${UNSLOTH_LLAMA_TAG:-${_DEFAULT_LLAMA_TAG}}"
@@ -4430,9 +4289,7 @@ if [ "$_HOST_SYSTEM" != "Darwin" ]; then
     esac
 fi
 
-# Every supported host pulls its llama.cpp prebuilt from the unslothai fork.
 _HELPER_RELEASE_REPO="unslothai/llama.cpp"
-# UNSLOTH_ROCM_GFX_ARCH may be set where no probe fired; honour it for --rocm-gfx.
 if [ "${_setup_nvidia_usable:-}" != true ] && [ -z "${_setup_gfx:-}" ] && [ -n "${UNSLOTH_ROCM_GFX_ARCH:-}" ]; then
     _setup_gfx="${UNSLOTH_ROCM_GFX_ARCH}"
 fi
@@ -4440,7 +4297,7 @@ _LLAMA_PR="${UNSLOTH_LLAMA_PR:-}"
 _SKIP_PREBUILT_INSTALL=false
 _LLAMA_PR_FORCE="${UNSLOTH_LLAMA_PR_FORCE:-${_DEFAULT_LLAMA_PR_FORCE}}"
 _LLAMA_SOURCE="${_DEFAULT_LLAMA_SOURCE}"
-_LLAMA_SOURCE="${_LLAMA_SOURCE%.git}"  # normalize: strip trailing .git
+_LLAMA_SOURCE="${_LLAMA_SOURCE%.git}"
 _RESOLVED_SOURCE_URL="$_LLAMA_SOURCE"
 _RESOLVED_SOURCE_REF="$_REQUESTED_LLAMA_TAG"
 _RESOLVED_SOURCE_REF_KIND="tag"
@@ -4473,7 +4330,6 @@ fi
 
 verbose_substep "requested llama.cpp tag: $_REQUESTED_LLAMA_TAG (repo: $_HELPER_RELEASE_REPO)"
 
-# check_llama_cpp() looks for a root llama-quantize shim. Best-effort: tree may be read-only.
 _link_local_llama_quantize_shim() {
     if [ -x "$1/build/bin/llama-quantize" ] && [ ! -e "$1/llama-quantize" ]; then
         ln -sf build/bin/llama-quantize "$1/llama-quantize" 2>/dev/null || \
@@ -4481,7 +4337,6 @@ _link_local_llama_quantize_shim() {
     fi
 }
 
-# Accept any layout LlamaCppBackend._layout_candidates() resolves.
 _has_local_llama_server() {
     [ -x "$1/llama-server" ] || [ -x "$1/build/bin/llama-server" ]
 }
@@ -4590,14 +4445,14 @@ _gpu_prebuilt_to_keep_over_cpu_build() {
     printf '%s' "$backend"
 }
 
-# UNSLOTH_LLAMA_KEEP_PREBUILT=1 (Docker build sees no GPU and would install CPU over CUDA).
+# With UNSLOTH_LLAMA_KEEP_PREBUILT=1, keep a GPU prebuilt: a GPU-less Docker build would put CPU over CUDA.
 _keep_installed_gpu_prebuilt() {
     local install_dir=$1 requested_tag=$2 repo=$3 release_pin=${4:-}
     case "$(printf '%s' "${UNSLOTH_LLAMA_KEEP_PREBUILT:-}" | awk '{$1=$1; print tolower($0)}')" in
         1|true|yes|on) ;;
         *) return 1 ;;
     esac
-    # An explicitly requested backend must still be installed, or fail loudly, never kept over.
+    # An explicitly requested backend must be installed or fail loudly, never kept over.
     [ -z "${_explicit_llama_source_backend:-}" ] || return 1
     _has_local_llama_server "$install_dir" || return 1
     [ -f "$install_dir/UNSLOTH_PREBUILT_INFO.json" ] || return 1
@@ -4667,7 +4522,6 @@ if [ -n "${UNSLOTH_LOCAL_LLAMA_CPP_DIR:-}" ]; then
         step "llama.cpp" "UNSLOTH_LOCAL_LLAMA_CPP_DIR does not exist: $UNSLOTH_LOCAL_LLAMA_CPP_DIR" "$C_ERR"
         setup_fail 1 "UNSLOTH_LOCAL_LLAMA_CPP_DIR does not exist: $UNSLOTH_LOCAL_LLAMA_CPP_DIR"
     fi
-    # In an if condition so a denied dir reports instead of tripping errexit.
     if ! _RESOLVED_LOCAL="$(CDPATH= cd -P -- "$UNSLOTH_LOCAL_LLAMA_CPP_DIR" 2>/dev/null && pwd -P)"; then
         # owner-unverified: this is the user's own tree, never advise deleting it.
         _path_access_denied "$UNSLOTH_LOCAL_LLAMA_CPP_DIR" "UNSLOTH_LOCAL_LLAMA_CPP_DIR" owner-unverified
@@ -4683,7 +4537,7 @@ if [ -n "${UNSLOTH_LOCAL_LLAMA_CPP_DIR:-}" ]; then
         fi
     fi
     if [ "$_RESOLVED_LOCAL" = "$_CANON_LLAMA_CPP_DIR" ]; then
-        # Flag points at the install itself: reuse a build there, never delete-then-link onto itself.
+        # Never delete-then-link the install onto itself.
         if _has_local_llama_server "$LLAMA_CPP_DIR"; then
             substep "UNSLOTH_LOCAL_LLAMA_CPP_DIR is the canonical install location and already holds a build; reusing it"
             _link_local_llama_quantize_shim "$LLAMA_CPP_DIR"
@@ -4694,12 +4548,10 @@ if [ -n "${UNSLOTH_LOCAL_LLAMA_CPP_DIR:-}" ]; then
             substep "UNSLOTH_LOCAL_LLAMA_CPP_DIR points to the canonical install location with nothing built there yet; running the normal install"
         fi
     else
-        # Reuse skips both prebuilt and source build, so require a runnable llama-server.
         if ! _has_local_llama_server "$_RESOLVED_LOCAL"; then
             step "llama.cpp" "no llama-server under $_RESOLVED_LOCAL (looked for ./llama-server and ./build/bin/llama-server) -- build llama.cpp there first, or drop --with-llama-cpp-dir" "$C_ERR"
             setup_fail 1 "No llama-server was found under $_RESOLVED_LOCAL"
         fi
-        # Drop a stale link from a previous run before the ownership check.
         [ -L "$LLAMA_CPP_DIR" ] && rm -f "$LLAMA_CPP_DIR"
         if [ "$_RUNTIME_ROOT_IS_CUSTOM" = true ]; then
             _assert_studio_owned_or_absent "$LLAMA_CPP_DIR" "llama.cpp install" "$_RUNTIME_ROOT_IS_CUSTOM"
@@ -4722,7 +4574,6 @@ if [ -n "${UNSLOTH_LOCAL_LLAMA_CPP_DIR:-}" ]; then
     fi
 fi
 
-# Check here: the source-build swap only reaches its guards after the whole build.
 if [ "$_LOCAL_LLAMA_CPP_LINKED" != true ]; then
     if [ "$_RUNTIME_ROOT_IS_CUSTOM" = true ]; then
         _assert_studio_owned_or_absent "$LLAMA_CPP_DIR" "llama.cpp install" "$_RUNTIME_ROOT_IS_CUSTOM"
@@ -4733,7 +4584,7 @@ if [ "$_LOCAL_LLAMA_CPP_LINKED" != true ]; then
 fi
 
 if [ "$_LOCAL_LLAMA_CPP_LINKED" = true ]; then
-    : # local directory linked above; skip prebuilt install
+    :
 elif [ -n "$_explicit_llama_source_backend" ] && [ "$_NEED_LLAMA_SOURCE_BUILD" = true ]; then
     step "llama.cpp" "$_explicit_llama_source_backend was explicitly requested, but this installation requires a source build" "$C_ERR"
     substep "Explicit backend selection requires a matching prebuilt bundle; allow prebuilts or unset UNSLOTH_LLAMA_CPP_BACKEND"
@@ -4768,13 +4619,12 @@ else
     if [ -n "${UNSLOTH_LLAMA_RELEASE_TAG:-}" ]; then
         _PREBUILT_CMD+=(--published-release-tag "$UNSLOTH_LLAMA_RELEASE_TAG")
     fi
-    # Forward the gfx arch so the per-gfx ROCm prebuilt is picked (implies --has-rocm).
+    # --rocm-gfx implies --has-rocm.
     if [ -n "${_setup_gfx:-}" ]; then
         _PREBUILT_CMD+=(--rocm-gfx "$_setup_gfx")
     elif [ "$_setup_amd_detected" = true ] && \
          { command -v hipcc >/dev/null 2>&1 || [ -x /opt/rocm/bin/hipcc ] || \
            ls /opt/rocm-*/bin/hipcc >/dev/null 2>&1; }; then
-        # No gfx: forward --has-rocm only when hipcc can build, else fall through to CPU prebuilt.
         _PREBUILT_CMD+=(--has-rocm)
     fi
     # Reporting only: the installer reads UNSLOTH_LLAMA_CPP_BACKEND itself.
@@ -4805,7 +4655,9 @@ else
     fi
     set -e
 
+    _LLAMA_NVIDIA_NOT_USED="$(sed -n 's/^.*no CUDA prebuilt for the NVIDIA card: //p' "$_PREBUILT_LOG" | tail -n 1)"
     if [ "$_PREBUILT_STATUS" -eq 0 ]; then
+        [ -z "${_LLAMA_NVIDIA_NOT_USED:-}" ] || _LLAMA_CPU_ONLY_ON_GPU_HOST=true
         if grep -Fq "already matches" "$_PREBUILT_LOG"; then
             step "llama.cpp" "prebuilt up to date and validated"
         elif grep -Fq "keeping the existing complete install" "$_PREBUILT_LOG"; then
@@ -4858,7 +4710,6 @@ else
         if [ -d "$LLAMA_CPP_DIR" ]; then
             substep "prebuilt update failed; existing install restored"
         fi
-        # A working GPU prebuilt beats any source build: keep it and retry next time.
         if _LLAMA_KEPT_GPU_PREBUILT="$(_gpu_prebuilt_to_keep_over_cpu_build "$LLAMA_CPP_DIR")"; then
             step "llama.cpp" "update failed ($_LLAMA_UPDATE_FAIL_REASON); keeping the installed $_LLAMA_KEPT_GPU_PREBUILT prebuilt, the next update will retry" "$C_WARN"
         else
@@ -4877,7 +4728,6 @@ else
     fi
 fi
 
-# Reuse a complete source build; a tree with a prebuilt marker must also pass the completeness check.
 _LLAMA_REUSE_EXISTING=true
 if [ "$_NEED_LLAMA_SOURCE_BUILD" = true ] && [ -d "$LLAMA_CPP_DIR" ]; then
     python "$SCRIPT_DIR/install_llama_prebuilt.py" \
@@ -4903,7 +4753,6 @@ if [ -n "$STAGE_ROOT" ] && [ "$_NEED_LLAMA_SOURCE_BUILD" = true ]; then
     setup_fail 1 "Background staging cannot install system build tools for llama.cpp; retry with the foreground updater."
 fi
 
-# ── 8. WSL: pre-install GGUF build dependencies for fallback source builds ──
 # WSL: sudo needs a password unavailable during GGUF export, so install build deps here.
 if [ "$_NEED_LLAMA_SOURCE_BUILD" = true ] && grep -qi microsoft /proc/version 2>/dev/null; then
     _GGUF_DEPS="pciutils build-essential cmake curl git libcurl4-openssl-dev"
@@ -4937,7 +4786,6 @@ if [ "$_NEED_LLAMA_SOURCE_BUILD" = true ] && grep -qi microsoft /proc/version 2>
                     _SKIP_GGUF_BUILD=true
                     ;;
                 *)
-                    # Missing GGUF build deps are recoverable; do not let set -e abort on apt.
                     if sudo apt-get update -y </dev/null &&
                         sudo apt-get install -y $_STILL_MISSING </dev/null; then
                         step "gguf deps" "installed"
@@ -4971,12 +4819,6 @@ if [ "$_NEED_LLAMA_SOURCE_BUILD" = true ]; then
     _frontend_bg_join
 fi
 
-# ── 9. Build llama.cpp binaries for GGUF inference + export when prebuilt install fails ──
-# Builds at ~/.unsloth/llama.cpp — a single shared location under the user's
-# home directory. This is used by both the inference server and the GGUF
-# export pipeline (unsloth-zoo).
-#   - llama-server: for GGUF model inference
-#   - llama-quantize: for GGUF export quantization (symlinked to root for check_llama_cpp())
 if [ "$_NEED_LLAMA_SOURCE_BUILD" = false ]; then
     :
 elif [ "${_SKIP_GGUF_BUILD:-}" = true ]; then
@@ -5079,10 +4921,8 @@ else
         fi
 
         if [ "$BUILD_OK" = true ]; then
-            # Set Release explicitly (llama.cpp only defaults to it on non-MSVC/Xcode).
             CMAKE_ARGS="-DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=ON -DGGML_NATIVE=ON $(_llama_relocatable_rpath_args)"
-            # Studio has its own UI: skip llama-server's embedded one, whose configure-time HF download can fail
-            # the build. The WEBUI spelling covers trees from ggml-org/llama.cpp#22937 until the rename in #23064.
+            # Skip llama-server's UI (its HF download can fail); WEBUI spelling covers older trees.
             CMAKE_ARGS="$CMAKE_ARGS -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_WEBUI=OFF -DLLAMA_BUILD_WEBUI=OFF"
             # --depth 1 makes llama.cpp stamp build 1; Studio needs the tag's number (#12798).
             if [ -z "$_LLAMA_PR" ] && [ "$_RESOLVED_SOURCE_REF_KIND" != "commit" ] \
@@ -5097,7 +4937,7 @@ else
                 _IS_MACOS_ARM64=true
             fi
 
-            # macOS: pin a low deployment target before CPU_FALLBACK_CMAKE_ARGS copies CMAKE_ARGS.
+            # Set the macOS deployment target before CPU_FALLBACK_CMAKE_ARGS copies CMAKE_ARGS.
             if [ "$_HOST_SYSTEM" = "Darwin" ]; then
                 _MACOS_DEPLOYMENT_TARGET="${UNSLOTH_MACOS_DEPLOYMENT_TARGET:-13.3}"
                 CMAKE_ARGS="$CMAKE_ARGS -DCMAKE_OSX_DEPLOYMENT_TARGET=${_MACOS_DEPLOYMENT_TARGET}"
@@ -5131,7 +4971,6 @@ else
                 _select_nvcc
             fi
 
-            # ROCm only when an AMD GPU was detected: hipcc alone must not select a HIP build.
             ROCM_HIPCC=""
             if [ -z "$GPU_BACKEND" ] && [ "$_setup_nvidia_usable" != true ] && [ "$_setup_amd_detected" = true ]; then
                 if command -v hipcc &>/dev/null; then
@@ -5220,7 +5059,7 @@ else
                             fi
                             _BUILD_DESC="building (CUDA, sm_${CUDA_ARCHS//;/+sm_})"
 
-                            # Allow a host gcc newer than nvcc's whitelist; via env to avoid word-splitting.
+                            # Allow a host gcc newer than nvcc's whitelist; set via env to avoid word-splitting.
                             export NVCC_PREPEND_FLAGS="${NVCC_PREPEND_FLAGS:+$NVCC_PREPEND_FLAGS }-allow-unsupported-compiler"
                         else
                             substep "could not detect a CUDA compute capability; building CPU llama.cpp instead of a PTX-only binary (set UNSLOTH_LLAMA_CUDA_ARCHS, e.g. \"120\", to force a CUDA build)." "$C_WARN"
@@ -5242,13 +5081,7 @@ else
                 _BUILD_DESC="building (ROCm)"
                 CMAKE_ARGS="$CMAKE_ARGS -DGGML_HIP=ON"
 
-                # ROCm 7.x ships clang-20 which on Ubuntu 24.04+ defaults to the
-                # highest-numbered gcc lib dir (/usr/lib/gcc/x86_64-linux-gnu/14/)
-                # which contains runtime objects but NOT C++ headers, causing:
-                #   fatal error: 'cstdlib' file not found
-                # Find the newest gcc install dir that actually has both the
-                # runtime dir AND /usr/include/c++/<ver> headers, then pass it
-                # to clang via --gcc-install-dir so HIP builds succeed.
+                # ROCm 7.x clang takes the newest gcc dir (/usr/lib/gcc/x86_64-linux-gnu/14), which may lack C++ headers ('cstdlib' not found); pass one that has them.
                 _GCC_INSTALL_DIR=""
                 _gcc_pm="$(gcc -print-multiarch 2>/dev/null)"
                 case "$_gcc_pm" in
@@ -5281,8 +5114,7 @@ else
                     _valid_gfx=""
                     for _gfx in $_gfx_list; do
                         if [[ "$_gfx" =~ ^gfx[0-9]{2,4}[a-z]?$ ]]; then
-                            # Drop bare family ids (gfx11) from rocminfo's generic lines; clang accepts only gfxNNN.
-                            # No real AMD GPU has a 2-digit gfx id.
+                            # Drop bare family ids (gfx11) from rocminfo's generic lines; clang rejects them.
                             if [[ "$_gfx" =~ ^gfx[0-9]{2}$ ]] \
                                && echo "$_gfx_list" | grep -qE "^${_gfx}[0-9][0-9a-z]?$"; then
                                 continue
@@ -5369,8 +5201,7 @@ else
 
         if [ "$BUILD_OK" = true ]; then
             run_quiet_no_exit "build llama-quantize" cmake --build "$_BUILD_TMP/build" --config Release --target llama-quantize -j"$NCPU" || true
-            # Best-effort on macOS: the Metal memory probe the prebuilt bundles ship too.
-            # Without it the Metal fit keeps a big model's input embeddings charged.
+            # Without llama-fit-params, the Metal fit keeps a big model's input embeddings charged.
             if [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
                 run_quiet_no_exit "build llama-fit-params" cmake --build "$_BUILD_TMP/build" --config Release --target llama-fit-params -j"$NCPU" || true
             fi
@@ -5378,7 +5209,6 @@ else
             _build_diffusion_visual_server
         fi
 
-        # Opt-in smoke test (CUDA JIT stalls); runs before the install swap.
         if [ "$BUILD_OK" = true ] && _staged_validation_enabled; then
             _FB_LABEL="$(_gpu_fallback_label)"
             _SMOKE_KIND="$(_source_smoke_install_kind)"
@@ -5427,7 +5257,7 @@ else
         # Swap only after build succeeds -- preserves existing install on failure
         if [ "$BUILD_OK" = true ]; then
             _assert_studio_owned_or_absent "$LLAMA_CPP_DIR" "llama.cpp install" "$_RUNTIME_ROOT_IS_CUSTOM"
-            # || true so errexit does not strand the build; rm's stderr names the subpath.
+            # || true so errexit does not strand the build.
             rm -rf "$LLAMA_CPP_DIR" || true
             if [ -e "$LLAMA_CPP_DIR" ]; then
                 if _studio_dir_unreadable "$LLAMA_CPP_DIR"; then
@@ -5438,7 +5268,6 @@ else
             fi
             mv "$_BUILD_TMP" "$LLAMA_CPP_DIR"
             : > "$LLAMA_CPP_DIR/$_STUDIO_OWNED_MARKER" 2>/dev/null || true
-            # Symlink to llama.cpp root -- check_llama_cpp() looks for the binary there
             QUANTIZE_BIN="$LLAMA_CPP_DIR/build/bin/llama-quantize"
             if [ -f "$QUANTIZE_BIN" ]; then
                 ln -sf build/bin/llama-quantize "$LLAMA_CPP_DIR/llama-quantize"
@@ -5464,10 +5293,9 @@ else
         fi
     fi
 }
-fi  # end _SKIP_GGUF_BUILD check
+fi
 
 # ── arm64 Linux GPU: CPU prebuilt as a last resort ──
-# Source build produced nothing: install the CPU prebuilt. Skipped on a full disk.
 if [ "$_LLAMA_CPP_DEGRADED" = true ] \
         && [ "$_LLAMA_CPP_NO_SPACE" != true ] \
         && [ "$_LLAMA_KEEP_PREBUILT_ACTIVE" != true ] \
@@ -5483,6 +5311,7 @@ if [ "$_LLAMA_CPP_DEGRADED" = true ] \
     )
     if run_quiet_no_exit "arm64 CPU prebuilt" "${_ARM64_CPU_CMD[@]}"; then
         step "llama.cpp" "arm64 CPU prebuilt installed (GPU build unavailable)" "$C_WARN"
+        [ -z "${_LLAMA_NVIDIA_NOT_USED:-}" ] || substep "NVIDIA card not used: $_LLAMA_NVIDIA_NOT_USED" "$C_WARN"
         _LLAMA_CPP_DEGRADED=false
         if [ "$_setup_nvidia_physical" = true ] || [ "$_setup_amd_detected" = true ]; then
             _LLAMA_CPU_ONLY_ON_GPU_HOST=true
@@ -5499,8 +5328,6 @@ if [ ! -L "$LLAMA_CPP_DIR" ] && {
     _remove_agent_instruction_files "$LLAMA_CPP_DIR"
 fi
 
-# ── whisper.cpp (local speech-to-text dictation engine) ──
-# whisper.cpp: optional, fail-open; installs beside llama.cpp as _managed_whisper_cpp_dir() expects.
 WHISPER_CPP_DIR="$UNSLOTH_HOME/whisper.cpp"
 if [ -n "${WHISPER_SERVER_PATH:-}" ] || [ -n "${UNSLOTH_WHISPER_CPP_PATH:-}" ]; then
     verbose_substep "whisper.cpp: using a user-configured binary/dir; skipping managed install"
@@ -5588,8 +5415,6 @@ PY
     fi
 fi
 
-# ── audio.cpp (speech, music and dictation engine) ──
-# audio.cpp vendors its own ggml, so it does not pair with llama. Fail-open.
 AUDIO_CPP_DIR="$UNSLOTH_HOME/audio.cpp"
 if [ -n "${AUDIOCPP_SERVER_PATH:-}" ] || [ -n "${UNSLOTH_AUDIO_CPP_PATH:-}" ]; then
     verbose_substep "audio.cpp: using a user-configured binary/dir; skipping managed install"
@@ -5621,6 +5446,10 @@ elif [ -f "$SCRIPT_DIR/install_audio_cpp_prebuilt.py" ]; then
         else
             step "audio.cpp" "prebuilt installed"
         fi
+        _AUDIO_CPP_CPU_NOTE="$(sed -n 's/^audio\.cpp: \(audio runs on the CPU: .*\)$/\1/p' "$_AUDIO_CPP_LOG" | tail -n 1)"
+        if [ -n "$_AUDIO_CPP_CPU_NOTE" ]; then
+            step "audio.cpp" "$_AUDIO_CPP_CPU_NOTE" "$C_WARN"
+        fi
         if [ "$_RUNTIME_ROOT_IS_CUSTOM" = true ] && [ -d "$AUDIO_CPP_DIR" ]; then
             : > "$AUDIO_CPP_DIR/$_STUDIO_OWNED_MARKER" 2>/dev/null || true
         fi
@@ -5632,12 +5461,13 @@ elif [ -f "$SCRIPT_DIR/install_audio_cpp_prebuilt.py" ]; then
     rm -f "$_AUDIO_CPP_LOG"
 fi
 
-# Named in the footer: every path to a lost GPU exits 0.
 _print_llama_gpu_notes() {
     if [ -n "$_LLAMA_KEPT_GPU_PREBUILT" ]; then
         printf "  ${C_WARN}%-15s%s${C_RST}\n" "llama.cpp" "update failed (${_LLAMA_UPDATE_FAIL_REASON:-the source fallback could only build for the CPU}); the installed $_LLAMA_KEPT_GPU_PREBUILT prebuilt was kept and the next update will retry"
     fi
-    if [ "$_LLAMA_CPU_ONLY_ON_GPU_HOST" = true ]; then
+    if [ "$_LLAMA_CPU_ONLY_ON_GPU_HOST" = true ] && [ -n "${_LLAMA_NVIDIA_NOT_USED:-}" ]; then
+        printf "  ${C_WARN}%-15s%s${C_RST}\n" "warning" "GGUF models run on the CPU, not on the NVIDIA card: $_LLAMA_NVIDIA_NOT_USED"
+    elif [ "$_LLAMA_CPU_ONLY_ON_GPU_HOST" = true ]; then
         printf "  ${C_WARN}%-15s%s${C_RST}\n" "warning" "GPU acceleration is unavailable: the prebuilt install failed and the source fallback could only build for the CPU (no GPU toolkit, or the GPU build failed above), so GGUF inference will run on the CPU"
         printf "  ${C_WARN}%-15s%s${C_RST}\n" "" "fix the cause named above, then re-run this installer to restore the GPU"
     fi
@@ -5645,7 +5475,6 @@ _print_llama_gpu_notes() {
 
 _frontend_bg_join
 
-# ── Precompile bytecode ── (opt-in: a whole-venv compile per update cost more than lazy compile on import; never fatal)
 _setup_bytecode_opted_out() {
     local _sbo _sbo_out=0
     for _sbo in "${UV_COMPILE_BYTECODE:-}" "${UNSLOTH_STUDIO_COMPILE_BYTECODE:-}"; do
@@ -5661,6 +5490,12 @@ if { [ "${_SETUP_VENV_CHANGED:-false}" = true ] || [ "${UNSLOTH_SETUP_RERUN:-}" 
     && [ -f "$SCRIPT_DIR/precompile_bytecode.py" ] && ! _setup_bytecode_opted_out; then
     step "python" "precompiling bytecode..."
     "$VENV_DIR/bin/python" -I "$SCRIPT_DIR/precompile_bytecode.py" </dev/null || true
+fi
+
+# Versions that this update replaced stay in uv's cache for ever otherwise. Only Studio's own cache.
+if [ "$_LLAMA_ONLY" != "1" ] && [ "${_COLAB_NO_VENV:-false}" != true ] \
+    && [ -x "$VENV_DIR/bin/python" ] && [ -f "$SCRIPT_DIR/clean_uv_cache.py" ]; then
+    "$VENV_DIR/bin/python" -I "$SCRIPT_DIR/clean_uv_cache.py" --studio-home "$STUDIO_HOME" </dev/null || true
 fi
 
 # ── Footer ──
@@ -5705,7 +5540,7 @@ else
 fi
 echo ""
 
-# From install.sh exit non-zero so it can report GGUF failure; `studio update` stays successful.
+# From install.sh, exit non-zero to report GGUF failure; `studio update` stays successful.
 if [ "$_LLAMA_CPP_DEGRADED" = true ] && [ "${SKIP_STUDIO_BASE:-0}" = "1" ]; then
     # In Tauri mode a non-zero exit is not "report", it is "abort": install.rs turns the
     # error into "Installation failed", so one transient prebuilt download failure (a

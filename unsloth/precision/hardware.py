@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GPU class of a device and the refusal check for a recipe on it. Everything here runs before the model is
-mutated: a refused request leaves the model as it was loaded."""
+"""Everything here runs before the model is mutated, so a refused request leaves it as loaded."""
 
 from __future__ import annotations
 
@@ -25,9 +24,7 @@ class PrecisionRefused(ValueError):
 
 
 def gpu_class(cc: Optional[Tuple[int, int]], hip: bool = False) -> Optional[str]:
-    """Compute capability -> the gate table's GPU class (None when unknown / not CUDA). hip: an AMD GPU, whose
-    class is 'rocm', except RDNA4 (gfx12, which ROCm reports as capability 12.x): 'rocm_gfx12', which falls back
-    to the 'rocm' gate where a recipe has none of its own."""
+    """hip marks an AMD GPU; 'rocm_gfx12' falls back to the 'rocm' gate where a recipe has none of its own."""
     if hip:
         # RDNA4 (gfx1200 / gfx1201) reports 12.0; gfx1250 (Instinct, 12.5) stays 'rocm'.
         return "rocm_gfx12" if cc is not None and (int(cc[0]), int(cc[1])) == (12, 0) else "rocm"
@@ -63,7 +60,6 @@ def current_gpu_class(device = None) -> Optional[str]:
 
 
 def dtype_tag(dtype) -> Optional[str]:
-    """torch.dtype / string -> 'bf16' / 'fp16' / 'fp32' (None when unknown or auto)."""
     if dtype is None:
         return None
     s = str(dtype).replace("torch.", "").lower()
@@ -95,9 +91,7 @@ def check_recipe(
     mode: Optional[str] = None,
     allow_planned: bool = False,
 ) -> Gate:
-    """Refuse a recipe (Recipe or registry name) for this GPU class, dtype and mode; checks in
-    order: a format with no training path, dtype, mode, GPU gate, then not built yet. Unknown GPU
-    or dtype (None) skips that check; returns the gate that applies."""
+    """Refuses a recipe that cannot run here; an unknown GPU or dtype (None) skips that check."""
     r: Recipe = get_recipe(recipe) if isinstance(recipe, str) else recipe
     if r.status == "refused":
         raise PrecisionRefused(f"Unsloth: {r.name} training is refused: {r.refusal}")
@@ -130,7 +124,6 @@ def grad_scaler_kind(
     input_dtype,
     fsdp2: bool = False,
 ) -> str:
-    """'none', 'GradScaler' or 'ShardedGradScaler': the loss scaler this recipe needs with these activations."""
     r: Recipe = get_recipe(recipe) if isinstance(recipe, str) else recipe
     tag = dtype_tag(input_dtype)
     needs = r.grad_scaler == "dynamic" or (r.grad_scaler == "per_dtype" and tag == "fp16")
