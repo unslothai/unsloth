@@ -133,7 +133,18 @@ test("reloads keep the queue, attached files included, and share repeat claims",
 
 test("a photo is saved as soon as it is queued, and again once it is read", async () => {
   const file = new File(["pixels"], "cat.jpg", { type: "image/jpeg" });
-  for (const content of [[], [{ type: "image", image: "data:image/jpeg;base64,AA" }]]) {
+  Object.assign(globalThis, {
+    FileReader: class {
+      static LOADING = 1;
+      readyState = 2;
+      result = "";
+      onload = () => undefined;
+      readAsDataURL(blob: File) {
+        void blob.text().then((text) => ((this.result = `data:${blob.type};base64,${btoa(text)}`), this.onload()));
+      }
+    },
+  });
+  for (const content of [[], [{ type: "image", mcpToolOnly: true, image: `data:image/jpeg;base64,${btoa("pixels")}` }]]) {
     const old = await openTab();
     const item = { id: "photo", prompt: "What is this?", attachmentFiles: [file] };
     old.savePromptQueues(new Map([["chat", [{ ...item, attachments: [{ id: "a", content: [] }] as never }]]]));
@@ -141,6 +152,8 @@ test("a photo is saved as soon as it is queued, and again once it is read", asyn
     old.savePromptQueues(new Map([["chat", [{ ...item, attachments: [{ id: "a", content }] as never }]]]));
     await settled();
     channels.clear();
+    const { files } = rows.get("queued:photo") as unknown as { files: { file: File }[] };
+    assert.doesNotMatch(await files.at(-1)!.file.text(), /base64/, "the photo is stored once");
     const [restored] = await restore(await openTab(), "chat");
     assert.deepEqual([restored.prompt, restored.attachments![0].content], ["What is this?", content]);
     assert.equal(await restored.attachmentFiles![0].text(), "pixels");
