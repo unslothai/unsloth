@@ -75,12 +75,10 @@ def _reasoning_of_the_last_answer(template):
     return template[: cut.start()] + kept + template[cut.end() :]
 
 
-# TRL's templates for assistant_only_loss keep the reasoning inside an answer, but not the separate field.
 _TRL_R1_ADDS_REASONING = (
     "{%- if message['reasoning_content'] and '</think>' not in content %}"
     "{%- set content = '<think>\\n' + message['reasoning_content'] + '\\n</think>\\n\\n' + content %}{%- endif %}"
 )
-# (text before, text after): DeepSeek R1 and R1 Distill, R1-0528-Qwen3.
 _TRL_R1_ANSWERS = (
     ("{%- set content = message['content'] %}", "{%- if content.startswith('<think>\\n') %}"),
     (
@@ -94,7 +92,7 @@ _TRL_DEEPSCALER_ANSWER = "{%- else %}{{'<｜Assistant｜>'}}{%- generation %}{{m
 def _reasoning_field_of_trl_r1(template):
     for before, after in _TRL_R1_ANSWERS:
         template = template.replace(before + after, before + _TRL_R1_ADDS_REASONING + after)
-    # DeepSeek V3 answers with the same text, but has no reasoning.
+    # DeepSeek V3 has this answer but no reasoning: skip it.
     if "is_first_sp" in template:
         return template
     return template.replace(

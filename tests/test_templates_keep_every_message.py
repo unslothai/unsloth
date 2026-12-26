@@ -167,9 +167,9 @@ def test_the_repaired_template_is_saved(r1, tmp_path):
     "family, reasons",
     [
         ("deepseek_r1_distill", True),
-        ("deepseek_r1_distill_v2", True),  # DeepScaleR
+        ("deepseek_r1_distill_v2", True),
         ("deepseekv3", True),  # DeepSeek R1
-        ("deepseekv3_v2", True),  # R1-0528-Qwen3
+        ("deepseekv3_v2", True),
         ("deepseekv3_v3", False),
         ("deepseekv3_v4", False),
     ],
