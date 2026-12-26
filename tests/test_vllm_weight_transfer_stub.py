@@ -1,21 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""TRL >= 1.11 imports vllm.distributed.weight_transfer.nccl_engine whenever vLLM is importable; vLLM < 0.16 has
-no such module. Runs against a fake vllm package in a subprocess, so no vLLM install is needed."""
+"""TRL >= 1.11 imports a weight_transfer module that vLLM < 0.16 lacks."""
 
 import json
 import os
@@ -90,7 +76,6 @@ def _run(tmp_path, apply, with_weight_transfer):
 
 
 def test_old_vllm_without_fix_fails_trl_import(tmp_path):
-    # The defect the fix covers: what `from trl import GRPOTrainer` hits on vLLM 0.11.2 - 0.15.x.
     assert _run(tmp_path, apply = False, with_weight_transfer = False)["import"] in (
         "ModuleNotFoundError",
         "ImportError",

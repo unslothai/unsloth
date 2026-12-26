@@ -18,7 +18,6 @@ function remember(key: string, value: boolean | null): void {
   }
 }
 
-/** Falls back to the base model: a quant repo often has its template only in the weights. */
 export function useTemplateReasoning(
   modelName: string | null,
   baseModelName?: string | null,

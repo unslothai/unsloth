@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Functions that pipeline trainers share with every other run: without a pipeline they answer as before and never
-load models/pp_driver.py."""
+"""Without a pipeline, shared trainer functions behave as before and never load pp_driver.py."""
 
 import sys
 import types

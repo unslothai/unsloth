@@ -27,7 +27,7 @@ GUARD_ENV = "UNSLOTH_TRITON_GUARD"
 REFUSED_ENV = "UNSLOTH_TRITON_REFUSED"
 _BLOCKED = "Windows Smart App Control blocked"  # must match unsloth/_windows_refused_libraries.py
 _STILL_WORKS = (
-    "Pictures and videos still work, only slower, with Precision (Advanced settings) on Auto: a fixed INT8 or FP8 may "
+    "Pictures and videos still work, only slower, with Precision (Advanced settings) on Auto: a fixed FP8 may "
     "not load now"
 )
 

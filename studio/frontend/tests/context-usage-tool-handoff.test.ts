@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// #12624: a tool loop sends its context as it hands off to a tool, so the meter moves mid-turn.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -49,7 +47,7 @@ test("the adapter prices the handoff through the same gated meter write as the t
     handler.slice(0, 1500),
     /publishContextUsage\(\{[\s\S]*?totalTokens: context_tokens,\s*contextTokens: context_tokens,/,
   );
-  // The turn-end write shares the helper, so both obey the thread and checkpoint gate.
+  // Both writes obey the thread and checkpoint gate.
   assert.equal(src.match(/publishContextUsage\(\{/g)?.length, 2);
   assert.match(
     src,

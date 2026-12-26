@@ -1,14 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Compares frontend guard conditions, not exact text, so rewraps and renames do not break tests."""
-
 import itertools
 import re
 
 
 def blank_literals_and_comments(source: str) -> str:
-    """Blanks comments and string contents in one pass, keeping length so offsets still line up."""
+    """Keeps length so offsets line up."""
     out, i, n = [], 0, len(source)
     while i < n:
         char, nxt = source[i], source[i + 1 : i + 2]
@@ -45,7 +43,6 @@ def blank_literals_and_comments(source: str) -> str:
 
 
 def parenthesised_bodies(source: str, keyword: str):
-    """Each `keyword (...)` body in `source`, whitespace collapsed, parentheses balanced."""
     source = blank_literals_and_comments(source)
     for match in re.finditer(rf"\b{re.escape(keyword)}\s*\(", source):
         depth, i = 0, match.end() - 1
@@ -62,7 +59,6 @@ def parenthesised_bodies(source: str, keyword: str):
 
 
 def depth_zero_split(text: str, operator: str) -> list[str]:
-    """`text` cut at every `operator` sitting outside parentheses. No unwrapping."""
     parts, depth, current, i = [], 0, "", 0
     while i < len(text):
         char = text[i]
@@ -82,7 +78,6 @@ def depth_zero_split(text: str, operator: str) -> list[str]:
 
 
 def balanced(text: str) -> bool:
-    """True when every parenthesis in `text` closes within it."""
     depth = 0
     for char in text:
         depth += (char == "(") - (char == ")")
@@ -92,7 +87,6 @@ def balanced(text: str) -> bool:
 
 
 def split_operands(text: str, operator: str) -> list[str]:
-    """Splits at depth zero and unwraps redundant parens, recursing only when a split makes progress."""
     operands = []
     for part in depth_zero_split(text, operator):
         part = part.strip()
@@ -110,7 +104,6 @@ def split_operands(text: str, operator: str) -> list[str]:
 def assert_guard_holds(
     source: str, keyword: str, operator: str, required: set[str], *, expected: int
 ) -> None:
-    """Counts exactly the complete guards, not the first match, and splits only on the given operator."""
     complete = [
         body
         for body in parenthesised_bodies(source, keyword)
@@ -122,12 +115,12 @@ def assert_guard_holds(
     )
 
 
-# A line ending in one of these continues onto the next (Prettier breaks `a &&\n  b` there).
+# A line ending in one of these continues onto the next, as Prettier wraps.
 _CONTINUES = ("&&", "||", "??", "?", ":", ",", "+", "-", "*", "/", "=", "(", "[", "{", ".")
 
 
 def _declaration_bodies(source: str):
-    """Ends each const at a depth-zero semicolon or a balanced line end, since semicolons are rare."""
+    """A const ends at a depth-zero semicolon or balanced line end; semicolons are rare."""
     blanked = blank_literals_and_comments(source)
     for match in re.finditer(r"\bconst (\w+)\s*=(?!=)", blanked):
         i, depth, n = match.end(), 0, len(blanked)
@@ -150,7 +143,6 @@ def _declaration_bodies(source: str):
 
 
 def binding_joining(source: str, operator: str, required: set[str]) -> str | None:
-    """Name of the first `const NAME = ...` whose operands cover `required`, else None."""
     for name, body in _declaration_bodies(source):
         if required <= set(split_operands(re.sub(r"\s+", " ", body), operator)):
             return name
@@ -164,7 +156,6 @@ def expand_bindings(
     stop = (),
     limit: int = 8,
 ) -> str:
-    """Inlines local consts down to the stop names, so behaviour is compared, not how it is spelled."""
     bodies = {
         name: re.sub(r"\s+", " ", body).strip()
         for name, body in _declaration_bodies(source)
@@ -185,7 +176,7 @@ def expand_bindings(
 
 
 def boolean_table(expression: str, names) -> dict:
-    """Truth table of a boolean-only JS expression; other operators raise rather than mistranslate."""
+    """Other operators raise rather than mistranslate."""
     python = re.sub(r"\bundefined\b", "False", expression)
     python = python.replace("&&", " and ").replace("||", " or ").replace("!", " not ")
     leftover = re.sub(r"\b(?:and|or|not|False)\b|[()\s]|\b[A-Za-z_]\w*\b", "", python)
@@ -203,7 +194,6 @@ def boolean_table(expression: str, names) -> dict:
 
 
 def attribute_expressions(source: str, attribute: str) -> list[str]:
-    """Finds attribute={...} expressions in blanked source, so comments and strings cannot match."""
     blanked = blank_literals_and_comments(source)
     found = []
     for match in re.finditer(rf"(?<![\w-]){re.escape(attribute)}\s*=\s*{{", blanked):
@@ -222,7 +212,7 @@ def attribute_expressions(source: str, attribute: str) -> list[str]:
 
 
 def gates_the_markup(source: str, name: str) -> bool:
-    """Only && or a ternary's true arm counts as gating; a null true arm inverts it, mounting on false."""
+    """A null true arm inverts the gate, mounting on false."""
     if re.search(rf"{{\s*{re.escape(name)}\s*&&", source):
         return True
     arm = re.search(rf"{{\s*{re.escape(name)}\s*\?(.*)", source, re.S)

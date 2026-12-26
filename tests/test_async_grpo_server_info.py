@@ -1,6 +1,5 @@
-# Unsloth's in-process AsyncGRPO server against TRL's own startup check, `_check_sampling_replay`.
-# TRL >= 1.19 reads `vllm_config.model_config.logprobs_mode` from `/server_info` before the first rollout whenever
-# score centering meets temperature scaling; a missing key is a KeyError at startup.
+# SPDX-License-Identifier: AGPL-3.0-only
+# TRL >= 1.19 needs logprobs_mode in /server_info with score centering and temperature scaling.
 
 import asyncio
 import inspect

@@ -130,7 +130,7 @@ def test_a_member_named_by_its_repo_alone_runs_as_stored(family, base, repo, own
         "Tongyi-MAI/Z-Image-Turbo",
         "unsloth/Z-Image-Turbo",
         "Tongyi-MAI/Z-Image",
-        "unsloth/Z-Image-GGUF",  # no hosted INT8 file: the GGUF route does not need one
+        "unsloth/Z-Image-GGUF",
     ],
 )
 def test_z_image_turbo_and_base_leave_the_stored_path(base):

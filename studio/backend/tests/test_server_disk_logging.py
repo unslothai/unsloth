@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Teed console and faulthandler share one log file, so native crashes leave evidence."""
-
 from __future__ import annotations
 
 import io
@@ -57,8 +55,6 @@ class TestTeeStream:
 
 
 class TestNormalizeStandardStreams:
-    """A Windows process with no valid std handles starts with them all None."""
-
     def test_missing_streams_become_usable_text_streams(self, monkeypatch):
         for name in ("stdin", "stdout", "stderr"):
             monkeypatch.setattr(sys, name, None)
@@ -86,12 +82,12 @@ class TestNormalizeStandardStreams:
         monkeypatch.setattr(sys, "stdout", console)
         monkeypatch.setattr(sys, "stderr", console)
         run_mod._normalize_standard_streams()
-        # Identity, not truthiness: replacing a live console breaks Colab OutStream, Tauri stdout and pytest capture.
+        # A replaced live console breaks Colab, Tauri stdout and pytest capture.
         assert sys.stdout is console
         assert sys.stderr is console
 
     def test_runs_before_the_logger_import(self):
-        # structlog binds `from sys import stdout` at import, so normalizing must happen before loggers import.
+        # structlog binds sys.stdout at import.
         src = (Path(_BACKEND_DIR) / "run.py").read_text(encoding = "utf-8")
         call = "\n_normalize_standard_streams()"
         assert call in src, "run.py never calls _normalize_standard_streams()"
@@ -142,7 +138,7 @@ class TestSetupServerDiskLogging:
         )
 
     def test_structlog_is_configured_after_the_tee_and_before_the_first_line(self):
-        """Configure structlog after the tee, or cache_logger_on_first_use freezes the console stream in."""
+        """cache_logger_on_first_use would freeze in the pre-tee console stream."""
         src = (Path(_BACKEND_DIR) / "run.py").read_text(encoding = "utf-8")
         body = src.index("def run_server")
         tee_idx = src.index("_setup_server_disk_logging()", body)
@@ -157,7 +153,7 @@ class TestSetupServerDiskLogging:
         ), "configuring structlog at import time pins it to the pre-tee sys.stdout"
 
     def test_run_py_does_not_import_a_loggers_submodule_at_module_scope(self):
-        """Import loggers.config where it is used: a bare ModuleType stand-in for run.py has no __path__."""
+        """A bare ModuleType stand-in for run.py has no __path__."""
         import ast
 
         tree = ast.parse((Path(_BACKEND_DIR) / "run.py").read_text(encoding = "utf-8"))
@@ -174,16 +170,10 @@ class TestSetupServerDiskLogging:
         assert not offenders, "; ".join(offenders)
 
     def test_conflicting_flags_are_rejected_before_the_tee_is_installed(self):
-        """A deterministic preflight failure must not leave the process streams swapped.
-
-        ``_setup_server_disk_logging()`` replaces ``sys.stdout``/``sys.stderr`` and opens a
-        log handle. An embedder that catches this ``SystemExit`` keeps all of it, and its
-        next ``run_server()`` call nests a second tee, writing every line twice.
-        """
         src = (Path(_BACKEND_DIR) / "run.py").read_text(encoding = "utf-8")
         body = src.index("def run_server")
         reject_idx = src.index("--secure requires the Cloudflare tunnel", body)
-        # Anchor on the assignment, since a comment naming the call would also match.
+        # A comment naming the call would match, so anchor on the assignment.
         tee_idx = src.index("_session_log = _setup_server_disk_logging()", body)
         assert reject_idx < tee_idx, (
             "the --secure/--no-cloudflare rejection must run before the tee is installed; "

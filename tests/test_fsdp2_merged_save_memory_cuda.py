@@ -1,18 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Writer-GPU memory of an FSDP2 merged save of a sharded NF4 QLoRA (unsloth/models/fsdp2_save.py),
-two NCCL ranks with a GPU each, or, with one visible GPU, one NCCL rank whose shards FSDP2 keeps on
-the CPU (CPUOffloadPolicy), so every gathered tensor is a real allocation on the writer's GPU there
-too. `python tests/test_fsdp2_merged_save_memory_cuda.py --out result.json` runs the second form.
-
-The previous placement gathered every packed 4-bit weight onto rank 0's GPU and kept them there
-until the write, so a merged save needed the whole quantized base on one card above its shards. The
-merged saves now stage each packed weight on the CPU right after gathering it; merged_4bit brings
-one layer back at a time to merge it. The peak above the sharded footprint must stay about one layer
-(not the whole base), and the merged bytes must equal the previous placement's.
-The module is loaded from its file (importing unsloth is not needed)."""
-
 import importlib.util
 import os
 import warnings
@@ -77,7 +65,7 @@ def _model(device):
             super().__init__()
             self.layers = torch.nn.ModuleList([Block(i + 1) for i in range(N_LAYERS)])
 
-    model = Model().to(device)  # quantizes on the GPU
+    model = Model().to(device)
     model.is_loaded_in_4bit = True
     torch.manual_seed(0)
     config = LoraConfig(r = RANK, lora_alpha = 16, target_modules = ["q"], init_lora_weights = False)
@@ -118,7 +106,7 @@ def _worker(rank, world_size, port, queue):
         out = {
             "packed_layer": packed_layer,
             "packed_total": packed_layer * N_LAYERS,
-            # fp32 lora_A + lora_B of every layer: the merged_4bit gather keeps them on the GPU.
+            # fp32 lora_A + lora_B of every layer stay on the GPU in merged_4bit.
             "lora_total": N_LAYERS * 2 * RANK * DIM * 4,
         }
         for method in ("merged_4bit", "merged_16bit"):
@@ -202,8 +190,7 @@ def _check(results):
         streamed = r0[(method, "streamed")]["peak_above_shards"]
         # The previous placement holds the whole gathered packed base.
         assert head >= total, (method, head, total)
-    # Streaming holds one gathered layer; merged_4bit adds merge temporaries (bf16 dequant, fp32
-    # LoRA delta, requantize copy) of a few dozen packed layers at any depth, never the base.
+    # Merge temporaries are a few dozen packed layers at any depth, never the base.
     assert r0[("merged_16bit", "streamed")]["peak_above_shards"] <= 2 * layer, r0
     merged_4bit = r0[("merged_4bit", "streamed")]["peak_above_shards"]
     assert merged_4bit <= 40 * layer + r0["lora_total"], r0

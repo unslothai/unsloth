@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Which stored kernel checks a Studio update throws away."""
-
 import ast
 import json
 import shutil
@@ -40,7 +38,6 @@ def studio(monkeypatch, tmp_path):
     )
 
     def restart(**changed):
-        """A new process, after an update that ``changed`` something."""
         vars(version).update(changed)
         for store in (rdna._PARITY_STORE, block._STORE, attention._SDPA_CHILD_STORE):
             store.clear()
@@ -61,7 +58,7 @@ def test_a_radeon_check_survives_an_update_of_the_quant_tables(studio, name):
     assert store().get("cuda:0", "slot") == {"ok": True}
     studio(quant = "2")
     assert store().get("cuda:0", "slot") == {"ok": True}
-    studio(torch = "2.12.0")  # another PyTorch is another answer
+    studio(torch = "2.12.0")
     assert store().get("cuda:0", "slot") is None
 
 
@@ -89,10 +86,10 @@ def test_the_other_stores_still_follow_the_quant_tables(studio):
 
 
 def test_the_radeon_checks_reach_none_of_the_files_they_no_longer_follow():
-    """A check that starts to use one of them must follow it again, or an update could keep a wrong answer."""
+    """A check that starts using a left-out file must follow it, or updates keep stale answers."""
     here = Path(pc.__file__).parent
     left_out = {name.removesuffix(".py") for name in pc._PROBE_SOURCES}
-    # diffusion_attention.py holds much more than the check, which runs rocm_sdpa_probe.py in a child process.
+    # diffusion_attention.py's check runs rocm_sdpa_probe.py in a child process.
     files = {*rdna._PARITY_SOURCES, *tiles._SOURCES, *block._SOURCES, "rocm_sdpa_probe.py"}
     for name in sorted(files):
         for node in ast.walk(ast.parse((here / name).read_text(encoding = "utf-8"))):

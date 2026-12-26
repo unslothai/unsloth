@@ -55,7 +55,6 @@ def common_prefix(a: str, b: str) -> int:
 
 
 def common_suffix(a: str, b: str, floor: int) -> int:
-    """Longest common suffix, not overrunning `floor` characters already matched as a prefix."""
     i = 0
     while i < (min(len(a), len(b)) - floor) and a[len(a) - 1 - i] == b[len(b) - 1 - i]:
         i += 1
@@ -63,13 +62,6 @@ def common_suffix(a: str, b: str, floor: int) -> int:
 
 
 def first_divergence(base: str, treat: str) -> dict | None:
-    """The one differing region between two normalised signatures, in context.
-
-    Prefix/suffix trimming rather than a real diff: the two strings are two serialisations of the
-    same page, so a mismatch is almost always ONE substitution, and naming it exactly beats a
-    hunk-based diff that has to be read. When there are several the first one is still the one to
-    fix, and `--hunt` aggregates across every pair anyway.
-    """
     if base == treat:
         return None
     pre = common_prefix(base, treat)
@@ -84,7 +76,6 @@ def first_divergence(base: str, treat: str) -> dict | None:
     }
 
 
-#: Name the mechanism behind a differing region. First match wins.
 SHAPES = (
     ("a bare integer", re.compile(r"^\d+$")),
     ("an integer inside a longer token", re.compile(r"^[\w:.\-/]*\d+[\w:.\-/]*$")),
@@ -105,7 +96,6 @@ def shape_of(region: str) -> str:
 
 
 def raw_pairs(paths: list[Path]) -> tuple[list[tuple], int, int]:
-    """[(action, cell, kind, index, base raw, treatment raw)] over every pair that carries raw."""
     got = collect(paths)
     out, with_raw, without = [], 0, 0
     for (_shard, rung, rep, _sid, action), sides in sorted(got["pairs"].items()):

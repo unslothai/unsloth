@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The parent looks up a kernel's tuned config under the key a fresh compile worker saved it with."""
-
 from __future__ import annotations
 
 import ast
@@ -64,7 +62,6 @@ def _parent_path(filename: str) -> str:
 
 
 def _worker_path(filename: str, env_tag = None) -> str:
-    """What a compile worker computes: a fresh interpreter, torch's default tag."""
     env = {k: v for k, v in os.environ.items() if k != "TORCH_COMPILE_CACHE_KEY_TAG"}
     if env_tag is not None:
         env["TORCH_COMPILE_CACHE_KEY_TAG"] = env_tag
