@@ -222,6 +222,7 @@ const SVG_LOGO_IDS = new Set([
   "slack", "notion", "hubspot", "zapier", "github", "atlassian", "airtable", "clickup", "intercom",
   "webflow", "stripe", "supabase", "discord", "dropbox", "canva", "monday", "linear", "posthog", "telegram",
   "gmail", "google-drive", "google-calendar", "google-sheets", "google-docs", "google-slides", "context7",
+  "magic-hour",
 ]);
 
 // Google publishes the gradient G only as a PNG.
