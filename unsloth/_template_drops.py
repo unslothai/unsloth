@@ -8,6 +8,7 @@ import contextlib
 import functools
 import logging
 import os
+import sys
 import tempfile
 import threading
 import zlib
@@ -17,6 +18,7 @@ __all__ = ["counting_dropped_text", "dropped_by_template", "note_dropped_text"]
 logger = logging.getLogger(__name__)
 
 # Workers of Dataset.map inherit the variable and append to the file, so the rows are counted while they are rendered.
+# The process that set it counts in _counted instead.
 _COUNT_FILE = "UNSLOTH_TEMPLATE_DROPS_FILE"
 _LABELS = {
     "messages": "messages",
@@ -32,6 +34,8 @@ _NO_THINK_BLOCK = "no_think_block"
 _REASONING_FIELDS = ("reasoning_content", "reasoning", "thinking")
 _probing = threading.local()
 _open_files = {}
+_counted = {}
+_nothing_dropped = set()
 
 
 def _user(text):
@@ -139,11 +143,24 @@ def _dropped_from(row, tools, dropped):
     return kinds & dropped
 
 
+def _row_key(row):
+    """The same in every process, because a trainer renders some rows again that a worker has counted."""
+    key = 0
+    for turn in row:
+        for value in turn.values() if isinstance(turn, dict) else (turn,):
+            text = value if isinstance(value, str) else repr(value)
+            key = zlib.crc32(text.encode("utf-8", "replace"), key)
+    return key
+
+
 def note_dropped_text(conversations, tools, chat_template, render):
     """Called after a render. Only chats that end in an answer count: the others are prompts."""
-    if getattr(_probing, "on", False) or not isinstance(chat_template, str):
+    if not isinstance(chat_template, str) or chat_template in _nothing_dropped:
         return
-    if not isinstance(conversations, (list, tuple)):
+    if getattr(_probing, "on", False) or not isinstance(conversations, (list, tuple)):
+        return
+    path = os.environ.get(_COUNT_FILE)
+    if path is None and chat_template in _warned:
         return
     rows = [
         row
@@ -155,39 +172,34 @@ def note_dropped_text(conversations, tools, chat_template, render):
     ]
     if not rows:
         return
-    path = os.environ.get(_COUNT_FILE)
-    if path is None and chat_template in _warned:
-        return
     dropped = dropped_by_template(chat_template, render)
     if not dropped:
+        _nothing_dropped.add(chat_template)
         return
-    lines = []
+    everywhere = {"all"} if path is not None and _NO_THINK_BLOCK in dropped else set()
+    if path is None:
+        dropped = dropped - {_NO_THINK_BLOCK}
+    found = {}
     for row in rows:
-        kinds = _dropped_from(row, tools, dropped)
-        if path is None:
-            kinds -= {_NO_THINK_BLOCK}
-        elif _NO_THINK_BLOCK in dropped:
-            kinds |= {"all"}
+        kinds = _dropped_from(row, tools, dropped) | everywhere
         if kinds:
-            # Some rows are rendered twice (samples, prompt probes): the text says which.
-            lines.append(
-                f"{zlib.crc32(repr(row).encode('utf-8', 'replace'))} {','.join(sorted(kinds))}"
-            )
-    if not lines:
+            found[_row_key(row)] = sys.intern(",".join(sorted(kinds)))
+    if not found:
         return
     if path is None:
         # The user renders the text column. The rows are not known to be all of the dataset: no number.
         if _first_worker():
             _warned.add(chat_template)
-            _warn(
-                "this chat template",
-                {kind: None for line in lines for kind in line.split(" ")[1].split(",")},
-            )
+            _warn("this chat template", dict.fromkeys(",".join(found.values()).split(",")))
         return
-    key = (os.getpid(), path)
-    if key not in _open_files:
-        _open_files[key] = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    os.write(_open_files[key], ("\n".join(lines) + "\n").encode())
+    pid = os.getpid()
+    if (pid, path) in _counted:
+        _counted[pid, path].update(found)
+        return
+    if (pid, path) not in _open_files:
+        _open_files[pid, path] = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    lines = "".join(f"{key} {kinds}\n" for key, kinds in found.items())
+    os.write(_open_files[pid, path], lines.encode())
 
 
 _warned = set()
@@ -230,20 +242,23 @@ def counting_dropped_text(model = None):
     handle, path = tempfile.mkstemp(prefix = "unsloth_template_drops_")
     os.close(handle)
     os.environ[_COUNT_FILE] = path
+    here = (os.getpid(), path)
+    _counted[here] = {}
     try:
         yield
     finally:
         os.environ.pop(_COUNT_FILE, None)
-        opened = _open_files.pop((os.getpid(), path), None)
-        if opened is not None:
-            os.close(opened)
-        counts = {}
+        rows = _counted.pop(here)
         with contextlib.suppress(OSError):
             with open(path) as lines:
-                for line in set(lines):
-                    for kind in line.split()[1].split(","):
-                        counts[kind] = counts.get(kind, 0) + 1
+                for line in lines:
+                    key, kinds = line.split()
+                    rows[int(key)] = sys.intern(kinds)
             os.remove(path)
+        counts = {}
+        for kinds in rows.values():
+            for kind in kinds.split(","):
+                counts[kind] = counts.get(kind, 0) + 1
         if counts:
             name = model if isinstance(model, str) else ""
             name = name or getattr(getattr(model, "config", None), "_name_or_path", "")

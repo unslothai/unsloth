@@ -77,6 +77,14 @@ def test_the_rows_are_counted_while_they_are_mapped(warnings_, workers):
     assert "system messages (7 chats), tool calls (7 chats), tool results (7 chats)" in message
 
 
+def test_rows_whose_text_is_the_same_are_counted_one_by_one(warnings_):
+    """A template that drops everything writes the same text for each row."""
+    tokenizer = _tokenizer("{{- 'fixed' }}")
+    with drops.counting_dropped_text("some/model"):
+        tokenizer.apply_chat_template(_rows(5, calls = 2), tokenize = False)
+    assert "messages (5 chats), system messages (2 chats)" in warnings_[0]
+
+
 def test_text_rendered_before_the_trainer_warns_once(warnings_):
     tokenizer = _tokenizer(PLAIN)
     for row in _rows(5, calls = 5):
