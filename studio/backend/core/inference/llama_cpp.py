@@ -16734,6 +16734,16 @@ def _qwen35_4b_9b_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _qwen4_q4_mtp_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """UD-Q4_K_XL with MTP drafts in a plan that has the whole model on the card and so no expert cache."""
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and _argv_fully_gpu_resident(cmd, env)
+        and _extra_args_requests_mtp(cmd, env)
+    )
+
+
 # llama.cpp adds prompt groups, each needing more memory, until this much is free (128 by default).
 _PROMPT_FREE_FLOORS = (
     _PromptFreeFloor(
@@ -17412,6 +17422,46 @@ _PIN_OPT_INS = (
         value = "8",
         gpu_only = True,
         hip_archs = frozenset({"gfx1200"}),
+    ),
+    # A step that checks a few drafts runs fewer small GPU kernels: Qwen4 UD-Q4_K_XL writes 1.107x on an R9700 that holds the
+    # whole model. Beside an expert cache a full context leaves too little free memory for it. Windows was not measured.
+    _PinOptIn(
+        "GGML_HIP_STEP_FUSE",
+        "UNSLOTH_HIP_STEP_FUSE",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _qwen4_q4_mtp_on_gpu,
+        host = _x86_64_linux,
+        gpu_only = True,
+        free_mib = (28 * 1024, 33 * 1024),
+        hip_archs = frozenset({"gfx1201"}),
+    ),
+    _PinOptIn(
+        "LLAMA_RS_PENDING_FIRST",
+        "UNSLOTH_RS_PENDING_FIRST",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        requires = ("GGML_HIP_STEP_FUSE",),
+        when = _qwen4_q4_mtp_on_gpu,
+        host = _x86_64_linux,
+        gpu_only = True,
+        free_mib = (28 * 1024, 33 * 1024),
+        hip_archs = frozenset({"gfx1201"}),
+    ),
+    _PinOptIn(
+        "GGML_CUDA_GET_ROWS_JOIN",
+        "UNSLOTH_CUDA_GET_ROWS_JOIN",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        requires = ("GGML_HIP_STEP_FUSE",),
+        when = _qwen4_q4_mtp_on_gpu,
+        host = _x86_64_linux,
+        gpu_only = True,
+        free_mib = (28 * 1024, 33 * 1024),
+        hip_archs = frozenset({"gfx1201"}),
     ),
     _PinOptIn(
         "GGML_CUDA_MOE_REDUCE_COL_GRID",
