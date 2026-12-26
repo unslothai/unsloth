@@ -13126,6 +13126,31 @@ _VULKAN_COOPMAT2_SWITCH_ENV = "UNSLOTH_VULKAN_COOPMAT2"
 _NVIDIA_GPU_NAME_RE = re.compile(r"\b(?:nvidia|geforce|quadro|tesla)\b", re.IGNORECASE)
 
 
+# llama.cpp translates the Vulkan shaders when a step first needs them, again in each start: about 1.4 s in the load and 0.8 s in
+# the first answer (Radeon 8060S). A build with this variable keeps the result in one file per build (64 MiB at most).
+_VULKAN_KERNEL_CACHE_DIR_ENV = "GGML_VK_KERNEL_CACHE_DIR"
+_VULKAN_KERNEL_CACHE_SWITCH_ENV = "UNSLOTH_VULKAN_KERNEL_CACHE"
+_GGML_VULKAN_LIB_GLOBS = ("libggml-vulkan.so*", "ggml-vulkan.dll")
+
+
+def _vulkan_kernel_cache_dir(env: Mapping[str, str], binary: Optional[str]) -> Optional[str]:
+    """The folder for this launch's translated Vulkan shaders, None to leave the environment as it is."""
+    try:
+        if (
+            not binary
+            or _VULKAN_KERNEL_CACHE_DIR_ENV in env
+            or not _env_switch(env, _VULKAN_KERNEL_CACHE_SWITCH_ENV, True)
+            or not _lib_reads_env(
+                _llama_lib_dir(binary), _GGML_VULKAN_LIB_GLOBS, _VULKAN_KERNEL_CACHE_DIR_ENV
+            )
+        ):
+            return None
+        from utils.paths.storage_roots import vulkan_kernel_cache_root
+        return str(vulkan_kernel_cache_root())
+    except Exception:
+        return None
+
+
 # A lookup table that stays on disk: read the rows of a prompt ahead of it, and the whole table once while the
 # model is idle. The server skips the second part unless the table + 4 GiB of RAM are available after the load.
 _LAZY_LOOKAHEAD_ENV = "LLAMA_LAZY_LOOKAHEAD"
@@ -59776,6 +59801,14 @@ class LlamaCppBackend:
                         "Qwen4 on Vulkan with a quantized KV cache: launching with %s=0, this "
                         "llama.cpp build would score it on the CPU.",
                         _QSA_VIEW_ENV,
+                    )
+
+                if is_vulkan_backend and (_vk_kernel_dir := _vulkan_kernel_cache_dir(env, binary)):
+                    env[_VULKAN_KERNEL_CACHE_DIR_ENV] = _vk_kernel_dir
+                    logger.info(
+                        "Vulkan: translated shaders are kept in %s for the next start (%s=0 turns it off).",
+                        _vk_kernel_dir,
+                        _VULKAN_KERNEL_CACHE_SWITCH_ENV,
                     )
 
                 if is_vulkan_backend and self._vulkan_nvidia_card_is_full(
