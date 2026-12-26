@@ -10766,11 +10766,14 @@ async def _reap_exited_workers() -> None:
 
 
 async def _route_to_extra_slot(
-    requested: Optional[str], touch: bool = True
+    requested: Optional[str],
+    touch: bool = True,
+    *,
+    control: bool = False,
 ) -> Optional[_ExtraSlot]:
     """Routes to the kept model serving the requested name, if any; the primary wins a tie."""
     await _reap_exited_workers()
-    return await model_slots.route(requested, _loaded_satisfies, touch)
+    return await model_slots.route(requested, _loaded_satisfies, touch, control = control)
 
 
 def _model_key(request: LoadRequest) -> str:
@@ -13609,7 +13612,7 @@ async def _maybe_auto_switch_model(
     held = routed_slot.get()
     if (
         requested_model == _RELOAD_ONLY_MODEL
-        and held in model_slots.visible()
+        and held in model_slots.servable()
         and not _auto_switch_opted_out(fastapi_request)
     ):
         # A later step of a run this task already routed.
@@ -21358,6 +21361,17 @@ async def load_model_gated(
                 await asyncio.to_thread(_require_idle_for_load, attempt)
                 # Media can claim the GPU outside the chat gate, up to the instant of handoff.
                 impl_kwargs = {**(impl_kwargs or {}), "allow_gpu_owner_eviction": False}
+            if not request.require_idle and account_access.managed_account():
+                joined = await asyncio.to_thread(_join_kept_gguf, request)
+                if joined is not None:
+                    slot, epoch, response = joined
+                    async with nullcontext() if swap_gates_held else inference_lifecycle_gate():
+                        _raise_if_sidecar_swap_in_progress()
+                        _raise_if_load_cancelled(attempt, impl_kwargs)
+                        _check_switch_precondition(fastapi_request)
+                        if model_slots.join(slot, epoch):
+                            model_slots.mark_used(slot)
+                            return response
             # Chosen under the gate, so two loads cannot both claim an empty primary.
             extra = await _select_load_slot(request)
             model_slots.mark_used(extra)
@@ -22133,6 +22147,67 @@ def _reassert_chat_claim(policy: str, allow_evict: bool = True) -> None:
         pass
 
 
+def _join_kept_gguf(request: LoadRequest):
+    """A named public Hub text GGUF can reuse a foreign kept seat without reconfiguring it."""
+    from hub.utils.paths import is_valid_repo_id
+    from utils.multi_model_settings import get_multi_model_enabled
+
+    if (
+        request.engine != "auto"
+        or not request.gguf_variant
+        or request.force_reload
+        or request.native_path_lease
+        or not get_multi_model_enabled()
+    ):
+        return None
+    repo = request.model_path
+    if "/" not in repo or not is_valid_repo_id(repo) or not account_access.model_allowed(repo):
+        return None
+    key = _model_key(request)
+    # Keep the caller's own or the primary instance when either already serves this quant.
+    if any(
+        model_slots.in_slot(slot, lambda: _loaded_satisfies(key))
+        for slot in (None, *model_slots.visible())
+    ):
+        return None
+
+    for slot in sorted(model_slots.slots, key = lambda slot: slot.last_used, reverse = True):
+        llama = slot.llama
+        if (
+            slot.account == current_account_id()
+            or not llama.is_loaded
+            or llama.hf_repo != repo
+            or llama.model_identifier != repo
+            or (llama.hf_variant or "").casefold() != request.gguf_variant.casefold()
+            or not model_slots.in_slot(slot, lambda: _loaded_satisfies(key))
+            or llama.is_vision
+            or _serves_gguf_speech(llama)
+            or getattr(llama, "_openai_gguf_companion_roots", ())
+            or getattr(llama, "_native_grant_backed", False)
+            or llama.requested_extra_args
+            or request.llama_extra_args
+            or getattr(llama, "_gguf_lora_path", None)
+            or getattr(llama, "_mtp_draft_path", None)
+            or _inherited_remote_files_unsized(None, disable_vision = True)
+            or not account_access.repo_is_public(repo)
+            or account_access.cached_model_repo(llama.gguf_path) != repo
+        ):
+            continue
+        epoch = llama._unload_epoch
+        intent = _active_gguf_intent(
+            request,
+            llama,
+            model_identifier = llama.model_identifier,
+            chat_template_override = request.chat_template_override,
+            n_parallel = llama.effective_parallel_slots,
+            native_grant_backed = False,
+        )
+        if not llama.components_match_intent(intent):
+            continue
+        return slot, epoch, _gguf_load_response(llama, "already_loaded", repo, is_local_model = False)
+    return None
+
+
 async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
     """None means the primary slot."""
     from core.inference.npu_backend import is_npu_model_path
@@ -22147,11 +22222,11 @@ async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
 
     keeps = await asyncio.to_thread(get_multi_model_enabled)
     requested = _model_key(request)
-    slot = await _route_to_extra_slot(requested)
+    slot = await _route_to_extra_slot(requested, control = True)
     beside = keeps and request.alongside and not _replaces_its_repo.get()
     if slot is None and request.gguf_variant and not beside:
         # Another quant replaces its repo in place unless models are kept loaded and it fits beside it.
-        slot = await _route_to_extra_slot(request.model_path)
+        slot = await _route_to_extra_slot(request.model_path, control = True)
         if slot is not None or await asyncio.to_thread(_loaded_satisfies, request.model_path):
             return slot
     if slot is not None:
@@ -25538,6 +25613,18 @@ async def _unload_model_impl(request: UnloadRequest, current_subject: str):
     if extra is not None:
         from core.inference.llama_keepwarm import inference_lifecycle_gate, model_load_gate
 
+        if account_access.managed_account() and extra.account != current_account_id():
+            async with model_load_gate(), inference_lifecycle_gate():
+                if model_slots.is_joined(extra):
+                    scope = current_account_id()
+                    if active_generations.snapshot(scope, only = extra.generations):
+                        raise HTTPException(
+                            status_code = 409,
+                            detail = "Finish your requests before leaving this model.",
+                        )
+                    model_slots.leave(extra)
+            return UnloadResponse(status = "unloaded", model = request.model_path)
+
         # Load gate first: a reload holds its ref while waiting on the lifecycle gate.
         async with model_load_gate(), inference_lifecycle_gate():
             _raise_or_cancel_slot_generations(extra, force = request.force_cancel_active)
@@ -26546,6 +26633,17 @@ async def inference_status(
 async def get_status(current_subject: str, model: Optional[str] = None):
     slot = await _route_to_extra_slot(model, touch = False)
     response = await _slot_status(current_subject)
+    if model is None and not isinstance(response, InferenceStatusResponse):
+        # A hidden primary must not hide an instance the caller already joined.
+        joined = [
+            candidate for candidate in model_slots.servable() if model_slots.is_joined(candidate)
+        ]
+        for candidate in sorted(joined, key = lambda value: value.last_used, reverse = True):
+            if model_slots.reserve(candidate):
+                slot = candidate
+                routed_slot.set(slot)
+                response = await _slot_status(current_subject)
+                break
     if isinstance(response, InferenceStatusResponse) and response.is_gguf:
         (
             response.resident_mib,
@@ -26563,7 +26661,7 @@ async def get_status(current_subject: str, model: Optional[str] = None):
         active = response.active_model
         response.serving = [active] if active else []
         served = [(response.model_identifier or active, response.gguf_variant)] if active else []
-        for other in (None, *model_slots.visible()):
+        for other in (None, *model_slots.servable()):
             if other is not slot:
                 entries, checkpoints, quant = await asyncio.to_thread(
                     model_slots.in_slot, other, _slot_entries_and_checkpoints
@@ -44114,7 +44212,7 @@ def _openai_model_objects(*, include_slot: bool = False) -> list[dict]:
         return _slot_model_objects(), getattr(llama, "hf_variant", None) if loaded else None
 
     models: list[dict] = []
-    for slot in (None, *model_slots.visible()):
+    for slot in (None, *model_slots.servable()):
         entries, quant = model_slots.in_slot(slot, objects_and_quant)
         for entry in entries:
             if quant and any(m["id"] == entry["id"] and m.get("quant") != quant for m in models):

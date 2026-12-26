@@ -29,6 +29,7 @@ class ExtraSlot:
     generations: set = field(default_factory = set)
     refs: int = 0
     generation_refs: dict[threading.Event, int] = field(default_factory = dict)
+    shared_epochs: dict[str, int] = field(default_factory = dict)
 
 
 slots: list[ExtraSlot] = []
@@ -95,6 +96,50 @@ def visible() -> list[ExtraSlot]:
     return [slot for slot in slots if slot.account == current_account_id()]
 
 
+def is_joined(slot: ExtraSlot) -> bool:
+    account = current_account_id()
+    epoch = slot.shared_epochs.get(account)
+    return (
+        epoch is not None
+        and slot.llama.is_loaded
+        and epoch == slot.llama._unload_epoch
+        and account_access.repo_visible(slot.llama.hf_repo, grants = set(), offline = True)
+    )
+
+
+def servable() -> list[ExtraSlot]:
+    """Joined seats are visible for inference, never for another account's lifecycle controls."""
+    if not account_access.managed_account():
+        return visible()
+    account = current_account_id()
+    filling = loading[0] if loading else None
+    return [
+        slot
+        for slot in slots
+        if slot.account == account or (slot is not filling and is_joined(slot))
+    ]
+
+
+def join(slot: ExtraSlot, epoch: int) -> bool:
+    account_access.require_live_account()
+    with lock:
+        if slot not in slots or not slot.llama.is_loaded or slot.llama._unload_epoch != epoch:
+            return False
+        slot.shared_epochs[current_account_id()] = epoch
+        return True
+
+
+def leave(slot: ExtraSlot) -> None:
+    with lock:
+        slot.shared_epochs.pop(current_account_id(), None)
+
+
+def retire_account(account_id: str) -> None:
+    with lock:
+        for slot in slots:
+            slot.shared_epochs.pop(account_id, None)
+
+
 def visible_loading() -> Optional[tuple[ExtraSlot, str]]:
     current = loading
     return current if current and current[0] in visible() else None
@@ -118,12 +163,14 @@ async def route(
     requested: Optional[str],
     satisfies,
     touch: bool = True,
+    *,
+    control: bool = False,
 ) -> Optional[ExtraSlot]:
     """Routes to the requested slot until the task ends; touch=False keeps LRU order."""
     routed_slot.set(None)
     if not (slots and isinstance(requested, str) and requested):
         return None
-    candidates = visible()
+    candidates = visible() if control else servable()
     if not candidates:
         return None
 
@@ -132,7 +179,7 @@ async def route(
         return slot, slot is None and touch and in_slot(None, lambda: satisfies(requested))
 
     slot, primary_serves = await asyncio.to_thread(pick)
-    if slot is None or not reserve(slot):
+    if slot is None or slot not in (visible() if control else servable()) or not reserve(slot):
         if primary_serves:
             mark_used(None)
         return None

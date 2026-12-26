@@ -372,6 +372,8 @@ def clear_resident(modality: str) -> None:
 
 
 def retire_resident_shares(account_id: str) -> None:
+    from core.inference import model_slots
+    model_slots.retire_account(account_id)
     with _sharers_lock:
         for sharers in _resident_sharers.values():
             sharers.discard(account_id)
