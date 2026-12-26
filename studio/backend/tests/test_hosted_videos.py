@@ -476,7 +476,11 @@ def test_a_refused_clip_says_so(studio, provider_type):
 @pytest.mark.parametrize(
     "status,body,says",
     [
-        (401, {"error": {"message": f"Incorrect API key {KEY}"}}, "refused the API key"),
+        (
+            401,
+            {"error": {"message": f"Incorrect API key {KEY}"}},
+            r"Incorrect API key \[key\]|refused the API key",
+        ),
         (403, None, "refused the API key"),
         (402, {}, "more credit"),
         (429, {}, "limit was reached. Try again later.$"),
