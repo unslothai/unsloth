@@ -9,6 +9,8 @@ at beta = 0, an index assert at beta > 0, a mask-shape crash in RLOO). The scori
 keep every token, and a forward outside them must still cut (SFT is unchanged).
 """
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 import trl
@@ -107,3 +109,73 @@ def test_scoring_forward_keeps_rows_longer_than_max_seq_length(trainer_name, met
 
     assert seen == [ROW_LENGTH]
     assert _scored_length(model) == MAX_SEQ_LENGTH
+
+
+class _CaptureLayer(torch.nn.Module):
+    def __init__(self, seen, n_layers):
+        super().__init__()
+        self.seen = seen
+        self.n_layers = n_layers
+        # Skips the shared rotary build: these layers never read position embeddings.
+        self.self_attn = SimpleNamespace(rotary_emb = None)
+
+    def forward(
+        self,
+        hidden_states,
+        causal_mask = None,
+        **kwargs,
+    ):
+        self.seen.append(causal_mask)
+        if len(self.seen) == self.n_layers:
+            raise _Captured
+        return (hidden_states,)
+
+
+def _applied_mask(mask, length):
+    # What kernels/flex_attention.py _compiled_slow_attention_softcapping adds to the scores.
+    if mask.dim() == 2:
+        return mask[:length, :length]
+    return mask[..., :length, :length]
+
+
+def test_gemma2_masks_cover_rows_longer_than_max_seq_length():
+    from transformers import Gemma2Config, Gemma2Model
+    from transformers.modeling_attn_mask_utils import AttentionMaskConverter
+
+    from unsloth.utils.packing import allow_overlength
+
+    window = 3
+    config = Gemma2Config(
+        vocab_size = 64,
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_hidden_layers = 2,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        head_dim = 8,
+        sliding_window = window,
+    )
+    model = Gemma2Model(config).train()
+    del model.rotary_emb
+    seen = []
+    model.layers = torch.nn.ModuleList([_CaptureLayer(seen, 2), _CaptureLayer(seen, 2)])
+    model.max_seq_length = MAX_SEQ_LENGTH
+    # Equal-length rows: no padding, the case that shares the static masks.
+    attention_mask = torch.ones(2, ROW_LENGTH, dtype = torch.long)
+    with allow_overlength(model), pytest.raises(_Captured):
+        llama_module.LlamaModel_fast_forward(
+            model,
+            input_ids = torch.randint(1, 64, (2, ROW_LENGTH)),
+            attention_mask = attention_mask,
+            use_cache = False,
+        )
+
+    references = [
+        llama_module.Gemma2AttentionMaskConverter(is_causal = True, sliding_window = window),
+        AttentionMaskConverter(is_causal = True),
+    ]
+    for mask, converter in zip(seen, references):
+        expected = converter.to_4d(attention_mask, ROW_LENGTH, torch.float32, ROW_LENGTH)
+        applied = _applied_mask(mask, ROW_LENGTH)
+        assert applied.shape[-2:] == (ROW_LENGTH, ROW_LENGTH)
+        assert torch.equal(applied.expand_as(expected), expected)
