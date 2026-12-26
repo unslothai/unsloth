@@ -2283,7 +2283,7 @@ def _resolve_adapter_base(
     local_files_only = kwargs.get("local_files_only", False)
     cache_dir = kwargs.get("cache_dir", None)
     quantization_config = kwargs.get("quantization_config", None)
-    base_name = model_name
+    base_name = fp8_base = model_name
     if not use_exact_model_name:
         map_name = functools.partial(
             get_model_name,
@@ -2295,10 +2295,11 @@ def _resolve_adapter_base(
         )
         model_name = map_name(load_in_fp8 = load_in_fp8)
         if load_in_fp8 != False and model_name.lower().endswith("bnb-4bit"):
-            # Trained on a 4-bit repo without an FP8 copy: load the 16-bit one.
-            model_name = map_name(load_in_fp8 = False)
+            # Trained on a 4-bit repo without an FP8 copy: convert the 16-bit one, which a pin of the 4-bit repo does not fit.
+            model_name = fp8_base = map_name(load_in_fp8 = False)
+            fp8_source = None
     model_name, fp8_mode = _adapter_base_in_fp8(
-        base_name,
+        fp8_base,
         model_name,
         fp8_source,
         load_in_fp8,

@@ -75,6 +75,21 @@ def test_fp8_on_a_4bit_base_takes_its_fp8_or_16bit_copy(offline, tmp_path, cls):
     assert loader_utils._is_fp8_checkpoint_name(_resolved_base(cls, adapter, load_in_fp8 = True))
 
 
+@both_loaders
+def test_the_16bit_copy_of_a_4bit_base_is_converted_to_fp8(offline, monkeypatch, tmp_path, cls):
+    def convert(name, mode, **kwargs):
+        raise _Stop(name, mode, kwargs["revision"])
+
+    monkeypatch.setattr(loader, "_get_fp8_mode_and_check_settings", lambda *a: "row")
+    monkeypatch.setattr(loader, "_fp8_load_as_is", lambda name, *a: name != no_fp8_copy)
+    monkeypatch.setattr(loader, "_offline_quantize_to_fp8", convert)
+    no_fp8_copy = "unsloth/DeepSeek-R1-0528-Qwen3-8B"
+    adapter = _adapter(tmp_path, f"{no_fp8_copy}-unsloth-bnb-4bit")
+    with pytest.raises(_Stop) as caught:
+        cls.from_pretrained(adapter, load_in_4bit = False, load_in_fp8 = True)
+    assert caught.value.args == (no_fp8_copy, "row", None)
+
+
 def _resolve(
     monkeypatch,
     base,
