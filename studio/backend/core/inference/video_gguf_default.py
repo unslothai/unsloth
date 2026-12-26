@@ -57,18 +57,24 @@ _H3_LARGER_MAPPED_RAM_GIB = 28.0
 _H3_LARGER_CARD_GIB = 11.0
 
 
-def _h3_larger_file_fits() -> bool:
-    """AMD only: an NVIDIA card or a Mac was not measured, and starts from UD-Q3_K_XL as before."""
+def _h3_larger_file_allowed() -> bool:
+    """AMD only: an NVIDIA card or a Mac was not measured."""
     if (os.environ.get(H3_LARGER_DEFAULT_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return False
     try:
+        from .diffusion_device import resolve_diffusion_device_target
+        return resolve_diffusion_device_target().backend == "rocm"
+    except Exception as exc:  # noqa: BLE001 -- unreadable hardware keeps the smaller file
+        logger.debug("video.gguf_default: device not read (%s)", type(exc).__name__)
+        return False
+
+
+def _h3_larger_file_fits() -> bool:
+    try:
         from utils.host_memory import host_ram_capacity_mib
 
-        from .diffusion_device import resolve_diffusion_device_target
         from .host_pinning import device_integrated_status
 
-        if resolve_diffusion_device_target().backend != "rocm":
-            return False
         ram = (host_ram_capacity_mib() or 0) / 1024
         shares_ram = device_integrated_status()
         if shares_ram is not False:
@@ -88,19 +94,29 @@ def _h3_larger_file_fits() -> bool:
         return False
 
 
-def default_for_this_pc(pick: Optional[str], names: Iterable[str]) -> Optional[str]:
-    """MiniMax-H3 on a Radeon with room: Q4_K, whose steps are no slower there, for UD-Q3_K_XL."""
-    if not pick or pick.replace("\\", "/").rsplit("/", 1)[-1].lower() != _H3_DEFAULT_FILE.lower():
-        return pick
-    larger = next(
-        (
-            n
-            for n in names
-            if n.replace("\\", "/").rsplit("/", 1)[-1].lower() == _H3_LARGER_FILE.lower()
-        ),
+def _h3_file(names: Iterable[str], wanted: str) -> Optional[str]:
+    return next(
+        (n for n in names if n.replace("\\", "/").rsplit("/", 1)[-1].lower() == wanted.lower()),
         None,
     )
-    return larger if larger and _h3_larger_file_fits() else pick
+
+
+def default_for_this_pc(
+    pick: Optional[str],
+    names: Iterable[str],
+    repo_id: Optional[str] = None,
+) -> Optional[str]:
+    """MiniMax-H3 on a Radeon with room: Q4_K for UD-Q3_K_XL, unless only one of them is on the disk."""
+    if not pick or not _h3_file((pick,), _H3_DEFAULT_FILE):
+        return pick
+    larger = _h3_file(names, _H3_LARGER_FILE)
+    if not larger or not _h3_larger_file_allowed():
+        return pick
+    held = _cached_names(repo_id) if repo_id else []
+    holds_larger = _h3_file(held, _H3_LARGER_FILE) is not None
+    if holds_larger != (_h3_file(held, _H3_DEFAULT_FILE) is not None):
+        return larger if holds_larger else pick
+    return larger if _h3_larger_file_fits() else pick
 
 
 def bare_gguf_repo(repo_id: Optional[str]) -> bool:
@@ -154,7 +170,8 @@ def pick_default_denoiser(
     if not names:
         return None
     scope = default_gguf_scope(names, repo_id)
-    return default_for_this_pc(pick_best_gguf(list(scope)) or pick_best_gguf(names), names)
+    pick = pick_best_gguf(list(scope)) or pick_best_gguf(names)
+    return default_for_this_pc(pick, names, repo_id)
 
 
 def _local_names(root: Path) -> list[str]:
@@ -185,11 +202,11 @@ def keep_files_on_disk(
     *,
     h3_task: Optional[str] = None,
 ) -> Optional[str]:
-    """No new download for a PC that holds other files: of a repo with a default folder, or of MiniMax-H3."""
-    from hub.utils.gguf import default_gguf_subdir, is_h3_bundle_repo
+    """A repo with a default folder: a PC that holds only files outside it keeps them, no new download."""
+    from hub.utils.gguf import default_gguf_subdir
 
     held = list(held)
-    if pick in held or not (default_gguf_subdir(repo_id) or is_h3_bundle_repo(repo_id)):
+    if pick in held or not default_gguf_subdir(repo_id):
         return pick
     return pick_default_denoiser(repo_id, held, h3_task = h3_task) or pick
 

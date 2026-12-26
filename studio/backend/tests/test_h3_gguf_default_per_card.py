@@ -36,6 +36,7 @@ def pc(monkeypatch):
         import torch
 
         monkeypatch.delenv(gd.H3_LARGER_DEFAULT_ENV, raising = False)
+        monkeypatch.setattr(gd, "_cached_names", lambda _repo: [])
         monkeypatch.setattr("utils.host_memory.host_ram_capacity_mib", lambda: int(ram * 1024))
         monkeypatch.setattr(
             "core.inference.diffusion_device.resolve_diffusion_device_target",
@@ -117,21 +118,63 @@ def test_reference_videos_and_other_repos_are_untouched(pc, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "ram, held, want",
+    "setup, held, want",
     [
-        (62, (Q3,), Q3),
-        (62, (Q3, Q4), Q4),
-        (62, (REF_Q6,), Q4),
-        (31, (Q4,), Q4),
-        (31, (), Q3),
+        (dict(ram = 62), (Q3,), Q3),
+        (dict(ram = 62), (Q3, Q4), Q4),
+        (dict(ram = 62, card = 8), (Q3, Q4), Q3),
+        (dict(ram = 62), (REF_Q6,), Q4),
+        (dict(ram = 31), (Q4,), Q4),
+        (dict(ram = 31), (), Q3),
+        (dict(backend = "cuda"), (FILES[2],), Q3),
+        (dict(backend = "cuda"), (Q4,), Q3),
     ],
 )
-def test_a_file_on_the_disk_is_used_and_nothing_else_is_fetched(pc, monkeypatch, ram, held, want):
+def test_a_file_on_the_disk_is_used_and_nothing_else_is_fetched(pc, monkeypatch, setup, held, want):
     import huggingface_hub
 
-    pc(ram = ram)
+    pc(**setup)
     monkeypatch.setattr(huggingface_hub.HfApi, "list_repo_files", lambda self, *a, **k: list(FILES))
     monkeypatch.setattr(gd, "_cached_names", lambda _repo: list(held))
     assert gd.resolve_default_video_gguf(REPO) == want
-    if held and REF_Q6 not in held:
-        assert _listed(FILES, held) == want
+    # The page's list before it knows which rows are complete, as when the text encoder is missing.
+    assert _listed(FILES) == want
+
+
+def test_other_repos_read_neither_hardware_nor_disk(monkeypatch):
+    def _never(*_a, **_k):
+        raise AssertionError("read for another repo")
+
+    for name in ("_h3_larger_file_allowed", "_h3_larger_file_fits", "_cached_names"):
+        monkeypatch.setattr(gd, name, _never)
+    names = ["model-UD-Q3_K_XL.gguf", "model-Q4_K.gguf"]
+    assert gd.default_for_this_pc(names[0], names, "someone/Model-GGUF") == names[0]
+    assert gd.default_for_this_pc(None, names, "someone/Model-GGUF") is None
+
+
+@pytest.mark.parametrize(
+    "ram_gib, shared, mapped",
+    [
+        (gd._H3_LARGER_RAM_GIB, False, False),
+        (gd._H3_LARGER_SHARED_RAM_GIB, True, False),
+        (gd._H3_LARGER_MAPPED_RAM_GIB, False, True),
+    ],
+)
+def test_the_smallest_pc_that_starts_from_q4_k_may_load_it(ram_gib, shared, mapped):
+    from core.inference import video_minimax_h3 as h3
+
+    gib = 1024**3
+    fit = h3.h3_native_memory_fit(
+        ("--offload-to-cpu",),
+        accelerator = "vulkan",
+        memory_mode = None,
+        dit_bytes = int(10.64 * gib),
+        te_bytes = h3.H3_NATIVE_AUTO_PAIR_BYTES[1],
+        vae_bytes = h3.H3_NATIVE_VAE_PAIR_BYTES,
+        pinned_free_bytes = int(ram_gib / 2 * gib),
+        host_ram_bytes = int((ram_gib - 5.5) * gib),
+        reserve_pinned = shared,
+        pageable_offload = True,
+        mappable = mapped,
+    )
+    assert fit.refusal is None
