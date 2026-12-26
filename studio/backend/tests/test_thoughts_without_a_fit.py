@@ -315,3 +315,50 @@ def test_the_token_count_of_the_page_follows_the_switch(monkeypatch, model):
     kwargs = {"preserve_thinking": True}
     inf._count_chat_context_tokens(model, request, _chat(0), None, kwargs, None)
     assert asked and not any(k["preserve_thinking"] for k in asked)
+
+
+@pytest.mark.parametrize("rounds", [0, 5])
+def test_the_switch_goes_off_in_a_payload_sent_once_more(monkeypatch, model, rounds):
+    import httpx
+
+    monkeypatch.setattr(LlamaCppBackend, "count_chat_tokens", _with_tags)
+    model._effective_context_length = 3903 + 64 + 600
+    model.streams[:] = [[_sse({"content": "hi"}), _done()]]
+    answer = model._stream_with_retry
+
+    def respawn():
+        model._effective_context_length -= 500
+        return True
+
+    def dies_once(client, url, payload, cancel_event, **kwargs):
+        if model._effective_context_length > 4500:
+            raise httpx.ConnectError("server is down")
+        return answer(client, url, payload, cancel_event, **kwargs)
+
+    monkeypatch.setattr(model, "_stream_with_retry", dies_once)
+    monkeypatch.setattr(model, "_respawn_if_dead", respawn)
+    fitted = dict(FITTED, max_tokens = 64, max_tool_iterations = rounds)
+    list(model.generate_chat_completion_with_tools(_nearly_full(), tools = [_LOOKUP_TOOL], **fitted))
+    assert [(_kept(p), len(p["messages"])) for p in model.sent] == [(False, 21)]
+
+
+@pytest.mark.parametrize("rounds", [0, 5])
+def test_a_cut_answer_goes_on_without_the_tags(monkeypatch, model, rounds):
+    from core.inference.context_window import _reply_floor
+
+    monkeypatch.setattr(LlamaCppBackend, "count_chat_tokens", _with_tags)
+    part = " ".join(f"word{n}" for n in range(40))
+    window = 3903 + 250 + len(part)
+    model._effective_context_length = window + _reply_floor(window)
+    cut = {
+        "choices": [{"index": 0, "delta": {}, "finish_reason": "length"}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 40, "total_tokens": 41},
+    }
+    model.streams[:] = [
+        [_sse({"content": part}), "data: " + json.dumps(cut) + "\n", _done()],
+        [_sse({"content": " end"}), _done()],
+    ]
+    fitted = dict(FITTED, max_tokens = 200, context_policy = "rolling")
+    fitted["max_tool_iterations"] = rounds
+    list(model.generate_chat_completion_with_tools(_nearly_full(), tools = [_LOOKUP_TOOL], **fitted))
+    assert [(_kept(p), len(p["messages"])) for p in model.sent] == [(True, 21), (False, 22)]

@@ -70242,6 +70242,7 @@ class LlamaCppBackend:
             )
 
         _document_shortened = False
+        _live_payload: dict = {}
 
         def _fit_with_document(messages, **fit):
             nonlocal preserve_thinking, _reasoning_kw
@@ -70249,6 +70250,11 @@ class LlamaCppBackend:
             if truncation and truncation.pop("thoughts_off", False):
                 preserve_thinking = False
                 _reasoning_kw = {**(_reasoning_kw or {}), "preserve_thinking": False}
+                # A respawn or a continuation sends a payload built before this fit once more.
+                _live_payload["chat_template_kwargs"] = {
+                    **(_live_payload.get("chat_template_kwargs") or {}),
+                    "preserve_thinking": False,
+                }
             return fitted, truncation
 
         def _fit_around_document(messages, **fit):
@@ -70656,6 +70662,7 @@ class LlamaCppBackend:
             """Evicts older turns from a continuation one eviction short, using the plain fit only, not the full preflight (which would archive and recall again)."""
             if context_overflow != "truncate_oldest" or not self._effective_context_length:
                 return None
+            _kept_thoughts = preserve_thinking
             try:
                 _fitted, _truncation = _fit_with_document(
                     list(candidate),
@@ -70683,7 +70690,7 @@ class LlamaCppBackend:
             ):
                 return _fitted
             if not _truncation or not _truncation.get("dropped_messages"):
-                return None
+                return _fitted if preserve_thinking is not _kept_thoughts else None
             logger.info(
                 "Continuation did not fit; evicted %s older message(s) to try to keep it",
                 _truncation.get("dropped_messages"),
@@ -71351,6 +71358,7 @@ class LlamaCppBackend:
                 payload["timings_per_token"] = True
             if logit_bias:
                 payload["logit_bias"] = logit_bias
+            _live_payload = payload
             # An empty list would still advertise tool use.
             if _reasoning_kw is not None:
                 payload["chat_template_kwargs"] = _reasoning_kw
@@ -74776,6 +74784,7 @@ class LlamaCppBackend:
             stream_payload["tool_choice"] = "none"
             if _final_opener_id is not None:
                 stream_payload["logit_bias"] = _with_banned_token(logit_bias, _final_opener_id)
+        _live_payload = stream_payload
         if _reasoning_kw is not None:
             stream_payload["chat_template_kwargs"] = _reasoning_kw
         _budget = self._window_thinking_budget(

@@ -878,8 +878,8 @@ def fit_keeping_requests(fit: Callable, messages: list[dict], **kwargs):
     return fitted
 
 
-# At least what a template spends on "<think></think>" and its line breaks.
-_EMPTY_TAGS_TOKENS = 8
+# "<think></think>" and its line breaks: 4 where they are tokens of their own, 12 with the tokenizer of Llama 2.
+_EMPTY_TAGS_TOKENS = 12
 
 
 def _thought_can_go(message: dict) -> bool:
