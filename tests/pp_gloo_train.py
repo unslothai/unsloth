@@ -75,7 +75,8 @@ if cfg.get("loaded"):  # the GPU loaders' wrapper, which refuses and shards at t
     from unsloth.models import tp_env
     FastLanguageModel.from_pretrained = tp_env.tensor_parallel_env_load(FastLanguageModel.from_pretrained)
 model, tok = FastLanguageModel.from_pretrained(
-    path, max_seq_length = cfg.get("max_seq_length", 128), dtype = torch.float32, load_in_4bit = four,
+    path, max_seq_length = cfg.get("max_seq_length", 128), load_in_4bit = four,
+    dtype = torch.float32 if cfg.get("dtype", "float32") == "float32" else None,
     full_finetuning = bool(cfg.get("full")), **gc,
 )
 assert not towers or type(model).__name__.endswith("ForConditionalGeneration"), type(model).__name__
@@ -175,6 +176,9 @@ common = dict(
     save_strategy = "no", fp16 = False, bf16 = False, per_device_eval_batch_size = 4,
     dataset_num_proc = 1,  # KTO pairs its KL completions per map shard
 )
+if cfg.get("dtype", "float32") != "float32":
+    common["bf16"] = torch.cuda.is_bf16_supported(including_emulation = False)
+    common["fp16"] = not common["bf16"]
 common.update(cfg.get("args", {}))
 sft = [dict(prompt = prompt(i), completion = answer(i)) for i in range(rows)]
 pairs = [dict(prompt = prompt(i), chosen = answer(i), rejected = answer(i, 90)) for i in range(rows)]
@@ -290,7 +294,8 @@ log = [x for x in trainer.state.log_history if "loss" in x]
 from unsloth.models._block_compile import get_block_compile_stats
 torch.save(
     dict(
-        times = times, compiled = {k: dict(v) for k, v in get_block_compile_stats().items()},
+        times = times, low_bases = sum("_unsloth_fp8_lora" in m.__dict__ for m in model.modules()),
+        compiled = {k: dict(v) for k, v in get_block_compile_stats().items()},
         layer_runs = layer_runs, cut_forwards = cut_forwards,
         loss = [x["loss"] for x in log], log = log, grads = grads, evals = evals, seen = seen, evaluated = evaluated,
         weights = {n: whole(p.detach()) for n, p in named().items()},
@@ -321,7 +326,7 @@ def checkpoint(
     family,
     path,
     layers = 4,
-    **shape,
+    **wide,
 ):
     import transformers
 
@@ -356,7 +361,7 @@ def checkpoint(
         eos_token_id = 2,
         bos_token_id = 3,
         max_position_embeddings = 256,
-        **{"hidden_size": 64, "intermediate_size": 64, **extra, **shape},
+        **{"hidden_size": 64, "intermediate_size": 64, **extra, **wide},
     )
     model = getattr(transformers, prefix + "ForCausalLM")(config)
     model.save_pretrained(path)
