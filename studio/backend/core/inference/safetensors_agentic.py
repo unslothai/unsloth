@@ -795,7 +795,7 @@ def run_safetensors_tool_loop(
         thread_id = thread_id,
         client_tool_names = client_tool_names,
     )
-    rag_progress = RagSearchProgress()
+    rag_progress = RagSearchProgress(conversation)
     final_attempt_done = False
     next_call_id = 0
     reprompt_count = 0
@@ -1914,7 +1914,7 @@ def run_safetensors_tool_loop(
                     if provisional_match:
                         provisional_resolved = True
                     denial = decision.tool_denied_event(_decision_reason)
-                    tool_controller.record_refusal(_decision_reason)
+                    tool_controller.record_refusal(_decision_reason, decision.key)
                     yield denial
                     tool_denied = True
                     denied_message = {
