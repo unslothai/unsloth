@@ -43,6 +43,77 @@ test("a side chat knows attached files and tool results, and which folders tools
   assert.match(readSrc("features/chat/components/chat-files-menu.tsx"), /\[sessionKey, leftKey, running, uploads, sideSessions\]/);
 });
 
+const photo = (name: string, extra = {}) => ({ name, content: [{ type: "image", image: `data:image/jpeg;base64,${name}`, ...extra }], ...extra });
+const { sideChatTurns } = await import("../src/features/chat/lib/side-chat.ts");
+const shown = (name: string) => ({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${name}` } });
+
+test("a side chat sees the user's pictures, and only their names when the model sees none", () => {
+  const generated = { type: "image", image: "data:image/png;base64,chart" };
+  const history = sideChatHistory([
+    say("user", "Which shop?", { attachments: [photo("receipt.jpg"), { name: "plan.md", content: [{ type: "text", text: "Friday" }] }] }),
+    { role: "assistant", content: [{ type: "text", text: "Aldi" }, generated] },
+    say("user", "", { attachments: [photo("a.jpg")] }),
+    say("user", "And these?", { attachments: [photo("b.jpg"), photo("private.jpg", { mcpToolOnly: true })] }),
+    { role: "assistant", content: [{ type: "text", text: "Two cats" }] },
+    { role: "user", content: [{ type: "image", image: "https://example.com/dog.jpg" }] },
+  ]);
+  assert.match(JSON.stringify(history[0]), /data:image\/jpeg;base64,receipt\.jpg/);
+  assert.doesNotMatch(JSON.stringify(history), /base64,(?:private|chart)/);
+  const plan = "(Attached file plan.md:\nFriday)\n\nWhich shop?";
+  const these = "(Attached file private.jpg)\n\nAnd these?";
+  assert.deepEqual(sideChatTurns(history, true), [
+    { role: "user", content: [{ type: "text", text: plan }, shown("receipt.jpg")] },
+    { role: "assistant", content: "Aldi" },
+    { role: "user", content: [{ type: "text", text: these }, shown("a.jpg"), shown("b.jpg")] },
+    { role: "assistant", content: "Two cats" },
+    { role: "user", content: [{ type: "image_url", image_url: { url: "https://example.com/dog.jpg" } }] },
+  ]);
+  assert.deepEqual(sideChatTurns(history, false).map(({ content }) => content), [
+    `(Attached file receipt.jpg)\n\n${plan}`,
+    "Aldi",
+    `(Attached file a.jpg)\n\n(Attached file b.jpg)\n\n${these}`,
+    "Two cats",
+    "(Attached file image)",
+  ]);
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  assert.match(adapter, /\/gemma-\?4\/i\.test\(params\.checkpoint\);\s*outboundMessages = \[\s*\.\.\.sideChatTurns\(sideContext, imageGateReason === null, firstPictureLeads\)/);
+  assert.match(adapter, /const lonePicture = sideContext\.some\(\(\{ pictures \}\) => pictures\)\s*\? undefined/);
+});
+
+test("a side chat gets the newest eight pictures, and the picture behind a long answer", () => {
+  const names = Array.from({ length: 10 }, (_, index) => `${index}.jpg`);
+  const history = sideChatHistory([
+    say("user", "First", { attachments: names.slice(0, 4).map((name) => photo(name)) }),
+    say("assistant", "ok"),
+    say("user", "Then", { attachments: names.slice(4).map((name) => photo(name)) }),
+  ]);
+  assert.equal(JSON.stringify(history).match(/base64,/g)?.length, 10);
+  const [first, , then] = sideChatTurns(history, true).map(({ content }) => content);
+  assert.deepEqual(first, [{ type: "text", text: "(Attached file 0.jpg)\n\n(Attached file 1.jpg)\n\nFirst" }, shown("2.jpg"), shown("3.jpg")]);
+  assert.deepEqual(then, [{ type: "text", text: "Then" }, ...names.slice(4).map(shown)]);
+  const album = Array.from({ length: 900 }, (_, index) => say(index % 2 ? "assistant" : "user", "ok", index % 2 ? {} : { attachments: [photo(`${index} ${"n".repeat(100)}.jpg`)] }));
+  const named = sideChatTurns(sideChatHistory(album), false).map(({ content }) => content).join("");
+  assert.ok(named.length > 40_000 && named.length < 49_000, String(named.length));
+  const long = sideChatHistory([say("user", "", { attachments: [photo("page.jpg")] }), say("assistant", "a".repeat(500)), say("user", "b".repeat(500))], 1000);
+  assert.deepEqual(sideChatTurns(long, true)[0], { role: "user", content: [shown("page.jpg")] });
+});
+
+test("Gemma 4 gets the first picture of the main chat before its question, unless another file came with it", () => {
+  const order = (...first: unknown[]) =>
+    sideChatTurns(
+      sideChatHistory([
+        say("user", "What is this?", { attachments: first }),
+        say("assistant", "A cat"),
+        say("user", "And this?", { attachments: [photo("b.jpg")] }),
+      ]),
+      true,
+      true,
+    ).flatMap(({ content }) => (typeof content === "string" ? [] : [content.map(({ type }) => type)]));
+  assert.deepEqual(order(photo("a.jpg")), [["image_url", "text"], ["text", "image_url"]]);
+  const paper = { name: "plan.md", content: [{ type: "text", text: "Friday" }] };
+  for (const other of [paper, photo("c.jpg")]) assert.deepEqual(order(photo("a.jpg"), other)[0][0], "text");
+});
+
 test("a side chat still answering saves its question, and on leaving the answer so far", () => {
   const user = { message: { id: "u" } };
   const reply = (type: string, reason?: string) => ({ parentId: "u", message: { id: "a", status: { type, ...(reason ? { reason } : {}) } } });

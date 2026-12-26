@@ -110,6 +110,7 @@ function userTexts(
 }
 import { endBrowserAgentRun } from "@/features/browser/agent/agent-store";
 import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
+import { type SideChatMessage, sideChatTurns } from "../lib/side-chat";
 import { taskListTools } from "../lib/task-list";
 import { computerUseAsk } from "@/features/computer-use/summary";
 import { sandboxPathsFrom } from "../utils/sandbox-paths";
@@ -127,6 +128,7 @@ import {
   isSandboxToolResult,
   type SandboxFile,
   sandboxSessionIdFor,
+  withRowAfterMove,
 } from "@/components/assistant-ui/sandbox-files";
 import { noteUnansweredApproval } from "@/components/assistant-ui/tool-arg-text";
 import { apiUrl } from "@/lib/api-base";
@@ -324,6 +326,7 @@ import {
   syncInferenceStatusToStore,
   syncModelCapabilities,
 } from "../hooks/use-chat-model-runtime";
+import { unmarkedFolder } from "../hooks/use-chat-projects";
 import {
   clampReasoningEffortToLevels,
   reasoningIsOn,
@@ -566,6 +569,7 @@ import {
   composeChatInstructions,
   EMPTY_AGENTS_MD,
 } from "../utils/agents-md";
+import { holdTemporaryChat } from "../utils/temporary-chat-end";
 import {
   createOpenAIContainer,
   listOpenAIContainers,
@@ -586,7 +590,7 @@ import {
 } from "../utils/document-citation-source";
 import { mergeGoogleNativeParts } from "../utils/google-native-parts";
 import { cancelResearchHandoff, cancelResearchRun, createResearchRun } from "./research-api";
-import type { CreateResearchRunInput } from "../types/research";
+import type { CreateResearchRunInput, ResearchMessageMetadata } from "../types/research";
 import {
   cancelChatGenerationRun,
   ChatGenerationStalledError,
@@ -771,7 +775,7 @@ type OpenAIStreamAdapterOptions = {
   pairId?: string;
   toolScope?: string;
   side?: {
-    context: () => { role: "user" | "assistant"; content: string }[];
+    context: () => SideChatMessage[];
     messages: () => readonly MessageWithFiles[];
     chat: () => string;
   };
@@ -1956,8 +1960,15 @@ function hasReplayContent(content: OpenAIMessageContent | null): boolean {
 function assistantTurnEndedEarly(message: RunMessage): boolean {
   return (
     message.status?.type === "incomplete" ||
-    readIncompleteInfo((message as { metadata?: unknown }).metadata) !== null
+    readIncompleteInfo((message as { metadata?: unknown }).metadata) !== null ||
+    isUnfinishedResearch(message)
   );
+}
+
+function isUnfinishedResearch(message: RunMessage): boolean {
+  const custom = message.metadata?.custom as ResearchMessageMetadata | undefined;
+  const status = custom?.researchRun?.status ?? custom?.researchStatus;
+  return status !== undefined && status !== "completed" && status !== "failed";
 }
 
 /** #10428: only `cancelled` in status is a deliberate Stop. */
@@ -5091,6 +5102,7 @@ export function createOpenAIStreamAdapter(
       // Side chats are marked temporary too, but their pictures stay in Images.
       const temporaryChatField =
         browserTemporary && options.toolScope !== SIDE_CHAT_TOOL_SCOPE ? { temporary_chat: true } : {};
+      if (resolvedThreadId && temporaryChatField.temporary_chat) holdTemporaryChat(resolvedThreadId);
       if (resolvedThreadId) {
         rememberComposerProjectForRun(resolvedThreadId, composerProjectIdAtSend);
         if (options.side) {
@@ -5596,6 +5608,10 @@ export function createOpenAIStreamAdapter(
       );
       if (!queuedRunSettings || options.pairId)
         runtime = withCompareSettings(runtime, options.pairId, comparePane, resolvedThreadId);
+      // Read before the next wait, which lets the user open another chat.
+      const chatThinking = queuedRunSettings
+        ? queuedRunSettings.chatThinking
+        : (runChatSettingsLive ? withChatOwnedSettings(liveRuntime) : chatOwnedAtSend).reasoningEnabled;
       // Must run before params are read: the speaker's model replaces the chat's.
       const characterTurn = await resolveCharacterTurn({
         threadId: resolvedThreadId,
@@ -5606,7 +5622,7 @@ export function createOpenAIStreamAdapter(
       let speakerModelMeta: Awaited<ReturnType<typeof speakerModelRun>>["meta"];
       let speakerServedModel: string | undefined;
       if (characterTurn && !options.pairId) {
-        const speaking = await speakerModelRun(characterTurn, runtime, abortSignal);
+        const speaking = await speakerModelRun(characterTurn, runtime, abortSignal, chatThinking);
         runtime = speaking.runtime;
         speakerModelMeta = speaking.meta;
         speakerChatModel = speaking.chatModel;
@@ -5917,7 +5933,9 @@ export function createOpenAIStreamAdapter(
         isGgufForCompaction && activeModel?.hasVideoInput
           ? previousVideoTurn(survivingMessages)
           : undefined;
-      const lonePicture = firstLonePicture(survivingMessages, params.checkpoint);
+      const lonePicture = sideContext.some(({ pictures }) => pictures)
+        ? undefined
+        : firstLonePicture(survivingMessages, params.checkpoint);
       const { messages: renderedMessages, sandboxAttachments } =
         supportsStudioToolsForThisTurn &&
         studioLocalCodeTools.includes("python")
@@ -5969,7 +5987,14 @@ export function createOpenAIStreamAdapter(
         .filter((message): message is NonNullable<typeof message> =>
           Boolean(message),
         );
-      if (sideContext.length > 0) outboundMessages = [...sideContext, ...outboundMessages];
+      if (sideContext.length > 0) {
+        // As firstLonePicture does for the chat's own messages.
+        const firstPictureLeads = /gemma-?4/i.test(params.checkpoint);
+        outboundMessages = [
+          ...sideChatTurns(sideContext, imageGateReason === null, firstPictureLeads),
+          ...outboundMessages,
+        ];
+      }
       if (selectedImageEditReference) {
         const referenceMessage = toOpenAIImageEditReferenceMessage(
           selectedImageEditReference,
@@ -8724,13 +8749,18 @@ export function createOpenAIStreamAdapter(
                       editedSandboxReceiptPath(toolCallParts[idx].toolName, rawResult) ||
                       SANDBOX_RUN_TOOLS.has(toolCallParts[idx].toolName ?? "")
                     ) {
-                      parsedResult = {
-                        text: rawResult,
-                        images: [],
-                        sessionId: sandboxSessionId || "_default",
-                        files: createdFiles,
-                        ...ran,
-                      };
+                      parsedResult = withRowAfterMove(
+                        toolCallParts[idx].toolName,
+                        {
+                          text: rawResult,
+                          images: [],
+                          sessionId: sandboxSessionId || "_default",
+                          files: createdFiles,
+                          ...ran,
+                        },
+                        [...rawMessages, { content: toolCallParts }],
+                        unmarkedFolder,
+                      );
                     } else if (webImages.length > 0) {
                       parsedResult = { text: searchText, webImages };
                     } else {
@@ -9580,6 +9610,7 @@ export function createOpenAIStreamAdapter(
           ragEnabled ||
           projectRagEnabled ||
           messagesUsePrivateContent(messages) ||
+          sideContext.some(({ pictures }) => pictures) ||
           toolCallParts.some((part) => part.toolName === "search_knowledge_base");
         // This run's values: a chat switch must not make it read another chat's level.
         const toolCallsNeedApproval = confirmToolCalls && permissionMode === "ask";

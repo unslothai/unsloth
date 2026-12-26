@@ -4212,6 +4212,7 @@ from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
 from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
 from core.inference.external_tool_transport import OAICompatTransport
 from core.inference.sse_control_frames import (
+    delta_reasoning_text,
     is_sse_error,
     is_ui_control_sse_line,
     UI_EVENTS_HEADER,
@@ -9039,6 +9040,7 @@ def _monitor_openai_chunk(
         raw_content = delta.get("content") if isinstance(delta, dict) else None
         if isinstance(delta, dict) and (
             delta.get("reasoning_content")
+            or delta_reasoning_text(delta)
             or (
                 isinstance(raw_content, list)
                 and any(
@@ -19317,6 +19319,13 @@ def _spec_dspark_sidecar_absent(llama_backend) -> Optional[bool]:
         return None
 
 
+def _spec_dflash_sidecar_absent(llama_backend) -> Optional[bool]:
+    try:
+        return bool(llama_backend._dflash_sidecar_absent)
+    except Exception:
+        return None
+
+
 def _spec_dflash_retry_pending(llama_backend) -> Optional[bool]:
     """Auto records no spec_fallback_reason for a retryable DFlash sidecar fetch failure."""
     try:
@@ -19484,7 +19493,7 @@ async def _preflight_native_audio_placement(
         )
 
     # Before every VRAM question: sizing a CPU load refuses it on a full GPU.
-    if _native_audio_cpu_load(config, request):
+    if await asyncio.to_thread(_native_audio_cpu_load, config, request):
         if audio_type == "minimax_music3":
             raise HTTPException(
                 status_code = 400,
@@ -23347,7 +23356,7 @@ async def _load_model_impl(
             "cancelled": lambda: load_cancel_event is not None and load_cancel_event.is_set(),
         }
         chat_load_needs_gpu = not (
-            _native_audio_cpu_load(config, request)
+            await asyncio.to_thread(_native_audio_cpu_load, config, request)
             or config.is_gguf
             and await asyncio.to_thread(
                 zero_vram_chat_load,
@@ -26848,6 +26857,7 @@ async def _slot_status(current_subject: str):
                 spec_probe_retry_pending = _spec_probe_retry_pending(llama_backend),
                 spec_dflash_retry_pending = _spec_dflash_retry_pending(llama_backend),
                 spec_dspark_sidecar_absent = _spec_dspark_sidecar_absent(llama_backend),
+                spec_dflash_sidecar_absent = _spec_dflash_sidecar_absent(llama_backend),
                 gpu_placement_paravirtual = _gpu_placement_paravirtual(),
                 audio_probe_pending = _audio_probe_pending(llama_backend),
                 diffusion_split_supported = _diffusion_split_supported(llama_backend),
@@ -30124,7 +30134,14 @@ async def stt_status(
     transformers_downloaded, mtmd_downloaded, gguf_downloaded = await asyncio.to_thread(
         downloaded_ids
     )
-    whisper_cpp_problem = _whisper_cpp_problem()
+    # Offloaded: the first of these checks imports PyAV.
+    whisper_cpp_problem, mtmd_available, audiocpp_available = await asyncio.to_thread(
+        lambda: (
+            _whisper_cpp_problem(),
+            stt_mtmd_sidecar.is_available(),
+            stt_audiocpp_sidecar.is_available(),
+        )
+    )
     response = JSONResponse(
         content = {
             "available": transformers_available,
@@ -30148,7 +30165,7 @@ async def stt_status(
             },
             # llama.cpp (mtmd) engine: non-Whisper ASR models.
             "mtmd": {
-                "available": stt_mtmd_sidecar.is_available(),
+                "available": mtmd_available,
                 "loaded_model": mtmd.loaded_model,
                 "loading": mtmd.is_loading(),
                 "device": mtmd.device,
@@ -30171,7 +30188,7 @@ async def stt_status(
                 "download": stt_ggml_sidecar.download_status(),
             },
             "audiocpp": {
-                "available": stt_audiocpp_sidecar.is_available(),
+                "available": audiocpp_available,
                 "loaded_model": audiocpp.loaded_model,
                 "loaded_variant": audiocpp.loaded_variant,
                 "loading": audiocpp.is_loading(),
@@ -37794,7 +37811,7 @@ async def _collect_chat_completion(lines, model: str):
         for choice in chunk.get("choices") or []:
             delta = choice.get("delta") or {}
             content += delta.get("content") or ""
-            reasoning += delta.get("reasoning_content") or ""
+            reasoning += delta_reasoning_text(delta)
             refusal += delta.get("refusal") or ""
             for part in delta.get("tool_calls") or []:
                 call = calls.setdefault(
@@ -48647,7 +48664,7 @@ class _ResponsesStreamTranslator:
         delta = choices[0].get("delta", {}) or {}
         reasoning_delta, visible_delta = self.extractor.feed(
             delta.get("content") or "",
-            delta.get("reasoning_content"),
+            delta.get("reasoning_content") or delta_reasoning_text(delta),
         )
         if delta.get("tool_calls") or delta.get("refusal"):
             visible_delta += self.extractor.release()
@@ -51707,7 +51724,10 @@ def _split_connection_text(chunk: dict, think: Any, stop: _StopSequenceFilter) -
     choices = chunk.get("choices") or []
     if not any(
         isinstance(choice.get("delta"), dict)
-        and any(choice["delta"].get(k) for k in ("content", "reasoning_content", "refusal"))
+        and any(
+            choice["delta"].get(k)
+            for k in ("content", "reasoning_content", "reasoning_details", "refusal")
+        )
         for choice in choices
     ):
         return chunk
@@ -51718,7 +51738,9 @@ def _split_connection_text(chunk: dict, think: Any, stop: _StopSequenceFilter) -
         refusal = delta.pop("refusal", None)
         text += refusal if isinstance(refusal, str) else ""
         if think is not None:
-            reasoning, text = think.feed(text, delta.get("reasoning_content"))
+            reasoning, text = think.feed(
+                text, delta.get("reasoning_content") or delta_reasoning_text(delta)
+            )
             delta["reasoning_content"] = reasoning or None
         delta["content"] = stop.feed(text) or None
         chunk["choices"].append(

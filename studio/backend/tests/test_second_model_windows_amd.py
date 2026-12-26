@@ -58,6 +58,7 @@ def amd_windows(monkeypatch):
         ),
     )
     monkeypatch.setattr(B, "_other_servers_running", lambda self: state.get("others", False))
+    monkeypatch.setattr(B, "_total_system_memory_mib", staticmethod(lambda: 32538))
     own = staticmethod(lambda *a, **k: state["own"] * MIB)
     monkeypatch.setattr(B, "_igpu_dedicated_memory_bytes", own)
     monkeypatch.setattr(hw, "_windows_modified_ram_bytes", lambda: state["modified"] * MIB)
@@ -80,20 +81,58 @@ def test_strix_halo_counts_two_idle_servers(amd_windows):
     assert _net([(0, VK_ROW, 0)]) == ([(0, left, 0)], VK_ROW - left)
 
 
+@pytest.fixture
+def shared_halo(amd_windows, monkeypatch):
+    def pc(total_mib, ram_mib, own):
+        probe = [{"index": 0, "name": "AMD Radeon(TM) 8060S Graphics", "total_mib": total_mib}]
+        monkeypatch.setattr(B, "_run_vulkan_probe", staticmethod(lambda binary = None: probe))
+        monkeypatch.setattr(B, "_total_system_memory_mib", staticmethod(lambda: ram_mib))
+        amd_windows.update(own = own, commit = (116293, 225549))
+
+    pc(104671, 130198, 336)
+    return pc
+
+
 def test_a_gpu_that_mostly_shares_the_ram_stays_under_what_windows_keeps_resident(
-    amd_windows, monkeypatch
+    amd_windows, shared_halo
 ):
-    # Strix Halo with 336 MiB of its own: 85063 MiB in all ran, 88000 aborted.
-    probe = [{"index": 0, "name": "AMD Radeon(TM) 8060S Graphics", "total_mib": 104671}]
-    monkeypatch.setattr(B, "_run_vulkan_probe", staticmethod(lambda binary = None: probe))
-    amd_windows.update(
-        own = 336,
-        commit = (116293, 225549),
-        read = {"Dedicated Usage": 170, "Shared Usage": 14763, "Total Committed": 15021},
-    )
+    amd_windows["read"] = {
+        "Dedicated Usage": 170,
+        "Shared Usage": 14763,
+        "Total Committed": 15021,
+    }
     rows, taken = _net([(0, 98413, 0)])
-    assert rows == [(0, 68802, 0)] and taken == 98413 - 68802
-    assert rows[0][1] + 15021 < 85063
+    assert rows == [(0, 336 + 85930 - 1024 - 15021, 0)] and taken == 98413 - rows[0][1]
+
+
+def test_one_model_stays_under_it_too(amd_windows, shared_halo, monkeypatch):
+    amd_windows["read"] = {"Dedicated Usage": 9, "Shared Usage": 497, "Total Committed": 597}
+    left = 336 + 85930 - 1024 - 597
+    assert _net([(0, 98413, 0)]) == ([(0, left, 0)], 98413 - left)
+    amd_windows["read"] = None  # counters unreadable: the limit itself still holds
+    assert _net([(0, 98413, 0)])[0] == [(0, left + 597, 0)]
+    monkeypatch.setenv(lc._WINDOWS_AMD_COUNTS_OTHERS_ENV, "0")
+    assert _net([(0, 98413, 0)]) == ([(0, 98413, 0)], 0)
+
+
+@pytest.mark.parametrize(
+    "total, ram, own",
+    [
+        (114573, 32538, 98126),
+        (32512, 64000, 512),
+        (104671, 130198, 0),
+        (104671, None, 336),
+        (78432, 97400, 512),
+        (51712, 64000, 512),
+        (25952, 31800, 512),
+        (111088, 97900, 32768),
+        (169695, 130198, 65536),
+    ],
+)
+def test_one_model_keeps_its_plan_on_other_splits(amd_windows, shared_halo, total, ram, own):
+    shared_halo(total, ram, own)
+    free = int(total * 0.95) - 1024
+    assert _net([(0, free, 0)]) == ([(0, free, 0)], 0)
 
 
 @pytest.mark.parametrize("growth, left", [(60000, 50104), (0, 18000 - 3072)])

@@ -4104,6 +4104,7 @@ export const cs = {
             matplotlib: "Mezipaměť písem Matplotlib",
             vllm: "Mezipaměť vLLM",
             unslothCompiled: "Zkompilované moduly Unsloth",
+            mlxDiffusion: "Převedené obrazové modely pro Mac",
             hfXet: "Mezipaměť přenosů Hugging Face",
             hfAssets: "Mezipaměť prostředků Hugging Face",
             hfDatasets: "Mezipaměť datových sad Hugging Face",
@@ -4503,6 +4504,8 @@ export const cs = {
         size: "{used} / {max} KB",
         save: "Uložit",
         saved: "Paměť byla uložena",
+        changedElsewhere: "Tento text byl mezitím změněn jinde, proto se váš neuložil. Uložený text je níže. Dalším uložením ho nahradíte svým, zrušením ho ponecháte.",
+        savedText: "Uložený text",
         loadError: "Paměť se nepodařilo načíst.",
         saveError: "Paměť se nepodařilo uložit.",
         keywords:
@@ -6596,7 +6599,7 @@ export const cs = {
       presencePenalty: "Penalizace přítomnosti",
       modelDefaultHint: "Při vypnutí platí nastavení chatu.",
       webFetch: "Číst webové stránky",
-      webFetchHint: "Umožní novým chatům otevírat a číst odkazy.",
+      webFetchHint: "Umožní novým chatům otevírat a číst odkazy. Pokud to model potřebuje, zapne „Hledání“.",
       deepResearch: "Hloubkový výzkum",
       deepResearchHint: "Zapne v nových chatech Hloubkový výzkum.",
       settings: "Nastavení",
@@ -8584,6 +8587,10 @@ export const cs = {
         "Nebyl nalezen odpovídající pomocný soubor DFlash. Umístěte soubor dflash-*.gguf vedle modelu a pak model načtěte znovu.",
       dflashNotFoundRemote:
         "Pomocný soubor DFlash se nepodařilo stáhnout, proto tento model běží bez spekulativního dekódování. Zkontrolujte síť nebo přístup k Hugging Face a pak model načtěte znovu.",
+      drafterNotPublished:
+        "Repozitář tohoto modelu neobsahuje drafter {drafter}, proto model běží bez spekulativního dekódování. Zvolte Auto nebo jinou metodu spekulativního dekódování.",
+      mtpNotInModel:
+        "Tento model nemá hlavu MTP ani drafter MTP, proto se MTP nepoužívá. Zvolte Auto nebo jinou metodu spekulativního dekódování.",
       mtpNotFoundLocal:
         "Tento místní model podporuje MTP, ale nebyl nalezen odpovídající soubor návrhového modelu. Umístěte soubor mtp-*.gguf vedle modelu nebo do jeho složky MTP a pak model načtěte znovu.",
       mtpNotFoundRemote:
@@ -9137,6 +9144,7 @@ export const cs = {
       fastVerifyHint: "Zrychlí spekulativní dekódování rychlejší kontrolou tokenů návrhového modelu. Odpovědi se mohou od běžného dekódování mírně lišit, při každém běhu stejně. Uplatní se jen při načtení návrhového modelu; změna vyvolá opětovné načtení.",
       ggufHint: "Rychlejší generování. Automaticky vybere nejlepší strategii pro model a platformu; chcete-li některou vynutit, vyberte ji. DSpark a DFlash stahují pomocný návrhový model (asi 11 GB a 1,5 GB) a vyměňují VRAM za rychlost; MTP a ngram výstup nemění.",
       ggufDraftTokensHint: "Max. počet návrhových tokenů na krok. Ponecháte-li prázdné, použije se výchozí hodnota (2 nebo 3 podle strategie a zařízení).",
+      noDrafter: "Tento model nemá drafter {drafter}.",
     },
     npu: {
       powerSaver: "Úspora energie",
@@ -10154,6 +10162,20 @@ export const cs = {
     newFolder: "Nová složka",
     folderName: "Název složky",
     confirm: "Použít tuto složku",
+  },
+  recipePackages: {
+    title: "Příprava Data Recipes",
+    body: "Data Recipes potřebuje několik dalších balíčků. Stane se to jen jednou a trvá to asi půl minuty, potom recept pokračuje.",
+    preparing: "Příprava...",
+    waiting: "Čeká se na dokončení jiné instalace...",
+    downloading: "Stahování: {packages}...",
+    installing: "Instalace...",
+    failedTitle: "Data Recipes se nepodařilo připravit",
+    offline: "Unsloth se nemohl spojit se serverem balíčků. Zkontrolujte připojení k internetu.",
+    diskFull: "Na disku není dost volného místa.",
+    failed: "Instalace se nedokončila. Podrobnosti jsou v protokolu serveru.",
+    retry: "Zkusit znovu",
+    notInstalled: "Balíčky pro Data Recipes ještě nejsou nainstalované.",
   },
   projectDialog: {
     removeItem: "Odebrat {name}",

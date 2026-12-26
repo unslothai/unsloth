@@ -1484,6 +1484,10 @@ async def delete_cached_model_response(
             for root in hf_cache_roots():
                 prune_link_farm(root)
                 prune_cached_build_links(Path(root))
+            try:
+                _remove_mlx_copies(list(dict.fromkeys([repo_id, stored_id, *group])))
+            except Exception as exc:  # noqa: BLE001 -- the model itself is gone already
+                logger.warning("Could not remove the converted copies of %s: %s", repo_id, exc)
 
         await asyncio.to_thread(_prune_all)
         from core.inference.audio_cpp_models import forget
@@ -1494,6 +1498,31 @@ async def delete_cached_model_response(
         for held in reserved:
             downloads.registry.end_delete(*held)
         cache_inventory.invalidate_hf_cache_scans()
+
+
+def _remove_mlx_copies(repo_ids: Sequence[str]) -> None:
+    from core.inference.mlx_diffusion_copies import (
+        copies_root,
+        file_key,
+        file_key_of,
+        list_copies,
+        remove_copy,
+    )
+
+    copies = list_copies(copies_root(), repo_ids)
+    if not copies:
+        return
+    left = {
+        file_key(path.relative_to(snapshot).as_posix())
+        for repo_id in repo_ids
+        for repo_dir in iter_repo_cache_dirs("model", repo_id)
+        for snapshot in (repo_dir / "snapshots").glob("*")
+        for path in snapshot.rglob("*")
+        if _is_gguf_filename(path.name) and path.exists()
+    }
+    for copy in copies:
+        if file_key_of(copy) not in left:
+            remove_copy(copy)
 
 
 def _audio_cpp_blocks_delete(repo_id: str) -> bool:
