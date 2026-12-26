@@ -221,7 +221,9 @@ def test_build_cmd_gpu_offloads():
 def test_build_env_cpu_hides_gpus():
     b = LlamaServerBackend()
     env = b._build_env("/bin/llama-server", use_gpu = False)
-    assert env["CUDA_VISIBLE_DEVICES"] == ""
+    from utils.hidden_cuda import hidden_cuda
+
+    assert env["CUDA_VISIBLE_DEVICES"] == hidden_cuda()
     assert env["LLAMA_SET_ROWS"] == "1"
 
 
@@ -265,7 +267,9 @@ def test_build_env_cpu_on_macos_still_gets_the_dyld_search_path(monkeypatch, tmp
     b = LlamaServerBackend()
     env = b._build_env(str(bin_dir / "llama-server"), use_gpu = False)
     assert env["DYLD_LIBRARY_PATH"].split(os.pathsep)[0] == str(bin_dir)
-    assert env["CUDA_VISIBLE_DEVICES"] == ""
+    from utils.hidden_cuda import hidden_cuda
+
+    assert env["CUDA_VISIBLE_DEVICES"] == hidden_cuda()
 
 
 def test_build_env_resolves_a_wrapper_entrypoint(monkeypatch, tmp_path):

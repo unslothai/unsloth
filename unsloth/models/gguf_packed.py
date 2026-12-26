@@ -3078,7 +3078,14 @@ def _install_gguf_metadata_memo():
     except Exception:
         _GGUF_METADATA_HOOKED.append(None)
         return
-    from .gguf_fast_metadata import copy_parsed, fast_load_gguf_checkpoint, fast_read_metadata
+    from .gguf_fast_metadata import (
+        _open_reader,
+        complete_gguf_config,
+        copy_parsed,
+        fast_load_gguf_checkpoint,
+        fast_read_metadata,
+        noting_metadata,
+    )
 
     # Same output, large arrays (the vocabulary) read whole instead of element by element.
     fast = fast_load_gguf_checkpoint(original) or original
@@ -3102,7 +3109,12 @@ def _install_gguf_metadata_memo():
             return fast(gguf_checkpoint_path, return_tensors)
         parsed = memo.get(key)
         if parsed is None:
-            parsed = memo[key] = fast(gguf_checkpoint_path, return_tensors)
+            with noting_metadata() as notes:
+                parsed = fast(gguf_checkpoint_path, return_tensors)
+                if not notes:  # read by the gguf package's own reader
+                    _open_reader(gguf_checkpoint_path)
+            complete_gguf_config(parsed["config"], notes)
+            memo[key] = parsed
         # Callers edit what they get (the config dict): never hand out the kept one.
         return copy_parsed(parsed)
 
@@ -3254,6 +3266,38 @@ def gguf_packed_retry_kwargs(
         ) from error
     print(f"{what}: loading it with gguf_packed = True.")
     return {**kwargs, GGUF_PACKED_KWARG: True}
+
+
+# transformers unpacks these wrongly: gemma4 loses its shared KV layers, score cap and layer scales, gpt-oss its RoPE.
+_MISREAD_UNPACKED_ARCHS = frozenset(("gemma4", "gpt-oss"))
+
+
+def packed_kwargs_if_misread(
+    model_name,
+    kwargs,
+    where,
+    base = None,
+):
+    """`base` is the adapter's base model, which holds the GGUF: the adapter's revision and subfolder do not apply."""
+    if kwargs.get(GGUF_PACKED_KWARG) or gguf_packed_supported() is not None:
+        return kwargs
+    if base:
+        model_name, where = base, {**where, "revision": None, "subfolder": None}
+    gguf_file = kwargs.get("gguf_file")
+    if where.get("subfolder") and isinstance(gguf_file, str):
+        gguf_file = f"{where['subfolder'].strip('/')}/{gguf_file}"
+    arch = _gguf_header_arch(
+        model_name,
+        gguf_file,
+        where.get("token"),
+        where.get("revision"),
+        where.get("cache_dir"),
+        bool(where.get("local_files_only")),
+    )
+    if arch not in _MISREAD_UNPACKED_ARCHS:
+        return kwargs
+    error = ValueError(f"GGUF model with architecture {arch} is not supported yet.")
+    return gguf_packed_retry_kwargs(error, kwargs) or kwargs
 
 
 def _forget_load_probes():
@@ -3446,6 +3490,7 @@ def gguf_packed_config_scope(fn):
         )
         if base:
             names.add(base)
+        kwargs = packed_kwargs_if_misread(name, kwargs, where, base)
         token = _GGUF_CONFIG_SOURCE.set((frozenset(names), gguf_file))
         scan = _scanning_gguf_splits()
         scan.__enter__()

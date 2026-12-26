@@ -220,7 +220,6 @@ def _extract_resolver():
     src = (_BACKEND_ROOT / "routes" / "models.py").read_text(encoding = "utf-8")
     tree = ast.parse(src)
     names = {
-        "_is_path_inside_allowlist",
         "_normalize_browse_request_path",
         "_browse_relative_parts",
         "_match_browse_child",
@@ -234,6 +233,7 @@ def _extract_resolver():
         "Path": Path,
         "Optional": Optional,
         "HTTPException": _HTTPException,
+        "_is_path_inside_allowlist": _extract_is_inside(_FOLDER_BROWSER),
         "logger": SimpleNamespace(warning = lambda *a, **k: None, debug = lambda *a, **k: None),
     }
     exec(compile(module, "<extracted routes/models.py>", "exec"), ns)
@@ -289,8 +289,10 @@ def test_resolve_browse_target_symlink_escape_blocked(tmp_path):
     assert exc.value.status_code == 403
 
 
+_FOLDER_BROWSER = ["hub", "services", "models", "folder_browser.py"]
+
+
 def _extract_is_inside(rel_parts, *, os_module = os):
-    """Extract a standalone _is_path_inside_allowlist (os/Path only) so both browsers' copies compare without importing their heavy modules."""
     src = _BACKEND_ROOT.joinpath(*rel_parts).read_text(encoding = "utf-8")
     tree = ast.parse(src)
     funcs = [
@@ -317,21 +319,35 @@ _WIN_OS = SimpleNamespace(
     ),
 )
 
+# Not os.path: on a Windows host "/" resolves to a drive.
+_POSIX_OS = SimpleNamespace(
+    sep = "/",
+    path = SimpleNamespace(
+        realpath = posixpath.normpath,
+        normcase = posixpath.normcase,
+        splitdrive = posixpath.splitdrive,
+        dirname = posixpath.dirname,
+        commonpath = posixpath.commonpath,
+    ),
+)
 
-def test_legacy_and_hub_allowlist_agree_on_posix_root():
+
+def test_the_model_browser_uses_the_hub_check():
+    from hub.services.models import folder_browser
+    from routes import models
+    assert models._is_path_inside_allowlist is folder_browser._is_path_inside_allowlist
+
+
+def test_allowlist_posix_root_covers_only_itself():
     # A bare "/" allowlist entry authorizes only "/", not its descendants.
-    legacy = _extract_is_inside(["routes", "models.py"])
-    hub = _extract_is_inside(["hub", "services", "models", "folder_browser.py"])
-    roots = [Path("/")]
+    hub = _extract_is_inside(_FOLDER_BROWSER, os_module = _POSIX_OS)
     for tgt in ["/var", "/root", "/home", "/usr", "/opt", "/etc"]:
-        assert legacy(Path(tgt), roots) is False
-        assert hub(Path(tgt), roots) is False
-    assert legacy(Path("/"), roots) is True
-    assert hub(Path("/"), roots) is True
+        assert hub(tgt, ["/"]) is False
+    assert hub("/", ["/"]) is True
 
 
 def test_hub_allowlist_authorizes_normal_nested_dir(tmp_path):
-    hub = _extract_is_inside(["hub", "services", "models", "folder_browser.py"])
+    hub = _extract_is_inside(_FOLDER_BROWSER)
     base = tmp_path / "allowed"
     sub = base / "models" / "gguf"
     sub.mkdir(parents = True)
@@ -380,15 +396,8 @@ def test_add_scan_folder_uses_the_shared_local_root_helper():
 
 
 # commonpath raises on a bare UNC share, so containment uses a prefix test.
-@pytest.mark.parametrize(
-    "rel_parts",
-    [
-        ["routes", "models.py"],
-        ["hub", "services", "models", "folder_browser.py"],
-    ],
-)
-def test_unc_share_root_authorizes_its_descendants(rel_parts):
-    is_inside = _extract_is_inside(rel_parts, os_module = _WIN_OS)
+def test_unc_share_root_authorizes_its_descendants():
+    is_inside = _extract_is_inside(_FOLDER_BROWSER, os_module = _WIN_OS)
     root = [Path(r"\\server\share")]
     assert is_inside(Path(r"\\server\share"), root) is True
     assert is_inside(Path(r"\\server\share\models"), root) is True

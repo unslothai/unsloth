@@ -5046,15 +5046,12 @@ def _gguf_reused_checkpoint_dir(model, state_dict = None):
         from unsloth.models.loader_utils import checkpoint_folder_quant_method
         from unsloth.models.quantized_base_export import quantized_base_format
 
-        # llama.cpp's converter reads FP8 but not compressed-tensors NVFP4 or bitsandbytes files: those are written as 16-bit first.
-        if (
-            quantized_base_format(model)
-            in (
-                "nvfp4-pack-quantized",
-                "mixed-precision",
-            )
-            or checkpoint_folder_quant_method(folder) == "bitsandbytes"
-        ):
+        # llama.cpp's converter reads FP8 but not the other quantized formats: write them as 16-bit first.
+        if quantized_base_format(model) in (
+            "nvfp4-pack-quantized",
+            "mxfp8-quantized",
+            "mixed-precision",
+        ) or checkpoint_folder_quant_method(folder) in ("bitsandbytes", "torchao"):
             return None
         return folder
     except Exception:
@@ -6150,6 +6147,7 @@ def unsloth_save_pretrained_gguf(
             from unsloth.models.quantized_base_export import (
                 dense_state_dict,
                 has_bnb_weights,
+                has_torchao_weights,
                 quantized_base_format,
                 saved_as_dense,
                 write_base_checkpoint_16bit,
@@ -6157,6 +6155,7 @@ def unsloth_save_pretrained_gguf(
 
             quantized_format = quantized_base_format(self)
             bnb_weights = state_dict is None and has_bnb_weights(self)
+            torchao_weights = state_dict is None and has_torchao_weights(self)
             if is_gguf_packed_model(self):
                 # Packed GGUF linears are uint8 blocks to save_pretrained: the converter reads the dequantized
                 # (and any merged) weights instead.
@@ -6194,7 +6193,7 @@ def unsloth_save_pretrained_gguf(
                 # The user's own checkpoint, not an intermediate: without this a save_pretrained_gguf on a tight disk would delete the model it was handed.
                 merge_is_disposable = False
             elif (
-                quantized_format is not None
+                (quantized_format is not None or torchao_weights)
                 and state_dict is None
                 and write_base_checkpoint_16bit(self, tokenizer, save_directory, token = token)
             ):
@@ -6206,11 +6205,11 @@ def unsloth_save_pretrained_gguf(
                 os.makedirs(save_directory, exist_ok = True)
                 # `gguf_directory` can point anywhere, and freeing bytes on one filesystem does nothing for a quantize pass writing to another: without this the merge could be deleted for a destination it cannot help, data gone and the export still out of space.
                 try:
-                    if quantized_format is not None or bnb_weights:
+                    if quantized_format is not None or bnb_weights or torchao_weights:
                         state_dict = dense_state_dict(self, state_dict)
                     _dense = (
                         saved_as_dense(self, state_dict, save_directory)
-                        if quantized_format is not None or bnb_weights
+                        if quantized_format is not None or bnb_weights or torchao_weights
                         else nullcontext()
                     )
                     with _internal_mtp_save(), _gguf_dense_load_saveable(self), _dense:
@@ -6430,11 +6429,15 @@ def _move_aside_lora_adapter(save_directory):
         suffix += 1
         target = os.path.join(directory, f"lora_adapter_before_merge_{suffix}")
     os.makedirs(target)
+    from ._fp8_adapter import ADAPTER_BASE_RECORD
     from ._gguf_load import ADAPTER_GGUF_RECORD
 
     moved = []
-    # Sidecars a reload of the adapter reads: the GGUF base record and a trained MTP head.
-    for name in _LORA_ADAPTER_FILES + (ADAPTER_GGUF_RECORD, "mtp_head.safetensors"):
+    for name in _LORA_ADAPTER_FILES + (
+        ADAPTER_GGUF_RECORD,
+        ADAPTER_BASE_RECORD,
+        "mtp_head.safetensors",
+    ):
         source = os.path.join(directory, name)
         if os.path.isfile(source):
             os.replace(source, os.path.join(target, name))
@@ -7441,7 +7444,9 @@ def _lora_base_model_id(model):
         base = getattr(cfg, "base_model_name_or_path", None)
     if not base:
         base = getattr(getattr(model, "config", None), "_name_or_path", None)
-    return os.fspath(base) if base else ""
+    from ._fp8_adapter import original_model_name
+
+    return os.fspath(original_model_name(model, base)) if base else ""
 
 
 # Upstream Unsloth GGUF repos ship a calibration imatrix under one of these names; the GGUF one is suffixed .gguf_file so the Hub does not list it as a model, and renamed locally.
@@ -9393,15 +9398,20 @@ def unsloth_generic_save(
         from unsloth.models.quantized_base_export import (
             dense_state_dict,
             has_bnb_weights,
+            has_torchao_weights,
             quantized_base_format,
             saved_as_dense,
             write_base_checkpoint_16bit,
         )
 
         _dense_base = "16bit" in save_method and quantized_base_format(model) is not None
-        _bnb_weights = "16bit" in save_method and state_dict is None and has_bnb_weights(model)
+        _quantized_weights = (
+            "16bit" in save_method
+            and state_dict is None
+            and (has_bnb_weights(model) or has_torchao_weights(model))
+        )
         if (
-            (_dense_base or _bnb_weights)
+            (_dense_base or _quantized_weights)
             and state_dict is None
             and variant is None
             and safe_serialization is not False
@@ -9431,7 +9441,7 @@ def unsloth_generic_save(
                 "`safe_serialization = False` was not applied and the export is not a pickle."
             )
         is_qwen3_5_vlm = _is_qwen3_5_vlm(model)
-        if _dense_base or _bnb_weights:
+        if _dense_base or _quantized_weights:
             state_dict = dense_state_dict(
                 model, state_dict, dtype = torch.float32 if _requests_float32(dtype) else None
             )
@@ -10598,11 +10608,16 @@ def _unsloth_save_torchao_with_given_config(
     try:
         arguments["save_directory"] = staging
         from unsloth.models.gguf_packed import is_gguf_dense_load
-        from unsloth.models.quantized_base_export import has_bnb_weights, quantized_base_format
+        from unsloth.models.quantized_base_export import (
+            has_bnb_weights,
+            has_torchao_weights,
+            quantized_base_format,
+        )
 
         # save_pretrained writes these as they were loaded (also after merge_and_unload()), which torchao refuses.
         needs_16bit = (
             has_bnb_weights(model)
+            or has_torchao_weights(model)
             or quantized_base_format(model) is not None
             or is_gguf_dense_load(model)
         )
@@ -11372,6 +11387,10 @@ def _unsloth_save_torchao(
     """Export a device-agnostic torchao FP8 / INT8 "portable" checkpoint (no NVIDIA GPU needed). Merges LoRA to 16bit in a staging dir, then applies torchao weight-only quantization via `TorchAoConfig` into `save_directory + "-" + suffix`. No calibration, subprocess, or CUDA. `kind` is "fp8" (safetensors) or "int8" (.bin; torchao only whitelists float8 for safetensors)."""
     import tempfile
 
+    from .import_fixes import require_torchao
+
+    require_torchao(f'`save_method = "torchao_{kind}"`')
+
     if isinstance(tokenizer, (PreTrainedTokenizerBase, ProcessorMixin)):
         tokenizer = patch_saving_functions(tokenizer)
     if token is None:
@@ -11665,6 +11684,9 @@ def unsloth_save_pretrained_torchao(
     `save_directory`: local folder, or a hub id when `push_to_hub` is True.
     `torchao_config` (TorchAOBaseConfig): required for PTQ, optional for QAT. https://docs.pytorch.org/ao/main/api_ref_quantization.html#inference-apis-for-quantize
     """
+    from .import_fixes import require_torchao
+
+    require_torchao("`save_pretrained_torchao`")
     _assert_export_target_is_not_base_with_lora_layers(self)
     if isinstance(tokenizer, (PreTrainedTokenizerBase, ProcessorMixin)):
         tokenizer = patch_saving_functions(tokenizer)

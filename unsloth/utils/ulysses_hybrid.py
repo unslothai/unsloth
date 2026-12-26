@@ -8,6 +8,7 @@ import bisect
 import builtins
 import functools
 import inspect
+import sys
 import os
 import weakref
 
@@ -535,6 +536,10 @@ def ulysses_lightning_forward(
     return module.out_proj(out), None
 
 
+# Looked up per call, so tests can replace a forward. Not globals(): torch.compile breaks the graph there.
+_FORWARDS = sys.modules[__name__]
+
+
 def _wrap_ulysses_forward(module, get_cp_manager, name) -> None:
     if getattr(module, "_unsloth_cp_orig_forward", None) is not None:
         return
@@ -556,7 +561,7 @@ def _wrap_ulysses_forward(module, get_cp_manager, name) -> None:
                     manager, hidden.shape[0], hidden.shape[1] * manager.size
                 )
         # Looked up per call so tests can substitute the exchange.
-        return globals()[name](module, *args, group = manager.group, **kwargs)
+        return getattr(_FORWARDS, name)(module, *args, group = manager.group, **kwargs)
 
     module._unsloth_cp_orig_forward = forward
     module.forward = wrapped

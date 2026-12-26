@@ -1228,36 +1228,29 @@ def delete_account(account_id: str, retire) -> None:
             conn.close()
 
 
+def _read_or_create_app_secret(key: str) -> bytes:
+    """Concurrent callers all return the row that won the INSERT, not their own token."""
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT value FROM app_secrets WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            conn.execute(
+                "INSERT OR IGNORE INTO app_secrets (key, value) VALUES (?, ?)",
+                (key, secrets.token_hex(32)),
+            )
+            conn.commit()
+            row = conn.execute("SELECT value FROM app_secrets WHERE key = ?", (key,)).fetchone()
+        return bytes.fromhex(row["value"])
+    finally:
+        conn.close()
+
+
 def _get_or_create_api_key_pbkdf2_salt() -> bytes:
-    """Return the persistent API-key PBKDF2 salt, generating it once if missing. Hex-encoded 32-byte
-    random value in ``app_secrets``, regenerated only when the row is missing."""
     global _api_key_pbkdf2_salt_cache
     if _api_key_pbkdf2_salt_cache is not None:
         return _api_key_pbkdf2_salt_cache
 
-    conn = get_connection()
-    try:
-        cur = conn.execute(
-            "SELECT value FROM app_secrets WHERE key = ?",
-            ("api_key_pbkdf2_salt",),
-        )
-        row = cur.fetchone()
-        if row is None:
-            new_value = secrets.token_hex(32)
-            conn.execute(
-                "INSERT OR IGNORE INTO app_secrets (key, value) VALUES (?, ?)",
-                ("api_key_pbkdf2_salt", new_value),
-            )
-            conn.commit()
-            cur = conn.execute(
-                "SELECT value FROM app_secrets WHERE key = ?",
-                ("api_key_pbkdf2_salt",),
-            )
-            row = cur.fetchone()
-        salt = bytes.fromhex(row["value"])
-    finally:
-        conn.close()
-
+    salt = _read_or_create_app_secret("api_key_pbkdf2_salt")
     _api_key_pbkdf2_salt_cache = salt
     return salt
 
@@ -1273,26 +1266,7 @@ def get_or_create_identity_secret() -> bytes:
     if _identity_secret_cache is not None:
         return _identity_secret_cache
 
-    conn = get_connection()
-    try:
-        row = conn.execute(
-            "SELECT value FROM app_secrets WHERE key = ?",
-            (_IDENTITY_SECRET_DB_KEY,),
-        ).fetchone()
-        if row is None:
-            conn.execute(
-                "INSERT OR IGNORE INTO app_secrets (key, value) VALUES (?, ?)",
-                (_IDENTITY_SECRET_DB_KEY, secrets.token_hex(32)),
-            )
-            conn.commit()
-            row = conn.execute(
-                "SELECT value FROM app_secrets WHERE key = ?",
-                (_IDENTITY_SECRET_DB_KEY,),
-            ).fetchone()
-        secret = bytes.fromhex(row["value"])
-    finally:
-        conn.close()
-
+    secret = _read_or_create_app_secret(_IDENTITY_SECRET_DB_KEY)
     _identity_secret_cache = secret
     return secret
 
@@ -1308,28 +1282,9 @@ def get_or_create_credential_encryption_key() -> bytes:
     if _credential_encryption_key_cache is not None:
         return _credential_encryption_key_cache
 
-    conn = get_connection()
-    try:
-        row = conn.execute(
-            "SELECT value FROM app_secrets WHERE key = ?",
-            (_CREDENTIAL_ENCRYPTION_KEY_DB_KEY,),
-        ).fetchone()
-        if row is None:
-            conn.execute(
-                "INSERT OR IGNORE INTO app_secrets (key, value) VALUES (?, ?)",
-                (_CREDENTIAL_ENCRYPTION_KEY_DB_KEY, secrets.token_hex(32)),
-            )
-            conn.commit()
-            row = conn.execute(
-                "SELECT value FROM app_secrets WHERE key = ?",
-                (_CREDENTIAL_ENCRYPTION_KEY_DB_KEY,),
-            ).fetchone()
-        secret = bytes.fromhex(row["value"])
-        if len(secret) != 32:
-            raise ValueError("Invalid credential encryption key")
-    finally:
-        conn.close()
-
+    secret = _read_or_create_app_secret(_CREDENTIAL_ENCRYPTION_KEY_DB_KEY)
+    if len(secret) != 32:
+        raise ValueError("Invalid credential encryption key")
     _credential_encryption_key_cache = secret
     return secret
 
@@ -1355,26 +1310,7 @@ def get_or_create_preview_link_secret() -> bytes:
     if _preview_link_secret_cache is not None:
         return _preview_link_secret_cache
 
-    conn = get_connection()
-    try:
-        row = conn.execute(
-            "SELECT value FROM app_secrets WHERE key = ?",
-            (_PREVIEW_LINK_SECRET_DB_KEY,),
-        ).fetchone()
-        if row is None:
-            conn.execute(
-                "INSERT OR IGNORE INTO app_secrets (key, value) VALUES (?, ?)",
-                (_PREVIEW_LINK_SECRET_DB_KEY, secrets.token_hex(32)),
-            )
-            conn.commit()
-            row = conn.execute(
-                "SELECT value FROM app_secrets WHERE key = ?",
-                (_PREVIEW_LINK_SECRET_DB_KEY,),
-            ).fetchone()
-        secret = bytes.fromhex(row["value"])
-    finally:
-        conn.close()
-
+    secret = _read_or_create_app_secret(_PREVIEW_LINK_SECRET_DB_KEY)
     _preview_link_secret_cache = secret
     return secret
 
