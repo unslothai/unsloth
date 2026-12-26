@@ -58581,6 +58581,17 @@ def _inpaint_mask_kwargs(generate: Any, request: Any) -> dict:
     return out
 
 
+def _redraw_strength(request: Any) -> Optional[float]:
+    """The pipelines' own inpaint defaults run from 0.6 to 1.0, so one is named here. An extended canvas is redrawn in full."""
+    if request.strength is not None or request.mask_image is None:
+        return request.strength
+    if request.workflow == "outpaint":
+        return 1.0
+    from core.inference.diffusion_mask import DEFAULT_INPAINT_STRENGTH
+
+    return DEFAULT_INPAINT_STRENGTH if request.workflow is None else None
+
+
 def _hires_kwargs(generate: Any, request: Any) -> dict:
     try:
         import inspect
@@ -59716,7 +59727,7 @@ async def _generate_diffusion_image_run(
                             and result.get("workflow") == "inpaint"
                             else result.get("workflow")
                         ),
-                        "strength": request.strength,
+                        "strength": _redraw_strength(request),
                         "upscale": request.upscale,
                         "upscale_model": result.get("upscale_model"),
                         **hires_record_fields(result.get("hires")),
@@ -59880,7 +59891,7 @@ async def _generate_diffusion_image_run(
                     seeds = request.seeds,
                     init_image = request.init_image,
                     mask_image = request.mask_image,
-                    strength = request.strength,
+                    strength = _redraw_strength(request),
                     upscale = request.upscale,
                     reference_images = request.reference_images,
                     workflow = None if request.workflow == "outpaint" else request.workflow,
