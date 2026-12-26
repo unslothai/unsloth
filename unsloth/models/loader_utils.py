@@ -3271,6 +3271,48 @@ def _fp8_copy_incomplete(folder):
     return True
 
 
+_TOKENIZER_FILES = (
+    "tokenizer*",
+    "*.model",
+    "*.tiktoken",
+    "vocab*",
+    "merges.txt",
+    "special_tokens_map.json",
+    "added_tokens.json",
+    "*processor_config.json",
+    "*.jinja",
+    "chat_template.json",
+    "*.py",
+)
+
+
+def _copy_tokenizer_files(
+    source,
+    folder,
+    revision = None,
+    token = None,
+):
+    """Tokenizer and processor files of `source` as they are, so the copy loads its tokenizer the way the source does."""
+    import fnmatch
+
+    if not os.path.isdir(source):
+        from huggingface_hub import snapshot_download
+        source = snapshot_download(
+            source, revision = revision, token = token, allow_patterns = list(_TOKENIZER_FILES)
+        )
+    count = 0
+    # Qwen4 keeps a tokenizer that needs no code in tokenizer-compat/.
+    for sub in ("", "tokenizer-compat"):
+        here = os.path.join(source, sub)
+        for name in sorted(os.listdir(here)) if os.path.isdir(here) else ():
+            path = os.path.join(here, name)
+            if os.path.isfile(path) and any(fnmatch.fnmatch(name, x) for x in _TOKENIZER_FILES):
+                os.makedirs(os.path.join(folder, sub), exist_ok = True)
+                shutil.copyfile(path, os.path.join(folder, sub, name))
+                count += "tokenizer" in name
+    return count
+
+
 def _offline_quantize_to_fp8(
     model_name: str,
     fp8_mode: str,
@@ -3406,12 +3448,18 @@ def _offline_quantize_to_fp8(
                 "Unsloth: load_in_fp8 converts this model through host RAM, and there is not enough of it free. "
                 "Close other programs, or load a repository that is already in FP8."
             )
-        tokenizer = auto_processor.from_pretrained(
-            model_name,
-            revision = revision,
-            token = token,
-            trust_remote_code = trust_remote_code,
-        )
+        tokenizer = no_tokenizer = None
+        try:
+            tokenizer = auto_processor.from_pretrained(
+                model_name,
+                revision = revision,
+                token = token,
+                trust_remote_code = trust_remote_code,
+            )
+        except Exception as error:
+            no_tokenizer = (
+                error  # Qwen4: code of the repository, which the load itself does not need
+            )
         # Atomic publish: the isdir check above must never see another rank's half-written artifact.
         partial = tempfile.mkdtemp(prefix = cache_name + ".partial-", dir = temp_dir)
         try:
@@ -3429,7 +3477,10 @@ def _offline_quantize_to_fp8(
             for _ in range(2):
                 clean_gpu_cache()
                 gc.collect()
-            tokenizer.save_pretrained(partial)
+            if tokenizer is not None:
+                tokenizer.save_pretrained(partial)
+            elif not _copy_tokenizer_files(model_name, partial, revision, token):
+                raise no_tokenizer
             if _fp8_copy_incomplete(partial):
                 raise RuntimeError(
                     f"Unsloth: the fp8 copy of {model_name} in {temp_dir} was not written completely. "
