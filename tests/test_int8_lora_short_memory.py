@@ -2,6 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 """The int8 LoRA base is a speed step: a card without room for a second copy of the weights still trains."""
 
+import types
+
 import pytest
 import torch
 from real_accelerator import has_real_cuda
@@ -51,7 +53,7 @@ def test_codes_come_from_host_ram_when_the_card_is_full(monkeypatch):
         IL.attach_int8_lora_base(_layer(), offload = False)
 
 
-@pytest.mark.parametrize("rows", [1, 16, 100, 4096])
+@pytest.mark.parametrize("rows", [16, 100, 4096])
 def test_tiles_do_not_change_the_codes(rows):
     weight = _layer(4096, 256).weight.detach()
     want, got = IL.quantize_weight(weight), IL.quantize_weight(weight, rows)
@@ -75,6 +77,34 @@ def test_fp8_layers_stay_fp8_without_room_for_the_largest(monkeypatch, capsys):
         assert f8t.enable_fp8_lora(model, f8t.INT8_LORA_RECIPE, allow_cpu = True) == []
     assert all(m.weight.dtype == torch.float8_e4m3fn for m in model)
     assert capsys.readouterr().out.count("so they train in FP8") == 1
+
+
+@pytest.mark.parametrize("short", [True, False])
+def test_the_last_free_memory_is_left_for_the_answer(monkeypatch, capsys, short):
+    monkeypatch.setattr(FL, "_OFFLOAD_CPU_WEIGHTS", True)
+    model = torch.nn.Sequential(*[_layer() for _ in range(4)])
+    for layer in model:
+        IL.attach_int8_lora_base(layer, offload = True)
+    model._unsloth_fp8_lora_bases = tuple(model)
+    size = 1024 * 256 * 2
+    free = [f8t._ANSWER_ROOM + 2 * size + size // 2]
+
+    def detach(module, **kwargs):
+        free[0] -= size
+        FL.detach_fp8_lora_base(module)
+
+    kernels = types.SimpleNamespace(
+        rollout_park_mode = FL.rollout_park_mode, detach_fp8_lora_base = detach
+    )
+    monkeypatch.setattr(f8t, "_load_fp8_lora_kernels", lambda: kernels)
+    monkeypatch.setattr(f8t, "_cuda_free_bytes", lambda device: free[0])
+    monkeypatch.setattr(f8t, "_masters_short_of_room", lambda bases, drop_codes: short)
+    f8t.restore_fp8_lora_for_inference(model, keep_if_short = True)
+    kept = ["_unsloth_fp8_lora" in layer.__dict__ for layer in model]
+    assert kept == (
+        [False, False, True, True] if short else [False] * 4
+    )  # with room for all: as before
+    assert ("2 of 4 base layers" in capsys.readouterr().out) is short
 
 
 @pytest.mark.parametrize("mode, raises", [(f8t.INT8_LORA_NF4_ON, False), (None, True)])

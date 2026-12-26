@@ -3073,8 +3073,24 @@ def _masters_short_of_room(bases, drop_codes):
         return False
 
 
+_ANSWER_ROOM = 512 << 20
+
+
+def _leaves_answer_room(module) -> bool:
+    """Whether generate still has room for its cache once this layer's 16-bit weight is back."""
+    state = module.__dict__.get("_unsloth_fp8_lora")
+    if state is None or not state.offloaded:
+        return True
+    try:
+        need = state.resident_bytes(module)["master_host"] + _ANSWER_ROOM
+        return _cuda_free_bytes(state.device) >= need
+    except Exception:
+        return True
+
+
 def restore_fp8_lora_for_inference(model, keep_if_short = False):
-    """`keep_if_short` (not in a rollout): a layer that does not fit stays int8 / fp8 for a later call, instead of raising."""
+    """`keep_if_short` (not in a rollout): layers that do not all fit stay int8 / fp8 for a later call, instead of
+    raising, and the last free memory is left for generate."""
     owner = _fp8_lora_owner(model)
     try:
         from .gguf_packed import drop_gguf_int8_codes
@@ -3119,6 +3135,8 @@ def restore_fp8_lora_for_inference(model, keep_if_short = False):
         _free_training_only_gpu_memory()
     left = list(bases)
     while left:
+        if freed and keep_if_short and not _leaves_answer_room(left[0]):
+            break
         try:
             kernels.detach_fp8_lora_base(left[0], **how)
             left.pop(0)
