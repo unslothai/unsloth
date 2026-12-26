@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-pytest.importorskip("torch")
+torch = pytest.importorskip("torch")
 
 from core.inference import diffusion as dmod
 from core.inference.diffusion import DiffusionBackend
@@ -265,6 +265,34 @@ def test_a_source_that_cannot_be_read_asks_the_class(monkeypatch):
     assert diffusion_speed.family_compiles_regionally(family) is True
 
 
+@pytest.mark.parametrize(
+    "exported, models, want",
+    [
+        ('_import_structure = {"models": ["Other"]}', "", ""),
+        (
+            '_import_structure = {"models": ["Net"]}',
+            '_import_structure["net"] = ["Net"]',
+            "class Net(",
+        ),
+        ('_import_structure = {"models": ["Net"]}', "from .net import *  # another layout", None),
+        ("from ._names import *  # another layout", "", None),
+    ],
+)
+def test_only_a_known_layout_is_answered_from_the_source(
+    monkeypatch, tmp_path, exported, models, want
+):
+    from core.inference import diffusion_families as families
+
+    (tmp_path / "models").mkdir()
+    (tmp_path / "__init__.py").write_text(exported)
+    (tmp_path / "models" / "__init__.py").write_text(models)
+    (tmp_path / "models" / "net.py").write_text("class Net(")
+    monkeypatch.delitem(sys.modules, "diffusers", raising = False)
+    spec = SimpleNamespace(submodule_search_locations = [str(tmp_path)])
+    monkeypatch.setattr(families.importlib.util, "find_spec", lambda name: spec)
+    assert families.diffusers_model_source("Net") == want
+
+
 @pytest.mark.parametrize("path", ["load", "page"])
 def test_what_the_load_does_next_runs_after_the_import(warm, monkeypatch, path):
     warm.go_on.set()
@@ -311,6 +339,7 @@ def beside(monkeypatch):
     )
 
     done = []
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(diffusion_speed, "torch_compile_runtime_available", lambda: True)
     monkeypatch.setattr(diffusion_patch_backend, "_helpers", lambda: done.append("zoo"))
     monkeypatch.setattr(
@@ -334,6 +363,7 @@ def beside(monkeypatch):
         ("a model loads", ["zoo", "fused"]),
         ("chat answers", ["zoo", "fused"]),
         ("radeon", ["zoo", "fused"]),
+        ("no GPU", []),
     ],
 )
 def test_what_runs_beside_the_download(beside, monkeypatch, case, want):
@@ -344,11 +374,21 @@ def test_what_runs_beside_the_download(beside, monkeypatch, case, want):
     elif case == "a model loads":
         beside.backend._loading = dmod._LoadingState(repo_id = REPO, base_repo = REPO)
     elif case == "chat answers":
-        monkeypatch.setattr(page_read_ahead, "_busy", lambda: "chat needs the PC")
+
+        def busy():
+            # The training and chat locks must not be taken under the one that Stop needs.
+            assert not beside.backend._load_cancel_lock.locked()
+            return "chat needs the PC"
+
+        monkeypatch.setattr(page_read_ahead, "_busy", busy)
     elif case == "radeon":
         monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda torch: True)
+    elif case == "no GPU":
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     beside.backend.prepare_beside_download(
-        None, int8 = case != "16 bits", speed_mode = "off" if case == "speed off" else None
+        None,
+        int8 = case not in ("16 bits", "no GPU"),
+        speed_mode = "off" if case == "speed off" else None,
     )
     beside.backend._state = beside.backend._loading = None
     assert beside.done == want

@@ -2712,10 +2712,11 @@ def diffusers_model_source(class_name: str) -> Optional[str]:
         return None
     try:
         for location in importlib.util.find_spec("diffusers").submodule_search_locations:
+            exported = (Path(location) / "__init__.py").read_text(encoding = "utf-8")
+            if class_name not in exported:
+                return "" if "_import_structure" in exported else None
             models = Path(location) / "models"
             table = (models / "__init__.py").read_text(encoding = "utf-8")
-            if class_name not in table:
-                return ""
             for module, names in re.findall(
                 r'_import_structure\["([\w.]+)"\][^\[\n]*\[([^\]]*)\]', table
             ):

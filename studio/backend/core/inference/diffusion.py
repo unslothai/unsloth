@@ -5925,9 +5925,12 @@ def _engage_imports(speed_mode: Optional[str]) -> None:
     """unsloth_zoo's patches and the fused kernels' modules, which a load with Speed on imports after the weights."""
     try:
         from .diffusion_speed import torch_compile_runtime_available
+
         if speed_mode is not None and normalize_speed_mode(speed_mode) == SPEED_OFF:
             return
-        if torch_compile_runtime_available():
+        import torch
+
+        if torch.cuda.is_available() and torch_compile_runtime_available():
             from .diffusion_patch_backend import _helpers
             _helpers()
             bg_compile.warm_engage_imports(logger)
@@ -6697,13 +6700,14 @@ class DiffusionBackend:
                 diffusion_probe_cache,
             )
 
+            if page_read_ahead._busy():  # outside the lock: it takes the training and chat locks
+                return
             with self._load_cancel_lock:
                 if (
                     self._state is None
                     and self._loading is None
                     and self._active_generate_cancel is None
                     and not self._unload_waiters
-                    and not page_read_ahead._busy()
                 ):
                     _kick_early_probe_prewarm(fam, target)
         except Exception as exc:  # noqa: BLE001 - an early start only
