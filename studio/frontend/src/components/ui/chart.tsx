@@ -7,6 +7,7 @@ import * as RechartsPrimitive from "recharts";
 
 import { roundIfSingleLine } from "@/lib/tooltip-pill";
 import { cn } from "@/lib/utils";
+import { watchCanBeSeen } from "@/lib/watch-can-be-seen";
 
 const THEMES = { light: "", dark: ".dark" } as const;
 
@@ -36,33 +37,16 @@ function useChart() {
   return context;
 }
 
-/** True while any part of the element can be seen, and where that cannot be told. */
 function useCanBeSeen(ref: React.RefObject<HTMLElement | null>): boolean {
   const [canBeSeen, setCanBeSeen] = React.useState(true);
 
   React.useEffect(() => {
-    const element = ref.current;
-    if (!element || typeof IntersectionObserver === "undefined") return;
-
-    let inView = true;
-    const update = () => setCanBeSeen(inView && !document.hidden);
-    const observer = new IntersectionObserver((entries) => {
-      inView = entries[entries.length - 1].isIntersecting;
-      update();
+    if (!ref.current) return;
+    return watchCanBeSeen(ref.current, (next) => {
+      // Showing cannot wait for a later frame: that one would still have the old drawing.
+      if (next) flushSync(() => setCanBeSeen(true));
+      else setCanBeSeen(false);
     });
-    // Paper shows every chart.
-    const showAll = () => flushSync(() => setCanBeSeen(true));
-    observer.observe(element);
-    document.addEventListener("visibilitychange", update);
-    window.addEventListener("beforeprint", showAll);
-    window.addEventListener("afterprint", update);
-
-    return () => {
-      observer.disconnect();
-      document.removeEventListener("visibilitychange", update);
-      window.removeEventListener("beforeprint", showAll);
-      window.removeEventListener("afterprint", update);
-    };
   }, [ref]);
 
   return canBeSeen;
