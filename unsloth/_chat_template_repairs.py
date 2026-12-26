@@ -75,6 +75,7 @@ def _reasoning_of_the_last_answer(template):
     return template[: cut.start()] + kept + template[cut.end() :]
 
 
+# TRL's assistant_only_loss templates keep reasoning inside an answer, but not the separate field.
 _TRL_R1_ADDS_REASONING = (
     "{%- if message['reasoning_content'] and '</think>' not in content %}"
     "{%- set content = '<think>\\n' + message['reasoning_content'] + '\\n</think>\\n\\n' + content %}{%- endif %}"
