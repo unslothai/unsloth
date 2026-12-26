@@ -70,9 +70,9 @@ const ORIGINS = [
   { value: "edits", label: "Edits", icon: Edit03Icon },
 ] as const;
 
-/** The model picker in the prompt bar: quiet beside the arrow, or in its place while there is none to run. */
+/** The model picker in the prompt bar: just its name beside the arrow, or in the arrow's place while there is none to run. */
 export const COMPOSER_MODEL =
-  "!h-9 min-w-0 max-w-56 shrink rounded-full !pl-3 !pr-2.5 text-foreground/85 hover:bg-wash-8 hover:text-foreground aria-expanded:bg-wash-8 @max-[44rem]/composer:max-w-36 @max-[30rem]/composer:max-w-28 [&_.text-ui-16]:!text-ui-13 [&_.text-xs]:!hidden";
+  "!h-9 min-w-0 max-w-56 shrink rounded-full !px-3 text-foreground/85 hover:bg-wash-8 hover:text-foreground aria-expanded:bg-wash-8 @max-[44rem]/composer:max-w-36 @max-[30rem]/composer:max-w-28 [&_.text-ui-16]:!text-ui-13 [&_.text-xs]:!hidden [&>span:last-child]:hidden";
 export const COMPOSER_MODEL_CHOOSE =
   "!h-9 max-w-56 shrink-0 rounded-full !bg-foreground !pl-3.5 !pr-3 transition-opacity hover:opacity-90 [&_.text-ui-16]:!text-ui-13 [&_.text-ui-16]:!text-background [&_svg]:!text-background";
 
@@ -338,6 +338,14 @@ function SettingsButton() {
   );
 }
 
+/** Holds the place of a button a tool does not have, so the search keeps its width. */
+const NO_BUTTON = (
+  <span
+    aria-hidden={true}
+    className="size-[calc(34px*var(--ui-space-scale,1))] shrink-0 @max-[44rem]/header:hidden"
+  />
+);
+
 /** At the end of the top bar: what the results show, then the settings. */
 export function WallControls({
   kind,
@@ -353,8 +361,8 @@ export function WallControls({
   return (
     <>
       {wall && <WallFilter />}
-      {wall && <WallMenu kind={kind} />}
-      {settings && !open && <SettingsButton />}
+      {wall ? <WallMenu kind={kind} /> : NO_BUTTON}
+      {settings ? !open && <SettingsButton /> : NO_BUTTON}
     </>
   );
 }
@@ -495,17 +503,21 @@ export function CreateHeader({
         )}
       >
         <div className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 items-center [&>*]:pointer-events-auto">
-          {back && onHome && (
-            <HeaderButton
-              label={`Back to all ${MEDIA.find(({ value }) => value === kind)?.all}`}
-              icon={ChevronLeftStandardIcon}
-              onClick={onHome}
-            />
-          )}
-          {/* As wide as "Create" at least, so most tools leave the tabs where they were. */}
-          <h1 className="mr-7 min-w-[3.1em] shrink-0 font-heading text-ui-25 font-medium leading-none tracking-tight @max-[52rem]/header:mr-3 @max-[36rem]/header:hidden">
-            {title}
-          </h1>
+          {/* Wide enough for the longest name (Transcribe), so changing tools moves nothing beside it. */}
+          <div className="mr-2 flex shrink-0 items-center text-ui-25 @min-[38rem]/header:w-[4.8em] @max-[52rem]/header:mr-0">
+            {back && onHome && (
+              <span className="-ml-2 flex">
+                <HeaderButton
+                  label={`Back to all ${MEDIA.find(({ value }) => value === kind)?.all}`}
+                  icon={ChevronLeftStandardIcon}
+                  onClick={onHome}
+                />
+              </span>
+            )}
+            <h1 className="whitespace-nowrap font-heading font-medium leading-none tracking-tight @max-[38rem]/header:hidden">
+              {title}
+            </h1>
+          </div>
           <div
             className={cn(
               "flex min-w-0 @min-[44rem]/header:shrink-0",

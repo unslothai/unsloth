@@ -6404,14 +6404,14 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	display: none;
 }
 
-/* A pale, slightly soft veil in light and near black in dark: what is open is the only thing to look at. */
+/* A pale, slightly soft veil in light and much darker in dark: what is open is the only thing to look at. */
 .media-lightbox-overlay {
 	background: color-mix(in oklab, color-mix(in oklab, var(--background), black 8%) 88%, transparent);
 	backdrop-filter: blur(1.5px);
 }
 
 .dark .media-lightbox-overlay {
-	background: color-mix(in oklab, color-mix(in oklab, var(--background), black 60%) 92%, transparent);
+	background: color-mix(in oklab, color-mix(in oklab, var(--background), black 50%) 85%, transparent);
 	backdrop-filter: none;
 }
 

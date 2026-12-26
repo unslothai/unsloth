@@ -47,6 +47,8 @@ test("one header for every mode: what to make, then its controls, the model bein
   // It is named after the tool in use.
   assert.match(layout, /tools\.tools\.find\(\(tool\) => tool\.id === tools\.value\)\?\.label/);
   assert.match(layout, /<h1[^>]*>\s*\{title\}\s*<\/h1>/);
+  // In a slot of one width, so no tool moves the tabs or the search.
+  assert.match(layout, /shrink-0 items-center text-ui-25 @min-\[38rem\]\/header:w-\[4\.8em\]/);
   // The header, the pictures and the prompt bar end on one line.
   assert.match(layout, /const HEADER_RIGHT =\s*"var\(--create-edge\) \+ /);
   assert.match(readSrc("features/create/create.css"), /--create-edge: calc\(1\.5rem/);
@@ -59,7 +61,7 @@ test("one header for every mode: what to make, then its controls, the model bein
 test("search follows the switch, filter and settings end the bar, and the panel is full height with settings in the same spot", () => {
   const layout = readSrc("features/create/create-layout.tsx");
   const controls = layout.slice(layout.indexOf("export function WallControls("), layout.indexOf("export function CreateHeader("));
-  assert.match(controls, /<WallMenu kind=\{kind\} \/>[\s\S]*\{settings && !open && <SettingsButton \/>\}/);
+  assert.match(controls, /\{wall \? <WallMenu kind=\{kind\} \/> : NO_BUTTON\}\s*\{settings \? !open && <SettingsButton \/> : NO_BUTTON\}/);
   const panel = layout.slice(layout.indexOf("export function CreatePanel("));
   assert.match(panel, /marginTop: "calc\(-1\*var\(--create-top\)\)"/);
   assert.match(panel, /paddingTop: "var\(--create-pad\)",\s*paddingRight: `calc\(\$\{HEADER_RIGHT\}\)`,[\s\S]*?<SettingsButton \/>/);

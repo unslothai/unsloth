@@ -78,7 +78,7 @@ export function DictateButton({
           className="composer-glyph-snap size-3.5 animate-pulse fill-current"
         />
       ) : (
-        <MicIcon className="unsloth-dictate-icon size-6" />
+        <MicIcon className="size-4.5" />
       )}
     </TooltipIconButton>
   );

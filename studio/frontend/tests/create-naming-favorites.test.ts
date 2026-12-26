@@ -76,6 +76,15 @@ test("every prompt bar has the round arrow, the microphone and Select model", ()
   const composer = readSrc("features/create/composer.tsx");
   assert.match(composer, /aui-composer-send/);
   assert.doesNotMatch(composer, /Clear the prompt/);
+  // The chevron is the trigger's last part, and only Select model keeps it.
+  assert.match(
+    readSrc("features/create/create-layout.tsx"),
+    /COMPOSER_MODEL =\s*"[^"]*\[&>span:last-child\]:hidden"/,
+  );
+  assert.match(
+    readSrc("features/create/dictate-button.tsx"),
+    /<MicIcon className="size-4\.5" \/>/,
+  );
 });
 
 test("a name is changed in the open picture, not from the wall", () => {
