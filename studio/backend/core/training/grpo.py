@@ -159,17 +159,19 @@ def _last_line(text: str) -> Optional[str]:
 _NUMBER = _re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?|-?\.\d+")
 # "-$5" is negative unless it joins two numbers ("$3-$5"); a spaced "- $5" is a bullet or subtraction.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
+_EXPONENT = r"\s?(?:\^|\*\*)\s?(?:\{\s*[+-]?\d\s*\}|[+-]?\d)(?!\.?\d)"
+_UNIT_POWER = rf"(?:\${_EXPONENT}\$|{_EXPONENT})"
 _UNIT = (
     r"(?:[cdkmnµμ]m|in|inch(?:es)?|ft|foot|feet|yd|yards?|mi|miles?|units?"
-    r"|(?:centi|milli|micro|nano|kilo|deci)?met(?:er|re)s?|sec(?:onds?)?)"
+    r"|(?:centi|milli|micro|nano|kilo|deci)?met(?:er|re)s?|seconds?"
+    rf"|sec(?!\}}?{_UNIT_POWER}\s*(?:\\left\s*)?\())"
 )
-_EXPONENT = r"\s?(?:\^|\*\*)\s?(?:\{\s*[+-]?\d\s*\}|[+-]?\d)(?!\.?\d)"
 _UNIT_EXPONENT = _re.compile(
     rf"\\(?:text(?:rm|bf|it)?|[mh]box|mathrm)\s*\{{\s*(?:sq\.\s*|[a-z]+/)?(?:{_UNIT}|[ms])\.?"
-    rf"(?:\s*\}}\$?{_EXPONENT}|{_EXPONENT}\s*\}})"
+    rf"(?:\s*\}}{_UNIT_POWER}|{_EXPONENT}\s*\}})"
     rf"|(?:(?<![A-Za-z\\]){_UNIT}"
     rf"|(?:(?<=[\d}}π)$])|(?<=\\pi))(?:\s+|~|\\[,:;!])[ms]"
-    rf"|(?<![A-Za-z])(?:kg|g|[ckm]?m|N|J|W)[/·*][ms])\$?{_EXPONENT}"
+    rf"|(?<![A-Za-z])(?:kg|g|[ckm]?m|N|J|W)[/·*][ms]){_UNIT_POWER}"
 )
 
 
@@ -177,7 +179,7 @@ def _without_unit_exponents(text: str) -> str:
     if "^" not in text and "**" not in text:
         return text
     plain = _UNIT_EXPONENT.sub(" ", text)
-    return plain if _NUMBER.search(plain) else text
+    return plain if _re.search(r"[\dπ]|\bpi\b", plain) else text
 
 
 def _last_number_text(text: str) -> Optional[str]:

@@ -411,6 +411,10 @@ def test_numeric_match_ignores_unit_exponents_next_to_pi_and_tiny_numbers():
     area = r"\boxed{9\pi \text{ cm}^2}"
     assert _score(spec, [r"9\pi", r"16\pi \text{ cm}^2"], [area, area]) == [1, 0]
     assert _score(spec, ["9", "28.27433388"], [area, area]) == [0, 1]
+    assert _score(spec, ["9", "28.27433388"], [r"$9\pi$ cm$^2$"] * 2) == [0, 1]
+    assert _score(spec, [r"1\pi \text{ cm}^2", "3.14159265"], [r"\pi \text{ cm}^2"] * 2) == [1, 1]
+    assert _score(spec, ["3", r"3\sec^2(x)"], ["3 sec^2(x)"] * 2) == [0, 1]
+    assert _score(spec, ["3 sec^2"], ["3"]) == [1]
     assert _score(spec, [r"\sqrt{9} cm^2"], ["3"]) == [1]
     tiny = r"1.6 \times 10^{-19} \text{ m}^2"
     assert _score(spec, ["1.6e-19", "0"], [tiny, tiny]) == [1, 0]
