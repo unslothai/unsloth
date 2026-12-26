@@ -5173,6 +5173,13 @@ class CfgParallelRouter:
             return None
         self._drop_pending()
         self.template = None
+        size, work = None, 0
+        if sp.mode() != "force" and card_trial.applies(self.primary):
+            rows = 1 if latent is None else int(latent.shape[0])
+            work = rows * (sp.call_tokens(module, latent, kwargs) or 1)
+            size = (card_trial.near(work), rows, edit)
+            if self.step_trial.wins(size) is False:
+                return self._whole_step(size, work, latent, kwargs)
         if self.replica is None and self.disabled_reason is None:
             self._build_replica(latent)
         if self.replica is None or self.worker is None or self.disabled_reason is not None:
@@ -5203,11 +5210,8 @@ class CfgParallelRouter:
             self.prev_latent = latent
             self.branch = 0
             return None
-        size = None
-        if sp.mode() != "force" and card_trial.applies(self.primary):
-            size = (sp.call_tokens(module, latent, kwargs), int(latent.shape[0]), edit)
-            if not self.step_trial.share_next(size):
-                return self._whole_step(size, latent, kwargs)
+        if size is not None and not self.step_trial.share_next(size):
+            return self._whole_step(size, work, latent, kwargs)
         self.prefetched.clear()
         _mirror_hook_state(self.pairs)
         try:
@@ -5268,7 +5272,7 @@ class CfgParallelRouter:
             self.branch = 0
             return None
         if size is not None:
-            self._time_split(size, card_trial.finished(self.primary) - begin)
+            self._time_split(size, work, card_trial.finished(self.primary) - begin)
         # a new step's latent is told apart by identity: keep this one
         self.prev_latent = latent
         self.branch = 0
@@ -5292,7 +5296,7 @@ class CfgParallelRouter:
                 )
         return out
 
-    def _whole_step(self, size: tuple, latent: Any, kwargs: dict) -> Any:
+    def _whole_step(self, size: tuple, work: int, latent: Any, kwargs: dict) -> Any:
         """One card's step where two could share it: timed until this size has a time, then only run."""
         trial = self.step_trial
         sig = self._signature((), kwargs)
@@ -5301,24 +5305,24 @@ class CfgParallelRouter:
         begin = card_trial.finished(self.primary) if timed else 0.0
         out = self._primary_noting(sig, (), kwargs)
         if timed:
-            trial.note_whole(size, card_trial.finished(self.primary) - begin)
+            trial.note_whole(size, card_trial.finished(self.primary) - begin, work)
         self.stats["sequence_split_skip"] = trial.refusal(size) or "one card's step is timed first"
         self.prev_latent = latent
         self.branch = 0
         self.stats["primary_calls"] += 1
         return out
 
-    def _time_split(self, size: tuple, seconds: float) -> None:
+    def _time_split(self, size: tuple, work: int, seconds: float) -> None:
         trial, known = self.step_trial, self.step_trial.wins(size)
         if size not in self._split_warm:
             # the first shared step of a size warms the other card up
             self._split_warm.add(size)
             return
-        trial.note_shared(size, seconds)
+        trial.note_shared(size, seconds, work)
         if trial.wins(size) != known and self.logger is not None:
             self.logger.info(
                 "diffusion.multigpu: single-branch steps of %s tokens run on %s (%s)",
-                size[0],
+                work,
                 "both cards" if trial.wins(size) else self.primary,
                 trial.speeds(size),
             )

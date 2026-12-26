@@ -395,6 +395,7 @@ class _Trial:
 
     def __init__(self, pipe: Any, transformer: Any, split: Any, jobs: Sequence[dict]) -> None:
         self.times, self.key, self.split = _times(pipe), _key(jobs), split
+        self.rows = _rows(jobs)
         self.stats = [job["stats"] for job in jobs]
         # asked again once a step was timed: the timed step replaces the calculated one
         self.price = lambda: _price(pipe, transformer, jobs)
@@ -458,19 +459,23 @@ def _times(pipe: Any) -> Any:
     return times
 
 
+def _rows(jobs: Sequence[dict]) -> int:
+    return sum(int(job["seq"]) for job in jobs)
+
+
 def _key(jobs: Sequence[dict]) -> tuple:
-    return tuple(sorted(int(job["seq"]) for job in jobs))
+    return len(jobs), card_trial.near(_rows(jobs))
 
 
 def _price(pipe: Any, transformer: Any, jobs: Sequence[dict]) -> float:
     blocks = transformer.transformer_blocks
     return priced(
-        rows = sum(job["seq"] for job in jobs),
+        rows = _rows(jobs),
         blocks = len(blocks),
         block_bytes = int(float(pipe._unsloth_h3_plan.block_gb or 0.0) * 1e9),
         hidden = int(blocks[0].attn.heads) * int(blocks[0].attn.head_dim),
         link = pipe._unsloth_h3_link,
-        whole_s = _times(pipe).whole_s(_key(jobs)),
+        whole_s = _times(pipe).whole_s(_key(jobs), _rows(jobs)),
     )
 
 
@@ -500,7 +505,7 @@ def _refusal(
         drop(pipe)
     split = pipe._unsloth_h3_split
     block = int(float(pipe._unsloth_h3_plan.block_gb or 0.0) * 1e9)
-    rows, largest = sum(j["seq"] for j in jobs), max(j["seq"] for j in jobs)
+    rows, largest = _rows(jobs), max(j["seq"] for j in jobs)
     gain = _price(pipe, transformer, jobs)
     if gain > MIN_GAIN and not _times(pipe).wins(_key(jobs)):
         return f"priced at {gain:.2f} of one card's step"
@@ -557,6 +562,8 @@ def _give_up(pipe: Any) -> None:
 
 
 def step(pipe: Any, transformer: Any, **inputs: Any) -> Any:
+    from .diffusion_minimax_h3_image import _check_te_stop
+
     trial = transformer.__dict__.get(TRIAL_ATTR)
     if trial is None:
         return _step(pipe, transformer, inputs)
@@ -577,12 +584,12 @@ def step(pipe: Any, transformer: Any, **inputs: Any) -> Any:
         return out
     end = card_trial.finished(home)
     if not share:
-        times.note_whole(key, end - begin)
+        times.note_whole(key, end - begin, trial.rows)
         if split is not None and trial.price() > MIN_GAIN:
             trial.say(f"priced at {trial.price():.2f} of one card's step")
         return out
     known = times.wins(key)
-    times.note_shared(key, split.step_seconds(begin, end), sum(key))
+    times.note_shared(key, split.step_seconds(begin, end), trial.rows)
     if times.wins(key) != known:
         why = times.refusal(key)
         trial.say(why or "on")
@@ -595,6 +602,7 @@ def step(pipe: Any, transformer: Any, **inputs: Any) -> Any:
             if known is None:
                 # Two cards may round differently: the picture stays the one a single card makes.
                 del out
+                _check_te_stop()
                 return _step(pipe, transformer, inputs)
     return out
 

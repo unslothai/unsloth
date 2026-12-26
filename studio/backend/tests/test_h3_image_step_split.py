@@ -229,7 +229,7 @@ def _arm(pipe, monkeypatch):
 def _render(pipe, **kw):
     gen = [torch.Generator().manual_seed(s) for s in range(kw.pop("images", 1))]
     return pipe(
-        prompt = "a cat",
+        prompt = kw.pop("prompt", "a cat"),
         height = 256,
         width = 256,
         num_images_per_prompt = len(gen),
@@ -620,6 +620,39 @@ def test_a_t4_pair_still_shares(pipe, monkeypatch):
     _render(pipe)  # another number of pictures: its own trial
     assert ran == ["one"] + ["two"] * 5
     split.drop(pipe)
+
+
+def test_a_longer_prompt_keeps_the_answer(pipe, monkeypatch):
+    _arm(pipe, monkeypatch)
+    ran = _clocked(pipe, monkeypatch, {1: 10.3}, {1: 5.9})
+    _render(pipe)
+    asked, real = [], split._rows
+    monkeypatch.setattr(split, "_rows", lambda jobs: asked.append(real(jobs)) or asked[-1])
+    ran.clear()
+    _render(pipe)
+    rows = asked[-1]
+    _render(pipe, prompt = "a cat on a mat")
+    assert rows < asked[-1]
+    assert ran == ["two"] * 12
+    split.drop(pipe)
+
+
+def test_stop_after_a_lost_step_does_not_run_it_again(pipe, monkeypatch):
+    import threading
+
+    _arm(pipe, monkeypatch)
+    ran = _clocked(pipe, monkeypatch, {1: 3.03}, {1: 4.83})
+    cancel, real = threading.Event(), split.StepSplit.run
+
+    def stopped(self, *a):
+        cancel.set()
+        real(self, *a)
+
+    monkeypatch.setattr(split.StepSplit, "run", stopped)
+    with h3i.deferred_te_stop_scope(cancel), pytest.raises(RuntimeError):
+        _render(pipe)
+    assert ran == ["one", "one", "two"]
+    assert not {split.SPLIT_ATTR, split.TRIAL_ATTR} & set(pipe.transformer.__dict__)
 
 
 def test_two_cards_that_become_slower_stop_sharing(pipe, monkeypatch):

@@ -16,25 +16,34 @@ from core.inference import diffusion_sequence_parallel as sp  # noqa: E402
 def test_the_faster_way_stays_and_one_slow_step_does_not_change_it():
     trial = card_trial.StepTrial()
     assert not trial.share_next("a")
-    trial.note_whole("a", 10.0)
+    trial.note_whole("a", 10.0, 4000)
     assert trial.share_next("a") and trial.wins("a") is None
     trial.note_shared("a", 6.0, 4000)
     assert trial.wins("a")
-    trial.note_shared("a", 20.0)
+    trial.note_shared("a", 20.0, 4000)
     assert trial.wins("a")
-    trial.note_shared("a", 20.0)
+    trial.note_shared("a", 20.0, 4000)
     assert trial.wins("a") is False and not trial.share_next("a")
     assert trial.lost_work == 0  # cards that became busy say nothing about other sizes
 
 
 def test_a_gain_inside_the_margin_is_no_gain():
     trial = card_trial.StepTrial()
-    trial.note_whole("a", 10.0)
+    trial.note_whole("a", 10.0, 4000)
     trial.note_shared("a", 9.6, 4000)
     assert trial.wins("a") is False
     assert "10.00 s a step on one card, 9.60 s on two" in trial.refusal("a")
     assert trial.refusal("b", 1000) and trial.refusal("b", 4100)
     assert trial.refusal("b", 8000) is None  # much more work: worth its own try
+
+
+def test_prompts_of_other_lengths_share_an_answer():
+    assert card_trial.near(4000) == card_trial.near(4200) != card_trial.near(8000)
+    trial = card_trial.StepTrial()
+    trial.note_whole("a", 10.0, 4000)
+    assert trial.whole_s("a", 4400) == pytest.approx(11.0)
+    trial.note_shared("a", 9.9, 4400)  # 9 s for the 4000 timed on one card
+    assert trial.wins("a")
 
 
 @pytest.fixture
@@ -81,6 +90,17 @@ def test_token_split_steps_go_back_to_one_card_when_two_are_slower(clocked):
     ran.clear()
     wan._loop(model, steps = 8)
     assert ran == ["one"] * 8
+
+
+def test_a_lost_size_builds_no_replica(clocked):
+    _times, ran, make = clocked
+    model = wan._model()
+    router = make(model)
+    wan._loop(model, steps = 8)
+    router.drop_replica()
+    ran.clear()
+    wan._loop(model, steps = 8)
+    assert router.replica is None and ran == ["one"] * 8
 
 
 def test_token_split_steps_stay_on_two_cards_when_those_are_faster(clocked):

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from typing import Any, Hashable, Optional
 
@@ -14,6 +15,11 @@ MARGIN = 0.95
 NEAR = 1.25
 
 clock = time.perf_counter
+
+
+def near(work: float) -> int:
+    """One number for all sizes within ``NEAR`` of each other: prompts of other lengths share an answer."""
+    return round(math.log(work, NEAR)) if work and work > 0 else 0
 
 
 def applies(card: Any) -> bool:
@@ -29,14 +35,17 @@ def finished(card: Any) -> float:
 
 
 class _Size:
+    """Seconds per unit of work."""
+
     def __init__(self) -> None:
+        self.work = 1.0
         self.whole: Optional[float] = None
         self.shared: Optional[float] = None
         self.last: Optional[float] = None
 
 
 class StepTrial:
-    """The step seconds of one load. ``key``: everything that sets a step's work, the number of pictures included."""
+    """The step seconds of one load. ``key``: a size (see ``near``), the number of pictures included."""
 
     def __init__(self) -> None:
         self._sizes: dict = {}
@@ -45,8 +54,13 @@ class StepTrial:
     def _size(self, key: Hashable) -> _Size:
         return self._sizes.setdefault(key, _Size())
 
-    def whole_s(self, key: Hashable) -> Optional[float]:
-        return self._size(key).whole
+    def whole_s(
+        self,
+        key: Hashable,
+        work: float = 1.0,
+    ) -> Optional[float]:
+        whole = self._size(key).whole
+        return None if whole is None else whole * work
 
     def wins(self, key: Hashable) -> Optional[bool]:
         """None until both ways were timed."""
@@ -57,7 +71,8 @@ class StepTrial:
 
     def speeds(self, key: Hashable) -> str:
         size = self._size(key)
-        return f"{size.whole:.2f} s a step on one card, {size.shared:.2f} s on two"
+        one, two = size.whole * size.work, size.shared * size.work
+        return f"{one:.2f} s a step on one card, {two:.2f} s on two"
 
     def refusal(
         self,
@@ -75,21 +90,27 @@ class StepTrial:
     def share_next(self, key: Hashable) -> bool:
         return self._size(key).whole is not None and self.wins(key) is not False
 
-    def note_whole(self, key: Hashable, seconds: float) -> None:
+    def note_whole(
+        self,
+        key: Hashable,
+        seconds: float,
+        work: float = 1.0,
+    ) -> None:
         size = self._size(key)
         if size.whole is None and seconds > 0:
-            size.whole = float(seconds)
+            size.whole = seconds / work
 
     def note_shared(
         self,
         key: Hashable,
         seconds: float,
-        work: float = 0.0,
+        work: float = 1.0,
     ) -> None:
         size = self._size(key)
         first = size.shared is None
+        size.work, seconds = work, seconds / work
         # Later steps keep the answer honest; a single slow one does not change it.
-        size.shared = float(seconds) if first else min(float(seconds), size.last)
-        size.last = float(seconds)
+        size.shared = seconds if first else min(seconds, size.last)
+        size.last = seconds
         if first and self.wins(key) is False:
             self.lost_work = max(self.lost_work, float(work))
