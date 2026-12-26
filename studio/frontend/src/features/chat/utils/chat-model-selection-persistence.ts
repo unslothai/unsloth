@@ -19,7 +19,7 @@ async function readStoredThread(
 ): Promise<ThreadRecord | null | undefined> {
   const { awaitStoredChatThreadWrites, getStoredChatThreadReadResult } =
     await import("./chat-history-storage");
-  // A first send may still be creating the thread row; wait for it, or the pick is dropped.
+  // A first send may still be creating the thread row; wait, or the pick is dropped.
   await Promise.race([
     awaitStoredChatThreadWrites(threadId).catch(() => undefined),
     new Promise((resolve) => setTimeout(resolve, THREAD_CREATION_WAIT_MS)),
@@ -45,7 +45,7 @@ export function createChatModelSelectionPersistence(
   modelGgufVariant: string | null,
   intent?: number,
 ) => Promise<void>) & {
-  /** Sends take one before preflight, ordering saves by decision time. */
+  /** Sends take one before preflight to order saves by decision time. */
   intent: () => number;
   supersededBy: (
     threadId: string,
@@ -55,7 +55,7 @@ export function createChatModelSelectionPersistence(
   whenSettled: (threadId: string) => Promise<void>;
 } {
   let sequence = 0;
-  // Kept after the save queue drains, so a late save from an older intent still loses.
+  // Kept after the save queue drains, so late saves from older intents still lose.
   const latest = new Map<string, number>();
   const latestModel = new Map<
     string,

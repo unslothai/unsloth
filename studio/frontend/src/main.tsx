@@ -160,7 +160,7 @@ watchSpellCheck(window);
 watchTimeFormat(window);
 watchFormulaCopy(document);
 
-// The macOS app types a control character for unhandled keys (#14764).
+// macOS app types a control character for unhandled keys (#14764).
 if (isTauri && /Mac/.test(navigator.platform)) {
   watchMacStrayKeyText(window);
 }
@@ -188,7 +188,7 @@ function renderApp(): void {
   }
 }
 
-// A PDF reopened at launch picks its worker by the class above; a hung shell must not hold the app.
+// PDFs reopened at launch pick workers by the class above; a hung shell must not hold the app.
 const renderingWait =
   renderingKnown &&
   Promise.race([

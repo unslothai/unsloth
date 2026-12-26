@@ -88,7 +88,7 @@ def _exit():
         if _depth != 0:
             return
         frozen_count, _frozen_count = _frozen_count, None
-        # Frozen objects can die during the load, so only a larger count means another freeze.
+        # Frozen objects can die during load, so only a larger count means another freeze.
         if frozen_count is not None and gc.get_freeze_count() <= frozen_count:
             gc.unfreeze()
 
@@ -107,7 +107,7 @@ def gc_thawed():
     finally:
         gc.freeze()
         with _lock:
-            # Still ours to undo only if nothing else froze more before the thaw.
+            # Ours to undo only if nothing else froze more before the thaw.
             if _frozen_count is not None and before <= _frozen_count:
                 _frozen_count = gc.get_freeze_count()
 
@@ -163,7 +163,7 @@ def gc_freeze_during_peft(function):
         from peft import PeftModel
         from ._utils import _is_full_finetuning
 
-        # These calls add no adapter and collect nothing: entering the scope could cost them a full collection.
+        # These calls add no adapter and collect nothing: the scope could cost them a full collection.
         if isinstance(model, PeftModel) or _is_full_finetuning(model):
             return function(model, *args, **kwargs)
         with unsloth_gc_load_scope():

@@ -126,7 +126,7 @@ function publishOwnChatHistoryWrite(
     try {
       listener(write);
     } catch {
-      // A listener failing must not fail the write that already landed.
+      // A failing listener must not fail the landed write.
     }
   }
 }
@@ -151,7 +151,7 @@ async function threadWriteFetch(
       forgetThreadReads(affected);
     }
   }
-  // AbortSignal.any needs Safari 17.4, so link the signals by hand.
+  // AbortSignal.any needs Safari 17.4: link signals by hand.
   const controller = new AbortController();
   const abort = () => controller.abort();
   if (caller.aborted) abort();
@@ -248,7 +248,7 @@ export class GenerationLengthError extends Error {
   }
 }
 
-/** Use `coalesce` only for per-chunk streaming saves, never for structural changes. */
+/** `coalesce` is only for per-chunk streaming saves, never structural changes. */
 export function notifyChatHistoryUpdated(
   detail: ChatHistoryUpdatedDetail = {},
 ): void {
@@ -385,7 +385,7 @@ export class LoadModelError extends Error {
   }
 }
 
-/** Only the two padded routes may pass `paddedLabel`: truncation is legitimate elsewhere. */
+/** Only the two padded routes may pass `paddedLabel`: elsewhere truncation is valid. */
 async function parseJsonOrThrow<T>(
   response: Response,
   paddedLabel?: string,
@@ -475,7 +475,7 @@ export async function deleteApiMonitorEntry(id: string): Promise<void> {
 
 export interface ActiveGenerationsResponse {
   count: number;
-  /** May lag `count` until a first turn's thread id is persisted. */
+  /** May lag `count` until a first turn's thread id persists. */
   thread_ids: string[];
   active?: { thread_id: string | null; kind?: string }[];
   parallel_slots: number;
@@ -496,12 +496,12 @@ export async function loadModel(
     signal?: AbortSignal;
     onRequestStart?: () => void;
     beforeRequest?: () => Promise<void>;
-    /** Chat ignores its own loads when reconciling, so name the runtime taking the slot. */
+    /** Chat ignores its own loads on reconcile, so name the slot's new runtime. */
     runtime?: ModelRuntime;
   },
 ): Promise<LoadModelResponse> {
   const preparedToken = await prepareHfTokenForUse(payload.hf_token);
-  // Tagged so auto-load can tell a user cancel from a backend rejection.
+  // Tagged so auto-load can tell user cancels from backend rejections.
   if (!preparedToken.proceed)
     throw Object.assign(new Error("Model load cancelled."), {
       unslothUserCancelled: true,
@@ -550,7 +550,7 @@ export async function countChatInputTokens(payload: {
   studio_tool_history?: boolean;
   run_tools_locally?: boolean;
   breakdown?: boolean;
-  // `model` is informational: the endpoint counts with whatever is resident.
+  // `model` is informational: the endpoint counts with the resident one.
 }, serializedPayload = JSON.stringify(payload)): Promise<ChatCountTokensResponse> {
   const response = await authFetch("/api/inference/chat/count_tokens", {
     method: "POST",
@@ -842,7 +842,7 @@ export interface CachedModelRepo {
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
-  /** Incomplete: treating it as downloaded makes a click re-download it all. */
+  /** Incomplete: if treated as downloaded, a click re-downloads it all. */
   partial?: boolean;
   partial_resumable?: boolean;
   /** A single-file checkpoint is not a pipeline load unless curated. */
@@ -963,7 +963,7 @@ function noteAdvertisedPatchGuards(data: unknown): void {
 
 let askedNow: { url: string; threads: Promise<ThreadRecord[]> } | null = null;
 
-/** Callers share a request only until current code has run, so none misses its change. */
+/** Callers share a request only until current code has run: none misses its change. */
 export async function listChatThreads(
   args: {
     modelType?: ModelType;
@@ -1061,7 +1061,7 @@ export async function fetchSidebarRows(
     limit: request.limit,
     cursor: request.cursor,
   };
-  // Only when asked for: a server without sleep rejects a field it does not know.
+  // Only when asked: servers without sleep reject unknown fields.
   const sent = request.sleeping ? body : { ...body, sleeping: undefined };
   const response = await authFetch("/api/chat/sidebar/rows", {
     method: "POST",
@@ -1298,7 +1298,7 @@ export interface UpdateChatThreadOptions {
   signal?: AbortSignal;
 }
 
-/** `settings` replaces the whole snapshot; `settingsPatch` applies only the fields it names. */
+/** `settings` replaces the whole snapshot; `settingsPatch` applies only its named fields. */
 export type ChatThreadWritePatch = Partial<ThreadRecord> & {
   settingsPatch?: ThreadRecord["settings"];
   settingsDefaults?: ThreadRecord["settings"];
@@ -1765,7 +1765,7 @@ export async function batchListChatMessages(
 }
 
 export interface ChatSearchMessages {
-  /** Threads still at their known revision are left out. */
+  /** Omits threads still at their known revision. */
   messages: Map<string, MessageRecord[]>;
   revisions: Map<string, string>;
 }
@@ -1869,7 +1869,7 @@ export async function saveChatMessage(
     },
     [message.threadId],
   );
-  // A 409 is a protected message or a thread-id collision; only the header tells.
+  // 409: protected message or thread-id collision; only the header tells.
   if (
     response.status === 409 &&
     response.headers?.get(CONFLICT_KIND_HEADER) === CONFLICT_KIND_PROTECTED
@@ -1901,7 +1901,7 @@ export async function syncChatMessages(
     storedMessageIds?: string[];
   } = {},
 ): Promise<MessageRecord[]> {
-  // Deletes always echo: publishForkBoundary reads the stored rows back.
+  // Deletes always echo: publishForkBoundary rereads stored rows.
   const skipEcho =
     options.echo === false &&
     options.pruneMissing !== true &&
@@ -2032,7 +2032,7 @@ export async function listChatImportLedger(): Promise<Set<string>> {
 export interface RecordChatImportLedgerResult {
   accepted: number;
   inserted: number;
-  // False on old backends, so the localStorage hint isn't poisoned.
+  // False on old backends, to not poison the localStorage hint.
   supported: boolean;
 }
 
@@ -2151,7 +2151,7 @@ export async function listGgufVariants(
 export interface KvCacheEstimate {
   kv_bytes: number | null;
   weights_bytes: number | null;
-  /** Part of weights_bytes but never on the GPU. */
+  /** In weights_bytes but never on the GPU. */
   lookup_table_bytes?: number | null;
   native_context: number | null;
   spec_bytes: number | null;
@@ -2159,7 +2159,7 @@ export interface KvCacheEstimate {
   projector_bytes: number | null;
   /** An unpriced drafter makes the total only a floor. */
   spec_unpriced: boolean;
-  /** Host-heap share of kv_bytes; a VRAM figure must subtract it. */
+  /** Host-heap share of kv_bytes; VRAM figures must subtract it. */
   kv_checkpoint_bytes: number | null;
   /** Drafter weights within spec_bytes; auto-fit softening must not cover them. */
   spec_fixed_bytes: number | null;
@@ -2167,9 +2167,9 @@ export interface KvCacheEstimate {
   gpu_bytes: number | null;
   total_bytes: number | null;
   gpu_floor_bytes: number | null;
-  /** False only if the loader may shrink context; an inherited LLAMA_ARG_CTX_SIZE is kept. */
+  /** False only if the loader may shrink context; inherited LLAMA_ARG_CTX_SIZE is kept. */
   context_is_pinned: boolean | null;
-  /** An inherited LLAMA_ARG_DEVICE confines the launch to the cards it names. */
+  /** Inherited LLAMA_ARG_DEVICE confines the launch to its named cards. */
   inherited_device_pin: boolean | null;
 }
 
@@ -2212,7 +2212,7 @@ export async function estimateKvCache(
   // Send 1 too: omission means the server's multi-slot default.
   if (nParallel && nParallel > 0) params.set("n_parallel", String(nParallel));
   if (speculativeType) params.set("speculative_type", speculativeType);
-  // Zero is valid for both, so no truthiness test.
+  // Zero is valid for both: no truthiness test.
   if (specDraftNMax != null && specDraftNMax >= 0)
     params.set("spec_draft_n_max", String(specDraftNMax));
   if (specDraftCacheType)
@@ -2368,7 +2368,7 @@ export function createReasoningOnlyLengthCheck({
         sawReasoningContent &&
         !sawAssistantContent
       ) {
-        // Backend sends Max Tokens "Max" as context length, so equal means unset.
+        // Backend sends Max Tokens "Max" as context length: equal means unset.
         throw new GenerationLengthError(
           providerReportedWindow
             ? "context_window"
@@ -2388,7 +2388,7 @@ export function createReasoningOnlyLengthCheck({
 const RESUMABLE_STREAM_HEADER = "X-Unsloth-Resumable-Stream";
 const RESUME_WINDOW_MS = 10 * 60_000;
 
-/** Plain-http LAN pages are not secure contexts, so lack randomUUID. */
+/** Plain-http LAN pages lack randomUUID: not secure contexts. */
 export function newResumableStreamId(): string {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
@@ -2406,7 +2406,7 @@ async function resumeChatStream(
   streamId: string,
   offset: number,
   signal: AbortSignal,
-  // A queued POST isn't reserved yet, so its 404 isn't final.
+  // Queued POSTs aren't reserved yet: their 404 isn't final.
   notYetReserved = false,
   deadline = Date.now() + RESUME_WINDOW_MS,
 ): Promise<ReadableStreamDefaultReader<Uint8Array> | "ended" | null> {
@@ -2609,7 +2609,7 @@ export async function completeChat(
     signal: options.signal,
     headers: {
       "Content-Type": "application/json",
-      // A speech model would echo the prompt back as content.
+      // Speech models would echo the prompt as content.
       "X-Unsloth-Require-Text": "1",
       ...chatModelHeader(payload),
     },

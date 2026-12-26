@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""On PYTHONPATH only while the tests run on Unsloth's bitsandbytes stand-in (see tests/conftest.py). `import unsloth`
-registers it for one process; the ones multiprocessing spawns import the test file first and would not find it."""
+"""On PYTHONPATH only with the bitsandbytes stand-in (tests/conftest.py): spawned processes import
+tests before `import unsloth` registers it.
+"""
 
 import sys
 
@@ -18,7 +19,7 @@ def _install():
     shim = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(shim)
     os.environ["UNSLOTH_BNB_SHIM"] = (
-        "1"  # its automatic mode wants a GPU, which tests hide from the ranks
+        "1"  # its automatic mode wants a GPU, hidden from ranks by tests
     )
     shim.install()
 

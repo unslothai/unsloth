@@ -33,7 +33,7 @@ def _f32(bits):
     return struct.unpack(">f", struct.pack(">I", bits))[0]
 
 
-# bitsandbytes nf4_dequantization_lut and the 4bit code tensor get_4bit_type("nf4") returns.
+# bitsandbytes nf4_dequantization_lut and the 4bit code tensor from get_4bit_type("nf4").
 NF4_CODE = (
     -1.0,
     -0.6961928009986877,
@@ -52,7 +52,7 @@ NF4_CODE = (
     0.7229568362236023,
     1.0,
 )
-# get_4bit_type("fp4"): e2m1 with bias 3, normalised by 12 (the format's absmax).
+# get_4bit_type("fp4"): e2m1 with bias 3, normalised by 12 (its absmax).
 FP4_CODE = tuple(
     x / 12.0
     for x in (
@@ -75,7 +75,7 @@ FP4_CODE = tuple(
     )
 )
 
-# dQuantizeNF4 thresholds as compiled, ascending: CUDA literals round differently from Python's parser.
+# dQuantizeNF4 thresholds as compiled, ascending: CUDA and Python round literals differently.
 _NF4_THRESHOLDS = tuple(
     _f32(b)
     for b in (
@@ -96,7 +96,7 @@ _NF4_THRESHOLDS = tuple(
         0x3F5C89D9,
     )
 )
-# dQuantizeFP4 magnitude thresholds, ascending, and the code each magnitude bucket gets.
+# dQuantizeFP4 magnitude thresholds, ascending, and each bucket's code.
 _FP4_THRESHOLDS = tuple(
     _f32(b)
     for b in (0x3B2AAAB9, 0x3DB00000, 0x3E555555, 0x3E955555, 0x3ED55556, 0x3F155550, 0x3F555555)
@@ -111,7 +111,7 @@ def create_dynamic_map(
     max_exponent_bits = 7,
     total_bits = 8,
 ):
-    """bitsandbytes' 8-bit code for double-quant absmax; must give the same float32s."""
+    """bitsandbytes' 8-bit code for double-quant absmax; float32s must match."""
     data = []
     non_sign_bits = total_bits - 1
     additional_items = 2 ** (non_sign_bits - max_exponent_bits) - 1
@@ -140,7 +140,7 @@ def create_dynamic_map(
     return torch.tensor(data, dtype = torch.float32)
 
 
-# No gradient, as in bitsandbytes: a weight that still requires one may be quantized.
+# No gradient, as in bitsandbytes: a weight still requiring one may be quantized.
 def _ftz(x):
     return torch.where(x.abs() < _FLT_MIN, torch.zeros((), dtype = x.dtype, device = x.device), x)
 
@@ -156,7 +156,7 @@ def _blocks(A, blocksize):
 
 
 def _absmax(x):
-    # fmaxf from -FLT_MAX: NaN inputs are ignored (an all NaN block gives -FLT_MAX).
+    # fmaxf from -FLT_MAX ignores NaN (an all NaN block gives -FLT_MAX).
     a = x.abs()
     return torch.where(torch.isnan(a), torch.full_like(a, -_FLT_MAX), a).amax(dim = 1)
 
@@ -170,7 +170,7 @@ def _scaled(A, blocksize):
 
 
 def _code_4bit(scaled, quant_type):
-    # Code = count of thresholds below x (bucketize, left); NaN compares false everywhere, so it codes as 0.
+    # Code = count of thresholds below x (bucketize, left); NaN compares false, so codes as 0.
     nan = torch.isnan(scaled)
     if quant_type == "nf4":
         t = torch.tensor(_NF4_THRESHOLDS, dtype = torch.float32, device = scaled.device)
@@ -183,7 +183,7 @@ def _code_4bit(scaled, quant_type):
     return table[bucket] | sign
 
 
-# Elements per chunk on the torch path, bounding its float32 temporaries.
+# Torch path elements per chunk, bounding float32 temporaries.
 _TORCH_CHUNK = 1 << 24
 
 
@@ -201,7 +201,7 @@ def quantize_4bit_torch(
     for start in range(0, max(n, 1), step):
         chunk = flat[start : start + step]
         scaled, chunk_absmax, m = _scaled(chunk, blocksize)
-        # bitsandbytes codes the zero padding (NaN in an all zero block), so an odd count keeps one padded code.
+        # bitsandbytes codes zero padding (NaN in an all zero block), so an odd count keeps one padded code.
         q = _code_4bit(scaled.reshape(-1)[: m + (m % 2)], quant_type).view(-1, 2)
         packed.append((q[:, 0] << 4) | q[:, 1])
         absmax.append(chunk_absmax)
@@ -211,7 +211,7 @@ def quantize_4bit_torch(
 
 
 def _dynamic_search(code, x):
-    # dQuantize<0>: bitsandbytes' binary search over the 256-entry code, then nearest by midpoint.
+    # dQuantize<0>: bitsandbytes' binary search of the 256-entry code, then nearest by midpoint.
     pivot = torch.full_like(x, 127, dtype = torch.long)
     upper_pivot = torch.full_like(pivot, 255)
     lower_pivot = torch.zeros_like(pivot)
@@ -270,8 +270,8 @@ def dequantize_8bit_blockwise(
     return (values * scale).to(dtype).view(A.shape)
 
 
-# CPU: values per piece, the table of every 4 codes (two bytes) as one 16-byte element, buffers kept per thread because
-# fresh ones are paged in again at every call.
+# CPU: values per piece, table of every 4 codes (two bytes) as one 16-byte element, buffers kept
+# per thread: fresh ones are paged in again at every call.
 _CPU_PIECE = 1 << 22
 _CPU_TABLES = {}
 _CPU_BUFFERS = threading.local()
@@ -303,7 +303,7 @@ def _cpu_table(code):
 
 @torch.no_grad()
 def _dequantize_4bit_cpu(packed, absmax, code, blocksize, n, dtype, reuse):
-    """Four values per lookup: the same bits as below."""
+    """Four values per lookup: same bits as below."""
     table = _cpu_table(code)
     out = _cpu_buffer(dtype, n, dtype) if reuse else torch.empty(n, dtype = dtype)
     pairs = packed.view(torch.uint16)
@@ -335,8 +335,7 @@ def _dequantize_4bit_pairs(
     dtype,
     reuse = False,
 ):
-    """Two values per table lookup, in pieces: the same bits as below, with a third of the temporary memory on a GPU
-    without Triton."""
+    """Two values per lookup, in pieces: same bits as below, a third of the temporary memory on a GPU without Triton."""
     if (
         packed.device.type == "cpu"
         and sys.byteorder == "little"
@@ -395,7 +394,7 @@ def dequantize_4bit_blockwise(
     return (code[q.long()] * scale).to(dtype).view(shape)
 
 
-# UNSLOTH_BNB_SHIM_TRITON=0 forces the torch path; read once, not inside traced code.
+# UNSLOTH_BNB_SHIM_TRITON=0 forces torch; read once, not in traced code.
 _SHIM_TRITON = os.environ.get("UNSLOTH_BNB_SHIM_TRITON", "1") != "0"
 _KERNELS = None
 
@@ -412,8 +411,10 @@ def light():
 
 
 def kernel_module(name):
-    """unsloth/kernels/<name>.py. With UNSLOTH_BNB_SHIM_LIGHT=1 and no Unsloth in the process, the file loads under
-    a package of its own: `import unsloth` patches transformers, which Studio's image pipelines must not get."""
+    """unsloth/kernels/<name>.py. With UNSLOTH_BNB_SHIM_LIGHT=1 and no Unsloth in the process, it
+    loads under its own package: `import unsloth` patches transformers, which Studio's image
+    pipelines must not get.
+    """
     if not light():
         return importlib.import_module(f"unsloth.kernels.{name}")
     os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
@@ -430,7 +431,7 @@ _LIGHT = "_unsloth_bnb_shim_light"
 
 
 def triton_quantize_available(device = None):
-    """Decided once, eagerly: under tracing an undecided process takes the torch path rather than probing."""
+    """Decided once, eagerly: if undecided under tracing, takes the torch path without probing."""
     global _TRITON, _KERNELS, LIGHT_NF4
     if not _SHIM_TRITON:
         return False
@@ -440,7 +441,7 @@ def triton_quantize_available(device = None):
         if torch.compiler.is_compiling():
             return False
         try:
-            # The PTX needs sm70 (Volta) on every visible card; ROCm runs the IEEE variant.
+            # PTX needs sm70 (Volta) on every visible card; ROCm runs the IEEE variant.
             _KERNELS = kernel_module("nf4_quantize")
             if light():
                 LIGHT_NF4 = kernel_module("nf4")
@@ -457,7 +458,7 @@ def triton_quantize_available(device = None):
 
 
 def triton_failed(error):
-    """Switches to torch for good after a Triton failure, except for OOM or while compiling."""
+    """Switches to torch for good after a Triton failure, unless OOM or compiling."""
     global _TRITON
     if isinstance(error, torch.cuda.OutOfMemoryError) or torch.compiler.is_compiling():
         return False

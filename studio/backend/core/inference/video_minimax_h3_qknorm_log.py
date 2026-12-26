@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""H3 Q/K-norm log line, in its own file so that editing it does not make cards re-run the stored kernel race."""
+"""H3 Q/K-norm log line, in its own file so edits do not make cards re-run the stored kernel race."""
 
 from __future__ import annotations
 

@@ -256,7 +256,7 @@ export function useAudioModelSlot({
     async (
       repoId: string,
       ggufFilename?: string | null,
-      // Rows in a non-active HF cache load only by snapshot path (loadId).
+      // Non-active HF cache rows load only by snapshot path (loadId).
       loadId?: string | null,
       audioType?: string | null,
       remoteCodeApproval?: RemoteCodeApproval,
@@ -277,7 +277,7 @@ export function useAudioModelSlot({
         };
         return;
       }
-      // Claim the load gate before awaiting confirmation so picks queue.
+      // Claim load gate before awaiting confirmation so picks queue.
       ttsLoadInFlight.current = true;
       const lifecycleLease = useChatRuntimeStore.getState().beginModelLoading();
       if (lifecycleLease === null) {
@@ -300,7 +300,7 @@ export function useAudioModelSlot({
       if (!stopDecision.proceed) {
         releaseLifecycle();
         ttsLoadInFlight.current = false;
-        // Declining refuses the swap, so a queued pick must not reopen the dialog.
+        // Declining refuses swap: queued picks must not reopen dialog.
         pendingRoutedTtsPick.current = null;
         return;
       }
@@ -435,7 +435,7 @@ export function useAudioModelSlot({
           beforeRequest: replacePrevious,
           onRequestStart: () => {
             pending.requestStarted = true;
-            // Cancel queued prompts only once /load is sent: loadModel can return without sending.
+            // Cancel queued prompts only once /load is sent: loadModel may not send it.
             if (!keepsChat) {
               cancelPreStreamRunReservations(stopDecision.preStreamRunTokens);
               requestLocalPromptQueueStop(stopDecision.promptQueueThreadIds);
@@ -660,7 +660,7 @@ export function useAudioModelSlot({
   const transitionWorkflow = useCallback(
     (next: AudioWorkflowId) => {
       const store = useAudioWorkspaceStore.getState();
-      // Speak and Music share the slot, so transitionMode would wave a switch through.
+      // Speak and Music share a slot: transitionMode would allow the switch.
       if (
         next !== store.workflow &&
         mode === "speak" &&
@@ -707,7 +707,7 @@ export function useAudioModelSlot({
         stagedTtsLoadDeferred.current = false;
         return;
       }
-      // A hidden load would evict the visible page's model; also wait out generation.
+      // Hidden loads would evict visible page's model; also wait out generation.
       if (!active || busyRef.current !== null) {
         stagedTtsLoadDeferred.current = true;
         return;

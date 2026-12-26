@@ -12,11 +12,11 @@ import torch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_cp_tp_rl_worker.py")
-# Up to three training runs per test exceed CI's 330 s on a busy runner.
+# Up to 3 training runs per test top CI's 330 s on busy runners.
 pytestmark = pytest.mark.timeout(900)
 LAYERS = 2
 _MOE = ("mm:gemma4_moe", "mm:qwen4_moe", "mm:qwen4_exp", "nemochonk", "deepseek_v41")
-# (one process, each cp rank) compiled layers; None: not compared. Qwen4 cp skips 2 of 3 layers.
+# (one process, each cp rank) compiled layers; None: uncompared. Qwen4 cp skips 2 of 3 layers.
 COMPILED = {
     "mm:qwen4_moe": (3, 1),
     "mm:qwen4_exp": (3, 1),
@@ -149,7 +149,7 @@ def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
         assert res["cp_group"] == [first + tp * i for i in range(cp)], (rank, res["cp_group"])
         assert res["exchanges"] >= LAYERS * 2, (rank, res["exchanges"])
         assert res["total_batch"] == batch * dp
-        # Adapter and base layer are both Linear4bit.
+        # Adapter and base are both Linear4bit.
         assert res["four_bit"] == one["four_bit"] == (14 * LAYERS if run.get("four") else 0)
         ran = "block" if compiled and arch != "deepseek_v41" else "eager"
         assert res["ran"] == dict(one["ran"], compile = ran)
@@ -162,7 +162,7 @@ def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
                 )
         if kind != "grpo":
             if run.get("args", {}).get("packing"):
-                # Context parallel cuts packed rows as one long row.
+                # cp cuts packed rows as one long row.
                 assert 0 < max(res["seen"]) < batch * max(one["seen"]) // cp
             elif dp == 1:
                 # DeepSeek-V4.1 shards hold whole token pairs.
@@ -175,7 +175,7 @@ def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
             assert res["generated"] == [batch // cp] * 2, (rank, res["generated"])
             assert res["rewarded"] == [batch] * 2, (rank, res["rewarded"])
         _close(res, one, (layout, rank), near_zero = arch == "deepseek_v41")
-    # In one process TRL counts the padding of packed rows.
+    # One-process TRL counts packed rows' padding.
     if not run.get("args", {}).get("packing"):
         assert results[0]["metrics"] == pytest.approx(one["metrics"], rel = 1e-5)
 

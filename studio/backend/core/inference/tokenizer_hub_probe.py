@@ -70,7 +70,7 @@ def _default_targets() -> list:
 
 
 def install(targets: Optional[Iterable[Any]] = None) -> int:
-    """``targets`` defaults to the transformers classes; returns how many were newly guarded."""
+    """targets defaults to the transformers classes; returns the newly guarded count."""
     done = 0
     try:
         if targets is None:

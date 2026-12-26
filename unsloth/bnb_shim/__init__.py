@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Stand-in for a missing or unloadable bitsandbytes; on Windows always (Intel GPUs apart), where an installed one is
-never imported: Windows can refuse its unsigned libraries and shows an error box for each try.
-
-UNSLOTH_BNB_SHIM: "0" never, "1" always. UNSLOTH_BNB_SHIM_INT8: 8-bit layers on the stand-in, unset = Windows only.
-Stdlib only at import: installed before transformers."""
+"""Stand-in for missing or unloadable bitsandbytes; always on Windows (except Intel GPUs), where an
+installed one is never imported: Windows can refuse its unsigned libraries, with an error box
+per try. UNSLOTH_BNB_SHIM: "0" never, "1" always. UNSLOTH_BNB_SHIM_INT8: 8-bit layers on the
+stand-in, unset = Windows only. Stdlib only at import: installed before transformers.
+"""
 
 import contextlib
 import importlib.abc
@@ -41,7 +41,7 @@ def _mode():
 
 
 def int8_layers_enabled():
-    """The same rule as bitsandbytes/nn/modules.py, which cannot import this file."""
+    """Same rule as bitsandbytes/nn/modules.py, which cannot import this file."""
     value = os.environ.get("UNSLOTH_BNB_SHIM_INT8", "auto").strip().lower()
     if value in ("0", "false", "no", "off"):
         return False
@@ -49,7 +49,7 @@ def int8_layers_enabled():
 
 
 def _windows_default():
-    """Windows with a torch that is not Intel's. Reads metadata only: Studio asks before it may import torch."""
+    """Windows with a non-Intel torch. Reads metadata only: Studio asks before it may import torch."""
     if sys.platform != "win32":
         return False
     try:
@@ -126,7 +126,7 @@ def _has_gpu():
 
 
 def _is_rocm_torch(torch):
-    # Inlined, not imported: tests load this file standalone, and a ROCm build may leave version.hip unset.
+    # Inlined, not imported: tests load this file alone; ROCm builds may leave version.hip unset.
     if getattr(torch.version, "hip", None):
         return True
     version = getattr(torch, "__version__", None)
@@ -137,7 +137,7 @@ def _is_rocm_torch(torch):
     return "rocm" in version.lower()
 
 
-# Errors a later run may not repeat: never remembered as unusable.
+# Errors that may not recur: never cached as unusable.
 _TRANSIENT_ERRORS = (
     "out of memory",
     "cuda_error_out_of_memory",
@@ -146,7 +146,7 @@ _TRANSIENT_ERRORS = (
     "resource temporarily",
     "timed out",
     "interrupted",
-    # Windows policy refusals; Smart App Control may allow the file on the next load.
+    # Windows policy refusals; Smart App Control may allow the next load.
     "winerror 577]",
     "winerror 1260]",
     "winerror 4551]",
@@ -185,7 +185,7 @@ def _mapped_libraries(prefix):
 
 
 def _driver_identity(rocm):
-    """None if no driver build is found: an API version alone misses upgrades that keep it."""
+    """None if no driver build is found: API version alone misses upgrades that keep it."""
     import ctypes
 
     mode = ctypes.DEFAULT_MODE
@@ -193,7 +193,7 @@ def _driver_identity(rocm):
         if os.name == "nt":
             names = ("amdhip64.dll", "amdhip64_6.dll", "amdhip64_7.dll")
         else:
-            # Only the runtime torch mapped (RTLD_NOLOAD): a soname lookup can load a second copy and abort (#21763).
+            # Only the runtime torch mapped (RTLD_NOLOAD): soname lookup can load a second copy and abort (#21763).
             names = _mapped_libraries("libamdhip64.so")
             mode = getattr(os, "RTLD_NOLOAD", 4) | getattr(os, "RTLD_LAZY", 1)
         symbol, modules = (
@@ -233,7 +233,7 @@ def _driver_identity(rocm):
 
 
 def _probe_key(torch):
-    """What the probe's verdict depends on, or None: then the probe runs and its verdict is not cached."""
+    """What the probe's verdict depends on, or None: the probe then runs uncached."""
     try:
         import importlib.util
 
@@ -245,14 +245,14 @@ def _probe_key(torch):
         files = {}
         with os.scandir(package) as entries:
             for entry in entries:
-                # The first import may create __pycache__, so the directory's own mtime would change the key.
+                # The first import may create __pycache__, so the directory mtime would change the key.
                 if entry.name != "__pycache__":
                     files[entry.name] = entry.stat().st_mtime_ns
         try:
             version = importlib.metadata.version(_NAME)
         except Exception:
             version = None
-        # Without a driver identity a driver upgrade that fixes the native library would keep the old verdict.
+        # Without a driver identity, a driver upgrade fixing the native library would keep the old verdict.
         driver = _driver_identity(_is_rocm_torch(torch))
         if not driver:
             return None
@@ -302,7 +302,7 @@ def _probe_cache_read(key):
 
 
 def _probe_cache_write(key):
-    """Atomic: a reader sees the whole entry or none."""
+    """Atomic: readers see a whole entry or none."""
     import json
     import tempfile
 
@@ -335,7 +335,7 @@ def _no_loader_box():
 
     kernel32 = ctypes.WinDLL("kernel32")
     before = kernel32.GetThreadErrorMode()
-    # SEM_FAILCRITICALERRORS: a refused library opens no box that waits for a click.
+    # SEM_FAILCRITICALERRORS: a refused library opens no box awaiting a click.
     kernel32.SetThreadErrorMode(before | 1, None)
     try:
         yield
@@ -356,10 +356,10 @@ def _probe_real(device_type):
         return False, False
     if native_kernels_ready(bitsandbytes, device_type):
         return False, True
-    # The import does not raise on 0.46+: the load error sits in the stub left as `lib`.
+    # 0.46+ imports without raising: the load error is in the stub `lib`.
     lib = getattr(sys.modules.get(f"{_NAME}.cextension"), "lib", None)
     if lib is None:
-        # 0.45 only logs it, so on Windows it may have been a refusal.
+        # 0.45 only logs it, so on Windows it may be a refusal.
         return True, os.name != "nt"
     return True, not _transient(getattr(lib, "error_msg", ""))
 
@@ -382,7 +382,7 @@ def _real_unusable():
     except Exception:
         return False
     try:
-        # Pin BNB_ROCM_VERSION first, or a working install on Windows ROCm may probe as broken.
+        # Pin BNB_ROCM_VERSION first, or a working Windows ROCm install may probe as broken.
         from unsloth.import_fixes import maybe_set_windows_rocm_bnb_version
         maybe_set_windows_rocm_bnb_version()
     except Exception:
@@ -414,7 +414,7 @@ def _refresh_availability_caches():
             pass
     integration = sys.modules.get("transformers.integrations.bitsandbytes")
     if integration is not None and getattr(integration, "bnb", None) is None:
-        # transformers skipped its module-level bitsandbytes import, so bind the stand-in its functions read.
+        # transformers skipped its module-level bitsandbytes import: bind the stand-in its functions read.
         try:
             import bitsandbytes
             integration.bnb = bitsandbytes
@@ -445,14 +445,14 @@ def install():
         return False
     loaded = sys.modules.get(_NAME)
     if loaded is not None and is_shim(loaded):
-        # Already the stand-in (registered by another copy of this module): keep its classes.
+        # Stand-in from another copy of this module: keep its classes.
         _STATE["active"] = True
         return True
     if loaded is not None and mode == "auto":
-        # Imported before Unsloth: whatever it is, the process already uses it.
+        # Imported before Unsloth: whatever it is, it is already in use.
         return False
     if any(getattr(finder, "_unsloth_bnb_shim", False) for finder in sys.meta_path):
-        # Registered by another copy of this module (Studio's start-up) and not imported yet.
+        # Registered by another copy of this module (Studio's start-up), not imported yet.
         _STATE["active"] = True
         return True
     if mode == "auto" and _windows_default():
@@ -461,7 +461,7 @@ def install():
         )
     real = loaded is not None or _real_installed()
     if mode == "auto" and not _has_gpu():
-        # Its kernels need a CUDA / ROCm GPU; elsewhere nothing would use 4-bit anyway.
+        # Its kernels need a CUDA / ROCm GPU; nothing uses 4-bit elsewhere.
         return False
     if mode == "auto" and real:
         if not _real_unusable():

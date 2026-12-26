@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Torch decode of sd.cpp's FLUX.2 latents on CPU-only hosts (x86-64 by default), faster than ggml's VAE."""
+"""Decodes sd.cpp's FLUX.2 latents in Torch on CPU-only hosts (default x86-64), faster than ggml's VAE."""
 
 from __future__ import annotations
 
@@ -20,9 +20,9 @@ logger = logging.getLogger(__name__)
 ENV = "UNSLOTH_SD_CPP_TORCH_VAE"
 _DISABLE_TOKENS = frozenset({"0", "off", "false", "no"})
 _FORCE_TOKENS = frozenset({"1", "on", "true", "yes"})
-# On ARM (Neoverse N2) ggml's decode was faster, so aarch64 needs the explicit switch.
+# ggml decoded faster on ARM (Neoverse N2): aarch64 needs the explicit switch.
 _DEFAULT_MACHINES = frozenset({"x86_64", "amd64"})
-# Families whose final sd.cpp latent is the 128-channel patchified FLUX.2 one.
+# Families whose final sd.cpp latent is FLUX.2's 128-channel patchified one.
 FAMILIES = frozenset({"flux.2-klein", "flux.2-dev"})
 SERVER_FEATURE = "output_latent"
 
@@ -30,7 +30,7 @@ STATS = {"decoded": 0, "fallback": 0}
 FOLD_STATS = {"folded": 0}
 _LOCK = threading.Lock()
 _CACHE: dict[tuple, Any] = {}
-# Files (path, size, mtime) whose decoder failed to build: sd.cpp decodes them until release().
+# Files (path, size, mtime) whose decoder build failed: sd.cpp decodes them until release().
 _FAILED: set[tuple] = set()
 _EPOCH = [0]
 
@@ -43,7 +43,7 @@ def enabled() -> bool:
 
 
 def _measured_host() -> bool:
-    """Also excludes x64 Python emulated on Windows ARM, as sd-server is native there."""
+    """Also excludes emulated x64 Python on Windows ARM: sd-server is native there."""
     if platform.system() == "Darwin" or platform.machine().lower() not in _DEFAULT_MACHINES:
         return False
     if platform.system() != "Windows":
@@ -67,7 +67,7 @@ def applies(state: Any, *, layers: Optional[int] = None) -> bool:
 
 
 def _vae_config(vae_path: str) -> Optional[dict]:
-    """None keeps AutoencoderKLFlux2's defaults, which are the FLUX.2 VAE's."""
+    """None keeps AutoencoderKLFlux2's FLUX.2 VAE defaults."""
     config = Path(vae_path).parent / "config.json"
     if not config.is_file():
         return None
@@ -86,7 +86,7 @@ def _file_key(vae_path: str) -> tuple:
 
 
 def _load_decoder(vae_path: str, epoch: Optional[int] = None) -> Any:
-    """Returns None when release() ran after epoch was read."""
+    """None if release() ran after epoch was read."""
     import torch
     from diffusers import AutoencoderKLFlux2
     from safetensors.torch import load_file
@@ -99,7 +99,7 @@ def _load_decoder(vae_path: str, epoch: Optional[int] = None) -> Any:
         vae = _CACHE.get(key)
         if vae is not None:
             return vae
-        # The fold reads weight version counters, which inference tensors lack.
+        # Inference tensors lack the weight version counters the fold reads.
         with torch.inference_mode(False):
             config = _vae_config(vae_path) or {}
             accepted = inspect.signature(AutoencoderKLFlux2.__init__).parameters
@@ -175,7 +175,7 @@ def decode_bytes(width: int, height: int) -> int:
 
 
 def fits_host_ram(width: int, height: int) -> bool:
-    """Unknown RAM returns True; Windows caps by commit headroom, not physical RAM."""
+    """True if RAM is unknown; Windows caps by commit headroom, not physical RAM."""
     try:
         from core.inference.diffusion_small_host import host_commit_mib, host_ram_mib
         available = host_ram_mib()[1]
@@ -209,7 +209,7 @@ def check(vae_path: str) -> None:
     encoder = config.get("block_out_channels") or (128, 256, 512, 512)
     decoder = config.get("decoder_block_out_channels") or encoder
     latent = config.get("latent_channels") or 32
-    # The mid-block names tell the diffusers layout from the original FLUX one.
+    # Mid-block names tell diffusers' layout from original FLUX.
     expected = {
         "encoder.conv_in.weight": (0, encoder[0]),
         "encoder.mid_block.resnets.0.conv1.weight": (0, encoder[-1]),
@@ -269,7 +269,7 @@ def decode(
     threads: Optional[int] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> list:
-    """sd.cpp's final FLUX.2 latents are (shape [N, 128, H/16, W/16], float32 bytes)."""
+    """Final sd.cpp FLUX.2 latents: (shape [N, 128, H/16, W/16], float32 bytes)."""
     import torch
     from PIL import Image
 
@@ -295,7 +295,7 @@ def decode(
                     .permute(0, 1, 4, 2, 5, 3)
                     .reshape(n, c // 4, h * 2, w * 2)
                 )
-                # A batch would multiply the full-resolution activations.
+                # Batching multiplies full-resolution activations.
                 for one in z.split(1):
                     if cancel_event is not None and cancel_event.is_set():
                         from core.inference.sd_cpp_engine import SdCppCancelled

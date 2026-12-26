@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Drives each coding agent through the exact recipe `unsloth start <agent> --no-launch` prints.
+# Drives each coding agent via the exact recipe `unsloth start <agent> --no-launch` prints.
 
 name: Local Agent Guides CI
 
@@ -10,7 +10,7 @@ on:
   schedule:
     - cron: '37 7 * * 1'
   workflow_dispatch:
-  # Cache saves are main-only, so a main push seeds the GGUF cache.
+  # Only main saves caches, so its pushes seed the GGUF cache.
   push:
     branches: [main]
     paths:
@@ -33,7 +33,7 @@ on:
       - 'studio/backend/requirements/**'
       - '.github/scripts/retry-with-apt-lock.sh'
       - '.github/actions/install-unsloth-local/action.yml'
-      # install-unsloth-local uses the frontend dist and uv cache action pairs below.
+      # install-unsloth-local uses these frontend dist and uv cache actions.
       - '.github/actions/frontend-dist-restore/action.yml'
       - '.github/actions/frontend-dist-save/action.yml'
       - '.github/actions/uv-cache-restore/action.yml'
@@ -65,7 +65,7 @@ on:
       - 'studio/backend/requirements/**'
       - '.github/scripts/retry-with-apt-lock.sh'
       - '.github/actions/install-unsloth-local/action.yml'
-      # install-unsloth-local uses the frontend dist and uv cache action pairs below.
+      # install-unsloth-local uses these frontend dist and uv cache actions.
       - '.github/actions/frontend-dist-restore/action.yml'
       - '.github/actions/frontend-dist-save/action.yml'
       - '.github/actions/uv-cache-restore/action.yml'
@@ -79,19 +79,19 @@ on:
       - '.github/scripts/ci-min-system-prompt.txt'
 
 concurrency:
-  # Without the event in the group, a merge burst silently drops the pending nightly run.
+  # Without event_name here, a merge burst silently drops the pending nightly run.
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # Main: never kill a running run; a newer push replaces the pending one.
+  # Main: never kill a running run; newer pushes replace the pending one.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
-# HF_TOKEN is withheld on pull_request because PR code runs.
+# No HF_TOKEN on pull_request: PR code runs.
 
 env:
   UNSLOTH_SEED: '3407'
-  # Stops headless TTY hangs; sized for slow Codex turns on CPU.
+  # Stops headless TTY hangs; fits slow CPU Codex turns.
   AGENT_INVOKE_TIMEOUT: '1200'
 
 jobs:
@@ -105,7 +105,7 @@ jobs:
   connection:
     name: connection (${{ matrix.agents }})
     runs-on: ubuntu-latest
-    # 5 x (40 min + 1 kill grace) plus ~65 min setup, so a hung shard still reports every agent.
+    # 5 x (40 min + 1 kill grace) plus ~65 min setup: hung shards still report all agents.
     timeout-minutes: 270
     strategy:
       fail-fast: false
@@ -116,7 +116,7 @@ jobs:
           - shard: b
             agents: openclaw dsh vibe opencode:stable
     env:
-      # The 270m model gave empty replies for codex/openclaw.
+      # The 270m model gave codex/openclaw empty replies.
       GGUF_REPO: unsloth/gemma-4-E4B-it-GGUF
       GGUF_FILE: gemma-4-E4B-it-UD-Q4_K_XL.gguf
       STUDIO_PORT: '18901'
@@ -142,14 +142,14 @@ jobs:
       - name: Remember Node 22 (every agent but openclaw runs on it)
         run: echo "NODE22_BIN=$(dirname "$(command -v node)")" >> "$GITHUB_ENV"
 
-      # A failed Node 24 setup must fail only openclaw, not the other agents in its shard.
+      # Failed Node 24 setup must fail only openclaw, not its shard's other agents.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         id: node24
         if: contains(matrix.agents, 'openclaw')
         continue-on-error: true
         with:
           node-version: '24'
-          # '24' alone resolves to the runner's cached 24.x, which can be older than openclaw@latest requires.
+          # '24' alone resolves to the runner's cached 24.x, maybe too old for openclaw@latest.
           check-latest: ${{ contains(matrix.agents, 'openclaw') }}
 
       - name: Remember Node 24 (openclaw)
@@ -195,7 +195,7 @@ jobs:
 
       - name: Serve unsloth run --disable-tools (gemma-4-E4B)
         run: |
-          # Wipe instead of reset-password: the reset prints the new passphrase into the job log.
+          # Wipe, not reset-password, which prints the new passphrase into the job log.
           rm -rf ~/.unsloth/studio/auth
           bash .github/scripts/serve-unsloth-run.sh \
             --gguf-file "$GITHUB_WORKSPACE/gguf-cache/${GGUF_FILE}" \
@@ -260,7 +260,7 @@ jobs:
           # (c) drive the agent via start.py and assert a reply.
           bash .github/scripts/agent-guides-drive.sh connection "$AGENT"
           SH
-          # Agent processes carry AGENT_RUN_ID so they can be found and killed after the agent.
+          # Agent processes carry AGENT_RUN_ID to be found and killed after the agent.
           HOME_DIRS=("$HOME" "$HOME/.local" "$HOME/.local/bin" "$HOME/.local/share" "$HOME/.config" "$HOME/.cache")
           RC_FILES=(.bashrc .profile .bash_profile .zshrc)
           snapshot_home() {
@@ -279,7 +279,7 @@ jobs:
             for d in "${HOME_DIRS[@]}"; do
               if [ -d "$d" ]; then find "$d" -mindepth 1 -maxdepth 1 -printf '%p\n'; fi
             done | sort | comm -13 "$1/home.before" - | while IFS= read -r entry; do
-              # A new entry under a new dir is removed with its parent.
+              # New entries in new dirs are removed with the parent.
               [ -e "$entry" ] || [ -L "$entry" ] || continue
               # Some agent trees are read-only (vibe plugin cache); leftovers only warn.
               [ -L "$entry" ] || chmod -R u+rwX -- "$entry" 2>/dev/null
@@ -301,7 +301,7 @@ jobs:
             for sig in TERM KILL; do
               pids="$(marked_pids "$1")"
               [ -n "$pids" ] || return 0
-              # A process can exit between the scan and these calls, so tolerate "no such process".
+              # A process can exit after the scan: tolerate "no such process".
               sids="$(ps -o sid= -p $(echo $pids | tr ' ' ',') 2>/dev/null | tr -d ' ' | sort -u || true)"
               for s in $sids; do
                 [ "$s" = "$(ps -o sid= -p $$ | tr -d ' ')" ] || pkill "-$sig" -s "$s" 2>/dev/null || true
@@ -325,7 +325,7 @@ jobs:
             : > "$AGENT_DIR/github_path"
             node_bin="$NODE22_BIN"
             [ "$agent" = openclaw ] && node_bin="${NODE24_BIN:-}"
-            # `%2C`: a raw comma would end the annotation's title property.
+            # `%2C`: a raw comma would end the annotation's title.
             title="connection ($agent%2C $channel)"
             if [ -z "$node_bin" ]; then
               echo "::error title=$title::Node 24 setup failed, so openclaw cannot run; the other agents still do"
@@ -361,7 +361,7 @@ jobs:
         run: |
           mkdir -p logs/studio-logs
           cp -r "$HOME/.unsloth/studio/logs/." logs/studio-logs/ 2>/dev/null || true
-          # The `unsloth run` banner prints `API Key: <key>` into logs/.
+          # `unsloth run`'s banner prints `API Key: <key>` into logs/.
           if [ -n "${UNSLOTH_API_KEY:-}" ]; then
             grep -rlF "$UNSLOTH_API_KEY" logs redacted-configs agent-workdir 2>/dev/null | while IFS= read -r f; do
               sed -i "s#${UNSLOTH_API_KEY}#<REDACTED>#g" "$f" 2>/dev/null || true
@@ -392,7 +392,7 @@ jobs:
   # Slow, so weekly + dispatch only.
   file-edit:
     name: file-edit (${{ matrix.agent }})
-    # Not run on main pushes: `connection` already seeds the identical cache key.
+    # Skips main pushes: `connection` already seeds the same cache key.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -408,7 +408,7 @@ jobs:
             best_effort: true
           - agent: hermes
             best_effort: true
-          # dsh has no resume: turn 2 is a fresh session that re-reads hello.py.
+          # dsh cannot resume: turn 2 is a new session re-reading hello.py.
           - agent: dsh
             best_effort: true
     env:
@@ -421,7 +421,7 @@ jobs:
           persist-credentials: false
 
       - name: Linux deps for llama.cpp prebuilt
-        # Two long attempts: short ones kill a slow but working mirror.
+        # Two long tries: short ones kill a slow working mirror.
         timeout-minutes: 15
         env:
           RETRY_ATTEMPTS: '2'
@@ -433,7 +433,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: ${{ matrix.node || '22' }}
-          # '24' alone resolves to the runner's cached 24.x, which can be older than openclaw@latest requires.
+          # '24' alone resolves to the runner's cached 24.x, maybe too old for openclaw@latest.
           check-latest: ${{ matrix.agent == 'openclaw' }}
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -493,7 +493,7 @@ jobs:
           code=$(curl -s -o /tmp/pf.json -w '%{http_code}' "$B/v1/models" \
             -H "Authorization: Bearer $K") || true
           [ "$code" = "200" ] || preflight_fail "/v1/models returned HTTP $code"
-          # Probe the agent's own dialect so a server regression reports as class (a), not guide drift.
+          # Probe the agent's dialect so server regressions report as class (a), not guide drift.
           case "$AGENT" in
             claude)
               code=$(curl -s -o /tmp/pf.json -w '%{http_code}' "$B/v1/messages" \
@@ -534,7 +534,7 @@ jobs:
         run: |
           mkdir -p logs/studio-logs
           cp -r "$HOME/.unsloth/studio/logs/." logs/studio-logs/ 2>/dev/null || true
-          # The `unsloth run` banner prints `API Key: <key>` into logs/.
+          # `unsloth run`'s banner prints `API Key: <key>` into logs/.
           if [ -n "${UNSLOTH_API_KEY:-}" ]; then
             grep -rlF "$UNSLOTH_API_KEY" logs redacted-configs agent-workdir 2>/dev/null | while IFS= read -r f; do
               sed -i "s#${UNSLOTH_API_KEY}#<REDACTED>#g" "$f" 2>/dev/null || true
@@ -563,7 +563,7 @@ jobs:
             redacted-configs/
           retention-days: 7
 
-  # codex/pi homes are wiped on exit unless --persist; opencode/claude always persist.
+  # Exit wipes codex/pi homes unless --persist; opencode/claude always persist.
   resume:
     name: resume (${{ matrix.agent }})
     if: github.event_name == 'workflow_dispatch'
@@ -572,7 +572,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # openclaw/hermes share codex's relocation and are unit-tested.
+        # openclaw/hermes share codex's relocation; both unit-tested.
         agent: [codex, opencode, claude, pi]
     env:
       GGUF_REPO: unsloth/gemma-4-E4B-it-GGUF
@@ -584,7 +584,7 @@ jobs:
           persist-credentials: false
 
       - name: Linux deps for llama.cpp prebuilt
-        # Two long attempts: short ones kill a slow but working mirror.
+        # Two long tries: short ones kill a slow working mirror.
         timeout-minutes: 15
         env:
           RETRY_ATTEMPTS: '2'
@@ -753,7 +753,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      # The hf-cache tree is identical across OSes, so the key has no runner.os.
+      # hf-cache is identical across OSes, so no runner.os in the key.
       - name: Restore HF_HOME for ${{ env.GGUF_REPO }}
         id: cache-hf
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -811,7 +811,7 @@ jobs:
         run: |
           mkdir -p logs/studio-logs
           cp -r "$HOME/.unsloth/studio/logs/." logs/studio-logs/ 2>/dev/null || true
-          # The `unsloth run` banner prints `API Key: <key>` into logs/.
+          # `unsloth run`'s banner prints `API Key: <key>` into logs/.
           if [ -n "${UNSLOTH_API_KEY:-}" ]; then
             grep -rlF "$UNSLOTH_API_KEY" logs redacted-configs agent-workdir 2>/dev/null | while IFS= read -r f; do
               sed -i "s#${UNSLOTH_API_KEY}#<REDACTED>#g" "$f" 2>/dev/null || true

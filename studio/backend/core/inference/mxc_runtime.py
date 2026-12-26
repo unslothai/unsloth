@@ -194,11 +194,11 @@ BUILTIN_CONTAINER_MIN_UBR = {26100: 9278, 26200: 9278, 26300: 9550, 28000: 2804}
 _DEMOTED_MARKER = "pin-demoted.json"
 _ARCHITECTURES = ("x86_64", "arm64")
 HOST_PREP_STEPS = ("prepare-system-drive", "prepare-null-device")
-# "1" lets Studio open a UAC prompt for wxc-host-prep; it never does so by default.
+# "1" lets Studio open a UAC prompt for wxc-host-prep; never by default.
 HOST_PREP_UAC_ENV = "UNSLOTH_MXC_HOST_PREP_UAC"
 HOST_PREP_PROBE_SECONDS = 10.0
 DACL_RECOVERY_SECONDS = 60.0
-# Some older builds (Server 2019) show a modal error dialog when wxc-exec fails to load (#16169).
+# Some older builds (Server 2019) show a modal error dialog if wxc-exec fails to load (#16169).
 MIN_WINDOWS_BUILD = 26100
 
 _WXC_EXEC_NAME = "wxc-exec.exe"
@@ -271,7 +271,7 @@ def user_package_root(root: Path) -> Path:
 
 
 def usable_package_root(root: Path) -> Path:
-    """The folder beside root is used when this account is denied its wxc-exec.exe (#24860)."""
+    """Uses the folder beside root when this account is denied its wxc-exec.exe (#24860)."""
     if sys.platform != "win32":
         return root
     try:
@@ -449,7 +449,7 @@ def _expected_architecture() -> str:
 
 @functools.lru_cache(maxsize = 1)  # a Windows update applies at reboot, so once per process
 def _windows_release() -> tuple[int, int, int] | None:
-    """(product type, build, UBR); UBR is -1 when only it is unreadable, None when nothing is readable."""
+    """(product type, build, UBR); UBR is -1 if only it is unreadable; None if nothing is readable."""
     try:
         version = sys.getwindowsversion()
         product_type, build = int(version.product_type), int(version.build)
@@ -484,7 +484,7 @@ def host_prep_runs_here() -> bool:
     return process_elevated() or host_prep_uac_allowed()
 
 
-@functools.lru_cache(maxsize = 1)  # Windows adds the API set at an update, which applies at reboot
+@functools.lru_cache(maxsize = 1)  # Windows adds the API set in an update applied at reboot
 def builtin_container_api_present() -> bool | None:
     """The check `wxc-exec --probe` makes, without starting MXC; None when unknown."""
     if sys.platform != "win32":
@@ -529,7 +529,7 @@ def _demoted_marker_path() -> Path:
 
 
 def _release_label(release: tuple[int, int, int] | None) -> str:
-    # Unreadable is a release of its own: a fallback recorded there must keep applying there.
+    # Unreadable is its own release: a fallback recorded there must keep applying there.
     return "unknown" if release is None else f"{release[0]}:{release[1]}.{release[2]}"
 
 
@@ -544,7 +544,7 @@ def demoted_versions(release: tuple[int, int, int] | None = None) -> frozenset[s
         return frozenset()
     versions = recorded.get("demoted")
     if not isinstance(versions, list):
-        versions = [recorded.get("from")]  # a marker written before the ladder names one pin
+        versions = [recorded.get("from")]  # a pre-ladder marker names one pin
     return frozenset(version for version in versions if isinstance(version, str))
 
 
@@ -965,7 +965,7 @@ def dacl_recovery_clean(completed) -> bool:
     stderr = completed.stderr or ""
     # main.rs prints the error count only when there was work.
     report = re.search(r"DACL recovery: .*?(\d+) error\(s\)", stderr)
-    # A journal already gone is no restore error: a concurrent run finished it.
+    # A missing journal is no restore error: a concurrent run finished it.
     already_gone = len(re.findall(r"^\s*remove .*\(os error 2\)\s*$", stderr, re.MULTILINE))
     return (
         completed.returncode == 0
