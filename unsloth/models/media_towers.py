@@ -106,12 +106,14 @@ class _MoveBack:
             tower._unsloth_media_tower_in_ram = True
 
     def move_back(self, why):
+        self._to_gpu(
+            lambda param: True
+        )  # first: out of memory here must leave the hooks for a retry
         for handle in self.handles:
             handle.remove()
         self.handles.clear()
         for tower in self.towers:
             tower._unsloth_media_tower_in_ram = False
-        self._to_gpu(lambda param: True)
         self.model.__dict__.pop(_ATTR, None)
         for host in self.hosts:
             host._unsloth_media_in_ram = False

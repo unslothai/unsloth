@@ -129,6 +129,20 @@ def test_an_image_brings_the_weights_back(towers, capsys):
     assert "An image or audio input arrived" in capsys.readouterr().out
 
 
+def test_a_failed_way_back_is_tried_again(towers):
+    model = _model()
+    towers.keep_media_towers_in_ram(model)
+    keeper = model.__dict__[towers._ATTR]
+    keeper.device = "no such device"  # raises where a full GPU does
+    with pytest.raises(RuntimeError):
+        model.model.visual(torch.zeros(1))
+    assert towers.towers_in_ram(model) and model._unsloth_media_in_ram
+    keeper.device = torch.float64
+    model.model.visual(torch.zeros(1))
+    assert {p.dtype for p in model.model.visual.parameters()} == {torch.float64}
+    assert towers.towers_in_ram(model) == [] and not model._unsloth_media_in_ram
+
+
 def test_a_picture_in_generate_leaves_weights_that_can_train(towers):
     model = _model()
     towers.keep_media_towers_in_ram(model)
