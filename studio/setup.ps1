@@ -9644,6 +9644,7 @@ if ($env:WHISPER_SERVER_PATH -or $env:UNSLOTH_WHISPER_CPP_PATH) {
     }
 }
 
+# After llama.cpp: a slim audio.cpp runs on its ggml.
 $AudioCppDir = Join-Path $UnslothHome "audio.cpp"
 $AudioCppInstaller = Join-Path $PSScriptRoot "install_audio_cpp_prebuilt.py"
 if ($env:AUDIOCPP_SERVER_PATH -or $env:UNSLOTH_AUDIO_CPP_PATH) {

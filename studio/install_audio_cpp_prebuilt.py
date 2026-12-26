@@ -69,6 +69,10 @@ KEPT_EXISTING_LINE = "audio.cpp: keeping the existing complete install"
 CPU_FALLBACK_LINE = "audio.cpp: audio runs on the CPU"
 _NO_VULKAN_LOADER = "libvulkan.so.1 missing"
 
+FULL_DIR = "full"
+# Studio touches it when a model runs on full/; the next release drops an unused full/.
+FULL_USED_MARKER = ".used"
+
 
 class ReleaseLookupUnavailable(RuntimeError):
     """No release lookup answered; says nothing about the tree on disk."""
@@ -665,6 +669,7 @@ def _release_index(
                     "manifest_sha256": a.get("sha256"),
                     "min_os": a.get("min_os"),
                     "cufft": a.get("cufft"),
+                    "artifact": a,
                 }
                 for a in bundle.manifest.get("artifacts") or []
             ],
@@ -1013,9 +1018,9 @@ def _cuda_runtime_satisfied(record: dict) -> bool:
     ):
         return True
     match = _CUDA_LINE.search(str(record.get("asset") or ""))
-    if not match:
+    major = int(match.group(1)) if match else record.get("cuda_major")
+    if not isinstance(major, int):
         return False
-    major = int(match.group(1))
     cufft = record.get("cufft") is not False
     return torch_provides_cuda_runtime(major, cufft = cufft) or _windows_wheel_runtime_present(
         major, cufft = cufft
@@ -1036,6 +1041,8 @@ def _intact_install(target: Path, record: dict) -> Optional[Path]:
     except OSError:
         return None
     if record.get("espeak") is True and not (server.parent / "espeak-ng-data.bin").is_file():
+        return None
+    if not all((server.parent / str(n)).is_file() for n in record.get("linked_libraries") or ()):
         return None
     return server if _cuda_runtime_satisfied(record) else None
 
@@ -1283,14 +1290,7 @@ def _refresh_kept_record(
         updated["cuda_runtime_wheels_tried"] = True
         updated["cuda_bundle_missing"] = cuda_bundle_missing
     if updated != record:
-        _write_kept_record(target, updated)
-
-
-def _write_kept_record(target: Path, record: dict) -> None:
-    try:
-        (target / INSTALL_RECORD).write_text(json.dumps(record, indent = 2), encoding = "utf-8")
-    except OSError:
-        pass
+        _write_record(target, updated)
 
 
 def _note_vulkan_tried(target: Path, state: list[str]) -> None:
@@ -1303,7 +1303,7 @@ def _note_vulkan_tried(target: Path, state: list[str]) -> None:
         detected_accelerator = "vulkan",
         vulkan_unusable = [*(record.get("vulkan_unusable") or []), state],
     )
-    _write_kept_record(target, record)
+    _write_record(target, record)
 
 
 def _linux_cuda_runtime_available(major: Optional[int], *, cufft: bool = True) -> bool:
@@ -1402,6 +1402,369 @@ def smoke_test_staged_server(
     return text[:2000] if version.returncode == 0 and text else None
 
 
+def _tree_in_use(target: Path) -> bool:
+    return any(_server_in_use(_locate_server(d)) for d in (target, target / FULL_DIR) if d.is_dir())
+
+
+def _swap_in(tree: Path, target: Path) -> Optional[Path]:
+    """Returns where the replaced tree is now, if there was one."""
+    # A running server would keep serving the old build; the caller stops it.
+    if target.exists() and _tree_in_use(target):
+        raise PermissionError(f"audiocpp_server in {target} is running")
+    retired = None
+    if target.exists():
+        retired = target.with_name(target.name + f".old-{os.getpid()}")
+        _retire_tree(target, retired)
+    try:
+        os.replace(tree, target)
+    except OSError:
+        if retired is not None:
+            os.replace(retired, target)
+        raise
+    return retired
+
+
+# The slim package has no ggml: it runs on the installed llama.cpp's, paired by ggml tree id like whisper.cpp.
+# Each pair is a prerelease <full release>-slim-<ggml tree>: no search, and invisible to older Studios.
+class SlimSelfTestFailed(RuntimeError):
+    """The slim server does not start here, or finds no backend for the accelerator."""
+
+
+def _whisper():
+    if __package__:
+        from . import install_whisper_prebuilt as whisper
+    else:
+        import install_whisper_prebuilt as whisper  # type: ignore[no-redef]
+    return whisper
+
+
+def slim_fits(accel: Optional[str]) -> bool:
+    """Pairing needs the accelerator's backend in llama.cpp's package: AMD beside a ROCm llama.cpp, which has no
+    Vulkan, keeps the full one while Vulkan works."""
+    # macOS waits for llama.cpp's Metal patches. On the CPU slim is 5 to 20 % slower (v0.9.9 on b13656).
+    if platform.system().lower() not in ("linux", "windows"):
+        return False
+    if accel == "hip":
+        return os.access("/dev/kfd", os.R_OK | os.W_OK)
+    return accel == "cuda" or (accel == "vulkan" and _amd_gpu_present())
+
+
+def _slim_accel(
+    accel: str,
+    record: dict,
+    detected: Optional[str],
+    vulkan_state: Optional[list[str]] = None,
+) -> str:
+    if detected != "vulkan":
+        return accel
+    rocm = vulkan_state or record.get("accelerator") == "hip" or _vulkan_fell_back(record)
+    return "hip" if rocm else accel
+
+
+def _full_package_requested() -> bool:
+    return (os.environ.get("UNSLOTH_AUDIO_CPP_PACKAGE") or "").strip().lower() == "full"
+
+
+_NO_SLIM_RELEASE: set[tuple[str, str]] = set()
+# Install dir -> slim release that failed its self test in this process, for the record of a first install.
+_REFUSED_SLIM: dict[Path, str] = {}
+
+
+def _slim_release(repo: str, tag: str) -> Optional[dict]:
+    """Without a slim release a run makes a single request: no API call, no retry."""
+    if (repo, tag) in _NO_SLIM_RELEASE:
+        return None
+    try:
+        if (repo, tag) not in _RELEASE_INDEX_MEMO:
+            url = core.release_asset_download_url(repo, tag, MANIFEST_ASSET_NAME)
+            core.download_bytes(_OPS, url, timeout = 10, attempts = 1)
+        return _release_index(repo, tag)
+    except Exception:  # noqa: BLE001 - never built for this pair, or no answer: the full package it is
+        _NO_SLIM_RELEASE.add((repo, tag))
+        return None
+
+
+def _slim_cuda_dlls(llama_bin: Path, major: Optional[int]) -> Optional[list[Path]]:
+    """Windows DLLs that llama.cpp's CUDA backend needs beside it; None without a CUDA runtime."""
+    if major is None:
+        return None
+    if sys.platform == "win32":
+        dlls = _llama_runtime_dlls(llama_bin, major)
+        if dlls or torch_provides_cuda_runtime(major, cufft = False):
+            return dlls
+        return [] if _windows_runtime_from_wheels(major, cufft = False) else None
+    if not _linux_cuda_runtime_available(major, cufft = False):
+        _install_linux_cuda_runtime_wheels(major, cufft = False)
+    return [] if _linux_cuda_runtime_available(major, cufft = False) else None
+
+
+def _refusal_key(tag: str, accel: str) -> str:
+    """ROCm depends on which cards this account may open, so a refusal there ends when that changes."""
+    if accel != "hip":
+        return tag
+    nodes = (n for n in glob.glob("/dev/dri/renderD*") if os.access(n, os.R_OK | os.W_OK))
+    return " ".join([tag, accel, *sorted(nodes)])
+
+
+def _llama_name(accel: str) -> str:
+    return "rocm" if accel == "hip" else accel
+
+
+def _rocm_lists_gpu(server: Path) -> bool:
+    try:
+        listed = _run_staged(
+            server, "--list-devices", _loader_env(server, ()), SMOKE_TIMEOUT_SECONDS
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return listed.returncode == 0 and "\nROCm:0 " in f"\n{listed.stdout or ''}"
+
+
+def _try_slim(
+    target: Path,
+    existing: dict,
+    repo: str,
+    full_tag: Optional[str],
+    accel: str,
+    requested: str,
+    detected: Optional[str],
+    force: bool,
+) -> Optional[Path]:
+    """None: use the full package. A failed self test is remembered per slim release."""
+    if not slim_fits(accel) or _full_package_requested():
+        return None
+    if _user_picked_release() or not full_tag:
+        return None
+    try:
+        whisper = _whisper()
+        ggml_tree = whisper.installed_llama_ggml_tree()
+        if not ggml_tree:
+            return None
+        tag = f"{full_tag}-slim-{ggml_tree[:12]}"
+        if not force:
+            if existing.get("slim_release_tag") == tag and existing.get("accelerator") == accel:
+                server = _intact_install(target, existing)
+                if server is not None:
+                    print(f"audio.cpp: already matches {existing.get('asset')}", flush = True)
+                    return server
+            if existing.get("slim_refused") == _refusal_key(tag, accel):
+                return None
+        release = _slim_release(repo, tag)
+        if release is None:
+            return None
+        arch = _ARCH_TOKENS.get(platform.machine().lower())
+        ends = tuple(
+            f"-bin-{token}-{arch}-slim{ext}"
+            for token in _OS_TOKENS.get(platform.system().lower(), ())
+            for ext in (".zip", ".tar.gz")
+        )
+        asset = (
+            next((a for a in release["assets"] if a["name"].endswith(ends)), None) if ends else None
+        )
+        artifact = (asset or {}).get("artifact") or {}
+        if (
+            artifact.get("install_kind") != "slim"
+            or artifact.get("requires_ggml_tree") != ggml_tree
+        ):
+            return None
+        host = whisper.detect_host()
+        min_os = asset.get("min_os")
+        if _glibc_below(min_os) or (host.is_macos and not whisper.macos_min_os_ok(host, min_os)):
+            return None
+        paired = whisper.slim_pairing_for_artifact(artifact, host, _llama_name(accel), note = log)
+        if paired is None:
+            return None
+        major = _llama_cpp_install()[0] if accel == "cuda" else None
+        dlls = _slim_cuda_dlls(paired[0], major) if accel == "cuda" else []
+        if dlls is None:
+            return None
+        return _install_slim(
+            target,
+            existing,
+            repo,
+            full_tag,
+            release,
+            asset,
+            paired,
+            accel,
+            requested,
+            detected,
+            dlls,
+            major,
+        )
+    except SlimSelfTestFailed as exc:
+        log(f"the slim package failed its self test ({exc}); using the full package")
+        _REFUSED_SLIM[target] = _refusal_key(tag, accel)
+        if existing:
+            _write_record(target, {**existing, "slim_refused": _REFUSED_SLIM[target]})
+    except Exception as exc:  # noqa: BLE001 - offline, in use, disk full: the full package decides what to report
+        log(f"the slim package was not installed ({exc}); using the full package")
+    return None
+
+
+def _write_record(target: Path, record: dict) -> None:
+    try:
+        (target / INSTALL_RECORD).write_text(json.dumps(record, indent = 2), encoding = "utf-8")
+    except OSError:
+        pass
+
+
+def _install_slim(
+    target: Path,
+    existing: dict,
+    repo: str,
+    full_tag: str,
+    release: dict,
+    asset: dict,
+    paired: tuple[Path, str],
+    accel: str,
+    requested: str,
+    detected: Optional[str],
+    dlls: Sequence[Path],
+    cuda_major: Optional[int],
+) -> Path:
+    if target.exists() and _tree_in_use(target):
+        raise PermissionError(f"audiocpp_server in {target} is running")
+    whisper = _whisper()
+    name, artifact = asset["name"], asset["artifact"]
+    target.parent.mkdir(parents = True, exist_ok = True)
+    staging = core.make_staging_dir(target.parent, ".audio.cpp-staging-")
+    cache = core.DownloadCache(target, core.INSTALL_STAGING_ROOT_NAME, log)
+    cache.begin(release["tag_name"])
+    try:
+        print(f"audio.cpp: downloading {name} from {repo} {release['tag_name']}", flush = True)
+        archive, digest = _fetch_asset(
+            cache, staging, name, asset["browser_download_url"], _expected_sha256(release, asset)
+        )
+        tree = staging / "tree"
+        tree.mkdir()
+        _extract(archive, tree)
+        server = _locate_server(tree)
+        if server is None:
+            raise RuntimeError(f"{name} contains no {SERVER_NAME}")
+        linked = whisper.link_ggml_runtime(paired[0], server.parent, backend = _llama_name(accel))
+        whisper.link_runtime_directories(
+            paired[0], server.parent, backend = _llama_name(accel), host = whisper.detect_host()
+        )
+        linked += [p.name for p in _link_shared_dlls(dlls, server.parent)]
+        if sys.platform != "win32":
+            server.chmod(server.stat().st_mode | 0o111)
+        try:
+            version = smoke_test_staged_server(
+                server,
+                backend = accel,
+                extra_dirs = _cuda_runtime_dirs(accel),
+                require_vulkan_device = requested == "auto" and accel == "vulkan",
+            )
+        except RuntimeError as exc:
+            raise SlimSelfTestFailed(str(exc)) from exc
+        line = re.search(r"^backends:(.*)$", version or "", re.MULTILINE)
+        found = {b.strip() for b in line.group(1).split(",")} if line else set()
+        if not {"cpu", accel} <= found:
+            raise SlimSelfTestFailed(
+                f"no {accel} backend, only {', '.join(sorted(found)) or 'none'}"
+            )
+        if accel == "hip" and not _rocm_lists_gpu(server):
+            raise SlimSelfTestFailed("ROCm finds no GPU")
+        source_commit = release.get("source_commit")
+        _fetch_model_specs(repo, source_commit, server.parent)
+        (tree / OWNERSHIP_MARKER).touch()
+        record = {
+            "schema_version": 1,
+            "component": "audio.cpp",
+            "install_kind": "slim",
+            "published_repo": repo,
+            # The full release it was built from: version checks go by it.
+            "release_tag": full_tag,
+            "slim_release_tag": release["tag_name"],
+            "llama_release_tag": paired[1],
+            "requires_ggml_tree": artifact["requires_ggml_tree"],
+            "linked_libraries": linked,
+            "source_commit": source_commit,
+            "asset": name,
+            "asset_sha256": digest,
+            "cudart_asset": None,
+            "cuda_runtime_shared": bool(dlls),
+            "cuda_major": cuda_major,
+            "cufft": False,
+            "backend": accel,
+            "accelerator": accel,
+            "accelerator_request": requested,
+            "detected_accelerator": detected,
+            "cuda_runtime_wheels_tried": _runtime_wheels_marker(requested, detected),
+            "cuda_bundle_missing": False,
+            "espeak": (server.parent / "espeak-ng-data.bin").is_file(),
+            "server_relpath": server.relative_to(tree).as_posix(),
+            "server_sha256": core.sha256_file(server),
+            "server_version": version,
+            "os": platform.system().lower(),
+            "arch": _ARCH_TOKENS.get(platform.machine().lower(), platform.machine().lower()),
+            "installed_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        }
+        _write_record(tree, record)
+        retired = _swap_in(tree, target)
+        cache.finish()
+        if retired is not None:
+            _keep_full_beside(target, retired, existing, full_tag)
+            shutil.rmtree(retired, ignore_errors = True)
+    finally:
+        shutil.rmtree(staging, ignore_errors = True)
+        cache.close()
+    _update_used_full(target, requested, full_tag)
+    installed = target / record["server_relpath"]
+    print(f"audio.cpp: installed {installed} on the ggml of llama.cpp {paired[1]}", flush = True)
+    return installed
+
+
+def _keep_full_beside(target: Path, retired: Path, existing: dict, full_tag: str) -> None:
+    """So a model only the full package runs works offline too."""
+    if existing.get("install_kind") == "slim":
+        source = retired / FULL_DIR
+        keep = existing.get("release_tag") == full_tag or (source / FULL_USED_MARKER).is_file()
+    else:
+        source, keep = retired, _intact_install(retired, existing) is not None
+    if not keep or not source.is_dir():
+        return
+    try:
+        os.replace(source, target / FULL_DIR)
+    except OSError as exc:
+        log(
+            f"the full package was not kept beside the slim one ({exc}); it is downloaded when needed"
+        )
+
+
+def _update_used_full(target: Path, requested: str, full_tag: str) -> None:
+    full = target / FULL_DIR
+    if (
+        not (full / FULL_USED_MARKER).is_file()
+        or read_install_record(full).get("release_tag") == full_tag
+    ):
+        return
+    try:
+        _install_locked(full, requested, None, False, release_tag = full_tag, package = "full")
+        (full / FULL_USED_MARKER).touch()
+    except Exception as exc:  # noqa: BLE001 - the slim install is done
+        log(f"the full package in {full} was not updated ({exc})")
+
+
+def install_full_beside(install_dir: Optional[Path] = None) -> Path:
+    target = (install_dir or default_install_dir()).resolve()
+    with core.install_lock(core.install_lock_path(target)):
+        record = read_install_record(target)
+        if record.get("install_kind") != "slim":
+            server = _intact_install(target, record)
+            if server is None:
+                raise RuntimeError(f"{target} holds no complete audio.cpp install")
+            return server
+        requested = record.get("accelerator_request")
+        args = (target / FULL_DIR, requested if requested in ACCELERATORS else "auto", None)
+        options = {"release_tag": record.get("release_tag"), "package": "full"}
+        try:
+            return _install_locked(*args, False, **options)
+        except NoVulkanDevice:
+            return _install_locked(*args, True, vulkan_state = _vulkan_host_state(), **options)
+
+
 def install(
     *,
     install_dir: Optional[Path] = None,
@@ -1469,6 +1832,7 @@ def _install_locked(
     vulkan_state: Optional[list[str]] = None,
     release_tag: Optional[str] = None,
     keep_newer: bool = False,
+    package: str = "auto",
 ) -> Path:
     _sweep_retired_trees(target)
     detected = detect_accelerator() if requested == "auto" else None
@@ -1496,7 +1860,21 @@ def _install_locked(
         server = _current_install_matches(
             target, existing, requested, detected, latest, pinned = pin is not None or withdrawn
         )
+        if existing.get("install_kind") == "slim" and _full_package_requested():
+            server = None
         if server is not None:
+            slim = package != "full" and _try_slim(
+                target,
+                existing,
+                _repo(),
+                existing.get("release_tag"),
+                _slim_accel(existing.get("accelerator"), existing, detected),
+                requested,
+                detected,
+                False,
+            )
+            if slim:
+                return slim
             print(f"audio.cpp: already matches {existing.get('asset')}", flush = True)
             return server
     token = token or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
@@ -1540,16 +1918,6 @@ def _install_locked(
     expected = _expected_sha256(release, asset)
     if (
         not force
-        and expected
-        and existing.get("asset") == chosen
-        and existing.get("asset_sha256") == expected
-        and _intact_install(target, existing) is not None
-    ):
-        print(f"audio.cpp: already matches {chosen}", flush = True)
-        _refresh_kept_record(target, existing, requested, detected, cuda_bundle_missing)
-        return _intact_install(target, existing)
-    if (
-        not force
         and pin is None
         and not withdrawn
         and existing.get("published_repo") == repo
@@ -1560,6 +1928,29 @@ def _install_locked(
     ):
         # The lookup named an older release than the one installed: never downgrade.
         print(f"audio.cpp: already matches {existing.get('asset')}", flush = True)
+        _refresh_kept_record(target, existing, requested, detected, cuda_bundle_missing)
+        return _intact_install(target, existing)
+    if package != "full":
+        slim_accel = _slim_accel(accel, existing, detected, vulkan_state)
+        slim = _try_slim(target, existing, repo, tag, slim_accel, requested, detected, force)
+        if slim:
+            return slim
+        existing = read_install_record(target)
+        on_rocm = existing.get("accelerator") == "hip" and not _full_package_requested()
+        if vulkan_state and on_rocm and not force:
+            # The slim package of a new release comes a little later: stay on the card until then.
+            server = _intact_install(target, existing)
+            if server is not None:
+                print(f"audio.cpp: already matches {existing.get('asset')}", flush = True)
+                return server
+    if (
+        not force
+        and expected
+        and existing.get("asset") == chosen
+        and existing.get("asset_sha256") == expected
+        and _intact_install(target, existing) is not None
+    ):
+        print(f"audio.cpp: already matches {chosen}", flush = True)
         _refresh_kept_record(target, existing, requested, detected, cuda_bundle_missing)
         return _intact_install(target, existing)
 
@@ -1590,7 +1981,7 @@ def _install_locked(
             f"this host has {old_glibc}. Set UNSLOTH_AUDIO_CPP_PATH to a local build instead."
         )
 
-    if target.exists() and _server_in_use(_locate_server(target)):
+    if target.exists() and _tree_in_use(target):
         raise PermissionError(f"audiocpp_server in {target} is running")
     target.parent.mkdir(parents = True, exist_ok = True)
     staging = core.make_staging_dir(target.parent, ".audio.cpp-staging-")
@@ -1684,6 +2075,7 @@ def _install_locked(
             "cuda_runtime_wheels_tried": _runtime_wheels_marker(requested, detected),
             "cuda_bundle_missing": cuda_bundle_missing,
             "vulkan_unusable": [vulkan_state] if vulkan_state else False,
+            **({"slim_refused": _REFUSED_SLIM[target]} if target in _REFUSED_SLIM else {}),
             "espeak": (server.parent / "espeak-ng-data.bin").is_file(),
             "server_relpath": server.relative_to(tree).as_posix(),
             "server_sha256": core.sha256_file(server),
@@ -1693,19 +2085,7 @@ def _install_locked(
             "installed_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         }
         (tree / INSTALL_RECORD).write_text(json.dumps(record, indent = 2), encoding = "utf-8")
-        # A running server would keep serving the old build; the caller stops it.
-        if target.exists() and _server_in_use(_locate_server(target)):
-            raise PermissionError(f"audiocpp_server in {target} is running")
-        retired = None
-        if target.exists():
-            retired = target.with_name(target.name + f".old-{os.getpid()}")
-            _retire_tree(target, retired)
-        try:
-            os.replace(tree, target)
-        except OSError:
-            if retired is not None:
-                os.replace(retired, target)
-            raise
+        retired = _swap_in(tree, target)
         cache.finish()
         if retired is not None:
             shutil.rmtree(retired, ignore_errors = True)
@@ -1739,6 +2119,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         action = "store_true",
         help = "with --published-release-tag: keep an intact install of a newer release of the repo",
     )
+    p.add_argument(
+        "--full-beside",
+        action = "store_true",
+        help = "add the full package to a slim install, for the models the slim one cannot run",
+    )
     args = p.parse_args(argv)
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     release_tag = (args.published_release_tag or "").strip() or None
@@ -1752,6 +2137,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             )
             print(f"{repo} {release.get('tag_name') if release else '-'} {chosen or '(none)'}")
             return EXIT_OK if chosen else EXIT_FAILED
+        if args.full_beside:
+            install_full_beside(install_dir)
+            return EXIT_OK
         install(
             install_dir = install_dir,
             accelerator = accelerator,

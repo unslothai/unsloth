@@ -5415,6 +5415,7 @@ PY
     fi
 fi
 
+# After llama.cpp: a slim audio.cpp runs on its ggml.
 AUDIO_CPP_DIR="$UNSLOTH_HOME/audio.cpp"
 if [ -n "${AUDIOCPP_SERVER_PATH:-}" ] || [ -n "${UNSLOTH_AUDIO_CPP_PATH:-}" ]; then
     verbose_substep "audio.cpp: using a user-configured binary/dir; skipping managed install"
