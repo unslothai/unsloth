@@ -58,11 +58,13 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",  # RTX 30, 24 GB
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_GRAPH_SMALL_CACHE_MOE",
     "LLAMA_KV_LEND_DRAFT",
     "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_PROMPT_CHAIN",  # RTX 30, 24 GB
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_EXPERTS_AT",
@@ -2821,6 +2823,66 @@ def test_launches_get_the_room_for_the_prompt_switches_on_rtx_40(
     monkeypatch.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "off")
     off = env_of(launch)
     assert limits(off) == limits(env_of(launch, old)) and not {CHAIN, EXPERTS_AT} & set(off)
+
+
+LEND = "LLAMA_KV_LEND"
+LENT_24 = {
+    LEND: "8192",
+    "LLAMA_KV_LEND_KEEP": "2",
+    "LLAMA_KV_LEND_SHRINK": "1",
+    "LLAMA_KV_LEND_SHRINK_FIRST": "1",
+    "LLAMA_KV_LEND_STEP": "8192",
+    "LLAMA_KV_LEND_REPLY_ROOM": "1024",
+    "LLAMA_SHARE_COMPUTE_BUFFERS": "0",
+}
+Q4_24 = ("Q4_K_XL", 24126, "167168", "2048", "1344", (*DFLASH_SPEC, *LOCKED))
+KEPT_LOGS = ("KV lend: a MoE cache of ", "MoE cache kept (LLAMA_KV_LEND_KEEP)")
+
+
+def test_rtx_30_24_gb_lends_its_kv_cache_with_the_prompt_chain(tmp_path, linux, monkeypatch):
+    def build(name, *reads):
+        (at := tmp_path / name).mkdir()
+        return _build(at, {"libllama.so.1.1.1": reads})
+
+    reads = (LEND, "LLAMA_KV_LEND_REPLY_ROOM", CHAIN, EXPERTS_AT, *KEPT_LOGS)
+    new = build("new", *reads)
+
+    def switches(
+        launch = Q4_24,
+        binary = new,
+        **kw,
+    ):
+        kw = {"arch": "qwen4exp", "gpu_free_mib": [launch[1]], "cuda_sm": 86, **kw}
+        kw["env"] = dict(kw.get("env", {}))
+        env = _run(binary, _qwen4(*launch), **kw)[1]
+        return {k: env[k] for k in (*LENT_24, CHAIN, EXPERTS_AT) if k in env}
+
+    # No EXPERTS_AT: this llama.cpp does not place a cache that a growth keeps.
+    both = {**LENT_24, CHAIN: "1"}
+    for free, on in ((22528, False), (22529, True), (23851, True), (24576, True), (24577, False)):
+        assert switches(_but(Q4_24, free = free)) == (both if on else {}), free
+    assert switches(cuda_sm = 89) == {CHAIN: "1", EXPERTS_AT: "1"}
+    for nothing in (
+        *(switches(cuda_sm = sm) for sm in (75, 120, None)),
+        switches(_but(Q4_24, quant = "IQ3_XXS")),
+        switches(_but(Q4_24, ubatch = "1024")),
+        switches(_but(Q4_24, ctx = "32768")),
+        switches(_but(Q4_24, more = (*MTP, *LOCKED))),
+        switches(_but(Q4_24, more = tuple(DFLASH_SPEC))),  # experts left on the drive
+        switches(backend = "rocm"),
+        switches(n_gpus = 2),
+        *(switches(binary = build(f"no{i}", *reads[:i], *reads[i + 1 :])) for i in (0, 1, 2, 4, 5)),
+    ):
+        assert nothing == {}
+    # Either half is the user's to turn off; the chain needs the lent memory here.
+    assert switches(env = {LEND: "0"}) == {LEND: "0"}
+    assert switches(env = {CHAIN: "0"}) == {**LENT_24, CHAIN: "0"}
+    monkeypatch.setenv("UNSLOTH_KV_LEND", "off")
+    assert switches() == {}
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("UNSLOTH_KV_LEND")
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
+    assert switches() == {}
 
 
 def test_a_16_gb_card_with_a_desktop_keeps_the_room_too(tmp_path, linux):

@@ -16569,6 +16569,22 @@ def _qwen4_prompts_from_ram_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> 
     )
 
 
+def _qwen4_dflash_lends_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _kv_lend_keep_launch(cmd, env)
+        and _kv_lend_q4_k_xl_launch(cmd, env)
+        and _extra_args_requests_dflash(cmd, env)
+        and _qwen4_prompts_from_ram_24gb(cmd, env)
+    )
+
+
+def _qwen4_lending_prompts_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    try:
+        return int(env.get("LLAMA_KV_LEND") or 0) > 0 and _qwen4_dflash_lends_24gb(cmd, env)
+    except ValueError:
+        return False
+
+
 def _prompts_from_ram_with_room(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     need = _prompts_from_ram(cmd, env)
     try:
@@ -17302,6 +17318,27 @@ _PIN_OPT_INS = (
         sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
         markers = (_KV_LEND_FREE_KEEP_MARKER,),
     ),
+    # RTX 30, 24 GB, DFlash: a 167K KV holds 4 GB that a short chat never reads. Alone it reads 150K prompts 1% slower,
+    # so the build must also have LLAMA_MOE_PROMPT_CHAIN.
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_dflash_lends_24gb,
+        host = _x86_64_linux,
+        value = str(_KV_LEND_KEEP_CELLS),
+        free_mib = _KV_LEND_FREE_MIB_24,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = (*_KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024")),
+        cuda_sms = frozenset({86}),
+        markers = (
+            _KV_LEND_FREE_KEEP_MARKER,
+            _KV_LEND_KEEP_MARKER,
+            b"LLAMA_KV_LEND_REPLY_ROOM",
+            b"LLAMA_MOE_PROMPT_CHAIN",
+        ),
+    ),
     # Needs a build whose growth keeps the MoE cache; older builds take the next row.
     _PinOptIn(
         "LLAMA_KV_LEND",
@@ -17403,6 +17440,17 @@ _PIN_OPT_INS = (
         host = _x86_64_linux,
         free_mib = _KV_LEND_FREE_MIB_24,
         cuda_sms = frozenset({89}),
+    ),
+    # RTX 30: with LLAMA_KV_LEND only, the pair that was measured.
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_CHAIN",
+        "UNSLOTH_MOE_PROMPT_CHAIN",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_lending_prompts_24gb,
+        host = _x86_64_linux,
+        free_mib = _KV_LEND_FREE_MIB_24,
+        cuda_sms = frozenset({86}),
     ),
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN",
