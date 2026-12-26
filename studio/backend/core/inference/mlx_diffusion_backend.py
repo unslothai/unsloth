@@ -85,7 +85,7 @@ _INT8_PREVERIFY_ROWS = 256
 
 
 class MlxCancelled(Exception):
-    """Raised in the mflux step callback to stop at the next step."""
+    """Raised at a weight slice or denoising step when Studio cancels the operation."""
 
 
 def clear_exception_locals(exc: Optional[BaseException]) -> None:
@@ -819,13 +819,24 @@ class MfluxRuntime:
     """The only code that imports mlx / mflux; tests replace it through backend.runtime_factory."""
 
     def build(
-        self, model_path: str, *, model_config: str, precision: str, te_bits: Optional[int]
+        self,
+        model_path: str,
+        *,
+        model_config: str,
+        precision: str,
+        te_bits: Optional[int],
+        cancel_event: Optional[threading.Event] = None,
     ) -> Any:
         import mlx.core as mx
         import mlx.nn as nn
         from mflux.models.common.config.model_config import ModelConfig
         from mflux.models.z_image import ZImage
 
+        def check_cancelled() -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise MlxCancelled("cancelled")
+
+        check_cancelled()
         config = getattr(ModelConfig, model_config.replace("-", "_"))()
         model = ZImage(
             model_config = config,
@@ -833,6 +844,7 @@ class MfluxRuntime:
             quantize = None,
             compute_precision = mx.float16 if precision == "float16" else None,
         )
+        check_cancelled()
         if te_bits:
             _quantize_text_encoder(nn, model.text_encoder, te_bits)
         # Materialize in slices so peak memory stays near the quantized size, not the bf16 checkpoint.
@@ -841,7 +853,9 @@ class MfluxRuntime:
         for component in (model.transformer, model.vae, model.text_encoder):
             arrays = [a for _name, a in tree_flatten(component.parameters())]
             for start in range(0, len(arrays), 32):
+                check_cancelled()
                 mx.eval(arrays[start : start + 32])
+        check_cancelled()
         mx.eval(model.parameters())
         model._unsloth_te_bits = te_bits
         try:  # mflux without this module cannot rebuild the encoder, so never release it
@@ -1782,7 +1796,10 @@ class MlxDiffusionBackend:
                 model_config = model_config,
                 precision = precision,
                 te_bits = te_bits,
+                cancel_event = _cancel_event,
             )
+            if _cancel_event.is_set():
+                return
             runtime.cache_text_encodings(model)
             timings["build_s"] = round(time.perf_counter() - t2, 3)
             t3 = time.perf_counter()
@@ -2243,7 +2260,7 @@ class MlxDiffusionBackend:
                 # Barrier: on return the cancelled generation has released the model.
                 with self._generate_lock:
                     pass
-                # A build cannot be interrupted, and callers treat this return as "memory is free".
+                # Wait for the active build slice and cleanup before reporting memory free.
                 if worker is not None and worker is not threading.current_thread():
                     worker.join()
                 with self._lock:
