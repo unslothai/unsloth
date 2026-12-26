@@ -8,9 +8,11 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import uuid
 from typing import Annotated, Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field
 
 from auth.authentication import get_current_subject
@@ -28,6 +30,8 @@ chats_router = APIRouter(dependencies = [Depends(get_current_subject)])
 _NOT_FOUND = "Character not found"
 _PERSONA_NOT_FOUND = "Persona not found"
 _TOO_LARGE = "The file is too large."
+# In the library's ETag: an update restarts Studio and may list characters differently.
+_PROCESS_ID = uuid.uuid4().hex
 
 
 Name = Annotated[str, Field(max_length = cards.MAX_SHORT_CHARS), NotBlank]
@@ -186,11 +190,12 @@ class CharacterChatCreate(BaseModel):
     reasoningLevels: Optional[list[Annotated[str, Field(max_length = 16)]]] = Field(
         default = None, max_length = 16
     )
-    # [firstMes, *alternateGreetings, *groupOnlyGreetings in a group] per character, resolved by
-    # the client (its clock and locale).
+    # Per character: first, alternate, then group-only greetings (in groups), resolved by the client.
     greetings: Optional[
         dict[Id, Annotated[list[LongText], Field(max_length = 2 * cards.MAX_GREETINGS + 1)]]
     ] = Field(default = None, max_length = db.MAX_CAST)
+    # Stores nothing: the reply carries the opening messages, scene and chat settings instead.
+    temporary: bool = False
 
 
 class SceneUpdate(BaseModel):
@@ -231,8 +236,7 @@ def _without_card(character: dict) -> dict:
 def _with_normalized_book(fields: dict) -> dict:
     # Same shape as an imported book, so the prompt builder and export never see a raw one.
     if fields.get("characterBook"):
-        # normalize_book reads extensions.position/depth before the top-level ones the editor sets;
-        # the round trip also turns NaN and Infinity, which cannot be served, into null.
+        # The export round trip lets editor position/depth win and turns NaN/Infinity into null.
         book = fields["characterBook"]
         if isinstance(book.get("entries"), list):
             book = cards.export_book(book)
@@ -290,10 +294,35 @@ def _checked_avatar(data: bytes) -> tuple[bytes, str]:
     return checked
 
 
+def _dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii = False, allow_nan = False, separators = (",", ":"))
+
+
+def _character_json(character: dict) -> bytes:
+    text = _dumps(character)
+    if '"_sa' in text:
+        # FastAPI's encoder, which the other routes use, leaves out keys that start with _sa.
+        text = _dumps(jsonable_encoder(character))
+    return text.encode("utf-8")
+
+
 @router.get("")
-def list_characters():
+def list_characters(request: Request):
     starters.seed_starters()
-    return {"characters": [_without_card(c) for c in db.list_characters()]}
+    # Read before the characters, so an edit in between only means the next check sends them again.
+    etag = f'"{_PROCESS_ID}-{db.library_version()}"'
+    # no-store keeps the characters out of the browser's disk cache; the store sends the tag itself.
+    headers = {"Cache-Control": "no-store", "ETag": etag}
+    asked = request.headers.get("if-none-match", "")
+    if etag in (tag.strip().removeprefix("W/") for tag in asked.split(",")):
+        return Response(status_code = 304, headers = headers)
+    # FastAPI would encode the whole library on the event loop, which stalled every stream.
+    body = b",".join([_character_json(_without_card(c)) for c in db.list_characters()])
+    return Response(
+        content = b'{"characters":[' + body + b"]}",
+        media_type = "application/json",
+        headers = headers,
+    )
 
 
 @router.post("", status_code = 201)
@@ -562,6 +591,7 @@ def create_character_chat(payload: CharacterChatCreate):
             settings = payload.settings.model_dump(exclude_none = True) if payload.settings else None,
             greetings = payload.greetings,
             reasoning_levels = payload.reasoningLevels,
+            temporary = payload.temporary,
         )
     except db.PersonaNotFound:
         raise HTTPException(status_code = 400, detail = _PERSONA_NOT_FOUND) from None
@@ -569,6 +599,8 @@ def create_character_chat(payload: CharacterChatCreate):
         raise HTTPException(status_code = 404, detail = _NOT_FOUND) from None
     except db.CharacterLimitReached as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from None
+    if payload.temporary:
+        return created
     return {**created, "scene": db.get_chat_scene(created["threadId"])}
 
 

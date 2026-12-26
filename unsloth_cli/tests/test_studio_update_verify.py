@@ -146,6 +146,30 @@ def test_a_deleted_file_is_reported(site):
     assert "starlette/routing.py is missing" in found[0]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "links need a right on Windows")
+def test_a_file_missing_in_a_linked_folder_is_not_damage(site, tmp_path):
+    _make_dist(site, "npp", {"nvidia/npp/lib/a.so": b"x", "nvidia/npp/lib/b.so": b"x"})
+    _make_dist(site, "own", {"nvidia/own/lib/c.so": b"x"})
+    shared = tmp_path / "notebooks"
+    (site / "nvidia/npp/lib").rename(shared)
+    (site / "nvidia/npp/lib").symlink_to(shared)
+    (shared / "b.so").unlink()
+    assert _deps().damaged_installed_files() == []
+    (site / "nvidia/own/lib/c.so").unlink()
+    assert _deps().damaged_installed_files() == ["own: nvidia/own/lib/c.so is missing"]
+    (shared / "a.so").unlink()
+    shared.rmdir()
+    assert "npp: nvidia/npp/lib/a.so is missing" in _deps().damaged_installed_files()
+
+
+def test_a_missing_static_library_is_not_damage(site):
+    _make_dist(site, "numpy", {"numpy/lib/libnpymath.a": b"x", "numpy/core.so": b"x"})
+    (site / "numpy/lib/libnpymath.a").unlink()
+    assert _deps().damaged_installed_files() == []
+    (site / "numpy/core.so").unlink()
+    assert _deps().damaged_installed_files() == ["numpy: numpy/core.so is missing"]
+
+
 def test_deletion_is_seen_whatever_Distribution_files_does(site):
     # Distribution.files differs across CPython versions for missing files, so RECORD is parsed directly.
     import importlib.metadata as md

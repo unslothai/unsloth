@@ -62,7 +62,6 @@ export async function updateMlWarmupSettings(
   return fromApi(await res.json());
 }
 
-/** Keep hardware's explicit preference intact when a dependent selection is removed. */
 export function updateWarmupSelection(
   selected: readonly MlWarmupFeature[],
   feature: MlWarmupFeature,

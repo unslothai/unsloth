@@ -272,6 +272,7 @@ def test_probe_returns_while_native_destruction_is_blocked(
     )
     monkeypatch.setattr(mxc_runtime, "wxc_path", lambda: tmp_path / "wxc-exec.exe")
     monkeypatch.setattr(mxc_policy, "build_launch_request", lambda _plan: {})
+    monkeypatch.setattr(mxc_policy, "dacl_fallback_enabled", lambda: False)
     monkeypatch.setattr(mxc_adapter, "spawn", lambda *_args, **_kwargs: proc)
     monkeypatch.setattr(mxc_probe.mxc_read_grants, "hold_before_build", lambda: (None, False))
     monkeypatch.setattr(

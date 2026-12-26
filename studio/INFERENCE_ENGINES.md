@@ -130,8 +130,8 @@ Each engine has one locked release per PyTorch build it can share, newest first:
 | vLLM on AMD | 0.34.0 | 2.13.0 (ROCm 10.0, bundled) | `vllm-linux-rocm100.txt` |
 | vLLM on AMD | 0.30.0 | 2.12.0 (ROCm 7.2) | `vllm-linux-rocm723.txt` |
 
-Unsloth installs the release built on its own PyTorch, so an install on torch 2.14.1, a new
-install (torch 2.13) and an existing default install (torch 2.11) all share. Any other PyTorch
+Unsloth installs the release built on its own PyTorch, so a new install (torch 2.14.1), an earlier
+one on torch 2.13 and an existing default install (torch 2.11) all share. Any other PyTorch
 (2.10, 2.12, 2.14.0, a CUDA 12 build) gets the release marked fallback in a complete isolated
 environment, since no locked release is built on it. Windows hosts install the fallback release
 inside WSL.
@@ -140,6 +140,10 @@ vLLM 0.35.0 declares `torch==2.14.0`; its lock overrides that to 2.14.1 (a patch
 same ABI, checked by a real install and generation on a GPU), the torch SGLang 1.0.0 requires,
 so one Unsloth torch serves both engines. The release lists `torch` under `overrides`, and the
 install check accepts the overridden pin only for that package.
+`security-floors.constraints` lists the lowest versions a lock may name (Pillow, aiohttp, Starlette and
+others with critical or high advisories). A shared engine does not reuse an older copy of Unsloth's.
+SGLang 1.0.0 declares `pillow<13` because its Rust server copies how Pillow 12 resizes. That server is off
+by default and Unsloth never starts it, so the lock overrides the cap to Pillow 13.
 vLLM 0.35.0 is built with CUDA 13.2. Its FlashAttention 2 kernels ship sm_80 code plus PTX, so a
 Hopper or Blackwell GPU compiles that PTX at run time, which needs an R595 (CUDA 13.2) or newer
 driver. With an older driver on such a GPU, Unsloth installs the fallback release (vLLM 0.30.0,
@@ -308,7 +312,7 @@ cd studio/backend/requirements/engines
 for lock in vllm-linux-cu130-torch214 vllm-linux-cu130-torch213 vllm-linux-cu130 sglang-linux-cu130-torch214 sglang-linux-cu130-torch213 sglang-linux-cu130; do
   overrides=""
   [ -f $lock.overrides ] && overrides="--overrides $lock.overrides"
-  uv pip compile $lock.in --python-version 3.13 --python-platform x86_64-manylinux_2_34 --index-url https://pypi.org/simple --refresh --generate-hashes --excludes $lock.excludes $overrides -o $lock.txt
+  uv pip compile $lock.in --python-version 3.13 --python-platform x86_64-manylinux_2_34 --index-url https://pypi.org/simple --refresh --generate-hashes --excludes $lock.excludes --constraints security-floors.constraints $overrides -o $lock.txt
   python engine_compat.py $lock
 done
 ```
@@ -317,9 +321,9 @@ The ROCm locks resolve vLLM's own index beside PyPI; their hashes pin every file
 serves it:
 
 ```sh
-uv pip compile vllm-linux-rocm723.in --python-version 3.12 --python-platform x86_64-manylinux_2_39 --extra-index-url https://wheels.vllm.ai/rocm/0.30.0/rocm723 --generate-hashes -o vllm-linux-rocm723.txt
+uv pip compile vllm-linux-rocm723.in --python-version 3.12 --python-platform x86_64-manylinux_2_39 --extra-index-url https://wheels.vllm.ai/rocm/0.30.0/rocm723 --generate-hashes --constraints security-floors.constraints -o vllm-linux-rocm723.txt
 python engine_compat.py vllm-linux-rocm723
-uv pip compile vllm-linux-rocm100.in --python-version 3.12 --python-platform x86_64-manylinux_2_35 --extra-index-url https://wheels.vllm.ai/rocm/0.34.0/rocm100 --generate-hashes -o vllm-linux-rocm100.txt
+uv pip compile vllm-linux-rocm100.in --python-version 3.12 --python-platform x86_64-manylinux_2_35 --extra-index-url https://wheels.vllm.ai/rocm/0.34.0/rocm100 --generate-hashes --constraints security-floors.constraints -o vllm-linux-rocm100.txt
 uv pip compile vllm-linux-rocm100.build.in --python-version 3.12 --python-platform x86_64-manylinux_2_35 --generate-hashes -o vllm-linux-rocm100.build.txt
 python engine_compat.py vllm-linux-rocm100
 ```
@@ -392,14 +396,14 @@ Strata limits:
   cannot assign a GPU to an engine.
 
 A server you start yourself, including Project Maya, is added under
-**Settings > Connections** as a custom server. Unsloth recognises TabbyAPI, Strata
+**Settings > Model providers** as a custom server. Unsloth recognises TabbyAPI, Strata
 and Maya from their `/health` reply, reads the served chat template from `/props`,
 and then sends their sampling and thinking fields and heals tool calls in the served
 model's own format.
 
 ### Use a connected chat model from another app
 
-1. In **Settings > Connections**, enable the model on its server or API provider.
+1. In **Settings > Model providers**, enable the model on its server or API provider.
 2. As the installation owner, select **Manage API access**. You can also open
    **API > Connected models**.
 3. Choose an Unsloth API key and turn on just the models that app needs.

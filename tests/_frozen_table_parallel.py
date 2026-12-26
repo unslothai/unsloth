@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Shared harness for the frozen lookup table checks under FSDP2 / TP / PP; `fault` injects a break per test."""
-
 import contextlib
 import importlib.machinery
 import importlib.util
@@ -70,7 +68,7 @@ CONFIG = dict(
 
 
 def load_module(name):
-    """unsloth/models/<name>.py (or unsloth/<name>.py) without importing the unsloth package (it needs a GPU)."""
+    """Loads without importing unsloth, which needs a GPU."""
     full = f"unsloth.models.{name}"
     if full in sys.modules:
         return sys.modules[full]
@@ -109,7 +107,6 @@ def make_checkpoint(
     big = False,
     table = True,
 ):
-    """Save a tiny Qwen4Exp in bf16, the table as row shards over several files. big: a ~128 MiB table."""
     from transformers import Qwen4ExpForCausalLM, Qwen4ExpTextConfig
 
     cfg = dict(CONFIG)
@@ -129,6 +126,75 @@ def make_checkpoint(
     return path
 
 
+def _fused_4bit_experts():
+    """Unsloth loaders' patches: a fused expert stack is one 4-bit tensor."""
+    from unsloth_zoo.temporary_patches import moe_utils_bnb4bit
+    for patch in moe_utils_bnb4bit.TEMPORARY_PATCHES:
+        patch()
+
+
+def make_bnb4_fp8_checkpoint(path):
+    from safetensors.torch import save_file
+    from transformers import BitsAndBytesConfig, Qwen4ExpForCausalLM
+
+    config = BitsAndBytesConfig(
+        load_in_4bit = True,
+        bnb_4bit_quant_type = "nf4",
+        bnb_4bit_use_double_quant = True,
+        bnb_4bit_compute_dtype = torch.bfloat16,
+        # Only the expert stacks are 4-bit, as in the released model.
+        llm_int8_skip_modules = (
+            "lm_head embed_tokens q_proj k_proj v_proj o_proj index_qk_proj in_proj_qkv in_proj_z in_proj_a in_proj_b "
+            "out_proj shared_expert shared_expert_gate mlp.gate router key_proj value_proj input_mix_weight_down "
+            "input_mix_weight_up block_inject_weight"
+        ).split(),
+    )
+    _fused_4bit_experts()
+    os.environ["UNSLOTH_FROZEN_TABLE"] = (
+        "gpu"  # an earlier load in this process may have left "disk"
+    )
+    model = Qwen4ExpForCausalLM.from_pretrained(
+        make_checkpoint(path + "_16bit"),
+        dtype = torch.bfloat16,
+        device_map = {"": "cpu"},
+        quantization_config = config,
+    )
+    # transformers cannot save fused 4-bit experts; this is the released files' layout.
+    tensors, scale = {}, None
+    for name, value in model.state_dict().items():
+        param = model.get_parameter(name) if name in packed_names(model) else None
+        if param is not None:
+            tensors[name] = param.data
+            for stat, t in param.quant_state.as_dict(packed = True).items():
+                tensors[f"{name}.{stat}"] = t
+        elif name.endswith(".ngram_embedding.weight"):
+            base = name[: -len(".weight")]
+            scale = (value.float().abs().max() * 1.01 / 448.0).to(torch.bfloat16)
+            rows = (value.float() / scale.float()).to(torch.float8_e4m3fn)
+            for k, part in enumerate(rows.chunk(CONFIG["split_ngram_parts"])):
+                tensors[f"{base}.shard_{k}.weight"] = part
+            tensors[f"{base}.weight_scale"] = scale
+        else:
+            tensors[name] = value
+    assert scale is not None and any(".experts." in k and k.endswith("__nf4") for k in tensors)
+    os.makedirs(path)
+    names = sorted(tensors)
+    weight_map = {}
+    for k in range(3):
+        file = f"model-{k + 1:05d}-of-00003.safetensors"
+        part = {n: tensors[n].contiguous().clone() for n in names[k::3]}
+        save_file(part, os.path.join(path, file), metadata = {"format": "pt"})
+        weight_map.update(dict.fromkeys(part, file))
+    with open(os.path.join(path, "model.safetensors.index.json"), "w") as f:
+        json.dump({"metadata": {}, "weight_map": weight_map}, f)
+    model.config.save_pretrained(path)
+    return path
+
+
+def packed_names(model):
+    return {n for n, p in model.named_parameters() if type(p).__name__ == "Params4bit"}
+
+
 def _headers(path):
     out = {}
     for f in sorted(os.listdir(path)):
@@ -144,7 +210,6 @@ def _headers(path):
 
 
 def table_files(path):
-    """{shard key: file} of the n-gram table."""
     return {
         k: f
         for k, f in _headers(path).items()
@@ -153,7 +218,6 @@ def table_files(path):
 
 
 def reference_table(path):
-    """The whole table read straight from the files (row shards in order)."""
     from safetensors import safe_open
 
     files = table_files(path)
@@ -164,12 +228,15 @@ def reference_table(path):
     for k in keys:
         with safe_open(files[k], framework = "pt") as f:
             parts.append(f.get_tensor(k))
+    scales = [k for k in _headers(path) if k.endswith(".ngram_embedding.weight_scale")]
+    if scales:  # fp8 rows and one scale
+        with safe_open(_headers(path)[scales[0]], framework = "pt") as f:
+            scale = f.get_tensor(scales[0])
+        parts = [p.float() * scale.float() for p in parts]
     return torch.cat(parts)
 
 
 class _ReadRecorder:
-    """Wraps transformers' safe_open: records every checkpoint key whose tensor is materialized."""
-
     def __init__(self):
         self.read = []
 
@@ -221,7 +288,6 @@ class _ReadRecorder:
 
 
 def load(path, mode):
-    """The checkpoint with UNSLOTH_FROZEN_TABLE = mode, LoRA on Unsloth's default targets (QSA indexer out)."""
     os.environ["UNSLOTH_FROZEN_TABLE"] = mode
     os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
     if not torch.cuda.is_available():
@@ -235,6 +301,8 @@ def load(path, mode):
     patch_qwen4_exp()
     recorder = _ReadRecorder().install()
     cfg = AutoConfig.from_pretrained(path)
+    if getattr(cfg, "quantization_config", None):
+        _fused_4bit_experts()
     cfg._attn_implementation = "eager"
     try:
         model = Qwen4ExpForCausalLM.from_pretrained(path, config = cfg, dtype = torch.float32)
@@ -264,13 +332,13 @@ def _is_dtensor(t):
     return isinstance(t, DTensor)
 
 
-# /proc is Linux only: elsewhere RssAnon / fd checks read None and are skipped.
+# /proc is Linux only; elsewhere RssAnon / fd checks are skipped.
 _PROC = os.path.isfile("/proc/self/status")
 
 
 @contextlib.contextmanager
 def cpu_forwards():
-    """Force torch paths: FLA / causal-conv1d and the MoE backend are picked per process, not device; Triton rejects CPU."""
+    """Backends are picked per process, not device, and Triton rejects CPU."""
     undo = []
     try:
         import transformers.models.qwen4_exp.modeling_qwen4_exp as module
@@ -354,7 +422,6 @@ def _capture(model, sink):
 
 
 def _reference_ids(path, mode, chunks):
-    """The table ids one process computes for each chunk of tokens (same checkpoint, same mode)."""
     out = []
     with cpu_forwards():
         model, _ = load(path, mode)
@@ -413,7 +480,7 @@ def worker_case(
         return rec
     if no_bitsandbytes:  # from here on bitsandbytes cannot be imported (an install without it)
         sys.modules["bitsandbytes.nn"] = None
-    if second_adapter:  # a named adapter: PEFT saves it in <directory>/second
+    if second_adapter:
         from peft import LoraConfig
         model.add_adapter("second", LoraConfig(r = 2, target_modules = ["o_proj"]))
     files = set(table_files(path).values())
@@ -421,7 +488,7 @@ def worker_case(
     rec["table_keys_materialized"] = sorted(set(materialized) & table_keys)
     zoo_store = importlib.import_module("unsloth_zoo.frozen_table_store")
     if fault == "memo":
-        # Broken memo: any lookup of the same shape on the same step reuses the previous rows.
+
         def _bad_lookup(
             self,
             ids_,
@@ -441,7 +508,7 @@ def worker_case(
             lambda self, i, dtype = None, **kw: orig_gather(self, i, dtype, **kw) + 1
         )
     if gc:
-        # GradientCheckpointingLayer checkpoints in training mode only (every dropout here is 0).
+        # Checkpointing needs training mode; every dropout here is 0.
         model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
         model.train()
     if mode == "fsdp2":
@@ -470,7 +537,7 @@ def worker_case(
         )
     else:
         ppn = load_module("pp_native")
-        # leak_table: a reference kept to the table module, so a stage without its layer would still hold it.
+        # A kept table reference makes a stage without its layer still hold it.
         rec_leak = table_modules(model) if fault == "leak_table" else None
         pp = ppn.apply_pipeline_parallel(
             model,
@@ -521,9 +588,7 @@ def worker_case(
     rec["fds_after"] = _open_fds(files)
     rec["calls"] = calls
     rec["chunks"] = mine
-    # DCP state dicts (Trainer checkpoints under FSDP2 / TP: accelerate's get_state_dict, Unsloth's adapter gather)
-    # through Unsloth's wrappers: no table key, so DCP never writes or loads it, and no AttributeError on the
-    # table's checkpoint names. The unwrapped torch call shows what the wrappers prevent.
+    # DCP must never write or load a table key; the unwrapped torch call shows why wrappers matter.
     import torch.distributed.checkpoint.state_dict as dsd
 
     fsave = load_module("fsdp2_save")
@@ -630,12 +695,9 @@ def run(world, **kwargs):
 
 
 def violations(results, mode, table_mode, path):
-    """Every broken property, as strings (empty = all hold)."""
     out = []
     table = reference_table(path)
     if table_mode in ("disk", "ram"):
-        # The adapter leaves the table out: rank 0 writes frozen_tables.json next to it, naming exactly the
-        # checkpoint's table tensors (every stage's under pipeline parallelism).
         record = results[0].get("provenance")
         if not record:
             out.append("rank 0: no frozen_tables.json next to the adapter")
@@ -695,15 +757,13 @@ def check_ids(
     mode,
     n_mb = 2,
 ):
-    """Each rank's lookup ids equal those one process computes for the same tokens (per micro-batch for PP)."""
     out = []
     for res in results:
         if mode == "pp" and not res.get("owns_table", True):
             continue
         ref = _reference_ids(path, table_mode, res["chunks"])
         got = [ids for _, ids, _ in res["calls"]]
-        # Every forward lookup (and a checkpoint recompute) must be one of the reference lookups of its chunk, in
-        # order of the chunks for the first appearance of each.
+        # Each lookup, recomputes included, must match a reference chunk.
         flat = [x for per in ref for x in per]
         for ids in got:
             if not any(torch.equal(ids, x) for x in flat):
@@ -731,7 +791,7 @@ def big_checkpoints(tmp_path_factory):
 
 
 def memory_violations(with_table, without_table, table_mode, path):
-    """Per-rank anonymous RSS growth with the table minus without it (ram / disk tables stay page cache)."""
+    """Anonymous RSS only: ram / disk tables stay page cache."""
     table_bytes = reference_table(path).numel() * 2  # bf16 on disk
     out, rows = [], []
     for a, b in zip(with_table, without_table):

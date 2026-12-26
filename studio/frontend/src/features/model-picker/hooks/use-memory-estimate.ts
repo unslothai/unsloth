@@ -16,7 +16,7 @@ import {
 } from "../model-config/estimate-context";
 
 const ESTIMATE_DEBOUNCE_MS = 250;
-// The backend accepts samples up to 10 s old. Leave time for the debounced estimate to read them.
+// Keep samples well under the backend's 10 s age limit.
 const SPLIT_PROBE_INTERVAL_MS = 5000;
 const SPLIT_PROBE_MAX_AGE_MS = 3000;
 
@@ -34,7 +34,6 @@ function refreshSplitProbe() {
 
 const ESTIMATE_CACHE_LIMIT = 32;
 
-// Survives remounts (the Model dropdown remounts the page), so reopening paints the last numbers at once.
 const estimateCache = new Map<string, MemoryEstimate>();
 
 export function cachedMemoryEstimate(key: string | null): MemoryEstimate | null {
@@ -51,7 +50,6 @@ export function rememberMemoryEstimate(key: string, estimate: MemoryEstimate): v
 
 export interface MemoryEstimateState {
   estimate: MemoryEstimate | null;
-  /** First fetch only; re-prices set `stale` and keep old numbers so the row never blinks. */
   loading: boolean;
   stale: boolean;
 }
@@ -86,7 +84,7 @@ function splitInventory(
   };
 }
 
-/** Settings the backend ignores stay out, or the row re-fetches for nothing. */
+/** Settings the backend ignores stay out of the key. */
 export function estimateKey(
   request: MemoryEstimateRequest | null,
   inventory: ReturnType<typeof splitInventory> = null,
@@ -127,7 +125,6 @@ export function estimateKey(
   ]);
 }
 
-/** In-flight requests abort when settings move, so a slow answer cannot overwrite a newer one. */
 export function useMemoryEstimate(
   request: MemoryEstimateRequest | null,
   {
@@ -139,7 +136,7 @@ export function useMemoryEstimate(
   const refreshSplitMemory = inventory?.usesFreeMemory === true;
   const settings = estimateKey(request, inventory);
   const key = refreshMemory && settings !== null ? `probe:${settings}` : settings;
-  // Computed during render: the clearing effect runs after paint and would flash the old model's numbers.
+  // Computed in render: the clearing effect runs after paint and would flash old numbers.
   const currentIdentity =
     request == null
       ? null
@@ -162,10 +159,9 @@ export function useMemoryEstimate(
       estimateKey: null,
     };
   });
-  // Ref so the effect depends on the key alone; `request` is a fresh object every render.
+  // `request` is fresh every render, so the effect depends on the key alone.
   const latestRequest = useRef(request);
   latestRequest.current = request;
-  // A model switch, including a quant switch on the same path, must clear the numbers.
   const shownModel = useRef<string | null>(state.estimate ? currentIdentity : null);
   const firstDispatch = useRef<string | null>(null);
 
@@ -193,7 +189,7 @@ export function useMemoryEstimate(
           : { ...current, loading: current.estimate == null, stale: true, identity },
     );
     const controller = new AbortController();
-    // Only a model's first request skips the debounce; edits made while it runs still settle first.
+    // Edits made while a model's first request runs must still debounce.
     const immediate = modelChanged && !cached && firstDispatch.current !== identity;
     if (immediate) firstDispatch.current = identity;
     const timer = setTimeout(async () => {

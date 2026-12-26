@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""pack_multimodal_documents row layout (CPU only)."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -93,7 +91,7 @@ def test_unsupported_models_are_refused():
 
 
 class _FakeQwenVL(torch.nn.Module):
-    """get_rope_index stand-in: image tokens (id 9) get position 100 + their index on the mRoPE planes."""
+    """get_rope_index stand-in: image id 9 gets position 100 + token index."""
 
     def __init__(self, model_type = "qwen2_5_vl"):
         super().__init__()

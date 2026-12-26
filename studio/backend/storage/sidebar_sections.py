@@ -162,8 +162,6 @@ def _edited_order(
                     if move["id"] not in prefix or move["targetId"] not in prefix
                 ]
                 if len(candidates) < len(moves):
-                    # The submitted prefix already includes its moves. Keep them only if
-                    # they are needed to place an unranked row among the old ranks.
                     local = _merge_order(unranked + [row for row in base if row in visible], layout)
                     if _replay_placements(local, candidates) == layout:
                         moves = candidates
@@ -261,8 +259,7 @@ def _merge(
             sort = layout["sections"].get(key, {}).get("sort")
             switched_to_manual = previous_sort == "updated" and sort == "manual"
             if importing and key in row_order:
-                # Only newly imported rows receive a rank from this browser. Existing rows
-                # may since have been dragged, unranked, unfiled, or filed elsewhere.
+                # Only newly imported rows get this browser's rank; existing rows may have moved since.
                 eligible = set(saved) | assigned_rows.get(key, set())
                 ids = [row for row in ids if row in eligible]
             if not importing:

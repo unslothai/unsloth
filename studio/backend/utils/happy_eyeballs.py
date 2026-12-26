@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""RFC 8305 for sync connects, since create_connection waits a full timeout per black-holed address;
-spawned children must re-activate, like utils.native_tls"""
+"""Spawned children must re-activate this connector."""
 
 from __future__ import annotations
 
@@ -42,7 +41,6 @@ def attempt_delay() -> float:
 
 
 def _interleave(infos: list) -> list:
-    """Round-robin across families, resolver order kept within each."""
     by_family: dict = {}
     for info in infos:
         by_family.setdefault(info[0], []).append(info)
@@ -56,7 +54,6 @@ def _interleave(infos: list) -> list:
 
 
 def _walk(infos, timeout, source_address, all_errors):
-    """The stdlib's sequential loop over already-resolved addresses: no second lookup."""
     if not infos:
         raise OSError("getaddrinfo returns an empty list")
     exceptions = []
@@ -88,7 +85,6 @@ def happy_eyeballs_connection(
     *,
     all_errors = False,
 ):
-    """Drop-in ``socket.create_connection``: attempts overlap, each with the whole ``timeout``."""
     host, port = address
     if timeout is socket._GLOBAL_DEFAULT_TIMEOUT:
         resolved_timeout = socket.getdefaulttimeout()
@@ -199,7 +195,6 @@ def happy_eyeballs_connection(
 
 
 def activate_happy_eyeballs() -> bool:
-    """Idempotently install the connector process-wide; True when active."""
     global _activated
     if _activated:
         return True

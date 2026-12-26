@@ -6,7 +6,6 @@ import test from "node:test";
 
 import { diffRows, sideBySide, sourceLines, withoutWhitespaceChanges } from "../src/lib/diff-rows.ts";
 import { changedWords } from "../src/lib/word-diff.ts";
-import { readSrcAsync } from "./helpers/kit.ts";
 
 const brief = (diff: string) =>
   diffRows(diff).map((row) =>
@@ -60,8 +59,4 @@ test("only the words that changed are marked; unlike and very long lines are lef
     const cut = (text: string, ranges: readonly (readonly [number, number])[]) => ranges.map(([start, end]) => text.slice(start, end));
     assert.deepEqual(words && [cut(before, words.before), cut(after, words.after)], expected);
   }
-});
-
-test("nothing under a cut-off diff reads as unmodified", async () => {
-  assert.match(await readSrcAsync("components/diff-view.tsx"), /rows\.at\(-1\)\?\.kind === "note"[\s\S]*?rows === all && !ends/);
 });

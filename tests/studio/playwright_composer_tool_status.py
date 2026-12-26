@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Exercise the built Studio composer with deterministic chat and tool events.
-
-Run npm run build in studio/frontend, then run this script with Python Playwright.
-PW_BROWSER selects chromium, firefox, or webkit. PW_CHANNEL can select Chrome.
-"""
+"""Needs npm run build; PW_BROWSER and PW_CHANNEL pick the browser."""
 
 from __future__ import annotations
 
@@ -32,7 +28,8 @@ HISTORY = "\n\n".join(
 
 
 class ToolRun:
-    def __init__(self):
+    def __init__(self, body = None):
+        self.body = body or {}
         self.frames = Queue()
 
     def send(self, *frames):
@@ -73,6 +70,7 @@ class FixtureServer(ThreadingHTTPServer):
         self.cancellations = Queue()
         self.threads = {}
         self.open_runs = []
+        self.sandbox_checked = threading.Event()
         super().__init__(("127.0.0.1", 0), functools.partial(Handler, directory = FRONTEND / "dist"))
 
 
@@ -145,10 +143,21 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/v1/chat/completions":
             if not body.get("stream"):
                 return self.json_response({"choices": [{"message": {"content": "Status fixture"}}]})
-            run = ToolRun()
+            run = ToolRun(body)
             self.server.open_runs.append(run)
             self.server.runs.put(run)
             return self.stream(run)
+        if path == "/api/sandbox/capability":
+            self.server.sandbox_checked.wait(60)
+            return self.json_response(
+                {
+                    "platform": "win32",
+                    "python_os_isolated": True,
+                    "terminal_os_isolated": True,
+                    "backend": "mxc-processcontainer",
+                    "reason": "",
+                }
+            )
         if path == "/api/inference/tool-confirm":
             self.server.approvals.put(body)
             return self.json_response({"resolved": True})
@@ -274,6 +283,32 @@ def show(
     expect(page.locator(".aui-thread-viewport[data-tool-status-overlay]")).to_have_count(1)
     if glyph:
         expect(row.locator(glyph)).to_have_count(1)
+
+
+def sandbox_check(page, server):
+    checking = "Checking the sandbox on this computer…"
+    run = start(page, server, "Is the sandbox ready?")
+    assert "terminal" in (run.body.get("enabled_tools") or []), run.body
+    expect(status_row(page).get_by_text(checking, exact = True)).to_be_visible()
+    show(page, run, "Running Python: print(42)", "Running Python")
+    server.sandbox_checked.set()
+    page.wait_for_timeout(350)
+    expect(status_row(page).get_by_text("Running Python", exact = True)).to_be_visible()
+    run.finish("The first check is over.")
+    expect(page.get_by_text("The first check is over.", exact = True)).to_be_visible()
+    inactive(page)
+
+    server.sandbox_checked.clear()
+    page.reload(wait_until = "domcontentloaded")
+    expect(composer(page)).to_be_editable(timeout = 15_000)
+    run = start(page, server, "Is it ready after a restart?")
+    expect(status_row(page).get_by_text(checking, exact = True)).to_be_visible()
+    server.sandbox_checked.set()
+    inactive(page)
+    run.finish("It is ready.")
+    expect(page.get_by_text("It is ready.", exact = True)).to_be_visible()
+    inactive(page)
+    print("PASS a slow sandbox check is named, and never over a tool's own status", flush = True)
 
 
 def layout_and_labels(page, server):
@@ -562,11 +597,14 @@ def main():
                 page = context.new_page()
                 page.set_default_timeout(7000)
                 open_chat(page, server)
+                sandbox_check(page, server)
+                page.get_by_role("button", name = "New chat", exact = True).first.click()
                 layout_and_labels(page, server)
                 draft_and_queue(page, server)
                 approval_and_stop(page, server)
                 chat_switch(page, server)
         finally:
+            server.sandbox_checked.set()
             for run in server.open_runs:
                 run.frames.put(None)
             server.shutdown()

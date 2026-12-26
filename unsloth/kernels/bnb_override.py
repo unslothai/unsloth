@@ -3,7 +3,8 @@
 
 """Replaces bitsandbytes NF4 Linear4bit.forward with Unsloth's Triton dequant + F.linear and
 fast_gemv; from bnb 0.50 fused 4-bit GEMM shapes stay with bnb. On before 0.50, and from 0.50
-only on sm100/sm120; UNSLOTH_BNB_NF4_LINEAR=1/0 forces it, UNSLOTH_BNB_TRITON=0 disables it."""
+only on sm100/sm120, while the LoRA add (_nf4_lora_add) is on for every sm75+ card.
+UNSLOTH_BNB_NF4_LINEAR=1/0 forces it, UNSLOTH_BNB_TRITON=0 disables it."""
 
 import os
 
@@ -67,16 +68,37 @@ class _NF4Linear(torch.autograd.Function):
         return torch.matmul(dY, W.to(dY.dtype)), None, None, None
 
 
-def _traced_linear(x, weight, quant_state, bias):
+class _NF4LinearAdd(torch.autograd.Function):
+    """delta + x @ W.T for x [M, K], rounded once and written into delta: a LoRA term nothing else reads."""
+
+    @staticmethod
+    def forward(ctx, delta, x, weight, quant_state):
+        ctx.unsloth_nf4 = (weight, quant_state)
+        ctx.mark_dirty(delta)
+        return delta.addmm_(x, _U.fast_dequantize(weight, quant_state, dtype = x.dtype).t())
+
+    @staticmethod
+    def backward(ctx, dY):
+        dX = None
+        if ctx.needs_input_grad[1]:
+            weight, quant_state = ctx.unsloth_nf4
+            W = _U.fast_dequantize(weight, quant_state, dtype = dY.dtype)
+            dX = torch.matmul(dY, W.to(dY.dtype))
+        return dY, dX, None, None
+
+
+def _traced_weight(weight, quant_state, dtype):
     """Checkpoint only dequantize: F.linear would redo matmul; avoids AOTAutogradCache bypass."""
-    dtype = x.dtype
 
     def dequantize(weight):
         return _U.fast_dequantize(weight, quant_state, dtype = dtype)
 
     # Looked up at call time: Unsloth's gradient checkpointing replaces this object.
-    W = torch.utils.checkpoint.checkpoint(dequantize, weight, use_reentrant = False)
-    return F.linear(x, W, bias)
+    return torch.utils.checkpoint.checkpoint(dequantize, weight, use_reentrant = False)
+
+
+def _traced_linear(x, weight, quant_state, bias):
+    return F.linear(x, _traced_weight(weight, quant_state, x.dtype), bias)
 
 
 def _linear(x, weight, quant_state, bias):
@@ -279,6 +301,43 @@ def _forward(self, x):
 _forward_opaque = torch._dynamo.disable(_forward)
 
 
+# Fewer rows stay with bitsandbytes' faster fused GEMM, which rounds before the LoRA term is added. From here on a
+# training step takes as long without it (RTX 3090, RTX 5060 Ti).
+_LORA_ADD_MIN_ROWS = 128
+
+
+def _nf4_lora_add(self, x):
+    """For x [M, K]: a function of delta [M, N] that returns delta + this layer's output without its bias, rounded
+    once; None when it cannot. unsloth_zoo's PEFT forward (lora_first_forward) passes the LoRA term as delta."""
+    weight = self.weight
+    quant_state = getattr(weight, "quant_state", None)
+    compiling = torch.compiler.is_compiling()
+    if (
+        not self.compute_type_is_set
+        or weight.device != x.device
+        or (compiling and not (_TRACE and _CACHEABLE))
+        or not _eligible(self, x, weight, quant_state)
+        or quant_state.dtype is not x.dtype
+        or (
+            _BNB_FUSED
+            and not compiling  # compiled blocks never run it (_block_compile.py), and a limit would be one more guard
+            and x.shape[0] < _LORA_ADD_MIN_ROWS
+            and _bnb_fused_takes(self, x, quant_state)
+        )
+        or (compiling and x.dtype is torch.bfloat16 and not _TRACE_BF16)
+    ):
+        return None
+
+    def add(delta):
+        if compiling:
+            return torch.addmm(delta, x, _traced_weight(weight, quant_state, x.dtype).t())
+        if torch.is_grad_enabled() and (x.requires_grad or delta.requires_grad):
+            return _apply(_NF4LinearAdd, delta, x, weight, quant_state)
+        return delta.addmm_(x, _U.fast_dequantize(weight, quant_state, dtype = x.dtype).t())
+
+    return add
+
+
 def _nf4_forward(self, x: torch.Tensor):
     if _BNB_FUSED and not torch.compiler.is_compiling():
         picks = self.__dict__.get(_PICKS)
@@ -295,24 +354,39 @@ def _nf4_forward(self, x: torch.Tensor):
 _nf4_forward._unsloth_nf4_override = True
 
 
+def _lora_add_wanted():
+    """Also on cards where bitsandbytes keeps its own forward."""
+    if _LINEAR == "0" or _ROCM:
+        return False
+    n = torch.cuda.device_count()
+    return n > 0 and all(torch.cuda.get_device_capability(i) >= (7, 5) for i in range(n))
+
+
 def install_bnb_nf4_override():
     """Route NF4 Linear4bit forwards to Unsloth kernels; idempotent, rest keep prior forward."""
+    global _BNB_OPS, _BNB_FUSED, _BNB_PICK, _BNB_FUSED_MAX_ROWS
     if not _ENABLED:
         return False
     try:
         import bitsandbytes as bnb
+
         Linear4bit = bnb.nn.Linear4bit
-        if not _U._USE_NF4_KERNELS or not _wanted():
+        if not _U._USE_NF4_KERNELS:
             return False
+        wanted = _wanted()
+        lora_add = wanted or _lora_add_wanted()
     except Exception:
         return False
     current = Linear4bit.forward
     if getattr(current, _MARK, False):
         return True
-    global _BNB_OPS, _BNB_FUSED, _BNB_PICK, _BNB_FUSED_MAX_ROWS
-    _BNB_OPS = _bnb_ops_traceable()
-    _BNB_FUSED = _bnb_has_fused_gemm()
-    _BNB_PICK, _BNB_FUSED_MAX_ROWS = _bnb_fused_heuristic() if _BNB_FUSED else (None, 1536)
+    if lora_add:
+        _BNB_OPS = _bnb_ops_traceable()
+        _BNB_FUSED = _bnb_has_fused_gemm()
+        _BNB_PICK, _BNB_FUSED_MAX_ROWS = _bnb_fused_heuristic() if _BNB_FUSED else (None, 1536)
+        Linear4bit._unsloth_lora_add = _nf4_lora_add
+    if not wanted:
+        return False
     _FALLBACK["forward"] = current
     Linear4bit.forward = _nf4_forward
     if _U._SHIM_ROWS:
@@ -327,3 +401,5 @@ def uninstall_bnb_nf4_override():
         return
     if getattr(bnb.nn.Linear4bit.forward, _MARK, False) and "forward" in _FALLBACK:
         bnb.nn.Linear4bit.forward = _FALLBACK["forward"]
+    if "_unsloth_lora_add" in bnb.nn.Linear4bit.__dict__:
+        del bnb.nn.Linear4bit._unsloth_lora_add

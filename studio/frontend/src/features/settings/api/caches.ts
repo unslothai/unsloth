@@ -163,13 +163,15 @@ export function purgeOutcomeFromApi(
   };
 }
 
+export type CacheReadOptions = { refresh?: boolean; group?: CacheGroup };
+
 export async function loadCacheInventory(
-  options: { refresh?: boolean } = {},
+  options: CacheReadOptions = {},
 ): Promise<CacheInventory> {
-  // refresh re-walks instead of reusing a recent size; UI sessions only.
+  const group = options.group ? `&group=${options.group}` : "";
   const response = await authFetch(
     options.refresh
-      ? "/api/settings/caches?refresh=true"
+      ? `/api/settings/caches?refresh=true${group}`
       : "/api/settings/caches",
   );
   if (!response.ok) {
@@ -187,7 +189,6 @@ export type CacheBreakdownEntry = {
   repoId?: string;
   repoType?: "model";
   cachePath?: string;
-  /** NPU model folders: FastFlowLM's family:size, which the NPU catalog maps to a lemond id. */
   checkpoint?: string;
   deleteAllowed?: boolean;
 };

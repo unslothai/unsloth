@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,12 @@ from core.inference.tool_loop_controller import ToolLoopController
 from core.inference.tools import ASK_USER_TOOL, ask_user_options
 
 QUESTION = {"question": "Which framework?", "options": ["React", "Vue", "Svelte"]}
+LONG_OPTIONS = [
+    "Optimistic sync: "
+    + "changes save locally first and upload once a connection is back, " * 3
+    + end
+    for end in ("last write wins.", "conflicts are merged by hand.")
+]
 
 
 def _ask_result(name, arguments, **_kwargs):
@@ -50,9 +57,41 @@ def test_options_are_normalized(raw, expected):
     assert ask_user_options(raw) == expected
 
 
+def test_long_options_are_shown_whole():
+    assert all(120 < len(option) <= 400 for option in LONG_OPTIONS)
+    result = tools_mod._ask_user_result({"question": "Which sync?", "options": LONG_OPTIONS})
+    assert result.startswith("Asked the user:")
+    assert "; ".join(LONG_OPTIONS) in result
+
+
+def test_options_over_the_limit_are_refused_not_cut():
+    from core.inference.tool_loop_controller import is_tool_error
+
+    shown = tools_mod._ask_user_result({"question": "Pick?", "options": ["a" * 400, "B"]})
+    assert "a" * 400 in shown
+    refused = tools_mod._ask_user_result({"question": "Pick?", "options": ["a" * 401, "B"]})
+    assert is_tool_error(refused)
+    assert "400" in refused
+
+
+@pytest.mark.parametrize("gap", ["\n", "\r\n", "\n\n"])
+def test_a_short_question_may_follow_a_line_of_context(gap):
+    question = f"Staging is broken.{gap}Where should I deploy?\n"
+    result = tools_mod._ask_user_result({"question": question, "options": ["Staging", "Nowhere"]})
+    assert result.startswith("Asked the user: Staging is broken. Where should I deploy?")
+
+
+def test_a_question_padded_with_blank_lines_is_checked_quickly():
+    question = "Staging is broken." + "\n" * 40_000 + "Where should I deploy?"
+    started = time.perf_counter()
+    result = tools_mod._ask_user_result({"question": question, "options": ["Staging", "Nowhere"]})
+    assert time.perf_counter() - started < 5
+    assert result.startswith("Asked the user: Staging is broken. Where should I deploy?")
+
+
 def test_lone_surrogates_never_reach_the_stored_result():
-    options = ask_user_options(["a" * 119 + "\U0001f600tail", "half \ud83d emoji"])
-    assert options == ["a" * 119 + "\U0001f600", "half \ufffd emoji"]
+    options = ask_user_options(["whole \U0001f600 emoji", "half \ud83d emoji"])
+    assert options == ["whole \U0001f600 emoji", "half \ufffd emoji"]
     result = tools_mod._ask_user_result({"question": "Pick \udc00?", "options": options})
     assert result.startswith("Asked the user: Pick \ufffd?")
     result.encode("utf-8")
@@ -242,6 +281,30 @@ def test_the_gguf_loop_still_continues_after_a_bad_question(monkeypatch):
     )
 
 
+def test_the_gguf_loop_lets_the_model_shorten_options_that_are_too_long(monkeypatch):
+    import test_llama_cpp_tool_loop as harness
+
+    too_long = {"question": "Which sync?", "options": ["a" * 401, "b" * 401]}
+    retry = {"question": "Which sync?", "options": LONG_OPTIONS}
+    backend, payloads = harness._backend_and_payloads(
+        monkeypatch,
+        [
+            harness._structured_tool_call("ask_user", too_long, "c1"),
+            harness._structured_tool_call("ask_user", retry, "c2"),
+        ],
+    )
+    monkeypatch.setattr("core.inference.tools.execute_tool", _ask_result)
+
+    events = harness._run_tool_loop(
+        backend, [{"role": "user", "content": "hi"}], [ASK_USER_TOOL], max_tool_iterations = 5
+    )
+
+    assert len(payloads) == 2
+    refused, shown = [e["result"] for e in events if e.get("type") == "tool_end"]
+    assert refused.startswith("Error:")
+    assert "; ".join(LONG_OPTIONS) in shown
+
+
 def test_the_safetensors_loop_ends_the_turn_after_asking():
     from core.inference.safetensors_agentic import run_safetensors_tool_loop
 
@@ -400,7 +463,15 @@ def test_only_shown_unanswered_questions_count_toward_the_streak():
 
 
 @pytest.mark.parametrize(
-    "question", ["1. Capital of France?\n2. Capital of Japan?", "Why " + "really " * 40 + "?"]
+    "question",
+    [
+        "1. Capital of France?\n2. Capital of Japan?",
+        "Capital of France?\n\nCapital of Japan?",
+        "**Which language?**\n**Which framework?**",
+        "Which language? (pick one)\nWhich framework?",
+        "Which one?\n- Paris\n- Tokyo",
+        "Why " + "really " * 40 + "?",
+    ],
 )
 def test_a_long_or_multi_part_question_is_not_shown(question):
     from core.inference.tool_loop_controller import is_tool_error

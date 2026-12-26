@@ -5,6 +5,7 @@ import { isLoopbackUrl } from "./address";
 import { browserPanelAvailable, panelViewsAvailable } from "./panel-availability";
 import { REACT_PREVIEW_KEY_PREFIX, REACT_PREVIEW_TYPE } from "./react-preview-type";
 import { useBrowserPrefsStore } from "./prefs-store";
+import { shownOriginals } from "./downloads";
 import { sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
 import type { SandboxHtmlTarget } from "@/components/assistant-ui/sandbox-html-open";
 import { type FileViewMode, type OpenFileInput, chatTabs, useBrowserStore } from "./store";
@@ -25,7 +26,7 @@ export {
 export { BookmarksFileError, exportBookmarksFile, importBookmarksFile } from "./bookmarks-io";
 export { MAX_BOOKMARKS } from "./bookmarks-store";
 export { canScreenshot } from "./screenshot-support";
-export { browserTabType, fileBarKind, textFileKind } from "./file-kind";
+export { browserTabType, canShowFile, fileBarKind, textFileKind } from "./file-kind";
 export { SEARCH_ENGINES, type SearchEngineId } from "./address";
 export { HistoryFileError, importHistoryFile } from "./history-import";
 export { useBrowserHistoryStore } from "./history-store";
@@ -41,7 +42,7 @@ export {
   HISTORY_RETENTION_DAYS,
   useBrowserPrefsStore,
 } from "./prefs-store";
-export { type FileViewMode, type OpenFileInput, chatKeyOfThread, useBrowserStore } from "./store";
+export { type FileViewMode, type OpenFileInput, chatKeyOfThread, rereadFileWith, useBrowserStore } from "./store";
 export { useBrowserAgentStore } from "./agent/agent-store";
 export {
   DEFAULT_RULE as DEFAULT_AGENT_RULE,
@@ -90,8 +91,13 @@ export function filesOpenInPanel(): boolean {
   return panelViewsAvailable() && useBrowserStore.getState().open;
 }
 
-export function openFileInBrowser({ sandbox, ...input }: OpenFileInput & { sandbox?: SandboxHtmlTarget }): void {
+export function openFileInBrowser({
+  sandbox,
+  original,
+  ...input
+}: OpenFileInput & { sandbox?: SandboxHtmlTarget; original?: () => Promise<File | null> }): void {
   if (sandbox) sandboxHtmlOrigins.set(input.blob, sandbox);
+  if (original) shownOriginals.set(input.blob, original);
   useBrowserStore.getState().openFile(input);
 }
 

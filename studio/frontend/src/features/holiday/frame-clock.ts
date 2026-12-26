@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Sleeps between draws, not a rAF per frame: each main-thread frame restyles every CSS-animated element, even compositor-driven ones.
+// Sleep between draws: per-frame rAF restyles CSS animations.
 
 import { softwareCompositing } from "../chat-background/software-compositing.ts";
+import {
+  STEP_MS,
+  compositorSteps,
+  decorationName,
+  endlessDecoration,
+  stepEdge,
+} from "./compositor-steps.ts";
+import { holidayHeld, holidayTime, onHolidayHold } from "./hold.ts";
 
-// Painting in software redraws the whole window for every holiday frame (#24446), so there it runs at half rate.
+// Software painting redraws the window: half rate (#24446).
 function softwarePaint(): boolean {
   const c = typeof document === "undefined" ? undefined : document.documentElement?.classList;
   if (!c) return false;
@@ -16,7 +24,6 @@ export function holidayFrameMs(): number {
   return softwarePaint() ? 1000 / 15 : 1000 / 30;
 }
 
-// Wake-up lead before a draw's vsync, calibrated to half a vsync (a fixed 10 ms woke 120 Hz draws twice).
 const MAX_VSYNC_MS = 20;
 const START_EARLY_MS = 8;
 let early = START_EARLY_MS;
@@ -25,21 +32,12 @@ let wokeEarly = false;
 
 type Frame = (now: number) => void;
 
-// Infinite decoration CSS animations step with this clock while a canvas holds it, so they change only in frames
-// already drawn; at the display rate, software compositing redrew their whole union in every frame between.
-const LOCK_PREFIXES = ["holiday-", "deco-", "fireside-"];
 const RESCAN_TICKS = 15;
 const locked = new Map<Animation, number>();
 let sinceScan = RESCAN_TICKS;
 
 function lockable(a: Animation): boolean {
-  const name = (a as Partial<CSSAnimation>).animationName;
-  return (
-    typeof name === "string" &&
-    LOCK_PREFIXES.some((p) => name.startsWith(p)) &&
-    a.playState === "running" &&
-    a.effect?.getComputedTiming().iterations === Number.POSITIVE_INFINITY
-  );
+  return a.playState === "running" && endlessDecoration(a);
 }
 
 function stepLocked(now: number): void {
@@ -56,7 +54,7 @@ function stepLocked(now: number): void {
     }
   }
   for (const [a, offset] of locked) {
-    // Cancelled by a style change (reduced motion, palette switch, unmount): setting a time would revive it.
+    // A style change cancelled this animation; setting its time would revive it.
     if (a.playState !== "paused") {
       locked.delete(a);
       continue;
@@ -66,7 +64,7 @@ function stepLocked(now: number): void {
 }
 
 function releaseLocked(): void {
-  const now = performance.now();
+  const now = holidayTime();
   for (const [a, offset] of locked) {
     if (a.playState === "paused") {
       a.currentTime = offset + now;
@@ -81,19 +79,15 @@ const subscribers = new Set<Frame>();
 let raf = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let last = 0;
-// When the wake-up timer last fired. A rAF stamped before it was not held for a vsync: the frame started at once,
-// stamped with the last vsync (headless and software-composited Chromium). There the stamp always reads early, so
-// every draw cost a second, empty frame; on such a clock (`stale`) the draw follows the timer itself, with no lead.
+// Last timer wake. A rAF stamped before it wasn't vsync-held (stale clock), so draw from the timer.
 let timerAt = Number.NEGATIVE_INFINITY;
 let stale = false;
-// Set when the timer already stepped the CSS animations for the coming draw. A time set on an animation inside a
-// rAF callback makes Blink run one more main frame after it (a commit for nothing); set in the timer's task, it
-// lands in the draw's own frame. Only on a stale clock, where that frame is sure to draw.
+// Timer pre-stepped: stepping in rAF costs Blink a frame.
 let stepped = false;
 
 function stepSafely(now: number): void {
   try {
-    stepLocked(now);
+    stepLocked(holidayTime(now));
   } catch (err) {
     setTimeout(() => {
       throw err;
@@ -101,9 +95,46 @@ function stepSafely(now: number): void {
   }
 }
 
+function draw(now: number): void {
+  const time = holidayTime(now);
+  for (const frame of [...subscribers]) {
+    try {
+      frame(time);
+    } catch (err) {
+      setTimeout(() => {
+        throw err;
+      });
+    }
+  }
+}
+
+function scheduleOnGrid(now: number): void {
+  const step = () => {
+    raf = 0;
+    last = stepEdge(performance.now());
+    draw(last);
+    schedule(performance.now());
+  };
+  timer = setTimeout(
+    () => {
+      timer = undefined;
+      if (document.hidden) {
+        raf = requestAnimationFrame(step);
+      } else {
+        step();
+      }
+    },
+    Math.ceil(stepEdge(now) + STEP_MS - now),
+  );
+}
+
 function schedule(now: number): void {
   const frameMs = holidayFrameMs();
-  if (raf || timer !== undefined || subscribers.size === 0) {
+  if (raf || timer !== undefined || subscribers.size === 0 || holidayHeld()) {
+    return;
+  }
+  if (compositorSteps()) {
+    scheduleOnGrid(now);
     return;
   }
   const wait = frameMs - 1 - (now - last) - early;
@@ -137,23 +168,13 @@ function tick(stamp: number): void {
   prevTick = now;
   wokeEarly = now - last < frameMs - 1;
   if (!wokeEarly) {
-    // On a stale clock there is no vsync to wake ahead of: the lead stays 0.
     if (!stale && chained && vsync < MAX_VSYNC_MS) {
       early = Math.max(0, frameMs - 1 - (now - last) + vsync / 2);
     } else if (!stale && now - last >= frameMs * 1.5 - 1) {
       early = START_EARLY_MS;
     }
     last = now;
-    for (const frame of [...subscribers]) {
-      try {
-        frame(now);
-      } catch (err) {
-        // Rethrown async: one broken canvas must not stop the others or the clock.
-        setTimeout(() => {
-          throw err;
-        });
-      }
-    }
+    draw(now);
   }
   if (!wokeEarly) {
     if (!stepped && subscribers.size > 0) {
@@ -161,9 +182,20 @@ function tick(stamp: number): void {
     }
     stepped = false;
   }
-  // From the clock, not the vsync: the draws and the dispatch delay come off the sleep.
   schedule(performance.now());
 }
+
+onHolidayHold((held) => {
+  if (!held) {
+    schedule(performance.now());
+    return;
+  }
+  cancelAnimationFrame(raf);
+  raf = 0;
+  clearTimeout(timer);
+  timer = undefined;
+  stepped = false;
+});
 
 export function onHolidayFrame(frame: Frame): () => void {
   subscribers.add(frame);
@@ -182,5 +214,38 @@ export function onHolidayFrame(frame: Frame): () => void {
       stepped = false;
       releaseLocked();
     }
+  };
+}
+
+const ASLEEP_AFTER_TICKS = 2 * RESCAN_TICKS;
+
+export function clockDecorations(): () => void {
+  if (compositorSteps()) {
+    return () => undefined;
+  }
+  let stop: (() => void) | undefined;
+  let idle = 0;
+  const frame = () => {
+    idle = locked.size > 0 ? 0 : idle + 1;
+    if (idle > ASLEEP_AFTER_TICKS) {
+      stop?.();
+      stop = undefined;
+    }
+  };
+  const wake = () => {
+    idle = 0;
+    stop ??= onHolidayFrame(frame);
+  };
+  const onStart = (event: AnimationEvent) => {
+    if (decorationName(event.animationName)) {
+      wake();
+    }
+  };
+  document.addEventListener("animationstart", onStart);
+  wake();
+  return () => {
+    document.removeEventListener("animationstart", onStart);
+    stop?.();
+    stop = undefined;
   };
 }

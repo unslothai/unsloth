@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Read by the recording bar once the session ends; composer text can't tell what it produced. */
 export interface DictationOutcome {
   transcript: boolean;
   clip: File | null;
+  /** Transcript may be partial. */
   failed: boolean;
 }
 
-let current: DictationOutcome = { transcript: false, clip: null, failed: false };
+const nothing = (): DictationOutcome => ({ transcript: false, clip: null, failed: false });
+let current = nothing();
 
 export function beginDictationSession(): DictationOutcome {
-  current = { transcript: false, clip: null, failed: false };
+  current = nothing();
   return current;
 }
 
@@ -19,29 +20,12 @@ export function focusDictationOutcome(outcome: DictationOutcome): void {
   current = outcome;
 }
 
-export function markDictationClip(file: File, outcome = current): void {
-  outcome.clip = file;
-}
-
 export function dictationProducedClip(): File | null {
   return current.clip;
 }
 
-export function markDictationTranscript(outcome = current): void {
-  outcome.transcript = true;
-}
-
 export function dictationProducedTranscript(): boolean {
   return current.transcript;
-}
-
-/** Text may be partial rather than absent, since both engines publish what did transcribe. */
-export function markDictationFailed(outcome = current): void {
-  outcome.failed = true;
-}
-
-export function clearDictationFailed(outcome: DictationOutcome): void {
-  outcome.failed = false;
 }
 
 export function dictationFailed(): boolean {

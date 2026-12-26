@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses with heads that do not split over cp (Phi-4's 40 / 10 at cp 4, any model at cp 3): zero heads are
-appended so the all-to-all stays even, and the result matches one process. CPU gloo ranks."""
-
 import importlib
 
 import pytest
@@ -27,7 +24,7 @@ def _attention_worker(rank, world, cases):
 def _spawn(fn, world, *args):
     import torch.multiprocessing as mp
 
-    # Fork: the ranks need no fresh interpreter (the module under test imports torch only).
+    # Fork is enough: the module under test imports torch only.
     base._spawn(
         fn, world, *args, start_method = "fork" if "fork" in mp.get_all_start_methods() else "spawn"
     )
@@ -37,14 +34,14 @@ _CASES = {
     # (heads, kv heads, unpadded length, packed document lengths, pads)
     4: [
         (40, 10, 4 * 4 + 3, None, True),  # Phi-4: 10 groups padded to 12
-        (40, 10, 6 * 4 + 1, [5, 9, 11], True),  # Phi-4, packed documents
+        (40, 10, 6 * 4 + 1, [5, 9, 11], True),
         (14, 2, 4 * 4 + 1, None, True),  # Qwen2.5-0.5B: 7 heads per kv head padded to 8
-        (32, 8, 4 * 4 + 3, None, False),  # even: the old path, nothing padded
+        (32, 8, 4 * 4 + 3, None, False),
     ],
     3: [
-        (16, 4, 3 * 4 + 2, None, True),  # 4 kv heads padded to 6
-        (32, 8, 3 * 4 + 1, [4, 6, 3], True),  # 8 kv heads padded to 9, packed
-        (6, 3, 3 * 4, None, False),  # even
+        (16, 4, 3 * 4 + 2, None, True),
+        (32, 8, 3 * 4 + 1, [4, 6, 3], True),
+        (6, 3, 3 * 4, None, False),
     ],
 }
 
@@ -56,16 +53,15 @@ def test_padded_heads_match_one_process(world):
 
 def test_padded_head_plan():
     plan = U.ulysses_padded_head_plan
-    # Even shapes keep today's plan, unpadded.
     assert plan(32, 8, 4) == (U.ulysses_head_plan(32, 8, 4), 8, 4)
     assert plan(8, 1, 8) == (U.ulysses_head_plan(8, 1, 8), 1, 8)
     # (heads, kv, cp) -> (padded heads, padded kv heads, padded group size)
     for shape, want in {
-        (40, 10, 4): (48, 12, 4),  # Phi-4
+        (40, 10, 4): (48, 12, 4),
         (40, 10, 8): (64, 16, 4),
-        (14, 2, 4): (16, 2, 8),  # Qwen2.5-0.5B
-        (28, 4, 8): (32, 4, 8),  # Qwen2.5-7B
-        (4, 1, 8): (8, 1, 8),  # gemma-3-1b
+        (14, 2, 4): (16, 2, 8),
+        (28, 4, 8): (32, 4, 8),
+        (4, 1, 8): (8, 1, 8),
         (32, 8, 3): (36, 9, 4),
         (32, 8, 6): (48, 12, 4),
     }.items():
@@ -79,7 +75,6 @@ def test_padded_head_plan():
         U.ulysses_head_plan(40, 10, 4)
 
 
-# Unsloth's own fast attention forward (Mistral's, the same Ulysses call as Llama's) at Phi-4's head shape.
 SEQ = 12
 HIDDEN = 32
 
@@ -181,9 +176,9 @@ def test_check_and_auto_accept_padded_heads_for_unsloth_attention(monkeypatch):
 
     fast, attn = _phi4_like_attention()
     model = fast._wrap(attn)
-    cp._check_cp_model(model, 4, "ulysses")  # refused before: 10 kv heads and cp 4
+    cp._check_cp_model(model, 4, "ulysses")
     assert cp.resolve_cp_backend("auto", 4, model, rl = True) == "ulysses"
-    # auto pads Ulysses before ring, whatever this rank's GPU. Failing before: auto picked ring here.
+    # auto must pick padded Ulysses before ring, whatever this rank's GPU.
     monkeypatch.delenv("UNSLOTH_CP_AUTO_PADDED_ULYSSES", raising = False)
     monkeypatch.setattr(cp.torch.cuda, "is_available", lambda: True)
     for capability in ((7, 5), (9, 0)):
@@ -191,14 +186,13 @@ def test_check_and_auto_accept_padded_heads_for_unsloth_attention(monkeypatch):
         assert cp.resolve_cp_backend("auto", 4, model) == "ulysses"
         assert cp.resolve_cp_backend(None, 3, model) == "ulysses"
         assert cp.resolve_cp_backend("auto", 4, model, packed = True) == "ulysses"
-        # Packing and padding-free both off: ring, as before.
         assert cp.resolve_cp_backend("auto", 4, model, packed = False) == "ring"
     assert cp.resolve_cp_backend("auto", 2, model, packed = False) == "ulysses"
     assert cp.resolve_cp_backend("ring", 4, model) == "ring"
     monkeypatch.setenv("UNSLOTH_CP_AUTO_PADDED_ULYSSES", "0")
     assert cp.resolve_cp_backend("auto", 4, model) == "ring"
     monkeypatch.delenv("UNSLOTH_CP_AUTO_PADDED_ULYSSES")
-    # Hugging Face's own attention forward (the generic Ulysses path) still needs heads that split.
+    # Hugging Face's own attention forward (generic Ulysses path) still needs heads that split.
     from transformers.models.mistral.modeling_mistral import MistralAttention
 
     generic_model = fast._wrap(MistralAttention(attn.config, 0))
@@ -248,15 +242,13 @@ def test_auto_backend_reads_packing_from_the_trainer_arguments(monkeypatch):
 
 
 def test_auto_keeps_packing_on_for_padded_heads(monkeypatch):
-    # Failing before: packing came out False for Phi-4's heads at cp 4.
     pytest.importorskip("transformers.models.mistral")
     from types import SimpleNamespace
 
     env = importlib.import_module("tests.test_parallel_env")
-    import unsloth.trainer as trainer_module
 
     monkeypatch.delenv("UNSLOTH_CP_AUTO_PADDED_ULYSSES", raising = False)
-    monkeypatch.setattr(trainer_module, "_packed_rows_verdict", lambda *a, **k: None)
+    monkeypatch.setattr("unsloth._packed_rows._packed_rows_verdict", lambda *a, **k: None)
     _, attn = _phi4_like_attention()
 
     class _Root(torch.nn.Module):

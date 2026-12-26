@@ -1,12 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The chat's browser panel: pages come back through the SSRF-guarded fetcher and render in an
-isolated, opaque-origin shell that a page cannot navigate out from under the proxy."""
-
 import asyncio
 import codecs
 import json
+import re
 import threading
 import time
 from email.message import Message
@@ -303,7 +301,10 @@ def test_a_clicked_link_is_followed_after_an_unfollowed_script_navigation():
 def test_annotate_code_is_sent_only_when_annotating():
     shell, code = browser_mod._FRAME_HTML, browser_mod._ANNOTATE_JS
     assert "const BLOCK =" in code and "const BLOCK =" not in shell
-    assert 'const value = node.type === "password" ? "" : node.value;' in code
+    assert (
+        len(re.findall(r"\.value\b", code)) == 1
+        and "(/^(button|submit|reset)$/i.test(field.type) && field.value)" in code
+    )
     assert code.rstrip().endswith("return { start, stop, forget, number, redraw };")
     assert 'if (data.command === "annotateInstall") install(data.code);' in shell
     assert 'if (annotation || typeof code !== "string"' in shell
@@ -823,8 +824,7 @@ def test_fetches_run_in_their_own_pool(monkeypatch):
 
 def test_a_closed_request_cancels_the_fetch(monkeypatch):
     seen = {}
-    # The route returns 499 before its pool task ends, so wait on the fetch itself; draining with
-    # no-ops left a loaded CI worker reading an empty dict (KeyError).
+    # Wait on the fetch itself: the route returns 499 before its pool task ends.
     finished = threading.Event()
 
     def slow_fetch(url, **kwargs):

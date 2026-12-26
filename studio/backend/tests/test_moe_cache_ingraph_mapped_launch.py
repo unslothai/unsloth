@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LLAMA_MOE_CACHE_INGRAPH_MAPPED reaches the llama-server child load_model spawns (and its text-only retry) on a
-build whose libllama reads it, only for mmap-loaded MoE cache plans; without the marker the plan is unchanged."""
-
 from __future__ import annotations
 
 import json
@@ -31,6 +28,8 @@ CELLS = {
     "nc_user": ("cuda-linux", "nemochonk_95b_a7b_q4kxl", 24, 64, "imap_user"),
     # 32 GB: the NemoChonk plan keeps every expert on the card, no MoE cache.
     "nc_resident": ("cuda-linux", "nemochonk_95b_a7b_q4kxl", 96, 64, "imap"),
+    "q12_iq3": ("cuda-linux", "qwen4_35b_a3b_iq3xxs", 12, 24, "imap"),
+    "q12_q4": ("cuda-linux", "qwen4_35b_a3b_q4kxl", 12, 32, "imap"),
     "g12_rocm": ("rocm-linux", "gemma4_26b_a4b_q4kxl", 12, 32, "auto"),
     "g12_vk": ("vulkan-linux", "gemma4_26b_a4b_q4kxl", 12, 32, "auto"),
 }
@@ -81,6 +80,9 @@ def _plan(
     marker,
     retry = False,
 ):
+    from _launch_plan_harness import needs_fork
+
+    needs_fork()
     root = tmp_path / name
     root.mkdir()
     out = root / "res.json"
@@ -120,11 +122,19 @@ def test_mapped_moe_cache_launch_gets_it(plans):
 
 
 def test_rocm_mapped_moe_cache_is_left_alone(plans):
-    # Same mmap-loaded MoE cache plan on ROCm: r14.2 has no HIP in-graph cache ops, so the switch stays off.
+    # r14.2 has no HIP in-graph cache ops, so the switch stays off on ROCm.
     r = plans["on"]["g12_rocm"]
     assert r["argv"], r["error"]
     assert _moe_cache(r["argv"]) and "--load-mode" not in r["argv"]
     assert ENV not in r["env"]
+
+
+def test_qwen4_mapped_moe_cache_is_left_alone(plans):
+    for key in ("q12_iq3", "q12_q4"):
+        r = plans["on"][key]
+        assert r["argv"], r["error"]
+        assert _moe_cache(r["argv"]) and "--load-mode" not in r["argv"], key
+        assert ENV not in r["env"]
 
 
 def test_unmapped_or_resident_or_vulkan_is_left_alone(plans):

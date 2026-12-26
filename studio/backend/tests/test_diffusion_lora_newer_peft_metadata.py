@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A LoRA saved by a newer PEFT (lightx2v/Qwen-Image-2.1-Lightning: PEFT 0.20, ``lora.down`` / ``lora.up`` keys)
-loads on a PEFT whose ``LoraConfig`` lacks some of the fields in its ``lora_adapter_metadata``."""
-
 from __future__ import annotations
 
 import json
@@ -111,7 +108,7 @@ def test_newer_peft_metadata_loads_every_module(tmp_path, alpha):
 
 
 def test_a_set_field_of_a_component_diffusers_does_not_load_still_loads(tmp_path):
-    """Qwen-Image loads only ``transformer.*`` metadata: a set unknown field elsewhere never reaches LoraConfig."""
+    """Qwen-Image loads only transformer.* metadata, so other components' fields never reach LoraConfig."""
     path = tmp_path / "adapter.safetensors"
     meta = json.dumps(
         {

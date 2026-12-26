@@ -191,7 +191,7 @@ test("the Hub routes Run to its owning workflow without owning runtime actions",
   assert.match(HUB_RENDER_SOURCES, />\s*Run\s*</);
   assert.match(
     hubPage,
-    /setActiveThreadId\(null\);[\s\S]*?setActiveProjectId\(null\);[\s\S]*?setIncognito\(false\);[\s\S]*?requestModelConfigHandoff\(request\)/,
+    /setActiveThreadId\(null\);[\s\S]*?setActiveProjectId\(null\);[\s\S]*?setIncognito\(newChatsStartTemporary\(\)\);[\s\S]*?requestModelConfigHandoff\(request\)/,
   );
   assert.match(hubPage, /requestModelConfigHandoff\(request\)/);
   assert.match(hubPage, /to: "\/chat", search: \{ new: requestId \}/);
@@ -352,8 +352,7 @@ test("the Run handoff opens configuration immediately and remains nonce-scoped",
     // A layout effect, so the override is in place before the input's own autofocus effect.
     /useLayoutEffect\(\(\) => \{\s*const input = inputRef\.current;\s*if \(composerFocusable \|\| !input\)\s*\{?\s*return;\s*\}?\s*input\.focus = \(\) => \{\};\s*return \(\) => \{\s*Reflect\.deleteProperty\(input, "focus"\);\s*\};\s*\}, \[composerFocusable, isDictating\]\);/,
   );
-  // Neither gated autoFocus, which focuses the composer when the picker closes, nor inert, which
-  // blocks a press on it and reads as Chat being covered.
+  // Not inert: it blocks presses on the composer.
   assert.match(thread, /autoFocus=\{!disabled\}/);
   assert.doesNotMatch(thread, /inert=\{!composerFocusable\}/);
 });

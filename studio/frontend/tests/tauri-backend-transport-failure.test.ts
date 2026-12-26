@@ -8,6 +8,7 @@ import { readFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import test from "node:test";
 
+import { onMockedClock } from "./helpers/mock-timer-drain.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type AuthApi = {
@@ -102,9 +103,7 @@ test("a backend that accepts late is reached instead of declared not running", a
   });
   const originalFetch = globalThis.fetch;
   let attempts = 0;
-  // Start accepting once the old ladder's last attempt has been refused, not at a fixed
-  // time: a refused loopback connect takes about a second on Windows, so a timer at 3s
-  // let attempt 4 succeed there and the count could not tell the two ladders apart.
+  // Listen only after the old ladder is spent; a timer is unreliable on Windows.
   globalThis.fetch = async (input, init) => {
     attempts += 1;
     try {
@@ -117,9 +116,7 @@ test("a backend that accepts late is reached instead of declared not running", a
   };
 
   try {
-    // The connects here are genuinely refused until the old ladder is spent. `check_backend_is_gone` answers
-    // false anyway, because a backend this app is bringing up owns the port before it binds
-    // it -- which is why the fast path asks for absence rather than for presence.
+    // A starting backend owns the port before binding, so check_backend_is_gone answers false.
     const authApi = loadAuthApi({ port, checkGone: () => false });
     const response = await authApi.authFetch("/api/models");
 
@@ -497,7 +494,7 @@ test("a backend that is provably gone is reported without sleeping out the ladde
   }
 });
 
-test("a backend that is merely slow still gets every rung and the busy message", async () => {
+test("a backend that is merely slow still gets every rung and the busy message", async (t) => {
   const port = 61821;
   const originalFetch = globalThis.fetch;
   let attempts = 0;
@@ -516,12 +513,12 @@ test("a backend that is merely slow still gets every rung and the busy message",
       },
       checkHealth: () => true,
     });
-    const started = performance.now();
-    const error = await authApi.authFetch("/api/models").then(
-      () => null,
-      (rejection: unknown) => rejection,
+    const { result: error, elapsedMs: elapsed } = await onMockedClock(t, () =>
+      authApi.authFetch("/api/models").then(
+        () => null,
+        (rejection: unknown) => rejection,
+      ),
     );
-    const elapsed = performance.now() - started;
 
     assert.ok(error instanceof Error);
     assert.equal(error.message, authApi.BACKEND_NOT_ANSWERING_MESSAGE);
@@ -544,7 +541,7 @@ test("a backend that is merely slow still gets every rung and the busy message",
   }
 });
 
-test("a shell too old for the command keeps the ladder it has today", async () => {
+test("a shell too old for the command keeps the ladder it has today", async (t) => {
   // The webview ships ahead of its shell; a rejected invoke is not an answer.
   const port = 61822;
   const originalFetch = globalThis.fetch;
@@ -562,9 +559,11 @@ test("a shell too old for the command keeps the ladder it has today", async () =
       },
       checkHealth: () => false,
     });
-    const error = await authApi.authFetch("/api/models").then(
-      () => null,
-      (rejection: unknown) => rejection,
+    const { result: error } = await onMockedClock(t, () =>
+      authApi.authFetch("/api/models").then(
+        () => null,
+        (rejection: unknown) => rejection,
+      ),
     );
 
     assert.ok(error instanceof Error);
