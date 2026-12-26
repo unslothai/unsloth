@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Separator-insensitive family match shared by image/video tables; path separators are boundaries"""
-
 from __future__ import annotations
 
 import re
@@ -36,7 +34,6 @@ def token_length(token: str) -> int:
 
 
 def name_key_in(key: str, needle: str) -> bool:
-    """Substring test, raw then normalised (the defaults tables' contract)."""
     low = (needle or "").lower()
     k = (key or "").lower()
     if k and k in low:
@@ -48,7 +45,7 @@ def name_key_in(key: str, needle: str) -> bool:
 _LOCAL_PATH = re.compile(r"^(?:[/\\~]|\.{1,2}[/\\]|[a-zA-Z]:[/\\])")
 _PATH_SPLIT = re.compile(r"[/\\]+")
 _WEIGHT_FILE_SUFFIXES = (".gguf", ".safetensors", ".sft", ".ckpt", ".pt", ".pth", ".bin")
-# Folders holding a model's files without naming it (diffusers component, ComfyUI kind folder, quant tier).
+# Folders holding a model's files without naming it.
 _CONTAINER_SEGMENT = re.compile(
     r"^(?:transformer(?:_\d)?|unet|vae|text_encoder(?:_\d)?|tokenizer(?:_\d)?|scheduler|"
     r"diffusion_models|split_files|gguf|weights?|checkpoints?|ckpts?|models?|files|safetensors|original|"
@@ -58,8 +55,7 @@ _CONTAINER_SEGMENT = re.compile(
 
 
 def model_identity(text: Optional[str]) -> str:
-    """The part of ``text`` naming the model: repo ids unchanged; a local path drops parent folders (an arbitrary
-    keyword there must not pick a family), and an HF cache path ``models--org--name/snapshots/<sha>/f`` -> ``org/name/f``."""
+    """Drops a local path's parent folders: an arbitrary keyword there must not pick a family."""
     text = text or ""
     if not _LOCAL_PATH.match(text):
         return text
