@@ -951,7 +951,7 @@ def _plain(block: str) -> str:
     return f"{block[:at]}\n{_CLOSE}" if f"\n- {_SAID}" in block[:at] else ""
 
 
-def _without_notes(messages: list[dict]) -> list[dict]:
+def without_notes(messages: list[dict]) -> list[dict]:
     out = list(messages)
     for index, message in enumerate(out):
         if message.get("role") in ("system", "developer"):
@@ -969,7 +969,7 @@ def _without_notes(messages: list[dict]) -> list[dict]:
 def fit_keeping_requests(fit: Callable, messages: list[dict], **kwargs):
     fitted = fit(messages, **kwargs)
     kept, truncation = fitted or (messages, None)
-    if truncation and not truncation["fits"] and (bare := _without_notes(messages)) != messages:
+    if truncation and not truncation["fits"] and (bare := without_notes(messages)) != messages:
         # An earlier fit of this reply wrote them, maybe for a larger window.
         refused, messages = truncation, bare
         fitted = fit(messages, **kwargs)
@@ -1273,18 +1273,18 @@ def fit_checkpoint_context(
         # The most the notes can cost: a tokenizer may take each byte of an unusual letter.
         room = _tokens(added) * 5 // 4 + len(added.encode("utf-8", "replace")) - len(added)
 
-        def without_notes(sized: tuple) -> tuple:
+        def rank_last(sized: tuple) -> tuple:
             """Notes rank last: they go where only they keep something out."""
             nonlocal notes
             if notes and line < sized[2] <= line + room:
-                bare = _without_notes(sized[0])
+                bare = without_notes(sized[0])
                 size = count_tokens(bare)
                 if size <= line:
                     notes = ()
                     return bare, _plain(sized[1]), size
             return sized
 
-        projected, block, tokens = without_notes((projected, block, tokens))
+        projected, block, tokens = rank_last((projected, block, tokens))
         spans = _recap_turns(messages, kept, checkpoint_source) if restate else []
         if recovering_thought and force_reset and not restate:
             users = (i for i in reversed(range(len(messages))) if messages[i].get("role") == "user")
@@ -1336,7 +1336,7 @@ def fit_checkpoint_context(
                 except (RuntimeError, ValueError):
                     # A template may reject one form of the turn and not another.
                     continue
-                candidate, candidate_block, candidate_tokens = without_notes(
+                candidate, candidate_block, candidate_tokens = rank_last(
                     (candidate, candidate_block, candidate_tokens)
                 )
                 if 0 < candidate_tokens <= line:
@@ -1362,7 +1362,7 @@ def fit_checkpoint_context(
                 except (RuntimeError, ValueError):
                     break
                 if limit == line:
-                    candidate, text, cost = without_notes((candidate, text, cost))
+                    candidate, text, cost = rank_last((candidate, text, cost))
                 if 0 < cost <= limit:
                     settled = candidate, text, cost, len(chosen)
                     retained = mid + 1
@@ -1418,7 +1418,7 @@ def fit_checkpoint_context(
             )
             if cost <= line:
                 return fitted, block, cost
-            projected, block = _without_notes(projected), plain
+            projected, block = without_notes(projected), plain
             tokens = count_tokens(projected)
         fitted, cost = with_tool_receipts(messages, projected, tokens, line, count_tokens)
         return fitted, block, cost

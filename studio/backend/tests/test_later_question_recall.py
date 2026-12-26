@@ -820,3 +820,18 @@ def test_two_passages_are_tried_whatever_the_most_is(chat, monkeypatch):
     monkeypatch.setattr(archive.config, "CONVERSATION_ARCHIVE_TOP_K", 3)
 
     assert _step(recall_budget_tokens = two)["counts"].get("recalled_chunks") == 2
+
+
+def test_the_notes_of_the_kept_block_go_before_the_passages(chat):
+    from core.inference.checkpoint import render_checkpoint, without_notes
+
+    two = next(room for room in range(20, 2000, 10) if _step(recall_budget_tokens = room)["recalled"])
+    notes = ["- The user attached these files: “a.txt”, “b.txt”"]
+    sent = [{"role": "system", "content": "s\n\n" + render_checkpoint(["Be short."], notes = notes)}]
+    cost = _count(sent) - _count(without_notes(sent))
+    assert cost > 0
+    for room, kept in ((two, True), (two - cost, False), (two - cost - 20, None)):
+        result = _step(kept = [*sent, *KEPT], recall_budget_tokens = room)
+        assert result["recalled"] == (kept is not None)
+        assert ("a.txt" in result["conversation"][0]["content"]) == (kept is not False)
+        assert "Be short." in result["conversation"][0]["content"]

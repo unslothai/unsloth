@@ -2890,9 +2890,9 @@ def _archive_and_recall(
         budget = max(0, int(recall_budget_tokens or 0))
         later = False
 
-        def lookup(room: int):
+        def lookup(room: int, sent: list[dict] = conversation):
             return _search_recall(
-                conversation,
+                sent,
                 thread_id,
                 style = style,
                 budget_tokens = room,
@@ -2963,6 +2963,13 @@ def _archive_and_recall(
                         found = lookup(size) if size > 0 else None
                         if found is not None:
                             break
+                    if found is None and left > 0 and count_tokens is not None:
+                        # The names and parts in the kept block go before a result does.
+                        from core.inference.checkpoint import without_notes
+                        bare = without_notes(conversation)
+                        if bare != conversation and len(bare) == len(conversation):
+                            left += count_tokens(conversation) - count_tokens(bare)
+                            found = lookup(left, bare)
             kept = {}
             updated = conversation
             if found is not None:
