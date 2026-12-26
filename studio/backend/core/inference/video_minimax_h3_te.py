@@ -20,6 +20,7 @@ from .diffusion_convrot import (  # noqa: F401  (re-export: callers and tests na
     rotate_convrot_activation,
 )
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_load_stop import raise_if_load_stopped
 
 # Not H3_COMPONENT_REPO: the VAEs moved to the GGUF mirror, the conditioner did not.
 H3_TE_QUANT_REPO = "unsloth/MiniMax-H3-FP8"
@@ -964,6 +965,7 @@ def pin_module_in_place(
             arena[0] = min(arena[0], _round_up(arena[1], _PIN_PAGE))
     placed = []  # (tensor, owners, pinned view)
     for size, _used, entries in arenas:
+        raise_if_load_stopped()
         fill = functools.partial(_fill_arena, entries = entries)
         if _arena_factory is not None:
             arena = _arena_factory(size)
@@ -1232,6 +1234,7 @@ def stream_h3_text_encoder(
         try:
             pinned_bytes = pin_module_in_place(text_encoder, skip = (table,))
         except Exception as exc:  # noqa: BLE001 -- pinned host RAM refused: stream unpinned
+            raise_if_load_stopped()
             if logger is not None:
                 logger.warning("video.h3_te_stream: pinning failed, streaming unpinned: %s", exc)
             pin = False
@@ -1278,6 +1281,7 @@ def stream_h3_text_encoder(
         _pin_vision_embedding_device(target)
     except Exception as exc:  # noqa: BLE001 -- keep the rotation
         _remove_group_offload_hooks(target)
+        raise_if_load_stopped()
         if logger is not None:
             logger.warning(
                 "video.h3_te_stream: group offloading refused, keeping the rotation: %s", exc
@@ -1385,7 +1389,8 @@ def keep_h3_te_resident(
     host_ram: Any = None,
 ) -> int:
     """Copy the share of the streamed conditioner that fits beside the reserve into anonymous RAM; run after every
-    load-time host allocation. ``host_ram``: ``(total, available, commit)`` MiB. Returns MiB copied. Never raises."""
+    load-time host allocation. ``host_ram``: ``(total, available, commit)`` MiB. Returns MiB copied. Raises only once
+    its load is cancelled."""
     try:
         target = getattr(text_encoder, "model", None)
         if target is None:
@@ -1455,6 +1460,7 @@ def keep_h3_te_resident(
             )
         return mib
     except Exception as exc:  # noqa: BLE001 -- the mapping still works
+        raise_if_load_stopped()
         if logger is not None:
             logger.warning("video.h3_te_resident: kept the mapping: %s", exc)
         return 0
@@ -1636,7 +1642,15 @@ def _copy_host_tensors_(
         return out
 
     with torch.no_grad(), ThreadPoolExecutor(_H3_TE_COPY_THREADS) as pool:
-        fresh = list(pool.map(lambda e: _fresh(e[2]), entries))
+        jobs = [pool.submit(_fresh, e[2]) for e in entries]
+        fresh = []
+        try:
+            for job in jobs:
+                raise_if_load_stopped()
+                fresh.append(job.result())
+        except BaseException:
+            pool.shutdown(wait = False, cancel_futures = True)
+            raise
     copied = 0
     with torch.no_grad():
         for (group, tensor, host), new in zip(entries, fresh):

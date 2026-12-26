@@ -237,6 +237,143 @@ def test_h3_video_block_pins_stop_and_keep_their_fallback(load, monkeypatch, can
         assert residency.pin_streamed_block_groups(net) == (2, LAYERS)
 
 
+@pytest.mark.parametrize("cancelled", [True, False])
+def test_h3_video_encoder_pin_stops_and_keeps_its_fallback(load, monkeypatch, cancelled):
+    from core.inference import diffusion_prequant as prequant
+    from core.inference import host_pinning
+    from core.inference import video_minimax_h3_te as te
+
+    encoder = torch.nn.Module()
+    encoder.model = _Net()
+    filled, applied = [], []
+
+    def arena_of(size, fill):
+        if not cancelled and len(filled) == 2:
+            raise RuntimeError("refused")
+        block = torch.empty(size, dtype = torch.uint8)
+        fill(block)
+        filled.append(size)
+        load.cancelled = cancelled and len(filled) == 2
+        return block
+
+    before = [p.data_ptr() for p in encoder.parameters()]
+    monkeypatch.setattr(
+        te.pin_module_in_place,
+        "__kwdefaults__",
+        {**te.pin_module_in_place.__kwdefaults__, "arena_bytes": 256},
+    )
+    monkeypatch.setattr(te, "_pinned_arena", arena_of)
+    monkeypatch.setattr(te, "_host_rows_table", lambda target: None)
+    monkeypatch.setattr(host_pinning, "host_pinning_allowed", lambda *a, **k: True)
+    monkeypatch.setattr(prequant, "_unhook_from_manager", lambda *a, **k: True)
+    monkeypatch.setattr(prequant, "_evict_rotation_hook", lambda *a: lambda *x: None)
+    monkeypatch.setattr(dm, "_pin_vision_embedding_device", lambda target: None)
+    monkeypatch.setattr("diffusers.hooks.apply_group_offloading", _signature_of(applied))
+    with stop.load_stop_scope(load.check):
+        if cancelled:
+            with pytest.raises(_Cancelled):
+                te.stream_h3_text_encoder(object(), encoder, "cuda", pin = True)
+            assert not applied
+        else:
+            mode = te.stream_h3_text_encoder(object(), encoder, "cuda", pin = True)
+            assert mode == "stream_lazy" and applied == [encoder.model]
+    assert len(filled) == 2
+    assert [p.data_ptr() for p in encoder.parameters()] == before
+
+
+def _signature_of(applied):
+    def apply_group_offloading(
+        module,
+        onload_device = None,
+        offload_device = None,
+        offload_type = None,
+        use_stream = False,
+        non_blocking = False,
+        record_stream = False,
+        low_cpu_mem_usage = False,
+    ):
+        applied.append(module)
+
+    return apply_group_offloading
+
+
+def test_h3_video_encoder_resident_copy_stops(load, monkeypatch):
+    from core.inference import video_minimax_h3_te as te
+
+    tensors = [torch.ones(8) for _ in range(40)]
+    group = types.SimpleNamespace(cpu_param_dict = {t: t for t in tensors})
+    encoder = types.SimpleNamespace(model = torch.nn.Module())
+    monkeypatch.setattr(te, "_streamed_host_tensors", lambda *a: [(group, t, t) for t in tensors])
+    monkeypatch.setattr(te, "_host_mib", lambda hosts: len(hosts))
+    monkeypatch.setattr(te, "_H3_TE_RESIDENT_MIN_MIB", 0)
+    monkeypatch.setattr(te, "_stays_mapped_on_windows", lambda *a: False)
+    asked = []
+
+    def check():
+        asked.append(1)
+        if len(asked) >= 3:
+            raise _Cancelled("cancelled")
+
+    ram = (65536, 65536, None)
+    with stop.load_stop_scope(check), pytest.raises(_Cancelled):
+        te.keep_h3_te_resident(encoder, host_ram = ram)
+    assert all(group.cpu_param_dict[t] is t for t in tensors)
+    te.keep_h3_te_resident(encoder, host_ram = ram)
+    assert all(group.cpu_param_dict[t] is not t for t in tensors)
+
+
+def test_h3_video_denoiser_streams_and_top_group_stop(load, monkeypatch):
+    from core.inference import diffusion_prequant as prequant
+    from core.inference import host_pinning
+    from core.inference import video_minimax_h3_residency as residency
+    from core.inference import video_minimax_h3_te as te
+
+    net = _Net()
+    monkeypatch.setattr(prequant, "torchao_group_offload_supported", lambda: True)
+    monkeypatch.setattr(prequant, "_unhook_from_manager", lambda *a, **k: True)
+    monkeypatch.setattr(prequant, "_weights_pinnable", lambda module: True)
+    monkeypatch.setattr(host_pinning, "host_pinning_allowed", lambda *a, **k: True)
+    monkeypatch.setattr(dm, "_streamed_pin_plan", lambda *a, **k: (True, None))
+    load.cancel_after(2)
+    with stop.load_stop_scope(load.check), pytest.raises(_Cancelled):
+        prequant.stream_prequantized_module(object(), net, "cuda")
+    assert len(load.copied) == 2 and not _hooked(net)
+
+    top = go.ModuleGroup(
+        modules = [torch.nn.Linear(8, 8)],
+        offload_device = torch.device("cpu"),
+        onload_device = torch.device("cuda"),
+        offload_leader = net,
+        low_cpu_mem_usage = True,
+    )
+    block = types.SimpleNamespace(stream = object())
+    monkeypatch.setattr(residency, "h3_offload_groups", lambda _t: (top, [block]))
+    monkeypatch.setattr(te, "h3_te_pin_allowed", lambda *a, **k: True)
+    load.cancel_after(0)
+    with stop.load_stop_scope(load.check), pytest.raises(_Cancelled):
+        residency.pin_streamed_top_level_group(net)
+    assert top.stream is None and top.low_cpu_mem_usage and not load.copied
+
+
+def test_klein_on_radeon_stops(load, monkeypatch):
+    groups = [
+        types.SimpleNamespace(stream = object(), cpu_param_dict = {p: p.data})
+        for p in _Net().parameters()
+    ]
+    real = arena.PinnedArena.pin_plain
+    packed = []
+
+    def pin_plain(self, src):
+        packed.append(src)
+        load.cancelled = len(packed) == 2
+        return real(self, src)
+
+    monkeypatch.setattr(arena.PinnedArena, "pin_plain", pin_plain)
+    with stop.load_stop_scope(load.check), pytest.raises(_Cancelled):
+        dm._pin_rocm_klein_groups(groups, [], 1 << 30)
+    assert len(packed) == 2
+
+
 def test_only_the_running_load_is_asked(load):
     seen = []
 

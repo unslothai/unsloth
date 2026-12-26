@@ -19196,7 +19196,8 @@ class VideoBackend:
 
             if h3_te_resident_enabled():
                 if block_pinner is not None:
-                    block_pinner.join()
+                    while not block_pinner.join(0.25):
+                        stop_check()
                 keep_h3_te_resident(getattr(pipe, "text_encoder", None), logger = logger)
             install_h3_te_read_ahead(getattr(pipe, "text_encoder", None), logger = logger)
         resolved = build_resolved_record(

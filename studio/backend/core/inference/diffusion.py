@@ -16516,6 +16516,7 @@ class DiffusionBackend:
                             logger = logger,
                         )
                     except Exception as exc:  # noqa: BLE001 - optional lever: stock modules stay
+                        self._raise_if_load_cancelled(_load_token)
                         logger.warning("diffusion.adaln_precompute: not installed: %s", exc)
                     # FLUX.2 edit references: resize / crop / normalise on the GPU, byte-identical to the CPU path.
                     try:
