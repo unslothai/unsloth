@@ -6,11 +6,7 @@
 ``install()`` replaces ``huggingface_hub.file_download.http_get`` with a version that fetches fixed-size
 chunks in parallel but appends them to the caller's handle strictly in order, so the ``.incomplete``
 partial is always a contiguous prefix and resumes after a SIGKILL exactly as with the stock writer.
-Anything unexpected (Range ignored, 404, auth failure, no progress for ``NO_PROGRESS_LIMIT``) hands the rest
-of the file to the stock single-stream ``http_get`` at the right ``resume_size``. RAM / CPU pressure (see
-``_Pressure``) and a slow link drop every buffer and do the same, but only until they clear (see
-``_SingleStream``). Off under a download speed limit (that path paces one stream), on huggingface_hub other
-than 1.x / 2.x, or with ``UNSLOTH_HTTP_RANGES=0``.
+Off under a download speed limit (that path paces one stream).
 """
 
 from __future__ import annotations
@@ -49,22 +45,15 @@ RAM_FLOOR = (
 CPU_BUSY_PERCENT = 95.0
 CPU_BUSY_SAMPLES = 3
 PRESSURE_EVERY = 2.0
-# Going back to parallel ranges asks for more than staying on them did, so a machine at the limit does not flap.
-RAM_CLEAR_WINDOWS = (
-    3  # free windows above RAM_FLOOR: the one to refill, one to keep, one for a second file
-)
+RAM_CLEAR_WINDOWS = 3
 CPU_CLEAR_PERCENT = 90.0
-CLEAR_FOR = (
-    10.0  # every sample clean this long; this and the slow-link waits double per drop, up to 8x
-)
-RETURN_GAIN = 1.25  # times the one stream's speed; below it the line is the limit and one stream ends the file
-MAX_RETURNS = 6  # per file; each later drop costs the chunks in flight again
-SLOW_LINK_CLEAR_WINDOWS = 2  # in a row at twice SLOW_LINK_BPS
-SLOW_LINK_PROBE = (
-    300.0  # one stream can be the slow part, so ranges are tried again after this long anyway
-)
+CLEAR_FOR = 10.0
+RETURN_GAIN = 1.25
+MAX_RETURNS = 6
+SLOW_LINK_CLEAR_WINDOWS = 2
+SLOW_LINK_PROBE = 300.0  # one stream can be the slow part: ranges are tried again after this long, times the backoff
 RETRY_WAIT = 0.5
-REFUSED_WAIT = 5.0  # after a 429 or 503
+REFUSED_WAIT = 5.0
 
 _installed = False
 _file_slots = threading.BoundedSemaphore(2)
@@ -176,7 +165,6 @@ class _Pressure:
         return None
 
     def cleared(self, now):
-        """None between samples, else whether this one leaves room for the buffers and connections again."""
         if now - self._checked < PRESSURE_EVERY:
             return None
         self._checked = now
@@ -191,8 +179,7 @@ class _Pressure:
 
 
 class _Source:
-    """One file's link for all its connections: the Hub redirect is resolved once (again on expiry), so chunks go
-    straight to the CDN; the token never leaves the Hub host."""
+    """One file's link for all its connections; the token never leaves the Hub host."""
 
     def __init__(self, url, headers):
         self._httpx = _http_module()
@@ -209,7 +196,6 @@ class _Source:
         return url.scheme, url.host, url.port
 
     def resolve(self, stale = None):
-        """The link and its headers; ``stale`` is one the server no longer takes."""
         from huggingface_hub.utils import get_session
         with self._lock:
             now = time.monotonic()
@@ -240,9 +226,7 @@ class _Source:
             return self._link
 
     def stream(self, start, end):
-        """The link used and the response of a GET for these bytes."""
         from huggingface_hub.utils import get_session
-
         target, headers = self.resolve()
         return target, get_session().stream(
             "GET",
@@ -253,8 +237,6 @@ class _Source:
         )
 
     def serves(self, position):
-        """Whether a new connection gets the bytes from here. A server without Range support or an expired link
-        would lose the stream that works."""
         try:
             for _ in range(2):
                 target, response = self.stream(position, position)
@@ -268,9 +250,6 @@ class _Source:
 
 
 class _SingleStream:
-    """The caller's handle while the stock writer downloads: raises ``_Recovered`` after a write once the pressure
-    has cleared, with one of ``_file_slots`` held. ``final`` never does."""
-
     def __init__(
         self,
         temp_file,
@@ -317,7 +296,6 @@ class _SingleStream:
         return written
 
     def _cleared(self, now):
-        # Over 8: the server did not serve another connection after the longest wait either.
         if self._final or self._backoff > 8:
             return False
         clear = self._pressure.cleared(now)
@@ -402,7 +380,6 @@ def install() -> bool:
         source = _Source(url, headers)
 
         def one_stream(handle, progress, own_url):
-            # The chunks' link, so a dip costs the Hub no request; the caller's own URL once that link fails.
             waits = [8, 4, 2, 1]
             while True:
                 target, target_headers = url, headers
@@ -426,7 +403,7 @@ def install() -> bool:
                 except _http_module().HTTPError as e:
                     status = getattr(getattr(e, "response", None), "status_code", None)
                     if status == 503 and waits:
-                        time.sleep(waits.pop())  # the chunks' connections may still count
+                        time.sleep(waits.pop())
                     elif status is None or own_url:
                         raise
                     else:
@@ -535,8 +512,6 @@ def _parallel(
     threads,
     single_rate = None,
 ):
-    """Return the absolute size written (``resume_size`` plus appended bytes), the passing reason it stopped for
-    (None: done or for good), whether that was the slow link, and the bytes received but not written."""
     starts = list(range(resume_size, expected_size, CHUNK))
     n = len(starts)
     done: dict[int, bytes] = {}
@@ -574,7 +549,7 @@ def _parallel(
                 state["abort"] = f"more connections bring nothing, {refused} refused"
                 return state["abort"]
             if rate < wanted:
-                state["end"] = state["next"]  # finish what is on its way, throw nothing away
+                state["end"] = state["next"]
             if rate < SLOW_LINK_BPS and state["end"] == n:
                 reason = f"slow link ({rate / 1024:.0f} KiB/s over all connections)"
                 passing["slow"] = True
@@ -680,7 +655,7 @@ def _parallel(
             with cond:
                 state["abort"] = str(e)
                 cond.notify_all()
-        except Exception as e:  # noqa: BLE001 - the chunk is fetched again
+        except Exception as e:  # noqa: BLE001
             wait = REFUSED_WAIT if isinstance(e, _Refused) else RETRY_WAIT
             with cond:
                 if i not in done and i >= state["head"]:

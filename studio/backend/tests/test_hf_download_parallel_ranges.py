@@ -481,7 +481,6 @@ def test_parallel_ranges_come_back_when_the_pressure_clears(patched, monkeypatch
         server.close()
     assert handle.getvalue() == payload
     assert _phases(server) == "psp"
-    # One bar for the whole file: a second one would count its size twice in the snapshot's total.
     assert [bar.n for bar in bars] == [len(payload)]
 
 
