@@ -911,8 +911,7 @@ def int8_lora_auto_reason(
     fast_inference = False,
     stage = False,
 ):
-    """Why LoRA on `model` trains on the base as loaded, None: the int8 base. `stage`: `model` holds one pipeline
-    stage's layers, whole and on this GPU, and has its adapter already (int8_lora_stage.py)."""
+    """Why LoRA on `model` keeps the base as loaded, None: int8. `stage`: `model` is one pipeline stage, adapter included."""
     import os
 
     if model is None:
@@ -1752,7 +1751,6 @@ def _settle_int8_lora_nf4(
     inputs,
     floor = None,
 ):
-    """`floor`: the tokens a micro-batch needs, when the caller did not count them already (0)."""
     owner = _fp8_lora_owner(model)
 
     def _mark(mode):

@@ -132,8 +132,7 @@ def _recorded_layers(
     stage = 0,
     stages = 1,
 ):
-    """Layers in int8 when the resumed checkpoint was saved (0: none), else -1. Of this pipeline stage alone when the
-    run has as many stages as then."""
+    """Layers in int8 in the resumed checkpoint (0: none), else -1; this stage's own if the stage count matches."""
     record = getattr(getattr(trainer, "state", None), "stateful_callbacks", None)
     record = record.get(RECORD_KEY) if isinstance(record, dict) else None
     layers = record.get("int8_layers") if isinstance(record, dict) else None

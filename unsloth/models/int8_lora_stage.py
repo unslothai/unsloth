@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The automatic int8 LoRA base on pipeline stages (UNSLOTH_PARALLEL=pp=2).
-
-At load a rank knows neither its layers nor its batch, so nothing converts there. At the first training step every stage
-decides for its own layers as one GPU does for a whole model: its card, its free memory, the tokens of a micro-batch. The
-stages need not agree, since a layer computes the same whatever base the other stages use. A checkpoint keeps the
-decision, so a resumed run does not decide again from another first batch."""
+"""Stages pick the int8 base for their own layers at the first step; they need not agree, and a checkpoint keeps it."""
 
 import os
 
@@ -14,11 +9,10 @@ import torch
 
 _PENDING = "_unsloth_int8_lora_stage"
 _SETTLED = "_unsloth_int8_lora_stage_settled"
-_LAYERS = "_unsloth_int8_lora_stage_layers"  # of every stage: on the model, and on each trainer that trains it
+_LAYERS = "_unsloth_int8_lora_stage_layers"
 
 
 def plain_pipeline_launch():
-    """UNSLOTH_PARALLEL asks for pipeline stages of one GPU each, and nothing else."""
     try:
         from .ep_native import ep_env_size
         from .tp_env import env_layout
@@ -42,7 +36,6 @@ def note_load(
     qat_scheme = None,
     fast_inference = False,
 ):
-    """After loading under a pipeline layout: remember that the stages may train on an int8 base."""
     from . import float8_training as f8t
 
     if (
@@ -69,8 +62,6 @@ def _pending(model):
 
 
 def _spike_layers(trainer, stage):
-    """{id: name} of this stage's Linears to keep out of int8 (float8_training.int8_exact_linears), or None when they
-    cannot be measured. One process probes the whole decoder; here a few first tokens go through all stages."""
     import torch.distributed as dist
 
     from . import float8_training as f8t
@@ -140,8 +131,7 @@ def _spike_layers(trainer, stage):
 
 
 def _as_batch(inputs):
-    """`inputs` with `input_ids` of the size one forward sees. Older TRL versions keep the prompts and answers of DPO,
-    KTO, ORPO and CPO apart until the loss; only the shape is read here."""
+    """Stand-in `input_ids` of the size one forward sees: older TRL keeps DPO-style prompts and answers apart."""
     from .float8_training import _micro_batch_tokens
 
     if _micro_batch_tokens(inputs) is not None or not hasattr(inputs, "get"):
@@ -163,7 +153,6 @@ def _as_batch(inputs):
 
 
 def _tokens(stage, inputs):
-    """Tokens a frozen layer sees at once: a batch is cut into micro-batches. None: unknown."""
     from .float8_training import _micro_batch_tokens
     from .pp_driver import _DRIVER
 
@@ -177,7 +166,7 @@ def _tokens(stage, inputs):
         from .pp_env import resolve_microbatches
 
         note = stage.__dict__.get("_unsloth_mb_note")
-        stage.__dict__["_unsloth_mb_note"] = True  # quiet: the step prints it
+        stage.__dict__["_unsloth_mb_note"] = True
         try:
             parts, _ = resolve_microbatches(stage, int(inputs["input_ids"].shape[0]))
         finally:
@@ -236,7 +225,6 @@ def _convert(trainer, stage, inputs, nf4):
 
 
 def settle(trainer, stage, inputs):
-    """Every rank, before its first training step."""
     if trainer.__dict__.get(_SETTLED):
         from .int8_lora_ddp import keep_record
         return keep_record(trainer)
@@ -245,7 +233,7 @@ def settle(trainer, stage, inputs):
     if not _pending(model):
         return None
     if any(model.__dict__.get(_LAYERS, ())):
-        return _note_layers(trainer, model.__dict__[_LAYERS])  # converted under an earlier trainer
+        return _note_layers(trainer, model.__dict__[_LAYERS])
     inputs = _as_batch(inputs)
     import torch.distributed as dist
 
