@@ -178,14 +178,14 @@ import {
   RatioGlyph,
   RatioTiles,
   StopRing,
-  TOOL_RAIL_PANE,
+  TOOL_RAIL_OVER,
   TOOL_STRIP_PANE,
   ToolBar,
   ToolRail,
   WallControls,
   DictateButton,
   RunArrow,
-  TrainRow,
+  TRAIN_TOOL,
   PanelCount,
   PanelField,
   PanelGroup,
@@ -6884,15 +6884,6 @@ export function ImagesPage({
         className={choosing ? COMPOSER_MODEL_CHOOSE : COMPOSER_MODEL}
         triggerLabel={choosing ? "Select model" : undefined}
         align="end"
-        footer={
-          <TrainRow
-            note="Teach a model your subject or style"
-            onOpen={() => {
-              setSelectorOpen(false);
-              setPageMode("train");
-            }}
-          />
-        }
         task={IMAGE_GEN_TASKS}
         catalog={imageCatalog}
         rowNote={(id) => imageModelNote(id, imageCatalog, recommendedSettingsFor(id, "image"))}
@@ -6959,6 +6950,7 @@ export function ImagesPage({
     value: workflow,
     onPick: pickTool,
     fix: { label: "Select model", onClick: () => setSelectorOpen(true) },
+    apart: { ...TRAIN_TOOL, onOpen: () => setPageMode("train") },
   };
   const workOn = (dataUrl: string, galleryId?: string) => {
     handleInitChange(dataUrl, galleryId);
@@ -7320,7 +7312,7 @@ export function ImagesPage({
           <div
             ref={previewDropRef}
             data-tour="images-preview"
-            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE, stageShown && TOOL_STRIP_PANE)}
+            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_OVER, stageShown && TOOL_STRIP_PANE)}
             onDragOver={onImportDragOver}
             onDrop={onImportDrop}
           >
@@ -7336,7 +7328,7 @@ export function ImagesPage({
                 if (file) void importSettingsFromFile(file);
               }}
             />
-            <ToolRail {...tools} dataTour="images-tools" />
+            <ToolRail {...tools} floating={true} dataTour="images-tools" />
             {stageShown && (
               <PictureStrip
                 active={active}

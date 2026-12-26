@@ -9,7 +9,7 @@ import {
   COMPOSER_MODEL,
   COMPOSER_MODEL_CHOOSE,
   ComposerModel,
-  TrainRow,
+  TRAIN_TOOL,
   IdeasButton,
   IdeasLine,
   usePromptIdeas,
@@ -1969,16 +1969,6 @@ export function AudioPage({
       className={choosing ? COMPOSER_MODEL_CHOOSE : COMPOSER_MODEL}
       triggerLabel={choosing ? "Select model" : undefined}
       align="end"
-      footer={
-        <TrainRow
-          note="Teach a model a voice or a language"
-          blocked={cannotTrain ? "This install cannot train. Point at Train in the main sidebar to see why." : undefined}
-          onOpen={() => {
-            setSelectorOpen(false);
-            openTraining();
-          }}
-        />
-      }
       task={HUB_TASKS_BY_MODE[mode]}
       // Separate's models are folders of one repo tagged text-to-speech, so no Hub task filter finds them.
       hubRepo={pageWorkflow === "separate" ? AUDIO_CPP_REPO : undefined}
@@ -1995,6 +1985,11 @@ export function AudioPage({
   );
   const tools = {
     label: "Tools",
+    apart: {
+      ...TRAIN_TOOL,
+      blocked: cannotTrain ? "This install cannot train. Point at Train in the main sidebar to see why." : undefined,
+      onOpen: openTraining,
+    },
     value: pageWorkflow,
     onPick: (id: string) => transitionWorkflow(id as AudioWorkflowId),
     tools: AUDIO_WORKFLOWS.map(({ id, label, icon }) => ({

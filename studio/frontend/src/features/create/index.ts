@@ -48,13 +48,14 @@ export {
 } from "./composer-drop";
 export {
   type CreateTool,
+  TOOL_RAIL_OVER,
   TOOL_RAIL_PANE,
   ToolBar,
   ToolRail,
 } from "./create-tools";
 export { IdeasButton, IdeasLine, usePromptIdeas } from "./ideas";
 export { promptKindOf } from "./saved-prompts";
-export { TrainRow } from "./train-row";
+export { TRAIN_TOOL } from "./create-tools";
 export { DictateButton } from "./dictate-button";
 export { usePromptHistory } from "./prompt-history";
 export { useCreateView } from "./create-store";

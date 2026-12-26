@@ -115,6 +115,10 @@ test("the wall shows generated media, newest first, with a split song as one til
     ids(wallItems(library, { starred: new Set(["video:b"]) })),
     ["video:b"],
   );
+  assert.deepEqual(ids(wallItems(library, { query: " FOX red" })), [
+    "image:a",
+  ]);
+  assert.deepEqual(ids(wallItems(library, { query: "blue" })), []);
   assert.equal(wallRatio(library[0]), 2);
   assert.equal(wallRatio(library[1]), 16 / 9);
   assert.equal(wallPrompt(library[1]), "video:b");
@@ -215,8 +219,10 @@ test("Enhance finishes a draft with the words it was drawn from, never a second 
 test("each Create page lists its tools down its left side, never inside the prompt bar", () => {
   for (const page of ["images/images", "video/video", "audio/audio"]) {
     const src = readSrc(`features/${page}-page.tsx`);
-    assert.match(src, /TOOL_RAIL_PANE[,)]/, page);
-    assert.match(src, /<ToolRail \{\.\.\.tools\} dataTour=/, page);
+    // Pictures run under the menu; a clip's play button would be hidden by it.
+    const floats = page !== "audio/audio";
+    assert.match(src, floats ? /TOOL_RAIL_OVER[,)]/ : /TOOL_RAIL_PANE[,)]/, page);
+    assert.equal(/<ToolRail \{\.\.\.tools\} floating=\{true\}/.test(src), floats, page);
     // A phone has no room for the rail.
     assert.match(
       src,

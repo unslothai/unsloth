@@ -3,6 +3,7 @@
 
 import { editStacks } from "@/features/images/lib/edit-stacks";
 import type { LibraryItem } from "@/features/library";
+import { matchesSearch, searchTerms } from "@/lib/search-match";
 
 export type WallMedia = "image" | "video" | "audio";
 /** Pictures made from a prompt, or from another picture. */
@@ -86,13 +87,16 @@ export function wallItems(
     kind = null,
     starred = null,
     origin = "all",
+    query = "",
   }: {
     kind?: WallMedia | null;
     starred?: ReadonlySet<string> | null;
     origin?: WallOrigin;
+    query?: string;
   } = {},
 ): LibraryItem[] {
   const groups = new Set<string>();
+  const terms = searchTerms(query);
   return items
     .filter((item) => {
       const media = wallMedia(item.id);
@@ -105,7 +109,7 @@ export function wallItems(
           Boolean(item.media?.edited) !== (origin === "edits"))
       )
         return false;
-      return true;
+      return matchesSearch(terms, wallPrompt(item), item.name);
     })
     .sort(
       (a, b) =>

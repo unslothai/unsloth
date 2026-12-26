@@ -150,8 +150,6 @@ interface ModelSelectorProps {
   triggerLabel?: string;
   /** The side of the trigger the panel lines up with. */
   align?: "start" | "end";
-  /** Another way to a model, under the list. */
-  footer?: ReactNode;
 }
 
 // Drawn inside the text box so the gap truncates away with the text.
@@ -340,7 +338,6 @@ function ModelSelectorContent({
   cpuLoad,
   moreModels,
   align = "start",
-  footer,
 }: {
   open: boolean;
   openedByTouch?: RefObject<boolean>;
@@ -369,7 +366,6 @@ function ModelSelectorContent({
     models: (ModelOption & { sizeBytes?: number | null })[];
   };
   align?: "start" | "end";
-  footer?: ReactNode;
 }) {
   const t = useT();
   const smallScreen = useIsMobile();
@@ -642,7 +638,6 @@ function ModelSelectorContent({
                 />
               }
             />
-            {footer}
           </>
         )}
       </TooltipProvider>
@@ -680,7 +675,6 @@ export function ModelSelector({
   placeholder,
   triggerLabel,
   align,
-  footer,
   loaded,
 }: ModelSelectorProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
@@ -873,7 +867,6 @@ export function ModelSelector({
         cpuLoad={cpuLoad}
         moreModels={moreModels}
         align={align}
-        footer={footer}
       />
     </Popover>
   );

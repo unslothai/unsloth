@@ -6,12 +6,11 @@ import type { TourStep } from "@/features/tour";
 
 const trainStep: TourStep = {
   id: "train",
-  target: "video-model",
+  target: "create-train",
   title: "Train your own",
   body: (
     <>
-      At the bottom of the model picker. It fine-tunes a diffusion LoRA with the
-      same trainer as Images. Finished video LoRAs load here in Video, and image
+      Train fine-tunes a diffusion LoRA with the same trainer as Images. Finished video LoRAs load here in Video, and image
       LoRAs load in Images.
     </>
   ),

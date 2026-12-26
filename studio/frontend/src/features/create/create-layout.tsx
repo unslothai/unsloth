@@ -9,6 +9,7 @@ import {
   GridViewIcon,
   ImageIcon,
   Layers01Icon,
+  Search01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
@@ -140,7 +141,7 @@ function MediaSwitch({
   return (
     <nav
       aria-label="What to make"
-      className="pointer-events-auto flex min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none]!"
+      className="pointer-events-auto flex min-w-0 items-center gap-1.5 overflow-x-auto @max-[44rem]/header:gap-0 [scrollbar-width:none]!"
     >
       {any && (
         <>
@@ -173,7 +174,7 @@ function MediaSwitch({
           type="button"
           aria-current={value === current ? "page" : undefined}
           onClick={() => open(value)}
-          className={cn(SWITCH_TAB, "px-4 @max-[44rem]/header:px-3")}
+          className={cn(SWITCH_TAB, "px-4.5 @max-[44rem]/header:px-2.5")}
         >
           {label}
         </button>
@@ -226,7 +227,7 @@ function WallFilter() {
       type="button"
       title="Show all results"
       onClick={showNew}
-      className="create-pop flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 @max-[40rem]/header:hidden items-center gap-1.5 rounded-full bg-control-accent/15 pl-3.5 pr-3 text-ui-13 font-medium text-foreground outline-none hover:bg-control-accent/25 focus-visible:ring-2 focus-visible:ring-ring"
+      className="create-pop flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 @max-[56rem]/header:hidden items-center gap-1.5 rounded-full bg-control-accent/15 pl-3.5 pr-3 text-ui-13 font-medium text-foreground outline-none hover:bg-control-accent/25 focus-visible:ring-2 focus-visible:ring-ring"
     >
       {shown.join(", ")}
       <HugeiconsIcon
@@ -339,7 +340,7 @@ function SettingsButton() {
   );
 }
 
-/** At the end of the top bar: what the results show, then the settings, which take their button with them when open. */
+/** At the end of the top bar: what the results show, then the settings. */
 export function WallControls({
   kind,
   wall = true,
@@ -350,21 +351,106 @@ export function WallControls({
   wall?: boolean;
   settings?: boolean;
 }) {
-  const open = useCreateView((s) => s.panelOpen);
   return (
     <>
       {wall && <WallFilter />}
       {wall && <WallMenu kind={kind} />}
-      {settings && !open && <SettingsButton />}
+      {settings && <SettingsButton />}
     </>
   );
 }
 
-// Shared with the panel's title row, so its button lands on the bar's.
-const HEADER_TOP = "var(--studio-chat-header-padding-top,11px)";
-const HEADER_HEIGHT = "var(--studio-chat-header-height,48px)";
 const HEADER_RIGHT =
   "var(--create-edge) + var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px))";
+
+const SEARCHES: Record<MediaRailKind, string> = {
+  images: "Search images",
+  video: "Search videos",
+  audio: "Search audio",
+};
+
+/** Narrows the results as you type. A narrow bar shows a button for it, which opens over the bar. */
+function WallSearch({
+  kind,
+  onUse,
+}: { kind: MediaRailKind; onUse?: () => void }) {
+  const { isMobile } = useSidebar();
+  const query = useCreateView((s) => s.query);
+  const setQuery = useCreateView((s) => s.setQuery);
+  const favorites = useCreateView((s) => s.favorites) && kind === "images";
+  const [open, setOpen] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const label = favorites ? "Search favorites" : SEARCHES[kind];
+  const leave = () => {
+    setQuery("");
+    setOpen(false);
+  };
+  return (
+    <>
+      <button
+        type="button"
+        aria-label={label}
+        onClick={() => {
+          setOpen(true);
+          requestAnimationFrame(() => input.current?.focus());
+        }}
+        className={cn(
+          HEADER_CIRCLE,
+          "@min-[44rem]/header:hidden",
+          query && "text-control-accent",
+        )}
+      >
+        <HugeiconsIcon
+          icon={Search01Icon}
+          strokeWidth={1.75}
+          className="size-icon"
+        />
+      </button>
+      <label
+        className={cn(
+          // The sidebar's own button keeps its corner on a phone.
+          isMobile ? "left-12" : "left-(--create-edge)",
+          "flex h-[calc(36px*var(--ui-space-scale,1))] cursor-text items-center gap-2.5 rounded-full border border-border pr-1 pl-3.5 text-ui-13 transition-colors focus-within:border-ring @min-[44rem]/header:ml-2 @min-[44rem]/header:w-[clamp(13rem,24cqw,19rem)]",
+          open
+            ? "@max-[44rem]/header:absolute @max-[44rem]/header:right-(--create-edge) @max-[44rem]/header:z-10 @max-[44rem]/header:bg-background"
+            : "@max-[44rem]/header:hidden",
+        )}
+      >
+        <HugeiconsIcon
+          icon={Search01Icon}
+          strokeWidth={1.75}
+          className="size-4 shrink-0 text-muted-foreground"
+        />
+        <input
+          ref={input}
+          type="search"
+          aria-label={label}
+          placeholder={label}
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            // The results are what it searches, so they come back into view.
+            onUse?.();
+          }}
+          onKeyDown={(event) => event.key === "Escape" && leave()}
+          onBlur={() => query.trim() === "" && setOpen(false)}
+          className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
+        />
+        <button
+          type="button"
+          aria-label="Clear search"
+          onClick={leave}
+          className={cn(
+            "grid size-7 shrink-0 cursor-pointer place-items-center rounded-full text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+            query === "" && !open && "invisible",
+          )}
+        >
+          <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
+        </button>
+      </label>
+    </>
+  );
+}
 
 /** What to make, then the page's own controls. `onHome` is set while something else covers the results. */
 export function CreateHeader({
@@ -384,12 +470,14 @@ export function CreateHeader({
   const { isMobile, pinned } = useSidebar();
   return (
     <div
-      style={{ height: HEADER_HEIGHT }}
-      className="pointer-events-none relative z-40 shrink-0 @container/header @min-[56rem]/page:mr-[min(var(--media-rail-width,376px),var(--create-panel-cap,0px))]"
+      data-create-header={
+        isMobile || (!pinned && isTauri) ? "shared" : undefined
+      }
+      className="pointer-events-none relative z-40 h-(--create-top) shrink-0 @container/header"
     >
       <div
         style={{
-          paddingTop: HEADER_TOP,
+          paddingTop: "var(--create-pad)",
           paddingRight: `calc(${HEADER_RIGHT})`,
         }}
         className={cn(
@@ -398,7 +486,7 @@ export function CreateHeader({
             ? "pl-12"
             : !pinned && isTauri
               ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
-              : "pl-4",
+              : "pl-(--create-edge)",
         )}
       >
         <div className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 items-center [&>*]:pointer-events-auto">
@@ -409,9 +497,6 @@ export function CreateHeader({
               onClick={onHome}
             />
           )}
-          <p className="mr-3 shrink-0 pl-1 font-heading text-ui-21 font-medium @max-[44rem]/header:hidden">
-            Create
-          </p>
           <div
             className={cn("flex min-w-0", back && "@max-[44rem]/header:hidden")}
           >
@@ -421,6 +506,7 @@ export function CreateHeader({
         <div className="ml-auto flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 shrink-0 items-center gap-1 [&>*]:pointer-events-auto">
           {subject}
           {children}
+          {!back && <WallSearch kind={kind} onUse={onHome} />}
         </div>
       </div>
     </div>
@@ -489,7 +575,7 @@ export function CreateDock({
       <div
         ref={ref}
         className={cn(
-          "pointer-events-none absolute bottom-0 left-[calc(var(--tool-rail,0px)+var(--create-edge))] right-[calc(var(--tool-strip,0px)+var(--create-edge))] z-20 mx-auto flex max-w-[calc(820px*var(--ui-space-scale,1))] flex-col items-center gap-2.5 pb-5 max-sm:pb-2 [&>*]:pointer-events-auto",
+          "create-dock pointer-events-none absolute bottom-0 z-20 flex flex-col items-center gap-2.5 pb-5 max-sm:pb-2 [&>*]:pointer-events-auto",
           className,
         )}
       >
@@ -558,7 +644,7 @@ export function RatioTiles({
             aria-pressed={on}
             onClick={() => onPick(tile.key, tile.portrait)}
             className={cn(
-              "grid justify-items-center gap-1.5 rounded-lg pb-2 pt-2.5 text-ui-12 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+              "grid justify-items-center gap-1.5 rounded-md pb-2 pt-2.5 text-ui-12 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
               on
                 ? "bg-accent text-foreground"
                 : "text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -616,12 +702,6 @@ export function CreatePanel({
   }, [rail.scale]);
   const max = Math.min(rail.max, cap);
   const width = Math.min(rail.width, max);
-  useLayoutEffect(() => {
-    const page = ref.current?.closest<HTMLElement>(`[${MEDIA_RAIL_ROOT_ATTR}]`);
-    if (!page || !open) return;
-    page.style.setProperty("--create-panel-cap", `${max * rail.scale}px`);
-    return () => void page.style.removeProperty("--create-panel-cap");
-  }, [open, max, rail.scale]);
   const fades = useScrollFades();
   return (
     <>
@@ -643,7 +723,6 @@ export function CreatePanel({
         hidden={!open}
         style={{
           maxWidth: `${max * rail.scale}px`,
-          marginTop: `calc(-1*${HEADER_HEIGHT})`,
         }}
         className={cn(
           "run-settings-neutral hint-on-hover relative z-50 w-[var(--media-rail-width,376px)] shrink-0 border-l border-panel-edge bg-panel-surface font-heading text-panel-surface-fg",
@@ -677,19 +756,9 @@ export function CreatePanel({
           dataSlot="media-rail-resize-handle"
           className="@max-[56rem]:hidden"
         />
-        <div
-          style={{
-            height: HEADER_HEIGHT,
-            paddingTop: HEADER_TOP,
-            paddingRight: `calc(${HEADER_RIGHT})`,
-          }}
-          className="flex shrink-0 items-start gap-2 pl-[calc(18px*var(--ui-space-scale,1))]"
-        >
-          <h2 className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 flex-1 items-center text-ui-16 font-semibold text-nav-fg dark:tracking-[0.015em]">
-            <span className="truncate">{title}</span>
-          </h2>
-          <SettingsButton />
-        </div>
+        <h2 className="flex h-[calc(48px*var(--ui-space-scale,1))] shrink-0 items-center px-[calc(18px*var(--ui-space-scale,1))] text-ui-16 font-semibold text-nav-fg dark:tracking-[0.015em]">
+          <span className="truncate">{title}</span>
+        </h2>
         <div
           ref={fades.attach}
           onScroll={fades.onScroll}

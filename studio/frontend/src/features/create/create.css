@@ -1,15 +1,15 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0 */
 
-/* Rows as round as they are tall, in a menu whose corner follows them. */
+/* Rows whose corners follow their menu's. */
 /* In the layer of the rule it outranks: an important rule outside every layer loses to one inside. */
 @layer utilities {
   .create-menu.create-menu.create-menu[data-slot] {
-    border-radius: calc(22px * var(--ui-space-scale, 1)) !important;
+    border-radius: calc(16px * var(--ui-space-scale, 1)) !important;
   }
 }
 .create-menu[data-slot] {
-  padding: calc(7px * var(--ui-space-scale, 1));
+  padding: calc(6px * var(--ui-space-scale, 1));
 }
 .create-menu.create-menu
   :is(
@@ -19,7 +19,7 @@
     [data-slot="dropdown-menu-sub-trigger"],
     [data-slot="select-item"]
   ) {
-  border-radius: 9999px !important;
+  border-radius: calc(10px * var(--ui-space-scale, 1)) !important;
 }
 
 /* Clear of the control it came from, which the app's selects otherwise touch. */
@@ -34,12 +34,55 @@
 /* The prompt bar, the pictures and the top bar's buttons all end this far in. */
 [data-media-rail-root] {
   --create-edge: calc(1.5rem * var(--ui-space-scale, 1));
-  --create-top: var(--studio-chat-header-height, 48px);
+  --create-air: calc(7px * var(--ui-space-scale, 1));
+  --create-pad: calc(
+    var(--studio-chat-header-padding-top, 11px) +
+    var(--create-air)
+  );
+  --create-top: calc(
+    var(--studio-chat-header-height, 48px) +
+    2 *
+    var(--create-air)
+  );
+}
+/* The bar shares its row with the sidebar's own buttons there, so it keeps their height. */
+[data-media-rail-root]:has([data-create-header="shared"]) {
+  --create-air: 0px;
 }
 @media (width < 40rem) {
   [data-media-rail-root] {
     --create-edge: 0.5rem;
   }
+}
+
+/* Clear of the tool menu, and in the middle of what is above it where there is room to be. */
+.create-dock {
+  --from: calc(var(--tool-rail, 0px) + var(--create-edge));
+  --to: calc(var(--tool-strip, 0px) + var(--create-edge));
+  --wide: min(820px * var(--ui-space-scale, 1), 100% - var(--from) - var(--to));
+  width: var(--wide);
+  left: max(
+    var(--from),
+    (
+      var(--wall-rail, var(--tool-rail, 0px)) +
+      var(--create-edge) +
+      100% -
+      var(--to) -
+      var(--wide)
+    ) /
+    2
+  );
+}
+
+/* Over pictures of any colour. */
+.create-rail-over {
+  background-color: color-mix(in oklab, var(--card) 84%, transparent);
+  backdrop-filter: blur(22px) saturate(1.5);
+  box-shadow: 0 10px 32px -8px rgb(0 0 0 / 0.4), inset 0 0 0 1px
+    color-mix(in srgb, var(--foreground) 9%, transparent);
+}
+.create-rail-over button[aria-pressed="false"] {
+  color: color-mix(in oklab, var(--foreground) 88%, transparent);
 }
 
 /* The fade under Chat's title, stop for stop (.chat-header-fade), but taller: the words here have pictures behind them. Shown once something has scrolled under the bar. */
@@ -93,7 +136,7 @@
 /* A list too long to show at once fades at both ends; the padding keeps its first and last rows clear of that. */
 .create-menu-long[data-slot] > [data-slot="dropdown-menu-viewport"] {
   padding-block: 10px;
-  margin-block: calc(-7px * var(--ui-space-scale, 1));
+  margin-block: calc(-6px * var(--ui-space-scale, 1));
   scrollbar-width: none;
   mask-image: linear-gradient(
     to bottom,

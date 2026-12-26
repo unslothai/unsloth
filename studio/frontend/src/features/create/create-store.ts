@@ -9,7 +9,8 @@ import { NO_SELECTION, type StripSelection } from "@/lib/strip-selection";
 import type { WallOrigin } from "./wall-items";
 
 export const CREATE_VIEW_STORAGE_KEY = "unsloth_create_view";
-export const TILE_HEIGHT = { min: 140, max: 380, initial: 236 } as const;
+export const TILE_HEIGHT = { min: 140, max: 440, initial: 300 } as const;
+const FIRST_TILE_HEIGHT = 236;
 
 interface CreateView {
   tileHeight: number;
@@ -26,6 +27,8 @@ interface CreateView {
   setStarred: (starred: boolean) => void;
   origin: WallOrigin;
   setOrigin: (origin: WallOrigin) => void;
+  query: string;
+  setQuery: (query: string) => void;
   /** The Favorites tab: the Images page showing its starred pictures. */
   favorites: boolean;
   setFavorites: (favorites: boolean) => void;
@@ -61,12 +64,15 @@ export const useCreateView = create<CreateView>()(
       setStarred: (starred) => set({ starred }),
       origin: "all",
       setOrigin: (origin) => set({ origin }),
+      query: "",
+      setQuery: (query) => set({ query }),
       favorites: false,
       setFavorites: (favorites) =>
         set({ favorites, starred: false, origin: "all" }),
       stacked: true,
       setStacked: (stacked) => set({ stacked }),
-      showNew: () => set({ starred: false, origin: "all", favorites: false }),
+      showNew: () =>
+        set({ starred: false, origin: "all", favorites: false, query: "" }),
       picked: NO_SELECTION,
       setPicked: (picked) => set({ picked }),
       viewing: null,
@@ -78,6 +84,14 @@ export const useCreateView = create<CreateView>()(
     }),
     {
       name: CREATE_VIEW_STORAGE_KEY,
+      version: 1,
+      // Every visit stored the size, so the old one was hardly ever a choice.
+      migrate: (stored) => {
+        const view = stored as CreateView;
+        return view.tileHeight === FIRST_TILE_HEIGHT
+          ? { ...view, tileHeight: TILE_HEIGHT.initial }
+          : view;
+      },
       partialize: ({ tileHeight, panelOpen, stacked, everything }) => ({
         tileHeight,
         panelOpen,

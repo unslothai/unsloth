@@ -190,7 +190,7 @@ export function ComposerPopover({
           (event.currentTarget as HTMLElement | null)?.focus();
         }}
         className={cn(
-          "create-popover flex w-80 flex-col gap-4 rounded-3xl p-4 max-sm:w-(--radix-popover-trigger-width) max-sm:max-w-none",
+          "create-popover flex w-80 flex-col gap-4 rounded-xl p-4 max-sm:w-(--radix-popover-trigger-width) max-sm:max-w-none",
           EVEN_LABELS,
           className,
         )}

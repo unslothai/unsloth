@@ -243,7 +243,7 @@ function StartCard({
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className="group/idea flex min-w-0 items-center gap-2.5 rounded-2xl bg-wash-5 px-3 py-2.5 text-left outline-none transition-colors hover:bg-wash-10 focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none"
+      className="group/idea flex min-w-0 items-center gap-2.5 rounded-md bg-wash-5 px-3 py-2.5 text-left outline-none transition-colors hover:bg-wash-10 focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none"
     >
       <HugeiconsIcon
         icon={icon}
@@ -275,13 +275,13 @@ function PartTile({
     <button
       type="button"
       aria-pressed={on}
-      title={part.words}
+      aria-description={part.words}
       onClick={onClick}
-      className="group/part min-w-0 rounded-2xl text-center outline-none"
+      className="group/part min-w-0 rounded-md text-center outline-none"
     >
       <span
         className={cn(
-          "relative block aspect-[4/3] overflow-hidden rounded-2xl bg-muted transition-shadow group-focus-visible/part:ring-2 group-focus-visible/part:ring-ring",
+          "relative block aspect-[4/3] overflow-hidden rounded-md bg-muted transition-shadow group-focus-visible/part:ring-2 group-focus-visible/part:ring-ring",
           on &&
             "ring-2 ring-control-accent ring-offset-2 ring-offset-popover group-focus-visible/part:ring-control-accent",
         )}
@@ -473,7 +473,7 @@ function PromptPicture({ item }: { item: LibraryItem }) {
   return (
     <span
       ref={ref}
-      className="size-11 shrink-0 overflow-hidden rounded-lg bg-muted"
+      className="size-11 shrink-0 overflow-hidden rounded-sm bg-muted"
     >
       {url && (
         <img
@@ -505,7 +505,7 @@ function PromptRow({
     item && !item.id.startsWith("audio:") ? (
       <PromptPicture item={item} />
     ) : kind === "image" || kind === "video" ? (
-      <span className="grid size-11 shrink-0 place-items-center rounded-lg bg-wash-5 text-muted-foreground">
+      <span className="grid size-11 shrink-0 place-items-center rounded-sm bg-wash-5 text-muted-foreground">
         <HugeiconsIcon
           icon={BookmarkIcon}
           strokeWidth={1.75}
@@ -514,12 +514,12 @@ function PromptRow({
       </span>
     ) : null;
   return (
-    <div className="flex items-center gap-1 rounded-xl pr-1.5 transition-colors hover:bg-wash-8">
+    <div className="flex items-center gap-1 rounded-md pr-1.5 transition-colors hover:bg-wash-8">
       <button
         type="button"
         title={text}
         onClick={() => onPick(text)}
-        className="flex min-w-0 flex-1 items-center gap-3 rounded-xl p-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-md p-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         {picture}
         <span

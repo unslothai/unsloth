@@ -62,13 +62,13 @@ import {
   WallViewer,
   RatioGlyph,
   RatioTiles,
-  TOOL_RAIL_PANE,
+  TOOL_RAIL_OVER,
   ToolBar,
   ToolRail,
   WallControls,
   DictateButton,
   RunArrow,
-  TrainRow,
+  TRAIN_TOOL,
   PanelCount,
   PanelField,
   PanelGroup,
@@ -4317,16 +4317,6 @@ function VideoGenerator({
           className={needsModel ? COMPOSER_MODEL_CHOOSE : COMPOSER_MODEL}
           triggerLabel={needsModel ? "Select model" : undefined}
           align="end"
-          footer={
-            <TrainRow
-              note="Teach a model your subject or style"
-              blocked={canTrain ? undefined : "Training a video model needs the full install."}
-              onOpen={() => {
-                setSelectorOpen(false);
-                setPageMode("train");
-              }}
-            />
-          }
           task={VIDEO_GEN_TASKS}
           catalog={videoCatalog}
           opaqueKind={opaqueKind}
@@ -4372,6 +4362,11 @@ function VideoGenerator({
   const hasStart = Boolean(heldStart || (supportsFirstFrame && firstFrame) || (supportsLastFrame && lastFrame));
   const tools = {
     label: "Tools",
+    apart: {
+      ...TRAIN_TOOL,
+      blocked: canTrain ? undefined : "Training a video model needs the full install.",
+      onOpen: () => setPageMode("train"),
+    },
     value: picking ?? (continuationClip ? "continue" : hasStart ? startFrom : "create"),
     onPick: (id: string) => {
       if (id === "restyle") setPageMode(id);
@@ -4736,9 +4731,9 @@ function VideoGenerator({
             onDragOver={onImportDragOver}
             onDrop={onImportDrop}
             data-tour="video-preview"
-            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE)}
+            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_OVER)}
           >
-            <ToolRail {...tools} dataTour="video-tools" />
+            <ToolRail {...tools} floating={true} dataTour="video-tools" />
             <input
               ref={importFileRef}
               type="file"

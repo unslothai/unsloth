@@ -6,12 +6,12 @@ import { ReadMore, type TourStep } from "@/features/tour";
 
 const trainStep: TourStep = {
   id: "train",
-  target: "images-model",
+  target: "create-train",
   title: "Train your own",
   body: (
     <>
-      At the bottom of the model picker. It fine-tunes a diffusion LoRA on your
-      own pictures, so a model learns your subject or style.
+      Train fine-tunes a diffusion LoRA on your own pictures, so a model learns
+      your subject or style.
     </>
   ),
 };

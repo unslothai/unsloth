@@ -15,7 +15,7 @@ import { cn } from "@/lib/utils";
 import { COMPOSER_CHIP, ComposerPopover } from "./composer";
 import { PictureGrid } from "./picture-thumbs";
 
-const SLOT = "size-[calc(48px*var(--ui-space-scale,1))] rounded-[14px]";
+const SLOT = "size-[calc(48px*var(--ui-space-scale,1))] rounded-md";
 
 export async function readPicture(
   file: File,
@@ -55,7 +55,7 @@ export function ComposerPictures({
           {(badge || pictures.length > 1) && (
             <span
               aria-hidden="true"
-              className="absolute inset-x-0 bottom-0 rounded-b-[14px] bg-gradient-to-t from-black/75 to-transparent pb-0.5 pt-2 text-center text-ui-10 font-medium leading-tight text-white"
+              className="absolute inset-x-0 bottom-0 rounded-b-md bg-gradient-to-t from-black/75 to-transparent pb-0.5 pt-2 text-center text-ui-10 font-medium leading-tight text-white"
             >
               {badge ?? index + 1}
             </span>

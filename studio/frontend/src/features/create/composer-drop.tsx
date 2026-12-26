@@ -73,7 +73,7 @@ function Zone({
           onTake({ galleryId: galleryId || undefined, file });
       }}
       className={cn(
-        "flex min-w-0 flex-1 flex-col items-center justify-center gap-2 rounded-[20px] text-ui-13 font-medium transition-colors [&>*]:pointer-events-none",
+        "flex min-w-0 flex-1 flex-col items-center justify-center gap-2 rounded-lg text-ui-13 font-medium transition-colors [&>*]:pointer-events-none",
         over
           ? "bg-control-accent text-control-accent-foreground"
           : "bg-wash-5 text-foreground/85",

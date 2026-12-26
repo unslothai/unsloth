@@ -122,7 +122,7 @@ function PendingTile({ tile }: { tile: WallPending }) {
   return (
     <div
       data-testid="wall-pending"
-      className="create-pop create-develop absolute inset-0 overflow-hidden rounded-[18px]"
+      className="create-pop create-develop absolute inset-0 overflow-hidden rounded-[14px]"
     >
       {tile.preview && (
         <img
@@ -200,7 +200,7 @@ function AudioFace({ item }: { item: LibraryItem }) {
   }, [peaks]);
   const seconds = item.media?.durationS ?? item.audio?.durationS;
   return (
-    <div className="absolute inset-0 flex flex-col justify-between gap-2 rounded-[18px] bg-card p-3.5 ring-1 ring-border/60 transition-colors group-hover/tile:bg-muted">
+    <div className="absolute inset-0 flex flex-col justify-between gap-2 rounded-[14px] bg-card p-3.5 ring-1 ring-border/60 transition-colors group-hover/tile:bg-muted">
       <div className="flex min-w-0 items-center gap-3 pr-16">
         <button
           type="button"
@@ -293,7 +293,7 @@ const WallTile = memo(function WallTile({
       aria-pressed={picking ? ticked : undefined}
       onClick={(event) => onPress(item, event)}
       className={cn(
-        "absolute inset-0 rounded-[18px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+        "absolute inset-0 rounded-[14px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
         ticked && "ring-3 ring-foreground",
         // Over the play button too, so a tap anywhere picks.
         picking && "z-20",
@@ -322,7 +322,7 @@ const WallTile = memo(function WallTile({
       }}
     >
       {visual ? (
-        <div className="absolute inset-0 overflow-hidden rounded-[18px] bg-muted">
+        <div className="absolute inset-0 overflow-hidden rounded-[14px] bg-muted">
           {url && (
             <img
               src={url}
@@ -705,7 +705,8 @@ export function MediaWall({
     },
   });
 
-  const narrowed = starred || origin !== "all";
+  const query = useCreateView((s) => s.query);
+  const narrowed = starred || origin !== "all" || query.trim() !== "";
   const shown = narrowed ? [] : pending;
   // Progress ticks change `shown` but never its shape.
   const pendingRatios = shown.map((tile) => tile.ratio).join();
@@ -717,8 +718,8 @@ export function MediaWall({
       return gridRows(
         ratios.length + items.length,
         view.width,
-        height * 1.3,
-        height * 0.58,
+        height * 1.02,
+        height * 0.46,
         GAP,
       );
     return justifiedRows(
@@ -749,14 +750,21 @@ export function MediaWall({
             Math.abs(prev.top - top) < 40 ? prev : { ...prev, top },
           );
         }}
-        className="hover-scrollbar isolate min-h-0 flex-1 overflow-y-auto overflow-x-hidden pl-[calc(var(--tool-rail,0px)+var(--create-edge))] pr-[calc(var(--create-edge)-var(--scrollbar,0px))] pt-[calc(var(--create-top)+4px)] scroll-pt-(--create-top) pb-[calc(var(--create-dock-height,180px)+2.5rem)]"
+        className={cn(
+          "hover-scrollbar isolate min-h-0 flex-1 overflow-y-auto overflow-x-hidden pr-[calc(var(--create-edge)-var(--scrollbar,0px))] pt-[calc(var(--create-top)+4px)] scroll-pt-(--create-top) pb-[calc(var(--create-dock-height,180px)+2.5rem)]",
+          nothing
+            ? "pl-[calc(var(--tool-rail,0px)+var(--create-edge))]"
+            : "pl-[calc(var(--wall-rail,var(--tool-rail,0px))+var(--create-edge))]",
+        )}
       >
         {nothing ? (
           status === "loading" ? null : narrowed && all.length > 0 ? (
             <div className="grid justify-items-center gap-4 pt-[18vh] text-center text-ui-14 text-muted-foreground">
-              {starred
-                ? "Star anything you like and it shows up here."
-                : "Nothing here yet."}
+              {query.trim()
+                ? "Nothing matches your search."
+                : starred
+                  ? "Star anything you like and it shows up here."
+                  : "Nothing here yet."}
               <Button type="button" variant="outline" onClick={showNew}>
                 Show everything
               </Button>

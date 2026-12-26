@@ -33,7 +33,7 @@ test("one header for every mode: what to make, then its controls, the model bein
     [VIDEO, "video"],
   ]) {
     assert.equal(page.match(/<CreateHeader$/gm)?.length, 1, kind);
-    assert.match(page, /footer=\{\s*<TrainRow/);
+    assert.match(page, /apart: \{\s*\.\.\.TRAIN_TOOL,/);
     // Training leaves the results, so the way back is a button of its own.
     assert.match(page, /onHome=\{pageMode === [\s\S]{0,160}back=\{pageMode [!=]== "/);
   }
@@ -53,16 +53,14 @@ test("one header for every mode: what to make, then its controls, the model bein
   );
 });
 
-test("filter and settings are two circles in the top bar, and an open panel holds the settings one", () => {
+test("filter, settings and search end the top bar, and an open panel moves none of them", () => {
   const layout = readSrc("features/create/create-layout.tsx");
   const controls = layout.slice(layout.indexOf("export function WallControls("), layout.indexOf("export function CreateHeader("));
-  assert.match(controls, /<WallMenu kind=\{kind\} \/>[\s\S]*\{settings && !open && <SettingsButton \/>\}/);
+  assert.match(controls, /<WallMenu kind=\{kind\} \/>[\s\S]*\{settings && <SettingsButton \/>\}/);
   const panel = layout.slice(layout.indexOf("export function CreatePanel("));
-  assert.match(panel, /<SettingsButton \/>/);
-  // Both places take their offsets from the same constants, so the icon stays put.
-  assert.equal(layout.match(/paddingRight: `calc\(\$\{HEADER_RIGHT\}\)`/g)?.length, 2);
-  assert.equal(layout.match(/paddingTop: HEADER_TOP/g)?.length, 2);
-  // Flat and full height with Chat's own sections, no card around it.
+  assert.doesNotMatch(panel, /<SettingsButton \/>|marginTop/);
+  assert.match(layout, /\{children\}\s*\{!back && <WallSearch kind=\{kind\} onUse=\{onHome\} \/>\}/);
+  // Flat, with Chat's own sections, no card around it.
   assert.match(panel, /border-l border-panel-edge bg-panel-surface/);
   assert.doesNotMatch(panel, /rounded-\[/);
   assert.match(readSrc("features/create/panel-parts.tsx"), /<CollapsibleSection/);
@@ -71,7 +69,7 @@ test("filter and settings are two circles in the top bar, and an open panel hold
 });
 
 test("Video has Create and Train, Train being Images' trainer", () => {
-  assert.match(VIDEO, /<TrainRow[\s\S]*?blocked=\{canTrain \? undefined :[\s\S]*?setPageMode\("train"\);/);
+  assert.match(VIDEO, /apart: \{\s*\.\.\.TRAIN_TOOL,\s*blocked: canTrain \? undefined :[\s\S]*?onOpen: \(\) => setPageMode\("train"\),/);
   assert.match(VIDEO, /\{trainMounted && \(\s*<div className=\{pageMode === "train" \? "contents" : "hidden"\}[^>]*>\s*<DiffusionTrainPanel/);
   assert.match(VIDEO, /pageMode === "train" \? \(\s*<TrainBaseSelector/);
   assert.match(
