@@ -169,7 +169,6 @@ _FRACTION = _re.compile(
     rf"(?<![\w.,])({_INTEGER})\s*/\s*({_INTEGER})"
     rf"|([+-]?)\\[dt]?frac\s*\{{\s*({_INTEGER})\s*\}}\s*\{{\s*({_INTEGER})\s*\}}"
 )
-# TeX lets a one-digit argument drop its braces: \frac12, \frac{3}4, \frac1{20}.
 _FRAC_SHORTHAND = _re.compile(
     rf"(\\[dt]?frac)\s*(?:\{{\s*({_INTEGER})\s*\}}|(\d))"
     rf"\s*(?:\{{\s*({_INTEGER})\s*\}}|(\d)(?![.,]?\d))"
@@ -218,7 +217,6 @@ def _power_of_ten_value(match) -> Optional[float]:
 
 
 def _plain_math(text: str) -> str:
-    """ASCII minus signs, and braces around every whole-number \\frac argument."""
     text = text.replace("\N{MINUS SIGN}", "-")
     return _FRAC_SHORTHAND.sub(
         lambda frac: f"{frac[1]}{{{frac[2] or frac[3]}}}{{{frac[4] or frac[5]}}}", text

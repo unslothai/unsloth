@@ -451,7 +451,7 @@ def test_numeric_match_leaves_unclear_latex_fraction_shorthand_alone():
     from core.training.grpo import parse_number
 
     assert parse_number(r"\frac10") is None
-    # TeX takes one digit per argument, so these are not 1/23 or 1/2.5.
+    # TeX takes one digit per argument: these are not 1/23 or 1/2.5.
     assert parse_number(r"\frac123") == 123
     assert parse_number(r"\frac12.5") == 12.5
     assert parse_number(r"\frac{x}2") == 2
