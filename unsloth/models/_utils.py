@@ -7859,7 +7859,7 @@ def trainer_source_namespace(module_globals):
 
 
 def patch_gradient_accumulation_fix(Trainer):
-    import inspect
+    import inspect, sys
 
     # Before the early returns: a non-fla model loaded first would leave the fla patch uninstalled.
     patch_fla_autotuner_fast_path()
@@ -7977,6 +7977,17 @@ def patch_gradient_accumulation_fix(Trainer):
     if not getattr(Trainer, "_unsloth_retries_oom_step", False):
         Trainer.training_step = _retry_step_on_oom(Trainer.training_step)
         Trainer._unsloth_retries_oom_step = True
+
+    if sys.platform == "win32" and not getattr(Trainer, "_unsloth_returns_cached_memory", False):
+        _training_step_before_return = Trainer.training_step
+
+        @functools.wraps(_training_step_before_return)
+        def _unsloth_training_step_returning_memory(self, *args, **kwargs):
+            return_cached_memory()
+            return _training_step_before_return(self, *args, **kwargs)
+
+        Trainer.training_step = _unsloth_training_step_returning_memory
+        Trainer._unsloth_returns_cached_memory = True
 
     # The automatic int8 LoRA base decides at the first step: too small a micro-batch goes back to bf16.
     if not getattr(Trainer, "_unsloth_settles_int8_lora_auto", False):
@@ -13691,7 +13702,7 @@ def _training_reserve_bytes(
 
 
 from .._gc_kwargs import _skip_aware_flag, _gc_keep_layers_env
-from .._windows_commit import spare_gpu_bytes
+from .._windows_commit import return_cached_memory, spare_gpu_bytes
 from ._residual_width import residual_stream_width
 
 

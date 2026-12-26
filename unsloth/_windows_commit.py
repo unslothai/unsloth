@@ -9,20 +9,28 @@ import functools
 import os
 import sys
 
-__all__ = ["spare_gpu_bytes"]
+__all__ = ["return_cached_memory", "spare_gpu_bytes"]
 
 _KEEP_FREE = 4 << 30  # for Windows and the other programs
+# One batch of a new length took 10.6 GiB more here (Qwen3.5-4B, 2 x 2048 tokens).
+_RETURN_BELOW = _KEEP_FREE + (12 << 30)
+_WORTH_RETURNING = 1 << 30
 
 
 @functools.lru_cache(maxsize = None)
 def _charged_to_windows(device):
-    if sys.platform != "win32" or os.environ.get("UNSLOTH_WINDOWS_COMMIT_LIMIT", "1").strip() == "0":
+    if (
+        sys.platform != "win32"
+        or os.environ.get("UNSLOTH_WINDOWS_COMMIT_LIMIT", "1").strip() == "0"
+    ):
         return False
     try:
         import torch
+
         if getattr(torch.version, "hip", None):
             return False
         index = device if device is None or isinstance(device, int) else torch.device(device).index
+        index = torch.cuda.current_device() if index is None else index
         return bool(getattr(torch.cuda.get_device_properties(index), "is_integrated", 0))
     except Exception:
         return False
@@ -53,7 +61,11 @@ def _windows_can_allocate():
     return int(status.ullAvailPageFile)
 
 
-def spare_gpu_bytes(free, device = None, cached = False):
+def spare_gpu_bytes(
+    free,
+    device = None,
+    cached = False,
+):
     """`free` bytes of GPU memory, or fewer where Windows allows fewer. `cached`: `free` also holds the unused blocks of
     torch's allocator, which Windows has granted already. Only for memory that buys speed: a model may still load past
     this limit, because Windows can enlarge its page file."""
@@ -67,3 +79,24 @@ def spare_gpu_bytes(free, device = None, cached = False):
         return max(0, min(int(free), limit))
     except Exception:
         return free
+
+
+def return_cached_memory(device = None):
+    """Before a training batch: torch keeps the blocks of every batch length it has seen (38 GiB reserved for 15 GiB in
+    use), which Windows counts too. When Windows runs short, the unused ones go back to it. True if they did."""
+    if not _charged_to_windows(device):
+        return False
+    try:
+        import torch
+
+        if _windows_can_allocate() >= _RETURN_BELOW:
+            return False
+        if (
+            torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+            < _WORTH_RETURNING
+        ):
+            return False
+        torch.cuda.empty_cache()
+        return True
+    except Exception:
+        return False
