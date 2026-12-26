@@ -675,28 +675,32 @@ class FileHistory:
     def last_wrote(self, chat_id, workdir, rel, digest) -> bool:
         workdir = os.path.realpath(workdir)
         with self._lock:
-            if rel not in _probe(workdir, [rel]) or not self.no_other_chat_wrote(
-                chat_id, workdir, rel, digest
-            ):
+            if rel not in _probe(workdir, [rel]):
                 return False
+            # A rewind is left out: it can bring back what another chat wrote.
             own = {
                 left
                 for (left,) in self._db.execute(
                     "SELECT digest FROM chat_files WHERE chat_id=? AND rel_path=?"
-                    " UNION SELECT digest FROM attachment_edits WHERE chat_id=? AND rel_path=?",
-                    (chat_id, rel) * 2,
+                    " UNION SELECT digest FROM attachment_edits WHERE chat_id=? AND rel_path=?"
+                    " UNION SELECT fv.after_blob FROM file_versions fv"
+                    " JOIN checkpoints c ON c.id=fv.checkpoint_id WHERE c.chat_id=? AND fv.rel_path=?"
+                    " AND c.workdir=? AND c.kind='tool' AND c.ambiguous=0",
+                    (*(chat_id, rel) * 3, workdir),
                 )
             }
-            own |= self.last_written(chat_id, workdir).get(rel, set())
+            own.add(self._edits.get((chat_id, workdir, rel)))
             own.discard(None)
             if digest in own:
                 return True
+            if not self.no_other_chat_wrote(chat_id, workdir, rel, digest):
+                return False
             now = self._load_state(workdir).get(rel)
             known = (now.kind, now.blob) if now else ("absent", None)
             # Back through the user's changes. A gap is a write whose record is gone, with its chat or by age.
             # Versions too large to keep look alike, so a gap between them would not show.
-            for chat, unsure, *before, kind, blob in self._db.execute(
-                "SELECT c.chat_id, c.ambiguous, fv.before_kind, fv.before_blob, fv.after_kind, fv.after_blob"
+            for chat, *before, kind, blob in self._db.execute(
+                "SELECT c.chat_id, fv.before_kind, fv.before_blob, fv.after_kind, fv.after_blob"
                 " FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id"
                 " WHERE c.workdir=? AND fv.rel_path=? ORDER BY c.id DESC",
                 (workdir, rel),
@@ -706,7 +710,7 @@ class FileHistory:
                 if blob in own:
                     return True
                 if chat is not None:
-                    return chat == chat_id and not unsure
+                    return False
                 known = tuple(before)
             return known[1] in own
 

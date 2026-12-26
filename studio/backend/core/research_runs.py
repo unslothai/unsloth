@@ -491,7 +491,8 @@ def _chat_file(
     except Exception:
         logger.debug("research.chat_file_unreadable", exc_info = True)
         return ""
-    return f"<attachment name={os.path.basename(name)}>\n{text}\n</attachment>" if text else ""
+    label = os.path.basename(name) if original else name
+    return f"<attachment name={label}>\n{text}\n</attachment>" if text else ""
 
 
 def _saved_names(thread_id: str, reply: dict, session: str, project: dict) -> list[str]:
@@ -551,7 +552,7 @@ def _read_chat_files(
         return
     for name in _saved_names(thread_id, branch[1], session, project):
         if time.monotonic() < until and (text := _chat_file(thread_id, session, name)):
-            made[text] = os.path.basename(name)
+            made[text] = name
 
 
 def _research_attachments(thread_id: str, user_message_id: str, question: str) -> dict[str, str]:
@@ -3792,7 +3793,7 @@ class ResearchSupervisor:
                 *(
                     name
                     for text, name in made.items()
-                    if made_block and text not in made_text and name in draft
+                    if made_block and text not in made_text and os.path.basename(name) in draft
                 ),
             )
 

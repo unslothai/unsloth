@@ -504,6 +504,45 @@ def test_another_chats_text_stays_out_when_its_record_is_gone(chats, monkeypatch
     assert _files_in(prompts) == ""
 
 
+@pytest.mark.parametrize("first", ["ours", "theirs"])
+def test_text_a_rewind_brings_back_is_read_only_if_this_chat_wrote_it(chats, monkeypatch, first):
+    from core.inference import file_history, tools
+
+    chats.project("p1")
+    chats.chat("thread-2", "p1")
+    chats.move("thread-1", "p1")
+    chats.edit("thread-1" if first == "ours" else "thread-2", "report.md", ARTICLE)
+    chats.edit("thread-1", "report.md", "LOTUS-184", old = "BIRCH-114")
+    turn = f"turn-{chats.turns}"
+    file_history.store().rewind("thread-1", [turn], tools._history_walk)
+    assert (chats.folder("project-p1") / "report.md").read_text() == ARTICLE
+    file_history.store().delete_chat("thread-2")
+    prompts, _ = _research(monkeypatch, _made("report.md", session = "project-p1"))
+
+    assert _files_in(prompts) == (_block("report.md", ARTICLE) if first == "ours" else "")
+
+
+def test_text_this_chat_puts_back_is_read_though_another_one_wrote_the_same(chats, monkeypatch):
+    chats.project("p1")
+    chats.chat("thread-2", "p1")
+    chats.move("thread-1", "p1")
+    chats.edit("thread-2", "report.md", ARTICLE)
+    chats.edit("thread-1", "report.md", "LOTUS-184", old = "BIRCH-114")
+    chats.edit("thread-1", "report.md", "BIRCH-114", old = "LOTUS-184")
+    prompts, _ = _research(monkeypatch, _made("report.md", session = "project-p1"))
+
+    assert _files_in(prompts) == _block("report.md", ARTICLE)
+
+
+def test_files_of_one_name_in_two_folders_can_be_told_apart(chats, monkeypatch):
+    _write(chats, "draft/report.md", "Three arches.")
+    _write(chats, "final/report.md", "Four arches.")
+    prompts, _ = _research(monkeypatch, _made("draft/report.md", "final/report.md"))
+
+    for name, text in (("draft/report.md", "Three arches."), ("final/report.md", "Four arches.")):
+        assert f"<attachment name={name}>\n{text}\n</attachment>" in _files_in(prompts)
+
+
 @pytest.mark.parametrize("noticed", [False, True])
 @pytest.mark.parametrize("moved", [False, True])
 def test_the_users_own_changes_to_a_project_file_are_read(chats, monkeypatch, noticed, moved):
