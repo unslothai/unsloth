@@ -76,6 +76,12 @@ def test_inline_reasoning_is_written_once(content):
     assert _render(ALWAYS_WRAPS, {"content": content}) == ONCE
 
 
+def test_the_answer_keeps_its_indentation():
+    text = _render(ALWAYS_WRAPS, {"content": "<think>R</think>\n\n    return 1\n"})
+    assert text == "Q|<think>\nR\n</think>\n\n    return 1\n|"
+    assert _render(ALWAYS_WRAPS, {"content": "<think>R</think> A"}) == ONCE
+
+
 def test_every_turn_and_tool_calls():
     call = {
         "content": "<think>R</think>",
