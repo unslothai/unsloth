@@ -144,15 +144,21 @@ def file_mib(path: Optional[str]) -> int:
 TEXT_ENCODER_FIELDS: tuple[str, ...] = ("clip_l", "clip_g", "t5xxl", "llm", "llm_vision", "qwen2vl")
 
 
-def card_limit_mib(ordinal: int, *, capped: bool = False) -> Optional[int]:
-    """``capped``: under a lowered VRAM Budget, the ``--max-vram`` the server on this card gets."""
+def card_limit_mib(
+    ordinal: int,
+    *,
+    capped: bool = False,
+    fraction: Optional[float] = None,
+) -> Optional[int]:
+    """``capped``: under a lowered VRAM Budget (``fraction``, else the current one), the ``--max-vram`` the server on
+    this card gets."""
     from .diffusion_device import smi_free_total_mib
     from .diffusion_memory import _user_budget_reserve_mib
 
     free, total = smi_free_total_mib(int(ordinal))
     if free is None:
         return None
-    budget_reserve = int(_user_budget_reserve_mib(total or free) or 0)
+    budget_reserve = int(_user_budget_reserve_mib(total or free, fraction) or 0)
     reserve = max(CARD_RESERVE_MIB, budget_reserve)
     if capped and budget_reserve:
         from .sd_cpp_args import GRAPH_CUT_BUDGET_RESERVE_BYTES

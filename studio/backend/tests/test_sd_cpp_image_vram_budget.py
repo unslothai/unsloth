@@ -181,6 +181,20 @@ def test_a_one_shot_render_is_capped():
     assert fake.calls[0][3]["offload"] == ["--offload-to-cpu", "--max-vram", "12.00"]
 
 
+def test_a_late_replica_is_priced_with_the_budget_of_its_load(cards, monkeypatch, tmp_path):
+    cards(0.5, 0.5)
+    _slider(monkeypatch, 0.80)
+    monkeypatch.setenv("UNSLOTH_SD_CPP_REPLICAS", "2")
+    # Fits a card at the default budget, not at 80%.
+    sizes = {"diffusion_model": 6_000, "llm": 3_000, "vae": 250}
+    b, _rig = _auto_load(monkeypatch, tmp_path, sizes = sizes)
+    pool = b._replicas
+    lane = next(lane for lane in pool.lanes if lane.ordinal == 1)
+    priced = pool._price_lane(lane, 100_000)
+    _slider(monkeypatch, DEFAULT)
+    assert pool._price_lane(lane, 100_000) == priced and priced.spill_mib > 0
+
+
 def test_every_server_of_a_load_keeps_that_loads_budget_on_its_own_card(
     cards, monkeypatch, tmp_path
 ):
