@@ -817,3 +817,13 @@ class TestNoDeviceIsTouched:
         assert touched == [], f"the estimate touched the GPU: {touched}"
         # Subset: CPU-only runners never reach device_count, Vulkan short-circuits earlier.
         assert set(enumerated) <= {"is_available", "device_count"}, enumerated
+
+
+def test_named_runtime_estimate_never_uses_stock_inventory_or_metadata(monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("named estimates cannot enter the stock estimator")
+    monkeypatch.setattr(ri, "_defers_access_to_native_grant", forbidden)
+    result = _run_estimate(model_path = "org/model", gguf_variant = "Q4_K_M",
+        llama_runtime_id = "00000000-0000-4000-8000-000000000001")
+    assert result.available is False
+    assert result.reason == "unsizable"

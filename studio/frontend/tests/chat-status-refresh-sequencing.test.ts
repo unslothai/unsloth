@@ -178,7 +178,7 @@ test("while a character's load displaced the chat's model, every refresh keeps t
   assert.doesNotMatch(SOURCE, /keepChatSelection/, "a per-request flag misses focus and wake refreshes");
   const keep = SYNC.slice(SYNC.indexOf("isDisplacedChatSelection(selectedCheckpoint, variantNow) &&"), SYNC.indexOf("if (\n      chatActiveModel"));
   assert.match(keep, /resolveInferenceCheckpointId\(statusRes\) !== selectedCheckpoint/);
-  assert.match(keep, /useChatRuntimeStore\.setState\(\{ residentCheckpoint: null \}\);\s*return;/);
+  assert.match(keep, /useChatRuntimeStore\.setState\(\{ residentCheckpoint: null, \.\.\.clearedRuntimeIdentityFields\(\) \}\);\s*return;/);
   assert.doesNotMatch(keep, /setCheckpoint|clearCheckpoint/);
   assert.doesNotMatch(keep, /chatActiveModel/);
   assert.ok(SYNC.indexOf("isDisplacedChatSelection(") < SYNC.indexOf("clearCheckpoint()"));

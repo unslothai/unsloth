@@ -26876,6 +26876,10 @@ async def estimate_memory(
     tokens the cache can outweigh the weights. Where the metadata cannot supply the dims
     this answers ``kv_estimable = false`` rather than quoting an assumed total.
     """
+    # No physical capacity or stock executable estimate may be assigned to a
+    # named child's unqualified device namespace. Return without probes or metadata reads.
+    if _requests_named_runtime(request):
+        return EstimateMemoryResponse(available = False, reason = "unsizable")
     native_access_deferred = _defers_access_to_native_grant(request)
     if account_access.managed_account() and not native_access_deferred:
         await asyncio.to_thread(account_access.require_model_access, request.model_path)

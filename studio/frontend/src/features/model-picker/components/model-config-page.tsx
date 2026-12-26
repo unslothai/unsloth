@@ -5074,7 +5074,13 @@ export function ModelConfigPage({
         {target.isGguf && !audioRuntimeGguf && (
           <>
             {!resolvedIsDiffusion && (config.engine ?? "auto") === "auto" && !target.meta.audioType ? (
-              <LlamaRuntimeChoice value={config.llamaRuntimeId} onChange={(llamaRuntimeId) => update({ llamaRuntimeId })} rowClass={ROW_CLASS} labelClass={LABEL_CLASS} disabled={budgetSettling} />
+              <LlamaRuntimeChoice value={config.llamaRuntimeId}
+                gpuIds={config.selectedGpuIds} tensorSplit={config.tensorSplit}
+                onChange={(llamaRuntimeId, resetGpuPin) => update({
+                  llamaRuntimeId,
+                  ...(resetGpuPin ? { selectedGpuIds: null, selectedGpuIndexKind: null, tensorSplit: null } : {}),
+                })}
+                rowClass={ROW_CLASS} labelClass={LABEL_CLASS} disabled={budgetSettling} />
             ) : null}
             <GgufContextLengthSetting
               value={contextIsAuto ? 0 : contextValue}

@@ -47,7 +47,6 @@ function fixture() {
         },
       },
       "@/features/settings/api/llama-runtime-profiles": {
-        RUNTIME_PROFILES_CHANGED: "unsloth-runtime-profiles-changed",
         loadRuntimeInfo: async (id: string) => ({
           id,
           revision: revisions.get(id),

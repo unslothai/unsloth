@@ -6,10 +6,8 @@ import {
   AUTH_SESSION_CLEARED_EVENT,
   AUTH_SESSION_STORED_EVENT,
 } from "@/features/auth/session-events";
-import {
-  loadRuntimeInfo,
-  RUNTIME_PROFILES_CHANGED,
-} from "@/features/settings/api/llama-runtime-profiles";
+import { loadRuntimeInfo } from "@/features/settings/api/llama-runtime-profiles";
+import { RUNTIME_PROFILES_CHANGED } from "@/features/settings/api/llama-runtime-events";
 import { isRuntimeId } from "@/features/settings/api/llama-runtime-payload";
 
 export type LlamaFlagCatalog = {

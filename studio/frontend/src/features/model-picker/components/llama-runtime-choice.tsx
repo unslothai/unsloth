@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+import "@/i18n/en/surfaces";
 import {
   Select,
   SelectContent,
@@ -17,25 +18,34 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
   loadRuntimeOptions,
   loadRuntimeDevices,
   selectedRuntimePinForInventory,
   type RuntimeDeviceInventory,
   RUNTIME_PROFILES_CHANGED,
   runtimeChoicesForSelection,
+  runtimeSwitchNeedsGpuReset,
   type RuntimeOption,
 } from "@/features/settings/api/llama-runtime-profiles";
 
 /** Add a model-local chooser without changing the global backend selector or policies. */
 export function LlamaRuntimeChoice({
   value,
+  gpuIds,
+  tensorSplit,
   onChange,
   rowClass,
   labelClass,
   disabled,
 }: {
   value?: string;
-  onChange: (id: string) => void;
+  gpuIds?: number[] | null;
+  tensorSplit?: number[] | null;
+  onChange: (id: string, resetGpuPin: boolean) => void;
   rowClass: string;
   labelClass: string;
   disabled?: boolean;
@@ -43,11 +53,18 @@ export function LlamaRuntimeChoice({
   const t = useT();
   const [options, setOptions] = useState<RuntimeOption[] | null>(null);
   const [error, setError] = useState(false);
+  const [pendingSwitch, setPendingSwitch] = useState<{
+    id: string; previous: string; pin: string; epoch: number;
+  } | null>(null);
+  const selected = value ?? "default";
+  const pin = JSON.stringify([gpuIds ?? null, tensorSplit ?? null]);
+  useEffect(() => { setPendingSwitch(null); }, [selected, pin, disabled]);
   useEffect(() => {
     let active = true;
     let generation = 0;
     let epoch = getAuthSessionEpoch();
     const refresh = () => {
+      setPendingSwitch(null);
       const request = ++generation;
       const current = getAuthSessionEpoch();
       if (current !== epoch) {
@@ -101,7 +118,6 @@ export function LlamaRuntimeChoice({
   if (!options && (!value || value === "default")) {
     return null;
   }
-  const selected = value ?? "default";
   const choices = runtimeChoicesForSelection(
     options ?? [
       {
@@ -116,6 +132,18 @@ export function LlamaRuntimeChoice({
   );
   const unavailable =
     choices.find((row) => row.id === selected)?.availability === "blocked";
+  const selectable = (id: string) => choices.some((row) => row.id === id && row.availability !== "blocked");
+  const awaitingConfirmation = pendingSwitch !== null &&
+    pendingSwitch.previous === selected && pendingSwitch.pin === pin &&
+    pendingSwitch.epoch === getAuthSessionEpoch() && selectable(pendingSwitch.id) && !disabled;
+  const select = (id: string) => {
+    if (id === selected || !selectable(id) || disabled) return;
+    if (runtimeSwitchNeedsGpuReset(value, id, gpuIds, tensorSplit)) {
+      setPendingSwitch({id, previous: selected, pin, epoch: getAuthSessionEpoch()});
+    } else {
+      onChange(id, false);
+    }
+  };
   return (
     <div className="space-y-1" data-testid="model-llama-runtime-choice">
       <div className={rowClass}>
@@ -127,7 +155,7 @@ export function LlamaRuntimeChoice({
         >
           {t("settings.resources.llamaBackend.runtimes.choice")}
         </span>
-        <Select value={selected} onValueChange={onChange} disabled={disabled}>
+        <Select value={selected} onValueChange={select} disabled={disabled}>
           <SelectTrigger
             className="max-w-[55%] min-w-0"
             aria-label={t("settings.resources.llamaBackend.runtimes.choice")}
@@ -152,6 +180,23 @@ export function LlamaRuntimeChoice({
           {t("settings.resources.llamaBackend.runtimes.choiceUnavailable")}
         </p>
       ) : null}
+      <AlertDialog open={awaitingConfirmation} onOpenChange={(open) => { if (!open) setPendingSwitch(null); }}>
+        <AlertDialogContent size="sm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("settings.resources.llamaBackend.runtimes.switchGpuTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>{t("settings.resources.llamaBackend.runtimes.switchGpuDescription")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => {
+              if (awaitingConfirmation && pendingSwitch && pendingSwitch.epoch === getAuthSessionEpoch()) {
+                onChange(pendingSwitch.id, true);
+              }
+              setPendingSwitch(null);
+            }}>{t("settings.resources.llamaBackend.runtimes.switchGpuAction")}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

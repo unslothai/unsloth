@@ -15,7 +15,8 @@ import {
 import { SettingsRouteAbsentError } from "./settings-route-absent";
 
 export * from "./llama-runtime-payload";
-export const RUNTIME_PROFILES_CHANGED = "unsloth-runtime-profiles-changed";
+import { RUNTIME_PROFILES_CHANGED } from "./llama-runtime-events";
+export { RUNTIME_PROFILES_CHANGED } from "./llama-runtime-events";
 export function notifyRuntimeProfilesChanged(): void {
   window.dispatchEvent(new Event(RUNTIME_PROFILES_CHANGED));
 }

@@ -7,6 +7,7 @@ import {
   parseRuntimeOptions,
   parseRuntimeDeviceInventory,
   selectedRuntimePinForInventory,
+  runtimeSwitchNeedsGpuReset,
   runtimeChoicesForSelection,
   catalogRowCanInstall,
   runtimeJobCanApprove,
@@ -149,4 +150,14 @@ test("a saved pin is only displayed as verified in its own enumerated namespace"
   assert.equal(selectedRuntimePinForInventory(inventory, [3], "vulkan"), null);
   assert.equal(selectedRuntimePinForInventory(inventory, [0, 0], "vulkan"), null);
   assert.equal(selectedRuntimePinForInventory(null, [0], "vulkan"), null);
+});
+
+test("GPU pins and tensor splits are never silently carried across runtimes", () => {
+  for (const [from, to] of [[undefined, alternate], [alternate, unavailable], [alternate, "default"]]) {
+    assert.equal(runtimeSwitchNeedsGpuReset(from, to!, [0], null), true);
+    assert.equal(runtimeSwitchNeedsGpuReset(from, to!, null, [1, 2]), true);
+    assert.equal(runtimeSwitchNeedsGpuReset(from, to!, null, null), false);
+  }
+  assert.equal(runtimeSwitchNeedsGpuReset(undefined, "default", [0], [1]), false);
+  assert.equal(runtimeSwitchNeedsGpuReset(alternate, alternate, [0], [1]), false);
 });

@@ -24,6 +24,7 @@ test("switching to a model with no saved settings loads it with the default KV c
 });
 
 test("the already-loaded check compares a switch against the default KV cache type", () => {
-  const mirror = section("const comparedConfig =", ": currentRuntimePerModelConfig());");
+  const mirror = section("const comparedConfig =", "const adoptPath =");
+  assert.match(mirror, /: currentRuntimePerModelConfig\(\)/);
   assert.doesNotMatch(mirror, /kvCacheDtype/);
 });

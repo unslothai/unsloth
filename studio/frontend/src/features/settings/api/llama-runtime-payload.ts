@@ -377,3 +377,14 @@ export function selectedRuntimePinForInventory(
       ids.some((ordinal) => !inventory.ordinals.includes(ordinal))) return null;
   return ids;
 }
+
+
+/** GPU ordinal equality across different executables does not establish device identity. */
+export function runtimeSwitchNeedsGpuReset(
+  previous: string | undefined,
+  next: string,
+  ids?: readonly number[] | null,
+  split?: readonly number[] | null,
+): boolean {
+  return (previous ?? "default") !== next && Boolean(ids?.length || split?.length);
+}

@@ -1245,6 +1245,16 @@ class EstimateMemoryRequest(BaseModel):
     """
 
     model_path: str = Field(..., description = "Model identifier or local path")
+    llama_runtime_id: Optional[str] = Field(
+        None, description = "Runtime to price; named runtimes without verified device mapping are unsizable.",
+    )
+
+    @field_validator("llama_runtime_id", mode = "before")
+    @classmethod
+    def _validate_llama_runtime_id(cls, value):
+        from utils.llama_runtime_profiles import validate_runtime_id
+        return validate_runtime_id(value)
+
     gguf_variant: Optional[str] = Field(
         None, description = "GGUF quantization to price (e.g. Q4_K_M); the picked variant."
     )
