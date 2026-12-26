@@ -3,5 +3,5 @@
 
 import "pdfjs-dist/build/pdf.worker.min.mjs";
 
-// Without `isOffscreenCanvasSupported`, PDF.js also drops notes and non-Latin form text, which transfer nothing.
+// Without `isOffscreenCanvasSupported`, PDF.js drops notes and non-Latin form text, which transfer nothing.
 Object.defineProperty(Object.prototype, "_isOffscreenCanvasSupported", { get: () => true, set() {} });
