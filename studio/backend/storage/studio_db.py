@@ -1643,9 +1643,7 @@ def upsert_prompt_entry(entry: dict) -> dict:
     try:
         conn.execute(_UPSERT_PROMPT_ENTRY, _prompt_entry_values(entry))
         conn.commit()
-        row = conn.execute(
-            "SELECT * FROM prompt_entries WHERE id = ?", (entry["id"],)
-        ).fetchone()
+        row = conn.execute("SELECT * FROM prompt_entries WHERE id = ?", (entry["id"],)).fetchone()
         return _prompt_entry_from_row(row) if row else entry
     finally:
         conn.close()

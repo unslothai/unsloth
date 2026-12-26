@@ -904,8 +904,6 @@ def test_gif_export_missing_deps_keeps_the_error_message(monkeypatch):
         vg._transcode_gif(vg.gallery_dir() / "missing.mp4")
 
 
-
-
 def test_records_carry_default_flags():
     _save_with_mtime("a", 100.0)
     record = gallery.list_videos()[0]
