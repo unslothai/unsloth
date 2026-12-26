@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 __all__ = [
     "PatchDPOTrainer",
@@ -80,10 +72,7 @@ def wrap_dpo_label_smoothing_warning(trainer_cls):
     return True
 
 
-# Opt-in: UNSLOTH_FUSED_PREFERENCE_LOSS=1 scores DPO / ORPO / CPO completions from the
-# final hidden states in row chunks (unsloth_zoo.fused_losses.preference_loss) instead of
-# materialising batch x seq_len x vocab logits. Every helper below returns None when it
-# cannot reproduce TRL's concatenated_forward semantics, and the caller then runs TRL's own.
+# Helpers return None when they cannot reproduce TRL's concatenated_forward; the caller then runs TRL's.
 _TEXT_ONLY_KEYS = frozenset(
     (
         "prompt_input_ids",
@@ -227,8 +216,7 @@ def _output_head(trainer, model):
     lm_head = getattr(unwrapped, "lm_head", None)
     if isinstance(lm_head, torch.nn.Module) and _unwrap_saved(lm_head) is not head:
         return None, None
-    # Only a plain unhooked nn.Linear is exactly F.linear(h, W, b); the kernel skips the head so its
-    # module backward hooks never run, but weight or AccumulateGrad hooks still see the kernel dW
+    # The kernel skips the head module, so its hooks would never run.
     if (
         type(head) is not torch.nn.Linear
         or hasattr(head, "_hf_hook")
@@ -254,9 +242,7 @@ def _output_head(trainer, model):
         return None, None
     bias = getattr(head, "bias", None)
     bias = bias if isinstance(bias, torch.Tensor) else None
-    # DDP(find_unused_parameters = True) marks a trainable head unused once model(...) returns,
-    # so applying it afterwards makes backward mark it ready a second time and raise.
-    # Accelerate's dynamo integration puts DDP under torch.compile's _orig_mod.
+    # Applying a trainable head after a DDP(find_unused_parameters=True) forward returns makes backward raise.
     ddp = next(
         (m for m in _wrappers(model) if isinstance(m, torch.nn.parallel.DistributedDataParallel)),
         None,
@@ -264,8 +250,7 @@ def _output_head(trainer, model):
     if ddp is not None and getattr(ddp, "find_unused_parameters", False):
         if any(p is not None and p.requires_grad for p in (weight, bias)):
             return None, None
-    # vocab_size == hidden_size: the output width cannot tell hidden states from logits, so
-    # only a forward that explicitly honours UNSLOTH_RETURN_HIDDEN_STATES is trusted.
+    # With vocab_size == hidden_size the output width cannot tell hidden states from logits.
     if weight.shape[0] == weight.shape[1]:
         try:
             from .rl_replacements import _unsloth_grpo_hidden_states_signal
@@ -380,8 +365,6 @@ _STATS_KWARGS = frozenset(
 
 
 def _zoo_stats_kernel():
-    """zoo's ``fused_linear_logprobs`` when it can return the metric statistics in the log-prob pass, plus whether
-    it takes ``is_top1_half_logits``; None on an older zoo."""
     try:
         from unsloth_zoo.fused_losses.fused_linear import fused_linear_logprobs
         from unsloth_zoo.fused_losses.preference_loss import _use_fused_linear
@@ -402,8 +385,6 @@ def _token_logps_and_stats(
     mask,
     want_lssp = False,
 ):
-    """``_token_logps`` plus the per-token entropy and argmax == label match, all from one pass over the
-    head's row chunks; None when this zoo or head cannot (the caller then projects the metrics on its own)."""
     if not is_hidden:
         return None
     kernel = _zoo_stats_kernel()
@@ -444,8 +425,7 @@ def unsloth_fused_dpo_concatenated_forward(
     batch,
     is_ref_model = False,
 ):
-    """TRL 0.22-0.28 ``DPOTrainer.concatenated_forward`` for text-only decoder models, scored
-    from hidden states. Returns ``None`` (run TRL's own) whenever the inputs leave that case."""
+    """TRL 0.22-0.28 DPOTrainer.concatenated_forward from hidden states; None means run TRL's own."""
     if not fused_preference_loss_enabled() or _zoo_kernels() is None:
         return None
     if getattr(trainer, "is_encoder_decoder", False) or getattr(trainer, "aux_loss_enabled", False):
@@ -607,9 +587,7 @@ def unsloth_fused_orpo_concatenated_forward(
     batch,
     method = "orpo",
 ):
-    """TRL ``ORPOTrainer`` / ``CPOTrainer.concatenated_forward`` (0.22 through the 1.x
-    experimental copies) for decoder-only models, scored from hidden states. ``None`` means
-    run TRL's own."""
+    """TRL ORPOTrainer / CPOTrainer.concatenated_forward from hidden states; None means run TRL's own."""
     if not fused_preference_loss_enabled() or _zoo_kernels() is None:
         return None
     if getattr(trainer, "is_encoder_decoder", False) or getattr(trainer, "aux_loss_enabled", False):
@@ -707,8 +685,6 @@ def unsloth_fused_orpo_concatenated_forward(
     return (chosen_logps, rejected_logps, chosen_logits, rejected_logits, nll_loss)
 
 
-# TRL >= 1.0 DPOTrainer._compute_loss scores [chosen; rejected] from full batch x seq x vocab logits;
-# under UNSLOTH_FUSED_PREFERENCE_LOSS=1 the replacement below reproduces it from hidden states.
 _DPO_V1_INPUT_KEYS = frozenset(
     (
         "input_ids",
@@ -747,8 +723,7 @@ def _metric_rows(n_rows, vocab_size):
 
 @torch.no_grad()
 def _entropy_and_argmax(hidden_or_logits, is_hidden, head, transforms, mask):
-    """Per-position entropy and argmax of the (transformed) logits on ``mask`` rows only,
-    one chunk of rows at a time. Positions off ``mask`` are 0 / -1."""
+    """Off `mask`, entropy is 0 and argmax is -1."""
     import torch.nn.functional as F
 
     flat = hidden_or_logits.reshape(-1, hidden_or_logits.shape[-1])
@@ -812,8 +787,7 @@ def _dpo_v1_supported(trainer, model, inputs, return_outputs, trl_semantics):
     # alpha_divergence clamps by the logps dtype, which is float32 here and half in TRL.
     f_divergence_types = ("reverse_kl", "forward_kl", "js_divergence")
     if trl_semantics.get("legacy_fdiv", True):
-        # Before TRL 1.10 these scores drop their constants and replace the log ratios in some
-        # losses; only reverse_kl, where the score is the log ratio, is the same everywhere.
+        # Before TRL 1.10 only reverse_kl scores match; the rest drop their constants.
         f_divergence_types = ("reverse_kl",)
     if getattr(trainer, "f_divergence_type", None) not in f_divergence_types:
         return False
@@ -827,8 +801,7 @@ def _dpo_v1_supported(trainer, model, inputs, return_outputs, trl_semantics):
 
 
 def _dpo_v1_heads(trainer, model):
-    """(unwrapped, head, transforms) for the policy, and the same for a separate reference model
-    (``None`` when the reference is the policy with its adapter disabled or precomputed)."""
+    """ref is None when the reference is the policy with its adapter disabled, or is precomputed."""
     unwrapped, head = _output_head(trainer, model)
     if head is None:
         return None
@@ -872,9 +845,7 @@ def unsloth_fused_dpo_compute_loss_v1(
     return_outputs = False,
     trl_semantics = None,
 ):
-    """Chunked TRL 1.x DPO loss for text-only decoders; None means run the TRL loss instead;
-    trl_semantics mirrors installed TRL quirks: legacy_fdiv pre-1.10, entropy_mean pre-1.3,
-    tp_size 1.13 and newer"""
+    """None means run the TRL loss; trl_semantics mirrors quirks of the installed TRL version."""
     if not _dpo_v1_supported(trainer, model, inputs, return_outputs, trl_semantics):
         return None
     heads = _dpo_v1_heads(trainer, model)
