@@ -11945,11 +11945,16 @@ def recorded_workdir(session_id: str) -> "str | None":
 
 def reply_session(session_id: str, name: str) -> str:
     from storage.studio_db import ProjectWorkspaceUnavailableError
+    from utils.paths.path_utils import is_share_outside
 
     session, named = split_folder_session(session_id)
     if named not in (None, "managed"):
         with contextlib.suppress(ProjectWorkspaceUnavailableError):
-            if not os.path.lexists(os.path.join(reply_workdir(session_id), name)):
+            folder = reply_workdir(session_id)
+            # The join drops the folder when the name is a share path.
+            if is_share_outside(name, folder, pathmod = os.path) or not os.path.lexists(
+                os.path.join(folder, name)
+            ):
                 return session
     return session_id
 
