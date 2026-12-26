@@ -1148,6 +1148,8 @@ def test_context_rechecks_consent_after_opening_storage(tmp_path, monkeypatch, r
 def test_newer_memory_tables_leave_chats_and_settings_usable(tmp_path, monkeypatch):
     # A downgrade turns memory off. It must not lock the user out of their chats.
     from core import chat_memory
+    from fastapi import HTTPException
+    from routes.memory import get_memory_records
     from storage import studio_db
 
     monkeypatch.setattr(studio_db, "studio_db_path", lambda: tmp_path / "studio.db")
@@ -1165,6 +1167,36 @@ def test_newer_memory_tables_leave_chats_and_settings_usable(tmp_path, monkeypat
     assert [m["id"] for m in studio_db.list_chat_messages("t")] == ["m1"]
     block = chat_memory.context("t")
     assert (block["status"], block["text"]) == ("unsupported_schema", "")
-    with pytest.raises(store.UnsupportedSchemaVersion):
-        chat_memory.read()
+    with pytest.raises(HTTPException) as refused:
+        get_memory_records(current_subject = "alice")
+    assert refused.value.status_code == 409 and "newer" in refused.value.detail
+    studio_db.close_settings_readers()
+
+
+def test_a_fact_added_in_the_manager_reaches_every_reader(tmp_path, monkeypatch):
+    from core import chat_memory
+    from routes.memory import MemoryRecordPatch, put_memory_record
+    from storage import studio_db
+
+    monkeypatch.setattr(studio_db, "studio_db_path", lambda: tmp_path / "studio.db")
+    monkeypatch.setattr(studio_db, "_schema_ready", set())
+    studio_db.upsert_chat_project(dict(id = "p", name = "P", createdAt = 1, updatedAt = 1))
+    chat = dict(id = "t", title = "t", modelType = "base", modelId = "m", createdAt = 1)
+    studio_db.upsert_chat_thread({**chat, "projectId": "p"})
+
+    def add():
+        patch = MemoryRecordPatch(scope = "project", project_id = "p", fact = "Uses pytest.")
+        return put_memory_record(patch, profile = "default", current_subject = "alice")
+
+    record = add()
+    assert record["key"]
+    assert add()["id"] == record["id"], "the same text twice is one fact"
+    entries = chat_memory.read("p")["entries"]
+    assert [entry["value"] for entry in entries.values()] == ["Uses pytest."]
+    assert chat_memory.read()["entries"] == {}
+    # Recall without ranking reads the same list.
+    studio_db.upsert_app_settings(
+        {"learned_memory_enabled": True, "memory_retrieval_enabled": False}
+    )
+    assert "Uses pytest." in chat_memory.context("t")["text"]
     studio_db.close_settings_readers()

@@ -180,16 +180,20 @@ def _memory_record_or_404(
     return store._row_to_record(row)
 
 
+def _open():
+    from core import chat_memory
+    from core.memory import store
+    try:
+        return chat_memory._connection()
+    except store.UnsupportedSchemaVersion as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from exc
+
+
 @contextmanager
 def _memory_writer():
     """One connection: schema set up and committed, then a writer transaction."""
-    from core.memory import store
-    from storage import studio_db
-
-    conn = studio_db.get_connection()
+    conn = _open()
     try:
-        store.ensure_schema(conn)
-        conn.commit()
         conn.execute("BEGIN IMMEDIATE")
         try:
             yield conn
@@ -219,13 +223,10 @@ def get_memory_records(
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core.memory import dreaming, store
-    from storage import studio_db
 
     project_id = _memory_project_id(project_id)
-    conn = studio_db.get_connection()
+    conn = _open()
     try:
-        store.ensure_schema(conn)
-        conn.commit()
         # One read snapshot, so the records match the profile reported back.
         conn.execute("BEGIN")
         active_profile, can_write, binding_version = _memory_target(
@@ -342,6 +343,10 @@ def put_memory_record(
                 allow_forgotten = True,
                 actor = "user",
             )
+        if not record["key"]:
+            # The project page, worktree copies and unranked recall list facts by key.
+            key = store.derive_key(record["fact"], record["category"], unique = True)
+            record = store.update_record(conn, record["id"], {"key": key})
         # The legacy blob feeds the old settings view and the fallback path.
         store.mirror_legacy_record(conn, record)
     # Best effort and after commit: the fact is saved whether or not it embeds.
@@ -470,13 +475,10 @@ def get_memory_summary(
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core.memory import store
-    from storage import studio_db
 
     project_id = _memory_project_id(project_id)
-    conn = studio_db.get_connection()
+    conn = _open()
     try:
-        store.ensure_schema(conn)
-        conn.commit()
         active_profile, _, _ = _memory_target(conn, thread_id = thread_id, requested = profile)
         return store.summary(
             conn,
@@ -546,14 +548,11 @@ def run_memory_maintenance(
     _ui_session: None = Depends(_require_ui_session),
 ):
     """Clean the selected scopes now. A maintenance request, never chat capture."""
-    from core.memory import dreaming, store
-    from storage import studio_db
+    from core.memory import dreaming
 
     project_id = _memory_project_id(project_id)
-    conn = studio_db.get_connection()
+    conn = _open()
     try:
-        store.ensure_schema(conn)
-        conn.commit()
         active_profile, _, _ = _memory_target(
             conn,
             thread_id = thread_id,
@@ -598,9 +597,7 @@ def get_memory_profiles(
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core.memory import store
-    from storage import studio_db
-
-    conn = studio_db.get_connection()
+    conn = _open()
     try:
         return dict(profiles = store.list_profiles(conn))
     finally:
