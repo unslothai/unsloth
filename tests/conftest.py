@@ -51,6 +51,7 @@ import os
 import sys
 import threading
 import types
+import warnings
 
 import pytest
 
@@ -244,16 +245,43 @@ def _fresh_bitsandbytes_overrides():
         manager.initialize()
 
 
+# Written once per process by an import of unsloth or a kernel module, which a later test does not run again.
+_ENV_SET_BY_IMPORTS = {
+    "UNSLOTH_BNB_ROCM_VERSION_SOURCE",
+    "UNSLOTH_FORCE_SINGLE_COMPILE_WORKER",
+    "UNSLOTH_HAS_FBGEMM",
+    "UNSLOTH_IGNORED_TOKENIZER_NAMES",
+    "UNSLOTH_IS_PRESENT",
+    "UNSLOTH_PATCHED",
+    "UNSLOTH_TRITON_LIBHIP",
+}
+
+
+def _unsloth_env() -> dict:
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if name.startswith("UNSLOTH_") and name not in _ENV_SET_BY_IMPORTS
+    }
+
+
 @pytest.fixture(autouse = True)
-def _mode_switch_env_restored():
-    names = ("UNSLOTH_RETURN_LOGITS", "UNSLOTH_RETURN_HIDDEN_STATES")
-    before = {name: os.environ.get(name) for name in names}
+def _a_test_leaves_no_unsloth_env(request):
+    """Undo what a test, or a load in it, wrote around monkeypatch, and name the test: a left UNSLOTH_TP_SIZE=2
+    fails every later GRPO test of the process. Autouse fixtures start by name: `_a` comes before those that take
+    monkeypatch, so this ends after monkeypatch has put back its own."""
+    before = _unsloth_env()
     yield
-    for name, value in before.items():
-        if value is None:
-            os.environ.pop(name, None)
+    after = _unsloth_env()
+    changed = sorted(n for n in {*before, *after} if before.get(n) != after.get(n))
+    for name in changed:
+        if name in before:
+            os.environ[name] = before[name]
         else:
-            os.environ[name] = value
+            del os.environ[name]
+    if changed:
+        left = ", ".join(f"{name}={after.get(name)}" for name in changed)
+        warnings.warn(f"{request.node.nodeid} left {left} (restored)", stacklevel = 1)
 
 
 _DEVICE_ROUTE_ENV = (
