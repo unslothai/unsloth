@@ -4351,12 +4351,13 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
         // While its chat is not on screen, a kept page waits: timers, drawing, sound and video.
         const installPause = () => {
           let paused = false;
-          const due = new Map(), playing = new Set(), stopped = new Set(), later = window.setTimeout;
+          const due = new Map(), playing = new Set(), stopped = new Map(), later = window.setTimeout;
           // This name lets canvasStack() cut it from an error's stack.
           const unslothRenderArtifactTimer = (run, args) => run.apply(window, args);
           // WebKit keeps drawing in a hidden frame.
-          for (const [name, stop, kind] of [["setTimeout", "clearTimeout", "timer"], ["setInterval", "clearInterval", "timer"], ["requestAnimationFrame", "cancelAnimationFrame", "frame"]]) {
+          for (const [name, stop, kind] of [["setTimeout", "clearTimeout", "timer"], ["setInterval", "clearInterval", "timer"], ["requestAnimationFrame", "cancelAnimationFrame", "frame"], ["requestIdleCallback", "cancelIdleCallback", "idle"]]) {
             const start = window[name], clear = window[stop];
+            if (!start) continue;
             window[name] = (run, ...rest) => {
               const id = start(typeof run !== "function" ? run : (...args) => {
                 if (!paused) unslothRenderArtifactTimer(run, args);
@@ -4366,45 +4367,58 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
             };
             window[stop] = (id) => { due.delete(kind + id); clear(id); };
           }
+          const wait = (item) => stopped.set(item, [item.src, item.isConnected]);
           const hold = (item) => {
-            if (!item || item.speaking === false || (item.paused ?? item.state !== "running")) return;
-            stopped.add(item);
+            if (!item || (item.speaking === false && !item.pending) || (item.paused ?? item.state !== "running")) return;
             item.pause ? item.pause() : item.suspend();
+            wait(item);
           };
-          // What the page starts while it waits begins once it goes on.
-          for (const [kind, name] of [["HTMLMediaElement", "play"], ["AudioContext", "resume"]]) {
-            const start = window[kind]?.prototype[name];
-            if (start) window[kind].prototype[name] = function () {
+          // What the page starts or stops itself while it waits counts once it goes on.
+          for (const [kind, go, ...stops] of [["HTMLMediaElement", "play", "pause", "load"], ["AudioContext", "resume", "suspend"], ["SpeechSynthesis", "resume", "pause"]]) {
+            const proto = window[kind]?.prototype, start = proto?.[go];
+            if (!start) continue;
+            proto[go] = function () {
               if (paused) {
-                stopped.add(this);
+                wait(this);
                 return Promise.resolve();
               }
               for (const item of playing) if (item.paused) playing.delete(item);
               playing.add(this);
-              return start.call(this);
+              // The wait itself is no error for the page.
+              return start.call(this)?.catch((error) => { if (!stopped.has(this)) throw error; });
             };
-          }
-          const { connect } = window.AudioNode?.prototype ?? {}, { speak } = window.SpeechSynthesis?.prototype ?? {};
-          if (connect) AudioNode.prototype.connect = function (...to) {
-            const { context } = this;
-            if (context.close && !playing.has(context)) {
-              playing.add(context);
-              if (paused) {
-                stopped.add(context);
-                context.suspend();
-              }
+            for (const name of stops) {
+              const stop = proto[name];
+              proto[name] = function () {
+                stopped.delete(this);
+                return stop.call(this);
+              };
             }
-            return connect.apply(this, to);
-          };
-          if (speak) SpeechSynthesis.prototype.speak = function (text) {
-            if (paused) due.set(text, [() => this.speak(text), []]);
-            else speak.call(this, text);
-          };
-          // Autoplay starts without play(), and in no document only the element itself tells.
+          }
+          // Autoplay starts without play(), and a new context starts late: only they themselves tell.
           const started = ({ target }) => {
             playing.add(target);
             if (paused) hold(target);
           };
+          const { connect } = window.AudioNode?.prototype ?? {}, { speak, cancel } = window.SpeechSynthesis?.prototype ?? {};
+          if (connect) AudioNode.prototype.connect = function (...to) {
+            const { context } = this;
+            if (context.close) {
+              context.addEventListener("statechange", started);
+              started({ target: context });
+            }
+            return connect.apply(this, to);
+          };
+          if (speak) {
+            SpeechSynthesis.prototype.speak = function (text) {
+              if (paused) due.set(text, [() => this.speak(text), []]);
+              else speak.call(this, text);
+            };
+            SpeechSynthesis.prototype.cancel = function () {
+              for (const key of due.keys()) if (typeof key !== "string") due.delete(key);
+              cancel.call(this);
+            };
+          }
           const autoplay = Object.getOwnPropertyDescriptor(window.HTMLMediaElement?.prototype ?? {}, "autoplay");
           if (autoplay) Object.defineProperty(HTMLMediaElement.prototype, "autoplay", {
             ...autoplay,
@@ -4420,7 +4434,10 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
               window.addEventListener("play", started, true);
               return [...playing, ...document.querySelectorAll("audio, video"), window.speechSynthesis].forEach(hold);
             }
-            for (const item of stopped) (item.play ? item.play() : item.resume())?.then(() => paused && hold(item), () => {});
+            for (const [item, [src, shown]] of stopped) {
+              // With another src, or taken out of the page, it had stopped.
+              if (item.src === src && (!shown || item.isConnected)) (item.play ? item.play() : item.resume())?.catch(() => {});
+            }
             stopped.clear();
             for (const [key, call] of due) later(() => { if (!paused && due.delete(key)) unslothRenderArtifactTimer(...call); });
           };

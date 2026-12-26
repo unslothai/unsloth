@@ -317,21 +317,28 @@ function shell(now: () => number) {
   };
   class HTMLMediaElement extends EventTarget {
     paused = true;
+    src = "song";
+    isConnected = false;
     auto = false;
     get autoplay() { return this.auto; }
     set autoplay(on: boolean) { this.auto = on; }
     async play() { this.paused = false; }
     pause() { this.paused = true; }
+    load() { this.paused = true; }
     /** What the browser does with `autoplay` once the sound is there. */
     loaded() {
       this.paused = false;
       this.dispatchEvent(new Event("play"));
     }
   }
-  class AudioContext {
+  class AudioContext extends EventTarget {
     state = "running";
     async suspend() { if (this.state === "running") this.state = "suspended"; }
-    async resume() { await null; this.state = "running"; }
+    async resume() {
+      await null;
+      this.state = "running";
+      this.dispatchEvent(new Event("statechange"));
+    }
     async close() {}
   }
   class AudioNode {
@@ -345,7 +352,8 @@ function shell(now: () => number) {
     said: string[] = [];
     pause() { this.paused = true; }
     resume() { this.paused = false; }
-    speak(text: string) { this.said.push(text); }
+    speak({ text }: { text: string }) { this.said.push(text); }
+    cancel() {}
   }
   const inPage = new HTMLMediaElement();
   const context = vm.createContext({
@@ -367,6 +375,8 @@ function shell(now: () => number) {
       return frameIds;
     },
     cancelAnimationFrame: (id: number) => void frames.delete(id),
+    requestIdleCallback: (run: () => void) => timer(false)(run, 120),
+    cancelIdleCallback: (id: number) => void timers.delete(id),
     clearTimeout: (id: number) => void timers.delete(id),
     clearInterval: (id: number) => void timers.delete(id),
     addEventListener: (type: string, listener: (event: unknown) => void) =>
@@ -421,7 +431,9 @@ test("a page waits while its chat is not on screen, and goes on where it was", (
      const second = setTimeout(() => say("second"), 160);
      const third = setTimeout(() => say("third"), 170);
      setTimeout(() => say("fourth"), 180);
-     function dropThird() { clearTimeout(third); }`,
+     requestIdleCallback(() => say("idle"));
+     const other = requestIdleCallback(() => say("other"));
+     function dropThird() { clearTimeout(third); cancelIdleCallback(other); }`,
     page.context,
   );
   const pass = (ms: number) => {
@@ -442,9 +454,9 @@ test("a page waits while its chat is not on screen, and goes on where it was", (
   assert.deepEqual(log, ["beat"], "away again at once");
   page.pause(false);
   pass(50);
-  assert.deepEqual(log, ["beat", "first", "fourth"], "each once, and not the ones taken back");
+  assert.deepEqual(log, ["beat", "idle", "first", "fourth"], "each once, and not the ones taken back");
   pass(100);
-  assert.deepEqual(log.slice(3), ["beat"], "intervals skip what they missed");
+  assert.deepEqual(log.slice(4), ["beat"], "intervals skip what they missed");
 });
 
 test("drawing waits too, where a hidden frame would draw on", () => {
@@ -508,7 +520,7 @@ test("sound and video pause with the page, and only what was playing goes on", a
   }
 });
 
-test("sound that a page starts while it waits begins on return, and waits again the next time", async () => {
+test("what a page starts or stops while it waits counts on return, and waits again the next time", async () => {
   const page = shell(() => 0);
   const { HTMLMediaElement, AudioContext, AudioNode, speechSynthesis } = page.context;
   const settled = () => new Promise((resolve) => setImmediate(resolve));
@@ -516,6 +528,18 @@ test("sound that a page starts while it waits begins on return, and waits again 
   const [known, fresh] = [new AudioContext(), new AudioContext()];
   const state = () => [[before, late, auto, lateAuto, page.inPage].map((item) => !item.paused), known.state, fresh.state];
   const silent = [Array(5).fill(false), "suspended", "suspended"];
+  const stops: ((item: typeof before) => void)[] = [
+    (item) => item.pause(),
+    (item) => item.load(),
+    (item) => (item.src = "other"),
+    (item) => (item.isConnected = false),
+  ];
+  const ended = stops.map(() => Object.assign(new HTMLMediaElement(), { isConnected: true }));
+  const [left, off] = [new AudioContext(), new AudioContext()];
+  for (const context of [left, off]) new AudioNode(context).connect("speakers");
+  for (const item of ended) await item.play();
+  const over = () => [ended.map((item) => item.paused), left.state, off.state];
+  await off.suspend();
   new AudioNode(known).connect("speakers");
   await before.play();
   auto.autoplay = true;
@@ -528,7 +552,13 @@ test("sound that a page starts while it waits begins on return, and waits again 
   page.fire("play", { target: page.inPage });
   new AudioNode(fresh).connect("speakers");
   await known.resume();
-  speechSynthesis.speak("hello");
+  stops.forEach((stop, at) => stop(ended[at]!));
+  await left.suspend();
+  await off.resume();
+  await off.suspend();
+  speechSynthesis.speak({ text: "dropped" });
+  speechSynthesis.cancel();
+  speechSynthesis.speak({ text: "hello" });
   await settled();
   assert.deepEqual([state(), speechSynthesis.said], [silent, []]);
   for (const round of ["first", "second"]) {
@@ -536,6 +566,7 @@ test("sound that a page starts while it waits begins on return, and waits again 
     page.tick();
     await settled();
     assert.deepEqual([state(), speechSynthesis.said], [[Array(5).fill(true), "running", "running"], ["hello"]], `${round} return`);
+    assert.deepEqual(over(), [stops.map(() => true), "suspended", "suspended"], "what the page stopped itself");
     page.pause(true);
     await settled();
     assert.deepEqual(state(), silent, `away after the ${round} return`);
