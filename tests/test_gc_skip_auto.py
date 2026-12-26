@@ -14,6 +14,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
 GC_KWARGS = os.path.join(HERE, "unsloth", "_gc_kwargs.py")  # _skip_aware_flag
 DEQUANT_CACHE = os.path.join(HERE, "unsloth", "kernels", "dequant_cache.py")  # vllm_engine_loaded
+RESIDUAL_WIDTH = os.path.join(HERE, "unsloth", "models", "_residual_width.py")
 NAMES = (
     "_skip_aware_flag",
     "skip_checkpointing",
@@ -32,6 +33,10 @@ NAMES = (
     "checkpoint_skip_pending",
     "_retry_step_on_oom",
     "_give_back_after_oom",
+    "_gguf_int8_after_oom",
+    "_gguf_int8_can_leave",
+    "_set_grads_aside",
+    "_add_grads_back",
     "_rows_alone_after_oom",
     "_checkpoint_calls_start_over",
     "_step_draws_random",
@@ -79,6 +84,13 @@ def _vllm_case(monkeypatch, case):
         monkeypatch.setitem(sys.modules, "vllm.distributed.parallel_state", state)
 
 
+@functools.cache
+def _residual_stream_width():
+    ns = {"__name__": "residual_width"}
+    exec(open(RESIDUAL_WIDTH, encoding = "utf-8").read(), ns)
+    return ns["residual_stream_width"]
+
+
 def _load():
     src = open(UTILS, encoding = "utf-8").read() + "\n" + open(GC_KWARGS, encoding = "utf-8").read()
     ns = {
@@ -92,6 +104,7 @@ def _load():
         "find_decoder_layers": lambda m: list(_base(m).model.layers),
         "_vllm_engine_loaded": _vllm_engine_loaded(),
         "is_rocm_torch": lambda torch_mod: "rocm" in str(torch.version.__version__),
+        "residual_stream_width": _residual_stream_width(),
     }
     found = set()
     for n in ast.parse(src).body:
@@ -602,6 +615,45 @@ def test_auto_measures_every_mixer_of_a_hybrid_decoder(monkeypatch, names_kind):
     assert planner.layer_bytes == gib and planner.held[8] == 6.25 * gib
     assert len(planner.kept) == (7 if names_kind == "attention_type" else 8)
     assert {3, 7} <= set(planner.kept)
+    monkeypatch.undo()
+
+
+class _FlagOffInsideLayer(_FakeLayer):
+    """DeepSeek-V4.1: the layer's own checkpoint runs it with its flag off, and puts the flag back after."""
+
+    def __call__(self, hidden):
+        if not self.gradient_checkpointing:
+            return super().__call__(hidden)
+        self.gradient_checkpointing = False
+        held = self.memory["allocated"]
+        try:
+            return super().__call__(hidden)
+        finally:
+            self.gradient_checkpointing = True
+            self.memory["allocated"] = held
+
+
+@pytest.mark.parametrize("checkpointing", [True, False])
+def test_auto_plans_for_layers_whose_flag_is_off_while_they_run(monkeypatch, checkpointing):
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 100 * gib)
+    model = _FakeModel([0], memory)
+    model.model.layers = torch.nn.ModuleList(_FlagOffInsideLayer(gib, memory) for _ in range(4))
+    for layer in model.model.layers:
+        layer.gradient_checkpointing = checkpointing
+    ns["skip_checkpointing"](model, "auto")
+    planner, hidden = model._unsloth_auto_skip, torch.zeros(1, 16, 4)
+    model(hidden)
+    for layer in model.model.layers:
+        layer(hidden)
+    model(hidden)
+    if checkpointing:
+        assert planner.non_reentrant and planner.layer_bytes == gib
+        assert planner.kept == [0, 1, 2, 3]
+        assert _checkpointed(model) == [False] * 4
+    else:
+        assert not planner.kept
     monkeypatch.undo()
 
 
@@ -1701,8 +1753,15 @@ def test_counts_apply_only_to_checkpointable_layers():
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "the auto planner sizes CUDA memory")
 @pytest.mark.parametrize("mode", ["fullgraph", "dynamic"])
-def test_auto_planner_stays_out_of_compiled_regions(mode):
+def test_auto_planner_stays_out_of_compiled_regions(mode, monkeypatch):
     from torch._dynamo.utils import counters
+    from transformers.models.qwen3.modeling_qwen3 import Qwen3Attention
+
+    # Transformers >= 5.25 wraps this forward with `kernels`, whose side effect inside the checkpointed layer
+    # torch.compile refuses for a whole model, also without Unsloth.
+    forward = Qwen3Attention.forward
+    if forward.__globals__["__name__"].startswith("kernels."):
+        monkeypatch.setattr(Qwen3Attention, "forward", forward.__wrapped__)
 
     class Wrapped(torch.nn.Module):
         def __init__(self, base):
@@ -1824,6 +1883,104 @@ def test_auto_resizes_for_each_batch_shape(monkeypatch):
     _backward(model)
     model(torch.zeros(8, 16, 4))
     assert flags().count(False) == 3 and not hasattr(model, "_unsloth_auto_skip")
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize(
+    "model_type, field", [("nemochonk", "num_residual_streams"), ("deepseek_v41_text", "hc_mult")]
+)
+def test_residual_streams_are_not_counted_as_tokens(monkeypatch, model_type, field):
+    """Decoder layers with several residual streams get [batch, tokens, streams, hidden]. Read as `streams` tokens
+    per row, a 64 token batch was scaled up 16 / 4 times and the plan kept nothing on a card with room for all."""
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 12 * gib)
+    model = _FakeModel([gib // 2] * 4, memory)
+    model.config.model_type, model.config.hidden_size = model_type, 4
+    setattr(model.config, field, 4)
+    ns["skip_checkpointing"](model, "auto")
+    planner, hidden = model._unsloth_auto_skip, torch.zeros(2, 16, 4, 4)
+    model(hidden[:, :, 0])
+    with torch.no_grad():
+        for layer in model.model.layers:
+            layer(hidden)
+    for layer in reversed(model.model.layers):
+        layer(hidden)
+    model(hidden[:, :, 0])
+    assert (planner.layer_batch, planner.layer_rows) == (2, 16)
+    assert planner.kept == [0, 1, 2, 3]
+    monkeypatch.undo()
+
+
+def test_a_packed_row_split_by_document_is_counted_as_the_model_got_it(monkeypatch):
+    """NemoChonk and DeepSeek-V4.1 run each packed document on its own row: 4 x 16 cells for a row of 40 tokens.
+    Later forwards are sized from the packed row, so the measured one has to be too."""
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 12 * gib)
+    model = _FakeModel([gib // 2] * 4, memory, trainable = True)
+    model._unsloth_packed_rows_per_document = True
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    model(torch.zeros(1, 40, 4))
+    for grad in (False, True):
+        with torch.set_grad_enabled(grad):
+            for layer in model.model.layers:
+                layer(torch.zeros(4, 16, 4))
+    model(torch.zeros(1, 40, 4))
+    assert (planner.layer_batch, planner.layer_rows) == (1, 40)
+    assert planner._scale(1, 40) == 1.0 and planner._scale(1, 80) == 2.0
+    assert planner.kept == [0, 1, 2, 3]
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize("reentrant", [True, False])
+def test_every_document_group_of_a_packed_row_is_counted(monkeypatch, reentrant):
+    """A 1000-token document and 12 of 2 tokens run as two groups. Only one is measured; a kept layer holds both."""
+    ns, found = _load()
+    cell = 1 << 20
+    memory = _fake_cuda(monkeypatch, ns, usable = 6 * 1024 * cell)
+    model = _FakeModel([0] * 8, memory, trainable = True)
+    model._unsloth_packed_rows_per_document = True
+    model.max_seq_length = 1024
+    ns["skip_checkpointing"](model, "auto")
+    planner, layers = model._unsloth_auto_skip, model.model.layers
+
+    def forward(cells):
+        model(torch.zeros(1, 1024, 4))
+        model._unsloth_on_relayout(cells)
+
+    def run(group, order):
+        for layer in order:
+            layer.cost = cell * group[0] * group[1]
+            held = memory["allocated"]
+            layer(torch.zeros(*group, 4))
+            if layer.gradient_checkpointing:
+                memory["allocated"] = held
+
+    groups = [(1, 1000), (12, 2)]
+    forward(1024)
+    with torch.set_grad_enabled(not reentrant):
+        for group in groups:
+            run(group, layers)
+    with torch.no_grad():  # a reference model's pass is not what a kept layer holds
+        forward(4096)
+    if reentrant:
+        for group in reversed(groups):
+            run(group, reversed(layers))
+    forward(1024)
+    assert planner.layer_bytes == 1024 * cell
+    assert (planner.layer_batch, planner.layer_rows) == (1, 1024)
+    usual = len(planner.kept)
+    assert 0 < usual < 6
+
+    # The same row, other documents: 8 x 512 and 505 x 1 cells hold over four times as much.
+    _backward(model)
+    forward(4601)
+    assert planner.last_forward == ((1, 4601), 0) and planner.kept == []
+    _backward(model)
+    forward(1024)
+    assert len(planner.kept) == usual
     monkeypatch.undo()
 
 
@@ -2176,6 +2333,7 @@ def _layout_planner(
         "UNSLOTH_GC_KEEP_LAYERS",
         "UNSLOTH_GC_KEEP_LAYERS_DDP",
         "UNSLOTH_GC_KEEP_LAYERS_TP",
+        "UNSLOTH_GC_KEEP_LAYERS_CP",
         "UNSLOTH_GC_KEEP_LAYERS_PP",
         "UNSLOTH_GC_KEEP_LAYERS_FSDP2",
         "UNSLOTH_GC_KEEP_LAYERS_EP",
@@ -2306,6 +2464,63 @@ def test_pipeline_step_that_holds_more_rows_keeps_fewer_layers_for_that_step(mon
     stage._shapes.move_to_end((1, 16, 8, True, "1f1b"))
     model(torch.zeros(1, 16, 4))
     assert len(planner.kept) == 2, planner.kept
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize("hooked", [True, False])
+def test_pipeline_driver_passes_plan_on_every_stage(monkeypatch, hooked):
+    """A pp_driver pass (DPO, KTO, ORPO) holds all its micro-batches until the backward. It announces itself on every
+    stage: only the last stage's trainer calls the model (`hooked`), where its hooks must not plan as well."""
+
+    def one_pass(planner, model, microbatches, rows):
+        if hooked:
+            planner._model_pre_hook(model, (), {})  # the trainer's own call, before the pass
+        planner.pipeline_pass(microbatches, rows, (rows, 16))
+
+    planner, votes, model = _layout_planner(monkeypatch, "pp")
+    monkeypatch.setitem(type(planner).plan.__globals__, "usable_cuda_bytes", lambda device: 2 << 30)
+    one_pass(planner, model, 2, 1)
+    _fake_step(model, rows = 16)
+    planner.stepped = True
+    one_pass(planner, model, 2, 1)
+    # As stage 0 above with 2 micro-batches in flight: 0.125 GiB keeps one layer.
+    assert len(planner.kept) == 1 and len(votes) == 1, (planner.kept, votes)
+    if hooked:
+        planner._pp_step_pre_hook(model, ())
+    one_pass(planner, model, 4, 1)  # twice the rows: that pass keeps none
+    assert planner.kept == [], planner.kept
+    one_pass(planner, model, 1, 2)
+    assert len(planner.kept) == 1, planner.kept
+    monkeypatch.undo()
+
+
+def test_a_scheduled_step_after_a_driver_trainer_sizes_itself_again(monkeypatch):
+    """SFT after DPO on one split model: the sizes of the last DPO pass must not switch the planner's hooks off."""
+    import types
+
+    from unsloth.models import pp_env
+
+    planner, votes, model = _layout_planner(monkeypatch, "pp")
+    planner.pipeline_pass(4, 1, (1, 16))
+    planner.started = None
+    planner._model_pre_hook(model, (torch.zeros(1, 16, 4),), {})
+    assert planner.started is None  # inside the driver's pass only the pass itself plans
+
+    class Reached(Exception):
+        pass
+
+    def prepare(inputs):
+        raise Reached
+
+    stage = types.SimpleNamespace(_unsloth_pp_driver = types.SimpleNamespace(keeper = planner))
+    monkeypatch.setattr(pp_env, "_note_trained", lambda stage: None)
+    trainer = types.SimpleNamespace(
+        _unsloth_pipeline_parallel = stage, optimizer = None, _prepare_inputs = prepare
+    )
+    with pytest.raises(Reached):
+        pp_env._pp_training_step(trainer, model, {})
+    planner._model_pre_hook(model, (torch.zeros(1, 16, 4),), {})
+    assert planner.pp_pass is None and planner.started is not None
     monkeypatch.undo()
 
 

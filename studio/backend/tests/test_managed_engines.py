@@ -392,6 +392,63 @@ def test_compat_file_matches_its_lock(engine):
     assert "flashinfer-cubin" in install.profile(engine)["omit"]
 
 
+def _security_floors():
+    from packaging.requirements import Requirement
+
+    lines = (
+        (install._REQUIREMENTS / "security-floors.constraints")
+        .read_text(encoding = "utf-8")
+        .splitlines()
+    )
+    wanted = [Requirement(line) for line in lines if line and not line.startswith("#")]
+    return {requirement.name: requirement.specifier for requirement in wanted}
+
+
+_ENGINE_LOCKS = sorted(
+    path.stem
+    for path in install._REQUIREMENTS.glob("*-linux-*.txt")
+    if not path.name.endswith(".build.txt")
+)
+
+
+@pytest.mark.parametrize("stem", _ENGINE_LOCKS)
+def test_locks_name_no_version_with_a_known_serious_flaw(monkeypatch, stem):
+    monkeypatch.setattr(
+        install, "requirements", lambda engine: install._REQUIREMENTS / f"{stem}.txt"
+    )
+    pins = {name: version for name, (version, _) in install._pins("vllm").items()}
+    floors = _security_floors()
+    assert floors["pillow"].contains("13.0.0") and not floors["pillow"].contains("12.3.0")
+    assert floors["aiohttp"].contains("3.14.4") and not floors["aiohttp"].contains("3.14.3")
+    assert {"pillow", "aiohttp", "starlette", "python-multipart"} <= pins.keys()
+    below = {n: pins[n] for n, floor in floors.items() if n in pins and not floor.contains(pins[n])}
+    assert not below, "recompile with --constraints security-floors.constraints"
+    compat = install._REQUIREMENTS / f"{stem}.compat.json"
+    compat = json.loads(compat.read_text(encoding = "utf-8"))["requires"]
+    for name in floors.keys() & pins.keys():
+        assert str(floors[name]) in compat.get(name, ()), "regenerate with engine_compat.py"
+
+
+@_LOCAL_ENGINE_HOST
+@pytest.mark.parametrize("torch", ["2.13.0", "2.14.1"])
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+@pytest.mark.parametrize("pillow, reused", [("12.3.0", False), ("13.0.0", True), ("13.0.1", True)])
+def test_shared_engine_does_not_reuse_a_pillow_below_the_floor(
+    isolated, monkeypatch, tmp_path, engine, torch, pillow, reused
+):
+    site = tmp_path / "studio-site"
+    fake_dist(site, "pillow", pillow)
+    monkeypatch.setattr(install, "_driver_rows", lambda gpu_id, wait = True: None)
+    monkeypatch.setattr(install, "_studio_packages", lambda: {"torch": torch})
+    assert install.profile(engine)["torch"] == torch
+    studio_with_engine_torch(monkeypatch, engine, pillow = pillow)
+    monkeypatch.setattr(install, "_studio_site", lambda: [str(site)])
+    plan = install.install_plan(engine)
+    assert plan["shared"]
+    assert ("pillow" in plan["provided"]) == reused
+    assert ("pillow==13.0.0" in plan["requirements"]) != reused
+
+
 def test_no_lock_downloads_the_cuda12_cutlass_libraries(monkeypatch):
     # Every release needs driver 580 (CUDA 13), so CUTLASS DSL never loads its cu12 flavour.
     for engine, entry in install.PROFILES.items():
@@ -1929,6 +1986,50 @@ def test_managed_token_count_accepts_reasoning_turned_off(monkeypatch):
     with pytest.raises(HTTPException) as error:
         asyncio.run(inference._mlx_count_chat_tokens(request("high")))
     assert error.value.status_code == 503
+
+
+def test_managed_token_count_declines_when_earlier_thoughts_are_kept(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from models.inference import ChatCountTokensRequest
+    from routes import inference
+
+    flags = {"supports_reasoning": True, "preserve_thinking_default": True}
+    backend = SimpleNamespace(
+        active_model_name = "model",
+        models = {"model": {"engine": "vllm", "reasoning_flags": flags}},
+        load_generation = 1,
+        count_chat_tokens = lambda messages, system_prompt, **kwargs: (17, "model"),
+    )
+    monkeypatch.setattr(inference, "get_inference_backend", lambda: backend)
+
+    def count(**answer):
+        messages = [
+            {"role": "user", "content": "Hi"},
+            {"role": "assistant", "content": "Hello", **answer},
+            {"role": "user", "content": "Go on"},
+        ]
+        payload = ChatCountTokensRequest(model = "model", messages = messages, enable_tools = False)
+        return asyncio.run(inference._mlx_count_chat_tokens(payload))
+
+    assert json.loads(count().body)["input_tokens"] == 17
+    with pytest.raises(HTTPException) as error:
+        count(reasoning_content = "thought")
+    assert error.value.status_code == 503
+
+
+@pytest.mark.parametrize("parser", [None, "qwen3"])
+def test_earlier_thoughts_default_on_only_with_a_reasoning_parser(parser):
+    from core.inference.managed_engine import served_template_options
+
+    template = (
+        "{% if enable_thinking %}<think></think>{% endif %}{% for m in messages %}"
+        "{% if preserve_thinking is not defined or preserve_thinking %}{{ m.reasoning_content }}"
+        "{% endif %}{{ m.content }}{% endfor %}"
+    )
+    flags = served_template_options({"reasoning_parser": parser}, template, "m")["reasoning_flags"]
+    assert flags["preserve_thinking_default"] is (parser is not None)
 
 
 @pytest.mark.parametrize("engine", ["vllm", "sglang"])

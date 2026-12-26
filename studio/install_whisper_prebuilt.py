@@ -97,6 +97,7 @@ MANIFEST_ASSET_NAME = "whisper-prebuilt-manifest.json"
 SHA256_ASSET_NAME = "whisper-prebuilt-sha256.json"
 
 METADATA_FILENAME = "UNSLOTH_WHISPER_PREBUILT_INFO.json"
+RELEASE_TAG_ENV = "UNSLOTH_WHISPER_RELEASE_TAG"
 
 # Only "cpu" can match a fat artifact (the pinned escape hatch).
 SUPPORTED_BACKENDS = ("cpu", "cuda", "metal", "vulkan", "rocm")
@@ -1559,9 +1560,7 @@ def _release_plan_for_host(
 
     Explicit published release pins never walk. An upstream ``whisper_tag``
     searches published manifests for that exact upstream version. An unpinned
-    macOS install may walk older published releases only when the newest
-    manifest has no host-compatible artifact. Checksum and archive failures are
-    outside this search and remain hard failures.
+    install may walk to older releases; checksum and archive failures never do.
     """
     requested_specific_tag = whisper_tag.strip().lower() not in ("", "latest")
     first_bundle: ReleaseBundle | None = None
@@ -1595,16 +1594,20 @@ def _release_plan_for_host(
         assert first_error is not None
         raise first_error
 
-    if not requested_specific_tag and not host.is_macos:
+    pairing_gap = isinstance(first_error, LlamaPairingGapError)
+    if not requested_specific_tag and not host.is_macos and not pairing_gap:
         assert first_error is not None
         raise first_error
 
-    if (
+    # Our releases track llama.cpp builds in order; a custom repo's need not, on either side.
+    releases_follow_llama = (
         not requested_specific_tag
-        and isinstance(first_error, LlamaPairingGapError)
-        # Our releases track llama.cpp builds in order; a custom repo's need not, on either side.
+        and pairing_gap
         and published_repo == DEFAULT_PUBLISHED_REPO
         and installed_llama_tree_repo() == llama.DEFAULT_PUBLISHED_REPO
+    )
+    if (
+        releases_follow_llama
         and first_bundle is not None
         and _installed_llama_is_ahead(first_bundle.manifest, host)
     ):
@@ -1642,6 +1645,8 @@ def _release_plan_for_host(
             # Check compatibility before trusting the checksum index: integrity failures must not downgrade.
             select_artifact_with_cpu_fallback(bundle.manifest, host, requested_backend)
         except PrebuiltFallback:
+            if releases_follow_llama and _installed_llama_is_ahead(bundle.manifest, host):
+                break
             continue
         checksums = fetch_release_checksums(bundle) if verify_checksums else {}
         plan = _plan_bundle(

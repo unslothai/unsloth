@@ -1571,6 +1571,30 @@ def test_a_date_note_that_would_overflow_the_fit_is_not_moved():
     assert info["prompt_tokens_after"] == counter(fitted)
 
 
+@pytest.mark.parametrize("parts", [False, True])
+def test_a_named_line_is_not_what_the_user_asked(parts):
+    from core.inference import instruction_pin, tools
+    from core.inference.mcp_image import note_attached_image
+
+    rule = "Always answer in French and keep every reply under three short sentences, please."
+    asked = "What does line 24 do?"
+    text = (
+        f"{asked}\n<attachment_lines name=app.py>\nLine 24:\n<img {'x' * 100}\n</attachment_lines>"
+    )
+    chat = [
+        {"role": "user", "content": rule},
+        {"role": "user", "content": [{"type": "text", "text": text}] if parts else text},
+    ]
+    assert tools._last_user_text(chat) == asked
+    noted = note_attached_image(chat, [("server__edit", "image")])
+    assert noted != chat and tools._last_user_text(noted) == asked
+    tools.set_mcp_listing_context_tokens(8192, messages = chat)
+    assert tools._MCP_LISTING_QUERY.get() == asked
+    tools.set_mcp_listing_context_tokens(None)
+    chat.append({"role": "user", "content": "continue"})
+    assert instruction_pin.last_substantive_instruction(chat) == rule
+
+
 def test_the_date_note_neither_makes_nor_quotes_a_standing_instruction():
     from core.inference import checkpoint, instruction_pin
 

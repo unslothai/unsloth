@@ -1814,7 +1814,8 @@ def _detect_hardware_locked() -> DeviceType:
             if xpu_ok:
                 # Forced XPU on a hybrid host: unsloth's device_type picks CUDA before XPU and ignores this Unsloth-only env var, so hide CUDA or spawned workers would silently train on CUDA.
                 if force_xpu and not cuda_hidden and not cuda_unavailable:
-                    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+                    from utils.hidden_cuda import hidden_cuda
+                    os.environ["CUDA_VISIBLE_DEVICES"] = hidden_cuda()
                 DEVICE = DeviceType.XPU
                 CHAT_ONLY = False
                 CHAT_ONLY_REASON = None
@@ -4165,6 +4166,45 @@ def rocm_windows_apu_free_bytes(device: Any = None) -> Optional[int]:
         return max(0, room)
     except Exception as e:  # noqa: BLE001 - the driver's figure stands
         logger.debug("Windows shared-memory GPU room unreadable: %s", e)
+        return None
+
+
+def rocm_windows_apu_card_bytes(
+    share: Optional[float], device: Any = None
+) -> Optional[tuple[int, int]]:
+    """(free, usable size) of a shared-memory AMD GPU under Windows: its own memory plus the ``share`` of the shared memory that stays resident, less what every process holds by the OS counters, and never more than RAM and commit allow. None on every other machine, when switched off and when a reading fails."""
+    if share is None or platform.system() != "Windows" or not rocm_windows_free_is_untrusted():
+        return None
+    try:
+        import torch
+        from utils import host_memory
+
+        ordinal = None if device is None else torch.device(device).index
+        if ordinal is None:
+            ordinal = torch.cuda.current_device()
+        props = torch.cuda.get_device_properties(ordinal)
+        if not _rocm_props_are_positively_unified(props):
+            return None
+        identities = _rocm_windows_hip_adapter_ids([ordinal], [str(props.name)])
+        if not identities:
+            return None
+        luid = identities[0][0]
+        record = (_windows_amd_adapter_records_by_luid(distinguish_failure = True) or {}).get(luid)
+        shared = int((record or {}).get("shared_memory_bytes") or 0)
+        used = _rocm_windows_adapter_memory_bytes(luid)
+        if shared <= 0 or used is None:
+            return None
+        dedicated = int(record.get("dedicated_memory_bytes") or 0)
+        usable = min(dedicated + int(shared * share), int(torch.cuda.mem_get_info(ordinal)[1]))
+        free = usable - used
+        commit = host_memory.windows_commit_mib()
+        for mib in (host_memory.system_available_mib(), commit[0] if commit else None):
+            if mib is None:
+                return None
+            free = min(free, int(mib) * 1024**2 + max(0, dedicated - used))
+        return max(0, free), usable
+    except Exception as e:  # noqa: BLE001 - the driver's figure stands
+        logger.debug("Windows shared-memory GPU limit unreadable: %s", e)
         return None
 
 
@@ -7280,6 +7320,33 @@ def _load_config_for_gpu_estimate(model_name: str, hf_token: Optional[str] = Non
         return None
 
 
+# Core overrides the class's SDPA flag for these.
+_ATTENTION_NEEDS_CORE = ("gemma3n", "deepseek_v4", "gpt_oss")
+
+
+def _attention_impl_without_core(config, model_class, registered: bool) -> Optional[str]:
+    """What Core's resolve_attention_implementation prices as, or None when only Core can tell.
+
+    "sdpa" stands for every implementation in LINEAR_ATTENTION_IMPLS: they all cost the same here.
+    test_gpu_estimate_without_core.py holds this to Core's answer for every model type."""
+    if not registered:
+        return "eager"
+    if (
+        config.model_type == "gpt_oss"
+        and "UNSLOTH_ENABLE_FLEX_ATTENTION" not in os.environ
+        and "UNSLOTH_COMPILE_DISABLE" not in os.environ
+    ):
+        return "flex_attention"
+    if (
+        getattr(model_class, "_supports_sdpa", None) is True
+        and not config.model_type.startswith(_ATTENTION_NEEDS_CORE)
+        and getattr(config, "_attn_implementation", None) != "eager"
+        and getattr(config, "attn_implementation", None) != "eager"
+    ):
+        return "sdpa"
+    return None
+
+
 def _determine_attention_impl_for_gpu_estimate(config) -> str:
     # torch.distributed is incomplete on Windows ROCm (torch._C._distributed_c10d will not import), so inject stubs into sys.modules before importing it, then patch the missing process-group helpers.
     if sys.platform == "win32" and IS_ROCM:
@@ -7326,16 +7393,11 @@ def _determine_attention_impl_for_gpu_estimate(config) -> str:
     except ImportError:
         pass
 
-    from unsloth.models._utils import resolve_attention_implementation
     from transformers import AutoModel, AutoModelForCausalLM
     from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
-    # resolve_attention_implementation writes _attn_implementation onto the config and propagates to nested sub-configs, so a shallow copy would still mutate the cached config's shared inner objects.
-    config_copy = copy.deepcopy(config)
-    model_type = getattr(config_copy, "model_type", None)
-    config_class = (
-        CONFIG_MAPPING[model_type] if model_type in CONFIG_MAPPING else config_copy.__class__
-    )
+    model_type = getattr(config, "model_type", None)
+    config_class = CONFIG_MAPPING[model_type] if model_type in CONFIG_MAPPING else config.__class__
 
     model_class = None
     for auto_model in (AutoModelForCausalLM, AutoModel):
@@ -7349,7 +7411,19 @@ def _determine_attention_impl_for_gpu_estimate(config) -> str:
         except Exception:
             continue
 
-    impl = resolve_attention_implementation(model_class, config_copy)
+    # Importing Core takes seconds and hundreds of MB, and sets environment variables the server's children inherit.
+    # Windows ROCm always asks it: a failed import there prices eager.
+    if "unsloth.models._utils" not in sys.modules and not (sys.platform == "win32" and IS_ROCM):
+        impl = _attention_impl_without_core(
+            config, model_class, registered = model_type in CONFIG_MAPPING
+        )
+        if impl is not None:
+            return impl
+
+    from unsloth.models._utils import resolve_attention_implementation
+
+    # resolve_attention_implementation writes _attn_implementation onto the config and propagates to nested sub-configs, so a shallow copy would still mutate the cached config's shared inner objects.
+    impl = resolve_attention_implementation(model_class, copy.deepcopy(config))
     # Inlined because callers stub the unsloth import.
     if isinstance(impl, dict):
         named = [value for key, value in impl.items() if key != "" and value is not None]
@@ -7461,6 +7535,7 @@ def estimate_required_model_memory_gb(
     gradient_checkpointing: str = "unsloth",
     optimizer: str = "adamw_8bit",
     fp8_experts_keep_sm80: bool = False,
+    lora_base_precision: Optional[str] = None,
 ) -> tuple[Optional[float], Dict[str, Any]]:
     from .vram_estimation import (
         TrainingVramConfig,
@@ -7489,7 +7564,7 @@ def estimate_required_model_memory_gb(
     min_buffer_gb = 2.0
 
     if training_type is None:
-        stored_bytes = bnb_bytes = None
+        config = stored_bytes = bnb_bytes = None
         try:
             estimate_model = _resolve_model_identifier_for_gpu_estimate(
                 model_name, hf_token = hf_token
@@ -7518,6 +7593,12 @@ def estimate_required_model_memory_gb(
                 gpu_bytes = int(bnb_bytes) - table if int(bnb_bytes) > table else int(bnb_bytes)
                 base_4bit_gb = max(base_4bit_gb, gpu_bytes / (1024**3))
             required_gb = base_4bit_gb + max(base_4bit_gb * 0.3, min_buffer_gb)
+        elif lora_base_precision:
+            from core.training.low_precision import base_precision_weight_share
+
+            base_gb = model_size_gb * base_precision_weight_share(lora_base_precision, config)
+            metadata["lora_base_precision"] = lora_base_precision
+            required_gb = base_gb + max(base_gb * 0.3, min_buffer_gb)
         else:
             required_gb = model_size_gb * 1.3
         metadata["required_gb"] = round(required_gb, 3)
@@ -7888,6 +7969,7 @@ def auto_select_gpu_ids(
     required_override_source: str = "override",
     max_gpus: Optional[int] = None,
     fp8_experts_keep_sm80: bool = False,
+    lora_base_precision: Optional[str] = None,
 ) -> tuple[Optional[list[int]], Dict[str, Any]]:
     """``max_gpus`` caps how many cards may be pooled; past it the result is ``fallback_all``."""
     metadata: Dict[str, Any] = {"selection_mode": "auto"}
@@ -7910,6 +7992,7 @@ def auto_select_gpu_ids(
             gradient_checkpointing = gradient_checkpointing,
             optimizer = optimizer,
             fp8_experts_keep_sm80 = fp8_experts_keep_sm80,
+            lora_base_precision = lora_base_precision,
         )
     else:
         required_gb = float(required_override_gb)
@@ -8104,6 +8187,7 @@ def prepare_gpu_selection(
     required_override_source: str = "override",
     max_gpus: Optional[int] = None,
     fp8_experts_keep_sm80: bool = False,
+    lora_base_precision: Optional[str] = None,
 ) -> tuple[Optional[list[int]], Dict[str, Any]]:
     """Resolve which physical GPUs to use for a model load. Explicit (gpu_ids=[5, 6, 7]) uses exactly those, sharded via device_map="balanced" even if fewer would do, validated against the parent-visible set; auto (None or []) lets auto_select_gpu_ids estimate VRAM and pick the minimum, preferring the most free memory. The result is passed to get_device_map() and to apply_gpu_ids() in the worker, which narrows CUDA_VISIBLE_DEVICES before torch init."""
     if gpu_ids and get_device() not in (DeviceType.CUDA, DeviceType.XPU):
@@ -8136,6 +8220,7 @@ def prepare_gpu_selection(
         required_override_source = required_override_source,
         max_gpus = max_gpus,
         fp8_experts_keep_sm80 = fp8_experts_keep_sm80,
+        lora_base_precision = lora_base_precision,
     )
     return selected_gpu_ids, metadata
 

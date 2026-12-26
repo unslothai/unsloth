@@ -242,3 +242,82 @@ def test_retire_cancels_waiting_jobs_and_stops_the_running_render():
         assert queue.loop is asyncio.get_running_loop()
 
     asyncio.run(scenario())
+
+
+def _run_through(queue, runner, prompts):
+    async def finish():
+        for _ in range(len(prompts)):
+            await _settle()
+            for gate in [runner.gate(p) for p in runner.started]:
+                gate.set()
+        await _settle()
+
+    return finish()
+
+
+def test_one_accounts_long_queue_does_not_hold_back_another_accounts_picture():
+    async def scenario():
+        runner = _GatedRunner()
+        queue = ImageGenerationQueue(runner)
+        mine = [f"a{i}" for i in range(100)]
+        for prompt in mine:
+            queue.enqueue(OWNER, _request(prompt))
+        await _settle()
+        assert runner.started == ["a0"]
+        queue.enqueue(OTHER, _request("b0"))
+        queue.enqueue(OTHER, _request("b1"))
+        await _run_through(queue, runner, [*mine, "b0", "b1"])
+        assert runner.started.index("b0") <= 2 and runner.started.index("b1") <= 4
+        assert [p for p in runner.started if p.startswith("a")] == mine
+        assert [p for p in runner.started if p.startswith("b")] == ["b0", "b1"]
+
+    asyncio.run(scenario())
+
+
+def test_a_reorder_holds_while_accounts_take_turns():
+    async def scenario():
+        runner = _GatedRunner()
+        queue = ImageGenerationQueue(runner)
+        jobs = {p: queue.enqueue(OWNER, _request(p)) for p in ("a0", "a1", "a2", "a3")}
+        await _settle()
+        queue.enqueue(OTHER, _request("b0"))
+        queue.move("owner", jobs["a3"].id, 0)
+        assert [queue.position(jobs[p]) for p in ("a3", "a1", "a2")] == [0, 1, 2]
+        await _run_through(queue, runner, ["a0", "a1", "a2", "a3", "b0"])
+        assert [p for p in runner.started if p.startswith("a")] == ["a0", "a3", "a1", "a2"]
+        assert runner.started.index("b0") <= 2
+
+    asyncio.run(scenario())
+
+
+def test_an_account_that_comes_back_does_not_pass_one_that_waits():
+    async def scenario():
+        runner = _GatedRunner()
+        queue = ImageGenerationQueue(runner)
+        for prompt in ("a0", "a1", "a2"):
+            queue.enqueue(OWNER, _request(prompt))
+        await _settle()
+        for prompt in ("b0", "b1", "b2"):
+            queue.enqueue(OTHER, _request(prompt))
+        await _run_through(queue, runner, [""] * 6)
+        # never two pictures of one account in a row while the other one waits
+        turns = [p[0] for p in runner.started[1:]]
+        assert all(x != y for x, y in zip(turns, turns[1:-1])), runner.started
+
+    asyncio.run(scenario())
+
+
+def test_the_switch_restores_one_order_for_all_accounts(monkeypatch):
+    monkeypatch.setenv(image_queue.TURNS_ENV, "0")
+
+    async def scenario():
+        runner = _GatedRunner()
+        queue = ImageGenerationQueue(runner)
+        for prompt in ("a0", "a1", "a2"):
+            queue.enqueue(OWNER, _request(prompt))
+        await _settle()
+        queue.enqueue(OTHER, _request("b0"))
+        await _run_through(queue, runner, ["a0", "a1", "a2", "b0"])
+        assert runner.started == ["a0", "a1", "a2", "b0"]
+
+    asyncio.run(scenario())

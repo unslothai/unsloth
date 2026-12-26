@@ -105,7 +105,8 @@ test("new inventories only build file groups and rows while the popover content 
       "../hooks/use-chat-projects": { useChatProjects: () => ({ projects: [] }) },
       "../stores/activity-sidebar-store": {
         useActivitySidebar: (select: (s: { open: boolean }) => unknown) => select({ open: false }),
-        useActivitySidebarFits: () => true,
+        useActivitySidebarFits: () => false,
+        useActivitySidebarShown: () => false,
       },
       "@/features/library": {
         formatSize: (bytes: number | null) =>
@@ -199,6 +200,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
   const pages: unknown[] = [];
   const views: unknown[] = [];
   const types: (string | undefined)[] = [];
+  const origins: unknown[] = [];
   const opened: {
     name: string;
     key?: string;
@@ -232,8 +234,10 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
         key?: string;
         diff?: string;
         contentType?: string;
+        sandbox?: unknown;
       }) => {
         types.push(input.contentType);
+        origins.push(input.sandbox);
         void input.blob.text().then((text) =>
           opened.push({
             name: input.name,
@@ -358,6 +362,10 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     await openChatFile({ ...file(5), name: "Makefile" }, { load: async () => new Blob([bytes], { type: "application/octet-stream" }) });
     assert.equal(types.at(-1), type);
   }
+
+  const picked = { ...file(6), name: "offer.md", sandbox: { sessionId: "project-shop", name: "letters/offer.md" } };
+  await openChatFile(picked, { load: async () => new Blob(["Dear"], { type: "text/markdown" }) });
+  assert.deepEqual(origins.at(-1), { sessionId: "project-shop", file: "letters/offer.md" }, "Request edits needs its place");
 
   panel = false;
   assert.equal(await openChatFile(snippet), false);

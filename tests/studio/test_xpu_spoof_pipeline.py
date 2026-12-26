@@ -143,13 +143,15 @@ def test_bare_mask_with_cuda_present_stays_cuda(spoof_xpu):
     assert hw.detect_hardware() == hw.DeviceType.CUDA
 
 
-def test_force_xpu_on_hybrid_hides_cuda_for_workers(spoof_xpu):
+@pytest.mark.parametrize("platform, hidden", [("linux", ""), ("win32", "-1")])
+def test_force_xpu_on_hybrid_hides_cuda_for_workers(spoof_xpu, monkeypatch, platform, hidden):
     # unsloth's device_type picks CUDA before XPU and ignores UNSLOTH_FORCE_XPU, so CUDA must be hidden.
     hw, _ = spoof_xpu(force_xpu = True, cuda_available = True, cuda_visible = None, ze_mask = None)
+    monkeypatch.setattr(hw.sys, "platform", platform)
     assert hw.detect_hardware() == hw.DeviceType.XPU
     import os
 
-    assert os.environ["CUDA_VISIBLE_DEVICES"] == ""
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == hidden
 
 
 def test_force_xpu_without_working_xpu_leaves_cuda_untouched(spoof_xpu):

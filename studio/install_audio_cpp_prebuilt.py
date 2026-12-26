@@ -155,6 +155,33 @@ def _record_is_current(record_tag: Optional[str], latest_tag: Optional[str]) -> 
     return installed is not None and latest is not None and installed > latest
 
 
+# Same line as utils.prebuilt.freshness_flow, which this script runs too early to import.
+_WITHDRAWN_LINE = re.compile(r"^[ \t]*withdrawn:[ \t]*\S", re.IGNORECASE | re.MULTILINE)
+
+
+def _was_withdrawn(record: dict, latest_tag: Optional[str], token: Optional[str]) -> bool:
+    tag = record.get("release_tag")
+    if (
+        not latest_tag
+        or tag == latest_tag
+        or record.get("published_repo") != _repo()
+        or record.get("release_pinned")
+        or os.environ.get("UNSLOTH_KEEP_WITHDRAWN_ENGINE") == "1"
+        or not _record_is_current(tag, latest_tag)
+    ):
+        return False
+    token = token or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    try:
+        release = _fetch_release(_repo(), tag, token) or {}
+    except Exception as exc:  # noqa: BLE001 - offline or rate-limited says nothing about the release
+        print(f"audio.cpp: could not look up {tag} ({exc})", file = sys.stderr, flush = True)
+        return False
+    if not release.get("prerelease") or not _WITHDRAWN_LINE.search(release.get("body") or ""):
+        return False
+    print(f"audio.cpp: {tag} has a fault and was taken back; returning to {latest_tag}", flush = True)
+    return True
+
+
 _GLIBC_MIN_OS = re.compile(r"glibc-(\d+)\.(\d+)")
 
 
@@ -707,10 +734,10 @@ def resolve_for_request(
     token: Optional[str],
     tag: Optional[str] = None,
     supply_runtime: bool = True,
+    missing_bundles: Optional[list[str]] = None,
 ) -> tuple[str, str, Optional[dict], Optional[str]]:
     """``(accelerator, repo, release, asset)``. An auto-detected GPU the published bundles do not
-    cover (an older driver, Linux arm64) falls back to the CPU build, which still runs every model;
-    an explicit request is never downgraded."""
+    cover falls back to the CPU build; an explicit request is never downgraded."""
     accel = detected if requested == "auto" and detected else requested
     repo, release, chosen = resolve(accel, token, tag)
     if requested == "auto" and accel == "cuda" and chosen:
@@ -728,6 +755,8 @@ def resolve_for_request(
             repo, release, chosen = resolve(accel, token, tag)
     if (release is None or not chosen) and requested == "auto" and accel != "cpu":
         print(f"audio.cpp: no {accel} bundle for this host; installing the CPU build", flush = True)
+        if missing_bundles is not None:
+            missing_bundles.append(accel)
         accel = "cpu"
         repo, release, chosen = resolve(accel, token, tag)
     return accel, repo, release, chosen
@@ -1147,10 +1176,9 @@ _LINUX_CUDA_RUNTIME_WHEELS = {
 
 
 def _cuda_runtime_wheels_installable() -> bool:
-    """Linux x86_64 without torch: the only hosts where the CUDA runtime comes from these wheels."""
     return (
         sys.platform.startswith("linux")
-        and platform.machine().lower() in ("x86_64", "amd64")
+        and platform.machine().lower() in ("x86_64", "amd64", "aarch64", "arm64")
         and torch_cuda_major() is None
     )
 
@@ -1264,7 +1292,7 @@ def _runtime_wheels_marker(requested: str, detected: Optional[str]) -> bool:
 
 
 def _refresh_kept_record(
-    target: Path, record: dict, requested: str, detected: Optional[str]
+    target: Path, record: dict, requested: str, detected: Optional[str], cuda_bundle_missing: bool
 ) -> None:
     """Record this run's request (and, for CPU, the wheel attempt) on a kept install."""
     updated = {**record, "accelerator_request": requested, "detected_accelerator": detected}
@@ -1274,6 +1302,7 @@ def _refresh_kept_record(
         and _runtime_wheels_marker(requested, detected)
     ):
         updated["cuda_runtime_wheels_tried"] = True
+        updated["cuda_bundle_missing"] = cuda_bundle_missing
     if updated == record:
         return
     try:
@@ -1368,6 +1397,8 @@ def smoke_test_staged_server(
             else None
         )
         detail = "\n".join(output.splitlines()[-20:]) or hint or "no output"
+        if core.LIBGOMP_ABSENT in detail:
+            detail += f"\n{core.LIBGOMP_INSTALL_HINT}"
         raise RuntimeError(
             f"staged {SERVER_NAME} --help exited {result.returncode}; this host cannot run the bundle, "
             f"keeping the existing install:\n{detail}"
@@ -1465,26 +1496,32 @@ def _install_locked(
         if server is not None:
             print(f"audio.cpp: already matches {existing.get('asset')}", flush = True)
             return server
+    withdrawn = False
     if not force:
         # Pinned: no network. Newest: one HEAD, reused as the tag a full install then looks up.
         latest = pin or _latest_tag_via_download_host(_repo())
+        withdrawn = pin is None and _was_withdrawn(existing, latest, token)
         server = _current_install_matches(
-            target, existing, requested, detected, latest, pinned = pin is not None
+            target, existing, requested, detected, latest, pinned = pin is not None or withdrawn
         )
         if server is not None:
             print(f"audio.cpp: already matches {existing.get('asset')}", flush = True)
             return server
     token = token or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    missing_bundles: list[str] = []
     try:
         accel, repo, release, chosen = resolve_for_request(
             requested,
             "cpu" if vulkan_unusable else detected,
             token,
             release_tag,
-            # A CPU fallback that already tried the wheels does not retry them for every new release.
+            # Skip the wheels only if a CPU fallback already tried them on a release that had a CUDA bundle.
             supply_runtime = not (
-                existing.get("accelerator") == "cpu" and existing.get("cuda_runtime_wheels_tried")
+                existing.get("accelerator") == "cpu"
+                and existing.get("cuda_runtime_wheels_tried")
+                and not existing.get("cuda_bundle_missing")
             ),
+            missing_bundles = missing_bundles,
         )
     except (ReleaseLookupUnavailable, GitHubRateLimited) as exc:
         # The lookup could not answer, which says nothing about the tree on disk. Keep a complete one
@@ -1507,6 +1544,7 @@ def _install_locked(
             f"No prebuilt audiocpp_server for {platform.system()}/{platform.machine()} "
             f"(accelerator={accel}) from {repo}. Build it from source: https://github.com/{repo}"
         )
+    cuda_bundle_missing = "cuda" in missing_bundles
     assets = {a["name"]: a for a in release.get("assets") or []}
     asset = assets[chosen]
     tag = release.get("tag_name")
@@ -1519,11 +1557,12 @@ def _install_locked(
         and _intact_install(target, existing) is not None
     ):
         print(f"audio.cpp: already matches {chosen}", flush = True)
-        _refresh_kept_record(target, existing, requested, detected)
+        _refresh_kept_record(target, existing, requested, detected, cuda_bundle_missing)
         return _intact_install(target, existing)
     if (
         not force
         and pin is None
+        and not withdrawn
         and existing.get("published_repo") == repo
         and existing.get("release_tag") != tag
         and _record_is_current(existing.get("release_tag"), tag)
@@ -1532,7 +1571,7 @@ def _install_locked(
     ):
         # The lookup named an older release than the one installed: never downgrade to it.
         print(f"audio.cpp: already matches {existing.get('asset')}", flush = True)
-        _refresh_kept_record(target, existing, requested, detected)
+        _refresh_kept_record(target, existing, requested, detected, cuda_bundle_missing)
         return _intact_install(target, existing)
 
     cudart = cudart_asset_for(list(assets), chosen)
@@ -1643,6 +1682,7 @@ def _install_locked(
             "component": "audio.cpp",
             "published_repo": repo,
             "release_tag": tag,
+            **({"release_pinned": True} if tag and tag == _pinned_tag() else {}),
             "source_commit": source_commit,
             "asset": chosen,
             "asset_sha256": digest,
@@ -1654,6 +1694,7 @@ def _install_locked(
             "accelerator_request": requested,
             "detected_accelerator": detected,
             "cuda_runtime_wheels_tried": _runtime_wheels_marker(requested, detected),
+            "cuda_bundle_missing": cuda_bundle_missing,
             "espeak": (server.parent / "espeak-ng-data.bin").is_file(),
             "server_relpath": server.relative_to(tree).as_posix(),
             "server_sha256": core.sha256_file(server),

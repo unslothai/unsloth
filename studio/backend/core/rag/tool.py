@@ -6,12 +6,14 @@
 from __future__ import annotations
 
 import re
+from typing import Callable
 from xml.sax.saxutils import quoteattr
 
 from storage import rag_db
 
 from . import config, retrieval, store
 from .document_query import requested_document_set_size
+from .sheet_rows import with_column_names
 from .store import (
     all_chunks_for_scope,
     conversation_archive_scope,
@@ -69,6 +71,18 @@ def _resolve_scope(
     return scopes[0] if len(scopes) == 1 else scopes
 
 
+# Tags only: "size < chunk" and "<chunk-list>" stay as they are.
+_BLOCKS = "(?:chunk|recalled_conversation|carried_forward)"
+_QUOTE_TAG = re.compile(
+    rf"<(?=\s*/\s*{_BLOCKS}(?![\w:-])|{_BLOCKS}(?:\s*/?>|\s+[\w:-]+\s*=))", re.IGNORECASE
+)
+
+
+def _quoted(text) -> str:
+    """The text without tags of the blocks it is quoted in, so that it cannot end its own quote."""
+    return _QUOTE_TAG.sub("‹", text or "")
+
+
 def _format(rows, hits) -> tuple[str, list[dict]]:
     """Render hits as ``<chunk>`` blocks and build a citation source-map."""
     if not hits:
@@ -82,7 +96,7 @@ def _format(rows, hits) -> tuple[str, list[dict]]:
         text = r["text"] if r else ""
         src = quoteattr(filename)
         page_attr = f" page={quoteattr(str(page))}" if page else ""
-        blocks.append(f'<chunk id="{i}" source={src}{page_attr}>\n{text}\n</chunk>')
+        blocks.append(f'<chunk id="{i}" source={src}{page_attr}>\n{_quoted(text)}\n</chunk>')
         sources.append(
             {
                 "citationId": i,
@@ -186,7 +200,7 @@ def render_conversation_sources(sources: list[dict], *, rows = None) -> str:
         turn_attr = f" turn={quoteattr(str(turn))}" if turn is not None else ""
         blocks.append(
             f'<chunk id="{i}" source={quoteattr(s.get("filename") or "unknown")}'
-            f'{turn_attr}>\n{text}\n</chunk>'
+            f'{turn_attr}>\n{_quoted(text)}\n</chunk>'
         )
     body = "\n\n".join(blocks)
     return f"{CONVERSATION_RECALL_HEADER}\n\n{body}" if len(sources) >= 2 else body
@@ -210,7 +224,9 @@ def render_sources(sources: list[dict]) -> str:
         src = quoteattr(s.get("filename") or "unknown")
         page = s.get("page")
         page_attr = f" page={quoteattr(str(page))}" if page else ""
-        blocks.append(f'<chunk id="{i}" source={src}{page_attr}>\n{s.get("text") or ""}\n</chunk>')
+        blocks.append(
+            f'<chunk id="{i}" source={src}{page_attr}>\n{_quoted(s.get("text"))}\n</chunk>'
+        )
     return "\n\n".join(blocks)
 
 
@@ -407,7 +423,7 @@ def search_knowledge_base_with_sources(
             hits = _prioritize_named_documents(
                 conn, scope, query, hits, limit, ranked, {d["id"] for d in documents}
             )
-        rows = store_rows(conn, hits)
+        rows = with_column_names(conn, store_rows(conn, hits), query)
     finally:
         conn.close()
     return _format(rows, hits)
@@ -428,6 +444,7 @@ def search_for_autoinject(
     model_name: str | None = None,
     mode: str = "hybrid",
     name_thread_documents: bool = True,
+    column_names: bool = True,
 ) -> tuple[str, list[dict]] | None:
     """Returns None, meaning inject nothing, unless some hit's cosine clears min_dense_score."""
     if not query or not query.strip():
@@ -476,6 +493,8 @@ def search_for_autoinject(
         if not strong:
             return None
         rows = store_rows(conn, strong)
+        if column_names:
+            rows = with_column_names(conn, rows, query)
     finally:
         conn.close()
     text, sources = _format(rows, strong)
@@ -522,7 +541,10 @@ def document_opening(*, scope_thread_id: str, document_id: str) -> list[dict]:
 
 
 def whole_document_context(
-    *, scope_thread_id: str | None = None, max_tokens: int
+    *,
+    scope_thread_id: str | None = None,
+    max_tokens: int,
+    count_tokens: Callable[[str], float] | None = None,
 ) -> tuple[str, list[dict]] | None:
     """render ordered thread attachment chunks with citation blocks; KB and project corpora stay search-only; return None when absent or over max_tokens."""
     if not scope_thread_id:
@@ -534,20 +556,22 @@ def whole_document_context(
     conn = rag_db.get_connection()
     try:
         # reject oversized attachments before all_chunks_for_scope hydrates the corpus
-        if scope_token_estimate(conn, scope) > max_tokens:
+        # stored counts are the embedder's and can run high, so a real count gets the last word
+        limit = max_tokens if count_tokens is None else 2 * max_tokens
+        if scope_token_estimate(conn, scope) > limit:
             return None
         rows = all_chunks_for_scope(conn, scope)
     finally:
         conn.close()
     if not rows:
         return None
-    total = sum(_whole_document_token_count(r) for r in rows)
-    if total > max_tokens:
+    if count_tokens is None and sum(_whole_document_token_count(r) for r in rows) > max_tokens:
         return None
 
     sources = _sources_in_order(rows)
     rendered = render_sources(sources)
-    if max(1, len(rendered) // 4) > max_tokens:
+    cost = max(1, len(rendered) // 4) if count_tokens is None else count_tokens(rendered)
+    if cost > max_tokens:
         return None
     return rendered, sources
 

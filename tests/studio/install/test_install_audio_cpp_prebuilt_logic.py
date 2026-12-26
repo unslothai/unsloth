@@ -629,6 +629,7 @@ def test_an_older_latest_never_replaces_a_newer_install(monkeypatch, tmp_path, c
     root = tmp_path / "audio.cpp"
     before = _tree_digest(root)
     calls = _real_head(monkeypatch, HOTFIX_TAG)
+    monkeypatch.setattr(M, "_fetch_release", lambda *a, **k: {"prerelease": False, "body": ""})
     monkeypatch.setattr(M, "resolve", lambda *a, **k: pytest.fail("no lookup expected"))
     monkeypatch.setattr(M, "_download", lambda *a: pytest.fail("no download expected"))
     capsys.readouterr()
@@ -636,6 +637,74 @@ def test_an_older_latest_never_replaces_a_newer_install(monkeypatch, tmp_path, c
     assert f"audio.cpp: already matches {CPU_ZIP}" in capsys.readouterr().out
     assert calls == [FORK]
     assert _tree_digest(root) == before
+
+
+WITHDRAWN = {"prerelease": True, "body": "Notes\n\nwithdrawn: no sound on some cards\n"}
+
+
+def _newer_than_latest(monkeypatch, tmp_path, answer, **install):
+    _install(monkeypatch, tmp_path, _release(tmp_path, CPU_ZIP), accelerator = "auto", **install)
+    _real_head(monkeypatch, HOTFIX_TAG)
+    asked = []
+
+    def fetch(
+        repo,
+        tag,
+        token,
+        timeout = 30.0,
+    ):
+        asked.append((repo, tag))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(M, "_fetch_release", fetch)
+    older = _release(tmp_path / "older", OLDER_ZIP, tag = HOTFIX_TAG)
+    monkeypatch.setattr(M, "resolve", lambda accel, token, tag = None: (FORK, older, OLDER_ZIP))
+    return asked
+
+
+def test_setup_leaves_a_release_that_was_taken_back(monkeypatch, tmp_path, capsys):
+    asked = _newer_than_latest(monkeypatch, tmp_path, WITHDRAWN)
+    root = tmp_path / "audio.cpp"
+    assert M.main(["--install-dir", str(root)]) == M.EXIT_OK
+    assert M.read_install_record(root)["release_tag"] == HOTFIX_TAG
+    assert f"{FORK_TAG} has a fault and was taken back" in capsys.readouterr().out
+    before = _tree_digest(root)
+    monkeypatch.setattr(M, "resolve", lambda *a, **k: pytest.fail("no lookup expected"))
+    assert M.main(["--install-dir", str(root)]) == M.EXIT_OK
+    assert asked == [(FORK, FORK_TAG)] and _tree_digest(root) == before
+
+
+@pytest.mark.parametrize(
+    "answer, env",
+    [
+        ({"prerelease": True, "body": "hold: tests"}, {}),
+        ({**WITHDRAWN, "prerelease": False}, {}),
+        (None, {}),
+        (OSError("offline"), {}),
+        (WITHDRAWN, {"UNSLOTH_KEEP_WITHDRAWN_ENGINE": "1"}),
+    ],
+)
+def test_setup_keeps_every_other_newer_release(monkeypatch, tmp_path, answer, env):
+    _newer_than_latest(monkeypatch, tmp_path, answer)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    root = tmp_path / "audio.cpp"
+    before = _tree_digest(root)
+    assert M.main(["--install-dir", str(root)]) == M.EXIT_OK
+    assert _tree_digest(root) == before
+
+
+def test_setup_keeps_a_withdrawn_release_the_user_named(monkeypatch, tmp_path):
+    monkeypatch.setenv("UNSLOTH_AUDIO_CPP_TAG", FORK_TAG)
+    asked = _newer_than_latest(monkeypatch, tmp_path, WITHDRAWN)
+    root = tmp_path / "audio.cpp"
+    assert M.read_install_record(root)["release_pinned"] is True
+    monkeypatch.delenv("UNSLOTH_AUDIO_CPP_TAG")
+    before = _tree_digest(root)
+    assert M.main(["--install-dir", str(root)]) == M.EXIT_OK
+    assert asked == [] and _tree_digest(root) == before
 
 
 def test_a_lookup_naming_an_older_release_does_not_downgrade(monkeypatch, tmp_path, capsys):
@@ -1749,6 +1818,17 @@ def test_a_cuda_build_is_not_refused_for_a_missing_driver_it_gets_at_run_time(
         SMOKE(tmp_path / M.SERVER_NAME, backend = "cuda")
 
 
+@pytest.mark.parametrize("missing, named", [("libgomp.so.1", True), ("libcurl.so.4", False)])
+def test_a_server_stopped_by_a_missing_libgomp_names_the_package(
+    monkeypatch, tmp_path, missing, named
+):
+    said = f"error while loading shared libraries: {missing}: cannot open shared object file"
+    monkeypatch.setattr(M.subprocess, "run", lambda *a, **k: _Ran(127, stderr = said))
+    with pytest.raises(RuntimeError, match = missing) as err:
+        SMOKE(tmp_path / M.SERVER_NAME, backend = "cpu")
+    assert str(err.value).endswith(M.core.LIBGOMP_INSTALL_HINT) == named
+
+
 @pytest.mark.skipif(
     sys.platform == "win32", reason = "needs an executable shell script as the server"
 )
@@ -2006,6 +2086,7 @@ _FORK_ASSETS = [
         "macos-arm64-metal.tar.gz",
         "macos-x64-metal.tar.gz",
         "ubuntu-arm64-cpu.tar.gz",
+        "ubuntu-arm64-cuda13.tar.gz",
         "ubuntu-x64-cpu-portable.tar.gz",
         "ubuntu-x64-cpu.tar.gz",
         "ubuntu-x64-cuda12.tar.gz",
@@ -2030,7 +2111,8 @@ _FORK_ASSETS = [
         ("Linux", "x86_64", "cuda", (12, 4), None, "ubuntu-x64-cuda12.tar.gz", None),
         ("Linux", "x86_64", "cuda", (11, 8), None, None, None),
         ("Linux", "aarch64", "cpu", None, None, "ubuntu-arm64-cpu.tar.gz", None),
-        ("Linux", "aarch64", "cuda", (13, 0), 13, None, None),
+        ("Linux", "aarch64", "cuda", (13, 0), 13, "ubuntu-arm64-cuda13.tar.gz", None),
+        ("Linux", "aarch64", "cuda", (12, 9), 12, None, None),
         ("Windows", "AMD64", "cpu", None, None, "windows-x64-cpu-portable.zip", None),
         ("Windows", "AMD64", "vulkan", None, None, "windows-x64-vulkan.zip", None),
         ("Windows", "AMD64", "cuda", (13, 2), None, "windows-x64-cuda13.zip", "cuda13"),
@@ -2781,12 +2863,13 @@ def test_runtime_wheel_install_is_a_no_op_off_chat_only_linux(monkeypatch, insta
     [
         ("linux", "x86_64", None, True),
         ("linux", "x86_64", 12, False),
-        ("linux", "aarch64", None, False),
+        ("linux", "aarch64", None, True),
+        ("linux", "aarch64", 13, False),
         ("win32", "AMD64", None, False),
         ("darwin", "arm64", None, False),
     ],
 )
-def test_wheels_installable_only_on_linux_x86_64_without_torch(
+def test_wheels_installable_only_on_linux_without_torch(
     monkeypatch, platform_name, machine, torch_major, installable
 ):
     monkeypatch.undo()
@@ -2845,6 +2928,67 @@ def test_a_cpu_fallback_that_tried_the_wheels_does_not_retry_them_for_a_new_rele
     record["release_tag"] = "v0.0.1-unsloth.1"  # a newer release is now published
     record_path.write_text(json.dumps(record))
     assert M.main(["--install-dir", str(target)]) == M.EXIT_OK
+    assert len(attempts) == 1
+
+
+@pytest.mark.parametrize("wheels_work", [True, False])
+@pytest.mark.parametrize("old_record", [False, True])
+def test_chat_only_arm64_takes_the_first_release_with_a_cuda_bundle(
+    monkeypatch, tmp_path, old_record, wheels_work
+):
+    def release(tag, *kinds):
+        parts = [
+            _release(tmp_path / tag, f"audio-{tag}-bin-ubuntu-arm64-{kind}.zip", tag = tag)
+            for kind in kinds
+        ]
+        checksums = {k: v for part in parts for k, v in part["checksums"].items()}
+        return {
+            **parts[0],
+            "assets": [a for part in parts for a in part["assets"]],
+            "checksums": checksums,
+        }
+
+    _stub_install_io(monkeypatch)
+    published = [release("v0.9.1-unsloth.1", "cpu")]
+    runtime, attempts, lookups = [], [], []
+
+    def pip_install(wheels, what):
+        attempts.append(wheels)
+        runtime.extend(wheels if wheels_work else ())
+
+    monkeypatch.setattr(M.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(M.platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(M, "torch_cuda_major", lambda: None)
+    monkeypatch.setattr(M, "preferred_cuda_major", lambda: None)
+    monkeypatch.setattr(M, "nvidia_driver_cuda_version", lambda: (13, 0))
+    monkeypatch.setattr(M, "detect_accelerator", lambda: "cuda")
+    monkeypatch.setattr(M, "_cuda_runtime_wheels_installable", lambda: True)
+    monkeypatch.setattr(M, "_linux_cuda_runtime_available", lambda major, cufft = True: bool(runtime))
+    monkeypatch.setattr(M, "_pip_install_wheels", pip_install)
+    monkeypatch.setattr(M, "_release_index", lambda *a, **k: lookups.append(a) or published[-1])
+    monkeypatch.setattr(M, "_latest_tag_via_download_host", lambda repo: published[-1]["tag_name"])
+    target = tmp_path / "audio.cpp"
+    record_path = target / M.INSTALL_RECORD
+
+    def install():
+        assert M.main(["--install-dir", str(target)]) == M.EXIT_OK
+        return json.loads(record_path.read_text())
+
+    record = install()
+    if old_record:
+        record["cuda_runtime_wheels_tried"] = False
+        record.pop("cuda_bundle_missing", None)
+        record_path.write_text(json.dumps(record))
+        install()
+    asked = len(lookups)
+    assert install()["backend"] == "cpu"
+    assert (len(lookups), attempts) == (asked, [])
+
+    published.append(release("v0.9.2-unsloth.1", "cpu", "cuda13"))
+    assert install()["backend"] == ("cuda" if wheels_work else "cpu")
+    assert len(attempts) == 1
+    published.append(release("v0.9.3-unsloth.1", "cpu", "cuda13"))
+    assert install()["release_tag"] == "v0.9.3-unsloth.1"
     assert len(attempts) == 1
 
 

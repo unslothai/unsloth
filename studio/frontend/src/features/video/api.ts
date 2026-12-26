@@ -130,6 +130,9 @@ export interface VideoStatus {
   baked_lora_specs?: LoraSpecInput[];
   lora_refusal?: string | null;
   lora_fuse?: string | null;
+  lora_strength_in_place?: boolean;
+  // LoRAs the loaded model can drop and take back without a reload.
+  switchable_loras?: string[];
   // Multi-card placement and why; null for a one-card load.
   multi_gpu?: MultiGpuStatus | null;
 }

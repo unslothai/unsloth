@@ -262,6 +262,7 @@ class WebKitPage(am.Page):
             timeout = 180_000,
         )
         page.evaluate(am.PROBE)
+        self.quiet = am.wait_warm_up(page)
         page.wait_for_timeout(1_500)
         self.mac = page.evaluate(
             "() => /mac|iphone|ipad|ipod/i.test(`${navigator.platform || ''} ${navigator.userAgent || ''}`)"
@@ -377,8 +378,9 @@ def _engine_worker(
                         out[(engine, mode["name"], turns)] = {"cells": page.measure(names, reps)}
                     finally:
                         page.close()
+                    busy = "" if page.quiet else ", still warming up when measured"
                     log(
-                        f"  {leg.name.lower()}: {engine} {mode['name']} {turns} turns ({time.time() - t:.0f} s)",
+                        f"  {leg.name.lower()}: {engine} {mode['name']} {turns} turns ({time.time() - t:.0f} s{busy})",
                         flush = True,
                     )
         finally:

@@ -3,10 +3,14 @@
 
 import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
 import { createPortal } from "react-dom";
-import { useInstructionsRequest, useRunSettingsDock } from "./stores/run-settings-dock";
+import {
+  runSettingsPlace,
+  useInstructionsRequest,
+  useRunSettingsDock,
+} from "./stores/run-settings-dock";
 import "@/i18n/en/surfaces";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
-import { useIsCharacterChat } from "@/features/characters/chat/use-thread-scene";
+import { useThreadScene } from "@/features/characters/chat/use-thread-scene";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
 import { consumeCastReveal, useCastReveal } from "@/features/characters/chat/cast-reveal";
 import { Button } from "@/components/ui/button";
@@ -63,6 +67,7 @@ import {
 import { useIsCompact } from "@/hooks/use-mobile";
 import { translate, useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { steady } from "@/lib/steady";
 import { toast } from "@/lib/toast";
 import { cornerInsets, watchChatSettingsInset } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
@@ -138,11 +143,10 @@ import {
 } from "./provider-capabilities";
 import {
   clearInheritedSystemPrompt,
-  inheritedSystemPrompt,
   isLocalModelPath,
   UNLIMITED_TOOL_CALLS,
-  useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
+import { inheritedSystemPrompt, useRunSettingsStore as useChatRuntimeStore } from "./stores/compare-settings-store";
 import {
   DEFAULT_INFERENCE_PARAMS,
   MAX_SAMPLING_SEED,
@@ -195,7 +199,7 @@ function canUseStorage(): boolean {
   return typeof window !== "undefined";
 }
 
-export function ParamSlider({
+export const ParamSlider = steady(function ParamSlider({
   label,
   value,
   min,
@@ -306,7 +310,7 @@ export function ParamSlider({
       />
     </div>
   );
-}
+}, ["onChange", "onDraft"]);
 
 const COLLAPSIBLE_STATE_KEY = "unsloth_chat_collapsible_state";
 
@@ -554,7 +558,8 @@ export function ChatSettingsPanel({
   const params = useChatRuntimeStore((s) => s.params);
   const setParams = useChatRuntimeStore((s) => s.setParams);
   const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
-  const characterChat = useIsCharacterChat(activeThreadId);
+  const threadScene = useThreadScene(activeThreadId);
+  const characterChat = threadScene !== null;
   const castReveal = useCastReveal((state) => state.pending);
   const {
     width: settingsWidth,
@@ -576,7 +581,10 @@ export function ChatSettingsPanel({
   const showPresencePenalty =
     !isExternalModel || Boolean(providerCapabilities?.presencePenalty);
   const isCompact = useIsCompact();
-  const dockSlot = useRunSettingsDock((state) => state.slot);
+  const slot = useRunSettingsDock((state) => state.slot);
+  const [placed, setPlaced] = useState(slot);
+  const dockSlot = runSettingsPlace(open, placed, slot);
+  if (placed !== dockSlot) setPlaced(dockSlot);
   const [popoverWidth, setPopoverWidth] = useState(storedPopoverWidth);
   const uiSpaceScale = useUiSpaceScale();
   const activeGgufVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
@@ -1807,10 +1815,13 @@ export function ChatSettingsPanel({
             </Tooltip>
           }
         >
-          {characterChat ? (
-            // Deep Research still reads this prompt, so show a note rather than hiding it.
+          {threadScene ? (
             <p className="text-ui-12 leading-snug text-nav-fg-muted" data-testid="character-chat-system-prompt-note">
-              {t("runSettings.systemPrompt.characterChat")}
+              {t(
+                threadScene.soloAssistant
+                  ? "runSettings.systemPrompt.assistantChat"
+                  : "runSettings.systemPrompt.characterChat",
+              )}
             </p>
           ) : (
           <div
@@ -2085,6 +2096,7 @@ export function ChatSettingsPanel({
       ref={asideRef}
       data-tour="chat-settings"
       data-slot="chat-settings-panel"
+      data-chat-settings-layout={dockSlot ? "popover" : "docked"}
       inert={!open}
       className={cn(
         "relative z-50 shrink-0 font-heading",

@@ -30,5 +30,3 @@ export const Z_LAYER = {
   WINDOW_BARS: 2147483000,
   ZOOM_POPUP: 2147483001,
 } as const;
-
-export type ZLayer = (typeof Z_LAYER)[keyof typeof Z_LAYER];

@@ -62,12 +62,10 @@ from core.training.worker import (  # noqa: E402
     _create_trainer_progress_callback,
 )
 
+# The trainer stays loaded: worker.py imports from it while the callbacks run.
 if not _TRAINER_PRE_IMPORTED:
     for _name in _STUBBED:
         sys.modules.pop(_name, None)
-    # Drop the stub-bound module so later tests re-import against the real packages.
-    sys.modules.pop("core.training.trainer", None)
-    sys.modules.pop("core.training", None)
 
 ACTIVE = "Training in progress..."
 STARTING = "Starting training loop..."

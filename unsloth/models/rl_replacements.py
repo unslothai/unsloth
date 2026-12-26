@@ -192,6 +192,8 @@ _DPO_VISION_KEYS = (
     # Qwen2-VL / Qwen2.5-VL / Qwen3-VL: one (t, h, w) row per image; TRL < 0.29 DPO drops it.
     "image_grid_thw",
 )
+# TRL < 0.29 names neither of the first two, so `remove_unused_columns` (on by default) dropped the pictures.
+_DPO_PICTURE_COLUMNS = ("pixel_values", "pixel_attention_mask", *_DPO_VISION_KEYS)
 
 torch_compile_options = {
     "epilogue_fusion": True,
@@ -718,6 +720,8 @@ def dpo_trainer_vision_process_row(
 ):
     text = features.get("prompt", "")
     images = features.get("images")
+    if images is None and features.get("image") is not None:
+        images = [features["image"]]
     processor, tokenizer = processing_class, processing_class.tokenizer
     processed_features = processor(
         images = images,
@@ -738,7 +742,25 @@ def dpo_trainer_vision_process_row(
         chosen_input_ids = chosen_input_ids + [tokenizer.eos_token_id]
         rejected_input_ids = rejected_input_ids + [tokenizer.eos_token_id]
 
+    # `images` can be an array, which has no truth value.
+    pictured = images is not None and (not hasattr(images, "__len__") or len(images) > 0)
+    picture = getattr(processor, "image_token_id", None) if pictured else None
+    if pictured and picture is None and getattr(processor, "image_token", None):
+        token_id = getattr(tokenizer, "convert_tokens_to_ids", None)
+        picture = token_id(processor.image_token) if token_id is not None else None
+    if picture is not None and picture not in list(prompt_input_ids):
+        if str(getattr(processor, "image_token", None)) not in str(text):
+            raise ValueError(
+                "Unsloth: a row has pictures, but its prompt does not say where they belong, so the model "
+                'would not see them. Put {"type": "image"} into the content of the user message, once per picture.'
+            )
     if max_prompt_length is not None:
+        if picture is not None and picture in list(prompt_input_ids[:-max_prompt_length]):
+            raise ValueError(
+                f"Unsloth: `max_prompt_length = {max_prompt_length}` cuts into the picture of a row whose prompt "
+                f"has {len(prompt_input_ids)} tokens. Set `max_prompt_length = None` in DPOConfig, and "
+                "`max_length` to at least the longest prompt plus its answer."
+            )
         prompt_input_ids = prompt_input_ids[-max_prompt_length:]
     if max_completion_length is not None:
         chosen_input_ids = chosen_input_ids[:max_completion_length]
@@ -782,10 +804,10 @@ def dpo_trainer_vision_signature_columns(function_name, function):
     if function_name != "_set_signature_columns_if_needed":
         return function
 
-    if all(_k in function for _k in _DPO_VISION_KEYS):
+    if all(_k in function for _k in _DPO_PICTURE_COLUMNS):
         return function
 
-    _extra_columns = "".join(f'                "{_k}",\n' for _k in _DPO_VISION_KEYS)
+    _extra_columns = "".join(f'                "{_k}",\n' for _k in _DPO_PICTURE_COLUMNS)
     new_function = function.replace(
         '                "image_sizes",\n                "token_type_ids",\n',
         f'                "image_sizes",\n{_extra_columns}                "token_type_ids",\n',
@@ -2607,7 +2629,8 @@ def _unsloth_seq_packing_trusted_bound(model, value):
 def _unsloth_grpo_packing_leaks(self, unwrapped):
     """True when a packed document's output depends on an earlier document in its row (e.g. OPT's plain causal mask).
 
-    The 0.7 nat self-verify misses such leaks (tiny OPT: 0.004 nats, grads 15-55% off). None = could not run."""
+    The 0.7 nat self-verify misses such leaks (tiny OPT: 0.004 nats, grads 15-55% off), so a check that stops with an
+    error counts as True. None = not checked on purpose."""
     if os.environ.get("UNSLOTH_GRPO_PACKING_LEAK_PROBE", "1").lower() in (
         "0",
         "false",
@@ -2627,9 +2650,14 @@ def _unsloth_grpo_packing_leaks(self, unwrapped):
     try:
         embed = unwrapped.get_input_embeddings()
         vocab = int(embed.weight.shape[0])
-        device = embed.weight.device
-        if vocab < 8 or device.type == "meta":
+        if vocab < 8:
             return None
+        from unsloth.models._compute_device import compute_device
+
+        # An embedding offloaded to RAM is not where the model runs: with inputs on the CPU this check failed.
+        device = compute_device(embed, unwrapped)
+        if device.type == "meta":
+            raise RuntimeError("its weights are not in this process's memory")
         n1, n2 = 8, 8
         gen = torch.Generator(device = "cpu").manual_seed(3407)
         lo = min(100, vocab // 2)
@@ -2668,9 +2696,12 @@ def _unsloth_grpo_packing_leaks(self, unwrapped):
             )
         return leaks
     except Exception as e:
-        if UNSLOTH_ENABLE_LOGGING:
-            print(f"Unsloth: GRPO sequence packing leak probe could not run: {e!r}", flush = True)
-        return None
+        print(
+            f"Unsloth: GRPO does not pack rows for {type(unwrapped).__name__}: the check that packed rows do not see "
+            f"each other could not run ({type(e).__name__}: {e}).",
+            flush = True,
+        )
+        return True
     finally:
         # Restore via each module's train(), not its flag, since modules may sync state there
         # (Int4PackedLinear); parent-first recursion is undone by children's own restores.
@@ -3720,6 +3751,48 @@ def grpo_trainer__tokenize_prompts(function_name, function):
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__tokenize_prompts)
 RL_FUNCTIONS["rloo_trainer"].append(grpo_trainer__tokenize_prompts)
+
+
+def rl_trainer_row_tools_prompts(function_name, function):
+    if function_name == "_generate_and_score_completions":
+        batch = 'prompts = [x["prompt"] for x in inputs]'
+        return function.replace(
+            batch,
+            f"{batch}\n        self._unsloth_batch_tools = _unsloth_grpo_batch_tools(inputs)",
+        )
+    if function_name not in ("_tokenize_prompts", "_generate_single_turn"):
+        return function
+    return re.sub(
+        r"self\.processing_class\.apply_chat_template\((\s*)conversation=prompts,",
+        r"_unsloth_grpo_chat_template(self, prompts)(\1conversation=prompts,",
+        function,
+    )
+
+
+for _row_tools_trainer in ("grpo_trainer", "rloo_trainer", "distillation_trainer"):
+    RL_FUNCTIONS[_row_tools_trainer].append(rl_trainer_row_tools_prompts)
+    RL_PRE_ITEMS[_row_tools_trainer].append(
+        "from unsloth._row_tools import (\n"
+        "    grpo_batch_tools as _unsloth_grpo_batch_tools,\n"
+        "    grpo_chat_template as _unsloth_grpo_chat_template,\n"
+        "    row_tools as _unsloth_row_tools,\n"
+        ")\n"
+    )
+
+
+def rloo_trainer_row_tools_text_prompts(function_name, function):
+    if function_name != "_generate_single_turn":
+        return function
+    return function.replace(
+        'maybe_apply_chat_template({"prompt": prompt}, self.processing_class)["prompt"] for prompt in prompts',
+        'maybe_apply_chat_template(row, self.processing_class)["prompt"] for row in _unsloth_prompts_with_tools(self, prompts)',
+    )
+
+
+RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_row_tools_text_prompts)
+RL_PRE_ITEMS["rloo_trainer"].append(
+    "from unsloth._row_tools import prompts_with_tools as _unsloth_prompts_with_tools\n"
+)
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
 RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
 RL_FUNCTIONS["distillation_trainer"].append(grpo_trainer__tokenize_prompts)
@@ -4267,8 +4340,10 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
         "            _kw_ = {}\n"
         "            if isinstance(_inp_, dict):\n"
         "                for _k_ in _inp_.keys() - _sk_:\n"
-        "                    if _k_ in _ct_ and isinstance(_inp_[_k_], str):\n"
+        "                    if _k_ in _ct_ and _k_ != 'tools' and isinstance(_inp_[_k_], str):\n"
         "                        _kw_[_k_] = _inp_[_k_]\n"
+        "                if 'tools' in _ct_ and _unsloth_row_tools(_inp_.get('tools')):\n"
+        "                    _kw_['tools'] = _unsloth_row_tools(_inp_['tools'])\n"
         "            self._unsloth_batch_chat_kwargs.append(_kw_)\n"
     )
     _target_line = 'prompts = [x["prompt"] for x in inputs]'
@@ -4752,8 +4827,8 @@ def grpo_trainer_fix_maybe_apply_chat_template(function_name, function):
             _left_keys_ = _example_.keys() - _supported_keys_
             for k in _left_keys_:
                 if k in _chat_template_:
-                    v = _example_[k]
-                    if type(v) is str:
+                    v = _unsloth_row_tools(_example_[k]) if k == "tools" else _example_[k]
+                    if type(v) is str or (k == "tools" and v):
                         _tokenizer_kwargs_[k] = v
             if _batch_chat_kwargs_ is not None and _idx_ < len(_batch_chat_kwargs_):
                 for _bk_, _bv_ in _batch_chat_kwargs_[_idx_].items():
@@ -8054,6 +8129,9 @@ def _unsloth_grpo_head_hooked(model):
     if not isinstance(head, torch.nn.Module):
         return False
     weight = getattr(head, "weight", None)
+    # accelerate keeps it in RAM or on disk and loads it for the head's own call only.
+    if isinstance(weight, torch.Tensor) and weight.device.type == "meta":
+        return True
     if (
         isinstance(weight, torch.Tensor)
         and weight.dim() == 2

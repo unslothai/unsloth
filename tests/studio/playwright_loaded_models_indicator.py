@@ -185,7 +185,7 @@ def install_routes(context, state: Runtime) -> None:
     context.route("**/api/inference/status", stub("chat", lambda: state.chat))
     context.route("**/api/inference/images/status", stub("image", lambda: state.diffusion))
     context.route("**/api/inference/video/status", stub("video", lambda: state.video))
-    context.route("**/api/inference/audio/stt/status", stub("stt", lambda: state.stt))
+    context.route("**/api/inference/audio/stt/status*", stub("stt", lambda: state.stt))
 
     def unload_chat(route):
         state.unloads.append("chat")

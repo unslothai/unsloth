@@ -108,6 +108,17 @@ def test_a_packed_row_with_another_window_is_refused(fault, packing_module, monk
     assert _packing().packed_rows_keep_window(_tiny("gemma3")) is False
 
 
+def test_a_pipeline_is_not_probed(packing_module):
+    """The check breaks a forward off after the last layer: over pipeline stages the others would wait in it."""
+    from unsloth.models import pp_driver
+
+    model, ran = _tiny("gemma3"), []
+    assert _packing().packed_rows_keep_window(model) is True
+    model.register_forward_pre_hook(lambda *_: ran.append(1))
+    model.__dict__[pp_driver._DRIVER] = object()
+    assert _packing().packed_rows_keep_window(model) is False and not ran
+
+
 def test_every_layer_must_keep_the_window(packing_module, monkeypatch):
     """The first layer keeps the window, the last one drops it only in packed rows."""
     model = _tiny("mistral")

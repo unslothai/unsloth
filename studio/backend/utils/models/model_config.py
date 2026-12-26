@@ -7,12 +7,14 @@ from __future__ import annotations
 
 
 from dataclasses import dataclass, replace as _dataclass_replace
+from types import SimpleNamespace
 from typing import Optional, Dict, Any
 from utils import gguf_names as _gguf_names
 from utils.paths.storage_roots import own_entry, within_account
 from utils.paths import (
     normalize_path,
     is_local_path,
+    local_path_is_missing,
     is_model_cached,
     get_cache_path,
     resolve_cached_repo_id_case,
@@ -1358,6 +1360,12 @@ _hub_model_info_scope: ContextVar[Optional[_HubModelInfoScope]] = ContextVar(
     "hub_model_info_scope", default = None
 )
 
+_commit_listings: ContextVar[Optional[Dict[tuple, frozenset]]] = ContextVar(
+    "hub_commit_listings", default = None
+)
+# The Hub cuts model_info's file list at 100,000; only a list up to this cap proves a file absent.
+_MAX_COMPLETE_LISTING = 50_000
+
 
 # Bound the Hub lookup so a DNS-dead session fails fast to the cache instead of hanging on retries.
 _HUB_MODEL_INFO_TIMEOUT = 15.0
@@ -1413,7 +1421,30 @@ def _hub_model_info(
 
     if scope is not None:
         scope[key] = (info, rejected)
+    listings, files = _commit_listings.get(), getattr(info, "siblings", None)
+    if listings is not None and files and len(files) <= _MAX_COMPLETE_LISTING:
+        listings[(*key, getattr(info, "sha", None))] = frozenset(file.rfilename for file in files)
     return info
+
+
+def keep_commit_listings() -> None:
+    """Keep this request's listings for ``commit_listing``; which commit is current is for the caller to ask."""
+    _commit_listings.set({})
+
+
+def commit_listing(repo_id: str, hf_token: HfTokenArg, commit: str) -> Optional[frozenset]:
+    return (_commit_listings.get() or {}).get((repo_id, _token_fingerprint(hf_token), commit))
+
+
+def scoped_paths_info(repo_id: str, hf_token: HfTokenArg, commit: str, paths: list) -> list:
+    scope = _hub_model_info_scope.get() or {}
+    info, _rejected = scope.get((repo_id, _token_fingerprint(hf_token)), (None, False))
+    if getattr(info, "sha", None) != commit:
+        return []
+    sizes = {sibling.rfilename: sibling.size for sibling in info.siblings or ()}
+    if not all(isinstance(sizes.get(path), int) for path in paths):
+        return []
+    return [SimpleNamespace(path = path, size = sizes[path]) for path in paths]
 
 
 def read_hub_model_info_ahead(repo_id: str, hf_token: HfTokenArg) -> Optional[threading.Thread]:
@@ -3664,6 +3695,31 @@ def _hf_cache_main_gguf_files(repo_id: str, *, every_snapshot: bool = False) -> 
     return found
 
 
+class LocalModelMissingError(ValueError):
+    """Raised while resolving, so the running model stays."""
+
+
+def local_model_label(path: str) -> str:
+    from core.inference.model_ids import hf_cache_repo_id
+
+    repo_id = hf_cache_repo_id(path)
+    if repo_id:
+        return repo_id
+    parts = [part for part in path.replace("\\", "/").split("/") if part]
+    keep = 2 if parts and re.fullmatch(r"checkpoint-\d+", parts[-1]) else 1
+    return "/".join(parts[-keep:]) or path
+
+
+def _refuse_missing_local_model(path: str) -> None:
+    if not local_path_is_missing(path):
+        return
+    kind = "file" if path.lower().endswith(".gguf") else "folder"
+    raise LocalModelMissingError(
+        f"Model {kind} '{local_model_label(path)}' was not found. It may have been moved or "
+        "deleted, or its drive may not be connected."
+    )
+
+
 class GgufRepoUnreadableError(ValueError):
     """A ValueError so /load and /validate answer 400 with its text; also the from_identifier sink for the Hub error behind a detect_gguf_model_remote None."""
 
@@ -3873,23 +3929,6 @@ def detect_gguf_model_remote(repo_id: str, hf_token: Optional[str] = None) -> Op
     if last_err is not None:
         _note_gguf_remote_detect_failure(last_err)
     return None
-
-
-def download_gguf_file(
-    repo_id: str,
-    filename: str,
-    hf_token: Optional[str] = None,
-) -> str:
-    """Download a specific GGUF file from a HF repo; returns the local path."""
-    from huggingface_hub import hf_hub_download
-
-    local_path = hf_hub_download(
-        repo_id = repo_id,
-        filename = filename,
-        token = hf_token,
-        cache_dir = active_hf_hub_cache(),
-    )
-    return local_path
 
 
 # Cache embedding detection per session to avoid repeated HF API calls
@@ -4925,6 +4964,8 @@ class ModelConfig:
             return audio_cpp_config
         is_local = is_local_path(identifier)
         path = normalize_path(identifier) if is_local else identifier
+        if is_local:
+            _refuse_missing_local_model(identifier)
 
         if not is_local and "/" not in identifier:
             identifier = f"unsloth/{identifier}"

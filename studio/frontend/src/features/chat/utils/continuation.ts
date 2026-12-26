@@ -241,17 +241,19 @@ export function createContinuationMerger(
   };
 }
 
-/** MLX reports finish_reason "stop" at the token cap, so infer truncation from the budget. */
+/** Infers a cut from the budget where no finish_reason came: a turn's count sums all its requests. */
 export function budgetImpliesTruncation({
   isMlx,
   maxTokens,
   completionTokens,
+  finishReason,
 }: {
   isMlx: boolean;
   maxTokens: number | undefined;
   completionTokens: number | undefined;
+  finishReason?: string | null;
 }): boolean {
-  if (!isMlx) {
+  if (!isMlx || finishReason) {
     return false;
   }
   return (
@@ -964,21 +966,6 @@ export function wasAutoContinued(messageId: string | null | undefined): boolean 
 
 export function forgetAutoContinue(messageId: string | null | undefined): void {
   tab.forget(messageId);
-}
-
-export function renewAutoContinueLease(
-  messageId: string,
-  holder: string,
-): Promise<void> {
-  return tab.renew(messageId, holder);
-}
-
-/** Cut to the settle window rather than deleted, so a stale tab cannot start a duplicate. */
-export function releaseAutoContinueLease(
-  messageId: string,
-  holder: string,
-): Promise<void> {
-  return tab.release(messageId, holder);
 }
 
 /** Not the on-screen thread: a run keeps streaming after the user opens another chat. */

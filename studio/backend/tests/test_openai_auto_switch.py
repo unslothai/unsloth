@@ -6984,6 +6984,8 @@ def test_chat_count_tokens_replays_saved_compaction_without_archive_work(monkeyp
     _count_tokens_backend(monkeypatch, supports_tools = True)
     backend = inference_route.get_llama_cpp_backend()
     backend._effective_context_length = 2048
+    # Shows no thoughts, so no count goes into them.
+    backend._chat_template = "{% for m in messages %}{{ m.content }}{% endfor %}"
     counted = []
 
     def count(messages, *_args, **_kwargs):
@@ -7151,6 +7153,8 @@ def test_chat_count_tokens_prices_saved_boundary_without_enforcing_reply_budget(
     _count_tokens_backend(monkeypatch)
     backend = inference_route.get_llama_cpp_backend()
     backend._effective_context_length = context_length
+    # Shows no thoughts, so no count goes into them.
+    backend._chat_template = "{% for m in messages %}{{ m.content }}{% endfor %}"
     messages = []
     for index in range(3):
         messages.extend(

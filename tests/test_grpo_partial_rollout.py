@@ -340,6 +340,26 @@ def test_carry_resume_is_token_exact(on):
     assert max(trainer._metrics["train"]["partial_rollout/token_staleness_mean"]) > 0
 
 
+def test_every_rollout_tokenizes_with_its_own_rows_tools(on):
+    trainer = FakeTrainer(FakeEngine())
+    tokenize = trainer._tokenize_prompts
+
+    def with_tools(prompts):
+        names = [tools[0]["name"] for _, tools in trainer._unsloth_batch_tools]
+        assert names == [f"f{prompt}" for prompt in prompts]
+        return tokenize(prompts)
+
+    def scorer(trainer, inputs):
+        trainer._unsloth_batch_tools = pr.grpo_batch_tools(inputs)
+        return original_gas(trainer, inputs)
+
+    trainer._tokenize_prompts = with_tools
+    for step in range(3):
+        inputs = [{**row, "tools": [{"name": f"f{row['prompt']}"}]} for row in batch(step)]
+        pr.partial_rollout_generate_and_score(trainer, scorer, inputs)
+        trainer.state.global_step += 1
+
+
 def test_max_age_bounds_staleness(on, monkeypatch):
     monkeypatch.setenv("UNSLOTH_GRPO_PARTIAL_ROLLOUT_MAX_AGE", "1")
     engine = FakeEngine(slots = 4)

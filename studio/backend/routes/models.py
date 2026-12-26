@@ -43,6 +43,7 @@ from hub.services.models.common import (
     _is_diffusers_pipeline_dir,
     _is_model_directory,
 )
+from hub.services.models.folder_browser import _is_path_inside_allowlist
 
 # Compat aliases for moved names; assigned via the module to satisfy verify_import_hoist.py.
 _AMBIGUOUS_DIFFUSION_GGUF_ARCHS = _catalog_classification._AMBIGUOUS_DIFFUSION_GGUF_ARCHS
@@ -912,37 +913,6 @@ def _build_browse_allowlist(
         seen.add(key)
         deduped.append(p)
     return deduped
-
-
-def _is_path_inside_allowlist(target: Path, allowed_roots: list[Path]) -> bool:
-    """Realpath, so symlinks cannot escape; whole components only; POSIX / covers no descendants"""
-    try:
-        target_real = os.path.normcase(os.path.realpath(str(target)))
-    except OSError:
-        return False
-    for root in allowed_roots:
-        try:
-            root_real = os.path.normcase(os.path.realpath(str(root)))
-        except OSError:
-            continue
-        if target_real == root_real:
-            return True
-        drive, tail = os.path.splitdrive(root_real)
-        if os.path.dirname(root_real) == root_real and not drive:
-            # Bare POSIX root ("/"): equality above is the only match; don't authorize descendants.
-            continue
-        if drive.startswith(("\\\\", "//")) and not tail:
-            # os.path.commonpath raises on a bare UNC share root, so use a boundary-safe prefix test
-            if target_real.startswith(root_real.rstrip("\\/") + os.sep):
-                return True
-            continue
-        try:
-            if os.path.commonpath([target_real, root_real]) == root_real:
-                return True
-        except ValueError:
-            # Different drives / mixed absolute-relative: not contained.
-            continue
-    return False
 
 
 def _normalize_browse_request_path(path: Optional[str]) -> str:
@@ -2712,6 +2682,8 @@ async def scan_diffusion_controlnets(
                 "families": list(e.families),
                 "control_types": list(e.control_types),
                 "is_union": e.is_union,
+                "size_bytes": e.size_bytes,
+                "downloaded": diffusion_controlnet.is_downloaded(e),
             }
             for e in entries
         ],
@@ -2761,12 +2733,13 @@ def _loading_model_matches_deleted_path(loading_model: object, deleted_path: Pat
 
 
 def _active_diffusion_backend():
-    """The live Images engine, or None when this install has no diffusion stack. Fails OPEN on import: a
-    chat-only install (no diffusers) must still be able to delete its fine-tuned models. Reading the
+    """The live Images engine, or None when it was never used or this install has no diffusion stack. Fails
+    OPEN on import: a chat-only install must still be able to delete its fine-tuned models. Reading the
     returned backend's state is what fails closed."""
     try:
-        from core.inference.diffusion_engine_router import get_active_diffusion_engine
-        return get_active_diffusion_engine()
+        from core.inference.gpu_arbiter import DIFFUSION
+        from core.inference.media_keepwarm import engine_if_imported
+        return engine_if_imported(DIFFUSION)
     except Exception as e:
         logger.debug(f"Images engine unavailable during delete guard: {e}")
         return None
@@ -2774,8 +2747,9 @@ def _active_diffusion_backend():
 
 def _active_video_backend():
     try:
-        from core.inference.video import get_video_backend
-        return get_video_backend()
+        from core.inference.gpu_arbiter import VIDEO
+        from core.inference.media_keepwarm import engine_if_imported
+        return engine_if_imported(VIDEO)
     except Exception as e:
         logger.debug(f"Video backend unavailable during delete guard: {e}")
         return None
