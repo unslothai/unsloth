@@ -82,3 +82,15 @@ test("the form alone starts a run, so one click never makes two", () => {
     assert.doesNotMatch(arrow, /onClick/);
   }
 });
+
+test("a tool showing an example still offers the user's own picture, which replaces it", async () => {
+  const { EXAMPLE_SLOTS, WORKFLOW_SLOTS } = await import(
+    "../src/features/images/workflows.ts"
+  );
+  assert.deepEqual(Object.keys(EXAMPLE_SLOTS), Object.keys(WORKFLOW_SLOTS));
+  for (const { before } of Object.values(EXAMPLE_SLOTS))
+    assert.match(before, /this example, or$/);
+  const page = readSrc("features/images/images-page.tsx");
+  assert.match(page, /onExample \? EXAMPLE_SLOTS : WORKFLOW_SLOTS/);
+  assert.match(page, /const takesMoreImages = usesExtras && !onExample &&/);
+});

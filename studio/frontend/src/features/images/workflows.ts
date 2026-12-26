@@ -149,3 +149,13 @@ export const WORKFLOW_SLOTS: Record<
   upscale: { before: "Sharpen", after: "with more detail" },
   reference: { before: "Make a new picture from" },
 };
+
+/** The same while a tool shows an example: it can be worked on, or swapped. */
+export const EXAMPLE_SLOTS: typeof WORKFLOW_SLOTS = {
+  edit: { before: "Change this example, or" },
+  transform: { before: "Turn this example, or", after: "into…" },
+  inpaint: { before: "Paint this example, or" },
+  extend: { before: "Grow this example, or" },
+  upscale: { before: "Sharpen this example, or" },
+  reference: { before: "Start from this example, or" },
+};

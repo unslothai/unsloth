@@ -239,6 +239,7 @@ import { useVideoDeployStore } from "@/features/video/video-deploy-store";
 import {
   offeredWorkflows,
   WORKFLOW_PLACEHOLDERS,
+  EXAMPLE_SLOTS,
   WORKFLOW_SLOTS,
   WORKFLOW_TABS,
   madeByHand,
@@ -6959,7 +6960,9 @@ export function ImagesPage({
     showSource(galleryId);
   };
   const usesExtras = workflow === "reference" || (workflow === "edit" && (unifiedEdit || multiImageEdit));
-  const takesMoreImages = usesExtras && referenceImages.length < maxExtras;
+  const onExample = Boolean(initImage) && stageExample?.dataUrl === initImage;
+  // Pictures of the user's own take an example's place rather than join it.
+  const takesMoreImages = usesExtras && !onExample && referenceImages.length < maxExtras;
   const addSource = (dataUrl: string, galleryId?: string) => {
     if (workflow === "create") applyEditSource(dataUrl, galleryId);
     else if (initImage && takesMoreImages) setReferenceImages((prev) => [...prev.filter(Boolean), dataUrl]);
@@ -7438,8 +7441,8 @@ export function ImagesPage({
               <PictureStrip
                 active={active}
                 current={
-                  stageExample && stageExample.dataUrl === initImage
-                    ? stageExample.id
+                  onExample
+                    ? stageExample?.id
                     : stageUpload || !selected
                       ? null
                       : `image:${selected.id}`
@@ -7743,7 +7746,7 @@ export function ImagesPage({
                     rows={1}
                     aria-label={workflow === "edit" ? "Instruction" : "Prompt"}
                     className={COMPOSER_INPUT}
-                    placeholder={missingPicture ? " " : WORKFLOW_PLACEHOLDERS[workflow]}
+                    placeholder={missingPicture || (workflow !== "create" && onExample) ? " " : WORKFLOW_PLACEHOLDERS[workflow]}
                     readOnly={ideas.writing}
                     value={prompt}
                     onValueChange={setPrompt}
@@ -7770,8 +7773,8 @@ export function ImagesPage({
                       }
                     }}
                   />
-                  {missingPicture && (
-                    <ComposerSlot {...WORKFLOW_SLOTS[workflow]} onClick={() => setAdding("picture")} />
+                  {workflow !== "create" && (missingPicture || onExample) && (
+                    <ComposerSlot {...(onExample ? EXAMPLE_SLOTS : WORKFLOW_SLOTS)[workflow]} onClick={() => setAdding("picture")} />
                   )}
                 </ComposerPrompt>
                 <div className={COMPOSER_ROW}>
