@@ -4,8 +4,7 @@
 """torchao's 8-bit Adam / AdamW: a positive second moment never encodes to zero.
 
 A value far below the largest of its 256-element block rounds to code 0 while its first moment does not. Once its
-gradient is 0 (a token absent from the batch), the update is m / eps and throws the weight far off. A checkpoint
-written before this has such zeros stored, so they are lifted once before the first step after a load.
+gradient is 0 (a token absent from the batch), the update is m / eps and throws the weight far off.
 """
 
 import sys
@@ -79,7 +78,7 @@ def floor_torchao_8bit_state(optimizer = None):
     setattr(copy_, _MARK, True)
     table[torch.ops.aten.copy_.default] = copy_
     if not hasattr(cls, "_stable_hash_for_caching"):
-        # torch reuses compiled steps from its disk cache: one compiled before this patch must not run.
+        # torch's disk cache may hold a step compiled before this patch.
         def _stable_hash_for_caching(self):
             parts = [
                 (tuple(t.shape), str(t.dtype), str(t.device)) for t in (self.codes, self.scale)

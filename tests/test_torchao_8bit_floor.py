@@ -7,6 +7,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+import types
 
 import pytest
 
@@ -82,6 +83,36 @@ def test_a_weight_whose_gradient_stops_does_not_jump(tmp_path):
     # The same cache folder: a step compiled by torchao alone is not used. The same checkpoint: its zeros are lifted.
     stock, resumed = _run("patched", tmp_path)
     assert stock < 1.1e-3 and resumed < 1.1e-3
+
+
+@pytest.mark.parametrize("switch, floored", [("1", True), ("0", False)])
+def test_the_switch_also_covers_torchaos_own_step(monkeypatch, switch, floored):
+    # A package of its own, so the relative imports resolve without importing Unsloth.
+    package = types.ModuleType("_unsloth_optimizers_floor_switch")
+    package.__path__ = [os.path.join(REPO, "unsloth", "optimizers")]
+    monkeypatch.setitem(sys.modules, package.__name__, package)
+    sr = importlib.import_module(package.__name__ + ".bf16_stochastic_rounding")
+    floor = importlib.import_module(package.__name__ + ".torchao_8bit_floor")
+    fast = importlib.import_module(package.__name__ + ".torchao_fast_8bit")
+    calls = []
+    monkeypatch.setattr(floor, "floor_torchao_8bit_state", lambda opt: calls.append(("floor", opt)))
+    monkeypatch.setattr(fast, "fast_torchao_8bit_step", lambda opt: calls.append(("fast", opt)))
+    monkeypatch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", switch)
+
+    class Trainer:
+        lr_scheduler = model = args = None
+
+        def create_scheduler(
+            self,
+            num_training_steps,
+            optimizer = None,
+        ):
+            return None
+
+    sr.patch_trainer_bf16_stochastic_rounding(Trainer)
+    opt = torch.optim.AdamW([torch.nn.Parameter(torch.zeros(4))])
+    Trainer().create_scheduler(1, opt)
+    assert calls == [("floor", opt)] * floored + [("fast", opt)]
 
 
 if __name__ == "__main__":

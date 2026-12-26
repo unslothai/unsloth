@@ -5,6 +5,7 @@
 
 import importlib.util
 import os
+import subprocess
 import sys
 
 import pytest
@@ -156,3 +157,56 @@ def test_the_hook_goes_after_its_one_use():
     opt.step()
     assert not opt._optimizer_step_pre_hooks
     opt.step()
+
+
+INTERPRET = r"""
+import contextlib, importlib, os, sys, types
+import torch
+
+torch.cuda.device = lambda device: contextlib.nullcontext()  # the interpreter runs CPU tensors
+torch.cuda.current_device = lambda: 0
+root = os.path.join(sys.argv[1], "unsloth")
+for name in ("unsloth", "unsloth.kernels", "unsloth.optimizers", "unsloth.bnb_shim"):
+    sys.modules[name] = types.ModuleType(name)
+    sys.modules[name].__path__ = [os.path.join(root, *name.split(".")[1:])]
+sys.modules["_shim_optim"] = types.ModuleType("_shim_optim")
+sys.modules["_shim_optim"].__path__ = [os.path.join(root, "bnb_shim", "bitsandbytes", "optim")]
+kernel = importlib.import_module("unsloth.kernels.lion_ademamix_8bit").ademamix_8bit_blockwise_step
+ref = importlib.import_module("_shim_optim._lion_ademamix_torch").ademamix_8bit_blockwise_torch
+q1 = torch.cat([torch.linspace(-1, 1, 255), torch.ones(1)])  # code 127 is 0.0
+q2 = torch.linspace(0, 1, 256) ** 3
+n = 4 * 256
+first = torch.randn(n, generator = torch.Generator().manual_seed(0)) * 1e-2
+first[::3] *= 1e-6
+
+
+def run(step_fn, **kw):
+    p = torch.zeros(n)
+    s1, s2 = torch.full((2, n), 127, dtype = torch.uint8), torch.zeros(n, dtype = torch.uint8)
+    a1, a2 = torch.zeros(2, 4), torch.zeros(4)
+    step_fn(p, first.clone(), s1, s2, q1, q2, a1, a2, 1, 1e-3, 0.9, 0.999, 0.9999, 5.0, 1e-8, 0.0, **kw)
+    return s2
+
+
+for switch in ("1", "0"):
+    os.environ["UNSLOTH_8BIT_SECOND_MOMENT_FLOOR"] = switch
+    ours, want = run(kernel), run(ref, v_floor = switch == "1")
+    print("ZEROS", switch, int((ours == 0).sum()), bool(torch.equal(ours, want)))
+"""
+
+
+def test_the_ademamix_kernel_floors_like_the_torch_step_interpreted(tmp_path):
+    pytest.importorskip("triton")
+    script = tmp_path / "check.py"
+    script.write_text(INTERPRET, encoding = "utf-8")
+    out = subprocess.run(
+        [sys.executable, str(script), REPO],
+        env = dict(os.environ, TRITON_INTERPRET = "1", CUDA_VISIBLE_DEVICES = ""),
+        capture_output = True,
+        text = True,
+        timeout = 600,
+    )
+    assert out.returncode == 0, out.stdout[-2000:] + out.stderr[-4000:]
+    rows = [line.split()[1:] for line in out.stdout.splitlines() if line.startswith("ZEROS")]
+    assert rows[0] == ["1", "0", "True"], rows
+    assert rows[1][0] == "0" and int(rows[1][1]) > 0 and rows[1][2] == "True", rows
