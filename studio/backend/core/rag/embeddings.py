@@ -53,20 +53,18 @@ _served_by = threading.local()
 _torch_thread: threading.Thread | None = None
 _torch_thread_lock = threading.Lock()
 _torch_jobs: queue.SimpleQueue = queue.SimpleQueue()
-# inf during other jobs such as loads, which can outlast the encode timeout.
-_encode_alive_at = 0.0
 
 
-def _note_alive() -> None:
-    global _encode_alive_at
-    _encode_alive_at = time.monotonic()
+def _note_alive(at: float | None = None) -> None:
+    # On the thread, so that one left behind after a hang cannot vouch for its successor.
+    threading.current_thread().alive_at = time.monotonic() if at is None else at
 
 
 def _run_torch_job(jobs: queue.SimpleQueue) -> None:
     # Own frame per job: locals kept across the blocking get would pin an unloaded model.
-    global _encode_alive_at
     done, context, fn, args = jobs.get()
-    _encode_alive_at = time.monotonic() if fn is _encode_with else float("inf")
+    # inf during other jobs such as loads, which can outlast the encode timeout.
+    _note_alive(None if fn is _encode_with else float("inf"))
     try:
         done.set_result(context.run(fn, *args))
     except BaseException as exc:  # noqa: BLE001 - re-raised in the caller
@@ -99,7 +97,7 @@ def _on_torch_thread(fn: Callable, *args):
     queued_at = time.monotonic()
     try:
         while fn is _encode_with and not wait([done], timeout = 1.0).done:
-            silent = time.monotonic() - max(queued_at, _encode_alive_at)
+            silent = time.monotonic() - max(queued_at, getattr(worker, "alive_at", 0.0))
             if silent >= config.EMBED_REQUEST_TIMEOUT_S:
                 with _torch_thread_lock:
                     if _torch_thread is worker:
