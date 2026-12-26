@@ -13,6 +13,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+import core.inference.diffusion_device as dd  # noqa: E402
 import core.inference.diffusion_layer_split_plan as lsp  # noqa: E402
 import core.inference.diffusion_memory as dm  # noqa: E402
 import core.inference.diffusion_multigpu as mg  # noqa: E402
@@ -215,6 +216,29 @@ def test_a_guided_default_request_gets_a_copy_beside_the_whole_denoiser(monkeypa
     assert two.offload_policy == dm.OFFLOAD_GROUP and two.stream_text_encoders
     assert two.resident_transformer_mib == one.resident_transformer_mib
     assert decision.chosen == "cfg_replica"
+
+
+@pytest.mark.parametrize(
+    "speeds, cut",
+    [
+        ({0: (360.0, 49.8), 1: (672.0, 120.6)}, True),
+        ({0: (360.0, 49.8), 1: (272.0, 59.0)}, False),
+        ({0: (672.0, 120.6), 1: (360.0, 49.8)}, False),
+        ({}, True),
+    ],
+    ids = ["faster", "about-equal", "slower", "unknown"],
+)
+def test_only_a_clearly_faster_second_card_earns_a_cut(monkeypatch, speeds, cut):
+    from utils.hardware import nvidia
+
+    monkeypatch.setattr(nvidia, "get_cuda_card_speeds", lambda **_: speeds)
+    monkeypatch.setattr(dd, "physical_gpu_id_for_ordinal", lambda o: int(o))
+    cards = [_card(0, 12288), _card(1, 12282, name = "NVIDIA GeForce RTX 5070")]
+    one, two, decision = _place(monkeypatch, cards)
+    if cut:
+        assert two.layer_split is not None and decision.chosen == "layer_split"
+    else:
+        _assert_whole_with_parked_encoder(one, two, decision)
 
 
 def test_a_radeon_pair_takes_the_same_rule(monkeypatch):

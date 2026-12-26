@@ -50,6 +50,10 @@ def _place(
     if not tier_seeds:
         monkeypatch.setenv("UNSLOTH_DIFFUSION_MEASURED_ACTIVATION_DENSE_TIERS", "0")
     Host(cards).install(monkeypatch)
+    from utils.hardware import nvidia
+
+    slower = {i: (320.0, 63.0 if "T4" in c.name else 127.0) for i, c in enumerate(cards)}
+    monkeypatch.setattr(nvidia, "get_cuda_card_speeds", lambda **_: slower)
     # unpriced stream: the lopsided-split gate keeps the split and opens no CUDA context
     monkeypatch.setattr(dm, "_offload_cost_measurements", lambda: None)
     monkeypatch.setattr(dm, "_loaded_component_mib", lambda _: dict(KLEIN_LOADED))

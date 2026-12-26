@@ -2389,6 +2389,37 @@ def _whole_denoiser_plan(
     return dataclasses.replace(plan, offload_policy = "group", stream_text_encoders = True)
 
 
+# A cut costs about 13% for the hop (2x RTX 3060, Z-Image): from this speed on the faster card's share earns it back.
+CUT_FASTER_CARD_RATIO = 1.25
+
+
+def _cut_reaches_a_faster_card(selection: Any) -> bool:
+    """Another model of card beside the primary that is clearly faster, or whose speed is unknown."""
+    primary = int(selection.primary)
+    try:
+        torch = _torch()
+        name = str(torch.cuda.get_device_name(primary))
+        others = [
+            int(o) for o in selection.secondaries if str(torch.cuda.get_device_name(int(o))) != name
+        ]
+        if not others:
+            return False
+        from utils.hardware import hardware as hw
+        from utils.hardware import nvidia
+
+        from .diffusion_device import physical_gpu_id_for_ordinal
+
+        if not hw._cuda_order_matches_smi():
+            return True
+        speeds = nvidia.get_cuda_card_speeds(timeout = 5)
+        own = speeds[physical_gpu_id_for_ordinal(primary)][1]
+        return any(
+            speeds[physical_gpu_id_for_ordinal(o)][1] >= CUT_FASTER_CARD_RATIO * own for o in others
+        )
+    except Exception:  # noqa: BLE001 - not comparable: the split is tried as before
+        return True
+
+
 def refine_plan_for_multigpu(
     pipe: Any,
     plan: Any,
@@ -2580,7 +2611,7 @@ def refine_plan_for_multigpu(
             if logger is not None:
                 logger.info("diffusion.multigpu: layer split not used (%s)", hidden)
             return offload_or_park(plan, hidden)
-        if whole is not None and not layer_force:
+        if whole is not None and not layer_force and not _cut_reaches_a_faster_card(selection):
             stays = f"the whole denoiser stays on cuda:{primary}, so a cut would only add the hop between the cards"
             rejected.append(PlacementCandidate("layer_split", stays))
             if logger is not None:
