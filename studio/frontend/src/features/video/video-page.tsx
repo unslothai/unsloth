@@ -40,7 +40,7 @@ import { Volume02Icon } from "@/lib/volume-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
 import { AdvancedDisclosure } from "@/components/advanced-disclosure";
-import { guidanceNote, negativePromptHint, usesNegativePrompt } from "@/features/video/guidance-notes";
+import { guidanceNote, negativePromptHint, usesNegativePrompt } from "./guidance-notes";
 import { GalleryItemMenu, GalleryPinBadge } from "@/components/gallery-item-menu";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { MediaViewer } from "@/components/media-viewer";
