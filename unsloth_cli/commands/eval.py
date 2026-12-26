@@ -194,15 +194,18 @@ def _trained_in_4bit(model: str) -> bool:
 
 
 def _trained_base_kwargs(model: str) -> dict:
-    """from_pretrained kwargs of the FP8 / NVFP4 / MXFP4 base a Studio LoRA was trained on; {} for any other model."""
+    """from_pretrained kwargs of the FP8 / NVFP4 / MXFP4 base a Studio LoRA was trained on; {} for any other model, and
+    on hardware without the format, where Core reads "nvfp4" as its ordinary 4-bit (Mac, CPU)."""
     if not (Path(model) / "adapter_config.json").is_file():
         return {}
     from unsloth_cli._inference import ensure_studio_backend_path
 
     ensure_studio_backend_path(seed_cache_env = False)
-    from core.training.low_precision import base_precision_load_kwargs, recorded_base_precision
+    from types import SimpleNamespace
+    from core.training.low_precision import base_precision_for_chat, base_precision_load_kwargs
 
-    precision = recorded_base_precision(Path(model).absolute())
+    adapter = SimpleNamespace(is_lora = True, path = Path(model).absolute())
+    precision = base_precision_for_chat(adapter, load_in_4bit = True)
     return (base_precision_load_kwargs(precision) if precision else None) or {}
 
 

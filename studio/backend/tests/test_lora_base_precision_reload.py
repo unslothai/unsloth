@@ -177,6 +177,18 @@ def test_a_card_without_the_format_gets_16bit_and_a_line(
     )
 
 
+def test_unsloth_eval_asks_for_the_format_only_where_it_runs(tmp_path, card):
+    """On a Mac or the CPU Core takes load_in_4bit = "nvfp4" for its ordinary 4-bit: another base than was trained on."""
+    pytest.importorskip("typer")
+    from unsloth_cli.commands.eval import _trained_base_kwargs
+
+    _studio_adapter(tmp_path, "nvfp4")
+    assert _trained_base_kwargs(str(tmp_path)) == {"load_in_4bit": "nvfp4"}
+    for device in (hardware.DeviceType.MLX, hardware.DeviceType.CPU):
+        card(device = device)
+        assert _trained_base_kwargs(str(tmp_path)) == {}
+
+
 def test_core_refusing_fp8_at_the_load_falls_back(monkeypatch):
     loader_utils = pytest.importorskip("unsloth.models.loader_utils")
 
