@@ -7,7 +7,7 @@ import type { VideoStatus } from "./api";
 
 export const MAX_VIDEO_LORAS = 8;
 
-/** Trims ids, drops weight 0, keeps the first duplicate; undefined means a plain load. */
+/** Drops weight 0 unless keepZero; undefined means a plain load. */
 export function videoLoraSpecs(
   selection: readonly LoraSpecInput[] | null | undefined,
   keepZero = false,
@@ -75,7 +75,6 @@ export function videoLoraCapable(status: VideoStatus | null | undefined): boolea
   return Boolean(status?.loaded && videoLoraKind(status.model_kind) && !status.lora_refusal);
 }
 
-/** A trained adapter's catalog id is its file stem. */
 export function trainedLoraId(catalogPath: string): string {
   const base = catalogPath.replace(/\\/g, "/").split("/").pop() ?? "";
   return base.replace(/\.(safetensors|gguf)$/i, "");

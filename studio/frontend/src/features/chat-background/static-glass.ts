@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/* Chromium re-blurs a backdrop-filter on each frame drawn over it (#24446); a still sidebar paints a blurred copy. */
+/* Chromium re-blurs a backdrop-filter on each frame drawn over it (#24446); a still sidebar paints a copy. */
 
 import { visibleInterval } from "../../lib/visible-interval.ts";
 import { GLASS_MOVING_ATTR, STATIC_GLASS_ATTR, resumeStandingGlass } from "./glass-motion.ts";
@@ -105,7 +105,7 @@ function columnFills(from: HTMLElement | null, wallpaper: HTMLElement): { under:
   return { under, over };
 }
 
-// Page rules on the wallpaper's pseudo-elements miss the copies, so each copy toggles its own.
+// Page pseudo-element rules miss the copies, so each toggles its own.
 const PSEUDOS = ["::before", "::after"] as const;
 export const NO_PSEUDO_ATTR = { "::before": "data-static-no-before", "::after": "data-static-no-after" } as const;
 const pseudoOff = (el: HTMLElement) => PSEUDOS.filter((p) => getComputedStyle(el, p).content === "none");

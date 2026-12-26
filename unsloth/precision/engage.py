@@ -73,7 +73,6 @@ def require(
     return False
 
 
-# Resolved lazily: absent aten ops are skipped.
 LOWP_GEMM_OPS = ("_scaled_mm", "_scaled_mm_v2", "_scaled_grouped_mm", "_scaled_grouped_mm_v2")
 
 # Dequantize-then-matmul ops are left out: they are not low-precision GEMMs.

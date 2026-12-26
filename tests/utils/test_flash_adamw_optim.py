@@ -15,7 +15,7 @@ OUT = os.path.join(os.environ.get("TMPDIR", "."), "unsloth-flash-adamw-test")
 
 
 def _cuda_is_available(monkeypatch):
-    """TrainingArguments then also selects the card, which a CPU build of torch has no call for."""
+    """TrainingArguments then selects the card too, which CPU-only torch cannot."""
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     if not has_real_cuda():
         monkeypatch.setattr(torch.cuda, "set_device", lambda device: None)
@@ -54,7 +54,7 @@ def stub_flashoptim(monkeypatch):
                 params, dict(lr = lr, initial_lr = lr, weight_decay = weight_decay, quantize = quantize)
             )
 
-        # flashoptim's gradient release calls step_param() directly, without step().
+        # flashoptim's gradient release calls step_param() without step().
         def step(self, closure = None):
             for group in self.param_groups:
                 for p in group["params"]:
@@ -495,7 +495,7 @@ def test_adamw_flash_fp16_check_covers_positional_late_and_unfrozen_groups(
     trainable.grad = torch.ones(4, dtype = torch.float16)
     with pytest.raises(ValueError, match = "float16"):
         optimizer.step()
-    # A vanilla AdamW state dict has no quantize key, so optimizer-wide quantize applies.
+    # A vanilla AdamW state dict lacks quantize, so optimizer-wide quantize applies.
     trainable = torch.nn.Parameter(torch.zeros(4, dtype = torch.float16))
     optimizer = optimizer_cls([trainable], quantize = True)
     saved = optimizer.state_dict()
@@ -525,7 +525,7 @@ def _real_flash_adamw(monkeypatch):
 
 
 def _scaled_noise(step, drop_at):
-    # A variance that cannot decay stays at its peak after the gradient drop.
+    # A variance that cannot decay stays at its peak after this drop.
     return torch.randn(1024) * (1.0 if step < drop_at else 0.1)
 
 
@@ -621,7 +621,7 @@ def test_adamw_flash_updates_each_param_on_its_own_device(stub_flashoptim, monke
     optimizer = optimizer_cls([cpu_param])
     labels = {id(cpu_param): "cpu"}
 
-    # Stand-ins for two-GPU params: only device, dtype and is_cuda are read.
+    # Stand-in two-GPU params: only device, dtype and is_cuda are read.
     on_gpu0 = types.SimpleNamespace(
         device = torch.device("cuda", 0), is_cuda = True, dtype = torch.float32
     )

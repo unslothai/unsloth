@@ -135,7 +135,7 @@ needs_fix = pytest.mark.skipif(WRAPPEE_CHECK is None, reason = "tree without the
 
 @needs_fix
 def test_wrapper_inner_eval_is_repaired_once_wrappees_are_checked():
-    """DDP + eval_strategy evals self.model, but training_step gets self.model_wrapped."""
+    """DDP + eval_strategy evals self.model; training_step gets self.model_wrapped."""
     inner = _Tree()
     w = _Wrapper(inner)
     HELPER(w)

@@ -10465,8 +10465,7 @@ def _oom_kills() -> "int | None":
 
 
 def _killed_note(proc) -> str:
-    """Says why a program ended with SIGKILL (-9, or 137 from a shell). The code alone is no sign: `kill -9`, `timeout
-    -s KILL` and the sandbox CPU limit leave the same one, but only a kill for memory raises the kernel's count."""
+    """Exit code -9 or 137 alone does not prove a memory kill."""
     before = getattr(proc, "_unsloth_oom_kills", None)
     if before is None or proc.returncode not in (-9, 137) or (_oom_kills() or 0) <= before:
         return ""
@@ -12754,7 +12753,11 @@ def _get_workdir(session_id: str | None = None) -> str:
         elif session_id:
             workdir = _ensure_session_dir(sandbox_root_path, session_id)
         else:
-            workdir = _sandbox_fallback(sandbox_root_path, "_default", create = True)
+            # Until the marker exists, a parallel call sees this folder as the user's and makes another.
+            with _assign_lock:
+                workdir = _sandbox_fallback(sandbox_root_path, "_default", create = True)
+                os.makedirs(workdir, exist_ok = True)
+                _claim_sandbox(workdir, "_default")
         created = not os.path.isdir(workdir)
         if project_workdir:
             from storage.studio_db import require_project_directory
@@ -12763,8 +12766,6 @@ def _get_workdir(session_id: str | None = None) -> str:
             require_project_directory(workdir)
         else:
             os.makedirs(workdir, exist_ok = True)
-        if not project_workdir and not session_id:
-            _claim_sandbox(workdir, "_default")
         # Only a root we just created: the override can name a shared directory.
         if not root_existed or not (os.environ.get("UNSLOTH_STUDIO_SANDBOX_HOME") or "").strip():
             try:
@@ -12779,8 +12780,8 @@ def _get_workdir(session_id: str | None = None) -> str:
                 os.chmod(workdir, 0o700)
             except OSError:
                 pass
-        _workdirs[key] = workdir
-    return _workdirs[key]
+        _workdirs[key] = cached = workdir
+    return cached
 
 
 def get_sandbox_workdir(session_id: str | None = None) -> str:

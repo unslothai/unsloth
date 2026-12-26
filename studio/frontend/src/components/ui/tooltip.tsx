@@ -108,7 +108,7 @@ function Tooltip({
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Root>) {
   const isControlled = controlledOpen !== undefined;
-  // `open={undefined}` would re-expose Radix's stale `true`.
+  // `open={undefined}` would re-expose Radix's old `true`.
   const [hoverOpen, setHoverOpen] = useState(false);
   const [clickOpen, setClickOpen] = useState(false);
   const [dismissedUntilOwnerResets, setDismissedUntilOwnerResets] =

@@ -12,7 +12,6 @@ import {
 
 export type { AudioApiModel, OpenAIModel };
 
-/** /v1/models lists non-chat kinds too. */
 export async function listOpenAIModels(): Promise<OpenAIModel[]> {
   const res = await authFetch("/v1/models");
   if (!res.ok) {

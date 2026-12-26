@@ -21,7 +21,7 @@ _LOCK = threading.Lock()
 # card -> [renders inside, limit still set, lifted for a clip's decode, the limit]
 _LIMITED: dict[int, list] = {}
 _RAM_LIMITED: list = []
-# The driver briefly counts memory PyTorch gave back as used, so a jump is read again until it falls.
+# The driver briefly counts memory PyTorch gave back as used, so jumps are reread.
 _OUTSIDE: dict[int, int] = {}  # card -> bytes in use outside this PyTorch, last settled reading
 _JUMP = 128 << 20
 _SETTLE_S = 0.2
@@ -165,7 +165,6 @@ def over_limit_bytes(device: Any = None) -> int:
 
 
 def mem_get_info(device: Any = None) -> tuple[int, int]:
-    """Free is capped by the limit here and by a Windows APU's own memory."""
     import torch
 
     from utils.hardware import rocm_windows_apu_own_memory
@@ -188,7 +187,7 @@ def _follow(index: int, entry: list) -> None:
 
 
 def lift_for_decode(state: Any) -> bool:
-    """Lets a decode use the whole card, as over the limit MIOpen runs slower; a load's first clip keeps a limit."""
+    """Lets a decode use the whole card (over the limit MIOpen is slower); a load's first clip keeps a limit."""
     if not _LIMITED:
         return False
     first = not _done(state)["renders"]
@@ -305,7 +304,6 @@ def ram_is_limited() -> bool:
 
 @contextlib.contextmanager
 def shared_ram_room(state: Any) -> Iterator[None]:
-    """Limits a render on an integrated GPU so PyTorch frees its cache before swapping or exceeding GPU memory."""
     before = index = None
     try:
         from utils.hardware import rocm_windows_apu_own_memory

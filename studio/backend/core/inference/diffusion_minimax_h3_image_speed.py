@@ -87,7 +87,7 @@ def _fuse_qkv(transformer: Any, logger: Any) -> int:
 
     pads = [p for p in _row_pads(transformer) if p[1] in ("to_q", "to_k", "to_v")]
     _unwrap(pads)
-    # A wrapper still holding the projection keeps its source alive until the pass ends (OOM at 32 GB).
+    # A wrapper still holding the projection keeps its source alive until the pass ends.
     for _parent, _leaf, wrapper in pads:
         wrapper._modules.pop("inner", None)
     try:
@@ -391,7 +391,7 @@ def _install(
             levers.append("h3_row_mod")
             from .diffusion_minimax_h3_image_batch import install_batched_row_mod
             install_batched_row_mod(transformer)
-    # The streamed GEMM keeps the swapped Linears' parameters, so the fused SwiGLU serves there too.
+    # The streamed GEMM keeps the Linears' parameters, so the fused SwiGLU works there.
     if "h3_int8_gemm" in levers or "h3_int8_gemm_streamed" in levers:
         from .video_minimax_h3_ffn import install as install_ffn
         if install_ffn(transformer, device = dev, logger = logger):

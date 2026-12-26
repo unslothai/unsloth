@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""HIPBLASLT_TENSILE_LIBPATH files only fit their own build."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -22,12 +20,11 @@ def strip_torch_blas_env(env: MutableMapping[str, str]) -> None:
 
 
 _PROTECT_LOCK = threading.Lock()
-_PROTECTED: list = []  # [unsloth_zoo's answer], once asked
-_SETTING: dict = {}  # its environment variables; importing unsloth_zoo later removes them
+_PROTECTED: list = []
+_SETTING: dict = {}  # its env vars; a later unsloth_zoo import removes them
 
 
 def _gemm_tables_module() -> Optional[Any]:
-    """unsloth_zoo's rocm_gemm_tables.py by path (importing the package takes seconds), or None without it."""
     spec = importlib.util.find_spec("unsloth_zoo")
     for folder in (spec.submodule_search_locations or ()) if spec is not None else ():
         path = os.path.join(folder, "rocm_gemm_tables.py")
@@ -40,8 +37,7 @@ def _gemm_tables_module() -> Optional[Any]:
 
 
 def protect_torch_matmuls(torch: Any) -> Optional[str]:
-    """Call before this process multiplies on a Radeon: ROCm reads the setting once, at the first product, and
-    unsloth_zoo (which sets it when imported) may come later or never. Asked once per process; never raises."""
+    """Call before this process's first Radeon matmul: ROCm reads the setting only once; never raises."""
     if _PROTECTED:
         return _PROTECTED[0]
     with _PROTECT_LOCK:
@@ -65,12 +61,11 @@ def protect_torch_matmuls(torch: Any) -> Optional[str]:
 
 
 def add_torch_matmul_env(env: MutableMapping[str, str]) -> None:
-    """The same setting for a child that uses this PyTorch and does not call ``protect_torch_matmuls`` itself."""
     for name, value in _SETTING.items():
         env.setdefault(name, value)
 
 
-# hipBLASLt before rocm-libraries#16097 may botch RX 9000 16-bit math; its waits date a build, not prove a fix.
+# hipBLASLt before rocm-libraries#16097 may botch RX 9000 16-bit math; waits only date a build.
 _RX9000_ARCHS = ("gfx1200", "gfx1201")
 _S_WAIT_ALU = b"\x88\xbf"
 

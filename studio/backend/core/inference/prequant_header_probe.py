@@ -24,7 +24,7 @@ MAX_JSON_STRUCTURE = 1_000_000
 
 
 def _json_within(raw: Any) -> bool:
-    """Whether raw is small enough for json.loads; counted on raw text, so nested JSON strings are counted too."""
+    """Whether raw is small enough for json.loads; counted on raw text, so nested JSON strings count too."""
     if isinstance(raw, str):
         raw = raw.encode("utf-8", "surrogatepass")
     if len(raw) > MAX_SAFETENSORS_HEADER_BYTES:
@@ -104,7 +104,6 @@ def read_local_checkpoint_header(path: str) -> Optional[dict]:
 
 
 def _hub_range_reader(url: str, headers: dict, deadline: float) -> ReadRange:
-    """Anything but a 206 of exactly the asked length raises."""
     from huggingface_hub.utils import get_session
 
     from .diffusion_compat import _interrupt_read, _iter_body, _ranged_stream

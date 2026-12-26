@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""Hoist a cell magic above a leading Colab `#@title`: IPython only recognises a magic on line 1."""
+"""Hoist a cell magic above a leading `#@title`: IPython needs it on line 1."""
 
 from __future__ import annotations
 import sys

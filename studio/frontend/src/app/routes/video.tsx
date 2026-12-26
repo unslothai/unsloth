@@ -10,7 +10,6 @@ export const Route = createRoute({
   getParentRoute: () => rootRoute,
   path: "/video",
   staticData: { titleKey: "shell.navigation.video" },
-  // ?quant= is an exact filename, ?ggufQuant= a label.
   validateSearch: (
     search: Record<string, unknown>,
   ): { model?: string; quant?: string; ggufQuant?: string; item?: string } => ({

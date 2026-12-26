@@ -114,7 +114,7 @@ def linux_wide_heads_untrusted(device: Any = None) -> bool:
         return False
 
 
-# Backend flags are process-wide: the first call in flight saves them and pins math, the last restores them.
+# Backend flags are process-wide: the first call in flight saves them and pins math, the last restores.
 _HELD = [0, None]
 _LOCK = threading.Lock()
 

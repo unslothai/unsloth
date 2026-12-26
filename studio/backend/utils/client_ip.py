@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Trust order: rightmost XFF (env opt-in; appending proxy only), loopback tunnel CF IP, relayed:<peer>, peer."""
+"""Trust: rightmost XFF (opt-in, appending proxy), loopback tunnel CF IP, relayed:<peer>, peer."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ def _normalize_addr(value: str | None) -> str | None:
 
 
 def header_fields(headers, name: str) -> str:
-    """get returns only the first header field, and HAProxy appends a field."""
+    """get() returns only the first field, and HAProxy appends one."""
     getlist = getattr(headers, "getlist", None)
     if getlist is not None:
         return ",".join(getlist(name))
@@ -115,7 +115,7 @@ def request_from_managed_tunnel(scope, app_state) -> bool:
 
 
 def _is_loopback_ip(host: str | None) -> bool:
-    if not host or "%" in host:  # a scope id is never plain loopback
+    if not host or "%" in host:
         return False
     try:
         ip = ipaddress.ip_address(host)
@@ -125,7 +125,7 @@ def _is_loopback_ip(host: str | None) -> bool:
     return ip.is_loopback or (mapped is not None and mapped.is_loopback)
 
 
-# A loopback peer with these headers is a proxy relaying a remote client.
+# A loopback peer sending these is a proxy relaying a remote client.
 _PROXIED_CLIENT_HEADERS = (
     "cf-connecting-ip",
     "forwarded",
@@ -136,7 +136,7 @@ _PROXIED_CLIENT_HEADERS = (
 
 
 def _host_header_is_loopback(host_header: str | None) -> bool:
-    """Raw Host, so a bad Host cannot fall back to the loopback server address."""
+    """Raw Host: a bad one must not fall back to the loopback server address."""
     if not host_header:
         return False
     host = host_header.strip()
@@ -209,7 +209,7 @@ def request_via_trusted_proxy(scope) -> bool:
     return host_allowed or bool(forwarded_hosts)
 
 
-# Hop headers naming no client; a separate tuple because Colab's tolerated-header check walks the client one.
+# Not in the client tuple, which Colab's tolerated-header check walks; these name no client.
 _PROXY_HOP_HEADERS = ("via", "x-forwarded-port", "x-forwarded-proto", "x-forwarded-server")
 
 

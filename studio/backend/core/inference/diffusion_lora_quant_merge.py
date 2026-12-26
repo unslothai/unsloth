@@ -447,7 +447,6 @@ def merge_deltas_(root: Any, deltas: dict, device: Any) -> int:
 
 
 def set_weights(pipe: Any, weights: dict) -> bool:
-    """Re-merges at new weights (an omitted name is 0) in place; False when nothing was merged."""
     state = getattr(pipe, _MERGED_ATTR, None)
     if state is None:
         return False

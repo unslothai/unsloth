@@ -31,7 +31,7 @@ def test_the_session_token_is_set_aside_while_the_key_is_driven():
     assert "saved = self.studio.token" in body
     assert "self.studio.token = saved" in body, "the session token must be restored"
 
-    # The corrupted-key line contains the swap line's text.
+    # The corrupted-key line contains the swap's text.
     tree = ast.parse(body)
     swaps = [
         node

@@ -411,6 +411,7 @@ def _conv_direct_in_help(binary: str, size: int, mtime_ns: int) -> bool:
 # With per-module --flash-attn, --diffusion-fa makes an LLM encoder build the full score matrix.
 LEGACY_DIFFUSION_FA = "--diffusion-fa"
 FLASH_ATTN_MODULES = "off,diffusion=on,te=auto"
+FLASH_ATTN_MODULES_TIMED = "off,diffusion=auto,te=auto"
 
 
 def sd_cpp_supports_flash_attn_modules(binary: Optional[str]) -> bool:
@@ -437,6 +438,13 @@ def _flash_attn_modules_in_help(binary: str, size: int, mtime_ns: int) -> bool:
         and re.search(r"(?<![\w-])--flash-attn\b", text) is not None
         and re.search(r"\bte=(?:on|off)\b", text) is not None
     )
+
+
+def with_timed_flash_attn(flags: Sequence[str], binary: Optional[str]) -> tuple[str, ...]:
+    if LEGACY_DIFFUSION_FA not in flags or not sd_cpp_supports_flash_attn_modules(binary):
+        return tuple(flags)
+    kept = tuple(f for f in flags if f != LEGACY_DIFFUSION_FA)
+    return kept + ("--flash-attn", FLASH_ATTN_MODULES_TIMED)
 
 
 def with_module_flash_attn(flags: Sequence[str], binary: Optional[str]) -> list[str]:

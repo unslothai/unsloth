@@ -55,7 +55,7 @@ def supervise(argv):
     prefix, arguments = argv[:separator], argv[separator + 1 :]
     port = int(arguments[arguments.index("--port") + 1])
     launcher = psutil.Popen([*prefix, "launch", *arguments], stdin = subprocess.DEVNULL)
-    # Descendants seen while the launcher lived: the only processes we may later stop by identity.
+    # Descendants seen while the launcher lived: the only ones we may stop by identity.
     known = {}
     listener = None
 
