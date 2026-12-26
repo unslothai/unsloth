@@ -27,7 +27,8 @@ const { isCloudRun } = await import("../src/features/images/lib/connection-run.t
 const { lastSeedOf } = await import("../src/features/images/lib/seed-controls.ts");
 const { infoStampText } = await import("../src/features/images/lib/info-stamp.ts");
 const { generateGate } = await import("../src/features/images/lib/generate-gate.ts");
-const { fitSize, sizeLimitsFrom } = await import("../src/features/images/image-size.ts");
+const { fitSize, sizeLimitsFrom, DEFAULT_SIZE_LIMITS } = await import("../src/features/images/image-size.ts");
+const { conditionedRequestFields, maxAdditionalImages } = await import("../src/features/images/edit-conditioning.ts");
 
 const gpt: ConnectedImageModel = {
   provider_id: "p1",
