@@ -26,6 +26,7 @@ import { queueParse } from "./parse-queue";
 import { PageBox } from "./page-box";
 import { type LinkedPdf, PdfLinks } from "./pdf-links";
 import { PdfPasswordForm } from "./pdf-password-form";
+import { pdfPictureOptions } from "./pdf-pictures";
 import { usePdfWorker } from "./use-pdf-worker";
 import { useWidth } from "./use-width";
 
@@ -389,7 +390,10 @@ export default function PdfView({
   const width = Math.max(200, Math.min(available, MAX_PAGE_WIDTH)) * scale;
   const slot = useParseSlot(firstPageOnly, file);
   const pdfWorker = usePdfWorker(slot.ready && failed !== file);
-  const options = useMemo(() => (pdfWorker ? { ...PDF_OPTIONS, worker: pdfWorker.worker } : null), [pdfWorker]);
+  const options = useMemo(
+    () => (pdfWorker ? { ...PDF_OPTIONS, ...pdfPictureOptions(), worker: pdfWorker.worker } : null),
+    [pdfWorker],
+  );
   // Kept until the reader scrolls after it shows, so remounts land on it and input during loading keeps it.
   const [pending, setPending] = useState(pageTarget);
   const applied = useRef<PageTarget | undefined>(undefined);
