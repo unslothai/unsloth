@@ -67,6 +67,7 @@ export interface SystemInfoResponse {
   dense_quant_supported?: boolean;
   dense_quant_schemes?: string[];
   slow_media_rows?: Record<string, boolean>;
+  media_gguf_max_gb?: Record<string, number>;
   media_cards?: Record<
     string,
     {
