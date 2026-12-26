@@ -42,6 +42,7 @@ class _Toy(torch.nn.Module):
         positions = None,
         causal = True,
         blind = None,
+        outside = None,
     ):
         super().__init__()
         generator = torch.Generator().manual_seed(0)
@@ -51,7 +52,7 @@ class _Toy(torch.nn.Module):
             _Layer(generator, rounding, "mixed" if index == blind else documents, causal)
             for index in range(48)
         )
-        self.positions = positions
+        self.positions, self.outside = positions, outside
         self.config = transformers.LlamaConfig(vocab_size = 160)
 
     def forward(
@@ -66,8 +67,10 @@ class _Toy(torch.nn.Module):
             hidden_states = hidden_states + self.place[position_ids]
         elif self.positions == "ignored":
             hidden_states = hidden_states + self.place[: input_ids.shape[1]]
-        for layer in self.layers:
+        for index, layer in enumerate(self.layers):
             hidden_states = layer(hidden_states, position_ids = position_ids)
+            if index == self.outside:
+                hidden_states = hidden_states + 2 * hidden_states.mean(1, keepdim = True)
         return hidden_states
 
 
@@ -92,6 +95,9 @@ def test_rounding_that_adds_up_over_the_layers_keeps_packed_rows(rounding, posit
         dict(blind = 0),
         dict(blind = 47),
         dict(positions = "ignored"),
+        dict(outside = 23),
+        dict(outside = 47),
+        dict(outside = 47, positions = "read"),
     ],
 )
 def test_documents_that_mix_or_positions_that_go_on_are_still_refused(rounding, fault):
@@ -192,7 +198,8 @@ def test_an_error_in_the_layer_check_refuses_and_is_logged(monkeypatch):
 
 
 @pytest.mark.skipif(not hasattr(transformers, "Gemma4TextConfig"), reason = "needs Gemma 4")
-def test_a_deep_gemma4_mixture_of_experts_in_bf16_keeps_packed_rows():
+@pytest.mark.parametrize("rounding", [0.0, 0.03])
+def test_a_deep_gemma4_mixture_of_experts_in_bf16_keeps_packed_rows(monkeypatch, rounding):
     from unsloth._packed_rows import _packed_rows_verdict
 
     torch.manual_seed(0)
@@ -217,4 +224,21 @@ def test_a_deep_gemma4_mixture_of_experts_in_bf16_keeps_packed_rows():
         eos_token_id = 2,
     )
     model = transformers.Gemma4ForCausalLM(config).to(torch.bfloat16)
+    checks, layer_check = [], rl._LayerCheck
+
+    def counted(*args):
+        checks.append(layer_check(*args))
+        return checks[-1]
+
+    monkeypatch.setattr(rl, "_LayerCheck", counted)
+
+    def round_by_shape(module, args, out):
+        noise = torch.randn(out.shape, generator = torch.Generator().manual_seed(out.shape[-2]))
+        return out * (1 + rounding * noise).to(out.dtype)
+
+    if rounding:
+        for layer in model.model.layers:
+            layer.mlp.register_forward_hook(round_by_shape)
     assert _packed_rows_verdict(model, config) == "as_is"
+    if rounding:
+        assert [len(check.leaks) for check in checks] == [30]

@@ -6492,23 +6492,25 @@ class _LayerCheck(_CompiledBlockCheck):
         lists = [getattr(module, "layers", None) for module in backbone.modules()]
         layers = [x for layers in lists if isinstance(layers, torch.nn.ModuleList) for x in layers]
         super().__init__(dict.fromkeys(layers), length, None)
-        self.leaks, self.same_start = {}, None
+        self.leaks, self.same_inputs = {}, True
 
     def __call__(self, block, args, kwargs, out):
         if self.row != "alone":
             return super().__call__(block, args, kwargs, out)
         hidden_states, packed = self.packed[block]
         hidden_states = hidden_states[..., -self.length :, :]
-        if self.same_start is None:
-            # Positions that go on into the second text sit in the first layer's input or in the layers.
-            start = args[0] if args else kwargs["hidden_states"]
-            gap = (hidden_states.float() - start.float()).abs().mean()
-            self.same_start = bool(gap <= 1e-3 * start.float().abs().mean())
+        start = (args[0] if args else kwargs["hidden_states"]).float()
+        gap = (hidden_states.float() - start).abs().mean()
+        self.same_inputs &= bool(gap <= 1e-3 * start.abs().mean())
         self.leaks[block] = self.run(block, hidden_states, args, kwargs) - packed
+        # Go on from the packed row's values: a mix outside the layers then shows in the next input or the output.
+        if isinstance(out, (tuple, list)):
+            return type(out)([packed.to(out[0].dtype, copy = True), *out[1:]])
+        return packed.to(out.dtype, copy = True)
 
     def apart(self):
         return bool(
-            self.same_start and self.leaks and self.leaks.keys() == self.moved.keys()
+            self.same_inputs and self.leaks and self.leaks.keys() == self.moved.keys()
         ) and all(
             bool(leak.abs().mean() <= 0.2 * self.moved[block].abs().mean())
             for block, leak in self.leaks.items()
@@ -6634,8 +6636,9 @@ def _packing_honored(
                 check.row = None  # its hooks stay on the layers for the compiled row below
             try:
                 check = _LayerCheck(backbone, second)
-                three_rows()
-                honored = check.apart()
+                packed, alone, _ = three_rows()
+                gap = (packed - alone).abs().mean()
+                honored = check.apart() and bool(gap <= 0.01 * packed.abs().mean())
             except Exception as error:
                 honored = False
                 logger.info(
