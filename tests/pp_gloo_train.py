@@ -314,8 +314,9 @@ def checkpoint(
     family,
     path,
     layers = 4,
+    **shape,
 ):
-    """A tiny random checkpoint with a word tokenizer."""
+    """A tiny random checkpoint with a word tokenizer. `shape`: config entries of a dense family."""
     import transformers
 
     from tests.test_pp_moe_checkpoint_gloo import _checkpoint
@@ -341,8 +342,6 @@ def checkpoint(
         transformers, prefix + ("TextConfig" if family == "gemma3_text" else "Config")
     )(
         vocab_size = 128,
-        hidden_size = 64,
-        intermediate_size = 64,
         num_hidden_layers = layers,
         num_attention_heads = 4,
         num_key_value_heads = 2,
@@ -351,7 +350,7 @@ def checkpoint(
         eos_token_id = 2,
         bos_token_id = 3,
         max_position_embeddings = 256,
-        **extra,
+        **{"hidden_size": 64, "intermediate_size": 64, **extra, **shape},
     )
     model = getattr(transformers, prefix + "ForCausalLM")(config)
     model.save_pretrained(path)
