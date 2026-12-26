@@ -5699,12 +5699,11 @@ async def _anthropic_messages_that_fit(
         )
     room -= _anthropic_image_allowance(llama_backend, messages)
     model = getattr(llama_backend, "model_identifier", None)
-    asked = [model, _anthropic_reasoning_args(payload), tools, prompt]
+    text = json.dumps([model, _anthropic_reasoning_args(payload), tools, prompt])
 
     def count() -> int:
-        text = json.dumps(asked)
-        # One that adds little to a counted request is not counted again.
-        for tokens, length, start in list(_anthropic_counts):
+        # One that adds little to a counted request, or to an empty one, is not counted.
+        for tokens, length, start in [(0, 0, hash("")), *_anthropic_counts]:
             if tokens + len(text) - length <= room and hash(text[:length]) == start:
                 return room
         args = _resolved_anthropic_reasoning_args(llama_backend, payload, prompt)
@@ -5715,7 +5714,7 @@ async def _anthropic_messages_that_fit(
         _anthropic_counts.append((tokens, len(text) - 2, hash(text[:-2])))
         return tokens
 
-    fits = await asyncio.to_thread(earlier_thoughts_fit, room, asked, count)
+    fits = await asyncio.to_thread(earlier_thoughts_fit, room, None, count)
     return messages if fits else await translate(False)
 
 
