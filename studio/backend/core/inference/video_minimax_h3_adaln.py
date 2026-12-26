@@ -78,15 +78,20 @@ def _released_time_embedder(component: str) -> dict:
     from huggingface_hub import try_to_load_from_cache
 
     from hub.utils.gguf_header_delta import hub_range_fetcher
+    from utils.hf_cache_settings import active_hf_hub_cache
+
+    from .diffusion_prequant import _LOCAL_FILES_ONLY
 
     filename = f"{component}/{_TIME_EMBEDDER_FILE}"
     names = {name: f"time_embedder.{name}" for name in _TIME_EMBEDDER_LAYERS}
     for repo_id in ("unsloth/MiniMax-H3", "MiniMaxAI/MiniMax-H3"):
-        cached = try_to_load_from_cache(repo_id, filename)
+        cached = try_to_load_from_cache(repo_id, filename, cache_dir = active_hf_hub_cache())
         if isinstance(cached, str):
             from safetensors import safe_open
             with safe_open(cached, framework = "pt", device = "cpu") as f:
                 return {name: f.get_tensor(key).double() for name, key in names.items()}
+    if _LOCAL_FILES_ONLY.get():
+        raise ConnectionError("this load reads local files only")
     # The mirror is public: a stored token that expired must not refuse it.
     fetch = hub_range_fetcher("unsloth/MiniMax-H3", filename, False)
     start = 8 + struct.unpack("<Q", fetch(0, 7))[0]

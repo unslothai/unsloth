@@ -171,6 +171,12 @@ def test_the_load_and_the_plan_keep_the_hosted_int8_denoiser(tmp_path, monkeypat
         assert video_lora.side_branch_transformer_quant(FAM, quant, resolved) == "none"
 
 
+def test_kohya_whole_weight_differences_still_need_the_released_denoiser(tmp_path):
+    extra = ("lora_unet_blocks_0_adaln_proj_linear.diff_b",)
+    path = _lora(tmp_path / "x.safetensors", _dense(), "kohya", extra = extra)
+    assert video_lora.side_branch_transformer_quant(FAM, None, (("x", path, 1.0, None),)) == "none"
+
+
 @pytest.mark.parametrize(
     "extra",
     [
@@ -262,14 +268,19 @@ def test_the_time_basis_is_computed_once_per_denoiser_and_kept(tmp_path, monkeyp
 def test_the_time_embedder_comes_from_the_cached_file_or_by_range(tmp_path, monkeypatch, cached):
     import huggingface_hub
 
+    from core.inference.diffusion_prequant import scoped_local_files_only
     from hub.utils import gguf_header_delta
+    from utils import hf_cache_settings
 
     want = {name: t.to(torch.bfloat16) for name, t in _embedder(3, 16).items()}
     path = tmp_path / "shard.safetensors"
     st = {f"time_embedder.{name}": t for name, t in want.items()}
     save_file({"other": torch.zeros(5), **st}, str(path))
+    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: "chosen folder")
     monkeypatch.setattr(
-        huggingface_hub, "try_to_load_from_cache", lambda *_a, **_k: str(path) if cached else None
+        huggingface_hub,
+        "try_to_load_from_cache",
+        lambda *_a, cache_dir = None: str(path) if cached and cache_dir == "chosen folder" else None,
     )
     asked = []
 
@@ -283,3 +294,9 @@ def test_the_time_embedder_comes_from_the_cached_file_or_by_range(tmp_path, monk
     assert all(torch.equal(got[name], t.double()) for name, t in want.items())
     name = "transformer_ref/diffusion_pytorch_model-00001-of-00014.safetensors"
     assert asked == ([] if cached else [("unsloth/MiniMax-H3", name, False)])
+    if not cached:
+        with pytest.raises(ConnectionError):
+            scoped_local_files_only(lambda **_k: adaln._released_time_embedder("transformer"))(
+                local_files_only = True
+            )
+        assert len(asked) == 1

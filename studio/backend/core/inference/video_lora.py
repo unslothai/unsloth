@@ -428,7 +428,7 @@ _H3_CURVE_FOLDED = re.compile(
     r"^(?:(?:transformer_)?blocks\.\d+\.adaln_proj|final_layer\.adaln_proj|norm_out)\.linear$"
 )
 # Whole-weight differences, which the LoRA reader skips.
-_DIFF_SUFFIXES = (".diff", ".diff_b", ".bias.diff")
+_DIFF_SUFFIXES = (".bias.diff", ".diff", ".diff_b")
 
 
 def h3_curve_replaced_target(files: Iterable[str]) -> Optional[str]:
@@ -469,8 +469,10 @@ def _curve_replaced_module(keys: Iterable[str]) -> Optional[str]:
     hits = [name for name in names if _H3_CURVE_REPLACED.search(name)]
     if not hits:
         return None
+    cut = ((key, next((s for s in _DIFF_SUFFIXES if key.endswith(s)), None)) for key in keys)
+    whole = (key[: -len(suffix)] for key, suffix in cut if suffix)
     if not h3_modulation_lora_enabled() or any(
-        key.endswith(_DIFF_SUFFIXES) and _H3_CURVE_REPLACED.search(key) for key in keys
+        _H3_CURVE_REPLACED.search(h3_kohya_module(name) or name) for name in whole
     ):
         return hits[0]
     return next((name for name in hits if not _H3_CURVE_FOLDED.match(name)), None)
