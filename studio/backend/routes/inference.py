@@ -6548,7 +6548,6 @@ _TOOL_CODE_TIP = (
     "Use code execution for math, calculations, data processing, or to parse "
     "and analyze information from tool results."
 )
-# Some models say that they cannot make a file, or write plain text into one named .docx.
 _TOOL_FILE_TIP = (
     "You can create files: when the user asks for a {kinds} file, write it with the python tool, "
     "and the user gets a download link. Word: python-docx, without Markdown signs. "
@@ -6790,7 +6789,7 @@ def _build_tool_action_nudge(
         )
     model_size_b = _extract_model_size_b(model_name)
     compact = brief or (model_size_b is not None and model_size_b < 9)
-    # Larger models make files their own way, and better. A mixture of experts is named after its active part.
+    # A mixture of experts is named after its active part.
     small = bool(model_size_b and model_size_b < 9) and not _ACTIVE_SIZE.search(model_name)
     file_tip = ""
     if small and "python" in tool_names:

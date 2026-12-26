@@ -249,11 +249,9 @@ def test_a_small_model_that_can_run_python_is_told_that_it_can_make_files(window
     both = _file_tips("python", "terminal", window = window)
     assert "You can create files" in both
     assert all(kind in both for kind in ("Word:", "PDF:", "Excel:", "PowerPoint:"))
-    # Pages and drawings still open in the canvas.
     assert "render_html" not in both
     canvas = _file_tips("python", "terminal", "render_html", window = window)
     assert "HTML or SVG: render_html instead." in canvas
-    # The terminal is only named where it is offered.
     python = _file_tips("python", window = window)
     assert "asks for a Word or PDF file" in python and "terminal" not in python
     assert "create files" not in _file_tips("terminal", "web_search", "render_html", window = window)
