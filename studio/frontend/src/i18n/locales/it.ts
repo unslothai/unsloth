@@ -7731,6 +7731,7 @@ export const it = {
     skippedUpdates: "Aggiornamenti di {components} saltati per ora",
     vulkanFaster: "Oltre il 10% più veloce",
     noRestart: "Nessun riavvio necessario",
+    takenBack: "{component} {version} ha un difetto ed è stato ritirato. L'aggiornamento torna a {target}.",
     downloadSize: "Download di {size}",
     backendChange: "Backend {change}",
     updating: "Aggiornamento di {component}...",
