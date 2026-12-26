@@ -98,6 +98,8 @@ studio = [
     "backend/assets/tokenizers/cl100k_base.tiktoken.gz",
     "backend/assets/tokenizers/tiktoken.LICENSE",
     # Gate verdicts the auto ladder reads: if missing from the wheel, nvfp4 silently drops out.
+    # The reviewed runtime catalog is loaded from the packaged application, even offline.
+    "backend/utils/prebuilt/runtime_catalog.json",
     "backend/core/inference/nvfp4_gate_record.json",
     # ROCm GEMM tables: if missing from the wheel, gfx1151 silently falls back to the slower pick.
     "backend/core/inference/rocm_gemm_tables/*.csv",

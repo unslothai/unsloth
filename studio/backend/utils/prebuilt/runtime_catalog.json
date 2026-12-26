@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "version": 1,
+  "distributions": [
+    {
+      "id": "prismml",
+      "name": "PrismML / Bonsai",
+      "publisher": "PrismML",
+      "homepage": "https://github.com/PrismML-Eng/llama.cpp",
+      "license": "Review runtime and dependency licenses before qualifying a package.",
+      "format_notes": [
+        "Bonsai Q1_0, PQ2_0, PTQ1_0 and Q2_0 are separate qualification claims.",
+        "Bonsai 2 also requires the matching model graph and Hadamard transforms."
+      ],
+      "source_note": "Windows Vulkan and HIP/ROCm candidate release prism-b12397-30256a2; no package has yet been reviewed and qualified for this catalog.",
+      "releases": []
+    },
+    {
+      "id": "rdna-boosts",
+      "name": "AMD RDNA Boosts",
+      "publisher": "stew675",
+      "homepage": "https://github.com/stew675/llama-cpp-rdna-boosts",
+      "license": "Review upstream source and patch licenses before qualifying a package.",
+      "format_notes": [
+        "RDNA-specific HIP/ROCm optimizations and TQ1_0/TQ2_0 paths."
+      ],
+      "source_note": "Source patches and Linux container are available; no reviewed native Windows package is available in this catalog.",
+      "releases": []
+    },
+    {
+      "id": "neutrino2-vulkan",
+      "name": "Fermion Neutrino-2 Vulkan",
+      "publisher": "danslo (unofficial port)",
+      "homepage": "https://github.com/danslo/neutrino2-vulkan",
+      "license": "MIT source; model weights have a separate license.",
+      "format_notes": [
+        "Neutrino-2 uses a custom packed graph, distinct from FV5/FV5B and standard TQ formats."
+      ],
+      "source_note": "Unofficial source patches targeting Linux. Windows and this host require independent package qualification.",
+      "releases": []
+    },
+    {
+      "id": "dory2",
+      "name": "Dory 2.0",
+      "publisher": "NVIDIA / llama.cpp contributors",
+      "homepage": "https://github.com/shan18/llama.cpp",
+      "license": "Review the fork and packaged runtime licenses; Dory model license is separate.",
+      "format_notes": [
+        "Looped model graph; loop count, recurrence cache and accelerator support require qualification."
+      ],
+      "source_note": "Dory source branch is an investigation lead. No reviewed Windows package is available in this catalog.",
+      "releases": []
+    }
+  ]
+}
