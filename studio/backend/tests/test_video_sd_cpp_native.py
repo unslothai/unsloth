@@ -758,6 +758,12 @@ def test_a_long_clip_is_decoded_in_pieces_on_a_radeon(served, monkeypatch):
     assert of(LTX25, default) == {"decode_frames": 4} and of(LTX25, (1280, 704, 25)) == {}
     assert of(LTX25, (960, 512, 49)) == {} and of(LTX25, (1920, 1088, 25)) == {"decode_frames": 2}
     assert of(LTX25, default, "mps") == of(LTX25, default, "cuda") == {}
+    for system, pieces in (
+        ("linux", {"decode_frames": 4, "decode_picture_tiles": True}),
+        ("win32", {}),
+    ):
+        monkeypatch.setattr(native, "sys", SimpleNamespace(platform = system))
+        assert of(WAN5B, (1280, 704, 25)) == pieces and of(WAN5B, (480, 288, 25)) == {}
 
 
 def test_a_lost_graphics_device_is_tried_once_more_with_a_smaller_decode(served, monkeypatch):

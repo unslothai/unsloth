@@ -698,9 +698,14 @@ class NativeClipError(RuntimeError):
 # and loses 1280x704x41; the limit is one latent frame lower. Pieces of 4 latent frames that overlap by one give the same
 # picture (LPIPS 0.001).
 _LTX_ONE_PIECE = 1280 * 704 * 32
+# Wan 2.2 5B: 480x288x25 works, 832x480x25 does not. Windows does not reset the card, and one piece keeps more detail.
+_WAN_5B_ONE_PIECE = 480 * 288 * 28
 
 
 def _decode_pieces(fam: Any, device: str, width: int, height: int, frames: int) -> dict[str, Any]:
+    if device == "vulkan" and fam.name == "wan2.2-ti2v-5b" and sys.platform == "linux":
+        one_piece = width * height * ((frames - 1) // 4 + 1) * 4 <= _WAN_5B_ONE_PIECE
+        return {} if one_piece else {"decode_frames": 4, "decode_picture_tiles": True}
     if device != "vulkan" or fam.name not in ("ltx-2", "ltx-2.5"):
         return {}
     fits = _LTX_ONE_PIECE // (width * height * 8)
