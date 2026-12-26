@@ -10,6 +10,8 @@ import {
   imeKeydownBlocksComposerSubmit,
   parkedSendSteer,
 } from "../src/features/chat/utils/composer-preferences.ts";
+import { isTemporaryDraft } from "../src/features/chat/utils/composer-draft.ts";
+import { createPastedTextFile, draftPasteOf } from "../src/features/chat/utils/pasted-text.ts";
 import { enText } from "./helpers/en-text.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -470,6 +472,9 @@ test("main cancels an audio upload only after a normal send reservation succeeds
       composerIdentity: "chat",
       draftKeyRef: { current: "draft" },
       draftScopeRef: { current: "draft:chat" },
+      draftThreadIdRef: { current: "chat" },
+      pasteDraftKeyRef: { current: "pastes" },
+      isTemporaryDraft,
       INCOGNITO_DRAFT_SCOPE: "temporary",
     };
     const send = createCallback(reservedSendCallback, deps);
@@ -488,12 +493,15 @@ test("main cancels an audio upload only after a normal send reservation succeeds
 
 test("a message whose file fails while sending comes back, above what was typed since", () => {
   const file = new File(["x"], "report.pdf");
-  const run = (openChat: string, typedSince: string, scope = "draft:chat") => {
+  type Place = { scope: string; id?: string };
+  const run = (openChat: string, typedSince: string, sentFrom: Place = { scope: "draft:chat" }, now = sentFrom, files = [file]) => {
     let failed = () => {};
-    let draft: { text: string; attachments: object[] } = { text: "Sent", attachments: [{ id: "a", file }] };
+    let draft: { text: string; attachments: object[] } = { text: "Sent", attachments: files.map((file) => ({ file })) };
     const added: File[] = [];
     const stored: unknown[][] = [];
     const nothing = () => undefined;
+    const draftScopeRef = { current: sentFrom.scope };
+    const draftThreadIdRef = { current: sentFrom.id ?? "chat" };
     createCallback(reservedSendCallback, {
       aui: {
         threads: () => ({}),
@@ -522,21 +530,37 @@ test("a message whose file fails while sending comes back, above what was typed 
       composerIdentity: "chat",
       stillOnScreen: (identity: string) => identity === openChat,
       draftKeyRef: { current: "draft" },
-      draftScopeRef: { current: scope },
+      pasteDraftKeyRef: { current: "pastes" },
+      draftScopeRef,
+      draftThreadIdRef,
       INCOGNITO_DRAFT_SCOPE: "temporary",
-      pastedTextOf: () => undefined,
+      isTemporaryDraft,
+      draftPasteOf,
+      latestPasteDraft: () => ["Pasted since"],
+      writePasteDraft: (...entry: unknown[]) => stored.push(entry),
       draftFiles: () => ({ then: (done: (kept: File[]) => void) => done([]) }),
       keepDraftFiles: (...entry: unknown[]) => stored.push(entry),
       latestDraft: () => typedSince,
       writeComposerDraft: (...entry: string[]) => stored.push(entry),
     })();
     draft = { ...draft, text: typedSince };
+    draftScopeRef.current = now.scope;
+    draftThreadIdRef.current = now.id ?? "chat";
     failed();
     return [draft.text, added, stored];
   };
   assert.deepEqual(run("chat", "More"), ["Sent\n\nMore", [file], []]);
   assert.deepEqual(run("other", "More"), ["More", [], [["draft", "Sent\n\nMore"], ["draft", [file]]]]);
-  assert.deepEqual(run("other", "More", "temporary"), ["More", [], []]);
+  const [temporary, remembered, ordinary] = [{ scope: "temporary" }, { scope: "draft", id: "temporary-1" }, { scope: "draft", id: "__new__" }];
+  const saved = [["draft", "Sent\n\nMore"], ["draft", [file]]];
+  assert.deepEqual(run("other", "More", temporary), ["More", [], []]);
+  for (const chat of [temporary, remembered]) assert.deepEqual(run("chat", "More", chat), ["Sent\n\nMore", [file], []]);
+  assert.deepEqual(run("chat", "More", remembered, temporary), ["Sent\n\nMore", [file], []], "the same chat, once it has a thread");
+  // Library, Temporary turned off or New chat: the box is the same, the chat is not.
+  assert.deepEqual(run("chat", "More", temporary, ordinary), ["More", [], []]);
+  assert.deepEqual(run("chat", "More", remembered, ordinary), ["More", [], saved], "under its own key, which is kept in memory");
+  const paste = createPastedTextFile("A long pasted log");
+  assert.deepEqual(run("chat", "More", remembered, ordinary, [file, paste])[2], [saved[0], ["pastes", ["A long pasted log", "Pasted since"]], saved[1]]);
 });
 
 test("the composer's right controls keep their element across keystrokes", () => {

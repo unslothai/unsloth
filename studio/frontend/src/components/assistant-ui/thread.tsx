@@ -5418,21 +5418,28 @@ const Composer: FC<{
       aui.threads().__internal_getAssistantRuntime?.();
     let reservationToken: symbol | null = null;
     const { text: unsentText, attachments: unsentFiles } = aui.composer().getState();
+    const inTemporaryChat = () =>
+      draftScopeRef.current === INCOGNITO_DRAFT_SCOPE || isTemporaryDraft(draftThreadIdRef.current);
     const unsentFrom = {
       composer: composerIdentity,
       draftKey: draftKeyRef.current,
+      pasteDraftKey: pasteDraftKeyRef.current,
       temporary: draftScopeRef.current === INCOGNITO_DRAFT_SCOPE,
+      temporaryChat: inTemporaryChat(),
     };
     const aboveTyped = (text: string) =>
       [unsentText, text === unsentText ? "" : text].filter((part) => part.trim()).join("\n\n");
     reservationToken = reservePreStreamRun(preStreamThreadIds, {
       failed: () => {
         justSentRef.current = null;
-        if (!stillOnScreen(unsentFrom.composer)) {
-          const { draftKey } = unsentFrom;
+        // The box of a temporary chat can be an ordinary one by now.
+        if (!stillOnScreen(unsentFrom.composer) || (unsentFrom.temporaryChat && !inTemporaryChat())) {
+          const { draftKey, pasteDraftKey } = unsentFrom;
           if (!draftKey || unsentFrom.temporary) return;
           writeComposerDraft(draftKey, aboveTyped(latestDraft(draftKey)));
-          const files = unsentFiles.flatMap(({ file }) => (file && pastedTextOf(file) === undefined ? [file] : []));
+          const pastes = unsentFiles.flatMap(({ file }) => draftPasteOf(file) ?? []);
+          if (pastes.length > 0) writePasteDraft(pasteDraftKey, [...pastes, ...latestPasteDraft(pasteDraftKey)]);
+          const files = unsentFiles.flatMap(({ file }) => (file && draftPasteOf(file) === undefined ? [file] : []));
           if (files.length > 0) void draftFiles(draftKey).then((kept) => keepDraftFiles(draftKey, [...files, ...kept]));
           return;
         }
