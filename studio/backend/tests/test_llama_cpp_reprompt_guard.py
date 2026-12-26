@@ -348,6 +348,34 @@ def test_numbered_list_is_not_an_answer_artifact():
         assert not _would_reprompt(content), content
 
 
+def test_a_trailing_intent_after_a_finished_answer_is_not_a_plan():
+    """A bare intent after a substantive answer is an aside, not pending work."""
+    from core.inference.tool_call_parser import is_short_intent_without_action
+
+    answer = (
+        "The analysis is complete and the conclusion is clear: the continuation was the "
+        "normal post-tool answer round, governed by turn_executed_real_tool resetting "
+        "max_reprompts to 1. The regex gate only fires when a round ends with a bare "
+        "intent and no tool call, which did not happen in the probe run just now. "
+    )
+    assert not is_short_intent_without_action(answer + "Let me check the transcript.")
+    assert not is_short_intent_without_action(answer + "I'll verify that next.")
+    # A bare intent alone, or after a short reply, is still a plan.
+    assert is_short_intent_without_action("I'll search for it now.")
+    assert is_short_intent_without_action("The result is ready. Let me check the transcript.")
+    # An earlier intent still pending keeps the trailing one a plan.
+    assert is_short_intent_without_action(
+        "Let me list them in order:\n\nLet me run the seventh command."
+    )
+    # An intent two paragraphs up, with finished text after it, is part of the answer.
+    assert not is_short_intent_without_action(
+        "Yes, absolutely. Then I'll run each one through the gate to see which "
+        "ones incorrectly trigger. A good spread to include: long finished "
+        "answers, short complete replies, and answers with a question back. "
+        "Paste them in as they come and I'll test them against the patched regex."
+    )
+
+
 def test_step_labelled_results_are_not_a_plan():
     from core.inference.tool_call_parser import is_short_intent_without_action
 

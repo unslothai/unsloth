@@ -1992,6 +1992,10 @@ async def _stream_with_studio_tools(
                 and not truncated
                 and nudge_enabled(policy.nudge_tool_calls)
                 and not controller.force_final_answer
+                # A result blocked until the user acts ends the turn, as in the local loops.
+                and not controller.awaiting_user
+                # ask_user ends the turn too; a failed or no-op one never sets asked_user's break.
+                and not controller.asked_user
                 and reprompts < max_reprompts
                 and (
                     not thought_nudged
