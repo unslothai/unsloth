@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-# ORPO and CPO (and KTO before TRL 1.6) read text only, but Unsloth lets them take a vision model's processor.
-
 __all__ = ["refuse_unread_pictures"]
 
 _COLUMNS = ("images", "image", "videos", "video")
@@ -10,7 +8,6 @@ _TEXTS = ("prompt", "chosen", "rejected", "completion")
 
 
 def _filled(dataset, column):
-    """Whether any row of `column` holds something. HF datasets are read as Arrow: no picture is decoded."""
     try:
         import pyarrow.compute as pc
         for batch in dataset.select_columns([column]).with_format("arrow").iter(batch_size = 100):
@@ -20,7 +17,7 @@ def _filled(dataset, column):
             if cells.null_count < len(cells):
                 return True
         return False
-    except Exception:  # a streamed dataset, or one of another library: its first row
+    except Exception:
         row = next(iter(dataset), None) or {}
         cell = row.get(column)
         return (
@@ -43,8 +40,6 @@ def _named_in_messages(dataset):
 
 
 def refuse_unread_pictures(trainer, model, *datasets):
-    """Raise if a vision model gets rows with pictures in a trainer that would not show them to it. Empty picture
-    cells, and text models beside a picture column, train as before."""
     if getattr(getattr(model, "config", None), "vision_config", None) is None:
         return
     for dataset in datasets:

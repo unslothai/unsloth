@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Preference training on pictures either shows them to the model or stops. DPO of TRL < 0.29 lost the pixels to
-`remove_unused_columns` (its default), ORPO and CPO trained on the text of picture rows alone."""
-
 import inspect
 from types import SimpleNamespace
 
@@ -50,7 +47,7 @@ def test_old_dpo_keeps_the_pixels_of_a_row():
         '                "ref_chosen_logps",\n'
         "            ]\n"
     )
-    for between in ("", '                "token_type_ids",\n'):  # TRL 0.22 / 0.23, TRL 0.24 to 0.28
+    for between in ("", '                "token_type_ids",\n'):
         source = stock.replace("{between}", between)
         got = rl.dpo_trainer_vision_signature_columns("_set_signature_columns_if_needed", source)
         for column in ("pixel_values", "pixel_attention_mask", "image_grid_thw", "image_sizes"):
@@ -73,7 +70,6 @@ def test_a_prompt_limit_inside_the_picture_is_an_error():
     row = {"prompt": "x", "chosen": "a", "rejected": "b", "images": ["picture"]}
     with pytest.raises(ValueError, match = "max_prompt_length = 8"):
         rl.dpo_trainer_vision_process_row(row, Processor(), max_prompt_length = 8)
-    # Four text tokens after the picture may still be all that is kept of a prompt without one.
     row["images"] = None
     assert rl.dpo_trainer_vision_process_row(row, Processor(), max_prompt_length = 4)[
         "prompt_input_ids"
