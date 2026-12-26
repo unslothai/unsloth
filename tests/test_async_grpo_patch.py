@@ -53,6 +53,7 @@ NAMES = (
     "_async_grpo_end_of_turn_stop",
     "_async_grpo_stop_token_ids",
     "_text_prepended_position_ids",
+    "_same_on_every_rank",
     "_packing_honored",
     "_align_vlm_text_config",
     "_hold_peft_requires_grad",
