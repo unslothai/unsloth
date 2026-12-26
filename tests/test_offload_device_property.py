@@ -153,6 +153,17 @@ def test_class_without_device_property_is_left_alone():
     assert pin(_model(_M)) is False
 
 
+def test_a_trained_embedding_reports_the_decoder_without_counting_as_offloaded():
+    # get_peft_model with embed_tokens trained leaves the original table first and on the CPU.
+    class _M(_Base):
+        pass
+
+    model = _model(_M)
+    assert pin(model, "_unsloth_embedding_on_cpu") is True
+    assert model.device.type == DECODER, model.device
+    assert not hasattr(model, "_unsloth_embedding_offloaded")
+
+
 if __name__ == "__main__":
     test_reports_decoder_device_while_offloaded()
     print("[PASS] offloaded model reports the decoder device")

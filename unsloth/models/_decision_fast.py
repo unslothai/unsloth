@@ -13,6 +13,8 @@ from typing import Optional
 import torch
 import torch.nn as nn
 
+from ._compute_device import compute_device
+
 
 __all__ = ["compiled_encoder", "pad_length"]
 
@@ -114,7 +116,7 @@ def _encoder_layers(model):
 
 
 def _on_gpu(model) -> bool:
-    return next(model.parameters()).device.type == "cuda"
+    return compute_device(model).type == "cuda"
 
 
 def _has_triton() -> bool:
@@ -130,7 +132,7 @@ def _wants_compile(model, forwards: int) -> bool:
 
 def _warm_up(model, amp_dtype) -> None:
     # Fails here, not mid-run, on a platform Inductor cannot serve; RNG and gradients are restored.
-    device = next(model.parameters()).device
+    device = compute_device(model)
     vocab = int(getattr(model.encoder.config, "vocab_size", 1000))
     params = [p for p in model.parameters() if p.requires_grad]
     grads = [p.grad for p in params]

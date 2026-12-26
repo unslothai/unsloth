@@ -34676,6 +34676,15 @@ def _extend_checkpoint_fit(state: dict, messages: list[dict]) -> Optional[list[d
     return fitted[:-1] + [last] + messages[n:]
 
 
+def _without_thoughts(messages: list[dict], thoughts: set[str]) -> list[dict]:
+    return [
+        {key: value for key, value in m.items() if key != "reasoning_content"}
+        if m.get("reasoning_content") in thoughts
+        else m
+        for m in messages
+    ]
+
+
 def _external_token_counter(
     payload,
     tools: Optional[list[dict]],
@@ -36836,6 +36845,61 @@ async def _proxy_to_external_provider(
         payload = payload.model_copy(
             update = {"compaction_threshold": _fit_length_for_trigger(payload)}
         )
+    _earlier_thoughts = set()
+    # The page and a rolling chat; another caller who asks for them gets them as asked.
+    if (
+        payload.preserve_thinking
+        and provider_type in ("vllm", "unsloth_studio", "llama_cpp")
+        and (_rolling or _ui_events)
+    ):
+        _earlier_thoughts = {
+            m["reasoning_content"] for m in chat_messages if m.get("reasoning_content")
+        }
+    _thought_window = _earlier_thoughts and min(
+        filter(None, (payload.context_window, await client.served_context_window(model))),
+        default = None,
+    )
+
+    def _drop_earlier_thoughts(messages):
+        nonlocal _request_branch
+        client.earlier_thoughts_left = True
+        _request_branch = _without_thoughts(_request_branch, _earlier_thoughts)
+        return _without_thoughts(messages, _earlier_thoughts)
+
+    def _with_earlier_thoughts_that_fit(messages, tools = _external_fit_tools):
+        """Thoughts go for the rest of the request once the prompt passes half the window (less when
+        compacting); no message leaves earlier for them."""
+        if not _earlier_thoughts:
+            return messages
+        if not client.earlier_thoughts_left:
+            size = _external_token_counter(payload, tools, _usage_anchor)(messages)
+            line = (_thought_window or 0) // 2
+            if payload.compaction_threshold:
+                from core.inference.context_window import prompt_budget
+                line = min(line, prompt_budget(*_external_fit_limits(payload, size)))
+            if size <= line:
+                return messages
+        return _drop_earlier_thoughts(messages)
+
+    chat_messages = _with_earlier_thoughts_that_fit(chat_messages)
+    if _earlier_thoughts and not client.earlier_thoughts_left:
+        from core.inference.cloud_compaction import stream_with_overflow_retry
+
+        _stream_chat = client.stream_chat_completion
+
+        def _stream_chat_or_without_thoughts(messages, **options):
+            async def drop_thoughts():
+                if client.earlier_thoughts_left:
+                    return None
+                bare = _drop_earlier_thoughts(messages)
+                return lambda: _stream_chat(messages = bare, **options)
+
+            return stream_with_overflow_retry(
+                lambda: _stream_chat(messages = messages, **options), drop_thoughts
+            )
+
+        # Every send, with or without tools or compaction: a refused prompt first loses its thoughts.
+        client.stream_chat_completion = _stream_chat_or_without_thoughts
     # No summary call; dropped turns go to the archive. "rolling" is the pre-summary cloud fit.
     _evict_only = managed is None and payload.compaction_mode in ("rolling", "checkpoint")
     _rolling_only = _evict_only and payload.compaction_mode == "rolling"
@@ -36942,12 +37006,14 @@ async def _proxy_to_external_provider(
         nonlocal _evicting_payload, _first_payload, _last_fit, _overflow_shrunk
         from core.inference import cloud_compaction
 
+        messages = _with_earlier_thoughts_that_fit(messages, tools)
         if force is None and _manual_summary_pending:
             force = "manual"
         _manual_summary_pending = False
         if force == "overflow":
             # Unfitted rounds send the live conversation; _last_fit is then a stale earlier fit.
             refused = _last_fit if _fit_active and _last_fit is not None else messages
+            refused = _with_earlier_thoughts_that_fit(refused, tools)
             refused_tokens = _external_token_counter(payload, tools)(refused)
         if _evict_only and force == "overflow":
             # Half the refused prompt first, looser only when what the fit keeps is larger; kept for
@@ -37021,6 +37087,9 @@ async def _proxy_to_external_provider(
                 f"chatcmpl-{uuid.uuid4().hex}", model, truncation
             ).rstrip("\n")
         yield fitted, fallback_max_tokens, truncation_line
+
+    async def _only_earlier_thoughts(messages, tools):
+        return _with_earlier_thoughts_that_fit(messages, tools), _external_max_tokens, None
 
     async def _external_context_fitter(
         messages,
@@ -37214,7 +37283,11 @@ async def _proxy_to_external_provider(
                     client,
                     model = model,
                     continue_final_message = _continue_final_message(payload),
-                    message_fitter = _external_fit_steps if _fit_active else None,
+                    message_fitter = _external_fit_steps
+                    if _fit_active
+                    else _only_earlier_thoughts
+                    if _earlier_thoughts
+                    else None,
                     prompt_usage = _usage_anchor,
                     overflow_refitter = _external_overflow_refit if _overflow_recovery else None,
                     tools_refused_refitter = _recall_refused_refit if _recall_only_loop else None,
