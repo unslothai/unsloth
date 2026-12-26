@@ -23,6 +23,9 @@ _CARRIERS = [
     "git clone -c core.sshCommand='{}' ssh://a/b dst",
     "git -c protocol.ext.allow=always ls-remote 'ext::{}'",
     "cd repo && /usr/bin/git fetch --upload-pack='{}'",
+    "X=1 timeout 5 git fetch --upload-pack='{}'",
+    "if ! 2> log git fetch --upload-pack='{}'; then :; fi",
+    "find . -maxdepth 1 -exec git ls-remote --upload-pack='{}' x +",
 ]
 
 
@@ -49,6 +52,8 @@ def test_a_command_inside_a_git_option_is_screened(carrier):
         "git rebase --exec 'python -m pytest \"a b\"' main",
         "git -c core.sshCommand='ssh -o ConnectTimeout=5' ls-remote origin",
         "git log; echo --upload-pack=chmod",
+        "echo git --upload-pack='chmod +x run.sh'",
+        "grep -rn git --upload-pack=chmod notes.txt",
     ],
 )
 def test_ordinary_git_is_neither_blocked_nor_asked_about(command):

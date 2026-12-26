@@ -2398,6 +2398,7 @@ def _scan_blocked_shell_words(command: str, posix: "bool | None" = None) -> set[
 # git runs these values through sh and accepts any unambiguous prefix (`--upload-pa=`).
 _GIT_EXEC_OPTIONS = ("--upload-pack", "--receive-pack", "--exec")
 _GIT_EXEC_SHORT_OPTIONS = {"clone": "-u", "rebase": "-x"}
+_GIT_RUNNERS = _COMMAND_PREFIXES | {"find", "fd"}
 _GIT_EXEC_CONFIG_RE = re.compile(
     r"(?:(?P<shell>alias\.[^=]+|credential\.(?:[^=]+\.)?helper)=!"
     r"|(?P<ssh>core\.sshcommand)="
@@ -2410,14 +2411,28 @@ _LEADING_SSH_RE = re.compile(r"\s*(?:[\w./-]*/)?ssh(?=\s|$)")
 
 def _git_exec_payloads(tokens: "list[str]") -> "list[str]":
     payloads: "list[str]" = []
-    in_git = False
-    subcommand = pending = ""
+    in_git = inert = wrapped = False
+    subcommand = pending = previous = ""
     for token in tokens:
+        before, previous = previous, token
         if _looks_like_separator(token):
-            in_git, subcommand, pending = False, "", ""
+            in_git = inert = wrapped = False
+            subcommand = pending = ""
             continue
         if not in_git:
-            in_git = _token_command_base(token) in ("git", "git.exe")
+            if (
+                inert
+                or token in _SHELL_KEYWORDS_AS_SEP
+                or _ASSIGNMENT_RE.match(token)
+                or _REDIR_PREFIX_RE.match(token)
+                or _REDIR_PREFIX_RE.fullmatch(before)
+            ):
+                continue
+            base = _token_command_base(token)
+            in_git = base in ("git", "git.exe")
+            # After any other command, git is only an argument (`echo git --exec=x`).
+            inert = not in_git and not wrapped and base not in _GIT_RUNNERS
+            wrapped = wrapped or base in _GIT_RUNNERS
             continue
         value = None
         if pending:
