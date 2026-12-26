@@ -28,7 +28,6 @@ def pipeline_seed_supported(fam: Any) -> bool:
 
 
 HOSTED_INT8_LORA_ENV = "UNSLOTH_DIFFUSION_HOSTED_INT8_LORA"
-# H3-Image checks its own.
 _HOSTED_INT8_LORA_FAMILIES = frozenset(
     {
         "flux.2-klein",
@@ -42,7 +41,7 @@ _HOSTED_INT8_LORA_FAMILIES = frozenset(
 )
 
 
-# diffusers joins Q / K / V for a LoKr made for the joined layer, which int8 weights cannot do. Kohya names fail on both.
+# diffusers joins Q / K / V for a LoKr made for the joined layer, which int8 weights cannot do.
 _FUSED_QKV_LOKR_FAMILIES = frozenset({"flux.2-klein"})
 _FUSED_QKV_LOKR = re.compile(r"(?:^|\.)(?:to_|to_added_)?qkv\.lokr_")
 _KINDS_TTL_S = 600.0
@@ -75,7 +74,6 @@ def hosted_int8_takes_lora_files(
     hf_token: Optional[str] = None,
     logger: Any = None,
 ) -> bool:
-    """Reads only headers. One file that needs the released weights, or cannot be read, decides for all."""
     if getattr(fam, "name", None) not in _FUSED_QKV_LOKR_FAMILIES:
         return True
     from .diffusion_lora import lora_file_keys, lora_sources
@@ -97,7 +95,7 @@ def hosted_int8_takes_lora_files(
                         fam.name,
                     )
                 return False
-    except Exception as exc:  # noqa: BLE001 -- the load names what is wrong with the file
+    except Exception as exc:
         if logger is not None:
             logger.info(
                 "diffusion.denoiser_prequant: LoRA header not read (%s), so the released weights are used",

@@ -93,7 +93,7 @@ def test_the_plan_follows_the_hardest_file(monkeypatch, tmp_path):
         "torn": str(tmp_path / "torn.safetensors"),
     }
     (tmp_path / "torn.safetensors").write_bytes(b"\x00" * 4)
-    plan = lambda *loras: _plan(monkeypatch, sources, loras = list(loras))  # noqa: E731
+    plan = lambda *loras: _plan(monkeypatch, sources, loras = list(loras))
     assert plan() == plan(("lora", 0.8)) == plan(("lora", 1.0), ("lokr", 0.0)) == "int8"
     assert plan(("lokr", 0.8)) is None
     assert plan(("lora", 0.8), ("lokr", 0.8)) is None
@@ -176,7 +176,7 @@ def _to_int8(pipe):
 
 def _step(pipe):
     g = torch.Generator().manual_seed(5)
-    ids = lambda n: torch.cat([torch.zeros(1, n, 3), torch.arange(n)[None, :, None]], -1)  # noqa: E731
+    ids = lambda n: torch.cat([torch.zeros(1, n, 3), torch.arange(n)[None, :, None]], -1)
     with torch.no_grad():
         return pipe.transformer(
             hidden_states = torch.randn(1, 32, 16, generator = g).bfloat16(),
@@ -196,7 +196,7 @@ def _attach(pipe, path):
 
 def _style(folder, kind):
     g = torch.Generator().manual_seed(1)
-    r = lambda *s: 0.2 * torch.randn(*s, generator = g)  # noqa: E731
+    r = lambda *s: 0.2 * torch.randn(*s, generator = g)
     if kind == "lora":
         state = {
             f"diffusion_model.{BLOCK}.lora_A.weight": r(4, DIM),
@@ -232,7 +232,6 @@ def test_an_adapter_on_the_finished_int8_file_equals_one_attached_before(tmp_pat
 
 
 def test_why_a_joined_lokr_is_kept_away_from_int8(tmp_path):
-    """Fails on the day int8 weights can be joined: then the rule can go."""
     pytest.importorskip("torchao")
     path = _style(tmp_path, "joined lokr")
     dense = _pipe()
