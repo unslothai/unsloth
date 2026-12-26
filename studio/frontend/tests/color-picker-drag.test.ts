@@ -27,10 +27,11 @@ function mountPicker() {
       return slots[at];
     },
     useEffect: () => {},
-    useLayoutEffect: (effect: () => (() => void) | void) => {
+    useLayoutEffect: (effect: () => (() => void) | void, deps: unknown[]) => {
       const at = cursor++;
-      if (slots[at]) return;
-      slots[at] = true;
+      const previous = slots[at] as unknown[] | undefined;
+      if (previous && deps.every((dep, index) => Object.is(dep, previous[index]))) return;
+      slots[at] = deps;
       cleanups.push(effect());
     },
   };
@@ -51,6 +52,7 @@ function mountPicker() {
     }),
   });
   const colors: string[] = [];
+  let value = "#ff0000";
   const find = (match: (node: StubElement) => boolean) => {
     cursor = 0;
     const walk = (node: unknown): StubElement | undefined => {
@@ -59,7 +61,7 @@ function mountPicker() {
       const el = node as StubElement;
       return match(el) ? el : walk(el.props.children);
     };
-    const found = walk(ColorPickerSwatch({ value: "#ff0000", label: "Accent", onChange: (hex: string) => colors.push(hex) }));
+    const found = walk(ColorPickerSwatch({ value, label: "Accent", onChange: (hex: string) => colors.push(hex) }));
     assert.ok(found);
     return found.props;
   };
@@ -73,6 +75,7 @@ function mountPicker() {
   const at = (clientX: number, clientY: number) => ({ clientX, clientY, buttons: 1, pointerId: 1, currentTarget: { setPointerCapture() {} } });
   return {
     colors,
+    setValue: (next: string) => (value = next),
     at,
     area,
     shown: () => find((node) => node.props.role === "slider")["aria-valuetext"],
@@ -143,6 +146,21 @@ test("leaving the page during a colour drag keeps the last colour", (t) => {
   assert.deepEqual(colors, ["#ff0000"]);
   page.dispatchEvent(new Event("pagehide"));
   assert.deepEqual(colors, ["#ff0000", "#800000"]);
+});
+
+test("a colour set elsewhere is not overwritten by a move that waits", (t) => {
+  const { wait } = stubFrames(t);
+  const { colors, area, at, setValue, release } = mountPicker();
+  area().onPointerDown(at(100, 10));
+  setValue("#e60000");
+  area().onPointerMove(at(100, 50));
+  setValue("#00ff00");
+  area();
+  wait(1000);
+  release();
+  assert.deepEqual(colors, ["#e60000"]);
+  area().onPointerMove(at(100, 0));
+  assert.deepEqual(colors, ["#e60000", "#ff0000"], "a move after the change is the newer intent");
 });
 
 test("a finger on the hue commits when it lifts, a scroll does not", (t) => {

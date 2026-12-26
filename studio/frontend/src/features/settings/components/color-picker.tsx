@@ -12,7 +12,7 @@ import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ColorPickerIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 /* ------------------------- HSV ↔ hex conversions ------------------------- */
 
@@ -94,12 +94,22 @@ export function ColorPickerSwatch({
   }, [open, value]);
 
   const paced = usePacedCommit();
+  const owner = useRef(value);
+  useLayoutEffect(() => {
+    owner.current = value;
+  }, [value]);
 
   const emit = (next: Hsv) => {
     setHsv(next);
     const hex = hsvToHex(next);
     setHexDraft(hex);
-    paced.next(() => onChange(hex));
+    const base = owner.current;
+    paced.next(() => {
+      // A colour set elsewhere since this move is the newer one.
+      if (owner.current !== base) return;
+      owner.current = hex;
+      onChange(hex);
+    });
   };
 
   const hueRange = useTouchRange((h) => emit({ ...hsv, h }));
