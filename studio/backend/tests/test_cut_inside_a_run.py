@@ -84,6 +84,18 @@ class Chat:
         )
         self.rows += 1
 
+    def say_without_tools(self, text):
+        self.streams[:] = [[loop._sse({"content": "Done."}), loop._finish("stop"), loop._done()]]
+        list(
+            self.backend.generate_chat_completion(
+                messages = [*self.history, {"role": "user", "content": text}],
+                context_overflow = "truncate_oldest",
+                max_tokens = WINDOW,
+                **({"thread_id": CHAT} if self.saved else {}),
+            )
+        )
+        return list(map(_plain, self.payloads[-1]["messages"]))
+
     def say(self, text, calls = 0, notice_at = None, stop_after = None):
         """One message; returns the prompts sent for it and the merged report the page saves."""
         self._save("user", _text(text))
@@ -176,6 +188,14 @@ def test_the_next_message_goes_on_from_the_prompt_of_the_run(chat, saved, notice
         sent, report = chat.say(text)
         assert sent[0] == [*before, ("user", text, [])]
         assert not report.get("checkpoint_started")
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_a_message_without_tools_goes_on_from_it_too(chat, saved):
+    chat = chat(saved = saved)
+    sent, _ = chat.say("Read all files.", calls = CALLS)
+    prompt = chat.say_without_tools("Thanks.")
+    assert prompt == [*sent[-1], ("assistant", "Done.", []), ("user", "Thanks.", [])]
 
 
 def test_a_stopped_run_keeps_its_results_too(chat):

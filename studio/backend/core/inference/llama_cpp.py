@@ -407,6 +407,7 @@ def _fit_context(messages, **kwargs):
                 sticky_exchanges = sticky_exchanges,
                 sticky_call = sticky_call,
                 checkpoint_source = checkpoint_source,
+                turn_record = turn_record,
                 retain_tool_receipts = retain_tool_receipts,
                 replay_only = True,
                 **kwargs,
@@ -3122,6 +3123,12 @@ def _record_key(thread_id: Optional[str], messages: list[dict]) -> tuple:
     # Not saved: known by how it opens. The call it was cut at has to be in it too.
     opening = next((_user_text(m) for m in messages if m.get("role") == "user"), "")
     return *_sticky_key(""), _message_digest({"content": opening})
+
+
+def _earlier_record(thread_id: Optional[str], messages: list[dict]):
+    """For a message without tools: it calls none, but goes on from a run that did."""
+    from core.inference.turn_record import TurnRecord
+    return TurnRecord(list, _record_key(thread_id, messages))
 
 
 def _stored_recall_prefixes(thread_id: str) -> list[str]:
@@ -67154,6 +67161,7 @@ class LlamaCppBackend:
                     sticky_is_checkpoint = _sticky_is_checkpoint,
                     sticky_manual = _sticky_manual,
                     **_recap,
+                    turn_record = _earlier_record(thread_id, openai_messages),
                     force_reset = compact_context,
                     recovering_thought = recovering_thought,
                     thread_id = thread_id,
