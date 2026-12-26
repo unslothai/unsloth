@@ -135,6 +135,7 @@ test("active runs are read before messages so a concurrent create is visible", a
       calls.push("messages");
       return Promise.resolve([...stored]);
     },
+    () => calls.push("forget"),
   );
   assert.deepEqual(calls, ["runs", "messages"]);
   assert.equal(
@@ -143,6 +144,25 @@ test("active runs are read before messages so a concurrent create is visible", a
     ),
     true,
   );
+});
+
+test("messages older than an active run are read again without joining the shared read", async () => {
+  const calls: string[] = [];
+  let messages = [{ id: "user-1" }];
+  const snapshot = await loadGenerationOverlaySnapshot(
+    "thread-1",
+    () => Promise.resolve([{ assistantMessageId: "assistant-1" }]),
+    () => {
+      calls.push("messages");
+      return Promise.resolve(messages);
+    },
+    () => {
+      calls.push("forget");
+      messages = [{ id: "user-1" }, { id: "assistant-1" }];
+    },
+  );
+  assert.deepEqual(calls, ["messages", "forget", "messages"]);
+  assert.deepEqual(snapshot.messages.map(({ id }) => id), ["user-1", "assistant-1"]);
 });
 
 test("terminal recovery reads cache writes from either provider's usage shape", () => {

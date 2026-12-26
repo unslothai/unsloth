@@ -17,12 +17,13 @@ type Module = {
   ) => Promise<Row | null>;
   updateChatThread: (threadId: string, patch: object, options?: { expectedTitle?: string; preserveTitleModifiedAt?: boolean }) => Promise<Row>;
   saveChatMessage: (message: { id: string; threadId: string }) => Promise<unknown>;
+  listChatMessages: (threadId: string, options?: { share?: boolean }) => Promise<{ id: string; metadata?: object }[]>;
 };
 
 type Pending = {
   url: string;
   init?: RequestInit;
-  resolve: (status: number, body: unknown) => void;
+  resolve: (status: number, body: unknown, download?: Promise<void>) => void;
   reject: (error: unknown) => void;
 };
 
@@ -45,13 +46,17 @@ function harness() {
             const entry: Pending = {
               url,
               init,
-              resolve: (status, body) =>
+              resolve: (status, body, download = Promise.resolve()) =>
                 resolve({
                   status,
                   ok: status >= 200 && status < 300,
                   headers: { get: () => null },
                   async json() {
                     return body;
+                  },
+                  async text() {
+                    await download;
+                    return JSON.stringify(body);
                   },
                 }),
               reject,
@@ -275,4 +280,72 @@ test("title regeneration sends the recency option while an ordinary rename omits
     request.resolve(200, { ...row, title: "New title" });
     assert.equal((await write).title, "New title");
   }
+});
+
+const historyReads = (pending: Pending[]) =>
+  pending.filter((p) => p.url.endsWith("/api/chat/threads/t1/messages") && !p.init?.method);
+
+const share = { share: true };
+
+test("concurrent history reads of one thread make one request, each caller getting its own records", async () => {
+  const { module, pending } = harness();
+  const load = module.listChatMessages("t1", share);
+  const recovery = module.listChatMessages("t1", share);
+  assert.equal(historyReads(pending).length, 1);
+  historyReads(pending)[0].resolve(200, { messages: [{ id: "m1" }] });
+  const [a, b] = await Promise.all([load, recovery]);
+  assert.deepEqual(a, [{ id: "m1" }]);
+  // The history load overlays run metadata in place; the other reader must not see it.
+  a[0].metadata = { generationRunId: "r1" };
+  assert.deepEqual(b, [{ id: "m1" }]);
+});
+
+test("a history read joins one whose body is still downloading", async () => {
+  const { module, pending } = harness();
+  const recovery = module.listChatMessages("t1", share);
+  let finish = () => {};
+  const download = new Promise<void>((resolve) => { finish = resolve; });
+  historyReads(pending)[0].resolve(200, { messages: [{ id: "m1" }] }, download);
+  await tick();
+  const load = module.listChatMessages("t1", share);
+  assert.equal(historyReads(pending).length, 1);
+  finish();
+  assert.deepEqual(await Promise.all([recovery, load]), [[{ id: "m1" }], [{ id: "m1" }]]);
+});
+
+test("a history read that did not ask to share always makes its own request", async () => {
+  const { module, pending } = harness();
+  const open = module.listChatMessages("t1", share);
+  const beforeSave = module.listChatMessages("t1");
+  assert.equal(historyReads(pending).length, 2);
+  historyReads(pending)[0].resolve(200, { messages: [{ id: "m1" }] });
+  historyReads(pending)[1].resolve(200, { messages: [{ id: "m1" }, { id: "m2" }] });
+  assert.equal((await open).length, 1);
+  assert.equal((await beforeSave).length, 2);
+});
+
+test("a missing thread is empty and a failed read rejects, for every reader sharing it", async () => {
+  const { module, pending } = harness();
+  const missing = [module.listChatMessages("t1", share), module.listChatMessages("t1", share)];
+  historyReads(pending)[0].resolve(404, { detail: "Not found" });
+  assert.deepEqual(await Promise.all(missing), [[], []]);
+  const failed = [module.listChatMessages("t1", share), module.listChatMessages("t1", share)];
+  assert.equal(historyReads(pending).length, 2);
+  historyReads(pending)[1].resolve(500, { detail: "boom" });
+  for (const read of failed) await assert.rejects(read);
+});
+
+test("a history read after a write or in a new session does not join the older one", async () => {
+  const { module, pending, auth } = harness();
+  void module.listChatMessages("t1", share);
+  const save = module.saveChatMessage({ id: "m2", threadId: "t1" });
+  pending.find((p) => p.init?.method)!.resolve(200, { id: "m2", threadId: "t1" });
+  await save;
+  void module.listChatMessages("t1", share);
+  assert.equal(historyReads(pending).length, 2);
+  auth.epoch++;
+  void module.listChatMessages("t1", share);
+  assert.equal(historyReads(pending).length, 3);
+  for (const r of historyReads(pending)) r.resolve(200, { messages: [] });
+  await tick();
 });

@@ -3,8 +3,10 @@
 
 import {
   forgetThreadReads,
+  inFlightMessageReads,
   inFlightThreadReads,
   type InFlightThreadRead,
+  type JsonBody,
 } from "./thread-read-cache.ts";
 import { skillLoadCardEvent } from "./skill-load-event";
 import { authFetch, getAuthSessionEpoch } from "@/features/auth";
@@ -400,7 +402,7 @@ export class LoadModelError extends Error {
 /** `paddedLabel` opts a caller into `assertCompletedPaddedBody`; only the two padded routes may,
  *  since a truncated body means unfinished there but is legitimate elsewhere. */
 async function parseJsonOrThrow<T>(
-  response: Response,
+  response: JsonBody,
   paddedLabel?: string,
 ): Promise<T> {
   const body = await response.json().catch(() => null);
@@ -1782,12 +1784,39 @@ export function confirmedChatMessageIds(threadId: string): Set<string> {
   return new Set(confirmedMessageIdsByThread.get(threadId));
 }
 
+/** Reads the body as text once, so each caller parses its own records: callers mutate them. */
+async function readMessagesBody(threadId: string): Promise<JsonBody> {
+  const response = await authFetch(`/api/chat/threads/${encodeURIComponent(threadId)}/messages`);
+  const text = await response.text();
+  return { ok: response.ok, status: response.status, json: async () => JSON.parse(text) };
+}
+
+function shareMessagesRead(threadId: string): Promise<JsonBody> {
+  const authEpoch = getAuthSessionEpoch();
+  const shared = inFlightMessageReads.get(threadId);
+  if (
+    shared
+    && shared.authEpoch === authEpoch
+    && performance.now() - shared.startedAt <= READ_JOIN_MS
+  ) {
+    return shared.promise;
+  }
+  const started = { startedAt: performance.now(), authEpoch, promise: readMessagesBody(threadId) };
+  const forget = () => {
+    if (inFlightMessageReads.get(threadId) === started) inFlightMessageReads.delete(threadId);
+  };
+  started.promise.then(forget, forget);
+  inFlightMessageReads.set(threadId, started);
+  return started.promise;
+}
+
 export async function listChatMessages(
   threadId: string,
+  options: { share?: boolean } = {},
 ): Promise<MessageRecord[]> {
-  const response = await authFetch(
-    `/api/chat/threads/${encodeURIComponent(threadId)}/messages`,
-  );
+  const response = options.share
+    ? await shareMessagesRead(threadId)
+    : await authFetch(`/api/chat/threads/${encodeURIComponent(threadId)}/messages`);
   if (response.status === 404) return [];
   const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
   confirmChatMessages(threadId, data.messages);
