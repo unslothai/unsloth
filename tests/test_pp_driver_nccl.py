@@ -11,7 +11,7 @@ import pytest
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from pp_gloo_train import MOE, checkpoint, same_training, train, two_cards  # noqa: E402
+from pp_gloo_train import MOE, checkpoint, close, same_training, train, two_cards  # noqa: E402
 
 needs_two_gpus = pytest.mark.skipif(
     two_cards() is None,
@@ -117,3 +117,33 @@ def test_pp2_more_trainers_match_one_gpu(trainer, tmp_path):
     [one] = train(str(tmp_path), "one", path, gpus = "0", **kw)
     two = train(str(tmp_path), "two", path, "pp=2", 2, gpus = two_cards(), **kw)
     same_training(two, one, limit = CUT_DRIFT if trainer == "rloo" else 3e-2, loss = 5e-3)
+
+
+@needs_two_gpus
+@pytest.mark.parametrize("trainer", ["sft", "dpo"])
+@pytest.mark.parametrize("layout", ["pp=2", "pp=2,tp=2"], ids = ["pp2", "pp2_tp2"])
+def test_full_finetuning_matches_one_gpu_and_saves_one_model(layout, trainer, tmp_path):
+    pytest.importorskip("trl")
+    from safetensors.torch import load_file
+
+    path = str(tmp_path / "model")
+    checkpoint("qwen3", path, hidden_size = 128, intermediate_size = 128, head_dim = 32)
+    args = dict(learning_rate = 1e-3)
+    if trainer == "dpo":
+        args["precompute_ref_log_probs"] = True  # no second copy of the model for the reference
+    kw = dict(trainer = trainer, args = args, rows = 40, gc = "default", full = True, save = True)
+    [one] = train(str(tmp_path), "one", path, gpus = "0", **kw)
+    ranks = 4 if "tp" in layout else 2
+    gpus = ",".join(map(str, range(min(torch.cuda.device_count(), ranks))))
+    many = train(str(tmp_path), "many", path, layout, ranks, gpus = gpus, **kw)
+    assert all("PipelineParallel(stage" in res["stage"] for res in many)
+    same_training(many, one, limit = 3e-2, loss = 5e-3)
+    before, *saved = [
+        load_file(str(tmp_path / f"{name}" / "model.safetensors"))
+        for name in ("model", "many_saved", "one_saved")
+    ]
+    moved = sum(float((saved[1][k].float() - before[k].float()).square().sum()) for k in before)
+    apart = sum(float((saved[0][k].float() - saved[1][k].float()).square().sum()) for k in before)
+    print("SAVED", layout, trainer, "apart", apart**0.5, "of", moved**0.5)
+    assert moved > 0 and apart**0.5 <= 0.1 * moved**0.5
+    close(*saved, 1e-2, "saved model")
