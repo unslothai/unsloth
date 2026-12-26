@@ -96,7 +96,6 @@ _IMAGE_PROBE = (
 )
 
 
-# Templates that agree on everything above may still drop the reasoning of an ordinary reply (Gemma 4 E2B, Nemotron 3).
 _REASONING_PROBE = (
     [_USER, {"role": "assistant", "reasoning_content": "Three groups of four.", "content": "12."}],
     False,
@@ -223,7 +222,7 @@ def _matching_families(trl_module, tokenizer, template, kind):
             found.append((name, known))
         if kind == "conversation" and len(found) > 1:
             reasoning = _image_signature(tokenizer, template, _REASONING_PROBE)
-            # Older TRL may know no family with the same reasoning: keep the match it had.
+            # Older TRL may know no family with the same reasoning: keep the matches it had.
             found = [
                 item
                 for item in found
