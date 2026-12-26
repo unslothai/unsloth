@@ -110,9 +110,8 @@ export function hasCreatedFiles(toolName: unknown, result: unknown): boolean {
   return Array.isArray(files) && files.length > 0;
 }
 
-function namesOneFile(a: string, b: string): boolean {
-  const withoutNumber = (name: string) => name.replace(/ \(\d+\)(?=(?:\.[^./]*)?$)/, "");
-  return a === b || withoutNumber(a) === b || a === withoutNumber(b);
+function withoutMoveNumber(name: string): string {
+  return name.replace(/ \((?:[2-9]|[1-9]\d{1,2})\)(?=(?:\.[^./]*)?$)/, "");
 }
 
 export function withRowAfterMove<T extends RanIn & { text: string; files: SandboxFile[] }>(
@@ -127,13 +126,20 @@ export function withRowAfterMove<T extends RanIn & { text: string; files: Sandbo
   const folderOf = ({ sessionId, folder = unmarkedFolder?.(sessionId) }: RanIn) => folderSession({ sessionId, folder });
   const here = folderOf(result);
   let last = here;
+  const original = withoutMoveNumber(name);
+  let sawOriginal = false;
   const parts = messages.flatMap(({ content }) => (Array.isArray(content) ? content : []));
   for (const part of parts as ({ toolName?: unknown; result?: unknown } | null)[]) {
     if (!part || !hasCreatedFiles(part.toolName, part.result)) continue;
     const row = part.result as T;
     const at = folderOf(row);
-    if (row.files.some((file) => (at === here ? file.name === name : namesOneFile(file.name, name)))) {
-      last = at;
+    for (const file of row.files) {
+      if (file.name === original) sawOriginal = true;
+      if (file.name === name) last = at;
+      else if (at !== here) {
+        const source = withoutMoveNumber(file.name);
+        if (file.name === original || source === name || (sawOriginal && source === original)) last = at;
+      }
     }
   }
   return last === here ? result : { ...result, files: [{ name, size: null }] };

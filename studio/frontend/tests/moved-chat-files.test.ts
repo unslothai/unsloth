@@ -123,6 +123,11 @@ test("an edit offers its file when the last row for it opens another folder", ()
   assert.deepEqual(edit(["plan.md", chat], [["plan.md", chat], ["plan.md", p1]]), offered("plan.md"));
   assert.deepEqual(edit(["a/plan (2).md", p1], [["a/plan.md", chat]]), offered("a/plan (2).md"));
   assert.deepEqual(edit(["plan (2).md", p1], [["plan (2).md", chat], ["plan.md", p1]]), offered("plan (2).md"));
+  assert.deepEqual(edit(["plan (2).md", p1], [
+    ["plan.md", chat], ["plan (2).md", p1], ["plan (3).md", p2],
+  ]), offered("plan (2).md"));
+  assert.deepEqual(edit(["plan (2).md", p1], [["plan (3).md", p2]]), nothing);
+  assert.deepEqual(edit(["plan (2).md", p1], [["plan.md", chat], ["plan (3).md", p2], ["plan (2).md", p1]]), nothing);
 
   assert.deepEqual(edit(["plan.md", chat], [["plan.md", chat]]), nothing);
   assert.deepEqual(edit(["plan.md", p1], [["plan.md", chat], ["plan.md", p1]]), nothing);
