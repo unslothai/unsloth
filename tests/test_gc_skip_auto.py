@@ -1753,8 +1753,15 @@ def test_counts_apply_only_to_checkpointable_layers():
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "the auto planner sizes CUDA memory")
 @pytest.mark.parametrize("mode", ["fullgraph", "dynamic"])
-def test_auto_planner_stays_out_of_compiled_regions(mode):
+def test_auto_planner_stays_out_of_compiled_regions(mode, monkeypatch):
     from torch._dynamo.utils import counters
+    from transformers.models.qwen3.modeling_qwen3 import Qwen3Attention
+
+    # Transformers >= 5.25 wraps this forward with `kernels`, whose side effect inside the checkpointed layer
+    # torch.compile refuses for a whole model, also without Unsloth.
+    forward = Qwen3Attention.forward
+    if forward.__globals__["__name__"].startswith("kernels."):
+        monkeypatch.setattr(Qwen3Attention, "forward", forward.__wrapped__)
 
     class Wrapped(torch.nn.Module):
         def __init__(self, base):
