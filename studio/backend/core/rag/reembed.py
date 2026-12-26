@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from core.training.account_jobs import account_is_retired, account_key
 from utils.account_context import account_thread
-import collections
+import bisect
+import json
 import logging
 import os
 import re
@@ -66,34 +67,82 @@ class _Job:
 
 
 # Chunks, not num_chunks, which archived conversation turns leave at 0.
-_STALE_SQL = (
-    "SELECT id, scope, embedding_model FROM documents d WHERE status='completed' "
+_COMPLETED_DOCUMENT = (
+    "d.status='completed' "
     "AND EXISTS (SELECT 1 FROM chunks c WHERE c.document_id=d.id) AND NOT EXISTS "
-    "(SELECT 1 FROM linked_folder_retired_scopes r WHERE r.scope=d.scope) "
-    "AND (d.linked_folder_id IS NULL OR EXISTS "
+    "(SELECT 1 FROM linked_folder_retired_scopes r WHERE r.scope=d.scope)"
+)
+_INSTALLED = (
+    "(d.linked_folder_id IS NULL OR EXISTS "
     "(SELECT 1 FROM linked_folder_files ff WHERE ff.document_id=d.id))"
 )
-# Full scans cost a row per document: at most one this often, else only the next document is re-read.
+_DOCUMENT_SELECT = (
+    "SELECT id, scope, embedding_model, created_at, rowid, "
+    f"(d.status='completed' AND {_INSTALLED}) AS ready FROM documents d WHERE "
+)
+_DOCUMENT_ORDER = (
+    " ORDER BY d.scope LIKE 'convarchive#_%' ESCAPE '#', d.created_at DESC, d.rowid DESC"
+)
+_REFRESH_DOCUMENT = f"(d.status IN ('pending','running') OR ({_COMPLETED_DOCUMENT}))"
+# Between refreshes, only the next queued document is re-read.
 _RESCAN_SECONDS = 1.0
 
 
-def _stale_documents(conn, identity: str) -> list[dict]:
-    """Completed documents with chunks whose vectors another embedder wrote, newest first."""
+def _collect_stale_documents(
+    rows, identity: str, pending_upload_ids: set[str] | None
+) -> list[dict]:
+    if pending_upload_ids is not None:
+        pending_upload_ids.clear()
+    stale = []
+    for row in rows:
+        # Folder sync installs the file mapping in a separate transaction after ingestion.
+        if row["ready"]:
+            if not config.embedding_identity_matches(row["embedding_model"], identity):
+                stale.append(dict(row))
+        elif pending_upload_ids is not None:
+            pending_upload_ids.add(row["id"])
+    return stale
+
+
+def _stale_documents(
+    conn,
+    identity: str,
+    pending_upload_ids: set[str] | None = None,
+) -> list[dict]:
+    """List stale documents and optionally capture unfinished uploads in the same scan."""
+    predicate = _COMPLETED_DOCUMENT if pending_upload_ids is None else _REFRESH_DOCUMENT
+    rows = conn.execute(_DOCUMENT_SELECT + predicate + _DOCUMENT_ORDER).fetchall()
+    return _collect_stale_documents(rows, identity, pending_upload_ids)
+
+
+def _new_stale_documents(
+    conn, identity: str, after_rowid: int, through_rowid: int, pending_upload_ids: set[str]
+) -> list[dict]:
+    """Find newly inserted or completed documents and keep tracking unfinished uploads."""
+    if after_rowid == through_rowid and not pending_upload_ids:
+        return []
+    candidates = "d.rowid>? AND d.rowid<=?"
+    params = (after_rowid, through_rowid)
+    if pending_upload_ids:
+        candidates += " OR d.id IN (SELECT value FROM json_each(?))"
+        params += (json.dumps(list(pending_upload_ids)),)
     rows = conn.execute(
-        _STALE_SQL + " ORDER BY d.scope LIKE 'convarchive#_%' ESCAPE '#', d.created_at DESC, "
-        "d.rowid DESC"
+        _DOCUMENT_SELECT + f"({candidates}) AND {_REFRESH_DOCUMENT}" + _DOCUMENT_ORDER,
+        params,
     ).fetchall()
-    return [
-        dict(r)
-        for r in rows
-        if not config.embedding_identity_matches(r["embedding_model"], identity)
-    ]
+    return _collect_stale_documents(rows, identity, pending_upload_ids)
 
 
 def _stale_document(conn, document_id: str, identity: str) -> dict | None:
     """The one document as _stale_documents would list it, or None once it is not stale."""
-    row = conn.execute(_STALE_SQL + " AND d.id=?", (document_id,)).fetchone()
-    if row is None or config.embedding_identity_matches(row["embedding_model"], identity):
+    row = conn.execute(
+        _DOCUMENT_SELECT + _COMPLETED_DOCUMENT + " AND d.id=?", (document_id,)
+    ).fetchone()
+    if (
+        row is None
+        or not row["ready"]
+        or config.embedding_identity_matches(row["embedding_model"], identity)
+    ):
         return None
     return dict(row)
 
@@ -207,8 +256,26 @@ def _run(job: _Job) -> None:
         failed_before = (d["id"], identity) in failed
         return not failed_before and (d["id"], d["embedding_model"], identity) not in refused
 
-    queue: collections.deque = collections.deque()
-    scanned_for, scanned_at = None, 0.0
+    documents: list[tuple[str, int, str]] = []
+    archives: list[tuple[str, int, str]] = []
+    queued_ids: set[str] = set()
+
+    def enqueue(rows: list[dict]) -> None:
+        # Pop newest first, uploads before archives, as in _DOCUMENT_ORDER. Only a
+        # late completion or a backdated insert needs to move past newer entries.
+        for d in reversed(rows):
+            queue = (
+                archives if d["scope"].startswith(store.CONVERSATION_ARCHIVE_PREFIX) else documents
+            )
+            entry = (d["created_at"], d["rowid"], d["id"])
+            if not queue or entry > queue[-1]:
+                queue.append(entry)
+            else:
+                bisect.insort(queue, entry)
+            queued_ids.add(d["id"])
+
+    pending_upload_ids: set[str] = set()
+    scanned_for, scanned_at, last_rowid, last_top_id = None, 0.0, 0, None
     vec_rowids: dict[str, dict[str, list[int]]] = {}
     try:
         while True:
@@ -220,26 +287,70 @@ def _run(job: _Job) -> None:
                 raise _Stopped
             conn = rag_db.get_connection()
             try:
+                refresh = time.monotonic() - scanned_at >= _RESCAN_SECONDS
+                if refresh:
+                    # Read the next document, watermark and arrivals in one SQLite snapshot.
+                    conn.execute("BEGIN")
                 doc = None
-                if identity == scanned_for and time.monotonic() - scanned_at < _RESCAN_SECONDS:
-                    while queue and doc is None:
-                        doc = _stale_document(conn, queue[0], identity)
-                        if doc is None or not pending(doc, identity):
-                            doc = None
-                            queue.popleft()
-                if doc is None:
-                    # Also once the snapshot runs out: documents that went stale meanwhile follow.
-                    stale = [d for d in _stale_documents(conn, identity) if pending(d, identity)]
-                    queue = collections.deque(d["id"] for d in stale)
+                if identity == scanned_for:
+                    while documents or archives:
+                        queue = documents or archives
+                        _, _, document_id = queue[-1]
+                        doc = _stale_document(conn, document_id, identity)
+                        if doc is not None and pending(doc, identity):
+                            break
+                        doc = None
+                        queue.pop()
+                        queued_ids.remove(document_id)
+
+                if doc is None or refresh:
+                    if not conn.in_transaction:
+                        conn.execute("BEGIN")
+                    top = conn.execute(
+                        "SELECT rowid, id FROM documents ORDER BY rowid DESC LIMIT 1"
+                    ).fetchone()
+                    through_rowid, top_id = (top["rowid"], top["id"]) if top else (0, None)
+                    # If the previous high row was deleted, SQLite can reuse its rowid
+                    # and advance beyond it. A range query would miss its replacement.
+                    if (
+                        doc is not None
+                        and last_top_id != top_id
+                        and conn.execute(
+                            "SELECT 1 FROM documents WHERE rowid=? AND id=?",
+                            (last_rowid, last_top_id),
+                        ).fetchone()
+                        is None
+                    ):
+                        doc = None
+
+                    if doc is None:
+                        # Rebuild on model change, rowid reuse or queue exhaustion.
+                        rows = _stale_documents(conn, identity, pending_upload_ids)
+                        documents.clear()
+                        archives.clear()
+                        queued_ids.clear()
+                    else:
+                        rows = _new_stale_documents(
+                            conn, identity, last_rowid, through_rowid, pending_upload_ids
+                        )
+                    added = [d for d in rows if pending(d, identity) and d["id"] not in queued_ids]
+                    # Check the entire new batch and the waiting document, even when
+                    # a newly eligible upload takes its place at the front.
+                    stale = added if doc is None else [doc, *added]
+                    enqueue(added)
+                    if added:
+                        _, _, next_id = (documents or archives)[-1]
+                        if next_id == added[0]["id"]:
+                            doc = added[0]
+                    last_rowid, last_top_id = through_rowid, top_id
                     scanned_for, scanned_at = identity, time.monotonic()
-                    doc = stale[0] if stale else None
                 else:
                     stale = [doc]
             finally:
                 conn.close()
             if job.identity is not None and not _upgraded_from_llama(stale, job.identity):
                 raise _Stopped
-            job.remaining = len(queue)
+            job.remaining = len(queued_ids)
             if doc is None:
                 job.status = "completed"
                 return
