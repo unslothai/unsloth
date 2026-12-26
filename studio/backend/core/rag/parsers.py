@@ -12,6 +12,7 @@ import functools
 import io
 import logging
 import os
+import posixpath
 import re
 import secrets
 import struct
@@ -22,7 +23,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from html.parser import HTMLParser
 
-from . import config
+from . import config, pdf_worker
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +38,39 @@ def mupdf_serialized(fn):
             return fn(*args, **kwargs)
 
     return locked
+
+
+def mupdf_isolated(failed = None, seconds: float | None = None):
+    def isolate(fn):
+        serialized = mupdf_serialized(fn)
+
+        @functools.wraps(fn)
+        def isolated(*args, **kwargs):
+            if pdf_worker.here():
+                return serialized(*args, **kwargs)
+            try:
+                return pdf_worker.call(isolated, args, kwargs, seconds)
+            except pdf_worker.PdfStopped as exc:
+                if failed is None:
+                    raise
+                logger.warning("%s: %s", fn.__name__, exc)
+                return failed(*args)
+
+        return isolated
+
+    return isolate
+
+
+def _without_stopped_pages(read, failed):
+    skip: frozenset[int] = frozenset()
+    while True:
+        try:
+            return read(skip)
+        except pdf_worker.PdfStopped as exc:
+            logger.warning("left out: %s", exc)
+            if exc.page is None or exc.page in skip or len(skip) == 3:
+                return failed
+            skip |= {exc.page}
 
 
 @dataclass(frozen = True)
@@ -854,8 +888,26 @@ def _text_on_drawings_kept():
         pymupdf_rag.is_significant = is_significant
 
 
+# Finding tables takes seconds per 10,000 drawings; maps and CAD plans have more and are read without tables.
+_MAX_PAGE_DRAWINGS = 100_000
+
+
+def _too_many_drawings(doc, number: int) -> bool:
+    try:
+        drawings = sum("path" in entry[0] for entry in doc[number].get_bboxlog())
+    except Exception:  # noqa: BLE001 - an unreadable page is reported by its reader
+        return False
+    if drawings > _MAX_PAGE_DRAWINGS:
+        logger.warning("Page %d has %d drawings: read without tables", number + 1, drawings)
+    return drawings > _MAX_PAGE_DRAWINGS
+
+
 @_text_on_drawings_kept()
-def _pdf_markdown(doc, pages: range | None = None) -> list[str] | None:
+def _pdf_markdown(
+    doc,
+    pages: range | None = None,
+    plain: frozenset[int] = frozenset(),
+) -> list[str] | None:
     """Per-page Markdown via pymupdf4llm (index i is page i+1); None when unavailable or misaligned,
     so the caller falls back to plain PyMuPDF text."""
     try:
@@ -864,7 +916,12 @@ def _pdf_markdown(doc, pages: range | None = None) -> list[str] | None:
         return None
     try:
         kwargs = {"page_chunks": True, "show_progress": False, "ignore_images": True}
-        indices = list(range(doc.page_count) if pages is None else pages)
+        wanted = list(range(doc.page_count) if pages is None else pages)
+        indices = [i for i in wanted if i + 1 not in plain and not _too_many_drawings(doc, i)]
+        if len(indices) < len(wanted):
+            pages = indices
+        if not indices:
+            return [""] * len(wanted)
         scans = {i for i in indices if _image_covers_a_corner(doc, i)}
         if _table_guard_enabled(pymupdf4llm):
             calls = [(indices, True)]
@@ -898,10 +955,10 @@ def _pdf_markdown(doc, pages: range | None = None) -> list[str] | None:
     except Exception:  # noqa: BLE001 - never let Markdown extraction break ingestion
         logger.warning("pymupdf4llm extraction failed; using plain text", exc_info = True)
         return None
-    expected_pages = doc.page_count if pages is None else len(pages)
-    if not isinstance(chunks, list) or len(chunks) != expected_pages:
+    if not isinstance(chunks, list) or len(chunks) != len(indices):
         return None
-    return [str(c.get("text") or "") for c in chunks]
+    texts = {i: str(c.get("text") or "") for i, c in zip(indices, chunks)}
+    return [texts.get(i, "") for i in wanted]
 
 
 def _pdf_form_field_lines(page) -> list[str]:
@@ -1059,13 +1116,31 @@ def _lines_beside_tables_kept():
         pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines = parameters, get_raw_lines
 
 
-@mupdf_serialized
-@_lines_beside_tables_kept()
 def _pdf(
     source: str | bytes,
     want_images: bool,
     max_pages: int | None = None,
     first_page: int = 0,
+) -> tuple[list[Page], list[ParsedImage], int]:
+    plain: frozenset[int] = frozenset()
+    while True:
+        try:
+            return _read_pdf(source, want_images, max_pages, first_page, plain)
+        except pdf_worker.PdfStopped as exc:
+            if plain is None or exc.page in plain:
+                raise
+            logger.warning("read again as plain text: %s", exc)
+            plain = None if exc.page is None or len(plain) == 3 else plain | {exc.page}
+
+
+@mupdf_isolated()
+@_lines_beside_tables_kept()
+def _read_pdf(
+    source: str | bytes,
+    want_images: bool,
+    max_pages: int | None,
+    first_page: int,
+    plain: frozenset[int] | None,
 ) -> tuple[list[Page], list[ParsedImage], int]:
     import fitz
 
@@ -1083,8 +1158,10 @@ def _pdf(
         form_fields = (
             {n: _pdf_form_field_lines(doc[n]) for n in page_numbers} if doc.is_form_pdf else {}
         )
-        if not config.PDF_MARKDOWN:
+        if not config.PDF_MARKDOWN or plain is None:
             md = None
+        elif plain:
+            md = _pdf_markdown(doc, page_numbers, plain)
         elif max_pages is None and not first_page:
             md = _pdf_markdown(doc)
         else:
@@ -1158,7 +1235,7 @@ def parse_pdf_bytes(
     return pages, total_pages
 
 
-@mupdf_serialized
+@mupdf_isolated()
 def mupdf_document_text(path: str) -> str:
     """Paragraph text of a reflowable e-book only MuPDF reads (.mobi, .fb2)."""
     import pymupdf
@@ -1225,7 +1302,6 @@ def _figure_boxes(
     return keep
 
 
-@mupdf_serialized
 def pages_with_figures(
     path: str,
     *,
@@ -1236,6 +1312,16 @@ def pages_with_figures(
 ) -> list[int]:
     """1-based pages with a figure region, for tiling; exclude_pages, already OCR'd whole, are skipped."""
     exclude = exclude_pages or set()
+    return _without_stopped_pages(
+        lambda skip: _find_figure_pages(path, max_pages, min_area_frac, min_side, exclude | skip),
+        [],
+    )
+
+
+@mupdf_isolated()
+def _find_figure_pages(
+    path: str, max_pages: int, min_area_frac: float, min_side: float, exclude: set[int]
+) -> list[int]:
     try:
         import pymupdf
     except Exception:
@@ -1249,7 +1335,10 @@ def pages_with_figures(
         for i, page in enumerate(doc):
             if (i + 1) in exclude:
                 continue
-            if _figure_boxes(page, min_area_frac = min_area_frac, min_side = min_side):
+            # A map or a plan is one figure.
+            if _too_many_drawings(doc, i) or _figure_boxes(
+                page, min_area_frac = min_area_frac, min_side = min_side
+            ):
                 pages.append(i + 1)
                 if len(pages) >= max_pages:
                     break
@@ -1266,7 +1355,6 @@ def fitting_dpi(rect, dpi: int) -> int:
     return max(1, int(dpi * (config.IMAGE_MAX_PIXELS / pixels) ** 0.5))
 
 
-@mupdf_serialized
 def render_pdf_figure_tiles(
     path: str,
     page_numbers,
@@ -1283,6 +1371,32 @@ def render_pdf_figure_tiles(
     wanted = [int(n) for n in page_numbers]
     if not wanted:
         return []
+    return _without_stopped_pages(
+        lambda skip: _render_figure_tiles(
+            path,
+            [n for n in wanted if n not in skip],
+            dpi,
+            rows,
+            cols,
+            overlap,
+            fullpage,
+            max_tiles,
+        ),
+        [],
+    )
+
+
+@mupdf_isolated()
+def _render_figure_tiles(
+    path: str,
+    wanted: list[int],
+    dpi: int,
+    rows: int,
+    cols: int,
+    overlap: float,
+    fullpage: bool,
+    max_tiles: int,
+) -> list[ParsedImage]:
     rows, cols = max(1, int(rows)), max(1, int(cols))
     try:
         import pymupdf
@@ -1336,7 +1450,9 @@ def render_pdf_figure_tiles(
         doc.close()
 
 
-@mupdf_serialized
+_RENDER_BATCH = 20
+
+
 def render_pdf_pages(
     path: str,
     page_numbers,
@@ -1344,9 +1460,17 @@ def render_pdf_pages(
     dpi: int = 150,
 ) -> dict[int, bytes]:
     """Renders whole 1-based pages to PNG for scanned-page OCR; failures skip the page, never raise."""
-    wanted = {int(n) for n in page_numbers}
-    if not wanted:
-        return {}
+    wanted = sorted({int(n) for n in page_numbers})
+    out: dict[int, bytes] = {}
+    # In parts: the pictures of a long scan together would reach the reader's memory limit.
+    for start in range(0, len(wanted), _RENDER_BATCH):
+        part = set(wanted[start : start + _RENDER_BATCH])
+        out |= _without_stopped_pages(lambda skip: _render_pages(path, part - skip, dpi), {})
+    return out
+
+
+@mupdf_isolated()
+def _render_pages(path: str, wanted: set[int], dpi: int) -> dict[int, bytes]:
     try:
         import pymupdf
     except Exception:
@@ -1371,13 +1495,14 @@ def render_pdf_pages(
 
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-_MC_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
+_W14 = "{http://schemas.microsoft.com/office/word/2010/wordml}"
+_MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 _M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 _DOCX_MATH = frozenset((_M + "oMathPara", _M + "oMath"))
 # Runs not shown as body text; text boxes are read as blocks of their own.
 _DOCX_BOX = _W + "txbxContent"
 _DOCX_SKIP_RUNS_UNDER = frozenset(
-    (_W + "del", _W + "moveFrom", _W + "rt", _W + "txbxContent", _MC_FALLBACK)
+    (_W + "del", _W + "moveFrom", _W + "rt", _W + "txbxContent", _MC + "Fallback")
 )
 _DOCX_SKIP_RUNS_OR_MATH = _DOCX_SKIP_RUNS_UNDER | _DOCX_MATH
 _DOCX_MATH_ROWS = {
@@ -1386,7 +1511,7 @@ _DOCX_MATH_ROWS = {
     "m": ("mr", " \\\\ "),
     "mr": ("e", " & "),
 }
-# Symbol-font characters from 0x20, as mammoth (the + attachment reader) maps them.
+# Symbol-font characters from 0x20, as mammoth maps them.
 _DOCX_SYMBOL_FONTS = {
     "symbol": (
         " !∀#∃%&∍()*+,−./0123456789:;<=>?"
@@ -1436,12 +1561,15 @@ _DOCX_SYMBOL_FONTS = {
 }
 
 
+def _docx_on(flag, ns = _W) -> bool:
+    return flag is not None and flag.get(ns + "val", "true") not in ("0", "false", "off")
+
+
 def _docx_placeholder(element) -> bool:
     # An unfilled content control holds Word's prompt ("Click or tap here to enter text."), not a value.
     if element.tag != _W + "sdt":
         return False
-    flag = element.find(_W + "sdtPr/" + _W + "showingPlcHdr")
-    return flag is not None and flag.get(_W + "val", "true") not in ("0", "false", "off")
+    return _docx_on(element.find(_W + "sdtPr/" + _W + "showingPlcHdr"))
 
 
 def _docx_inside(element, stop, tags) -> bool:
@@ -1466,6 +1594,60 @@ def _docx_outside(element, wanted, tags):
             yield node
         if node.tag not in tags and not _docx_placeholder(node):
             stack.append(iter(node))
+
+
+def _docx_keep_written_prompts(body) -> None:
+    for props in list(body.iter(_W + "sdtPr")):
+        flag = props.find(_W + "showingPlcHdr")
+        part = props.find(f"{_W}placeholder/{_W}docPart")
+        # Word's own prompts all come from building blocks with this name.
+        stock = part is not None and part.get(_W + "val", "").startswith("DefaultPlaceholder")
+        if flag is not None and not stock:
+            props.remove(flag)
+
+
+def _docx_write_checkboxes(body) -> None:
+    """A checkbox control's state, in place of the glyph and symbol font its author chose to show it with."""
+    from docx.oxml import OxmlElement
+    for box in list(body.iter(_W14 + "checkbox")):
+        props = box.getparent()
+        run = next(props.getparent().iterfind(f"{_W}sdtContent//{_W}r"), None)
+        if run is None:
+            continue
+        shown = _docx_run_text(run).strip()
+        # The control names its two glyphs; "X" can be one. Any other letters are a label.
+        glyphs = {(state.get(_W14 + "val") or "").upper() for state in box}
+        own = len(shown) == 1 and f"{ord(shown):04X}" in glyphs
+        if not own and any(map(str.isalnum, shown)):
+            continue
+        for child in [child for child in run if child.tag != _W + "rPr"]:
+            run.remove(child)
+        text = OxmlElement("w:t")
+        text.text = "☒" if _docx_on(box.find(_W14 + "checked"), _W14) else "☐"
+        run.append(text)
+        prompt = props.find(_W + "showingPlcHdr")
+        if prompt is not None:
+            props.remove(prompt)
+
+
+def _docx_join_deleted_marks(body) -> None:
+    """A paragraph whose mark is tracked as deleted runs on into the next one, under that one's number."""
+    run_on: dict = {}
+    for p in list(body.iter(_W + "p")):
+        content = run_on.pop(p, [])
+        props = p.find(_W + "pPr")
+        if props is not None and props.find(f"{_W}rPr/{_W}del") is not None:
+            blocks = p.itersiblings(_W + "p", _W + "tbl", _W + "sdt", _W + "customXml")
+            following = next(blocks, None)
+            if following is not None and following.tag == _W + "p":
+                # The same list all along: a long chain moves each run once.
+                content.extend(child for child in p if child is not props)
+                run_on[following] = content
+                p.getparent().remove(p)
+                continue
+        if content:
+            at = 0 if props is None else p.index(props) + 1
+            p[at:at] = content
 
 
 def _docx_unwrap_table_controls(body) -> None:
@@ -1581,8 +1763,7 @@ def _docx_checkbox(field) -> str:
     flag = box.find(_W + "checked")
     if flag is None:
         flag = box.find(_W + "default")
-    ticked = flag is not None and flag.get(_W + "val", "true") not in ("0", "false", "off")
-    return "☒" if ticked else "☐"
+    return "☒" if _docx_on(flag) else "☐"
 
 
 def _docx_symbol(sym) -> str:
@@ -1606,8 +1787,10 @@ def _docx_run_text(run) -> str:
     if parts is None:
         from lxml import etree
         parts = _docx_xpath.run_parts = etree.XPath(
-            "w:br | w:cr | w:noBreakHyphen | w:ptab | w:t | w:tab | w:fldChar | w:sym | w:rPr/w:vanish",
-            namespaces = {"w": _W[1:-1]},
+            "w:br | w:cr | w:noBreakHyphen | w:ptab | w:t | w:tab | w:fldChar | w:sym | w:rPr/w:vanish"
+            # An emoji: Word keeps its text only in the copy for older versions.
+            " | mc:AlternateContent/mc:Fallback/w:t",
+            namespaces = {"w": _W[1:-1], "mc": _MC[1:-1]},
         )
     text = []
     for part in parts(run):
@@ -1618,6 +1801,9 @@ def _docx_run_text(run) -> str:
             text.append(_docx_checkbox(part))
         elif part.tag == _W + "sym":
             text.append(_docx_symbol(part))
+        elif part.tag == _W + "br":
+            # str() drops page and column breaks, joining the words around them.
+            text.append("\n")
         else:
             text.append(str(part))
     return "".join(text)
@@ -1688,22 +1874,25 @@ def _docx_int(value) -> int:
         return 0
 
 
+def _docx_related(document, reltype):
+    from docx.oxml import parse_xml
+
+    part = next(
+        (
+            r.target_part
+            for r in document.part.rels.values()
+            if r.reltype == reltype and not r.is_external
+        ),
+        None,
+    )
+    if part is None:
+        return None
+    return part.element if hasattr(part, "element") else parse_xml(part.blob)
+
+
 def _docx_number_lists(document) -> None:
     from docx.opc.constants import RELATIONSHIP_TYPE as RT
-    from docx.oxml import OxmlElement, parse_xml
-
-    def related(reltype):
-        part = next(
-            (
-                r.target_part
-                for r in document.part.rels.values()
-                if r.reltype == reltype and not r.is_external
-            ),
-            None,
-        )
-        if part is None:
-            return None
-        return part.element if hasattr(part, "element") else parse_xml(part.blob)
+    from docx.oxml import OxmlElement
 
     def val(node, name):
         child = None if node is None else node.find(_W + name)
@@ -1715,10 +1904,10 @@ def _docx_number_lists(document) -> None:
             by_level.setdefault(node.get(_W + "ilvl"), node)
         return by_level
 
-    numbering = related(RT.NUMBERING)
+    numbering = _docx_related(document, RT.NUMBERING)
     if numbering is None:
         return
-    styles = related(RT.STYLES)
+    styles = _docx_related(document, RT.STYLES)
     style_by_id = {
         style.get(_W + "styleId"): style
         for style in (() if styles is None else styles.iterchildren(_W + "style"))
@@ -1915,20 +2104,15 @@ def _docx_row_grid_elements(tr):
 
 
 def _docx_clamp_grid(tbl) -> None:
-    """Clamp declared grid widths in place, so a few bytes of XML cannot expand into a giant row."""
+    """Clamp grid widths in place: a few bytes of XML must not become a giant row; python-docx will not stop it."""
     # Rows of nested tables are clamped when their own table is read.
     for tr in tbl.tr_lst:
         budget = _DOCX_GRID_MAX
         for el in _docx_row_grid_elements(tr):
-            try:
-                value = int(el.get(_W + "val"))
-            except (TypeError, ValueError):
-                continue
             floor = 1 if el.tag == _W + "gridSpan" else 0
-            clamped = min(value, max(budget, floor))
-            if clamped != value:
-                el.set(_W + "val", str(clamped))
-            budget = max(0, budget - max(clamped, 0))
+            clamped = max(floor, min(_docx_int(el.get(_W + "val")), budget))
+            el.set(_W + "val", str(clamped))
+            budget = max(0, budget - clamped)
 
 
 def _docx_vertical_merge(tc) -> str | None:
@@ -1980,33 +2164,50 @@ def _docx_table_rows(table, budget) -> list[str]:
     return rows
 
 
+def _docx_flat_text(element, document, budget) -> str:
+    from docx.table import Table
+
+    texts: list[str] = []
+    for block in _docx_blocks(element, document):
+        if isinstance(block, Table):
+            texts.extend(_docx_table_rows(block, budget))
+        else:
+            texts.append(" ".join(_docx_paragraph_text(block).split()))
+    return " ".join(t for t in texts if t)
+
+
 _WORD_EXTS = frozenset((".docx", ".docm", ".dotx", ".dotm"))
 _WORD_MAIN_TYPES = (
     "application/vnd.ms-word.document.macroEnabled.main+xml",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml",
     "application/vnd.ms-word.template.macroEnabledTemplate.main+xml",
 )
+_WORD_LINKS = ("styles", "numbering", "footnotes", "endnotes")
+# Of the root element: a document's text may quote the namespace.
+_STRICT_WORD_ROOT = re.compile(rb"[^<]*(?:<[?!][^>]*>\s*)*<[^>]*http://purl\.oclc\.org/ooxml/")
+_STRICT_WORD_NS = re.compile(
+    rb"""(=\s*["'])http://purl\.oclc\.org/ooxml/(wordprocessingml|officeDocument)/(main|math|relationships)\b"""
+)
 
 
-def _readable_word_copy(path: str) -> io.BytesIO:
-    """The parts the reader follows, repacked for python-docx: by itself it unpacks every part, pictures too,
-    and to any size."""
+def _readable_word_copy(path: str, comments: bool = False) -> io.BytesIO:
+    """Repack followed parts: python-docx unpacks every part, pictures too, and refuses ISO Strict or broken links."""
     from xml.sax.saxutils import quoteattr
 
-    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+    from docx.opc.oxml import parse_xml, serialize_part_xml
 
     from .office_formats import _Archive
 
+    office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
     copy = io.BytesIO()
     part = ""
+    followed = []
     with _Archive(path) as source, zipfile.ZipFile(copy, "w") as target:
-        target.writestr("[Content_Types].xml", source.markup("[Content_Types].xml"))
-        for kinds in (
-            (RT.OFFICE_DOCUMENT,),
-            (RT.STYLES, RT.NUMBERING, RT.FOOTNOTES, RT.ENDNOTES),
-        ):
+        types = parse_xml(source.markup("[Content_Types].xml"))
+        for kinds in (("officeDocument",), (*_WORD_LINKS, "comments") if comments else _WORD_LINKS):
             links = {}
             for link_id, kind, name in source.relationships(part):
+                kind = kind.rpartition("/")[2]
                 if kind in kinds and source.has(name):
                     links.setdefault(kind, (link_id, name))
             folder, _, base = part.rpartition("/")
@@ -2014,21 +2215,34 @@ def _readable_word_copy(path: str) -> io.BytesIO:
                 f"{folder}/_rels/{base}.rels".lstrip("/"),
                 '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
                 + "".join(
-                    f"<Relationship Id={quoteattr(link_id)} Type={quoteattr(kind)} Target={quoteattr('/' + name)}/>"
+                    f"<Relationship Id={quoteattr(link_id)} Type={quoteattr(office + kind)} Target={quoteattr('/' + name)}/>"
                     for kind, (link_id, name) in links.items()
                 )
                 + "</Relationships>",
             )
             for name in dict.fromkeys(name for _, name in links.values()):
-                target.writestr(name, source.markup(name))
+                data = source.markup(name)
+                if _STRICT_WORD_ROOT.match(data):
+                    data = _STRICT_WORD_NS.sub(
+                        rb"\1http://schemas.openxmlformats.org/\2/2006/\3", data
+                    )
+                target.writestr(name, data)
+                followed.append(name)
                 part = name
             if not links:
                 break
+        for extension in {posixpath.splitext(name)[1][1:] for name in followed} - {""}:
+            default = types.makeelement(
+                types.tag.replace("}Types", "}Default"),
+                {"Extension": extension, "ContentType": "application/xml"},
+            )
+            types.insert(0, default)  # first, so the file's own default wins
+        target.writestr("[Content_Types].xml", serialize_part_xml(types))
     copy.seek(0)
     return copy
 
 
-def _open_word(path: str):
+def _open_word(path: str, comments: bool = False):
     # docx.Document() rejects the macro and template main parts.
     import docx  # noqa: F401  (registers the part types)
     from docx.opc.constants import CONTENT_TYPE as CT
@@ -2038,7 +2252,7 @@ def _open_word(path: str):
 
     for content_type in _WORD_MAIN_TYPES:
         PartFactory.part_type_for.setdefault(content_type, DocumentPart)
-    part = Package.open(_readable_word_copy(path)).main_document_part
+    part = Package.open(_readable_word_copy(path, comments)).main_document_part
     if part.content_type not in (CT.WML_DOCUMENT_MAIN, *_WORD_MAIN_TYPES):
         raise ValueError(
             f"file '{os.path.basename(path)}' is not a Word file, content type is '{part.content_type}'"
@@ -2046,7 +2260,7 @@ def _open_word(path: str):
     return part.document
 
 
-def _docx(path: str) -> list[Page]:
+def _docx(path: str, written_prompts: bool = False) -> list[Page]:
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
@@ -2055,7 +2269,11 @@ def _docx(path: str) -> list[Page]:
     document = _open_word(path)
     budget = _Budget()
     lines: list[str] = []
+    if written_prompts:
+        _docx_keep_written_prompts(document.element.body)
+    _docx_write_checkboxes(document.element.body)
     _docx_unwrap_table_controls(document.element.body)
+    _docx_join_deleted_marks(document.element.body)
     try:
         _docx_number_lists(document)
     except Exception as exc:
@@ -2070,6 +2288,55 @@ def _docx(path: str) -> list[Page]:
         elif isinstance(block, Table):
             lines.extend(_docx_table_rows(block, budget))
     return [_page(label_notes("\n".join(lines)), None)]
+
+
+_MAX_COMMENTED_CHARS = 200
+
+
+def word_comments(path: str) -> list[Page]:
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+
+    from .office_formats import _Budget
+
+    try:
+        document = _open_word(path, comments = True)
+        comments = _docx_related(document, RT.COMMENTS)
+    except Exception as exc:
+        logger.warning("Could not read the comments in %s: %s", os.path.basename(path), exc)
+        return []
+    if comments is None:
+        return []
+    budget = _Budget()
+    body = document.element.body
+    _docx_keep_written_prompts(body)
+    hidden = _DOCX_SKIP_RUNS_UNDER - {_W + "txbxContent"}
+    start, end = _W + "commentRangeStart", _W + "commentRangeEnd"
+    quotes: dict[str, str] = {}
+    active: set[str] = set()
+    for node in body.iter(start, end, _W + "p", _W + "r", _M + "t"):
+        if node.tag == start:
+            active.add(node.get(_W + "id"))
+        elif node.tag == end:
+            active.discard(node.get(_W + "id"))
+        elif active and not _docx_inside(node, body, hidden):
+            text = " " if node.tag == _W + "p" else _docx_math_text(node)
+            for comment_id in tuple(active) if text else ():
+                quotes[comment_id] = quotes.get(comment_id, "") + text
+                if len(quotes[comment_id]) > _MAX_COMMENTED_CHARS:
+                    active.discard(comment_id)
+    lines = []
+    for comment in comments.iterchildren(_W + "comment"):
+        text = _docx_flat_text(comment, document, budget)
+        if not text:
+            continue
+        author = (comment.get(_W + "author") or "").strip()
+        quote = " ".join(quotes.get(comment.get(_W + "id"), "").split())
+        if len(quote) > _MAX_COMMENTED_CHARS:
+            quote = f"{quote[:_MAX_COMMENTED_CHARS]}…"
+        by = f" by {author}" if author else ""
+        on = f' on "{quote}"' if quote else ""
+        lines.append(f"[Comment{by}{on}: {text}]")
+    return [_page("\n".join(["Comments", *lines]), None)] if lines else []
 
 
 def _roman(n: int) -> str:
@@ -2110,35 +2377,21 @@ def _list_number(n: int, fmt: str | None) -> str:
 def _docx_mark_notes(document, budget):
     """Sentinels after body note references; the returned function labels the surviving ones (1, 2 / i, ii) and appends the notes."""
     from docx.opc.constants import RELATIONSHIP_TYPE as RT
-    from docx.oxml import OxmlElement, parse_xml
-    from docx.table import Table
+    from docx.oxml import OxmlElement
 
     kinds = []
     for kind, reltype, label in (
         ("footnote", RT.FOOTNOTES, str),
         ("endnote", RT.ENDNOTES, _roman),
     ):
-        part = next(
-            (
-                r.target_part
-                for r in document.part.rels.values()
-                if r.reltype == reltype and not r.is_external
-            ),
-            None,
-        )
-        if part is None:
+        notes = _docx_related(document, reltype)
+        if notes is None:
             continue
         bodies: dict[str, str] = {}
-        for note in parse_xml(part.blob).iterchildren(_W + kind):
+        for note in notes.iterchildren(_W + kind):
             if note.get(_W + "type", "normal") != "normal":
                 continue
-            texts = []
-            for block in _docx_blocks(note, document):
-                if isinstance(block, Table):
-                    texts.extend(_docx_table_rows(block, budget))
-                else:
-                    texts.append(" ".join(_docx_paragraph_text(block).split()))
-            bodies[note.get(_W + "id")] = " ".join(t for t in texts if t)
+            bodies[note.get(_W + "id")] = _docx_flat_text(note, document, budget)
         if bodies:
             kinds.append((kind, label, bodies))
     if not kinds:
@@ -2450,6 +2703,13 @@ def parse(path: str, *, want_images: bool = False):
         return (pages, []) if want_images else pages
 
     raise ValueError(f"unsupported file type: {ext}")
+
+
+def parse_for_chat(path: str) -> list[Page]:
+    """parse(), plus a Word file's comments and author-written prompts, which only chat should see."""
+    if os.path.splitext(path)[1].lower() not in _WORD_EXTS:
+        return parse(path)
+    return _docx(path, written_prompts = True) + word_comments(path)
 
 
 _OFFICE_TEMPLATE_EXTS = {".dot": ".doc", ".pot": ".ppt"}

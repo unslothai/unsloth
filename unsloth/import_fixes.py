@@ -2187,6 +2187,116 @@ def _reasoning_under_template_names(conversations, fields):
     return result if changed else conversations
 
 
+def _without_null_tool_fields(conversations):
+    """Drops None tool_calls / tool_call_id that datasets fills in: Llama 3 and gpt-oss test only key presence."""
+
+    def clean(message):
+        nulls = isinstance(message, dict) and [
+            key for key in ("tool_calls", "tool_call_id") if key in message and message[key] is None
+        ]
+        return {k: v for k, v in message.items() if k not in nulls} if nulls else message
+
+    return [
+        [clean(message) for message in conversation]
+        if isinstance(conversation, (list, tuple))
+        else conversation
+        for conversation in conversations
+    ]
+
+
+def _one_call_per_turn(conversations):
+    result = []
+    for conversation in conversations:
+        if not isinstance(conversation, (list, tuple)):
+            result.append(conversation)
+            continue
+        turns, i = [], 0
+        while i < len(conversation):
+            message = conversation[i]
+            i += 1
+            calls = message.get("tool_calls") if isinstance(message, dict) else None
+            if not isinstance(calls, list) or len(calls) < 2:
+                turns.append(message)
+                continue
+            answers = []
+            while i < len(conversation) and conversation[i].get("role") == "tool":
+                answers.append(conversation[i])
+                i += 1
+            by_id = {answer.get("tool_call_id"): answer for answer in answers}
+            ids = [call.get("id") for call in calls]
+            paired = len(answers) == len(calls)
+            if paired and set(ids) == set(by_id) and len(by_id) == len(calls):
+                answers = [by_id[id] for id in ids]
+            for j, call in enumerate(calls):
+                before = message if j == 0 else {"role": message.get("role"), "content": ""}
+                turns.append({**before, "tool_calls": [call]})
+                if paired:
+                    turns.append(answers[j])
+            if not paired:
+                turns.extend(answers)
+        result.append(turns)
+    return result
+
+
+@functools.lru_cache(maxsize = 64)
+def _template_needs_one_call_per_turn(chat_template, render):
+    """gpt-oss renders only the first of several calls, Llama 3 refuses them."""
+    calls, answers = [], []
+    for i in "12":
+        function = {"name": f"unslothname{i}", "arguments": {"key": f"unslothvalue{i}"}}
+        calls.append({"id": f"call0000{i}", "type": "function", "function": function})
+        answers.append(
+            {"role": "tool", "tool_call_id": f"call0000{i}", "content": f"unslothresult{i}"}
+        )
+    markers = [f"unsloth{kind}{i}" for kind in ("name", "value", "result") for i in "12"]
+
+    def shows_all(split, encode):
+        turn = {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    **call,
+                    "function": {
+                        **call["function"],
+                        "arguments": encode(call["function"]["arguments"]),
+                    },
+                }
+                for call in calls
+            ],
+        }
+        conversations = [[{"role": "user", "content": "a"}, turn, *answers]]
+        try:
+            text = render(
+                _one_call_per_turn(conversations) if split else conversations,
+                chat_template = chat_template,
+                bos_token = "",
+                eos_token = "",
+                pad_token = "",
+                unk_token = "",
+            )
+        except Exception:
+            return False
+        text = (text[0] if isinstance(text, tuple) else text)[0]
+        return all(marker in text for marker in markers)
+
+    forms = (dict, json.dumps)
+    return not any(shows_all(False, form) for form in forms) and any(
+        shows_all(True, form) for form in forms
+    )
+
+
+def _has_several_calls(conversations):
+    return any(
+        isinstance(message, dict)
+        and isinstance(message.get("tool_calls"), list)
+        and len(message["tool_calls"]) > 1
+        for conversation in conversations
+        if isinstance(conversation, (list, tuple))
+        for message in conversation
+    )
+
+
 def _wrapped_tool(tool):
     """A flat {"name", "parameters"} definition inside {"type": "function", "function": ...}, which
     chat templates read. None when it is no function definition."""
@@ -2201,8 +2311,13 @@ def _wrapped_tool(tool):
 
 
 def _decode_tool_schemas(tools):
-    """Decodes a dataset's tools that are each their own JSON string. A list with
-    anything unreadable is returned as is, for the error transformers raises."""
+    """Decodes JSON-string tools; anything unreadable is returned as is so transformers raises its own error."""
+    if isinstance(tools, str):
+        try:
+            decoded = [_wrapped_tool(tool) for tool in json.loads(tools)]
+        except (TypeError, ValueError, RecursionError):
+            return tools
+        return tools if None in decoded else decoded
     if not isinstance(tools, (list, tuple)) or not any(isinstance(tool, str) for tool in tools):
         return tools
     decoded = []
@@ -2238,6 +2353,18 @@ def fix_gemma4_string_tool_arguments():
             kwargs["tools"] = tools
         chat_template = kwargs.get("chat_template", args[3] if len(args) > 3 else None)
         conversations = args[0] if args else kwargs.get("conversations")
+        if isinstance(conversations, (list, tuple)):
+            conversations = _without_null_tool_fields(conversations)
+            if (
+                isinstance(chat_template, str)
+                and _has_several_calls(conversations)
+                and _template_needs_one_call_per_turn(chat_template, original)
+            ):
+                conversations = _one_call_per_turn(conversations)
+            if args:
+                args = (conversations,) + args[1:]
+            else:
+                kwargs["conversations"] = conversations
         if isinstance(tools, list) and conversations is not None:
             tools = [
                 chat_template_utils.get_json_schema(tool)
@@ -4590,6 +4717,121 @@ def fix_transformers_fp8_unscaled_checkpoint_linears():
 
     _process_model_before_weight_loading._unsloth_unscaled_linears = True
     quantizer_cls._process_model_before_weight_loading = _process_model_before_weight_loading
+
+
+def _is_transformers_5():
+    """By version: importing transformers.core_model_loading also works on 4.x, where a stub for peft stands in."""
+    import transformers
+    return TrueVersion(transformers.__version__).major >= 5
+
+
+def _checkpoint_key_renamer(model, state_dict):
+    """How transformers renames this model's checkpoint keys while loading."""
+    prefix = getattr(model, "base_model_prefix", None)
+    if not _is_transformers_5():
+        mapping = getattr(model, "_checkpoint_conversion_mapping", None) or {}
+
+        def rename(key):
+            for pattern, replacement in mapping.items():
+                key, count = re.subn(pattern, replacement, key)
+                if count:
+                    break
+            for name in (key, f"{prefix}.{key}", key.removeprefix(f"{prefix}.")):
+                if name in state_dict:
+                    return name
+            return key
+
+        return rename
+    from copy import deepcopy
+    from transformers import core_model_loading as loading
+    from transformers.conversion_mapping import get_model_conversion_mapping
+
+    # A copy: renaming marks a transform as used, and the used ones are what saving reverses.
+    conversions = deepcopy(list(get_model_conversion_mapping(model) or []))
+    renamings = [c for c in conversions if isinstance(c, loading.WeightRenaming)]
+    converters = [c for c in conversions if isinstance(c, loading.WeightConverter)]
+    return lambda key: loading.rename_source_key(key, renamings, converters, prefix, state_dict)[0]
+
+
+def _bnb_dense_linear_names(model, tensor_names):
+    """The nn.Linear layers a bitsandbytes checkpoint stores unquantized, by this model's names."""
+    import torch.nn as nn
+
+    names = set(tensor_names)
+    packed = {
+        name[: name.index(marker)]
+        for name in names
+        for marker in (".weight.quant_state.bitsandbytes__", ".SCB")
+        if marker in name
+    }
+    dense = [
+        name for name in names if name.endswith(".weight") and name[: -len(".weight")] not in packed
+    ]
+    if not packed or not dense:
+        return []
+    state_dict = model.state_dict()
+    rename = _checkpoint_key_renamer(model, state_dict)
+    linears = {name for name, module in model.named_modules() if isinstance(module, nn.Linear)}
+
+    def module_of(key):
+        renamed = rename(key)
+        return (renamed if renamed in state_dict else key)[: -len(".weight")]
+
+    kept = {module_of(key) for key in dense} & linears
+    # Two checkpoint keys can land on one module (tied or merged weights); a packed one decides.
+    kept -= {module_of(name + ".weight") for name in packed}
+    return sorted(kept)
+
+
+def fix_transformers_bnb_dense_checkpoint_linears():
+    """Keep Linear layers a bitsandbytes checkpoint stores unquantized out of Linear4bit / Linear8bitLt.
+
+    llm_int8_skip_modules can use names from before a transformers rename (`language_model.model.layers.0.mlp` is now
+    `model.language_model.layers.0.mlp`) and miss them. Transformers 5 then loads a Linear4bit without quant_state, which
+    cannot be merged into 4-bit; 4.x leaves the weight on the meta device and the load fails."""
+    try:
+        from transformers.quantizers import quantizer_bnb_4bit, quantizer_bnb_8bit
+    except Exception:
+        return
+    # 5.x matches skip entries as regexes, 4.x compares plain names.
+    as_pattern = (lambda name: re.escape(name) + "$") if _is_transformers_5() else str
+
+    def keep_dense(quantizer_cls):
+        method = getattr(quantizer_cls, "_process_model_before_weight_loading", None)
+        # On the class: other patches wrap this method again and drop what is stored on the function.
+        if (
+            method is None
+            or not hasattr(quantizer_cls, "get_modules_to_not_convert")
+            or "_unsloth_dense_linears" in vars(quantizer_cls)
+        ):
+            return
+
+        @functools.wraps(method)
+        def _process_model_before_weight_loading(self, model, *args, **kwargs):
+            added = []
+            if getattr(self, "pre_quantized", False):
+                try:
+                    tensors = _fp8_checkpoint_tensor_dtypes(
+                        kwargs.get("checkpoint_files"), getattr(model, "config", None)
+                    )
+                    added = [as_pattern(name) for name in _bnb_dense_linear_names(model, tensors)]
+                except Exception:
+                    added = []
+            if not added:
+                return method(self, model, *args, **kwargs)
+            find = self.get_modules_to_not_convert
+            # Not in the config: it is saved with the model, and its list fits the keys saving writes.
+            self.get_modules_to_not_convert = lambda *a, **k: [*find(*a, **k), *added]
+            try:
+                return method(self, model, *args, **kwargs)
+            finally:
+                vars(self).pop("get_modules_to_not_convert", None)
+
+        quantizer_cls._unsloth_dense_linears = True
+        quantizer_cls._process_model_before_weight_loading = _process_model_before_weight_loading
+
+    keep_dense(getattr(quantizer_bnb_4bit, "Bnb4BitHfQuantizer", None))
+    keep_dense(getattr(quantizer_bnb_8bit, "Bnb8BitHfQuantizer", None))
 
 
 _QUANTIZED_COMPANION_SUFFIXES = (
@@ -14553,6 +14795,75 @@ def fix_peft_torchao_missing_tensor_subclass():
         except Exception:
             pass
     return patched
+
+
+def torchao_install_hint(upgrade = False):
+    """The command that installs torchao. PyTorch's own index has no current torchao for Windows, so there it must
+    come from PyPI."""
+    command = "pip install --upgrade torchao" if upgrade else "pip install torchao"
+    hint = f"`{command}` (with uv: `uv {command}`), then restart Python."
+    if sys.platform == "win32":
+        hint += (
+            " On Windows torchao must come from PyPI: leave out `--torch-backend` and `--index-url`, since "
+            "PyTorch's own index has no current torchao for Windows."
+        )
+    return hint
+
+
+def require_torchao(feature):
+    """Raise an ImportError that names the install command unless a real torchao imports. A stand-in (Windows
+    ROCm without torchao) answers every import, so it counts as missing."""
+    error = None
+    missing = f"which is not installed. Install it with {torchao_install_hint()}"
+    try:
+        import torchao
+    except Exception as exc:
+        error = exc
+        try:
+            version = importlib_version("torchao")
+        except Exception:
+            version = None
+        if version is None:
+            problem = missing
+        elif TORCHAO_DISABLED_FOR_OLD_TORCH:
+            problem = (
+                f"but torchao {version} does not support this torch. The message printed while importing "
+                "unsloth names the versions that work together."
+            )
+        else:
+            problem = (
+                f"but torchao {version} does not import here ({type(exc).__name__}: {exc}). "
+                f"Reinstall it with {torchao_install_hint(upgrade = True)}"
+            )
+    else:
+        if not (
+            hasattr(torchao, "_unsloth_stub")
+            or isinstance(getattr(torchao, "quantize_", None), type)
+        ):
+            return
+        problem = missing
+    raise ImportError(f"Unsloth: {feature} needs torchao, {problem}", name = "torchao") from error
+
+
+def fix_transformers_torchao_checkpoint_message():
+    """transformers imports torchao while it reads a torchao checkpoint's config, so without torchao every loader
+    stopped at a bare "No module named 'torchao'". True when patched."""
+    try:
+        from transformers import TorchAoConfig
+        original = TorchAoConfig.from_dict.__func__
+    except Exception:
+        return False
+    if getattr(original, "__unsloth_patched__", False):
+        return False
+
+    @functools.wraps(original)
+    def from_dict(cls, *args, **kwargs):
+        require_torchao("loading a checkpoint that was saved with torchao")
+        return original(cls, *args, **kwargs)
+
+    from_dict.__unsloth_patched__ = True
+    TorchAoConfig.from_dict = classmethod(from_dict)
+    return True
 
 
 def fix_transformers_torchao_buffer_init():

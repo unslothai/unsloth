@@ -523,6 +523,9 @@ def prepare_s3_dataset_download(
     )
     try:
         os.makedirs(target_dir, exist_ok = True)
+        if owns_temp_dir:
+            from core.export.reap import _register_staging
+            _register_staging(target_dir)
 
         local_files: list[str] = []
         audio_local_by_key: dict[str, str] = {}

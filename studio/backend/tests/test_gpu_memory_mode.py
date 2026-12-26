@@ -423,16 +423,14 @@ def test_zero_offload_mask_honors_device_pin_spellings():
     # llama-server aborts on a device pin it cannot see, in any of its spellings.
     load_src = _load_model_source()
     assert "self._zero_offload_keeps_gpu_visible(cmd, env)" in load_src
-    block = inspect.getsource(LlamaCppBackend._cmd_has_gpu_device_pin)
-    for flag in (
-        '"--device"',
-        '"-dev"',
-        '"--spec-draft-device"',
-        '"-devd"',
-        '"--device-draft"',
-    ):
-        assert flag in block
-    assert '"LLAMA_ARG_DEVICE"' in block
+    pins = LlamaCppBackend._cmd_has_gpu_device_pin
+    for flag in ("--device", "-dev", "--spec-draft-device", "-devd", "--device-draft"):
+        assert pins(["llama-server", flag, "CUDA0"], {}) is True
+        assert pins(["llama-server", flag, "none"], {}) is False
+        assert pins(["llama-server", flag, "CUDA0", flag, "cpu"], {}) is False
+    assert pins(["llama-server"], {"LLAMA_ARG_DEVICE": "CUDA0"}) is True
+    assert pins(["llama-server", "--device", "none"], {"LLAMA_ARG_DEVICE": "CUDA0"}) is False
+    assert pins(["llama-server"], {}) is False
 
 
 def test_resolve_cpu_moe_flag():
@@ -1266,6 +1264,16 @@ def test_diffusion_launch_splits_a_gguf_one_gpu_cannot_hold(monkeypatch, tmp_pat
     assert not backend.matches_gpu_ids([0])
     backend._record_matching_gpu_request([1, 0])
     assert backend.requested_gpu_ids == [0, 1]
+
+
+def test_diffusion_launch_drops_a_hipblaslt_folder_set_for_torch(monkeypatch, tmp_path):
+    monkeypatch.setenv("HIPBLASLT_TENSILE_LIBPATH", "/torch/hipblaslt/library")
+    monkeypatch.setenv("ROCBLAS_USE_HIPBLASLT", "1")
+    _cmd, env, _backend = _launch_diffusion(
+        monkeypatch, tmp_path, gguf_gib = 16.8, gpus = _TWO_3090, gpu_ids = None
+    )
+    assert "HIPBLASLT_TENSILE_LIBPATH" not in env
+    assert env["ROCBLAS_USE_HIPBLASLT"] == "1"
 
 
 def test_diffusion_launch_auto_split_records_no_pin(monkeypatch, tmp_path):

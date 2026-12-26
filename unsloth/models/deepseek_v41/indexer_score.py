@@ -589,17 +589,22 @@ def _select_rows(
     fused,
     ranges,
     topk_fn = _sorted_topk,
+    first_row = 0,
 ):
     """Score, candidate mask and sorted top-k per query-row chunk; rows are independent, so the result does not
-    depend on the chunking. Returns (int32 indices [b, s, topk], candidate keep mask or None)."""
+    depend on the chunking. ``first_row``: the position of q's first row in the sequence (a context parallel shard).
+    Returns (int32 indices [b, s, topk], candidate keep mask or None)."""
     seqlen, n_comp = q.shape[1], index_k.shape[1]
-    compress_lens = (torch.arange(1, seqlen + 1, device = q.device) // ratio).unsqueeze(-1)
+    rows = torch.arange(first_row + 1, first_row + seqlen + 1, device = q.device)
+    compress_lens = (rows // ratio).unsqueeze(-1)
     visible = torch.arange(n_comp, device = q.device)
     out, picked = [], []
     for start, end in ranges:
         lens = compress_lens[start:end]
         if fused:
-            score = indexer_score(q[:, start:end], index_k, weights[:, start:end], ratio, start)
+            score = indexer_score(
+                q[:, start:end], index_k, weights[:, start:end], ratio, first_row + start
+            )
         else:
             score = torch.einsum("bshd,btd->bsht", q[:, start:end].float(), index_k)
             score = (score.relu() * weights[:, start:end].unsqueeze(-1)).sum(dim = 2)  # [b, c, t]
