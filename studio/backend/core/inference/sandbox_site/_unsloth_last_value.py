@@ -4,16 +4,19 @@
 """Runs a script whose last statement is a value and leaves that value behind it, as a comment in its file.
 
 Studio starts it only for such a script and shows the value only if the script printed nothing. It
-imports built-in modules alone: any other would hide a file of that name beside the script."""
+imports only what is built in or loaded at every start: any other module would hide a file of that
+name beside the script."""
 
 import _ast
 import builtins
 import sys
+from os import getpid
 
 _LIMIT = 1_000_000
 _NAME = "__unsloth_last_value__"
 
 path = sys.argv[1]
+pid = getpid()
 sys.argv = sys.argv[1:]
 if not getattr(sys.flags, "safe_path", False):
     sys.path[0] = path.rpartition("\\" if sys.platform == "win32" else "/")[0]
@@ -55,7 +58,7 @@ except BaseException as error:
 
 value = main.__dict__.pop(_NAME, None)
 # Studio would drop the value of a script that printed, and its repr may print or be slow.
-if quiet and value is not None:
+if quiet and value is not None and getpid() == pid:
     try:
         text = value if isinstance(value, str) else repr(value)
         more = len(text) - _LIMIT

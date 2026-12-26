@@ -120,8 +120,9 @@ def test_what_a_script_writes_behind_itself_is_never_parsed(run, left, monkeypat
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason = "no fork on Windows")
 def test_a_forked_child_does_not_hide_the_value_of_its_parent(run):
-    code = "import os\npid = os.fork()\nif pid: os.waitpid(pid, 0)\n'parent' if pid else 'child'"
-    assert run(code) == "parent"
+    for wait in ("if pid: os.waitpid(pid, 0)", "if not pid: time.sleep(0.3)"):
+        code = f"import os, time\npid = os.fork()\n{wait}\n'parent' if pid else 'child'"
+        assert run(code) == "parent"
 
 
 def test_the_page_hears_the_value_too(run):
