@@ -46,11 +46,9 @@ function load(hooks: ReturnType<typeof react>) {
     src("features/studio/sections/params-section-controls.tsx"),
     {
       ...shared,
+      "@/components/field-hint": parts,
       "@/components/ui/slider": parts,
-      "@/components/ui/tooltip": parts,
       "@/hooks/use-number-draft": draft,
-      "@hugeicons/core-free-icons": parts,
-      "@hugeicons/react": parts,
     },
   );
   const { NumberInput } = loadWithStubs<{ NumberInput: (p: Props) => Node }>(
