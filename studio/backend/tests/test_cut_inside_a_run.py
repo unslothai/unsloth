@@ -129,7 +129,7 @@ class Chat:
         self.streams.append(
             [loop._sse({"content": "Done."}), loop._finish("stop"), loop._done()]
         )
-        report, results = {}, {}
+        report, started, cards = {}, {}, []
         for event in self.backend.generate_chat_completion_with_tools(
             messages = [dict(message) for message in self.history],
             tools = TOOLS,
@@ -141,34 +141,35 @@ class Chat:
         ):
             if event.get("type") == "context_truncated":
                 report.update(event)
+            if event.get("type") == "tool_start":
+                started[event["tool_call_id"]] = event.get("arguments") or {}
             if event.get("type") == "tool_end":
-                results[event["tool_call_id"]] = event["result"]
-            if stop_after and len(results) >= stop_after:
+                # Studio's own look-up is a card too, and the page sends it back like any other.
+                call_id = event["tool_call_id"]
+                cards.append((call_id, event["tool_name"], started[call_id], event["result"]))
+            if stop_after and len(cards) >= stop_after:
                 break
         parts = []
-        for command in commands:
-            call_id = f"call-{command}"
-            if call_id not in results:
-                continue
-            arguments = {"command": command}
-            function = {"name": "terminal", "arguments": json.dumps(arguments)}
+        for call_id, name, arguments, result in cards:
+            function = {"name": name, "arguments": json.dumps(arguments)}
+            thought = {"reasoning_content": self.thought} if self.thought else {}
             self.history += [
                 {
                     "role": "assistant",
                     "content": None,
-                    **({"reasoning_content": self.thought} if self.thought else {}),
+                    **(thought if name == "terminal" else {}),
                     "tool_calls": [{"id": call_id, "type": "function", "function": function}],
                 },
-                {"role": "tool", "tool_call_id": call_id, "name": "terminal", "content": results[call_id]},
+                {"role": "tool", "tool_call_id": call_id, "name": name, "content": result},
             ]
             parts.append(
                 {
                     "type": "tool-call",
                     "toolCallId": call_id,
-                    "toolName": "terminal",
+                    "toolName": name,
                     "args": arguments,
                     "argsText": function["arguments"],
-                    "result": results[call_id],
+                    "result": result,
                 }
             )
         if not stop_after:
@@ -269,11 +270,16 @@ def test_a_cut_that_no_longer_fits_the_chat_compacts_as_before(chat, change):
     assert len(_results(sent[0])) < 8
 
 
-def test_another_chat_never_gets_the_record(monkeypatch):
+def test_another_chat_never_gets_the_prompt(monkeypatch):
     monkeypatch.setattr(turn_record, "_SENT", collections.OrderedDict())
-    turn_record.TurnRecord(list, ("me", "a")).remember("call-1", [{"role": "tool", "content": "mine"}])
+    call = {"id": "call-1", "function": {"name": "terminal", "arguments": "{}"}}
+    asked = {"role": "user", "content": "Read all files."}
+    run = [asked, {"role": "assistant", "content": "", "tool_calls": [call]}]
+    run += [{"role": "tool", "tool_call_id": "call-1", "content": "out"}, {"role": "assistant", "content": "Done."}]
+    note = {"role": "assistant", "content": "a note"}
+    turn_record.TurnRecord(list, ("me", "a")).remember(run, [asked], [asked, note], [asked])
+    assert turn_record.TurnRecord(list, ("me", "a")).goes_on(run) == [asked, note, run[-1]]
     for other in (("me", "b"), ("you", "a"), None):
-        assert turn_record.TurnRecord(list, other).cut_before() is None
-        assert turn_record.TurnRecord(list, other).earlier() == []
-    assert turn_record.TurnRecord(list, ("me", "a")).cut_before() == "call-1"
-    assert turn_record.TurnRecord(list, ("me", "a")).earlier()[0]["content"] == "mine"
+        assert turn_record.TurnRecord(list, other).goes_on(run) is None
+    # Another request in the same place: the prompt starts differently.
+    assert turn_record.TurnRecord(list, ("me", "a")).goes_on([{**asked, "content": "x"}, *run[1:]]) is None

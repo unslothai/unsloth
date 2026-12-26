@@ -20,13 +20,15 @@ from itertools import accumulate, chain, groupby, islice, zip_longest
 from typing import NamedTuple, Optional
 
 from core.inference import instruction_pin
-from core.inference.checkpoint import _followup_index, _text_of, remember_cut, same_cut
+from core.inference.checkpoint import _followup_index, _text_of
 from core.inference.context_window import (
     SentAgain,
+    _counted_overflow,
     _reply_floor,
     _reply_shows_execution,
     compact_completed_tool_arguments,
     compact_refused_tool_arguments,
+    prompt_budget,
 )
 from core.inference.cut_thought import notes_alone
 from core.inference.instruction_pin import _FUNCTION_WORDS, LATIN, UNSPACED
@@ -1097,8 +1099,37 @@ class _Notes:
         ]
 
 
-# The record each chat's newest cut was sent with. Sent again, the next message finds its prompt in the cache.
-_SENT: OrderedDict = OrderedDict()
+def cut_inside_turn(messages: list[dict], call_id: Optional[str]) -> Optional[tuple[int, int]]:
+    """(request, first message left) of the turn a cut went through while it ran; ``call_id`` left last."""
+    for at in reversed(range(len(messages) if call_id else 0)):
+        calls = messages[at].get("tool_calls") or ()
+        if any(isinstance(call, dict) and call.get("id") == call_id for call in calls):
+            break
+    else:
+        return None
+    asked = next((i for i in reversed(range(at)) if messages[i].get("role") == "user"), None)
+    at += 1
+    while at < len(messages) and messages[at].get("role") == "tool":
+        at += 1
+    return None if asked is None or at == len(messages) else (asked, at)
+
+
+def _said(messages: list[dict]) -> list[tuple]:
+    rows = ((m.get("role"), _text_of(m).strip()) for m in messages if m.get("role") != "tool")
+    return [row for row in rows if row[1]]
+
+
+class _Sent(NamedTuple):
+    """How the prompt of a run began after its newest cut."""
+
+    call_id: str
+    said: list[tuple]
+    before: list[dict]
+    between: list[dict]
+
+
+# By account and chat. In memory: without this process the server's prompt cache is gone too.
+_SENT: "OrderedDict[tuple, _Sent]" = OrderedDict()
 _SENT_CHATS = 32
 _SENT_LOCK = threading.Lock()
 
@@ -1114,9 +1145,7 @@ class TurnRecord:
         self._branch = branch
         self._chat = chat
         self._extends = extends
-        # The last call the newest cut inside this turn took, and what stands in its place.
-        self.cut: Optional[str] = None
-        self._between: list[dict] = []
+        self._sent: Optional[_Sent] = None
         self._made: dict[int, dict] = {}
         self._current: Optional[dict] = None
         # Each compaction goes through all the removed results again: what a passage says stays.
@@ -1134,38 +1163,57 @@ class TurnRecord:
     def owns(self, message: dict) -> bool:
         return id(message) in self._made
 
-    def remember(self, call_id: Optional[str], between: list[dict]) -> None:
-        self.cut, self._between = call_id, between
+    def remember(
+        self, messages: list[dict], kept: list[dict], sent: list[dict], source: Optional[list[dict]]
+    ) -> None:
+        """Notes a cut of ``messages`` down to ``kept`` that went through the running turn."""
+        self._sent = None
+        asked, start = _followup_index(messages, source), _followup_index(sent, source)
+        alive = {id(message) for message in kept}
+        call_id, left = None, set()
+        for message in messages[len(messages) if asked is None else asked + 1 :]:
+            if message.get("tool_calls") and id(message) in alive:
+                left.add(id(message))
+            elif message.get("tool_calls"):
+                call_id, left = message["tool_calls"][-1].get("id"), set()
+        if call_id and source and start is not None:
+            end = next((i for i, message in enumerate(sent) if id(message) in left), len(sent))
+            if end > start + 1:
+                self._sent = _Sent(call_id, _said(source), sent[:start], sent[start + 1 : end])
         if self._chat is None:
             return
         with _SENT_LOCK:
             _SENT.pop(self._chat, None)
-            if call_id and between:
-                _SENT[self._chat] = call_id, between
+            if self._sent:
+                _SENT[self._chat] = self._sent
             while len(_SENT) > _SENT_CHATS:
                 _SENT.popitem(last = False)
 
-    def after_cut(self, prompt: list[dict]) -> list[dict]:
-        """What the running turn was sent with after that place."""
-        between = {id(message) for message in self._between}
+    def after_cut(self, prompt: list[dict]) -> tuple[Optional[str], list[dict]]:
+        """The last call the cut took, and what the running turn was sent with after it."""
+        between = {id(message) for message in self._sent.between} if self._sent else ()
         place = max((i for i, message in enumerate(prompt) if id(message) in between), default = None)
-        after = prompt[place + 1 :] if self.cut and place is not None else []
-        return after if self.stays(after) else []
+        if place is None or not self._stays(prompt[place + 1 :]):
+            return None, []
+        return self._sent.call_id, prompt[place + 1 :]
 
-    def cut_before(self) -> Optional[str]:
-        """The last call the newest cut inside a run of this chat took."""
-        with _SENT_LOCK:
-            return _SENT.get(self._chat, (None,))[0]
-
-    def stays(self, run: list[dict]) -> bool:
+    def _stays(self, run: list[dict]) -> bool:
         """A template that drops earlier thoughts would have the server read the whole run again."""
         return self._extends(any(message.get("reasoning_content") for message in run))
 
-    def earlier(self) -> list[dict]:
+    def goes_on(self, messages: list[dict]) -> Optional[list[dict]]:
+        """The prompt a finished run was sent with, and what was said since; None when that is not in the cache."""
         with _SENT_LOCK:
-            made = [SentAgain(message) for message in _SENT.get(self._chat, (None, []))[1]]
-        self._made.update((id(message), message) for message in made)
-        return made
+            sent = _SENT.get(self._chat)
+        inside = cut_inside_turn(messages, sent.call_id) if sent else None
+        if inside is None:
+            return None
+        asked, at = inside
+        if _said(messages[: asked + 1]) != sent.said or not self._stays(messages[at:]):
+            return None
+        before, between = ([SentAgain(message) for message in part] for part in sent[2:])
+        self._made.update((id(message), message) for message in (*before, *between))
+        return [*before, messages[asked], *between, *messages[at:]]
 
     def originals(self, messages: list[dict]) -> list[dict]:
         return [message for message in messages if id(message) not in self._made]
@@ -1386,6 +1434,40 @@ class _Draft:
         return best.prompt, best.cost
 
 
+def fit_as_sent(
+    messages: list[dict],
+    turn_record: TurnRecord,
+    *,
+    context_length: int,
+    max_tokens: Optional[int],
+    count_tokens: Callable[[list[dict]], int],
+    estimate_message: Callable[[dict], int],
+    checkpoint: bool,
+    **_other_fits,
+) -> Optional[tuple[list[dict], dict]]:
+    """A message after a run that was compacted while it worked: its prompt goes on while it fits."""
+    prompt = turn_record.goes_on(messages)
+    target = prompt_budget(context_length, max_tokens)
+    if prompt is None or (after := count_tokens(prompt)) > target:
+        return None
+    if _counted_overflow(messages, target, count_tokens, estimate_message) is None:
+        before = count_tokens(list(messages))
+        if before <= target:
+            return None
+    else:
+        before = max(target + 1, sum(map(estimate_message, messages)))
+    alive = {id(message) for message in prompt}
+    dropped = sum(id(m) not in alive and m.get("role") not in ("system", "developer") for m in messages)
+    return prompt, {
+        "dropped_messages": dropped,
+        "prompt_tokens_before": before,
+        "prompt_tokens_after": after,
+        "context_length": context_length,
+        "fits": True,
+        **({"checkpoint": True, "checkpoint_started": False} if checkpoint else {}),
+    }
+
+
 def fit_without_reset(
     messages: list[dict],
     turn_record: TurnRecord,
@@ -1408,28 +1490,7 @@ def fit_without_reset(
 
     prompt_target = context_window.prompt_budget(context_length, max_tokens)
     draft = turn_record.open(messages, source)
-
-    def report(dropped: int, before: int, after: int) -> dict:
-        return {
-            "dropped_messages": dropped,
-            "prompt_tokens_before": before,
-            "prompt_tokens_after": after,
-            "context_length": context_length,
-            "fits": True,
-        }
-
-    # No call yet in this turn: where the last one was cut while it ran, its prompt goes on.
-    cut = (
-        same_cut(
-            messages,
-            turn_record,
-            protected_message_ids = protected_message_ids,
-            estimate_message = estimate_message,
-        )
-        if draft is None and not force
-        else None
-    )
-    if draft is None and cut is None:
+    if draft is None:
         return None
     base = turn_record.originals(messages)
     # Proves a long history too long from its newest part, without rendering all of it.
@@ -1447,15 +1508,12 @@ def fit_without_reset(
             prompt_target + 1,
             context_window._calibrated_total(total, window, window_tokens, estimate_message),
         )
-    if cut is not None:
-        tokens = count_tokens(cut[0])
-        return None if tokens > prompt_target else (cut[0], report(cut[1], before, tokens))
     ratio = context_window.clamp_compaction_headroom_ratio(headroom_ratio)
     if ratio is None:
         ratio = context_window._COMPACTION_HEADROOM_RATIO
     hold_target = prompt_target - int(prompt_target * ratio)
 
-    def shortened(least: int) -> tuple[list[dict], int, bool]:
+    def cut(least: int) -> tuple[list[dict], int, bool]:
         kept, _ = context_window.truncate_oldest_messages(
             base,
             1.0,
@@ -1467,10 +1525,10 @@ def fit_without_reset(
         return kept, tokens, tokens <= hold_target - draft.reserve(kept, prompt_target)
 
     low, high = max(least_dropped, sticky_dropped or 0), len(base)
-    kept, tokens, roomy = shortened(high)
+    kept, tokens, roomy = cut(high)
     while roomy and low < high:
         middle = (low + high) // 2
-        trial = shortened(middle)
+        trial = cut(middle)
         if trial[2]:
             kept, tokens, high = trial[0], trial[1], middle
         else:
@@ -1500,12 +1558,20 @@ def fit_without_reset(
         count_tokens = count_tokens,
         searchable = searchable,
     )
-    remember_cut(messages, kept, projected, source, turn_record)
-    return projected, report(len(messages) - len(kept), before, tokens)
+    turn_record.remember(messages, kept, projected, source)
+    return projected, {
+        "dropped_messages": len(messages) - len(kept),
+        "prompt_tokens_before": before,
+        "prompt_tokens_after": tokens,
+        "context_length": context_length,
+        "fits": True,
+    }
 
 
 __all__ = [
     "TurnRecord",
+    "cut_inside_turn",
+    "fit_as_sent",
     "fit_without_reset",
     "recall_budget",
     "request_text",

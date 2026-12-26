@@ -380,8 +380,19 @@ def _fit_context(messages, **kwargs):
         kwargs.get("context_length"),
         kwargs.get("max_tokens"),
     )
-    replays = int(kwargs.get("sticky_dropped") or 0) > 0 or (turn_record and turn_record.cut_before())
-    if replay_only and not replays:
+    if turn_record is not None and not force_reset:
+        from core.inference.turn_record import fit_as_sent
+
+        try:
+            fitted = fit_as_sent(
+                messages, turn_record, checkpoint = _request_uses_checkpoint(requested_policy), **kwargs
+            )
+        except Exception:  # noqa: BLE001 -- the fits below do without it
+            logger.debug("could not go on from the prompt of the last run", exc_info = True)
+            fitted = None
+        if fitted is not None:
+            return fitted
+    if replay_only and int(kwargs.get("sticky_dropped") or 0) <= 0:
         return messages, None
     if kwargs.get("count_tokens") is not None:
         try:
@@ -2102,10 +2113,11 @@ def _branch_boundary(conversation: list[dict], branch: Optional[list[dict]]) -> 
         (index for index, message in enumerate(messages) if message.get("role") == "user"),
         default = max(0, len(messages) - 1),
     )
-    again = next((at for at, m in enumerate(conversation) if isinstance(m, SentAgain)), 0)
+    again = max((at for at, m in enumerate(conversation) if isinstance(m, SentAgain)), default = 0)
     if again:
         # Saved as after the run itself: only what left before it.
-        request = source_of(conversation[again - 1])
+        before = reversed(conversation[:again])
+        request = source_of(next((m for m in before if not isinstance(m, SentAgain)), {}))
         cutoff = next((at for at, m in enumerate(messages) if m is request), cutoff)
     is_live = _live_test(conversation, messages)
     messages = messages[:cutoff]
@@ -3581,7 +3593,7 @@ def _splice_live_tool_turns(
     """Restores matching earlier tool turns as last sent; the final answer stays as the client sent it."""
     if not thread_id:
         return messages
-    from core.inference.checkpoint import cut_inside_turn
+    from core.inference.turn_record import cut_inside_turn
 
     with _LIVE_TOOL_TURNS_LOCK:
         turns = list((_LIVE_TOOL_TURNS.get(thread_id) or {}).values())
@@ -68750,8 +68762,7 @@ class LlamaCppBackend:
 
         def _sendable(messages, markup_cache):
             if _live_turn is not None:
-                after = _turn_record.after_cut(messages)
-                cut = _turn_record.cut if after else None
+                cut, after = _turn_record.after_cut(messages)
                 _live_turn.update(sent = list(messages), cut = cut, after_cut = after)
             sent = neutralize_control_markup_in_messages(
                 tool_controller.messages_to_send(messages), markup_cache, self.markup_profile
