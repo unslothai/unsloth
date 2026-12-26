@@ -16008,8 +16008,13 @@ _QWEN4_ROCM_LEND_FIT_TARGET = 1120
 
 
 def _rocm_lend_fit_target_argv(
-    cmd: Sequence[str], env: Mapping[str, str], arch: Optional[str]
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    hidden_mib: int = 0,
 ) -> Optional[list[str]]:
+    """``hidden_mib``: part of the target that covers memory the driver hides, so not a reserve."""
+    target = _QWEN4_ROCM_LEND_FIT_TARGET + hidden_mib
     flags = frozenset({"--fit-target", "-fitt"})
     try:
         have = int(_last_flag_value(cmd, flags) or 0)
@@ -16018,7 +16023,7 @@ def _rocm_lend_fit_target_argv(
         return None
     if (
         arch not in _QWEN4_ARCHS
-        or not 0 < have < _QWEN4_ROCM_LEND_FIT_TARGET
+        or not 0 < have < target
         or not lends
         or not _moe_cache_on(cmd, env)
         or not fit_is_effectively_on(cmd, env)
@@ -16026,7 +16031,7 @@ def _rocm_lend_fit_target_argv(
         return None
     out = list(cmd)
     at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
-    out[at] = str(_QWEN4_ROCM_LEND_FIT_TARGET)
+    out[at] = str(target)
     return out
 
 
@@ -16035,8 +16040,12 @@ _GEMMA_ROCM_FIT_TARGET_MIB = 768
 
 
 def _gemma_rocm_fit_target_argv(
-    cmd: Sequence[str], env: Mapping[str, str], arch: Optional[str]
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    hidden_mib: int = 0,
 ) -> Optional[list[str]]:
+    target = _GEMMA_ROCM_FIT_TARGET_MIB + hidden_mib
     flags = frozenset({"--fit-target", "-fitt"})
     try:
         have = int(_last_flag_value(cmd, flags) or 0)
@@ -16044,7 +16053,7 @@ def _gemma_rocm_fit_target_argv(
         return None
     if (
         arch not in _GEMMA4_ARCHS
-        or not 0 < have < _GEMMA_ROCM_FIT_TARGET_MIB
+        or not 0 < have < target
         or "draft-mtp" not in _accumulated_spec_types(cmd, env)
         or not _moe_cache_on(cmd, env)
         or not fit_is_effectively_on(cmd, env)
@@ -16052,7 +16061,7 @@ def _gemma_rocm_fit_target_argv(
         return None
     out = list(cmd)
     at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
-    out[at] = str(_GEMMA_ROCM_FIT_TARGET_MIB)
+    out[at] = str(target)
     return out
 
 
@@ -19728,7 +19737,7 @@ def _info_once_per_load(msg: str, *args) -> None:
 
 # AMD's Windows drivers hide what other processes hold; 0 restores the raw readings.
 _WINDOWS_AMD_COUNTS_OTHERS_ENV = "UNSLOTH_WINDOWS_AMD_COUNTS_OTHERS"
-# Less, with no other model of ours loaded, is the desktop.
+# Less, with no other model of ours loaded, is the desktop: it counts only for a MoE that spills anyway (#24637).
 _WINDOWS_AMD_OTHERS_MIN_MIB = 3072
 # A second server commits about 2 GiB outside the GPU.
 _WINDOWS_AMD_COMMIT_LEFT_MIB = 3072
@@ -31657,10 +31666,23 @@ class LlamaCppBackend:
             return None
         return int(sum(used)) if used else None
 
+    def _moe_gpu_weight_bytes(
+        self, model_path: Optional[str], gguf_size: int, extra_args: Optional[Iterable[str]]
+    ) -> int:
+        if sys.platform != "win32" or not self.n_moe_layers:
+            return 0
+        host = _host_pinned_input_bytes(self._gguf_tensor_scan(model_path), extra_args, os.environ)
+        return max(0, gguf_size - host)
+
     def _net_of_windows_amd_others(
-        self, gpu_mem: list[tuple[int, int, int]], binary: Optional[str], is_vulkan_backend: bool
+        self,
+        gpu_mem: list[tuple[int, int, int]],
+        binary: Optional[str],
+        is_vulkan_backend: bool,
+        moe_gpu_bytes: int = 0,
     ) -> tuple[list[tuple[int, int, int]], int]:
-        """(rows, MiB taken off): free memory less other processes' share, which llama.cpp's fitter cannot see."""
+        """(rows, MiB taken off): free memory less other processes' share, which llama.cpp's fitter cannot see.
+        ``moe_gpu_bytes``: a MoE's weights without its host tensors, 0 for a dense model."""
         if sys.platform != "win32" or len(gpu_mem) != 1:
             return gpu_mem, 0
         idx, free_mib, total_mib = gpu_mem[0]
@@ -31685,7 +31707,12 @@ class LlamaCppBackend:
         if held is None:
             return gpu_mem, 0
         held_mib = held // (1024 * 1024)
-        if held_mib < _WINDOWS_AMD_OTHERS_MIN_MIB and not self._other_servers_running():
+        desktop = held_mib < _WINDOWS_AMD_OTHERS_MIN_MIB and not self._other_servers_running()
+        if desktop and (
+            reserve_mib
+            or moe_gpu_bytes // (1024 * 1024) + _LLAMA_FIT_TARGET_DEFAULT_MIB
+            <= total_mib - held_mib
+        ):
             return gpu_mem, 0
         own_mib, pool_mib = 0, total_mib
         if reserve_mib:
@@ -31697,7 +31724,9 @@ class LlamaCppBackend:
             own_left_mib = max(0, own_mib - held_mib)
             left_mib = min(left_mib, _unified_row_for_mib(own_left_mib, _active_vram_fraction()))
         # Windows charges GPU memory to commit (57 GiB for a 57 GiB model).
-        commit_mib = self._windows_commit_room_mib() if _windows_pagefile_state() else None
+        commit_mib = (
+            self._windows_commit_room_mib() if not desktop and _windows_pagefile_state() else None
+        )
         if commit_mib is not None:
             left_mib = min(left_mib, max(0, commit_mib - _WINDOWS_AMD_COMMIT_LEFT_MIB))
         if left_mib >= free_mib:
@@ -43613,9 +43642,10 @@ class LlamaCppBackend:
                 or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
             )
         elif backend == "rocm":
-            raised = _rocm_lend_fit_target_argv(cmd, env, arch) or _gemma_rocm_fit_target_argv(
-                cmd, env, arch
-            )
+            hidden = getattr(self, "_amd_others_fit_mib", 0)
+            raised = _rocm_lend_fit_target_argv(
+                cmd, env, arch, hidden
+            ) or _gemma_rocm_fit_target_argv(cmd, env, arch, hidden)
         if raised is None:
             return cmd
         logger.info(
@@ -45462,7 +45492,7 @@ class LlamaCppBackend:
                 _shared_pool_gpus: set[int] = set()
                 _probed_total_by_idx: dict[int, int] = {}
                 _windows_commit_gap_mib = 0
-                _amd_others_mib = 0
+                _amd_others_mib = self._amd_others_fit_mib = 0
                 # {physical id: (commit gap MiB, commit free MiB)} this launch's --fit-target carries.
                 self._windows_commit_gap_plan = {}
                 self._win_dflash_fit_extra = {}
@@ -45653,7 +45683,10 @@ class LlamaCppBackend:
                     # Snapshot before subtracting unallocated budgets from device-wide free.
                     _single_gpu_row = _gpu_mem[0] if len(_gpu_mem) == 1 else None
                     _gpu_mem, _amd_others_mib = self._net_of_windows_amd_others(
-                        _gpu_mem, binary, is_vulkan_backend
+                        _gpu_mem,
+                        binary,
+                        is_vulkan_backend,
+                        self._moe_gpu_weight_bytes(model_path, gguf_size, extra_args),
                     )
                     _held_by_others = self._other_planned_vram_mib()
                     _shared_gpus = frozenset(_held_by_others)
@@ -46205,6 +46238,7 @@ class LlamaCppBackend:
                             )
 
                     if _amd_others_mib and gpus:
+                        self._amd_others_fit_mib = _amd_others_mib
                         _min_delta = _VRAM_FLOOR_RESERVE_MIB - (
                             _VRAM_FLOOR_RESERVE_MIB
                             if gpu_memory_mode == "manual" and gpu_layers < 0
