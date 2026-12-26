@@ -8,10 +8,7 @@ import {
   resolveInfiniteScrollProgress,
 } from "./hub-infinite-scroll-policy";
 
-/**
- * IntersectionObserver sentinel plus a ResizeObserver fallback. `signal` re-runs the fit check
- * after a fetch even when the filter rejected every new row.
- */
+/** `signal` re-checks fit even if all new rows were filtered. */
 const DEFAULT_MAX_AUTO_FILL_FETCHES = 40;
 const PREFETCH_MARGIN_PX = 200;
 

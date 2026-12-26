@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MOSS-Image fused q/k/v GEMM and int8 Linears; falls back to stock under LoRA on proj.q/k/v."""
-
 from __future__ import annotations
 
 import functools
@@ -15,9 +13,9 @@ from .triton_closure_globals import publishes_closure_globals
 
 MOSS_FUSED_ENV = "UNSLOTH_DIFFUSION_MOSS_FUSED"
 MOSS_FUSED_QKV_ENV = "UNSLOTH_DIFFUSION_MOSS_FUSED_QKV"
-# q / k / v of a ConvRot int8 checkpoint on one rotation + act quant (the int8 GEMM swap's shared quant)
+# ConvRot int8 checkpoints: q / k / v share one rotation + act quant
 MOSS_SHARED_QKV_ENV = "UNSLOTH_DIFFUSION_MOSS_SHARED_QKV"
-# the SiTU-GLU product of a ConvRot int8 down projection built inside its rotation + act quant kernel
+# ConvRot int8 down projection: its act quant kernel builds the SiTU-GLU product
 MOSS_SITU_FUSED_ENV = "UNSLOTH_DIFFUSION_MOSS_SITU_FUSED"
 _LOCK = threading.Lock()
 
@@ -40,15 +38,12 @@ def _blocks(root: Any) -> list:
 
 
 def _loaded_moss_image() -> Any:
-    """diffusion_moss_image if it is already imported, else None. Never imports it: that module needs diffusers at
-    import time, and a CFG replica of any other model calls the two hooks below. A MOSS-Image model can only exist
-    once its module was imported, so None means there is nothing to drop or re-fuse."""
+    """diffusion_moss_image if already imported, else None; never imports it, as that would need diffusers."""
     return sys.modules.get(__name__.rpartition(".")[0] + ".diffusion_moss_image")
 
 
 def is_replica_record(key: str, value: Any) -> bool:
-    """The fused Q/K/V Linear lives outside the module tree: a CFG replica's deep copy would keep it on the source
-    card while the record's q / k / v are the replica's, so the replica would run its GEMM across cards."""
+    """The fused Linear is outside the module tree: a replica's deep copy would keep it on the source card."""
     moss = _loaded_moss_image()
     return moss is not None and key == moss.FUSED_QKV_ATTR
 
@@ -95,8 +90,7 @@ def install(
     logger: Any = None,
     offload_active: bool = False,
 ) -> dict:
-    """Before the first compile; deferred to the first forward when the weights are not on the GPU yet. A streamed
-    (offloaded) denoiser keeps the stock projections: its hooks own each Linear's weights."""
+    """Call before the first compile; an offloaded denoiser stays stock because its hooks own the weights."""
     result = {"fused_qkv": 0, "int8_runner": 0, "qk_rope": 0, "shared_qkv": 0, "situ_down": 0}
     if (
         moss_fused_disabled()
@@ -145,7 +139,6 @@ def install_modules(root: Any, logger: Any = None) -> dict:
         from .diffusion_int8_gemm import situ_linear as situ
     with _LOCK:
         for block in blocks:
-            # Rotated down projection: its act quant builds the SiTU-GLU product from the up / gate halves itself
             down = block.proj["ffn_down"]
             if (
                 situ is not None
@@ -156,9 +149,7 @@ def install_modules(root: Any, logger: Any = None) -> dict:
                 result["situ_down"] += 1
             else:
                 block.__dict__.pop(SITU_DOWN_ATTR, None)
-            # Rotated q / k / v: the int8 GEMM swap (on the first forward) runs each one's own rotation + act quant
-            # over the same input; one shared quant serves all three (the same op on the same tensor; the compiled
-            # graph around it changes, so images match within compile noise, not bit for bit).
+            # Sharing one quant changes the compiled graph: images match within compile noise, not bit for bit.
             if shared is not None and all(
                 is_rotated_linear(block.proj[n]) for n in ("q", "k", "v")
             ):
@@ -180,7 +171,7 @@ def install_modules(root: Any, logger: Any = None) -> dict:
                 block.__dict__[LINEAR_RUNNER_ATTR] = runner
                 result["int8_runner"] += 1
             if not fuse or runner is None:
-                # bf16: one q/k/v GEMM measured neutral (B200, 0.0879 vs 0.0881 s/step, inside the A/A spread)
+                # bf16: one q/k/v GEMM measured no faster on B200
                 block.__dict__.pop(FUSED_QKV_ATTR, None)
                 continue
             parts = [block.proj[n] for n in ("q", "k", "v")]
@@ -210,8 +201,7 @@ def install_modules(root: Any, logger: Any = None) -> dict:
 
 
 def _arm_situ_cards(root: Any, logger: Any = None) -> list:
-    """The SiTU-GLU ``rotq_h16x`` probe on the denoiser's cards, outside any trace. It needs ``rotq_h16`` armed by the
-    int8 GEMM swap; when the swap has not run yet, retried right before the first forward."""
+    """Needs rotq_h16 armed by the int8 GEMM swap; otherwise retried right before the first forward."""
     from .diffusion_convrot_quant import _arm_situ
     from .diffusion_int8_fused import resident_cuda_cards, run_on_first_call
 
@@ -359,7 +349,7 @@ def _qk_rope_kernel() -> Any:
 
 
 def _launch_qk_rope(q, k, v, qw, kw, cos, sin, heads):
-    """q / k / v: [B, S, H*D] bf16 (last dim contiguous); cos / sin: [1, S, 1, D]; returns [B, H, S, D] contiguous x3."""
+    """q / k / v: [B, S, H*D] bf16, last dim contiguous; cos / sin: [1, S, 1, D]; returns three [B, H, S, D]."""
     import triton
 
     batch, seq, width = q.shape
@@ -428,7 +418,7 @@ def reference_qk_rope(q, k, v, qw, kw, cos, sin, heads):
 
 @functools.lru_cache(maxsize = 1)
 def qk_rope_op() -> Any:
-    """``unsloth_studio::moss_qk_norm_rope`` (opaque to Inductor, allocation only, CUDA-graph safe), or None."""
+    """Custom op opaque to Inductor, allocation only, CUDA-graph safe; None when unavailable."""
     try:
         import torch
     except Exception:  # noqa: BLE001
@@ -461,8 +451,7 @@ def qk_rope_op() -> Any:
 
 @functools.lru_cache(maxsize = 8)
 def qk_rope_device_ok(index: int) -> bool:
-    """Kernel matches eager ops: every element within two bf16 ulps of its rotated pair magnitude,
-    at most 0.5% off at all, over ragged lengths and big values."""
+    """q / k within two bf16 ulps of the rotated pair magnitude, at most 0.5% of elements off; v exact."""
     try:
         import torch
 

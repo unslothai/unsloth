@@ -32,8 +32,6 @@ class _FakePeftModel:
 
 
 class _Recorder:
-    """Callable that records calls and returns/raises per configuration."""
-
     def __init__(
         self,
         result = None,
@@ -69,7 +67,6 @@ def _build_env(
     sibling_source = None,
     index_weight_map = None,
 ):
-    """Exec the extracted helper with stubbed collaborators; returns (fn, stubs)."""
     shards = (
         shards
         if shards is not None
@@ -116,7 +113,6 @@ def _build_env(
         hf_hub_download.results_fn = _hub_dl
     snapshot_download = _Recorder()
     determine_base_model_source = _Recorder(result = base_source)
-    # FP8 -> 16bit sibling swap: re-resolving the sibling returns its 16bit source.
     if fp8_sibling is not None:
         _sib_src = sibling_source or (fp8_sibling, False, None, False, None)
         determine_base_model_source.results_fn = (
@@ -312,7 +308,6 @@ def test_gpt_oss_bf16_mxfp4_swap_skips(monkeypatch, tmp_path):
 
 
 def test_missing_config_skips_cleanly(monkeypatch, tmp_path):
-    # A None config must skip silently, not print a misleading "Could not pre-cache" warning.
     fn, stubs = _build_env(monkeypatch, tmp_path)
     model = _FakePeftModel()
     model.config = None
@@ -333,7 +328,6 @@ def test_relative_hub_cache_does_not_falsely_skip(monkeypatch, tmp_path):
 
 
 def test_generic_save_calls_prewarm_before_merge():
-    """unsloth_generic_save must pre-warm the cache before merge_and_overwrite_lora."""
     tree = ast.parse(_SOURCE)
     fn = next(
         node
@@ -349,7 +343,6 @@ def test_generic_save_calls_prewarm_before_merge():
 
 
 def test_prewarm_downloads_into_live_env_cache(monkeypatch, tmp_path):
-    # Download must target the live-env cache (what the merge reads).
     fn, stubs = _build_env(monkeypatch, tmp_path, live_hub_cache = "/mnt/persistent/hf/hub")
     fn(_FakePeftModel(), save_method = "merged_16bit")
     assert stubs.snapshot_download.calls[0][1]["cache_dir"] == "/mnt/persistent/hf/hub"
@@ -379,7 +372,7 @@ def test_cached_probe_uses_live_env_cache(monkeypatch, tmp_path):
 
 
 def test_fp8_base_prewarms_16bit_sibling_not_fp8_repo(monkeypatch, tmp_path):
-    # An FP8 base with a 16bit sibling merges onto the sibling, so cache the sibling, not the FP8 repo.
+    # An FP8 base with a 16bit sibling merges onto the sibling, so cache the sibling.
     fn, stubs = _build_env(
         monkeypatch,
         tmp_path,

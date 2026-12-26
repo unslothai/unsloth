@@ -3,7 +3,7 @@
 
 import type { IconSvgElement } from "@hugeicons/react";
 
-// Hugeicons BrushCleaningIcon (MIT), added to core-free-icons after the 4.1 this pins.
+// Hugeicons BrushCleaningIcon (MIT), newer than the pinned core-free-icons 4.1.
 export const BrushCleaningIcon: IconSvgElement = [
   [
     "path",

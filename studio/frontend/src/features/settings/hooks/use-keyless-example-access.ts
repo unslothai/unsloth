@@ -16,14 +16,12 @@ export type KeylessExampleAccess = {
   exposure: KeylessApiAccessExposure | null;
 };
 
-/** The keyless policy the examples' placeholder key follows; owner-only route, else "off". */
 export function useKeylessExampleAccess(isOwner: boolean): KeylessExampleAccess {
   const [keyless, setKeyless] = useState<KeylessExampleAccess>({
     scope: "off",
     tools: false,
     exposure: null,
   });
-  // Tunnel changes exposure; Settings edits the policy while the API Monitor stays mounted behind it.
   const cloudflareUrl = usePlatformStore((state) => state.cloudflareUrl);
   const settingsOpen = useSettingsDialogStore((state) => state.open);
   // biome-ignore lint/correctness/useExhaustiveDependencies: cloudflareUrl and settingsOpen are triggers, not inputs

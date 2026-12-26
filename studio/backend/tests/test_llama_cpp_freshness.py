@@ -5,9 +5,12 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import os
+import random
 import sys
+import threading
 import time
 import types as _types
 from datetime import datetime, timedelta, timezone
@@ -216,6 +219,71 @@ def test_latest_published_release_retries_after_failure_ttl(monkeypatch):
     monotonic_now[0] += fr._flow.RELEASE_FAILURE_CACHE_TTL_SECONDS + 1
     assert fr.latest_published_release("unslothai/llama.cpp") == "b9999"
     assert calls == ["unslothai/llama.cpp", "unslothai/llama.cpp"]
+
+
+def test_consecutive_failures_back_off_until_a_success(monkeypatch):
+    mono = [100.0]
+    answers = [None, None, None, "b1", None]
+    calls = []
+    monkeypatch.setattr(fr._flow.time, "monotonic", lambda: mono[0])
+
+    def _fetch(repo, timeout = 5.0):
+        calls.append(mono[0])
+        return answers[len(calls) - 1]
+
+    monkeypatch.setattr(fr, "_fetch_latest_release_tag", _fetch)
+    monkeypatch.setattr(fr._flow, "load_disk_cache", lambda *a: None)
+    monkeypatch.setattr(fr, "_save_disk_cache", lambda *a: None)
+    ttl = fr._flow.RELEASE_FAILURE_CACHE_TTL_SECONDS
+    repo = "unslothai/llama.cpp"
+    for hold in (ttl, 2 * ttl):
+        fr.latest_published_release(repo)
+        mono[0] += hold - 1
+        fr.latest_published_release(repo)
+        mono[0] += 2
+    fr.latest_published_release(repo)
+    assert len(calls) == 3
+    mono[0] += 4 * ttl + 1
+    assert fr.latest_published_release(repo) == "b1"
+    fr._release_memo.clear()
+    fr.latest_published_release(repo)
+    assert fr._release_failed_at[repo][1] == ttl
+    fr._release_failed_at[repo] = (mono[0], fr._flow.RELEASE_FAILURE_CACHE_MAX_SECONDS)
+    fr._release_memo.clear()
+    mono[0] += fr._flow.RELEASE_FAILURE_CACHE_MAX_SECONDS + 1
+    answers.append(None)
+    fr.latest_published_release(repo)
+    assert fr._release_failed_at[repo][1] == fr._flow.RELEASE_FAILURE_CACHE_MAX_SECONDS
+
+
+def test_waiters_sharing_one_failed_fetch_count_one_failure(monkeypatch):
+    barrier = threading.Barrier(5)
+
+    def _fetch(repo, timeout = 5.0):
+        barrier.wait(5)
+        return None
+
+    monkeypatch.setattr(fr, "_fetch_latest_release_tag", _fetch)
+    monkeypatch.setattr(fr._flow, "load_disk_cache", lambda *a: None)
+    workers = [
+        threading.Thread(target = fr.latest_published_release, args = ("unslothai/llama.cpp",))
+        for _ in range(5)
+    ]
+    for w in workers:
+        w.start()
+    for w in workers:
+        w.join(5)
+    assert (
+        fr._release_failed_at["unslothai/llama.cpp"][1]
+        == fr._flow.RELEASE_FAILURE_CACHE_TTL_SECONDS
+    )
+    # A forced read failing inside the hold is not a new streak step either.
+    barrier = threading.Barrier(1)
+    fr.latest_published_release("unslothai/llama.cpp", force_refresh = True)
+    assert (
+        fr._release_failed_at["unslothai/llama.cpp"][1]
+        == fr._flow.RELEASE_FAILURE_CACHE_TTL_SECONDS
+    )
 
 
 def test_latest_published_release_force_refresh_bypasses_failure_ttl(monkeypatch):
@@ -677,8 +745,7 @@ def test_update_size_missing_inputs_fail_open(monkeypatch):
 
 @pytest.mark.parametrize("fetch", ["_fetch_latest_release_tag", "_fetch_latest_release_assets"])
 def test_release_fetch_cannot_outlive_its_deadline(monkeypatch, fetch):
-    """urllib applies its timeout per address, so /api/inference/status inherits the multiplication
-    without a wall-clock deadline; both fetch entry points need one."""
+    """urllib's timeout is per address."""
 
     def _stalls(req, timeout = 5.0):
         time.sleep(30)
@@ -689,6 +756,195 @@ def test_release_fetch_cannot_outlive_its_deadline(monkeypatch, fetch):
     assert getattr(fr, fetch)("unslothai/llama.cpp", timeout = 0.25) is None
     # Pins the implemented timeout + 1, not merely "faster than the 30s stall".
     assert time.monotonic() - started < 2.0
+
+
+class _GzipResp:
+    def __init__(self, payload):
+        self._p = gzip.compress(json.dumps(payload).encode())
+        self.headers = {"Content-Encoding": "gzip"}
+
+    def read(self):
+        return self._p
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+_ONE_RELEASE = [{"tag_name": "b9600", "published_at": "2026-06-12T00:00:00Z"}]
+
+
+def test_release_fetch_asks_for_gzip_and_hands_each_answer_out_once(monkeypatch):
+    seen = []
+
+    def gzipped(req, timeout = 5.0):
+        seen.append(req.get_header("Accept-encoding"))
+        return _GzipResp(_ONE_RELEASE)
+
+    monkeypatch.setattr(freshness_flow, "auth_safe_open", gzipped)
+    assert fr._fetch_latest_release_tag("unslothai/llama.cpp") == "b9600"
+    assert fr._fetch_latest_release_tag("unslothai/llama.cpp") == "b9600"
+    assert seen == ["gzip", "gzip"]
+
+
+def test_a_slow_release_fetch_is_not_restarted_and_its_late_answer_is_kept(monkeypatch):
+    release_body = threading.Event()
+    calls = []
+
+    def slow(req, timeout = 5.0):
+        calls.append(req.full_url)
+        release_body.wait(10)
+        return _GzipResp(_ONE_RELEASE)
+
+    monkeypatch.setattr(freshness_flow, "auth_safe_open", slow)
+    assert fr._fetch_latest_release_tag("unslothai/llama.cpp", timeout = 0.05) is None
+    assert fr._fetch_latest_release_assets("unslothai/llama.cpp", timeout = 0.05) is None
+    release_body.set()
+    worker = freshness_flow._fetches_in_flight.get((fr._OWNER, "unslothai/llama.cpp"))
+    if worker is not None:
+        worker.join(5)
+    assert fr._fetch_latest_release_tag("unslothai/llama.cpp", timeout = 0.05) == "b9600"
+    assert len(calls) == 1
+    monkeypatch.setattr(freshness_flow, "auth_safe_open", lambda req, timeout = 5.0: _GzipResp([]))
+    assert fr._fetch_latest_release_tag("unslothai/llama.cpp", timeout = 0.05) is None
+
+
+def _wait_until_joining(thread: threading.Thread) -> None:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        frame = sys._current_frames().get(thread.ident)
+        while frame is not None:
+            if frame.f_code.co_name == "join":
+                return
+            frame = frame.f_back
+        time.sleep(0.01)
+    raise AssertionError("the waiter never joined the running fetch")
+
+
+def test_reset_caches_disowns_a_fetch_still_in_flight(monkeypatch):
+    release_body = threading.Event()
+    monkeypatch.setattr(
+        freshness_flow,
+        "auth_safe_open",
+        lambda req, timeout = 5.0: (release_body.wait(10), _GzipResp(_ONE_RELEASE))[1],
+    )
+    assert fr._fetch_latest_release_tag("unslothai/llama.cpp", timeout = 0.05) is None
+    worker = freshness_flow._fetches_in_flight[(fr._OWNER, "unslothai/llama.cpp")]
+    waiting = []
+    waiter = threading.Thread(
+        target = lambda: waiting.append(
+            fr._fetch_latest_release_tag("unslothai/llama.cpp", timeout = 4)
+        )
+    )
+    waiter.start()
+    _wait_until_joining(waiter)
+    fr.reset_caches()
+    release_body.set()
+    worker.join(5)
+    waiter.join(5)
+    assert freshness_flow._unclaimed_releases == {}
+    assert waiting == [None]
+
+
+def _park(
+    monkeypatch,
+    tag: str,
+    age: float = 0.0,
+) -> list:
+    freshness_flow._unclaimed_releases[(fr._OWNER, "unslothai/llama.cpp")] = (
+        time.monotonic() - age,
+        {"tag_name": tag, "published_at": "2026-06-12T00:00:00Z"},
+    )
+    calls = []
+
+    def fresh(req, timeout = 5.0):
+        calls.append(req.full_url)
+        return _GzipResp([{"tag_name": "b9700", "published_at": "2026-06-13T00:00:00Z"}])
+
+    monkeypatch.setattr(freshness_flow, "auth_safe_open", fresh)
+    return calls
+
+
+def test_reset_caches_drops_a_held_answer(monkeypatch):
+    calls = _park(monkeypatch, "b9600")
+    fr.reset_caches()
+    assert fr._fetch_latest_release_tag("unslothai/llama.cpp") == "b9700"
+    assert len(calls) == 1
+
+
+def test_a_held_answer_expires(monkeypatch):
+    calls = _park(monkeypatch, "b9600", age = freshness_flow.UNCLAIMED_RELEASE_MAX_AGE_SECONDS + 1)
+    assert fr._fetch_latest_release_tag("unslothai/llama.cpp") == "b9700"
+    assert len(calls) == 1
+    calls = _park(monkeypatch, "b9600", age = freshness_flow.UNCLAIMED_RELEASE_MAX_AGE_SECONDS - 5)
+    assert fr._fetch_latest_release_tag("unslothai/llama.cpp") == "b9600"
+    assert calls == []
+
+
+def test_a_forced_read_asks_github_instead_of_taking_a_held_answer(monkeypatch):
+    calls = _park(monkeypatch, "b9600")
+    assert fr.latest_published_release("unslothai/llama.cpp", force_refresh = True) == "b9700"
+    assert len(calls) == 1
+    calls = _park(monkeypatch, "b9600")
+    assert fr.latest_release_assets("unslothai/llama.cpp", force_refresh = True) == {}
+    assert len(calls) == 1
+
+
+def test_a_forced_asset_read_does_not_join_an_ordinary_one():
+    memo: dict = {}
+    entered, release = threading.Event(), threading.Event()
+
+    def ordinary_fetch(repo):
+        entered.set()
+        release.wait(5)
+        return {"old.tar.gz": 1}
+
+    results = []
+    ordinary = threading.Thread(
+        target = lambda: results.append(
+            freshness_flow.latest_release_assets(
+                "r/x", force_refresh = False, memo = memo, fetch = ordinary_fetch
+            )
+        )
+    )
+    ordinary.start()
+    entered.wait(5)
+    forced = freshness_flow.latest_release_assets(
+        "r/x", force_refresh = True, memo = memo, fetch = lambda repo: {"new.tar.gz": 2}
+    )
+    release.set()
+    ordinary.join(5)
+    assert forced == {"new.tar.gz": 2}
+    assert results == [{"old.tar.gz": 1}]
+    assert memo["r/x"][1] == {"new.tar.gz": 2}
+
+
+def test_a_failed_forced_read_leaves_the_held_answer_for_the_next_ordinary_read(monkeypatch):
+    mono = [1000.0]
+    monkeypatch.setattr(freshness_flow.time, "monotonic", lambda: mono[0])
+    _park(monkeypatch, "b9600")
+    monkeypatch.setattr(freshness_flow, "auth_safe_open", lambda req, timeout = 5.0: _GzipResp([]))
+    assert fr.latest_published_release("unslothai/llama.cpp", force_refresh = True) is None
+    mono[0] += freshness_flow.RELEASE_FAILURE_CACHE_TTL_SECONDS + 1
+    assert fr.latest_published_release("unslothai/llama.cpp") == "b9600"
+
+
+def test_a_failed_worker_start_leaves_no_registration(monkeypatch):
+    monkeypatch.setattr(
+        freshness_flow, "auth_safe_open", lambda req, timeout = 5.0: _GzipResp(_ONE_RELEASE)
+    )
+    real_start = threading.Thread.start
+
+    def refuse(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", refuse)
+    with pytest.raises(RuntimeError):
+        fr._fetch_latest_release_tag("unslothai/llama.cpp")
+    monkeypatch.setattr(threading.Thread, "start", real_start)
+    assert fr._fetch_latest_release_tag("unslothai/llama.cpp") == "b9600"
 
 
 def _refusal(
@@ -722,6 +978,19 @@ def _refusal(
         (403, {"Retry-After": "60"}, b"", 60, 60),
         (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "+42"}, b"", 35, 42),
         (403, {}, b'{"message": "You have exceeded a secondary rate limit"}', 900, 900),
+        pytest.param(
+            403,
+            {"Content-Encoding": "gzip"},
+            # Longer than the 2 KiB read even compressed, so only a partial stream is decoded.
+            gzip.compress(
+                b'{"message": "You have exceeded a secondary rate limit", "pad": "'
+                + random.Random(0).randbytes(4096).hex().encode()
+                + b'"}'
+            ),
+            900,
+            900,
+            id = "gzip-secondary-limit",
+        ),
         (429, {"X-RateLimit-Remaining": "4998"}, b"", 900, 900),
         (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "+21600"}, b"", 3600, 3600),
     ],
@@ -754,3 +1023,76 @@ def test_a_rate_limit_parks_every_github_fetch_until_it_resets(monkeypatch):
     mono[0] += 1801
     assert fr._fetch_latest_release_tag("unslothai/llama.cpp") is None
     assert len(calls) == 2
+
+
+def test_an_ordinary_read_during_a_forced_refresh_joins_it_instead_of_taking_a_held_answer(
+    monkeypatch,
+):
+    repo = "unslothai/llama.cpp"
+    freshness_flow._unclaimed_releases[(fr._OWNER, repo)] = (
+        time.monotonic(),
+        {
+            "tag_name": "b9600",
+            "published_at": "2026-06-12T00:00:00Z",
+            "assets": [{"name": "old.tar.gz", "size": 1}],
+        },
+    )
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_fresh(req, timeout = 5.0):
+        entered.set()
+        release.wait(5)
+        return _GzipResp(
+            [
+                {
+                    "tag_name": "b9700",
+                    "published_at": "2026-06-13T00:00:00Z",
+                    "assets": [{"name": "new.tar.gz", "size": 2}],
+                }
+            ]
+        )
+
+    monkeypatch.setattr(freshness_flow, "auth_safe_open", slow_fresh)
+    forced = []
+    t = threading.Thread(
+        target = lambda: forced.append(fr.latest_release_assets(repo, force_refresh = True))
+    )
+    t.start()
+    entered.wait(5)
+    tags = []
+    reader = threading.Thread(target = lambda: tags.append(fr._fetch_latest_release_tag(repo)))
+    reader.start()
+    time.sleep(0.2)
+    release.set()
+    t.join(5)
+    reader.join(5)
+    assert forced == [{"new.tar.gz": 2}]
+    assert tags == ["b9700"]
+    assert fr._assets_memo[repo][1] == {"new.tar.gz": 2}
+
+
+def test_another_engines_reset_leaves_llama_fetches_alone(monkeypatch):
+    from utils import audio_cpp_freshness
+
+    repo = "unslothai/llama.cpp"
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(req, timeout = 5.0):
+        entered.set()
+        release.wait(5)
+        return _GzipResp(_ONE_RELEASE)
+
+    monkeypatch.setattr(freshness_flow, "auth_safe_open", slow)
+    tags = []
+    reader = threading.Thread(target = lambda: tags.append(fr._fetch_latest_release_tag(repo)))
+    reader.start()
+    entered.wait(5)
+    audio_cpp_freshness.reset_caches()
+    release.set()
+    reader.join(5)
+    assert tags == ["b9600"]
+    freshness_flow._unclaimed_releases[(fr._OWNER, repo)] = (time.monotonic(), _ONE_RELEASE[0])
+    audio_cpp_freshness.reset_caches()
+    assert (fr._OWNER, repo) in freshness_flow._unclaimed_releases
+    fr.reset_caches()
+    assert (fr._OWNER, repo) not in freshness_flow._unclaimed_releases

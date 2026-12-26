@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Quick deferred CUTLASS races (CPU, fakes only).
-
-On an L4 a deferred race unit of one FLUX.3 klein weight shape took 5.7 s, 80% of it the sustained timings of its two
-large race points, and since #21047 one ran at the end of each render: renders 2-5 (L4) / 2-7 (A100-40, FLUX.2 klein)
-of a back-to-back client waited 2-5.6 s each. A deferred image race now takes a wide short-timing win without the
-sustained timings, runs eagerly between renders, gives way to every render, and keeps the race points it finished."""
-
 from __future__ import annotations
 
 import contextlib
@@ -49,7 +42,6 @@ def _clean(monkeypatch):
 
 
 def _race_env(monkeypatch, short: dict, sustained_us: dict):
-    """A race whose short timings are ``short`` and back-to-back timings ``sustained_us``; returns the sustained calls."""
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda i = None: (8, 9))
     monkeypatch.setattr(cut, "probed_tiles", lambda i: (0, 1))
     monkeypatch.setattr(cut, "has_kernel", lambda *a: True)
@@ -74,9 +66,8 @@ def _race(m):
     return cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, m)
 
 
-# L4, FLUX.3 klein 3072x3072 at 4224 rows: short 573 us today vs 467 us tile 5 (an 18% short win)
 WIDE = {"today": 100.0, 0: 81.0, 1: 84.0}
-# sustained: tile 1 is the faster of the two, and both still beat today's path
+# Sustained: tile 1 is faster than tile 0, and both beat today's path.
 SUST = {"today": 110.0, 0: 101.0, 1: 99.0}
 
 
@@ -84,7 +75,7 @@ def test_a_deferred_race_takes_a_wide_short_win_without_sustained_timings(monkey
     calls = _race_env(monkeypatch, WIDE, SUST)
     with cut.quick_scope():
         r = _race(max(cut._RACE_M))
-    assert calls == []  # the 2 s a race point of sustained timings is skipped
+    assert calls == []
     assert r["tile"] == 0 and r["sustained"] is False and r["quick"] is True
 
 
@@ -99,7 +90,6 @@ def test_a_thin_short_win_is_still_timed_sustained(monkeypatch):
 
 
 def test_a_load_time_race_stays_sustained(monkeypatch):
-    """Outside a deferred unit (video loads, ``DEFER=0``) nothing checks the whole step afterwards: as before."""
     calls = _race_env(monkeypatch, WIDE, SUST)
     r = _race(max(cut._RACE_M))
     assert calls == [["0", "1", "today"]] and r["tile"] == 1 and "quick" not in r
@@ -180,7 +170,6 @@ def test_the_deferred_unit_races_in_the_quick_scope(monkeypatch):
 
 
 def _cut_dicts():
-    """Every per-device ``_CUT_*`` dict of the gemm module (``test_diffusion_int8_state_resets``)."""
     return [v for k, v in vars(g8).items() if k.startswith("_CUT_") and isinstance(v, dict)]
 
 
@@ -190,8 +179,6 @@ def _units(
     log,
     done = None,
 ):
-    """``n`` units of ``s`` seconds of device work each, checking the unit's stop every 10 ms as a race does."""
-
     def unit(i):
         def run():
             stop = defer.unit_stop()
@@ -215,7 +202,7 @@ def _wait_idle():
 
 
 def _client(renders, render_s, gap_s):
-    """A back-to-back client: (render_begin wait s, refresh) per render."""
+    """Returns (render_begin wait in seconds, refresh) per render."""
     out = []
     for _ in range(renders):
         t = time.perf_counter()
@@ -228,8 +215,6 @@ def _client(renders, render_s, gap_s):
 
 
 def test_no_render_waits_on_an_eager_race_and_it_still_finishes(monkeypatch):
-    """Four 0.15 s shapes, renders of 0.3 s with 0.25 s gaps (a back-to-back client's ~1 s gaps, scaled): every render
-    starts within one timing slice, the race finishes between renders, graphs re-record once."""
     monkeypatch.setenv(defer.FIRST_WAIT_ENV, "0")  # #21598's schedule: no render waits
     log: list = []
     defer.schedule(
@@ -238,7 +223,7 @@ def test_no_render_waits_on_an_eager_race_and_it_still_finishes(monkeypatch):
     assert defer.eager(0, "a")
     got = _client(12, 0.3, 0.25)
     waits = [w for w, _ in got]
-    assert max(waits) < 0.08, waits  # one 10 ms check slice, never a shape
+    assert max(waits) < 0.08, waits
     assert sorted(log) == [0, 1, 2, 3]
     assert [r for _, r in got].count(True) == 1  # winners re-record once, after the last shape
     st = defer.status()
@@ -282,7 +267,7 @@ def test_the_switches_restore_one_quota_shape_per_render(monkeypatch, env):
     defer.render_begin()
     defer.render_end()
     t = time.perf_counter()
-    defer.render_begin()  # waits for its quota shape, as on main
+    defer.render_begin()
     assert log == [0] and time.perf_counter() - t > 0.03
     defer.render_end()
 
@@ -308,7 +293,6 @@ def test_an_image_load_s_race_runs_eagerly(monkeypatch):
 
 
 def test_a_stopped_quick_unit_keeps_its_finished_race_points(monkeypatch):
-    """The 512-row point finished, the 4096-row one gave way: the retry races only the 4096-row point."""
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 9))
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
     monkeypatch.setattr(torch.cuda, "synchronize", lambda *a_: None)
@@ -351,7 +335,7 @@ def test_a_stopped_quick_unit_keeps_its_finished_race_points(monkeypatch):
         with cut.quick_scope():
             assert g8._cutlass_plan(0, [(lin, rec)], True) == {}
             assert raced == [512] and len(g8._CUT_PARTIAL) == 1
-            g8._CUT_DONE.get(0, set()).clear()  # as ``_defer_unit`` does after a stop
+            g8._CUT_DONE.get(0, set()).clear()  # As _defer_unit does after a stop.
             stop[0] = False
             plan = g8._cutlass_plan(0, [(lin, rec)], True)
         assert raced == [512, 4096] and list(plan.values()) == [{512: 1, 4096: 1}]
@@ -362,8 +346,6 @@ def test_a_stopped_quick_unit_keeps_its_finished_race_points(monkeypatch):
 
 
 def test_a_quick_unit_gives_way_inside_the_first_tile_probe(monkeypatch):
-    """A fresh card's first unit probes every tile first (1.2 s on A100-40, not stoppable: render 2 waited 1176 ms).
-    It now gives way between tiles and keeps the tiles it probed."""
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda i = None: (8, 0))
     monkeypatch.setattr(cut, "library", lambda: object())
     monkeypatch.setattr(cut, "tiles", lambda fam: ((1,), (2,), (3,)))
@@ -380,20 +362,49 @@ def test_a_quick_unit_gives_way_inside_the_first_tile_probe(monkeypatch):
             with pytest.raises(cut.RaceYield):
                 cut.probed_tiles(9)
         assert probed == [0] and 9 not in cut._PROBED
-        assert cut.probed_tiles(9) == (0, 2) and probed == [
-            0,
-            1,
-            2,
-            1,
-        ]  # the failed tile is probed again, as before
+        assert cut.probed_tiles(9) == (0, 2) and probed == [0, 1, 2, 1]
+    finally:
+        cut._PROBED.pop(9, None)
+        cut._PROBE_PARTIAL.pop(9, None)
+
+
+@pytest.mark.parametrize("known", [None, (1,)])
+def test_the_idle_check_gives_way_between_cutlass_tiles(monkeypatch, known):
+    from core.inference import diffusion_native_w8a8_cuda as native
+    from core.inference.diffusion_triton_build import CheckStopped, stoppable
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda i = None: (8, 6))
+    monkeypatch.setattr(g8, "_cutlass_settled", lambda index, probe = True: ((0,), (2,)))
+    monkeypatch.setattr(cut, "library", lambda: object())
+    monkeypatch.setattr(cut, "tiles", lambda fam: ((1,), (2,), (3,)))
+    monkeypatch.setattr(cut, "_stored_tiles", lambda index, fam: known)
+    monkeypatch.setattr(cut, "_store_tiles", lambda *a: None)
+    monkeypatch.setattr(cut, "_alloc_failures", lambda index: 0)
+    probed = []
+    monkeypatch.setattr(cut, "_probe_tile", lambda index, fam, t, pairs: probed.append(t) or True)
+    cut._PROBED.pop(9, None)
+    cut._PROBE_PARTIAL.pop(9, None)
+    try:
+        native._probe_cutlass_tiles(9)
+        assert not probed
+        fire = iter([False, False, True])
+        with stoppable(lambda: next(fire, True)):
+            if known is not None:
+                native._probe_cutlass_tiles(9)
+                assert not probed and cut.probed_tiles(9) == known
+                return
+            with pytest.raises(CheckStopped):
+                native._probe_cutlass_tiles(9)
+        assert probed == [0, 1] and 9 not in cut._PROBED
+        with stoppable(lambda: False):
+            native._probe_cutlass_tiles(9)
+        assert cut.probed_tiles(9) == (0, 1, 2) and probed == [0, 1, 2]
     finally:
         cut._PROBED.pop(9, None)
         cut._PROBE_PARTIAL.pop(9, None)
 
 
 def test_an_oom_before_a_give_way_still_voids_the_resumed_probe(monkeypatch):
-    """Tile 0 runs out of memory, the unit gives way, the resumed probe's confirmation passes: the verdict is not
-    kept, as when the probe runs in one go, and the next call probes again."""
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda i = None: (8, 0))
     monkeypatch.setattr(cut, "library", lambda: object())
     monkeypatch.setattr(cut, "tiles", lambda fam: ((1,), (2,)))
@@ -428,8 +439,6 @@ def test_an_oom_before_a_give_way_still_voids_the_resumed_probe(monkeypatch):
 
 
 def test_the_render_after_the_first_image_waits_once_for_the_whole_quick_race(monkeypatch):
-    """Back-to-back HTTP gaps (~0.14 s) finished the race only after 13 renders: render 2 now waits for it once (four
-    0.15 s shapes), the shapes run to the end without giving way, and no later render waits."""
     monkeypatch.setenv(defer.FIRST_WAIT_ENV, "4")
     log: list = []
     defer.schedule(
@@ -438,11 +447,9 @@ def test_the_render_after_the_first_image_waits_once_for_the_whole_quick_race(mo
     assert defer.eager(0, "a")
     got = _client(6, 0.05, 0.02)
     waits = [w for w, _ in got]
-    assert 0.5 < waits[1] < 1.5, waits  # the whole race, once
+    assert 0.5 < waits[1] < 1.5, waits
     assert max(waits[2:]) < 0.05 and log == [0, 1, 2, 3]
-    assert (
-        got[1][1] is True and [r for _, r in got].count(True) == 1
-    )  # render 2 re-records on the winners
+    assert got[1][1] is True and [r for _, r in got].count(True) == 1
     assert defer.status()["yields"] == 0
 
 
@@ -472,8 +479,7 @@ def test_no_budget_keeps_the_no_wait_schedule(monkeypatch):
 
 
 def test_a_starved_race_still_finishes_within_a_bounded_number_of_renders(monkeypatch):
-    """RTX 4090, back-to-back: every eager unit gave way and the race never finished (#21598). Two give-ways in a row
-    pace the job: each later render waits for one more unit (within the budget) until the race is done."""
+    """#21598: a starved race never finished; two give-ways in a row pace the job."""
     monkeypatch.setenv(defer.FIRST_WAIT_ENV, "0.2")  # the first wait covers about one 0.15 s shape
     log: list = []
     defer.schedule(
@@ -483,12 +489,12 @@ def test_a_starved_race_still_finishes_within_a_bounded_number_of_renders(monkey
     got = _client(16, 0.05, 0.01)  # gaps far shorter than a shape
     waits = [w for w, _ in got]
     assert sorted(log) == list(range(6)), (log, waits)
-    assert max(waits) < 0.2 + 0.1, waits  # never past the budget (plus one check slice)
-    done = next(i for i, (_, r) in enumerate(got) if r)  # the render that re-records on the winners
+    assert max(waits) < 0.2 + 0.1, waits
+    done = next(i for i, (_, r) in enumerate(got) if r)
     assert done <= 10, (done, waits)
     assert (
         max(waits[done + 1 :]) < 0.05
-    )  # the render that re-records may be the one that waited for the last shape
+    )  # The re-recording render may be the one that waited for the last shape.
 
 
 def test_an_idle_gap_session_finishes_without_pacing(monkeypatch):
@@ -502,10 +508,7 @@ def test_an_idle_gap_session_finishes_without_pacing(monkeypatch):
 
 
 def test_a_shape_longer_than_the_budget_still_finishes(monkeypatch):
-    """A 16384-row point is timed sustained even in a quick unit (a batch of 4 images at 1024^2 is 16-18k rows) and
-    starts over when it gives way: with a fixed budget shorter than one such shape, every render waited the whole budget
-    and the race never ended. A paced render now waits for one whole shape and never cuts it: no wait is longer than
-    one shape, and once paced no shape gives way again."""
+    """A 16384-row shape may outlast the budget; a paced render waits for all of it."""
     monkeypatch.setenv(defer.FIRST_WAIT_ENV, "0.2")
     log: list = []
     defer.schedule(
@@ -517,15 +520,13 @@ def test_a_shape_longer_than_the_budget_still_finishes(monkeypatch):
     assert sorted(log) == [0, 1, 2], (log, waits)
     done = next(i for i, (_, r) in enumerate(got) if r)
     assert done <= 12, (done, waits)
-    assert max(waits) < 0.35 + 0.1, waits  # one shape at most (plus one check slice)
+    assert max(waits) < 0.35 + 0.1, waits
     assert max(waits[done + 1 :]) < 0.05
-    # all the waits together: the three shapes once plus the first wait's 0.2 s budget (and check slices)
+    # All waits: three shapes once, the 0.2 s first budget, and check slices.
     assert sum(waits) < 3 * 0.35 + 0.2 + 0.25, waits
 
 
 def test_no_render_waits_out_a_budget_while_a_background_compile_holds_the_race_off(monkeypatch):
-    """The worker starts no unit while ``_busy`` (a background compile): the render after the first image must not
-    wait out its 4 s budget for a race that cannot run."""
     monkeypatch.setenv(defer.FIRST_WAIT_ENV, "4")
     log: list = []
     defer.schedule(
@@ -541,8 +542,6 @@ def test_no_render_waits_out_a_budget_while_a_background_compile_holds_the_race_
 
 
 def test_graphs_re_record_only_after_the_eager_finalizer_applied_its_vetoes(monkeypatch):
-    """The finalizer applies stored whole-step vetoes: a render between the last shape and the finalizer must not
-    re-record CUDA graphs on a tile the finalizer is about to remove."""
     monkeypatch.setenv(defer.FIRST_WAIT_ENV, "0")
     gate, entered = threading.Event(), threading.Event()
 
@@ -555,7 +554,7 @@ def test_graphs_re_record_only_after_the_eager_finalizer_applied_its_vetoes(monk
     defer.render_begin()
     defer.render_end()
     assert entered.wait(5)
-    with defer._COND:  # a render arriving before the finalizer ran gets no refresh
+    with defer._COND:
         assert defer._STATE["refresh"] is False and defer._STATE["staged"] is True
     gate.set()
     _wait_idle()
@@ -587,9 +586,6 @@ def _kernel_client(
     kinds = None,
     gap_s = 0.01,
 ):
-    """A back-to-back client whose renders take ``triton_s`` until a refresh re-records them on the race's winners,
-    ``cutlass_s`` after, and ``triton_s`` again after a later refresh (the render check sent them back).
-    Returns [(refresh, kernel the render ran)]."""
     out, on_cutlass = [], False
     for i in range(renders):
         refresh = defer.render_begin(key = (kinds[i % len(kinds)] if kinds else "1024x1024x4"))
@@ -617,17 +613,15 @@ def _eager_race(monkeypatch, verdicts):
 
 
 def test_winners_slower_inside_the_render_go_back_to_triton(monkeypatch):
-    """RTX 4090, FLUX.2 klein 4B INT8: 0.615 s per image on Triton, 0.77-0.83 s once the race's winners were
-    recorded. The winners are released only after two Triton renders, timed over two renders, and sent back."""
     verdicts: list = []
     _eager_race(monkeypatch, verdicts)
     got = _kernel_client(10, 0.06, 0.09)
     kernels = [k for _, k in got]
-    # render 1 (cold), renders 2-3 timed on Triton, render 4 re-records, renders 5-6 timed on the winners
+    # Render 1 is cold, 2-3 time Triton, 4 re-records, 5-6 time the winners.
     assert kernels[:4] == ["triton", "triton", "triton", "cutlass"], got
     assert len(verdicts) == 1 and verdicts[0][0] is False, verdicts
     assert 0.05 < verdicts[0][1] < 0.08 and verdicts[0][2] > verdicts[0][1] * 1.2
-    assert kernels[-3:] == ["triton"] * 3, got  # re-recorded back on Triton
+    assert kernels[-3:] == ["triton"] * 3, got
 
 
 def test_winners_faster_inside_the_render_are_kept(monkeypatch):
@@ -639,8 +633,6 @@ def test_winners_faster_inside_the_render_are_kept(monkeypatch):
 
 
 def test_renders_of_another_kind_do_not_hold_the_winners_back_for_long(monkeypatch):
-    """Every render a different size: no two Triton renders of one kind, so the winners go out after
-    ``_CHECK_HOLD_MAX`` renders, unchecked, as before the render check."""
     verdicts: list = []
     _eager_race(monkeypatch, verdicts)
     got = _kernel_client(10, 0.03, 0.03, kinds = list(range(10)))
@@ -674,8 +666,7 @@ def test_the_render_verdict_sends_every_cutlass_entry_back(monkeypatch):
     try:
         g8._CUT_PLAN[5] = {("k1",): {512: 3, 4608: 7}, ("k2",): {512: None, 4608: 2}}
         g8._render_verdict(5, None, True, 0.6, 0.55)
-        # kept: the graphs record once more on them (A100, FLUX.2 klein 4B: graphs recorded at the render that switched
-        # ran 0.550 s per render, re-recorded after the check 0.535 s, as main's)
+        # Kept winners still re-record the graphs once, which made renders faster on A100.
         assert refreshed == [True] and g8._CUT_PLAN[5][("k1",)][4608] == 7
         g8._render_verdict(5, None, False, 0.615, 0.8)
         assert refreshed == [True, True] and g8._CUT_PLAN.get(5, {}) == {}
@@ -697,10 +688,7 @@ def _checked_race(monkeypatch):
 
 
 def test_one_slow_triton_render_does_not_keep_slower_winners(monkeypatch):
-    """RTX 4090, FLUX.2 klein 4B INT8: winners that ran 0.71-0.77 s per image against 0.61 s on Triton stayed. With
-    two samples per side the upper median is the slower one: one render slowed by something the GEMM does not
-    change (the background compile finishing, a stalled host) made the Triton side look slower. The faster render of
-    each side decides."""
+    """One slow render must not skew the check: the faster render of each side decides."""
     verdicts = _checked_race(monkeypatch)
     on_cutlass = False
     for r in range(10):
@@ -715,8 +703,6 @@ def test_one_slow_triton_render_does_not_keep_slower_winners(monkeypatch):
 
 
 def test_a_render_that_starts_while_the_background_compile_runs_is_not_timed(monkeypatch):
-    """The render that waits for (or pauses) a background compile runs it inside its own wall time: it starts with
-    the compile running and ends with it done. Such a render is no sample of either kernel."""
     _checked_race(monkeypatch)
     compiling = [True]
     busy = lambda: compiling[0]  # noqa: E731
@@ -735,8 +721,6 @@ def test_a_render_that_starts_while_the_background_compile_runs_is_not_timed(mon
 
 
 def test_triton_samples_from_before_a_background_compile_are_dropped(monkeypatch):
-    """Renders 2-6 ran ~0.60 s and 0.55 s from render 7 on an A100 in every arm, whatever the kernel: what a render
-    runs changes when a background compile lands. Triton samples from before it are not compared with renders after."""
     _checked_race(monkeypatch)
     compiling = [False]
     busy = lambda: compiling[0]  # noqa: E731
@@ -754,7 +738,6 @@ def test_triton_samples_from_before_a_background_compile_are_dropped(monkeypatch
 
 
 def test_a_cancelled_render_is_no_sample(monkeypatch):
-    """A stopped or failed render still ends (``finally``): its short wall time must not make faster winners lose."""
     verdicts = _checked_race(monkeypatch)
     on_cutlass = False
     for r in range(10):
@@ -770,8 +753,6 @@ def test_a_cancelled_render_is_no_sample(monkeypatch):
 
 
 def test_winners_that_tie_inside_the_render_are_kept(monkeypatch):
-    """A tie (or a Triton side that a fresh graph capture already ran on the winners) keeps them, as main does: only
-    clearly slower winners go back."""
     verdicts: list = []
     _eager_race(monkeypatch, verdicts)
     _kernel_client(10, 0.06, 0.06)
@@ -779,7 +760,6 @@ def test_winners_that_tie_inside_the_render_are_kept(monkeypatch):
 
 
 def test_a_layer_split_render_verdict_reaches_every_card(monkeypatch):
-    """A layer split arms one check per card; one render runs on all of them, so each card gets its verdict."""
     monkeypatch.setenv(defer.FIRST_WAIT_ENV, "4")
     got: dict = {0: [], 1: []}
     for card in (0, 1):
@@ -798,8 +778,6 @@ def test_a_layer_split_render_verdict_reaches_every_card(monkeypatch):
 
 
 def test_renders_that_encoded_prompts_are_compared_only_with_each_other(monkeypatch):
-    """Prompt-cache hits on the Triton side and misses (the text encoder runs inside the render) on the winners must
-    not make faster winners lose: each side is compared per encode count."""
     verdicts = _checked_race(monkeypatch)
     on_cutlass, on_winners = False, 0
     for r in range(14):
@@ -807,9 +785,7 @@ def test_renders_that_encoded_prompts_are_compared_only_with_each_other(monkeypa
         if refresh:
             on_cutlass = not on_cutlass
         on_winners += on_cutlass
-        miss = (
-            on_cutlass and on_winners <= 3
-        )  # the first renders on the winners all encode new prompts
+        miss = on_cutlass and on_winners <= 3
         time.sleep((0.06 if on_cutlass else 0.09) + (0.1 if miss else 0.0))
         defer.render_end(variant = 1 if miss else 0)
         time.sleep(0.01)
@@ -817,8 +793,6 @@ def test_renders_that_encoded_prompts_are_compared_only_with_each_other(monkeypa
 
 
 def test_renders_on_other_denoiser_shapes_get_another_variant():
-    """FLUX.3 text windows follow the prompt length: renders whose denoiser ran other input shapes are compared only
-    with each other; a nested pass (hires) records into the outer render."""
     from core.inference import diffusion_cuda_graph as cg
 
     def render(*keys, nested = ()):

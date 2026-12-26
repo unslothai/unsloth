@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""float32 grouped GEMM (forward, dX, both dW kernels) vs an fp64 reference: Triton's default dot precision for
-float32 is TF32 (about 3e-4 relative error, 10 mantissa bits), which a float32 run must not get."""
-
 import sys
 from pathlib import Path
 
@@ -60,7 +57,6 @@ def test_float32_grouped_gemm_is_ieee(mode, dw_kernel, monkeypatch):
     )  # fmt: skip
     Y.backward(G)
 
-    # fp64 reference in the kernel's expert-grouped row order.
     Xd = X.detach().double().requires_grad_()
     Wd = W.detach().double().requires_grad_()
     g = gather.long()

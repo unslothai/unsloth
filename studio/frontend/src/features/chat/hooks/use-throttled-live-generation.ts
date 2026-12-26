@@ -11,13 +11,12 @@ import {
   useChatRuntimeStore,
 } from "../stores/chat-runtime-store";
 
-/** Subscribes outside React so a burst of frames costs one trailing render per interval. */
 export function useThrottledLiveGeneration(
   threadKey: string,
 ): LiveGenerationProgress | undefined {
   const read = () =>
     useChatRuntimeStore.getState().liveGenerationByThreadId[threadKey];
-  // Tagged with its key so the render after a thread switch never shows the last thread's figures.
+  // Keyed so a thread switch never shows the last thread's figures.
   const [shown, setShown] = useState(() => ({ key: threadKey, live: read() }));
   useEffect(() => {
     const show = () =>

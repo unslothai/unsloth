@@ -1,17 +1,5 @@
-# Unsloth - 2x faster, 60% less VRAM LLM training and finetuning
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Lesser General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Lesser General Public License for more details.
-
-"""A grad-enabled forward before train() poisons the AOTAutograd backward cache; train() resets it."""
 
 from __future__ import annotations
 
@@ -46,7 +34,6 @@ def test_fresh_install_starts_unseen():
 
 
 def test_reinstall_with_live_hook_preserves_seen():
-    # Re-entering get_peft_model must keep the recorded poisoning, or train() skips the reset.
     m = torch.nn.Linear(2, 2)
     _unsloth_install_pretrain_detector(m)
     hook = m._unsloth_pretrain_marker["hook"]
@@ -81,7 +68,7 @@ def test_grad_enabled_forward_marks_seen_no_grad_does_not():
 
 
 def test_reset_clears_seen_and_warns_when_a_stray_forward_was_seen(monkeypatch):
-    # Pin compile on: the reset is skipped when UNSLOTH_COMPILE_DISABLE=1, which CI may set.
+    # The reset is skipped when UNSLOTH_COMPILE_DISABLE=1, which CI may set.
     monkeypatch.setenv("UNSLOTH_COMPILE_DISABLE", "0")
     m = torch.nn.Linear(2, 2)
     _unsloth_install_pretrain_detector(m)

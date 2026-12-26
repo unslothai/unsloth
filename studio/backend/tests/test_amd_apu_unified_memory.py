@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGML_CUDA_ENABLE_UNIFIED_MEMORY must be set only for AMD unified-memory APUs
-(gfx1150/gfx1151/gfx1152), never for discrete AMD, NVIDIA, CPU or macOS."""
-
 from __future__ import annotations
 
 import sys
@@ -18,21 +15,24 @@ _VISIBLE_DEVICE_MASKS = ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VI
 
 @pytest.fixture(autouse = True)
 def _no_inherited_gpu_mask(monkeypatch):
-    """Clear inherited GPU masks per test: a shell mask remaps ordinal 0 off the fake host."""
+    """A shell GPU mask would remap ordinal 0 off the fake host."""
     for _m in _VISIBLE_DEVICE_MASKS:
         monkeypatch.delenv(_m, raising = False)
 
 
-# Taken before the autouse pin replaces it, so the reader itself stays testable.
+# Taken before the autouse pin replaces them, so the readers themselves stay testable.
 _REAL_CARVE_OUT_READER = LlamaCppBackend._windows_apu_carve_out_free_mib
+_REAL_LINUX_CARVE_OUT_READER = LlamaCppBackend._linux_apu_carve_out_free_mib
 
 
 @pytest.fixture(autouse = True)
 def _no_host_carve_out(monkeypatch):
-    """Pin the carve-out: on a Windows runner the real registry and WDDM counters would move the cap."""
-    monkeypatch.setattr(
-        LlamaCppBackend, "_windows_apu_carve_out_free_mib", staticmethod(lambda: None)
-    )
+    """Pinned: host registry, WDDM or amdgpu sysfs readings would move the cap."""
+    for reader in ("_windows_apu_carve_out_free_mib", "_linux_apu_carve_out_free_mib"):
+        monkeypatch.setattr(LlamaCppBackend, reader, staticmethod(lambda: None))
+
+
+_APUS = ("gfx1036", "gfx1103", "gfx1151")
 
 
 def _fake_torch(
@@ -40,15 +40,41 @@ def _fake_torch(
     archs,
     *,
     cuda_ok = True,
+    integrated = (),
 ):
     t = types.ModuleType("torch")
     t.version = types.SimpleNamespace(hip = hip)
     t.cuda = types.SimpleNamespace(
         is_available = lambda: cuda_ok,
         device_count = lambda: len(archs),
-        get_device_properties = lambda i: types.SimpleNamespace(gcnArchName = archs[i]),
+        get_device_properties = lambda i: types.SimpleNamespace(
+            gcnArchName = archs[i], **({"is_integrated": True} if archs[i] in integrated else {})
+        ),
     )
     return t
+
+
+def _host(
+    monkeypatch,
+    archs,
+    targets,
+    *,
+    backends = ("hip", "cpu"),
+    vulkan = False,
+    hip = "7.2.0",
+):
+    """targets None: the package does not say which GPUs it covers."""
+    monkeypatch.setitem(sys.modules, "torch", _fake_torch(hip, archs, integrated = _APUS))
+    for name, value in {
+        "_installed_llama_gfx_archs": frozenset(targets) if targets else None,
+        "_installed_ggml_backends": frozenset(backends),
+        "_is_vulkan_backend": vulkan,
+        "_is_sycl_only_backend": False,
+        "_integrated_cuda_unified_memory": False,
+    }.items():
+        monkeypatch.setattr(LlamaCppBackend, name, staticmethod(lambda *_a, _v = value: _v))
+    monkeypatch.setattr("core.inference.llama_cpp._metal_capable_host", lambda: False)
+    return LlamaCppBackend.__new__(LlamaCppBackend)
 
 
 @pytest.mark.parametrize(
@@ -57,17 +83,81 @@ def _fake_torch(
         ("6.2.0", ["gfx1151:xnack-"], True),  # Strix Halo APU (suffix stripped)
         ("6.2.0", ["gfx1150"], True),  # Strix Point APU
         ("6.2.0", ["gfx1152"], True),  # Krackan Point APU (Radeon 860M/840M)
-        ("6.2.0", ["gfx1152:sramecc-:xnack-"], True),  # same, feature flags stripped
+        ("6.2.0", ["gfx1152:sramecc-:xnack-"], True),
         ("6.2.0", ["gfx1100"], False),  # discrete RDNA3
         ("6.2.0", ["gfx1201"], False),  # discrete RDNA4
         ("6.2.0", ["gfx942"], False),  # MI300X (data center)
         (None, ["sm_90"], False),  # NVIDIA (no torch.version.hip)
-        ("6.2.0", ["gfx1100", "gfx1151"], True),  # mixed dGPU + APU
+        ("6.2.0", ["gfx1100", "gfx1151"], True),
     ],
 )
 def test_apu_unified_memory_gating(monkeypatch, hip, archs, expected):
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(hip, archs))
     assert LlamaCppBackend._amd_apu_wants_unified_memory() is expected
+
+
+_GFX110X = ("gfx1100", "gfx1101", "gfx1102", "gfx1103")
+_GFX120X = ("gfx1200", "gfx1201")
+_RYZEN_DESKTOP = [
+    "gfx1201",
+    "gfx1036",
+]  # Radeon card in a Ryzen 7000 / 9000 with integrated graphics
+
+
+@pytest.mark.parametrize(
+    "archs,targets,mask,expected",
+    [
+        (_RYZEN_DESKTOP, _GFX120X, None, "rocm"),
+        (_RYZEN_DESKTOP[::-1], _GFX120X, None, "rocm"),
+        (_RYZEN_DESKTOP, None, None, "rocm"),  # source build: coverage unknown
+        (["gfx1036"], _GFX120X, "1", "unified"),  # the user picked the integrated GPU
+        (["gfx1036"], _GFX120X, None, "unified"),
+        (["gfx1151"], ("gfx1151",), None, "unified"),
+        (["gfx1100", "gfx1151"], ("gfx1151",), None, "unified"),  # package for the APU only
+        (["gfx1100", "gfx1151"], _GFX110X, None, "rocm"),  # package for the card only
+        (
+            ["gfx1102", "gfx1103"],
+            _GFX110X,
+            None,
+            "rocm",
+        ),  # both usable, the card has its own memory
+        (["gfx1201"], _GFX120X, None, "rocm"),
+    ],
+)
+def test_backend_family_counts_only_usable_gpus(monkeypatch, archs, targets, mask, expected):
+    if mask is not None:
+        monkeypatch.setenv("HIP_VISIBLE_DEVICES", mask)
+    backend = _host(monkeypatch, archs, targets)
+    assert backend._mtp_draft_gpu_backend("/fake/llama-server") == expected
+    # The expert-spill answer must match this one when no device is selected.
+    rows = [(i, 20000) for i, _ in enumerate(archs)]
+    assert backend._discrete_gpu_for_expert_spill(None, rows) is (expected == "rocm")
+
+
+def test_backend_family_beside_other_vendors(monkeypatch):
+    # An NVIDIA card with a CUDA build; the ROCm torch comes from the AMD iGPU.
+    backend = _host(monkeypatch, ["gfx1036"], None, backends = ("cuda", "cpu"))
+    assert backend._mtp_draft_gpu_backend("/fake/llama-server") != "unified"
+    backend = _host(monkeypatch, ["sm_120"], None, backends = ("cuda", "cpu"), hip = None)
+    assert backend._mtp_draft_gpu_backend("/fake/llama-server") == "cuda"
+    backend = _host(monkeypatch, _RYZEN_DESKTOP, None, backends = ("vulkan", "cpu"), vulkan = True)
+    assert backend._mtp_draft_gpu_backend("/fake/llama-server") == "vulkan"
+
+
+def test_backend_family_without_torch(monkeypatch):
+    backend = _host(monkeypatch, [], _GFX120X)
+    monkeypatch.setitem(sys.modules, "torch", None)
+    assert backend._mtp_draft_gpu_backend("/fake/llama-server") == "rocm"
+
+
+def test_host_wide_checks_skip_an_integrated_gpu_llama_cpp_cannot_use(monkeypatch):
+    ask = lambda b: b._fit_trim_host_has_shared_memory_gpu(  # noqa: E731
+        "/fake/llama-server", is_vulkan_backend = False, gpu_indices = [0]
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_integrated_cuda_gpu_ids", staticmethod(lambda: set()))
+    assert ask(_host(monkeypatch, _RYZEN_DESKTOP, _GFX120X)) is False
+    assert ask(_host(monkeypatch, _RYZEN_DESKTOP, None)) is True
+    assert ask(_host(monkeypatch, ["gfx1151"], ("gfx1151",))) is True
 
 
 def test_apu_guard_scopes_to_selected_gpu(monkeypatch):
@@ -103,13 +193,11 @@ def test_missing_torch_returns_false(monkeypatch):
 
 _GB = 1024**3
 _MIB_PER_GB = 1024
-# Module-level (not a class attr) so it stays a plain function, not a bound method.
+# Module-level so it stays a plain function, not a bound method.
 _shortfall = LlamaCppBackend._apu_ram_shortfall_message
 
 
 class TestApuRamShortfall:
-    """On a unified-memory APU, weights load into RAM, so an oversized model must be refused early."""
-
     def test_field_case_wsl_cap_refuses(self, monkeypatch):
         import core.inference.llama_cpp as llama_cpp
 
@@ -120,7 +208,7 @@ class TestApuRamShortfall:
         assert ".wslconfig" in msg
 
     def test_native_linux_shortfall_has_no_wsl_hint(self, monkeypatch):
-        # #21554: a Radeon 780M on native Linux was told to edit .wslconfig.
+        # #21554: a native Linux host was told to edit .wslconfig.
         import core.inference.llama_cpp as llama_cpp
 
         monkeypatch.setattr(llama_cpp, "_is_wsl", lambda: False)
@@ -145,7 +233,7 @@ class TestApuRamShortfall:
         assert v is None or (isinstance(v, int) and v > 0)
 
 
-# Real B200 profile; the host reserve is an absolute 1 GiB off free, not a percent of total.
+# The host reserve is 1 GiB off free, not a percent of total.
 _B200_TOTAL_MIB = 183359
 _B200_FREE_MIB = 181928
 _MIB = 1024 * 1024
@@ -159,7 +247,6 @@ def _fake_torch_with_memory(
     *,
     cuda_ok = True,
 ):
-    """_fake_torch plus mem_get_info, which the memory probe needs."""
     t = _fake_torch(hip, archs, cuda_ok = cuda_ok)
     t.cuda.mem_get_info = lambda i: (free_mib * _MIB, total_mib * _MIB)
     return t
@@ -191,7 +278,7 @@ def _probe(
 
 
 class TestTheRocmProbeReservesHostRamOnAnApu:
-    """ROCm reports no iGPU flag, so APUs were sized as discrete; the Vulkan probe already handled this."""
+    """ROCm reports no iGPU flag, so an APU would be sized as a discrete card."""
 
     def test_an_apu_loses_the_host_reserve_and_reports_no_total(self, monkeypatch):
         assert _probe(monkeypatch, "6.2.0", ["gfx1151:xnack-"]) == [(0, _B200_FREE_MIB - 1024, 0)]
@@ -200,7 +287,6 @@ class TestTheRocmProbeReservesHostRamOnAnApu:
         assert _probe(monkeypatch, "6.2.0", ["gfx1100"]) == [(0, _B200_FREE_MIB, _B200_TOTAL_MIB)]
 
     def test_nvidia_through_the_torch_fallback_is_untouched(self, monkeypatch):
-        """The real local GPU: no HIP, so nothing here may apply."""
         assert _probe(monkeypatch, None, ["sm_100"]) == [(0, _B200_FREE_MIB, _B200_TOTAL_MIB)]
 
     def test_a_mixed_host_only_reserves_on_the_apu(self, monkeypatch):
@@ -217,7 +303,6 @@ class TestTheRocmProbeReservesHostRamOnAnApu:
         assert _probe(monkeypatch, "6.2.0", [arch])[0][1] == _B200_FREE_MIB - 1024
 
     def test_the_probe_and_the_mlock_gate_agree(self, monkeypatch):
-        """Both read one arch map, so they cannot disagree about a device."""
         for arch, shared in (("gfx1151", True), ("gfx1100", False)):
             rows = _probe(monkeypatch, "6.2.0", [arch])
             assert (rows[0][2] == 0) is shared
@@ -225,8 +310,6 @@ class TestTheRocmProbeReservesHostRamOnAnApu:
 
 
 class TestTheGateStillFailsOpen:
-    """Load-path helpers answer False rather than raise, so a bad argument skips the optimisation."""
-
     @pytest.mark.parametrize("gpu_indices", [5, [[0]], "0", [None], object()])
     def test_a_bad_gpu_indices_answers_false(self, monkeypatch, gpu_indices):
         monkeypatch.setitem(sys.modules, "torch", _fake_torch("6.2.0", ["gfx1151"]))
@@ -238,7 +321,7 @@ class TestTheGateStillFailsOpen:
 
 
 class TestAmdSdkWheelsCountAsRocm:
-    """AMD SDK wheels leave torch.version.hip unset; the arch map must use the same predicate."""
+    """AMD SDK wheels leave torch.version.hip unset; the arch map must not require it."""
 
     @staticmethod
     def _torch(
@@ -267,8 +350,7 @@ class TestAmdSdkWheelsCountAsRocm:
 
 
 class TestTheApuBudgetIsCappedByHostRam:
-    """Windows HIP without the SDK reports free==total (#7072), so the ROCm free
-    figure cannot be trusted on a shared pool. System RAM is the real ceiling."""
+    """Windows HIP without the SDK reports free==total (#7072); cap by system RAM."""
 
     @staticmethod
     def _probe(monkeypatch, arch, free_mib, avail_mib):
@@ -294,7 +376,6 @@ class TestTheApuBudgetIsCappedByHostRam:
         assert self._probe(monkeypatch, "gfx1151", 100_000, 12_000) == [(0, 12_000 - 1024, 0)]
 
     def test_an_honest_smaller_free_wins(self, monkeypatch):
-        """The cap is a ceiling, never a floor."""
         assert self._probe(monkeypatch, "gfx1151", 8_000, 64_000) == [(0, 8_000 - 1024, 0)]
 
     def test_unreadable_system_ram_keeps_the_old_answer(self, monkeypatch):
@@ -302,6 +383,140 @@ class TestTheApuBudgetIsCappedByHostRam:
 
     def test_a_discrete_card_is_never_capped(self, monkeypatch):
         assert self._probe(monkeypatch, "gfx1100", 100_000, 12_000) == [(0, 100_000, 100_000)]
+
+
+class TestALinuxCarveOutIsCountedAboveHostRam:
+    """A Linux BIOS carve-out is not in MemAvailable, yet HIP allocates from it; add it back."""
+
+    @staticmethod
+    def _probe(monkeypatch, hip_free_mib, avail_mib, carve_out_free_mib):
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_linux_apu_carve_out_free_mib",
+            staticmethod(lambda: carve_out_free_mib),
+        )
+        return TestTheApuBudgetIsCappedByHostRam._probe(
+            monkeypatch, "gfx1151", hip_free_mib, avail_mib
+        )
+
+    def test_a_96_gib_carve_out_is_usable(self, monkeypatch):
+        assert self._probe(monkeypatch, 97_280, 28_672, 98_304) == [(0, 97_280 - 1024, 0)]
+
+    def test_a_512_mib_carve_out_is_unchanged(self, monkeypatch):
+        assert self._probe(monkeypatch, 102_400, 124_916, 512) == [(0, 102_400 - 1024, 0)]
+
+    def test_no_carve_out_reading_keeps_the_host_ram_cap(self, monkeypatch):
+        assert self._probe(monkeypatch, 97_280, 28_672, None) == [(0, 28_672 - 1024, 0)]
+
+    def test_a_carve_out_in_use_credits_only_what_is_left(self, monkeypatch):
+        assert self._probe(monkeypatch, 97_280, 28_672, 4_096) == [(0, 32_768 - 1024, 0)]
+
+    def test_host_ram_the_larger_pool_never_reads_it(self, monkeypatch):
+        # Host-backed pages must never get the carve-out credit, so the read is skipped.
+        def boom():
+            raise AssertionError("carve-out read with host RAM the larger pool")
+
+        monkeypatch.setattr(LlamaCppBackend, "_linux_apu_carve_out_free_mib", staticmethod(boom))
+        assert TestTheApuBudgetIsCappedByHostRam._probe(
+            monkeypatch, "gfx1151", 102_400, 124_916
+        ) == [(0, 102_400 - 1024, 0)]
+
+
+class TestTheLinuxCarveOutReader:
+    _GIB = 1024**3
+
+    @pytest.fixture(autouse = True)
+    def _no_managed_memory_env(self, monkeypatch):
+        for k in (
+            "GGML_CUDA_ENABLE_UNIFIED_MEMORY",
+            "UNSLOTH_ENABLE_UNIFIED_MEMORY",
+            "UNSLOTH_DISABLE_UNIFIED_MEMORY",
+        ):
+            monkeypatch.delenv(k, raising = False)
+
+    @staticmethod
+    def _card(
+        root,
+        name,
+        vendor,
+        total = None,
+        used = None,
+    ):
+        device = root / name / "device"
+        device.mkdir(parents = True)
+        if vendor is not None:
+            (device / "vendor").write_text(vendor + "\n")
+        if total is not None:
+            (device / "mem_info_vram_total").write_text(f"{total}\n")
+        if used is not None:
+            (device / "mem_info_vram_used").write_text(f"{used}\n")
+
+    @staticmethod
+    def _read(
+        monkeypatch,
+        root,
+        *,
+        platform = "linux",
+        wsl = False,
+    ):
+        monkeypatch.setattr("core.inference.llama_cpp.sys.platform", platform)
+        monkeypatch.setattr("core.inference.llama_cpp._is_wsl", lambda: wsl)
+        return _REAL_LINUX_CARVE_OUT_READER(str(root))
+
+    def test_one_amd_card_credits_what_is_unused(self, monkeypatch, tmp_path):
+        self._card(tmp_path, "card1", "0x1002", 96 * self._GIB, 2 * self._GIB)
+        assert self._read(monkeypatch, tmp_path) == 94 * 1024
+
+    def test_other_vendors_and_connectors_are_ignored(self, monkeypatch, tmp_path):
+        self._card(tmp_path, "card0", "0x8086")
+        self._card(tmp_path, "card1", "0x1002", 512 * 1024**2, 0)
+        self._card(tmp_path, "card1-eDP-1", "0x1002", 96 * self._GIB, 0)
+        self._card(tmp_path, "card2", None)  # platform device, no PCI vendor
+        assert self._read(monkeypatch, tmp_path) == 512
+
+    def test_a_full_carve_out_credits_nothing(self, monkeypatch, tmp_path):
+        self._card(tmp_path, "card1", "0x1002", 4 * self._GIB, 5 * self._GIB)
+        assert self._read(monkeypatch, tmp_path) == 0
+
+    def test_two_amd_cards_have_no_single_answer(self, monkeypatch, tmp_path):
+        self._card(tmp_path, "card0", "0x1002", 512 * 1024**2, 0)
+        self._card(tmp_path, "card1", "0x1002", 16 * self._GIB, 0)
+        assert self._read(monkeypatch, tmp_path) is None
+
+    @pytest.mark.parametrize(("total", "used"), [(None, 0), (96 * 1024**3, None), ("garbage", 0)])
+    def test_an_unreadable_card_is_none(self, monkeypatch, tmp_path, total, used):
+        self._card(tmp_path, "card1", "0x1002", total, used)
+        assert self._read(monkeypatch, tmp_path) is None
+
+    def test_no_drm_root_is_none(self, monkeypatch, tmp_path):
+        assert self._read(monkeypatch, tmp_path / "missing") is None
+
+    def test_no_amd_card_is_none(self, monkeypatch, tmp_path):
+        self._card(tmp_path, "card0", "0x8086")
+        assert self._read(monkeypatch, tmp_path) is None
+
+    @pytest.mark.parametrize(
+        ("platform", "wsl"), [("win32", False), ("darwin", False), ("linux", True)]
+    )
+    def test_off_bare_metal_linux_is_none(self, monkeypatch, tmp_path, platform, wsl):
+        self._card(tmp_path, "card1", "0x1002", 96 * self._GIB, 0)
+        assert self._read(monkeypatch, tmp_path, platform = platform, wsl = wsl) is None
+
+    @pytest.mark.parametrize(
+        "env",
+        [{"GGML_CUDA_ENABLE_UNIFIED_MEMORY": "1"}, {"UNSLOTH_ENABLE_UNIFIED_MEMORY": "1"}],
+    )
+    def test_managed_memory_gets_no_credit(self, monkeypatch, tmp_path, env):
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        self._card(tmp_path, "card1", "0x1002", 96 * self._GIB, 0)
+        assert self._read(monkeypatch, tmp_path) is None
+
+    def test_an_opt_out_keeps_the_credit(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("GGML_CUDA_ENABLE_UNIFIED_MEMORY", "1")
+        monkeypatch.setenv("UNSLOTH_DISABLE_UNIFIED_MEMORY", "1")
+        self._card(tmp_path, "card1", "0x1002", 96 * self._GIB, 0)
+        assert self._read(monkeypatch, tmp_path) == 96 * 1024
 
 
 class TestAWindowsCarveOutIsCountedAboveHostRam:
@@ -317,7 +532,7 @@ class TestAWindowsCarveOutIsCountedAboveHostRam:
         )
 
     def test_the_reported_strix_halo_gets_its_carve_out(self, monkeypatch):
-        # #19768: 64 GB, 32 GB carve-out, HIP 44,765 MiB free, Windows 17,002 MiB available.
+        # #19768: a 32 GB carve-out on Strix Halo must still be counted.
         assert self._probe(monkeypatch, 44_765, 17_002, 30_500) == [(0, 44_765 - 1024, 0)]
 
     def test_the_hip_reading_still_bounds_it(self, monkeypatch):
@@ -506,7 +721,7 @@ class TestTheWindowsCarveOutReader:
 
 
 class TestRadeonWheelsWithoutAnArchName:
-    """Radeon wheels may expose no arch attribute, so this path shares the training worker's classifier."""
+    """Radeon wheels may lack an arch name, so this reuses the training classifier."""
 
     @staticmethod
     def _torch(**props):
@@ -533,17 +748,13 @@ class TestRadeonWheelsWithoutAnArchName:
 
 
 class TestTheProbeTestsDoNotDependOnHostRam:
-    """The shared path caps by available RAM, so the spoofed profile must pin availability."""
-
     def test_the_helper_pins_availability(self, monkeypatch):
-        """_probe must survive a runner smaller than the spoofed free figure."""
         monkeypatch.setattr(
             LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 14_000)
         )
         assert _probe(monkeypatch, "6.2.0", ["gfx1151"]) == [(0, _B200_FREE_MIB - 1024, 0)]
 
     def test_without_the_pin_the_cap_really_would_bite(self, monkeypatch):
-        """Proves the pin is load-bearing rather than decorative."""
         rows = _probe(monkeypatch, "6.2.0", ["gfx1151"])
         monkeypatch.setattr(
             LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 14_000)
@@ -554,7 +765,7 @@ class TestTheProbeTestsDoNotDependOnHostRam:
 
 
 class TestTheOptOutHelper:
-    """Decides when to make the var absent: ggml tests presence of the variable, not its value."""
+    """ggml tests presence, not value, so opting out must delete the variable."""
 
     @pytest.mark.parametrize(
         "env,expected",
@@ -563,7 +774,7 @@ class TestTheOptOutHelper:
             ({"GGML_CUDA_ENABLE_UNIFIED_MEMORY": "1"}, False),
             ({"GGML_CUDA_ENABLE_UNIFIED_MEMORY": "2"}, False),  # any value is ON to ggml
             ({"GGML_CUDA_ENABLE_UNIFIED_MEMORY": "true"}, False),
-            ({"GGML_CUDA_ENABLE_UNIFIED_MEMORY": "0"}, True),  # the reported trap
+            ({"GGML_CUDA_ENABLE_UNIFIED_MEMORY": "0"}, True),
             ({"GGML_CUDA_ENABLE_UNIFIED_MEMORY": ""}, True),
             ({"GGML_CUDA_ENABLE_UNIFIED_MEMORY": " Off "}, True),
             ({"GGML_CUDA_ENABLE_UNIFIED_MEMORY": "no"}, True),
@@ -584,14 +795,11 @@ class TestTheOptOutHelper:
         assert LlamaCppBackend._unified_memory_opted_out(env) is expected
 
     def test_none_reads_the_process_env(self, monkeypatch):
-        """The default arg is the process env, so a shell export is honoured."""
         monkeypatch.delenv("GGML_CUDA_ENABLE_UNIFIED_MEMORY", raising = False)
         monkeypatch.setenv("UNSLOTH_DISABLE_UNIFIED_MEMORY", "1")
         assert LlamaCppBackend._unified_memory_opted_out() is True
 
     def test_a_hostile_env_fails_open(self):
-        """Fails open: a bad env must not block a load. False is pre-#8651."""
-
         class _Exploding(dict):
             def get(self, *_args, **_kwargs):
                 raise RuntimeError("no")
@@ -600,7 +808,6 @@ class TestTheOptOutHelper:
 
 
 def _fake_torch_sized(specs, *, hip = "6.2.0"):
-    """Build fake ROCm devices from ``(arch, total_bytes)`` specs."""
     t = types.ModuleType("torch")
     t.version = types.SimpleNamespace(hip = hip)
     t.cuda = types.SimpleNamespace(
@@ -617,8 +824,6 @@ _GIB = 1024**3
 
 
 class TestTheUnifiedMemorySwapIsOnlyTakenWhenItPays:
-    """Managed allocation only when host RAM is the larger pool; the pools alone decide."""
-
     def _host(self, monkeypatch, specs, ram_mib):
         monkeypatch.setitem(sys.modules, "torch", _fake_torch_sized(specs))
         monkeypatch.setattr(
@@ -692,8 +897,7 @@ class TestTheUnifiedMemorySwapIsOnlyTakenWhenItPays:
 
 
 class TestManagedMemoryIsTakenOnlyWhenTheWeightsOutgrowTheCarveOut:
-    """The second condition: managed pages fault in k_set_rows on Linux ROCm gfx1151
-    (HF Qwen3.8-Flash-Next-GGUF discussion 30, #10330), so a fitting load never takes them."""
+    """Managed pages fault in k_set_rows on Linux gfx1151 (#10330), so fitting loads avoid them."""
 
     def _strix_halo(
         self,
@@ -719,7 +923,7 @@ class TestManagedMemoryIsTakenOnlyWhenTheWeightsOutgrowTheCarveOut:
         assert LlamaCppBackend._unified_memory_would_help(need_bytes = 64 * _GIB) is False
 
     def test_one_byte_over_does(self, monkeypatch):
-        """Bytes against bytes: flooring the need to MiB hid a sub-MiB overrun."""
+        """Compare bytes: flooring the need to MiB hid a sub-MiB overrun."""
         self._strix_halo(monkeypatch)
         assert LlamaCppBackend._unified_memory_would_help(need_bytes = 64 * _GIB + 1) is True
 
@@ -734,8 +938,6 @@ class TestManagedMemoryIsTakenOnlyWhenTheWeightsOutgrowTheCarveOut:
 
 
 class TestTheEnableSwitch:
-    """UNSLOTH_ENABLE_UNIFIED_MEMORY=1 takes managed allocation even when weights fit."""
-
     @pytest.mark.parametrize(
         "env, expected",
         [
@@ -795,12 +997,55 @@ class TestTheEnableSwitch:
 
     def test_without_the_switch_the_priced_gate_decides(self, monkeypatch):
         self._strix_halo(monkeypatch)
+        monkeypatch.setattr(sys, "platform", "win32")
         assert LlamaCppBackend._unified_memory_for_launch([0], 100 * _GIB) is True
         assert LlamaCppBackend._unified_memory_for_launch([0], None) is False
 
 
+class TestLinuxApusDoNotTakeManagedMemoryByDefault:
+    def _apu(
+        self,
+        monkeypatch,
+        *,
+        arch = "gfx1151",
+        carve_out = 512 * 1024**2,
+        ram_mib = 120_000,
+    ):
+        monkeypatch.setitem(sys.modules, "torch", _fake_torch_sized([(arch, carve_out)]))
+        monkeypatch.setattr(
+            LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: ram_mib)
+        )
+        monkeypatch.setattr(sys, "platform", "linux")
+
+    @pytest.mark.parametrize("carve_out_gib", [0.5, 2, 4, 32])
+    def test_weights_over_a_small_carve_out_do_not_get_it(self, monkeypatch, carve_out_gib):
+        self._apu(monkeypatch, carve_out = int(carve_out_gib * _GIB))
+        # Pricing alone says yes; only the Linux default declines.
+        assert LlamaCppBackend._unified_memory_would_help([0], need_bytes = 36 * _GIB) is True
+        assert LlamaCppBackend._unified_memory_for_launch([0], 36 * _GIB) is False
+
+    @pytest.mark.parametrize("arch", ["gfx1150", "gfx1152"])
+    def test_other_linux_apus_decline_too(self, monkeypatch, arch):
+        self._apu(monkeypatch, arch = arch)
+        assert LlamaCppBackend._unified_memory_for_launch([0], 20 * _GIB) is False
+
+    def test_the_opt_in_still_takes_it(self, monkeypatch):
+        self._apu(monkeypatch)
+        assert LlamaCppBackend._unified_memory_for_launch([0], 36 * _GIB, opted_in = True) is True
+        assert LlamaCppBackend._unified_memory_for_launch([0], 1 * _GIB, opted_in = True) is True
+
+    def test_the_opt_in_still_never_reaches_a_discrete_card(self, monkeypatch):
+        self._apu(monkeypatch, arch = "gfx1100", carve_out = 16 * _GIB)
+        assert LlamaCppBackend._unified_memory_for_launch([0], 36 * _GIB, opted_in = True) is False
+
+    def test_windows_is_unchanged(self, monkeypatch):
+        self._apu(monkeypatch)
+        monkeypatch.setattr(sys, "platform", "win32")
+        assert LlamaCppBackend._unified_memory_for_launch([0], 36 * _GIB) is True
+
+
 class TestTheDirectIoGateNeedsEveryDeviceRead:
-    """Every device must be read before DirectIO is chosen, or an unreadable APU reads as discrete."""
+    """Every device must be read, or an unreadable APU looks discrete."""
 
     @staticmethod
     def _torch(archs, *, raises_on = None):
@@ -819,8 +1064,7 @@ class TestTheDirectIoGateNeedsEveryDeviceRead:
         assert LlamaCppBackend._rocm_classification_answered() is True
 
     def test_one_unreadable_device_declines(self, monkeypatch):
-        """A discrete card beside an unreadable device empties the set and looks like two discrete
-        cards, yet the unreadable one may be the APU."""
+        """An empty set looks like two discrete cards, yet one may be the APU."""
         monkeypatch.setitem(sys.modules, "torch", self._torch(["gfx1100", "gfx1151"], raises_on = 1))
         assert LlamaCppBackend._rocm_unified_memory_gpu_ids() == set()
         assert LlamaCppBackend._rocm_classification_answered() is False
@@ -834,6 +1078,5 @@ class TestTheDirectIoGateNeedsEveryDeviceRead:
         assert LlamaCppBackend._rocm_classification_answered() is False
 
     def test_non_rocm_torch_declines(self, monkeypatch):
-        """No Windows ROCm wheel exists, so the DirectIO decision declines here."""
         monkeypatch.setitem(sys.modules, "torch", _fake_torch(None, ["sm_90"]))
         assert LlamaCppBackend._rocm_classification_answered() is False

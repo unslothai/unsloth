@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Every tl.constexpr parameter of an Unsloth Triton kernel says what it is on its own line, and no
-kernel takes a per-call size (rows, tokens, sequence length, batch) as a constexpr: each distinct
-constexpr value compiles a new kernel, so a size that changes per call recompiles per call."""
+"""A per-call tl.constexpr size would recompile the kernel per call."""
 
 import ast
 import io
@@ -46,8 +44,7 @@ def _is_kernel_decorator(node):
 
 
 def _kernels(tree):
-    """FunctionDefs decorated as Triton kernels, or wrapped as `k = triton.jit(f)`."""
-    # Keyed by node: two factories may each define a kernel with the same name.
+    # Keyed by node: two factories may each define a same-named kernel.
     defs = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]
     found = {id(n): n for n in defs if any(_is_kernel_decorator(d) for d in n.decorator_list)}
     for node in ast.walk(tree):
@@ -81,7 +78,7 @@ def _files():
 
 
 def test_finds_kernels():
-    # Guards the walk itself: a refactor that hides every kernel would pass the checks below vacuously.
+    # Guards the walk: hiding every kernel would pass the other checks vacuously.
     params = [p for path in _files() for p in _constexpr_params(path)]
     assert len(params) > 300
     assert {path.name for path in _files()} >= {

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Never run git on macOS without Command Line Tools: Apple's shim raises an install dialog."""
 
 from __future__ import annotations

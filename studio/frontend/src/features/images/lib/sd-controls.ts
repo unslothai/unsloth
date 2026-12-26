@@ -25,7 +25,7 @@ export interface SdControlsChoice {
   promptWeighting: boolean;
   clipSkip: number;
   cfgRescale: number;
-  // Text field: empty = a random variation seed per Generate.
+  // Empty = a random variation seed per Generate.
   variationSeed: string;
   variationStrength: number;
 }
@@ -59,9 +59,7 @@ export function parseVariationSeed(text: string): number | null {
   return Number.isInteger(n) && n >= 0 && n < 2 ** 32 ? n : null;
 }
 
-/** Request fields for the choice, only those off their default; nothing when the model lacks them.
- *  `variation`: false on image-conditioned workflows, whose noise comes from the source (the backend 400s).
- *  `rescale`: false with a ControlNet engaged, whose SDXL pipeline has no guidance_rescale (the backend 400s). */
+/** variation / rescale: pass false on image-conditioned / ControlNet runs, or the backend 400s. */
 export function sdControlsRequestFields(
   capability: SdControlsCapability | null | undefined,
   choice: SdControlsChoice,
@@ -100,8 +98,6 @@ export function varyChoice(
   };
 }
 
-/** Vary restores the selected image's recipe for its run, so it is offered only where that recipe replays on the
- *  loaded model: a text-to-image run (a conditioned one needs inputs the gallery does not keep) from that model. */
 export function canVaryImage(
   image: { model?: string | null; workflow?: string | null },
   loadedModel: string | null,
@@ -130,11 +126,10 @@ const VARY_BUILD_KEYS = [
   "attention_backend",
   "transformer_cache",
 ] as const;
-// Baked adapters are a set (the bake order is not recorded as meaningful); absent reads as none.
+// Baked adapters compare as a set; absent reads as none.
 const bakedKey = (b: VaryBuild) => [...new Set(b.baked_loras ?? [])].sort().join("\n");
 
-/** Why `image` did not provably come off the loaded build, else null; a record that cannot be verified
- *  (no engine or no schema_version) is blocked rather than guessed. */
+/** Unverifiable records (no engine or schema_version) are blocked, not guessed. */
 export function varyBuildMismatch(image: VaryBuild & { schema_version?: number | null }, loaded: VaryBuild): string | null {
   if (!image.schema_version || !image.engine)
     return "This image does not record which engine and build made it, so Vary cannot check it matches the current load.";
@@ -145,7 +140,6 @@ export function varyBuildMismatch(image: VaryBuild & { schema_version?: number |
     : null;
 }
 
-/** Why Vary cannot replay `image` as recorded on the current load (it would silently drop a part), else null. */
 export function varyBlockedReason(
   image: VaryBuild & {
     schema_version?: number | null;
@@ -161,7 +155,7 @@ export function varyBlockedReason(
 ): string | null {
   const build = varyBuildMismatch(image, loaded);
   if (build) return build;
-  // Its noise was a blend of its seed and its variation seed, which no single seed reproduces.
+  // A seed blended with a variation seed cannot be reproduced by one seed.
   if (image.variation_strength)
     return "This image already used a variation seed, so Vary cannot start from its noise. Restore it and change the variation seed instead.";
   const missing: string[] = [];
@@ -174,8 +168,6 @@ export function varyBlockedReason(
     : null;
 }
 
-/** The SD controls a restored gallery recipe recorded that the current load drops or clamps (the request
- *  fields omit what `capability` lacks); prompt weighting off is literalPromptNotApplied's. */
 export function sdControlsNotRestored(
   image: {
     clip_skip?: number | null;
@@ -208,7 +200,6 @@ export function sdControlsNotRestored(
   return out;
 }
 
-/** The choice a gallery recipe restores. Absent fields (older records, other models) read as off. */
 export function sdControlsFromRecipe(image: {
   prompt_weighting?: boolean | null;
   clip_skip?: number | null;
@@ -218,10 +209,9 @@ export function sdControlsFromRecipe(image: {
   batch_index?: number | null;
   batch_size?: number | null;
 }): SdControlsChoice {
-  // A batch replays whole from its first image's variation seed (image i used base + i), like its seed.
+  // A batch's image i used the first variation seed + i.
   const offset = (image.batch_size ?? 1) > 1 ? (image.batch_index ?? 0) : 0;
   return {
-    // false = the run turned weighting off; null / absent = it was on (or never mattered).
     promptWeighting: image.prompt_weighting !== false,
     clipSkip: image.clip_skip ?? 1,
     cfgRescale: image.cfg_rescale ?? 0,

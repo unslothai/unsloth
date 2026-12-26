@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests: the streamed MiniMax-H3 conditioner's vocabulary table stays on the host (bit-identical lookups)."""
-
 from __future__ import annotations
 
 import pytest
@@ -48,15 +46,13 @@ def test_host_rows_bit_identical_and_out_of_the_stream(monkeypatch):
     m, installed = _streamed(True)
     assert installed is True
     assert "group_offloading" not in (m.embed_tokens._diffusers_hook.hooks or {})
-    assert "group_offloading" in m.proj._diffusers_hook.hooks  # every other leaf still streams
+    assert "group_offloading" in m.proj._diffusers_hook.hooks
     ids = torch.tensor([[0, 3, 7, 49, 3]])
     with torch.no_grad():
         assert torch.equal(ref_mod(ids), m(ids))
         assert torch.equal(ref_mod.embed_tokens(ids), m.embed_tokens(ids))
     assert m.embed_tokens.weight.device.type == "cpu"
-    assert (
-        te.keep_h3_embedding_on_host(m) is False
-    )  # already taken out: a second call changes nothing
+    assert te.keep_h3_embedding_on_host(m) is False
 
 
 def test_host_rows_kill_switch_and_refusals(monkeypatch):
@@ -65,7 +61,6 @@ def test_host_rows_kill_switch_and_refusals(monkeypatch):
     m, installed = _streamed(True)
     assert installed is False and "group_offloading" in m.embed_tokens._diffusers_hook.hooks
     monkeypatch.delenv(te.H3_HOST_EMBED_ROWS_ENV)
-    # not group offloaded: nothing to take out
     plain = _TinyLM()
     assert te.keep_h3_embedding_on_host(plain) is False
     assert "forward" not in plain.embed_tokens.__dict__
@@ -87,7 +82,7 @@ def test_host_rows_under_lazy_prefetch_tracking(monkeypatch):
             offload_type = "leaf_level",
             use_stream = False,
         )
-        # what use_stream=True adds (diffusers' own helper): a root group + a lazy prefetch hook tracking every leaf
+        # Reproduces use_stream=True: a root group plus a lazy prefetch hook tracking every leaf.
         cpu = torch.device("cpu")
         config = go.GroupOffloadingConfig(
             onload_device = cpu,

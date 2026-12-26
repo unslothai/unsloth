@@ -139,7 +139,6 @@ def _dotted(node: ast.AST) -> str:
 
 
 def _is_guard(node: ast.AST) -> bool:
-    """``torch.cuda.device(...)`` or the module's own ``_device_guard(...)`` alias."""
     if not isinstance(node, ast.Call):
         return False
     name = _dotted(node.func)
@@ -175,8 +174,6 @@ def _is_launch(node: ast.Call) -> str:
 
 
 class _LaunchVisitor(ast.NodeVisitor):
-    """Records every launch whose lexical ancestry contains no device guard."""
-
     def __init__(self) -> None:
         self.depth = 0
         self.unguarded: list[tuple[int, str]] = []
@@ -350,7 +347,6 @@ def test_real_preflight_reports_ok_on_a_blackwell_card_with_flashinfer():
 
 
 def _fake_blackwell(monkeypatch):
-    """Enough of ``torch.cuda`` for ``nvfp4_preflight`` to reach its probe on a masked-off host."""
     torch = pytest.importorskip("torch")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
@@ -380,7 +376,6 @@ def test_an_allocation_failure_is_answered_but_not_cached(monkeypatch):
 
 
 def test_a_host_property_failure_stays_cached(monkeypatch):
-    """A JIT build that cannot run here never will, so the failure is cached."""
     _fake_blackwell(monkeypatch)
     calls: list = []
 
@@ -429,7 +424,7 @@ def test_an_unprewarmed_gemm_shape_autotunes_on_its_first_eager_call_only(monkey
     import sys
     import types
 
-    # The per-length legacy mode; the bucketed default is covered in test_diffusion_nvfp4_tactics.py.
+    # This test covers the per-length legacy tactic cache mode, not the bucketed default.
     monkeypatch.setenv("UNSLOTH_NVFP4_TACTIC_CACHE", "0")
 
     torch = pytest.importorskip("torch")
@@ -491,12 +486,12 @@ def test_an_unprewarmed_gemm_shape_autotunes_on_its_first_eager_call_only(monkey
 
 
 def test_the_first_call_tune_runs_before_the_cached_dispatch_plan_is_built(monkeypatch):
-    """``gemm_plan`` snapshots the tactic on its first build, so a plan before the tune pins the fallback."""
+    """``gemm_plan`` snapshots the tactic on first build, so a plan before the tune pins the fallback."""
     import contextlib
     import sys
     import types
 
-    # Legacy mode only: the bucketed plan tunes its own bucket (test_diffusion_nvfp4_tactics.py).
+    # Legacy mode only, because the bucketed plan tunes its own bucket.
     monkeypatch.setenv("UNSLOTH_NVFP4_TACTIC_CACHE", "0")
 
     torch = pytest.importorskip("torch")

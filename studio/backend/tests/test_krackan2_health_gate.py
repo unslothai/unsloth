@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A lone Linux Krackan Point 2 (gfx1153) gets CPU torch on purpose, so the health gate must not
-read it as a gfx1152 the installers would have served and prompt for a repair."""
-
 from __future__ import annotations
 
 import pytest
@@ -20,7 +17,6 @@ def _linux_inventory(
     kfd = ("110503",),
     rocm = (),
 ):
-    """One AMD sysfs record through the real inventory refresh, KFD nodes from a fixture."""
     nodes = tmp_path / "nodes"
     for i, version in enumerate(("0", *kfd)):
         node = nodes / str(i)
@@ -59,14 +55,13 @@ def test_a_named_linux_krackan_point_2_cannot_establish_a_mismatch(
 
 
 def test_windows_krackan_point_2_still_establishes_a_mismatch(monkeypatch):
-    # Windows routing is unchanged: the multi-arch route serves gfx1153 there.
     monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
     monkeypatch.setattr(hw, "_linux_kfd_reports_an_amd_gpu", lambda: True)
     assert hw._amd_device_can_establish_a_mismatch({"name": "AMD Radeon 820M"}) is True
 
 
 def test_a_nameless_linux_gfx1153_is_resolved_from_kfd(monkeypatch, tmp_path):
-    # sysfs publishes no name and no ROCm tool answers: only KFD can name the gfx1153.
+    # No sysfs name or ROCm tool answers: only KFD can name the gfx1153.
     (device,) = _linux_inventory(monkeypatch, tmp_path)
     assert device["gfx_candidates"] == ["gfx1153"]
     assert hw._amd_device_can_establish_a_mismatch(device) is False
@@ -91,7 +86,7 @@ def test_rocm_tools_answer_first(monkeypatch, tmp_path):
 
 
 def test_a_health_poll_does_no_platform_or_name_work(monkeypatch):
-    # Krackan is classified at inventory refresh; cached candidate-less polls must not redo it.
+    # Krackan is classified at inventory refresh; cached polls must not redo it.
     calls = []
     monkeypatch.setattr(hw.platform, "system", lambda: calls.append("system") or "Linux")
     monkeypatch.setattr(hw, "_linux_kfd_reports_an_amd_gpu", lambda: True)

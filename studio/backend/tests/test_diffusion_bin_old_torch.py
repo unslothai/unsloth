@@ -72,7 +72,7 @@ def test_diffusers_load_refuses_bin_on_old_torch(bin_file, monkeypatch, restore_
     from diffusers.models import model_loading_utils, modeling_utils
 
     for loader in (model_loading_utils.load_state_dict, modeling_utils.load_state_dict):
-        with pytest.raises(RuntimeError, match = "CVE-2025-32434"):
+        with pytest.raises(RuntimeError, match = "Upgrade to torch >= 2.6"):
             loader(str(bin_file))
     assert calls == []
 

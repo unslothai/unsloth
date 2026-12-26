@@ -24,7 +24,7 @@ test("the running composer shows one action: Queue with a draft, else Stop", asy
   const controls = source.slice(start, end);
 
   const guardIndex = controls.indexOf("{queueDisabled ? (");
-  const stopIndex = controls.indexOf('aria-label="Stop generating"');
+  const stopIndex = controls.indexOf('aria-label={t("chatComposer.stopGenerating")}');
   const queueIndex = controls.indexOf("aria-label={followUpLabel}");
   assert.ok(guardIndex >= 0, "Stop and Queue must be one exclusive choice");
   assert.ok(
@@ -34,7 +34,7 @@ test("the running composer shows one action: Queue with a draft, else Stop", asy
   assert.doesNotMatch(controls, /\{!queueDisabled \?/);
 
   const stopButton = controls.match(
-    /<Button[\s\S]*?aria-label="Stop generating"[\s\S]*?>/,
+    /<Button[\s\S]*?aria-label=\{t\("chatComposer\.stopGenerating"\)\}[\s\S]*?>/,
   );
   assert.ok(stopButton, "the running composer must render a stop button");
   assert.match(

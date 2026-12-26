@@ -16,8 +16,7 @@ const MANAGED_CAPABILITY_CACHE_SCHEMA: u16 = 4;
 
 /// The install is fine; the directory its children must run from is not reachable.
 pub(super) const WORKING_DIRECTORY_UNAVAILABLE: &str = "working_directory_unavailable";
-/// The profile is reachable but a user-written path setting is not resolvable,
-/// so reinstalling hits the same wall. Mirrored in the frontend message map.
+/// A user path setting is unresolvable; mirrored in the frontend message map.
 pub(super) const PATH_SETTING_UNRESOLVABLE: &str = "path_setting_unresolvable";
 
 /// Names the offending setting (name only, never the value, since this reaches the window).
@@ -238,8 +237,7 @@ fn fingerprint_identity_file(bin: &Path) -> Option<PathBuf> {
 }
 
 fn managed_bin_fingerprint(bin: &Path) -> Option<ManagedBinFingerprint> {
-    // Metadata from whatever identifies this CLI, but the cache key below stays the
-    // launcher path, so the two layouts of one install cannot collide.
+    // Cache key stays the launcher path so the two install layouts cannot collide.
     let bin_metadata = fs::metadata(fingerprint_identity_file(bin)?).ok()?;
     let bin_path = bin
         .canonicalize()
@@ -304,8 +302,7 @@ fn managed_bin_fingerprint(bin: &Path) -> Option<ManagedBinFingerprint> {
     })
 }
 
-/// `~` resolved like the CLI child: ntpath uses USERPROFILE, not dirs::home_dir()'s known folder.
-/// process.rs uses this too so pinning and fingerprinting agree.
+/// Matches ntpath (USERPROFILE), not dirs::home_dir(); process.rs shares it.
 pub(crate) fn tilde_home() -> Option<PathBuf> {
     if cfg!(windows) {
         if let Some(profile) = std::env::var_os("USERPROFILE") {
@@ -317,7 +314,6 @@ pub(crate) fn tilde_home() -> Option<PathBuf> {
     dirs::home_dir()
 }
 
-/// UNSLOTH_LLAMA_CPP_PATH as the CLI child sees it: trimmed, `~` expanded, relative anchored to cwd.
 /// UNSLOTH_STUDIO_HOME is ignored: managed spawns scrub it.
 #[cfg_attr(test, allow(dead_code))]
 fn llama_runtime_override() -> Option<PathBuf> {
@@ -418,8 +414,6 @@ pub(crate) fn named_user_home(_value: &str, _home: Option<&Path>) -> Option<Path
     None
 }
 
-/// `~name` on Windows as ntpath.expanduser resolves it (sibling profile), matching process.rs.
-/// None where ntpath declines, e.g. a profile not named after the current user.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn named_windows_user_home(value: &str, home: &Path, username: Option<&str>) -> Option<PathBuf> {
     let rest = value.strip_prefix('~')?;
@@ -429,14 +423,12 @@ fn named_windows_user_home(value: &str, home: &Path, username: Option<&str>) -> 
         return None;
     }
     let home = home.to_string_lossy();
-    // Split on the string, not with Path::parent: these are Windows paths
-    // whichever platform is reading them.
+    // Not Path::parent: Windows paths may be read on any platform.
     let cut = home.rfind(['\\', '/'])?;
     let this_profile = &home[cut + 1..];
     let base = match username {
         Some(user) if user == name => home.clone().into_owned(),
-        // C:\Users\alice.DOMAIN is not alice's sibling, so ntpath refuses unless
-        // this profile is named after the current user.
+        // ntpath refuses unless this profile is named after the current user.
         Some(user) if user == this_profile => format!("{}{}", &home[..cut + 1], name),
         _ => return None,
     };
@@ -484,8 +476,7 @@ fn is_managed_cmd_shim(path: &Path) -> bool {
         .all(|marker| body.windows(marker.len()).any(|window| window == *marker))
 }
 
-/// The CLI re-infers the studio root from sys.prefix and repoints UNSLOTH_LLAMA_CPP_PATH there,
-/// so the fingerprint must follow it. `bin`'s grandparent is `sys.prefix`.
+/// The CLI infers the studio root from sys.prefix (bin's grandparent); follow it.
 fn inferred_studio_llama_root(bin: &Path) -> Option<PathBuf> {
     let prefix = bin.parent()?.parent()?;
     if prefix.file_name()? != "unsloth_studio" {
@@ -565,8 +556,7 @@ fn llama_runtime_root(bin: &Path) -> Option<PathBuf> {
     if std::env::var("UNSLOTH_LLAMA_CPP_PATH")
         .is_ok_and(|value| !value.trim().is_empty())
     {
-        // A desktop-written override is taken as given; a user one only if it holds a server,
-        // as in _scan_pinned.
+        // As in _scan_pinned: a user override counts only if it holds a server.
         let desktop_wrote_it =
             std::env::var("UNSLOTH_STUDIO_MANAGED_LLAMA_CPP_PATH").as_deref() == Ok("1");
         let override_root = llama_runtime_override();
@@ -637,8 +627,7 @@ fn root_entrypoints(root: &Path) -> String {
     out
 }
 
-/// Files, bytes, links and summed mode bits; links and exec bits are tracked because
-/// installed_runtime_health rejects their loss.
+/// Links and mode bits count because installed_runtime_health rejects their loss.
 fn counted(entries: fs::ReadDir) -> String {
     let mut count: u64 = 0;
     let mut bytes: u64 = 0;
@@ -669,8 +658,7 @@ fn counted(entries: fs::ReadDir) -> String {
     format!("{count}:{bytes}:{links}:{modes}:{names}")
 }
 
-/// FNV-1a (stable across Rust releases) of an entry name, summed since read_dir order is unspecified.
-/// Names catch quarantine renames that leave every counter unchanged.
+/// FNV-1a is stable across Rust releases; summed as read_dir order is unspecified.
 fn name_hash(name: &std::ffi::OsStr) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in name.to_string_lossy().as_bytes() {
@@ -680,8 +668,7 @@ fn name_hash(name: &std::ffi::OsStr) -> u64 {
     hash
 }
 
-/// Only the pre-probe fingerprint, and only if the tree still matches, so a mid-probe quarantine
-/// is not cached.
+/// Cache only if unchanged, so a mid-probe quarantine is not cached.
 fn fingerprint_to_cache_under<'a>(
     before: Option<&'a ManagedBinFingerprint>,
     after: Option<ManagedBinFingerprint>,
@@ -732,8 +719,6 @@ fn read_cached_capability(fingerprint: &ManagedBinFingerprint) -> Option<Desktop
     }
 }
 
-/// The CLI's word for "another runtime is the active one, so the managed tree is
-/// not mine to grade". Its null verdict is about a selection, not about the tree.
 const LLAMA_RUNTIME_NOT_MANAGED: &str = "llama_runtime_not_managed";
 
 /// And its word for "the probe itself raised", which is about one attempt.
@@ -784,6 +769,9 @@ fn write_cached_capability(fingerprint: &ManagedBinFingerprint, capability: &Des
         );
     }
 }
+
+/// Keep generous: a slow cold CLI start read as broken loops auto-repair (#23318).
+pub(super) const MANAGED_CLI_PROBE_TIMEOUT: Duration = Duration::from_secs(45);
 
 async fn run_cli_probe(bin: &Path, args: &[&str]) -> Result<bool, String> {
     let started = Instant::now();
@@ -845,7 +833,7 @@ async fn run_cli_probe(bin: &Path, args: &[&str]) -> Result<bool, String> {
         }
     };
 
-    let ok = match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
+    let ok = match tokio::time::timeout(MANAGED_CLI_PROBE_TIMEOUT, child.wait()).await {
         Ok(Ok(status)) => status.success(),
         _ => {
             let _ = child.kill().await;
@@ -921,7 +909,7 @@ async fn probe_cli_capability(bin: &Path) -> Result<Option<DesktopCapability>, S
         return Ok(None);
     };
 
-    match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
+    match tokio::time::timeout(MANAGED_CLI_PROBE_TIMEOUT, child.wait()).await {
         Ok(Ok(status)) if status.success() => {}
         Err(_) => {
             let _ = child.kill().await;
@@ -974,8 +962,6 @@ fn desktop_capability_stale_reason(capability: &DesktopCapability) -> Option<Str
     if capability.supports_desktop_backend_ownership != Some(true) {
         return Some("desktop_backend_ownership_unsupported".to_string());
     }
-    // Half-installed is Stale, not Ready: starting the backend just crashes it.
-    // A CLI too old to answer is already rejected above on manageability.
     if capability.studio_install_ok != Some(true) {
         return Some(
             capability
@@ -1002,8 +988,7 @@ fn desktop_capability_ready(capability: &DesktopCapability) -> bool {
     desktop_capability_stale_reason(capability).is_none()
 }
 
-/// Beside pyvenv.cfg, written by the installers when the package index lacked this
-/// build's backend release (#14031): a repair would only reinstall the same one.
+/// Installers write this when the package index lacked the backend release (#14031); repair cannot help.
 const FEED_CEILING_MARKER: &str = "unsloth_feed_ceiling.json";
 
 #[derive(Deserialize)]
@@ -1047,8 +1032,6 @@ fn managed_capability_ready(bin: &Path, capability: &DesktopCapability) -> bool 
     managed_capability_stale_reason(bin, capability).is_none()
 }
 
-/// The reason an unbuildable context is reported under, if that is what went
-/// wrong. Checked after a probe that did run and failed anyway.
 fn working_directory_reason() -> Option<String> {
     let error = crate::process::managed_cli_context_error()?;
     info!("Managed preflight: managed context unavailable: {error}");
@@ -1078,8 +1061,6 @@ static LAUNCH_CLI_PROBE: std::sync::Mutex<Option<PendingLaunchCliProbe>> =
 
 const LAUNCH_CLI_PROBE_MAX_AGE: Duration = Duration::from_secs(30);
 
-/// The first preflight for the same CLI reuses a passing `-h` from here. Off the main thread:
-/// finding the CLI touches the disk and the runtime's first use builds it.
 pub(crate) fn start_launch_cli_probe() {
     let pending = begin_launch_cli_probe();
     let spawned = std::thread::Builder::new()
@@ -1178,8 +1159,7 @@ struct LaunchProbeReuse {
     capability: Option<DesktopCapability>,
 }
 
-/// The launch probe's reusable answers for `bin`, taken once. Any CLI's probe is awaited:
-/// its spawns hold the runtime launch guard, which a spawn beside them reads as busy.
+/// Awaits any CLI's probe: its launch guard makes a parallel spawn read busy.
 async fn take_launch_cli_probe(
     bin: &Path,
     fingerprint: Option<&ManagedBinFingerprint>,
@@ -1252,8 +1232,7 @@ pub(super) async fn probe_managed_bin(bin: PathBuf) -> ManagedProbe {
         .as_ref()
         .is_some_and(|fingerprint| read_cached_capability(fingerprint).is_some());
 
-    // `-h` decides first: a fingerprint does not prove the CLI launches, and a failing `-h` wins over
-    // a capability answer. Awaited before any spawn below, which would find its guard held.
+    // `-h` decides first; await before spawning, or the spawns find its guard held.
     let launch = take_launch_cli_probe(&bin, fingerprint_before.as_ref()).await;
     let launch_help_passed = launch.help_passed;
     let help_probe = async {
@@ -1273,7 +1252,11 @@ pub(super) async fn probe_managed_bin(bin: PathBuf) -> ManagedProbe {
         } else {
             (help, None)
         }
-    } else if let Some(capability) = launch.capability {
+    } else if let Some(capability) = launch
+        .capability
+        // Same as a cache hit: the answer holds only if the tree did not change while `-h` ran.
+        .filter(|_| managed_bin_fingerprint(&bin) == fingerprint_before)
+    {
         drop(help_probe);
         (Ok(true), Some(Ok(Some(capability))))
     } else {
@@ -2046,8 +2029,6 @@ mod tests {
         dir
     }
 
-    /// The one directory llama_runtime_fingerprint_at walks, kept in one place so
-    /// the tests and the walk cannot drift apart on the Windows-only Release level.
     fn runtime_bin_dir(root: &Path) -> PathBuf {
         let bin = root.join("build").join("bin");
         if cfg!(windows) {
@@ -2111,8 +2092,7 @@ mod tests {
         }
     }
 
-    /// Points capability_cache_path() at a per-test dir; holds PROCESS_ENV_LOCK since the hook is
-    /// process-wide.
+    /// Points capability_cache_path() at a per-test dir and holds PROCESS_ENV_LOCK.
     struct CapabilityCacheHome {
         home: PathBuf,
         previous: Option<std::ffi::OsString>,

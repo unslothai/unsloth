@@ -163,7 +163,7 @@ def _train_nearest(amsgrad, maximize, weight_decay):
 
 @pytest.mark.parametrize("nearest", ["0", "1"])
 def test_bf16_moments_decay_on_the_cpu_route(monkeypatch, nearest):
-    """Bfloat16 moments must decay on the CPU route; zoo's round-to-nearest step freezes them (nearest=1 uses it)."""
+    """Bfloat16 moments must decay on the CPU route; zoo's round-to-nearest step freezes them."""
     _zoo()
     monkeypatch.setenv("UNSLOTH_CPU_SR_NEAREST_MOMENTS", nearest)
     monkeypatch.delenv("UNSLOTH_BF16_SR_FUSED", raising = False)

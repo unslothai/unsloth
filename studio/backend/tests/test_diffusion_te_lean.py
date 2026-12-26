@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Z-Image and Krea 2 prompt encodes build no text-encoder K/V cache, keep only the hidden states they read, and
-return bit-identical embeddings. Tiny random encoders on CPU; the real pipelines' encoding methods."""
-
 from __future__ import annotations
 
 import pytest
@@ -35,7 +32,7 @@ class _Batch(dict):
 
 
 class _Tokenizer:
-    """Deterministic ids from the text; pads to ``max_length`` like the real one (Krea 2 pads mid-template)."""
+    """Pads to max_length like the real tokenizer, because Krea 2 pads mid-template."""
 
     def apply_chat_template(self, messages, **kwargs):
         return "<u>" + messages[0]["content"] + "</u>"
@@ -122,8 +119,6 @@ def _krea2_encoder():
 
 
 class _ZImage:
-    """ZImagePipeline's own ``_encode_prompt`` on a hand-built instance (no transformer / VAE / scheduler)."""
-
     _encode_prompt = ZImagePipeline._encode_prompt
 
     def __init__(self):
@@ -137,8 +132,6 @@ class _ZImage:
 
 
 class _Krea2:
-    """Krea2Pipeline's own ``get_text_hidden_states`` on a hand-built instance."""
-
     get_text_hidden_states = Krea2Pipeline.get_text_hidden_states
 
     def __init__(self):
@@ -199,10 +192,10 @@ def test_encode_builds_no_kv_cache_keeps_only_read_states_and_is_bitwise(make):
     assert lean.lean_text_encode(pipe) is True
     before = sel.call_count()
     lean_out, lean_caches = _run(pipe)
-    assert sel.call_count() == before + 1  # the selective encode ran, not the stock fallback
+    assert sel.call_count() == before + 1
     assert lean_caches == [None]
     _bitwise(lean_out, stock)
-    # only this call: a direct forward of the same encoder still caches as configured
+    # A direct forward of the same encoder still caches as configured.
     with torch.no_grad():
         direct = pipe.text_encoder(input_ids = torch.tensor([[11, 12, 13]]))
     assert direct.past_key_values is not None
@@ -224,7 +217,6 @@ def test_install_is_idempotent_transparent_and_each_kill_switch_keeps_its_half(m
     assert _run(off)[1][0] is not None
     monkeypatch.delenv(lean._ENV)
 
-    # selection off: the cache is still skipped and the output unchanged
     monkeypatch.setenv(sel.SELECT_ENV, "0")
     no_select = make()
     assert lean.lean_text_encode(no_select) is True

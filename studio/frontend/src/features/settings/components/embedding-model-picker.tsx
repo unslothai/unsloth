@@ -16,10 +16,10 @@ import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import {
   CheckmarkCircle02Icon,
   PinIcon,
-  PinOffIcon,
   RemoveCircleIcon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
+import { PinSolidIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { PipelineType } from "@huggingface/hub";
 import { type ReactElement, useMemo, useState } from "react";
@@ -29,36 +29,30 @@ const EMBEDDING_TASKS: readonly PipelineType[] = [
   "sentence-similarity",
   "feature-extraction",
 ];
-/** Listed first on the empty search, ahead of unsloth's embedders by downloads, where a new
- *  release would sit at the bottom. The older embeddinggemma-300m follows it from the listing. */
+/** Listed first on an empty search; ordered by downloads, a new release would sit at the bottom. */
 const PINNED_EMBEDDING_MODELS: readonly string[] = ["unsloth/embeddinggemma-2"];
 type EmbeddingModelPickerProps = {
   value: string;
-  /** Fires once, on a pick; typing is a search. */
   onSelect: (model: string) => void;
   defaultModel?: string;
   cachedModels?: ReadonlySet<string>;
-  /** Models pinned to the RAG menu; each row toggles its own pin. */
   pinnedModels?: readonly string[];
   onTogglePin?: (model: string) => void;
   accessToken?: string;
   disabled?: boolean;
   busy?: boolean;
-  /** The selected model is in memory: green tick on the trigger. */
   loaded?: boolean;
-  /** Something is resident; set to offer eject on trigger hover, as the chat model picker does. */
   onEject?: () => void;
   className?: string;
 };
 
-/** Repo ids an on-device copy can be filed under: llama-server opens the `-GGUF` companion and
- * a slashless alias resolves under `sentence-transformers/`. */
+/** llama-server opens the `-GGUF` repo; slashless aliases resolve under `sentence-transformers/`. */
 export function cachedRepoCandidates(model: string): string[] {
   const id = model.trim();
   if (!id) return [];
   const candidates = [id, `${id}-GGUF`];
   if (!id.includes("/")) candidates.push(`sentence-transformers/${id}`);
-  // Mirrors the backend's _QUANT_SUFFIX_RE: an unquantized re-upload's GGUF sits on the base name.
+  // Mirrors the backend's _QUANT_SUFFIX_RE.
   const slash = id.lastIndexOf("/");
   const owner = slash === -1 ? "" : id.slice(0, slash + 1);
   const name = id.slice(slash + 1);
@@ -109,7 +103,6 @@ export function EmbeddingModelPicker({
       id: result.id,
       sizeBytes: result.estimatedSizeBytes ?? result.curatedSizeBytes ?? null,
     }));
-    // Keep the saved model reachable when the listing drops it.
     const selected = value.trim();
     if (selected && !rows.some((row) => row.id === selected)) {
       rows.push({ id: selected, sizeBytes: null });
@@ -119,7 +112,6 @@ export function EmbeddingModelPicker({
     if (fallback && !rows.some((row) => row.id === fallback)) {
       rows.push({ id: fallback, sizeBytes: null });
     }
-    // Pinned models stay listed, so they can be unpinned here.
     for (const pin of pinnedModels ?? []) {
       if (!rows.some((row) => row.id === pin)) rows.push({ id: pin, sizeBytes: null });
     }
@@ -151,8 +143,7 @@ export function EmbeddingModelPicker({
           className={`group/trigger border-border bg-background hover:bg-accent/50 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] focus-visible:border-ring flex h-control w-full cursor-pointer items-center justify-between gap-1.5 rounded-full border pr-3.5 font-mono text-ui-11 outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${onEject ? "pl-2.5" : "pl-3.5"} ${className ?? ""}`}
         >
           {onEject ? (
-            // As on the chat model picker: tick at rest, eject on hover. Keyboard and screen reader
-            // users get the Eject button at the foot of the list; a button can't nest in the trigger.
+            // A button can't nest in the trigger, so keyboard users get Eject at the foot of the list.
             <Tooltip>
               <TooltipTrigger asChild={true}>
                 <span
@@ -250,12 +241,9 @@ export function EmbeddingModelPicker({
                     className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-full py-1.5 pl-2.5 text-left"
                   >
                     <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                      {/* Same green dot the Hub marks an on-device row with. */}
                       {isOnDevice(cachedModels, item.id) ? (
                         <span
-                          // A bare span is generic, and ARIA-in-HTML forbids naming
-                          // one, so Safari and Firefox drop the label and the dot goes
-                          // unannounced. Same role the Hub's own on-device dot carries.
+                          // A bare span can't be named in ARIA, so it needs a role.
                           role="img"
                           aria-label={t("settings.general.rag.onDevice")}
                           className="size-[calc(5px*var(--ui-space-scale,1))] shrink-0 rounded-full bg-status-success"
@@ -286,13 +274,12 @@ export function EmbeddingModelPicker({
                           aria-label={t(
                             pinned ? "settings.general.rag.unpin" : "settings.general.rag.pin",
                           )}
-                          // As on Recents: grey, unpin glyph once pinned. Hover only until then; always shown on touch.
                           className={`mr-1 ml-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${
                             pinned ? "" : "opacity-0 group-hover/row:opacity-100 [@media(hover:none)]:opacity-100"
                           }`}
                         >
                           <HugeiconsIcon
-                            icon={pinned ? PinOffIcon : PinIcon}
+                            icon={pinned ? PinSolidIcon : PinIcon}
                             strokeWidth={1.75}
                             className="size-3.5"
                           />

@@ -3,14 +3,13 @@
 
 import type { RemendHandler, RemendOptions } from "remend";
 
-// remend's htmlTags pass, except a `<` inside math (`x_{<i}`) is passed over instead of cut.
-const TRAILING_TAG_RE = /<[a-zA-Z/][^>]*$/;
+const WORD_BEFORE_TAG_RE = /(?:\p{L}|\p{M}|\p{N}|_)$/u;
 const TAG_START_RE = /<[a-zA-Z/]/g;
 const ATX_HEADING_RE = / {0,3}#{1,6}[ \t]/y;
 const QUOTE_RE = / {0,3}>/y;
-// Generous on purpose: wrongly thinking a paragraph is quoted only skips a reset.
+// Generous on purpose: wrongly treating a paragraph as quoted only skips a reset.
 const QUOTED_LINE_RE = /[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*>/y;
-// A `$$` with only container markers before it on its line is a display fence, which may span paragraphs.
+// A `$$` after only container markers is a display fence and may span paragraphs.
 const FENCE_PREFIX_RE = /^(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])[ \t])*$/;
 const TABLE_DELIMITER_RE =
   / {0,3}(?:\|?(?:[ \t]*:?-+:?[ \t]*\|)+(?:[ \t]*:?-+:?[ \t]*)?|\|[ \t]*:?-+:?[ \t]*)\r?(?:\n|$)/y;
@@ -75,7 +74,6 @@ function matchesAt(re: RegExp, text: string, at: number): boolean {
   return re.test(text);
 }
 
-// Unambiguous CommonMark paragraph ends, so a stray `$` (`US$`, `$HOME`) can't flip later paragraphs.
 function endsParagraph(text: string, lineStart: number, next: number): boolean {
   return (
     matchesAt(ATX_HEADING_RE, text, lineStart) ||
@@ -88,7 +86,7 @@ function isTableHeader(text: string, lineStart: number): boolean {
   return end !== -1 && matchesAt(TABLE_DELIMITER_RE, text, end + 1);
 }
 
-// Only `$$` counts while open (remend closes it); an unclosed `$` stays prose, like `echo $PATH <done`.
+// Only `$$` counts while open (remend closes it); an unclosed `$` stays prose.
 function mathAt(
   text: string,
   code: Uint8Array,
@@ -102,7 +100,7 @@ function mathAt(
   let lineStart = 0;
   let quoted = matchesAt(QUOTED_LINE_RE, text, 0);
   let fence = false;
-  // Each GFM table row is its own inline context; cells are not split, so `$p(x|y)$` survives.
+  // Each GFM row is one inline context, unsplit so `$p(x|y)$` survives.
   let inTable = isTableHeader(text, 0);
   const endInlineMath = () => {
     if (
@@ -128,7 +126,6 @@ function mathAt(
     const char = text[i];
     const after = text[i + 1];
     if (char === "\n") {
-      // A `>` line opens a quote unless this paragraph is already quoted (then it continues it).
       const opensQuote = matchesAt(QUOTE_RE, text, i + 1);
       const headerNext = isTableHeader(text, i + 1);
       const ends =
@@ -178,26 +175,45 @@ function mathAt(
   return openAt.map((id) => id === -1 || (id !== null && closedSpans.has(id)));
 }
 
+function isEscaped(text: string, index: number): boolean {
+  let start = index;
+  while (text[start - 1] === "\\") start -= 1;
+  return (index - start) % 2 === 1;
+}
+
 export function stripIncompleteHtmlTag(text: string): string {
-  const match = TRAILING_TAG_RE.exec(text);
-  if (!match) return text;
-  const code = codeLookup(text);
-  if (code[match.index]) return text;
-  const head = text.slice(0, match.index);
-  if (!/[$\\]/.test(head)) return head.trimEnd();
+  const scanStart = Math.max(text.lastIndexOf("\n"), text.lastIndexOf(">")) + 1;
+  const lineStart = Math.max(scanStart, text.lastIndexOf("\r") + 1);
+  TAG_START_RE.lastIndex = scanStart;
   const candidates: number[] = [];
-  TAG_START_RE.lastIndex = match.index;
   for (
-    let found = TAG_START_RE.exec(text);
-    found;
-    found = TAG_START_RE.exec(text)
+    let match = TAG_START_RE.exec(text);
+    match;
+    match = TAG_START_RE.exec(text)
   ) {
-    candidates.push(found.index);
+    candidates.push(match.index);
   }
-  const inMath = mathAt(text, code, candidates);
+  const last = candidates.at(-1);
+  if (last === undefined || last < lineStart) return text;
+  const code = codeLookup(text);
+  let inMath: boolean[] | undefined;
   for (let k = 0; k < candidates.length; k++) {
-    if (code[candidates[k]]) return text;
-    if (!inMath[k]) return text.slice(0, candidates[k]).trimEnd();
+    const index = candidates[k];
+    // A bare CR limits the cut without bypassing an earlier code candidate.
+    if (code[index]) return text;
+    if (
+      index >= lineStart &&
+      !isEscaped(text, index) &&
+      (text[index + 1] === "/" ||
+        !WORD_BEFORE_TAG_RE.test(text.slice(Math.max(0, index - 2), index)))
+    ) {
+      if (inMath === undefined) {
+        const head = text.slice(0, index);
+        if (!/[$\\]/.test(head)) return head.trimEnd();
+        inMath = mathAt(text, code, candidates);
+      }
+      if (!inMath[k]) return text.slice(0, index).trimEnd();
+    }
   }
   return text;
 }

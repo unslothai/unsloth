@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""RLOO, Online DPO and AsyncGRPO score vLLM rollouts too, so they train in vLLM's base-then-LoRA order, as GRPO does
-(tests/test_grpo_vllm_lora_rounding.py): only while train / evaluate run, and only when vLLM samples."""
+"""RLOO, Online DPO, AsyncGRPO use vLLM's LoRA order only in train/evaluate with vLLM sampling."""
 
 from __future__ import annotations
 
@@ -177,7 +176,7 @@ def _bare(
     model,
     server = None,
 ):
-    # The patched __init__ starts a vLLM server; these checks need only what train reads.
+    # The patched __init__ starts a vLLM server, so it is bypassed.
     trainer = object.__new__(cls)
     trainer.model = model
     trainer.args = types.SimpleNamespace(gradient_checkpointing = True)
@@ -196,12 +195,10 @@ def test_async_grpo_train_rounds_as_vllm_and_enters_training_mode(
     trainer = _bare(cls, model, server = _Server())
     aborted = _Server.aborted
     assert trainer.train() == "trained"
-    # vLLM order inside train (and the evaluate it runs), in training mode with the model's own GC setting.
     assert seen == [("train", False, True), ("evaluate", False)]
     assert model.calls[0] == ("for_training", "unsloth")
     assert resets == [trainer]
     assert _Server.aborted == aborted + 1
-    # The previous mode and the fused order come back afterwards.
     assert model.training is training
     assert model.calls[1:] == ([] if training else [("for_inference",)])
     assert fused_state.LORA_FUSED_PASSES is True

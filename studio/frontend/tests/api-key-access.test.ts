@@ -24,16 +24,26 @@ test("the access toggle sits beside the copy-now note and updates the shown key"
     REVEAL,
     /settings\.apiKeys\.copyNow"\)\}\s*<\/p>\s*<div[^>]*>\s*\{access && onAccessChange \?/,
   );
-  assert.match(TAB, /updateApiKeyAccess\(revealedKey\.id, access\)/);
+  assert.match(TAB, /changeAccess\(revealedKey, access\)/);
+  assert.match(TAB, /updateApiKeyAccess\(key\.id, access\)/);
   assert.match(KEYS_API, /method: "PATCH"/);
 });
 
 test("regenerating a key keeps its access", () => {
   assert.match(TAB, /expiryDays\(revokeTarget\),\s*revokeTarget\.access,/);
+  // Any restricted access is sent, or the server would mint a full access key.
+  assert.match(KEYS_API, /access === "full" \? \{\} : \{ access \}/);
 });
 
 test("an inference key is labelled Inference in the list", () => {
-  assert.match(ROW, /apiKey\.access === "inference" &&/);
+  assert.match(ROW, /inferenceOnly = \(apiKey\.access \?\? "full"\) !== "full"/);
   assert.match(ROW, /settings\.apiKeys\.accessInferenceBadge/);
   assert.equal(en.settings.apiKeys.accessInferenceBadge, "Inference");
+});
+
+test("model switching is opt-in, and only offered for an inference key", () => {
+  assert.match(REVEAL, /access && access !== "full" && onAccessChange \?/);
+  assert.match(REVEAL, /checked=\{access === "inference_switch"\}/);
+  assert.match(ROW, /\{inferenceOnly && \(\s*<DropdownMenuItem/);
+  assert.match(ROW, /switchesModels \? "inference" : "inference_switch"/);
 });

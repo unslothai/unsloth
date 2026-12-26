@@ -1,8 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Unit tests for setup.sh staged-validation helpers.
-# Opt-in GPU smoke after a source build; default off (Blackwell JIT stall).
+# The GPU smoke after a source build is opt-in, default off (Blackwell JIT stall).
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -102,7 +101,6 @@ _src=$(cat "$SETUP_SH")
 assert_contains "env gate present" "$_src" "UNSLOTH_LLAMA_STAGED_VALIDATION"
 assert_contains "calls validate-install" "$_src" "--validate-install"
 assert_contains "smoke fail retries CPU" "$_src" "source build failed smoke test; retrying CPU build"
-# Smoke must run before the install swap.
 _smoke_pos=$(printf '%s' "$_src" | awk '/validate source llama.cpp/{print NR; exit}')
 _swap_pos=$(printf '%s' "$_src" | awk '/mv "\$_BUILD_TMP" "\$LLAMA_CPP_DIR"/{print NR; exit}')
 if [ -n "$_smoke_pos" ] && [ -n "$_swap_pos" ] && [ "$_smoke_pos" -lt "$_swap_pos" ]; then

@@ -3,6 +3,7 @@
 
 import {
   type ContextView,
+  type RenderContextUsage,
   branchSignature,
   contextBreakdownKey,
   contextBreakdownScope,
@@ -14,7 +15,9 @@ import {
   useChatRuntimeStore,
   useContextReportStore,
 } from "@/features/chat";
+import type { ComponentProps } from "react";
 import { ContextMemory } from "./context-memory";
+import { ChatAutoCompact } from "@/features/chat/components/auto-compact-control";
 import { useT } from "@/i18n";
 import { ContextSummary } from "@/components/context-summary";
 import { useAui, useAuiState } from "@assistant-ui/react";
@@ -31,6 +34,7 @@ import {
 // An error without a message: the model or branch changed while counting.
 type Count =
   | { state: "loading" }
+  | { state: "measured" }
   | { state: "done"; view: ContextView }
   | { state: "error"; message?: string };
 
@@ -58,46 +62,64 @@ export const ContextReport: FC = () => {
 
 export function ContextPanel({
   cloud,
-  usage,
+  renderUsage,
   memoryContextLength,
+  memoryConnection,
+  autoCompact,
+  compactAt,
 }: {
   cloud: boolean;
-  usage: ReactNode;
-  memoryContextLength: number;
+  renderUsage: RenderContextUsage;
+  memoryContextLength: number | null;
+  memoryConnection?: ComponentProps<typeof ContextMemory>["connection"];
+  autoCompact?: ComponentProps<typeof ChatAutoCompact> | null;
+  compactAt?: number | null;
 }) {
   const t = useT();
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const incognito = useChatRuntimeStore((s) => s.incognito);
   const temporary = incognito || (remoteId && isThreadIncognito(remoteId));
   const [memoryRevision, setMemoryRevision] = useState(0);
+  const [technicalHost, setTechnicalHost] = useState<HTMLElement | null>(null);
   return (
     <>
-      <PanelUsage key={memoryRevision} cloud={cloud} usage={usage} />
-      {remoteId && !temporary ? (
+      <PanelUsage
+        key={memoryRevision}
+        cloud={cloud}
+        renderUsage={renderUsage}
+        compactAt={compactAt}
+        technicalHost={technicalHost}
+        autoCompact={
+          autoCompact ? (
+            <ChatAutoCompact {...autoCompact} compactAt={compactAt} />
+          ) : null
+        }
+      />
+      {temporary ? (
+        <p className="border-t border-border/60 pt-2.5 text-xs text-muted-foreground">
+          {t("context.memoryTemporary")}
+        </p>
+      ) : (
         <ContextMemory
-          key={remoteId}
+          key={remoteId ?? ""}
           threadId={remoteId}
           contextLength={memoryContextLength}
-          onChange={() => {
-            useContextReportStore.getState().setBreakdown(null, null);
-            setMemoryRevision((revision) => revision + 1);
-          }}
+          connection={memoryConnection}
+          onChange={() => setMemoryRevision((old) => old + 1)}
         />
-      ) : (
-        <p className="border-t border-border/60 pt-2.5 text-xs text-muted-foreground">
-          {temporary
-            ? t("context.memoryTemporary")
-            : t("context.memoryUnsaved")}
-        </p>
       )}
+      <div ref={setTechnicalHost} className="text-ui-13 leading-5 empty:hidden" />
     </>
   );
 }
 
-const PanelUsage: FC<{ cloud: boolean; usage: ReactNode }> = ({
-  cloud,
-  usage,
-}) => {
+const PanelUsage: FC<{
+  cloud: boolean;
+  renderUsage: RenderContextUsage;
+  compactAt?: number | null;
+  autoCompact?: ReactNode;
+  technicalHost?: HTMLElement | null;
+}> = ({ cloud, renderUsage, compactAt, autoCompact, technicalHost }) => {
   const t = useT();
   const running = useChatRuntimeStore((s) =>
     Object.values(s.runningByThreadId).some(Boolean),
@@ -113,29 +135,37 @@ const PanelUsage: FC<{ cloud: boolean; usage: ReactNode }> = ({
   if (cloud || !loaded || running || !settled) {
     return (
       <ContextSummary>
-        {usage}
+        {renderUsage()}
         {!cloud && running ? (
           <p className="text-xs text-muted-foreground">
             {t("context.waitForResponse")}
           </p>
         ) : null}
+        {autoCompact}
       </ContextSummary>
     );
   }
   return (
     <ContextCard
       key={JSON.stringify([threadKey, contextReportBranch(settled), epoch])}
-      usage={usage}
+      renderUsage={renderUsage}
+      compactAt={compactAt}
+      autoCompact={autoCompact}
+      technicalHost={technicalHost}
     />
   );
 };
 
-const ContextCard: FC<{ onDismiss?: () => void; usage?: ReactNode }> = ({
-  onDismiss,
-  usage,
-}) => {
+const ContextCard: FC<{
+  onDismiss?: () => void;
+  renderUsage?: RenderContextUsage;
+  compactAt?: number | null;
+  autoCompact?: ReactNode;
+  technicalHost?: HTMLElement | null;
+}> = ({ onDismiss, renderUsage, compactAt: liveCompactAt, autoCompact, technicalHost }) => {
   const t = useT();
   const aui = useAui();
+  const panel = !!renderUsage;
   const ref = useRef<HTMLElement>(null);
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   // The report describes the branch it was asked under.
@@ -167,6 +197,10 @@ const ContextCard: FC<{ onDismiss?: () => void; usage?: ReactNode }> = ({
     ).then(
       (counted) => {
         if (cancelled) return;
+        if (counted?.replayOnly && panel) {
+          setCount({ state: "measured" });
+          return;
+        }
         const view =
           counted &&
           deriveContextView(
@@ -187,9 +221,21 @@ const ContextCard: FC<{ onDismiss?: () => void; usage?: ReactNode }> = ({
     return () => {
       cancelled = true;
     };
-  }, [aui, branch, cached, remoteId]);
+  }, [aui, branch, cached, remoteId, panel]);
 
+  if (renderUsage && (count.state === "measured" || count.state === "loading")) {
+    return (
+      <ContextSummary>
+        {renderUsage()}
+        {count.state === "loading" && (
+          <p role="status" className="text-xs text-muted-foreground">{t("context.loading")}</p>
+        )}
+        {autoCompact}
+      </ContextSummary>
+    );
+  }
   const view = count.state === "done" ? count.view : null;
+  const shownCompactAt = liveCompactAt ?? view?.compactAt?.tokens;
   const labels = {
     system: t("context.systemPrompt"),
     memory: t("context.memoryFacts"),
@@ -207,8 +253,10 @@ const ContextCard: FC<{ onDismiss?: () => void; usage?: ReactNode }> = ({
   return (
     <ContextSummary
       ref={ref}
-      exactCounts={!usage}
-      technicalDetails={view ? usage : undefined}
+      exactCounts={!renderUsage}
+      technicalDetails={view ? renderUsage?.(false) : undefined}
+      technicalHost={technicalHost}
+      beforeDetails={autoCompact}
       className={
         onDismiss &&
         "mx-auto mb-4 w-full max-w-(--thread-content-max-width) rounded-[16px] border border-border/70 bg-muted/20 px-5 py-3"
@@ -218,9 +266,9 @@ const ContextCard: FC<{ onDismiss?: () => void; usage?: ReactNode }> = ({
           ? {
               used: view.used,
               capacity: view.window,
-              compactAt: view.compactAt?.tokens,
-              reserve: view.compactAt && view.compactAt.tokens < view.window ? {
-                tokens: view.window - view.compactAt.tokens,
+              compactAt: shownCompactAt,
+              reserve: shownCompactAt && shownCompactAt < view.window ? {
+                tokens: view.window - shownCompactAt,
                 label: t("context.replySpace"),
                 freeLabel: t("context.availableBeforeCompaction"),
               } : undefined,
@@ -265,7 +313,7 @@ const ContextCard: FC<{ onDismiss?: () => void; usage?: ReactNode }> = ({
         )
       }
     >
-      {!view && usage}
+      {!view && renderUsage?.()}
     </ContextSummary>
   );
 };

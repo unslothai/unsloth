@@ -3,7 +3,6 @@
 
 import type { IconSvgElement } from "@hugeicons/react";
 
-// Shared so every menu indicator matches the composer's menus.
 export const ChevronDownStandardIcon: IconSvgElement = [
   [
     "path",
@@ -60,11 +59,11 @@ export const ChevronLeftStandardIcon: IconSvgElement = [
   ],
 ];
 
-export const ChevronDownDoubleStandardIcon: IconSvgElement = [
+export const ChevronRightDoubleStandardIcon: IconSvgElement = [
   [
     "path",
     {
-      d: "M6 5.5L12 11.5L18 5.5",
+      d: "M5.5 6L11.5 12L5.5 18",
       stroke: "currentColor",
       strokeLinecap: "round",
       strokeLinejoin: "round",
@@ -75,7 +74,32 @@ export const ChevronDownDoubleStandardIcon: IconSvgElement = [
   [
     "path",
     {
-      d: "M6 12.5L12 18.5L18 12.5",
+      d: "M12.5 6L18.5 12L12.5 18",
+      stroke: "currentColor",
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      strokeWidth: "1.5",
+      key: "1",
+    },
+  ],
+];
+
+export const ChevronUpDownStandardIcon: IconSvgElement = [
+  [
+    "path",
+    {
+      d: "M7 10L12 5L17 10",
+      stroke: "currentColor",
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      strokeWidth: "1.5",
+      key: "0",
+    },
+  ],
+  [
+    "path",
+    {
+      d: "M7 14L12 19L17 14",
       stroke: "currentColor",
       strokeLinecap: "round",
       strokeLinejoin: "round",

@@ -8,14 +8,14 @@ import type { AudioWorkflowId } from "../workflows";
 
 export const AUDIO_WORKSPACE_STORAGE_KEY = "unsloth_audio_workspace";
 
-/** Only the page commits `workflow`; others set `requestedWorkflow` for it to take. */
+/** Only the page commits `workflow`; others set `requestedWorkflow`. */
 interface AudioWorkspaceState {
   workflow: AudioWorkflowId;
   workflowChosen: boolean;
   requestedWorkflow: AudioWorkflowId | null;
   navExpanded: boolean;
   lastModelByWorkflow: Partial<Record<AudioWorkflowId, string>>;
-  /** The structured failure behind the last generation error; never persisted. */
+  /** Never persisted. */
   failure: { message: string; failure: AudioFailure } | null;
   setFailure: (failure: AudioWorkspaceState["failure"]) => void;
   commitWorkflow: (workflow: AudioWorkflowId) => void;
@@ -37,7 +37,6 @@ export const useAudioWorkspaceStore = create<AudioWorkspaceState>()(
       lastModelByWorkflow: {},
       failure: null,
       setFailure: (failure) => set({ failure }),
-      // Any committed switch settles a pending request, so a stale one never fires later.
       commitWorkflow: (workflow) =>
         set({ workflow, workflowChosen: true, requestedWorkflow: null }),
       adoptWorkflow: (workflow) =>

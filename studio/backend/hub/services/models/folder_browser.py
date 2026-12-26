@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Shared allowlist helpers for secure local model file access."""
-
 from __future__ import annotations
 
 from hub.services.models import account_access
@@ -37,7 +35,6 @@ logger = get_logger(__name__)
 def _build_browse_allowlist(
     media_roots: Optional[list[Path]] = None, drive_roots: Optional[list[Path]] = None
 ) -> list[Path]:
-    """Walkable roots: HOME, HF caches, outputs, scan folders; each only if a real directory."""
     if account_access.managed_account():
         return [workspace_root().resolve()]
     from hub.storage.scan_folders import list_scan_folders
@@ -110,7 +107,7 @@ def _build_browse_allowlist(
 
 
 def _is_path_inside_allowlist(target: Path, allowed_roots: list[Path]) -> bool:
-    """A bare POSIX / root must not authorize its descendants, or every absolute path would pass."""
+    """A bare POSIX / root must not authorize its descendants."""
     try:
         target_real = os.path.normcase(os.path.realpath(str(target)))
     except OSError:
@@ -124,7 +121,6 @@ def _is_path_inside_allowlist(target: Path, allowed_roots: list[Path]) -> bool:
             return True
         drive, tail = os.path.splitdrive(root_real)
         if os.path.dirname(root_real) == root_real and not drive:
-            # Bare POSIX root: must not authorize arbitrary descendants.
             continue
         if drive.startswith(("\\\\", "//")) and not tail:
             # commonpath raises on a bare UNC share root, so use a boundary-safe prefix test.

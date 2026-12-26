@@ -1,18 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-"""Reaches child processes via sitecustomize, but must not shadow another installed sitecustomize."""
 
 import os
 import subprocess
@@ -29,7 +16,6 @@ from unsloth import import_fixes as IF  # noqa: E402
 
 
 def test_it_is_valid_python():
-    """A syntax error breaks every subprocess on the machine, which is far worse than the bug."""
     compile(IF._subprocess_sitecustomize_source(), "<sitecustomize>", "exec")
 
 
@@ -60,15 +46,13 @@ def test_it_does_not_overwrite_existing_torch_symbols():
 
 
 def test_the_child_never_imports_unsloth():
-    """The child must not import unsloth: that pays the full import cost in every subprocess and
-    could recurse through propagate_torchao_fix_to_subprocesses, so logic is inlined."""
+    """Importing unsloth in the child is slow and could recurse through the propagate function."""
     src = IF._subprocess_sitecustomize_source()
     assert "import unsloth" not in src
     assert "from unsloth" not in src
 
 
 def test_it_only_imports_the_stdlib_and_torch():
-    """Anything heavier makes interpreter startup slower for every process."""
     import ast
 
     tree = ast.parse(IF._subprocess_sitecustomize_source())
@@ -115,7 +99,6 @@ def _torchao_is_broken_here() -> bool:
 
 
 def test_it_is_a_noop_on_a_healthy_environment():
-    """Nothing is written and PYTHONPATH is left untouched unless the fix is actually needed."""
     if _torchao_is_broken_here():
         pytest.skip("this environment genuinely needs the fix")
     before = os.environ.get("PYTHONPATH")
@@ -124,7 +107,6 @@ def test_it_is_a_noop_on_a_healthy_environment():
 
 
 def test_it_uses_the_platform_path_separator():
-    """Windows uses ';'. A hardcoded ':' would corrupt PYTHONPATH there."""
     import inspect
 
     src = inspect.getsource(IF.propagate_torchao_fix_to_subprocesses)
@@ -133,15 +115,12 @@ def test_it_uses_the_platform_path_separator():
 
 
 def test_it_writes_atomically():
-    """A truncated sitecustomize read by a concurrent subprocess is a SyntaxError at startup."""
     import inspect
-
     src = inspect.getsource(IF._write_hook_atomically)
     assert "os.replace" in src
 
 
 def test_the_temporary_file_cannot_be_pre_empted():
-    """A predictable temp name lets anyone who could write the directory pre-create a symlink."""
     import inspect
 
     src = inspect.getsource(IF._write_hook_atomically)
@@ -189,9 +168,7 @@ def test_it_refuses_a_directory_owned_by_someone_else(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("mode", [0o777, 0o770, 0o707, 0o702, 0o720])
 def test_an_existing_loose_directory_is_tightened(monkeypatch, tmp_path, mode):
-    """`os.makedirs(mode = 0o700, exist_ok = True)` does NOT re-apply the mode
-    to an existing directory, and one left group- or world-writable is code
-    execution in every subprocess started after `import unsloth`."""
+    """makedirs(mode=0o700, exist_ok=True) does not re-apply the mode to an existing directory."""
     if not hasattr(os, "getuid"):
         pytest.skip("POSIX permissions only")
     monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
@@ -209,22 +186,20 @@ def test_an_existing_loose_directory_is_tightened(monkeypatch, tmp_path, mode):
 
 
 def test_a_directory_that_cannot_be_tightened_is_refused(monkeypatch, tmp_path):
-    """Some FUSE and network mounts ignore chmod, so a still world-writable dir is refused."""
+    """Some FUSE and network mounts ignore chmod."""
     if not hasattr(os, "getuid"):
         pytest.skip("POSIX permissions only")
     monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
     loose = tmp_path / ("unsloth_subprocess_import_fix-%d" % os.getuid())
     loose.mkdir()
     os.chmod(loose, 0o777)
-    monkeypatch.setattr(os, "chmod", lambda *a, **k: None)  # silently ignored
+    monkeypatch.setattr(os, "chmod", lambda *a, **k: None)
 
     with pytest.raises(RuntimeError, match = "group- or world-writable"):
         IF._subprocess_fix_directory()
 
 
 def test_the_refusal_does_not_propagate_as_a_crash(monkeypatch):
-    """A hostile directory must degrade to "no subprocess fix", not kill the
-    import."""
     import inspect
 
     src = inspect.getsource(IF.propagate_torchao_fix_to_subprocesses)
@@ -235,7 +210,6 @@ def test_the_refusal_does_not_propagate_as_a_crash(monkeypatch):
 
 @pytest.fixture
 def staged(tmp_path):
-    """Fake torch and torchao 0.18 reproduce the real import error for the staged hook."""
     site = tmp_path / "hook"
     site.mkdir()
     (site / "sitecustomize.py").write_text(IF._subprocess_sitecustomize_source(), encoding = "utf-8")
@@ -301,7 +275,6 @@ def _child(
 
 
 def test_the_broken_import_really_fails_without_the_hook(staged):
-    """Guards the premise; without this the test below proves nothing."""
     _site, fake = staged
     p = _child("import torchao", [fake])
     assert p.returncode != 0
@@ -315,7 +288,6 @@ def test_the_hook_fixes_a_process_we_never_launched(staged):
 
 
 def test_it_does_not_import_torch_until_torchao_is(staged):
-    """Most children never use torchao; importing torch there costs seconds and memory."""
     site, fake = staged
     p = _child("import sys; print('TORCH', 'torch' in sys.modules)", [site, fake])
     assert "TORCH False" in p.stdout, p.stdout + p.stderr
@@ -324,7 +296,6 @@ def test_it_does_not_import_torch_until_torchao_is(staged):
 
 
 def test_it_also_reaches_a_grandchild(staged):
-    """vLLM's inspector is not necessarily a direct child."""
     site, fake = staged
     p = _child(
         "import subprocess, sys;"
@@ -355,7 +326,6 @@ def test_the_placeholder_still_refuses_to_be_used(staged):
 
 
 def test_an_existing_sitecustomize_still_runs(staged, tmp_path):
-    """Shadowing hazard: an existing sitecustomize at /etc/unslothai/python/ must still run."""
     site, fake = staged
     other = tmp_path / "other"
     other.mkdir()
@@ -366,8 +336,7 @@ def test_an_existing_sitecustomize_still_runs(staged, tmp_path):
 
 
 def test_a_package_form_existing_sitecustomize_still_runs(staged, tmp_path):
-    """CPython imports the package form exactly like the file form, so probing
-    for a `sitecustomize.py` would silently drop it in every subprocess."""
+    """CPython imports a package sitecustomize too, so probing for sitecustomize.py would miss it."""
     site, fake = staged
     other = tmp_path / "other"
     (other / "sitecustomize").mkdir(parents = True)
@@ -382,7 +351,6 @@ def test_a_package_form_existing_sitecustomize_still_runs(staged, tmp_path):
 
 
 def test_a_pyc_only_existing_sitecustomize_still_runs(staged, tmp_path):
-    """Same argument for a shipped `sitecustomize.pyc` with no source."""
     import py_compile
 
     site, fake = staged
@@ -410,7 +378,6 @@ def test_a_broken_package_form_sitecustomize_does_not_kill_the_process(staged, t
 
 
 def test_a_broken_existing_sitecustomize_does_not_kill_the_process(staged, tmp_path):
-    """Chaining must not turn somebody else's bug into a startup crash."""
     site, fake = staged
     other = tmp_path / "other"
     other.mkdir()
@@ -420,7 +387,6 @@ def test_a_broken_existing_sitecustomize_does_not_kill_the_process(staged, tmp_p
 
 
 def test_it_does_nothing_when_torchao_is_absent(staged, tmp_path, bare_interpreter):
-    """No torchao, no patching: torch.nn.functional must be untouched."""
     site, _fake = staged
     bare = tmp_path / "bare"
     (bare / "torch" / "nn").mkdir(parents = True)
@@ -456,7 +422,7 @@ if __name__ == "__main__":
 
 
 def test_the_in_process_fix_does_not_disable_the_subprocess_fix(monkeypatch, tmp_path):
-    """The gate must not trust hasattr, because the in-process fix installs placeholders that pass it."""
+    """The gate must not trust hasattr: the in-process placeholders pass it."""
     import torch.nn.functional as F
 
     if IF.TORCHAO_DISABLED_FOR_OLD_TORCH:
@@ -476,7 +442,7 @@ def test_the_in_process_fix_does_not_disable_the_subprocess_fix(monkeypatch, tmp
     monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
     monkeypatch.delenv("PYTHONPATH", raising = False)
     try:
-        assert IF.fix_torchao_torch_symbol_skew() is True  # the _gpu_init order
+        assert IF.fix_torchao_torch_symbol_skew() is True
         directory = IF.propagate_torchao_fix_to_subprocesses()
         assert (
             directory is not None
@@ -490,7 +456,6 @@ def test_the_in_process_fix_does_not_disable_the_subprocess_fix(monkeypatch, tmp
 
 
 def test_a_placeholder_does_not_count_as_a_real_torch_symbol():
-    """The distinction the gate above turns on."""
     import torch.nn.functional as F
 
     placeholder = IF._make_torch_symbol_placeholder("ScalingType", "detail")
@@ -502,7 +467,6 @@ def test_a_placeholder_does_not_count_as_a_real_torch_symbol():
 
 
 def _plant(directory, kind, source):
-    """A `sitecustomize.py` as it could survive a once-writable directory."""
     target = directory / "sitecustomize.py"
     if kind == "symlink":
         elsewhere = directory.parent / "planted_elsewhere.py"
@@ -541,7 +505,6 @@ def test_a_foreign_owned_hook_is_not_trusted(tmp_path, monkeypatch):
 
 
 def test_our_own_hook_file_is_trusted(tmp_path):
-    """The fast path must survive, or concurrent runs fight over the file."""
     target = tmp_path / "sitecustomize.py"
     target.write_text(IF._subprocess_sitecustomize_source(), encoding = "utf-8")
     os.chmod(target, 0o600)
@@ -551,7 +514,6 @@ def test_our_own_hook_file_is_trusted(tmp_path):
 
 @pytest.mark.parametrize("kind", ["symlink", "group_writable"])
 def test_a_planted_hook_is_replaced_even_when_it_matches(monkeypatch, tmp_path, kind):
-    """Keeping a matching hook writable after tightening would run code in every subprocess."""
     if not hasattr(os, "getuid"):
         pytest.skip("POSIX ownership/permissions only")
     import torch.nn.functional as F
@@ -593,8 +555,7 @@ def test_a_planted_hook_is_replaced_even_when_it_matches(monkeypatch, tmp_path, 
 
 
 def test_a_pre_created_temporary_symlink_is_not_followed(monkeypatch, tmp_path):
-    """A predictable temp name lets someone leave a symlink behind, and os.replace would install
-    that link as the hook, so the staged temp file must not be followed."""
+    """os.replace would install a symlink left at the temp name as the hook."""
     if not hasattr(os, "getuid"):
         pytest.skip("POSIX symlinks only")
     import stat as _stat
@@ -647,9 +608,7 @@ def test_the_staging_file_is_private_and_leaves_nothing_behind(tmp_path):
 
 
 def test_a_chained_package_stays_importable(staged, tmp_path):
-    """Restoring our module under `sitecustomize` would hide the real one from
-    `import sitecustomize` and break the relative imports its own callbacks
-    perform after startup."""
+    """Keeping our module under `sitecustomize` would break the real package's later relative imports."""
     site, fake = staged
     other = tmp_path / "other"
     (other / "sitecustomize").mkdir(parents = True)
@@ -682,7 +641,6 @@ def test_a_chained_package_stays_importable(staged, tmp_path):
 
 
 def test_a_broken_chained_module_does_not_keep_our_name(staged, tmp_path):
-    """Handover happens only on success: a chained module that raised must not keep our name."""
     site, fake = staged
     other = tmp_path / "other"
     other.mkdir()
@@ -726,8 +684,6 @@ def test_a_symlink_alias_of_our_own_directory_is_not_chained(staged, tmp_path):
 
 
 def test_a_symlinked_copy_of_the_hook_file_is_not_chained(staged, tmp_path):
-    """Same hazard one level down: the directory differs, but the
-    `sitecustomize.py` inside it is this very file."""
     if not hasattr(os, "symlink"):
         pytest.skip("symlinks only")
     site, _fake = staged
@@ -744,7 +700,6 @@ def test_a_symlinked_copy_of_the_hook_file_is_not_chained(staged, tmp_path):
 
 
 def test_an_aliased_directory_still_chains_to_a_real_sitecustomize(staged, tmp_path):
-    """The canonical compare must reject only ourselves, not everyone else."""
     if not hasattr(os, "symlink"):
         pytest.skip("symlinks only")
     site, fake = staged

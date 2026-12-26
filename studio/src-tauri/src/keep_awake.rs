@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! "Keep computer awake": holds the OS's idle-sleep block while the app runs. The OS drops it
-//! when the process exits.
-
 use log::{info, warn};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use tauri::Manager;
 
-const PREFERENCE_FILE: &str = "keep-awake-v1";
+const PREFERENCE: crate::OnOffPreference =
+    crate::OnOffPreference::new("keep-awake-v1", "keep-awake");
 
 const REASON: &str = "Unsloth is set to keep this computer awake";
 
@@ -24,45 +21,8 @@ static INITIALIZATION: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(N
 
 static HELD: Mutex<Option<platform::SleepBlock>> = Mutex::new(None);
 
-fn preference_path(config_dir: &Path) -> PathBuf {
-    config_dir.join(PREFERENCE_FILE)
-}
-
 fn read_preference(config_dir: &Path) -> bool {
-    let path = preference_path(config_dir);
-    match fs::read_to_string(&path) {
-        Ok(value) => value.trim().parse::<bool>().unwrap_or_else(|error| {
-            warn!(
-                "Ignoring invalid keep-awake preference {}: {error}",
-                path.display()
-            );
-            false
-        }),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => {
-            warn!(
-                "Could not read keep-awake preference {}: {error}",
-                path.display()
-            );
-            false
-        }
-    }
-}
-
-fn write_preference(config_dir: &Path, enabled: bool) -> Result<(), String> {
-    fs::create_dir_all(config_dir).map_err(|error| {
-        format!(
-            "Failed to create app configuration directory {}: {error}",
-            config_dir.display()
-        )
-    })?;
-    let path = preference_path(config_dir);
-    fs::write(&path, format!("{enabled}\n")).map_err(|error| {
-        format!(
-            "Failed to save keep-awake preference {}: {error}",
-            path.display()
-        )
-    })
+    PREFERENCE.read(config_dir).unwrap_or(false)
 }
 
 fn config_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -150,7 +110,7 @@ pub async fn set_keep_awake(app: tauri::AppHandle, enabled: bool) -> Result<bool
     tauri::async_runtime::spawn_blocking(move || {
         wait_for_initialization();
         let was_held = apply(enabled)?;
-        if let Err(error) = write_preference(&dir, enabled) {
+        if let Err(error) = PREFERENCE.write(&dir, enabled) {
             if let Err(revert) = apply(was_held) {
                 warn!("Could not restore the previous keep-awake state: {revert}");
             }
@@ -275,8 +235,7 @@ mod platform {
     const CALL_TIMEOUT_MS: i32 = 5_000;
     const APP_NAME: &str = "Unsloth";
 
-    /// Not the xdg portal's Inhibit: on Plasma 6 its inhibitions outlive `Request.Close` and
-    /// the caller's exit.
+    /// Not the xdg portal: on Plasma 6 its inhibitions outlive the caller's exit.
     pub struct SessionService {
         bus_name: &'static str,
         path: &'static str,
@@ -446,16 +405,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
 
         assert!(!read_preference(dir.path()));
-        write_preference(dir.path(), true).unwrap();
+        PREFERENCE.write(dir.path(), true).unwrap();
         assert!(read_preference(dir.path()));
-        write_preference(dir.path(), false).unwrap();
+        PREFERENCE.write(dir.path(), false).unwrap();
         assert!(!read_preference(dir.path()));
     }
 
     #[test]
     fn invalid_preference_falls_back_to_off() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(preference_path(dir.path()), b"maybe\n").unwrap();
+        std::fs::write(PREFERENCE.path(dir.path()), b"maybe\n").unwrap();
 
         assert!(!read_preference(dir.path()));
     }

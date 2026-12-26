@@ -37,7 +37,6 @@ test("every floating primitive clears the titlebar", async () => {
   const uses = {
     "dropdown-menu": 2,
     "context-menu": 2,
-    menubar: 2,
     popover: 1,
     select: 1,
     "hover-card": 1,

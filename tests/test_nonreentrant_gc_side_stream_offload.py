@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Non-reentrant "unsloth" checkpointing offloads through unsloth_zoo's side stream hooks.
-
-The old hooks queued the D2H copy on the compute stream, so it could not overlap compute.
-Gradients must stay identical to checkpointing without offload.
-"""
+"""Gradients must stay identical to checkpointing without offload."""
 
 import json
 import os

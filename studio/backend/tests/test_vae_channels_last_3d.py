@@ -15,7 +15,7 @@ from core.inference import video_vae_untiled as U  # noqa: E402
 
 
 class _Fake3dVAE(torch.nn.Module):
-    """Conv2d before the first Conv3d: Module.to(channels_last) converted it, then raised on the Conv3d."""
+    """Conv2d precedes Conv3d: Module.to(channels_last) converted it, then raised on the Conv3d."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -80,7 +80,6 @@ def test_real_3d_vae_classes_take_the_3d_path(name):
     diffusers = pytest.importorskip("diffusers")
     cls = getattr(diffusers, name, None)
     if cls is None:
-        # Skips because older diffusers releases predate this VAE class.
         pytest.skip(f"{name} not in this diffusers")
     kw = {
         "AutoencoderKLWan": dict(

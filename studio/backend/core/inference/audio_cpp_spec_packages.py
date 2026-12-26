@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGUF packages of an audio.cpp model_specs entry; pure, no IO, no Studio imports."""
-
 from __future__ import annotations
 
 import re
@@ -24,7 +22,6 @@ class SpecPackage:
     precision: str
     repo: str
     target_directory: str
-    # Repo paths of what the runtime reads; licenses and checksums the spec lists are left out.
     files: tuple[str, ...]
     strip_prefix: str
     default: bool
@@ -38,7 +35,7 @@ class SpecPackage:
 
 
 def spec_packages(spec: Optional[dict]) -> tuple[SpecPackage, ...]:
-    """The spec's gguf packages in spec order; a package with unsafe or misplaced files is dropped."""
+    """A package with unsafe or misplaced files is dropped."""
     if not isinstance(spec, dict):
         return ()
     source = _gguf_source(spec)
@@ -59,7 +56,7 @@ def packages_for_repo(
     umbrella_repo: str,
     folder: str = "",
 ) -> tuple[SpecPackage, ...]:
-    """Packages in repo_id; repo-less ones are in umbrella_repo; folder limits the umbrella's."""
+    """Packages without a repo are in umbrella_repo; folder limits the umbrella's."""
     repo = _text(repo_id).lower()
     if not repo:
         return ()
@@ -77,7 +74,6 @@ def available(
     present: Iterable[str],
     folder: str = "",
 ) -> tuple[SpecPackage, ...]:
-    """Packages whose every file is in present (listed relative to folder when given), recommended first."""
     names = _names(present)
     folder = _text(folder).strip("/")
     prefix = folder + "/" if folder else ""
@@ -87,7 +83,6 @@ def available(
 
 
 def variant_keys(packages: Optional[Sequence[SpecPackage]]) -> dict[str, str]:
-    """Package id to variant key: its precision upper-cased when no other package here shares it, else its id."""
     items = _packages(packages)
     counts = Counter(p.precision for p in items)
     return {
@@ -117,8 +112,7 @@ def _package(
         return None
 
     gguf = [f for f in files if f.lower().endswith(".gguf")]
-    # The GGUF no model: ref names (the "$gguf" root's own file); when every one is named or the
-    # source has no "$gguf" root (LFM2.5, whose loader finds its parts by name), the first GGUF.
+    # Prefer the GGUF that no model: ref names; otherwise take the first GGUF.
     candidates = [f for f in gguf if _local(strip, f) not in named]
     primary = (candidates or gguf or [""])[0]
 
@@ -158,7 +152,7 @@ def _named_files(source: dict) -> set[str]:
 
 
 def _safe_path(path: str) -> bool:
-    """No empty, '.', '..' or ':' part; an absolute path starts with an empty part, so it fails too."""
+    """Rejects empty, '.', '..' and ':' parts; an absolute path starts with an empty part, so it is rejected."""
     return all(part not in ("", ".", "..") and ":" not in part for part in path.split("/"))
 
 
@@ -168,7 +162,6 @@ def _local(strip: str, repo_path: str) -> str:
 
 
 def _listed(path: str, prefix: str) -> Optional[str]:
-    """path as a listing of the folder shows it; None when it lies outside the folder."""
     if not prefix:
         return path
     return path[len(prefix) :] if path.startswith(prefix) else None
@@ -180,7 +173,6 @@ def _in_folder(package: SpecPackage, folder: str) -> bool:
 
 
 def _ordered(packages: tuple[SpecPackage, ...]) -> tuple[SpecPackage, ...]:
-    """Recommended first, then defaults, each keeping spec order."""
     return tuple(sorted(packages, key = lambda p: (not p.recommended, not p.default)))
 
 

@@ -235,10 +235,7 @@ function formatFamilyOf(
   return modelFormat === "gguf" ? "gguf" : "model";
 }
 
-/**
- * Unclassified rows stay candidates unless their family is PROVEN to differ, else a cancelled
- * GGUF download could land on a safetensors fragment dedup kept apart.
- */
+/** Unclassified rows stay candidates unless their family is proven to differ. */
 function isProvisionalFormatCompatible(
   provisional: CachedInventoryRow["modelFormat"],
   row: Pick<
@@ -440,6 +437,14 @@ export function resolveDiscoverSelection({
     selectedId: filteredDiscoverRows[0]?.id ?? null,
     hiddenByFilters: false,
   };
+}
+
+/** Without ?model, the resolver's first-row fallback is a row nobody opened. */
+export function discoverDetailSelectionId(
+  selectionInputId: string | null,
+  resolvedSelectedId: string | null,
+): string | null {
+  return selectionInputId ? resolvedSelectedId : null;
 }
 
 export function resolveDownloadedSelection({

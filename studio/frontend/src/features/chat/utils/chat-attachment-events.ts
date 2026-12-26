@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Notifies runtimes of Data tab deletions; otherwise a later sync writes the attachment back. */
-
 export type ChatAttachmentDeletedEvent = {
   messageId: string;
   attachmentId: string;
@@ -65,7 +63,7 @@ export function chatContentPartAttachmentSignature(
   return stableJson(payload);
 }
 
-/** Mirrors the backend's stable content-part identity. */
+/** Must match the backend's content-part id. */
 export async function chatContentPartAttachmentIdFromSignature(
   signature: string,
 ): Promise<string> {
@@ -81,7 +79,7 @@ export async function chatContentPartAttachmentIdFromSignature(
         byte.toString(16).padStart(2, "0"),
       ).join("");
     } catch {
-      // Some embedded browsers expose crypto.subtle but reject it outside a secure context.
+      // crypto.subtle may reject outside secure contexts.
     }
   }
   if (hex === null) {
@@ -93,7 +91,7 @@ export async function chatContentPartAttachmentIdFromSignature(
   return `${CONTENT_PART_ID_PREFIX}${hex}`;
 }
 
-/** Call before deleting: loads the hasher an open chat needs to drop this id, so a failed chunk load aborts the delete. */
+/** Call before delete, so a failed hasher chunk load aborts it. */
 export async function prepareChatAttachmentDeletion(
   attachmentId: string,
 ): Promise<void> {

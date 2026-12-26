@@ -19,8 +19,15 @@ from collections import Counter, OrderedDict
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from typing import Optional, Generator
 from core.inference.worker import RowRefused
+from core.inference.lfm3_speech import (
+    _SPEECH_REPLY_SYSTEM_PROMPT,
+    _tts_system_prompt,
+    has_lfm3_codec,
+    split_for_speech,
+)
 from core.inference import context_refusal
-from core.inference.incremental_decode import IncrementalDecode
+from core.inference.incremental_decode import IncrementalDecode, id_before as _id_before
+from core.inference.model_ids import hf_cache_repo_id
 from core.inference.native_tool_tokens import (
     NativeToolTokenDecoder,
     closes_an_open_envelope,
@@ -35,9 +42,13 @@ from core.inference.runtime_context import (
     runtime_context_length,
 )
 from core.inference.chat_template_helpers import (
+    _ATEM_CLOSE,
+    _ATEM_GENERATED_THOUGHT_OPENER,
+    _ATEM_REASONING_RECIPIENT,
     # Aliased to this module's historic names; bodies moved to the shared helper (#10092).
     alternating_turns,
     coalesce_consecutive_user_turns,
+    count_structured_audios as _count_vlm_audios,
     count_structured_images as _count_vlm_images,
     count_structured_videos as _count_vlm_videos,
     detect_reasoning_channel_markers,
@@ -75,6 +86,7 @@ logger = get_logger(__name__)
 
 VLM_PREFILL_STEP = 2048
 VLM_PROMPT_CACHE_ENTRIES = 6
+VLM_TOKENIZED_PROMPT_MAX_BYTES = 8 * 1024**2
 
 
 def _prefill_layer_step(model, step, own):
@@ -658,6 +670,12 @@ def _cache_classes(name):
     return tuple(getattr(m, name) for m in modules if hasattr(m, name))
 
 
+def _kv_classes():
+    # mlx-vlm >= 0.8.6 RaggedKVCache: a KVCache that differs only in row batching.
+    plain = _cache_classes("KVCache") + _cache_classes("RaggedKVCache")
+    return plain, _cache_classes("RotatingKVCache")
+
+
 def _rows_in_order(entry, classes):
     """Rows are positions 0..offset-1: plain KV, or a ring that has not dropped a row yet."""
     kv, rings = classes
@@ -694,7 +712,7 @@ def _shared_kv_pairs(entries, base, classes, pairs):
 def share_kv_rows(entries, base):
     """Point in-order entries at ``base``'s leading rows; returns bytes now read through ``base``."""
     pairs = []
-    classes = (_cache_classes("KVCache"), _cache_classes("RotatingKVCache"))
+    classes = _kv_classes()
     if not _shared_kv_pairs(entries, base, classes, pairs):
         return 0
     shared = 0
@@ -711,7 +729,7 @@ def kv_skeleton(entries, keeps_rows = None):
     None for any other entry. With ``keeps_rows``, only its rows are left out, the rest copied."""
     import mlx.core as mx
 
-    classes = (_cache_classes("KVCache"), _cache_classes("RotatingKVCache"))
+    classes = _kv_classes()
     recurrent = _cache_classes("ArraysCache")
     in_order = lambda entry: type(entry) in classes[0] + classes[1] and _rows_in_order(
         entry, classes
@@ -735,12 +753,12 @@ def kv_skeleton(entries, keeps_rows = None):
 
 def _owner_type(entry, rows, converts):
     """Plain KV the turn does not convert, or a ring that cannot wrap within ``rows``."""
-    kv, rings = _cache_classes("KVCache"), _cache_classes("RotatingKVCache")
+    kv, rings = _kv_classes()
     return not converts if type(entry) in kv else type(entry) in rings and entry.max_size >= rows
 
 
 def _owner_eligible(entry, rows, converts):
-    classes = (_cache_classes("KVCache"), _cache_classes("RotatingKVCache"))
+    classes = _kv_classes()
     return _owner_type(entry, rows, converts) and _rows_in_order(entry, classes)
 
 
@@ -748,8 +766,13 @@ def _moved(entry):
     return getattr(entry, "keys", 0) is None and getattr(entry, "offset", 0) > 0
 
 
-def publish_skeletons(banked, final):
-    """``banked`` filled from one exact copy per ``final`` layer; drops what ``final`` lost."""
+def publish_skeletons(
+    banked,
+    final,
+    owned = False,
+):
+    """``banked`` filled from one exact copy per ``final`` layer; drops what ``final`` lost.
+    ``owned``: ``final`` was just copied out of a batch, so its whole layers serve as they are."""
     import mlx.core as mx
 
     moved = {i for _n, entries, _r in banked for i, e in enumerate(entries) if _moved(e)}
@@ -777,8 +800,11 @@ def publish_skeletons(banked, final):
     copies = {}
     for i, n in need.items():
         layer = final[i]
-        # Always a copy: even an n-row layer may be a view (a turn that never wrote its served rows).
-        pair = (layer.keys[..., :n, :] * 1, layer.values[..., :n, :] * 1)
+        # Else always a copy: even an n-row layer may be a view (a turn that never wrote its served rows).
+        if owned and n == layer.keys.shape[2] and type(layer) in _kv_classes()[0]:
+            pair = (layer.keys, layer.values)
+        else:
+            pair = (layer.keys[..., :n, :] * 1, layer.values[..., :n, :] * 1)
         mx.eval(*pair)
         layer.keys = layer.values = None
         copies[i] = pair
@@ -787,6 +813,39 @@ def publish_skeletons(banked, final):
             if _moved(entry):
                 entry.keys, entry.values = (a[..., : entry.offset, :] for a in copies[i])
     return kept
+
+
+def _store_published(
+    store,
+    key,
+    token_ids,
+    banked,
+    moves,
+    carried = (),
+    lineage = False,
+):
+    stored = False
+    for n, entries, is_replay in sorted(banked, key = lambda item: item[0]):
+        ids, taken = token_ids[:n], id(entries) in carried
+        # A taken entry may link to another branch's entry: storing it does not refresh that.
+        stored = (
+            store.store(
+                key,
+                ids,
+                entries,
+                replay = is_replay,
+                touch_base = not taken,
+                lineage = lineage,
+            )
+            or stored
+        )
+    owner = max(banked, key = lambda item: item[0], default = (0, None))[1]
+    for n, entries, _replay in banked:
+        item, layers = (key, tuple(token_ids[:n])), moves[id(entries)]
+        # A shorter view the store did not share would pin the owner, charged as a slice.
+        if layers and entries is not owner:
+            store.own_rows(item, layers)
+    return stored
 
 
 def own_kv_rows(layers, wait = True):
@@ -801,7 +860,7 @@ def own_kv_rows(layers, wait = True):
 
 def own_shared_kv_rows(entries, base):
     pairs = []
-    classes = (_cache_classes("KVCache"), _cache_classes("RotatingKVCache"))
+    classes = _kv_classes()
     if not _shared_kv_pairs(entries, base, classes, pairs):
         raise ValueError("entries cannot share every row with base")
     # Not mx.eval: a store can run between prefill chunks.
@@ -811,10 +870,12 @@ def own_shared_kv_rows(entries, base):
 def fill_kv_skeleton(skeleton, final):
     """Point ``skeleton``'s KV entries at the leading rows of the same row's ``final`` cache;
     False when ``final`` does not hold them from row 0 (a wrapped ring)."""
-    kv = _cache_classes("KVCache") + _cache_classes("RotatingKVCache")
+    plain, rings = _kv_classes()
     if len(final) != len(skeleton):
         return False
-    pairs = [(entry, source) for entry, source in zip(skeleton, final) if type(entry) in kv]
+    pairs = [
+        (entry, source) for entry, source in zip(skeleton, final) if type(entry) in plain + rings
+    ]
     if not all(
         type(source) is type(entry)
         and source.keys is not None
@@ -871,6 +932,7 @@ class VLMPromptSnapshotStore:
         # Unlinked entries whose rows a hand-down already copied.
         self._handed_down = set()
         self.nbytes = 0
+        self._newest_key = None
         # One request's boundary and replay.
         self._held = VLMPromptSnapshotStore(math.inf, 2, holds = False) if holds else None
 
@@ -947,6 +1009,7 @@ class VLMPromptSnapshotStore:
         lineage = False,
     ):
         """Only a ``lineage`` its session owns uses the eviction rules; other stores keep LRU."""
+        self._newest_key = key
         compact_sliding_windows(entries)
         nbytes = cache_entries_nbytes(entries)
         if nbytes > self._max_bytes:
@@ -1135,23 +1198,53 @@ class VLMPromptSnapshotStore:
             self.discard(other)
         self.release_held()
 
-    def resume_entries(self):
+    def drop(self, items):
+        """Discard ``items``, but not the shorter snapshots that read their rows."""
+        for item in items:
+            self._hand_down(item, refresh = False)
+            self.discard(item)
+
+    def trim_to(self, n_bytes):
+        while self._entries and self.nbytes > n_bytes:
+            self.discard(next(iter(self._entries)))
+
+    def prefixes_of(
+        self,
+        key,
+        token_ids,
+        include_held = True,
+    ):
+        items = {**self._entries, **(self._held._entries if include_held and self._held else {})}
+        return sorted(
+            (
+                (len(ids), entries)
+                for (stored, ids), (entries, _nbytes) in items.items()
+                if stored == key and tuple(token_ids[: len(ids)]) == ids
+            ),
+            key = lambda item: -item[0],
+        )
+
+    def resume_entries(self, include_held = True):
         """The newest turn's longest boundary snapshot, then its replay."""
         newest = next(reversed(self._entries), None)
-        if newest is None:
+        held = self.held_entries(self._newest_key) if include_held else []
+        key = self._newest_key if held else newest and newest[0]
+        if key is None:
             return []
-        key = newest[0]
-        replay = self._replays.get(key)
-        boundaries = [i for i in self._entries if i[0] == key and not self._is_replay(i)]
+        found = [
+            (i[1], self._entries[i][0], self._is_replay(i)) for i in self._entries if i[0] == key
+        ]
+        found += held
+        # A replay no longer than a held boundary is an older turn's.
+        top = max((len(f[0]) for f in held if not f[2]), default = 0)
+        replays = (f for f in found if f[2] and len(f[0]) > top)
+        replay = max(replays, key = lambda f: len(f[0]), default = None)
+        boundaries = [f for f in found if not f[2]]
         # _touch keeps the longest last, but after an edit that can be an older base the replay's
         # turn no longer extends: prefer the longest one it does.
-        fits = [i for i in boundaries if replay is not None and replay[1][: len(i[1])] == i[1]]
-        boundary = max(fits, key = lambda i: len(i[1])) if fits else next(reversed(boundaries), None)
-        return [
-            (item[0], list(item[1]), self._entries[item][0], self._is_replay(item))
-            for item in (boundary, replay)
-            if item is not None
-        ]
+        fits = [f for f in boundaries if replay is not None and replay[0][: len(f[0])] == f[0]]
+        boundary = max(fits, key = lambda f: len(f[0])) if fits else next(reversed(boundaries), None)
+        return [(key, list(f[0]), f[1], f[2]) for f in (boundary, replay) if f is not None]
 
     def clear(self):
         self._entries.clear()
@@ -1418,28 +1511,14 @@ class VLMPromptCacheSession:
             except Exception as exc:
                 logger.info("MLX VLM prompt cache: snapshots not published (%s)", exc)
                 banked = []
-        stored, lineage = self._store_rehold(), self._keeps_rows is not None
-        for n, entries, is_replay in sorted(banked, key = lambda item: item[0]):
-            ids, taken = self._token_ids[:n], id(entries) in carried
-            # A taken entry may link to another branch's entry: storing it does not refresh that.
-            stored = (
-                self._store.store(
-                    self._key,
-                    ids,
-                    entries,
-                    replay = is_replay,
-                    touch_base = not taken,
-                    lineage = lineage,
-                )
-                or stored
+        stored = self._store_rehold()
+        lineage = self._keeps_rows is not None
+        return (
+            _store_published(
+                self._store, self._key, self._token_ids, banked, moves, carried, lineage
             )
-        owner = max(banked, key = lambda item: item[0], default = (0, None))[1]
-        for n, entries, _replay in banked:
-            item, layers = (self._key, tuple(self._token_ids[:n])), moves[id(entries)]
-            # A shorter view the store did not share would pin the owner, charged as a slice.
-            if layers and entries is not owner:
-                self._store.own_rows(item, layers)
-        return stored
+            or stored
+        )
 
     def _store_rehold(self):
         skeleton, self._rehold = self._rehold, None
@@ -1632,6 +1711,21 @@ def _mlx_inference_patch(name):
         _mlx_fusion_unavailable(name, error)
         return None
     return getattr(patches, name, None)
+
+
+def _mlx_serve_inference_only(model, int8_prefill, ane_prefill):
+    """False under a Zoo that cannot keep a load's scopes entered between replies."""
+    serve = _mlx_inference_patch("serve_inference_only")
+    if serve is None:
+        return False
+    serve(model, int8_prefill = int8_prefill, ane_prefill = ane_prefill)
+    return True
+
+
+def _mlx_invalidate_inference_scopes(model):
+    invalidate = _mlx_inference_patch("invalidate_inference_scopes")
+    if invalidate is not None:
+        invalidate(model)
 
 
 @contextmanager
@@ -2223,11 +2317,15 @@ def _temporary_mlx_adapter_state(model, use_adapter):
 
     base_modules = tree_unflatten([(path, base) for path, _, base in adapters])
     adapter_modules = tree_unflatten([(path, wrapper) for path, wrapper, _ in adapters])
+    _mlx_invalidate_inference_scopes(model)
     try:
         model.update_modules(base_modules)
         yield
     finally:
-        model.update_modules(adapter_modules)
+        try:
+            _mlx_invalidate_inference_scopes(model)
+        finally:
+            model.update_modules(adapter_modules)
 
 
 def _mlx_vlm_model_config(model):
@@ -2328,6 +2426,10 @@ def _resumes_thought(messages, continue_final_message) -> bool:
     )
 
 
+def _goes_on_in_a_text(messages, continue_final_message) -> bool:
+    return bool(continue_final_message and trailing_assistant_resume_kind(messages))
+
+
 def _keeps_prefilled_think_close(tokenizer, prompt, reasoning_channel_markers) -> bool:
     """Whether a plain reply must keep a special ``</think>`` to close the ``<think>`` its prompt opened."""
     from core.inference.chat_template_helpers import detect_think_prefill
@@ -2364,6 +2466,7 @@ def _render_registered_vlm_prompt(
     num_audios = 0,
     continue_final_message = False,
     tools = None,
+    **template_kwargs,
 ):
     """Resumes a partial from the swept messages, since a raw partial could close the turn."""
     from mlx_vlm import prompt_utils
@@ -2406,6 +2509,7 @@ def _render_registered_vlm_prompt(
         num_images = num_images,
         num_audios = num_audios,
         **({"tools": tools} if tools else {}),
+        **template_kwargs,
     )
     if isinstance(rendered, str) and rendered.strip():
         # A prefilled open "<think>" would resume the answer inside the reasoning block.
@@ -2415,7 +2519,12 @@ def _render_registered_vlm_prompt(
 
 # Rate the chat route decodes uploads to; mlx-vlm does not resample arrays.
 _AUDIO_INPUT_SAMPLE_RATE = 16000
+# One Gemma 4 audio token, 40 ms. Gemma 3n's audio tower crashes on a clip under 32 ms.
+_CLIP_STEP_SAMPLES = 640
 _AUDIO_PROBE_MESSAGES = [{"role": "user", "content": "audio"}]
+_CHAT_AUDIO_PROBE = [
+    {"role": "user", "content": [{"type": "text", "text": "audio"}, {"type": "audio"}]}
+]
 # Same turn with and without an image part, so a diff isolates the image marker.
 _IMAGE_PROBE_MESSAGES = [
     {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "hi"}]}
@@ -2656,9 +2765,6 @@ def _discard_video_clip(path: str) -> None:
         pass
 
 
-_SPEECH_REPLY_SYSTEM_PROMPT = "Respond with interleaved text and audio."
-
-
 def _mlx_lm_serves(model_type) -> bool:
     from importlib.util import find_spec
 
@@ -2841,11 +2947,84 @@ def _mlx_stop_token_ids(tokenizer, model = None):
     return ()
 
 
-def _mlx_stop_sequences(stop):
+class _StopSequences(list):
+    """Stop strings, plus the reasoning block a reply may open with: they never match inside it."""
+
+    thought = None
+    # The longest text searched for the closer, and where the closer ended in it (None: not there).
+    seen = ""
+    seen_answer = None
+
+
+def _mlx_stop_sequences(stop, thought = None):
     """The sequences a request asked to stop on, as a list. An empty one is dropped rather than
     matched: it is found at position 0 of every reply and would end each turn before its first
     token."""
-    return [x for x in ([stop] if isinstance(stop, str) else stop or []) if x]
+    sequences = _StopSequences(x for x in ([stop] if isinstance(stop, str) else stop or []) if x)
+    sequences.thought = thought
+    return sequences
+
+
+def _mlx_reply_thought(
+    think_prefix = "",
+    markers = None,
+    prompt = None,
+    continued = False,
+    opened = None,
+):
+    """(opener, closer, already open) of the reasoning a reply may start with, where stops never match."""
+    if think_prefix and think_prefix.rfind("<think>") > think_prefix.rfind("</think>"):
+        return "<think>", "</think>", True
+    if markers:
+        if markers[0] == _ATEM_REASONING_RECIPIENT:
+            return _ATEM_GENERATED_THOUGHT_OPENER, _ATEM_CLOSE, False
+        if opened is None:
+            opened = isinstance(prompt, str) and prompt_opens_reasoning_channel(
+                prompt, markers, continued
+            )
+        return markers[0], markers[1], opened
+    return "<think>", "</think>", False
+
+
+def _mlx_guided_thought(constraint, *reply):
+    return None if constraint and not constraint.allows_reasoning else _mlx_reply_thought(*reply)
+
+
+def _mlx_answer_start(text: str, stops) -> Optional[int]:
+    """Where the answer starts: past a leading reasoning block (a later literal tag is answer), None inside one."""
+    thought = getattr(stops, "thought", None)
+    if not thought:
+        return 0
+    opener, closer, opened = thought
+    position = 0
+    if not opened:
+        lead = 0
+        while lead < len(text) and text[lead].isspace():
+            lead += 1
+        if not text.startswith(opener, lead):
+            partial = lead < len(text) and len(text) - lead < len(opener)
+            return None if partial and opener.startswith(text[lead:]) else 0
+        position = lead + len(opener)
+    if not isinstance(stops, _StopSequences):
+        end = text.find(closer, position)
+        return None if end < 0 else end + len(closer)
+    seen, answer = stops.seen, stops.seen_answer
+    shared = min(len(text), len(seen))
+    check = max(shared - _SEEN_CHECK_CHARS, 0)
+    # A re-decoded or cleaned-up reply no longer agrees with what was searched: search it whole.
+    if seen and text[check:shared] == seen[check:shared]:
+        if answer is not None:
+            return answer if answer <= len(text) else None
+        if len(text) <= len(seen):
+            return None
+        # A closer straddling the old end is found again: the check span outlasts any marker.
+        position = max(position, check)
+    end = text.find(closer, position)
+    stops.seen, stops.seen_answer = text, None if end < 0 else end + len(closer)
+    return stops.seen_answer
+
+
+_SEEN_CHECK_CHARS = 64
 
 
 def _rebuilt_detokenizer(detokenizer):
@@ -2881,6 +3060,15 @@ def _mlx_stream_detokenizer(source):
         logger.debug("MLX streaming detokenizer unavailable (%s)", exc)
         return None
     return independent
+
+
+def _begin_inside_a_text(detokenizer, tokenizer) -> None:
+    before = _id_before(tokenizer) if detokenizer is not None else None
+    if before is None:
+        return
+    detokenizer.add_token(before)
+    if not detokenizer.last_segment.endswith("a"):
+        detokenizer.reset()
 
 
 @functools.cache
@@ -2966,7 +3154,16 @@ class _MlxStreamedText:
     Neither a denoised block, which names one id for many, nor a missing detokenizer leaves ids to
     rebuild from; the runtime's own text stands and the allowlist cannot speak for it."""
 
-    def __init__(self, detokenizer, decoder, tokenizer, stop_ids):
+    def __init__(
+        self,
+        detokenizer,
+        decoder,
+        tokenizer,
+        stop_ids,
+        continued = False,
+    ):
+        if continued:
+            _begin_inside_a_text(detokenizer, tokenizer)
         self._detokenizer = detokenizer
         self._decoder = decoder
         self._tokenizer = tokenizer
@@ -3058,7 +3255,10 @@ class _ReplyText:
         decoder = None,
         stop_ids = (),
         prefix = "",
+        after: Optional[int] = None,
     ):
+        # SentencePiece drops the space of a decode's first piece.
+        self._after = after
         self._tokenizer = tokenizer
         self._decode_kwargs = decode_kwargs
         self._decoder = decoder
@@ -3075,12 +3275,13 @@ class _ReplyText:
         else:
             self._text = IncrementalDecode(None, fallback = decoder.decode)
         self._count = 0
+        self._lead = 0 if self._after is None else len(self._text.feed(self._after))
         self.text = ""
 
     def feed(self, token_id) -> str:
         self._count += 1
-        before = self._text.text
-        whole = self._text.feed(token_id)
+        before = self._text.text[self._lead :]
+        whole = self._text.feed(token_id)[self._lead :]
         if self._decoder is not None and token_id in self._stop_ids:
             if not closes_an_open_envelope(self._prefix + whole, whole[len(before) :]):
                 whole = before
@@ -3089,7 +3290,7 @@ class _ReplyText:
 
     @property
     def stable_text(self):
-        return getattr(self._text, "stable_text", "")
+        return getattr(self._text, "stable_text", "")[self._lead :]
 
     def __call__(self, ids) -> str:
         if len(ids) == self._count + 1:
@@ -3108,6 +3309,10 @@ def _mlx_stop_cut(
     start: int = 0,
 ) -> tuple[int, bool]:
     resolved = text.rstrip("\ufffd")
+    answer = _mlx_answer_start(resolved, stops)
+    if answer is None:
+        return len(resolved), False
+    start = max(start, answer)
     cut = len(resolved)
     for sequence in stops:
         found = resolved.find(sequence, start)
@@ -3115,23 +3320,37 @@ def _mlx_stop_cut(
             cut = min(cut, found)
     if cut < len(resolved):
         return cut, True
-    return _mlx_partial_stop_cut(resolved, stops), False
+    return _mlx_partial_stop_cut(resolved, stops, answer), False
 
 
-def _mlx_partial_stop_cut(text: str, stops) -> int:
+def _mlx_partial_stop_cut(
+    text: str,
+    stops,
+    start: int = 0,
+) -> int:
     held = 0
     for sequence in stops:
-        for size in range(min(len(sequence) - 1, len(text)), held, -1):
+        for size in range(min(len(sequence) - 1, len(text) - start), held, -1):
             if text.endswith(sequence[:size]):
                 held = size
                 break
     return len(text) - held
 
 
+def _mlx_stop_match(text: str, cut: int, stops) -> str:
+    """The sequence a stop at ``cut`` matched: the first listed there, as llama-server names it."""
+    resolved = text.rstrip("\ufffd")
+    return next(sequence for sequence in stops if resolved.startswith(sequence, cut))
+
+
 def _mlx_stable_stop_cut(text: str, stops, stopped: bool) -> int:
     if stopped:
         return _mlx_stop_cut(text, stops)[0]
-    return _mlx_partial_stop_cut(text.rstrip("\ufffd"), stops)
+    text = text.rstrip("\ufffd")
+    answer = _mlx_answer_start(text, stops)
+    if answer is None:
+        return len(text)
+    return _mlx_partial_stop_cut(text, stops, answer)
 
 
 def _mlx_finish_reason(response, stop_ids, generated_n, max_tokens):
@@ -3153,9 +3372,12 @@ def _build_generation_stats(
     cached_n = 0,
     finish_reason = None,
     drafts = None,
+    stop_sequence = None,
+    decode_steps = None,
 ):
     """Map mlx stream stats onto the usage/timings shape llama-server emits, plus the reason
-    generation ended. ``drafts`` is a speculative reply's (drafted, accepted) token counts."""
+    generation ended. ``drafts`` is a speculative reply's (drafted, accepted) token counts.
+    ``gen_tps`` is mlx's, all tokens over the time after the first; ``decode_steps`` are those really in it."""
     prompt_n = int(prompt_n or 0)
     gen_n = int(gen_n or 0)
     cached_n = int(cached_n or 0)
@@ -3163,6 +3385,8 @@ def _build_generation_stats(
     gen_tps = float(gen_tps or 0.0)
     prompt_ms = (prompt_n / prompt_tps * 1000.0) if prompt_tps > 0 else 0.0
     predicted_ms = (gen_n / gen_tps * 1000.0) if gen_tps > 0 else 0.0
+    if decode_steps is None:
+        decode_steps = max(gen_n - 1, 0)
     total_prompt_n = prompt_n + cached_n
     return {
         "usage": {
@@ -3179,14 +3403,22 @@ def _build_generation_stats(
             "prompt_per_second": prompt_tps,
             "predicted_n": gen_n,
             "predicted_ms": predicted_ms,
-            "predicted_per_token_ms": (predicted_ms / gen_n) if gen_n > 0 else 0.0,
-            "predicted_per_second": gen_tps,
+            "predicted_per_token_ms": (predicted_ms / decode_steps) if decode_steps > 0 else 0.0,
+            "predicted_per_second": (decode_steps / predicted_ms * 1000.0)
+            if predicted_ms > 0
+            else 0.0,
             "cache_n": cached_n,
             **({} if drafts is None else {"draft_n": drafts[0], "draft_n_accepted": drafts[1]}),
         },
         # Latched at generation exit so a later cancel cannot rewrite the finish reason
         "finish_reason": finish_reason,
+        **({} if stop_sequence is None else {"stop_sequence": stop_sequence}),
     }
+
+
+def _overall_rate(runs):
+    timed = [(n, tps) for n, tps in runs if tps]
+    return sum(n for n, _ in timed) / sum(n / tps for n, tps in timed) if timed else 0.0
 
 
 _LIVE_DECODE_SAMPLE_INTERVAL_S = 0.25
@@ -3750,18 +3982,30 @@ def _native_template_source(tokenizer, processor):
     return tokenizer
 
 
-def _template_reasons(tokenizer, processor, *templates):
+def _template_reasons(
+    tokenizer,
+    processor,
+    native_template = None,
+    model_name = None,
+):
     """Whether a template can open a thought, by the same classifier as the UI's reasoning flags."""
     try:
         from core.inference.chat_template_helpers import (
             detect_reasoning_channel_markers_from_template,
         )
         from core.inference.llama_cpp import detect_reasoning_flags
+        from core.inference.model_ids import is_qwen3_instruct_2507
 
+        # Keep MLX's template-only detection for other models, including DeepSeek's thinking toggle.
+        if not is_qwen3_instruct_2507(model_name):
+            model_name = None
         # Every body generation can render with counts, named ones too: tools can select another.
         bodies = []
         owners = (*_template_render_targets(tokenizer, processor), tokenizer)
-        for template in (*(getattr(owner, "chat_template", None) for owner in owners), *templates):
+        for template in (
+            *(getattr(owner, "chat_template", None) for owner in owners),
+            native_template,
+        ):
             if isinstance(template, dict):
                 bodies.extend(template.values())
             elif isinstance(template, (list, tuple)):
@@ -3774,7 +4018,7 @@ def _template_reasons(tokenizer, processor, *templates):
             isinstance(body, str)
             and body
             and (
-                detect_reasoning_flags(body, log_level = "debug")["supports_reasoning"]
+                detect_reasoning_flags(body, model_name, log_level = "debug")["supports_reasoning"]
                 or detect_reasoning_channel_markers_from_template(body) is not None
             )
             for body in bodies
@@ -3844,10 +4088,14 @@ def _audio_marker_survives(processor, model):
         return False
 
 
-def _image_placeholder(tokenizer, processor):
-    """The model's own image placeholder, when it names one."""
+def _image_placeholder(
+    tokenizer,
+    processor,
+    attr = "image_token",
+):
+    """The model's own image (or ``attr``) placeholder, when it names one."""
     for source in (processor, tokenizer):
-        token = getattr(source, "image_token", None)
+        token = getattr(source, attr, None)
         if isinstance(token, str) and token:
             return token
     return None
@@ -4412,6 +4660,15 @@ def _kv_quant_status(
 
 PROMPT_CACHE_MEMORY_FRACTION = 0.15
 PROMPT_CACHE_FALLBACK_BYTES = 2 * 1024**3
+PROMPT_SNAPSHOT_ENTRIES = 24
+# Room for about six Granite 4 H recurrent states (~80 MB each). Where a window slides, also the
+# most that idle chats may hold, KV rows included.
+PROMPT_SNAPSHOT_STATE_BYTES = 512 * 1024**2
+# Longer than what a template appends to open the reply ("<|im_start|>assistant\n<think>\n").
+GENERATION_PROMPT_TOKENS = 64
+# Prompt-cache share for a drafter's kept prompt features (~40 MB per prompt, DFlash2 window).
+DRAFT_CONTEXT_FRACTION = 0.125
+DRAFT_CONTEXT_MAX_BYTES = 256 * 1024**2
 
 
 def _mlx_prompt_cache_api():
@@ -4453,8 +4710,9 @@ def _flatten_kv_entries(cache):
             yield from _flatten_kv_entries(nested)
 
 
-def _kv_prefix_coverage(cache):
-    """Recurrent entries carry no offset, so an attention sibling must attest the token count."""
+def _kv_prefix_coverage(cache, wrapped = lambda window: False):
+    """Recurrent entries carry no offset, so an attention sibling must attest the token count.
+    ``wrapped`` says which windows may have slid: such a cache only ever serves a longer prompt."""
     covered = None
     for entry in _flatten_kv_entries(cache):
         offset = getattr(entry, "offset", None)
@@ -4466,13 +4724,98 @@ def _kv_prefix_coverage(cache):
         if getattr(entry, "start_position", 0):
             return None
         window = getattr(entry, "max_size", None)
-        if window is not None and offset > window:
+        if window is not None and offset > window and not wrapped(window):
             return None
         if covered is None:
             covered = offset
         elif covered != offset:
             return None
     return covered
+
+
+class _PromptBoundaries:
+    """Snapshots at chunk ends the prefill makes anyway: the last, and the last one clear of the
+    generation prompt, which a template may render differently once the reply is history."""
+
+    def __init__(self, history, cached, rows):
+        self._history, self._cached = history, cached
+        self._keeps = functools.partial(_owner_eligible, rows = rows, converts = False)
+        self._last = 0
+        self.prompt_n = 0
+        self.banked = []
+        self.nbytes = 0
+
+    def reached(self, done, total, cache):
+        size, self._last, left = done - self._last, done, total - done
+        if done <= 0 or not (left == 1 or left >= GENERATION_PROMPT_TOKENS > left - size):
+            return
+        try:
+            self._capture(self._cached + done, cache())
+        except Exception as exc:
+            if is_metal_queue_dead(exc):
+                raise
+            logger.debug("MLX prompt cache: prompt boundary not kept (%s)", exc)
+
+    def _capture(self, n, cache):
+        compact_sliding_windows(cache)
+        if self._history.coverage(cache) != n:
+            return
+        copied = cache_entries_nbytes([entry for entry in cache if not self._keeps(entry)])
+        # Paid for before it is copied, so what is kept never passes the budget.
+        if self._history.make_room(copied):
+            self.banked.append((n, kv_skeleton(cache, self._keeps), False))
+            self.nbytes += copied
+
+    def take(self):
+        banked, self.banked, self.nbytes = self.banked, [], 0
+        return banked
+
+
+class _SnapshotChat:
+    """One chat's snapshots by hash: most are long evicted, and no limit covers their token lists."""
+
+    def __init__(self, key, tokens, lengths, prompt_n, turn):
+        self._key, self._tokens, self._prompt_n, self._turn = key, tokens, prompt_n, turn
+        self._last = {self._name(n): n for n in lengths}
+        self._before = {}
+        self._continues = None
+
+    def _name(self, n):
+        return hash((self._key, tuple(self._tokens[:n])))
+
+    def continued_by(self, key, tokens):
+        n = max(self._prompt_n - GENERATION_PROMPT_TOKENS, self._prompt_n // 2)
+        return key == self._key and tokens[:n] == self._tokens[:n]
+
+    def _kind(self, n):
+        """0 for the whole turn, 1 for its prompt, 2 for a shorter one."""
+        return 0 if n > self._prompt_n else 1 if n == self._prompt_n else 2
+
+    def follow(self, last):
+        self._before, self._continues = dict(last._before), last._continues
+        if self._prompt_n == last._prompt_n:
+            # Regenerated: says nothing about how the reply is rendered, and read no prompt anew.
+            for name, n in last._last.items():
+                if n <= self._prompt_n:
+                    self._last.setdefault(name, n)
+            return
+        for name, n in last._last.items():
+            if self._name(n) == name:
+                self._continues = last._kind(n)
+                self._before[name] = (2 if self._continues else 0, -last._turn)
+                return
+
+    def ranks(self, live = False):
+        """{hash of a snapshot: (how soon it may go, age)}, lowest last."""
+        ranks = dict(self._before)
+        for name, n in self._last.items():
+            kind = self._kind(n)
+            ranks[name] = (kind + (kind > 0 and self._continues is not None), -self._turn)
+        needed = [name for name, n in self._last.items() if self._kind(n) == self._continues]
+        needed = needed or [*self._before][-1:]
+        if self._continues and needed:
+            ranks[needed[0]] = (0 if live else 1, -self._turn)
+        return ranks
 
 
 class _MLXPromptCacheHistory:
@@ -4497,6 +4840,148 @@ class _MLXPromptCacheHistory:
         self._oversized = None
         self._newest = None
         self._lent = None
+        self._snapshots = VLMPromptSnapshotStore(max_bytes, PROMPT_SNAPSHOT_ENTRIES)
+        self._recording = weakref.WeakSet()
+        self._most_at_once = 1
+        self._max_entries = max_entries
+        self._chats, self._turns = [], 0
+
+    def coverage(self, cache):
+        """Past the model's own windows too. One ``max_kv_size`` bounds lost rows a cold prefill keeps."""
+        return _kv_prefix_coverage(cache, lambda window: window != self._max_kv_size)
+
+    def _stuck(self, cache, rows):
+        stuck = False
+        for entry in _flatten_kv_entries(cache):
+            window = getattr(entry, "max_size", None)
+            if window is not None:
+                if window == self._max_kv_size:
+                    return False
+                stuck = stuck or window <= rows
+            elif getattr(entry, "offset", None) is None:
+                stuck = True
+        return stuck
+
+    def record(self, cache, cached, rows):
+        if not self._stuck(cache, rows):
+            return None
+        recorder = _PromptBoundaries(self, cached, rows)
+        self._recording.add(recorder)
+        self._most_at_once = max(self._most_at_once, len(self._recording))
+        return recorder
+
+    def make_room(self, nbytes):
+        if nbytes + sum(turn.nbytes for turn in self._recording) > self._max_bytes:
+            return False
+        self._fit(self._snapshots, self._lru, nbytes = nbytes)
+        return True
+
+    def _fit(
+        self,
+        *stores,
+        nbytes = 0,
+    ):
+        recording = sum(turn.nbytes for turn in self._recording)
+        for store in stores:
+            over = self._lru.nbytes + self._snapshots.nbytes + recording + nbytes - self._max_bytes
+            if over > 0:
+                store.trim_to(n_bytes = max(store.nbytes - over, 0))
+
+    def _remember(self, key, tokens, lengths, prompt_n):
+        self._turns += 1
+        chat = _SnapshotChat(key, tokens, lengths, prompt_n, self._turns)
+        for last in reversed(self._chats):
+            if last.continued_by(key, tokens):
+                chat.follow(last)
+                self._chats.remove(last)
+                break
+        self._chats.append(chat)
+
+    def _thin(self, count, slides):
+        """Thin to ``count``, then to the LRU's entry limit; a sliding window also caps bytes of idle chats."""
+        store = self._snapshots
+        idle, live = self._chats[: -self._most_at_once], self._chats[-self._most_at_once :]
+        ranks = {}
+        for chat in self._chats:
+            for name, rank in chat.ranks(chat in live).items():
+                ranks[name] = min(rank, ranks.get(name, rank))
+        worst = sorted(store._entries, key = lambda i: ranks.get(hash(i), (9, 0)), reverse = True)
+        store.drop(worst[: max(len(worst) - count, 0)])
+
+        items = {hash(item): item for item in store._entries}
+        live = {name for chat in live for name in chat.ranks()}
+        spare = [[name] for name in items if name not in ranks]
+        spare += [[name for name in chat.ranks() if name not in live] for chat in idle]
+        for names in spare:
+            beside = sum(
+                nbytes for item, (_, nbytes) in store._entries.items() if hash(item) not in live
+            )
+            whole = len(store) - len(store._bases)
+            if whole <= max(self._max_entries, self._most_at_once) and not (
+                slides and beside > PROMPT_SNAPSHOT_STATE_BYTES
+            ):
+                break
+            store.drop([items[name] for name in names if items.get(name) in store._entries])
+        kept = {hash(item) for item in store._entries}
+        self._chats = [chat for chat in self._chats if not kept.isdisjoint(chat.ranks())]
+
+    def _insert_snapshots(self, key, tokens, cache, banked, prompt_n, owned):
+        compact_sliding_windows(cache)
+        covered = self.coverage(cache)
+        classes = _kv_classes()
+        state = cache_entries_nbytes(
+            [
+                entry
+                for entry in cache
+                if type(entry) not in classes[0] + classes[1] or not _rows_in_order(entry, classes)
+            ]
+        )
+        final = None
+        if covered is not None and 0 < covered <= len(tokens):
+            final = [
+                copy.copy(entry)
+                if type(entry) in classes[0] + classes[1] and _rows_in_order(entry, classes)
+                else entry
+                for entry in cache
+            ]
+            moved = [entry for entry, live in zip(final, cache) if entry is not live]
+            nbytes = state + sum(
+                array.nbytes // array.shape[2] * entry.offset
+                for entry in moved
+                for array in (entry.keys, entry.values)
+            )
+            boundary = max(banked, key = lambda item: item[0], default = None)
+            if boundary is not None and nbytes <= self._max_bytes < nbytes + cache_entries_nbytes(
+                boundary[1]
+            ):
+                # Room for one: the boundary also serves when the reply is rendered differently.
+                final = None
+            else:
+                for entry in moved:
+                    entry.keys = entry.values = None
+                banked = [*[item for item in banked if item[0] < covered], (covered, final, False)]
+        if not banked:
+            logger.debug("MLX prompt cache: skipping cache with unverifiable prefix coverage")
+            return
+        moves = {id(b[1]): [i for i, e in enumerate(b[1]) if _moved(e)] for b in banked}
+        prompt_n = prompt_n or max(
+            (n for n, entries, _ in banked if entries is not final), default = 0
+        )
+        banked = publish_skeletons(banked, cache, owned)
+        if not banked:
+            return
+        self._newest = (key, tokens[: max(item[0] for item in banked)], prompt_n)
+        self._oversized = None
+        _store_published(self._snapshots, key, tokens, banked, moves)
+        self._remember(
+            key, tokens, sorted({n for n, _, _ in banked}, reverse = True), prompt_n or len(tokens)
+        )
+        # Four per answering chat: a turn's three snapshots and the one it continued.
+        self._thin(
+            max(4 * self._most_at_once, PROMPT_SNAPSHOT_STATE_BYTES // max(state, 1)),
+            slides = any(getattr(e, "max_size", None) for e in _flatten_kv_entries(cache)),
+        )
+        self._fit(self._lru, self._snapshots)
 
     def _lend(self, key, tokens):
         """The stored prefix ``fetch_nearest_cache`` would deep-copy, handed over instead."""
@@ -4580,6 +5065,7 @@ class _MLXPromptCacheHistory:
 
     def release_oversized(self):
         self._oversized = None
+        self._snapshots.release_held()
 
     def fetch(
         self,
@@ -4588,6 +5074,21 @@ class _MLXPromptCacheHistory:
         tokens,
         lend = False,
     ):
+        entries, covered = self._snapshots.lookup(key, tokens, len(tokens) - 1)
+        cache, rest = self._fetch(model, key, tokens, lend)
+        if covered <= len(tokens) - len(rest):
+            return cache, rest
+        if (key, tuple(tokens[:covered])) in self._snapshots:
+            # Advanced by this turn: the store keeps the original. A held one is handed over.
+            try:
+                entries = copy_cache_entries(entries)
+            except Exception as exc:
+                logger.debug("MLX prompt cache: snapshot not served (%s)", exc)
+                return cache, rest
+        self.settle_lent()
+        return entries, list(tokens[covered:])
+
+    def _fetch(self, model, key, tokens, lend):
         self.settle_lent()
         held = self._take_oversized(key, tokens)
         if held is not None:
@@ -4617,7 +5118,21 @@ class _MLXPromptCacheHistory:
             cache = self._make_prompt_cache(model, max_kv_size = self._max_kv_size)
         return cache if self._prepare is None else self._prepare(cache), list(tokens)
 
-    def insert(self, key, tokens, cache):
+    def insert(
+        self,
+        key,
+        tokens,
+        cache,
+        boundaries = None,
+        owned = False,
+    ):
+        banked = boundaries.take() if boundaries is not None else []
+        covered = self.coverage(cache)
+        # By what the cache holds (a restored one too), not the LRU: it would trim it, and its copies share no rows.
+        if covered is not None and self._stuck(cache, covered):
+            prompt_n = boundaries.prompt_n if boundaries is not None else 0
+            self._insert_snapshots(key, list(tokens), cache, banked, prompt_n, owned)
+            return
         sizes = [_kv_entry_nbytes(entry) for entry in cache]
         if any(size is None for size in sizes):
             logger.debug("MLX prompt cache: skipping state whose size is unmeasurable")
@@ -4642,7 +5157,7 @@ class _MLXPromptCacheHistory:
             self.settle_lent()
         # The turn's own cache replaces the entry it was lent, as on the copy path.
         lent, self._lent = self._lent, None
-        self._newest = (key, tokens)
+        self._newest = (key, tokens, 0)
         if nbytes > self._max_bytes:
             if lent is not None:
                 # Beside the held turn, the copy path keeps the lent prefix in the LRU.
@@ -4659,14 +5174,28 @@ class _MLXPromptCacheHistory:
             self._oversized = (key, tokens, cache, nbytes)
             return
         self._lru.insert_cache(key, tokens, cache)
+        if len(self._snapshots):
+            self._fit(self._snapshots, self._lru)
 
-    def resume_entries(self):
+    def resume_entries(self, include_held = True):
         self.settle_lent()
         if self._newest is None:
             return []
-        key, tokens = self._newest
+        key, tokens, prompt_n = self._newest
+        stored = self._snapshots.prefixes_of(key, tokens, include_held)
+        if stored and stored[0][0] == len(tokens):
+            clear = [item for item in stored[1:] if item[0] <= prompt_n - GENERATION_PROMPT_TOKENS]
+            kept = [stored[0], *(clear or stored[-1:])[:1]]
+            if (
+                len(stored) == 1
+                or sum(cache_entries_nbytes(entries) for _n, entries in kept)
+                > _resume_save_max_bytes()
+            ):
+                kept = kept[:1]
+            # The whole turn last: restored in this order, it is the newest again.
+            return [(key, tokens[:n], entries, False) for n, entries in reversed(kept)]
         held = self._oversized
-        if held is not None and held[0] == key and held[1] == tokens:
+        if include_held and held is not None and held[0] == key and held[1] == tokens:
             return [(key, tokens, held[2], False)]
         try:
             # The trie's own entry: fetch_nearest_cache would deep-copy it.
@@ -4786,6 +5315,14 @@ def _init_mlx_distributed():
 def _normalize_mlx_seed(seed):
     """Reduces seeds modulo 2**64: mx.random.key raises on negatives and anything at or above 2**64."""
     return int(seed) % (2**64)
+
+
+@contextmanager
+def _seeded_mlx_rng(seed):
+    import mlx.core as mx
+    with mlx_rng_preserved():
+        mx.random.seed(_normalize_mlx_seed(seed))
+        yield
 
 
 def _make_seeded_mlx_sampler(
@@ -4972,21 +5509,36 @@ def _build_grammar_constraint(
     tools = None,
     reasoning_is_extracted = False,
     reply_keeps_special_tokens = False,
+    messages = None,
+    continue_final_message = False,
 ):
+    from core.inference.forced_tool_call import ForcedToolCall, build_forced_call_constraint
+
+    if isinstance(response_format, ForcedToolCall):
+        return build_forced_call_constraint(
+            response_format,
+            tokenizer,
+            prompt,
+            reasoning_markers = reasoning_markers,
+            reply_keeps_special_tokens = reply_keeps_special_tokens,
+        )
     if response_format is None or response_format == {"type": "text"}:
         return None
     from core.inference.grammar_constraint import build_constraint
 
+    partial = trailing_assistant_text(messages) if continue_final_message else None
     constraint = build_constraint(
         response_format,
         tokenizer,
-        prompt,
+        prompt[: -len(partial)] if partial and prompt.endswith(partial) else prompt,
         reasoning_markers = reasoning_markers,
         tools = tools,
         reasoning_is_extracted = reasoning_is_extracted,
         reply_keeps_special_tokens = reply_keeps_special_tokens,
     )
     if constraint is not None:
+        if partial and not constraint.allows_reasoning:
+            constraint.resume(partial)
         logger.info("Guided decoding active: response_format=%s", response_format.get("type"))
     return constraint
 
@@ -5457,6 +6009,10 @@ class _RowStream:
         self._cut, self.stopped = _mlx_stop_cut(self.sampled, self._sequences)
         return []
 
+    @property
+    def stop_sequence(self):
+        return _mlx_stop_match(self.sampled, self._cut, self._sequences) if self.stopped else None
+
     def settle(self):
         if not self._sequences:
             if self._decode is not None and self.sampled.endswith("\ufffd"):
@@ -5546,8 +6102,12 @@ def _request_batch_gap(request):
     """What a reply asks for that only the one-at-a-time decode serves, or None."""
     if request.get("images") or request.get("images_base64"):
         return "a reply replays tool images"
+    if request.get("audios") or request.get("audio_clips"):
+        return "a reply carries an audio clip"
     if request.get("n_probs"):
         return "a reply reports token probabilities"
+    if request.get("forced_tools"):
+        return "a reply must call a forced tool"
     return None
 
 
@@ -5664,6 +6224,7 @@ class _TextBatchRow:
         "failure",
         "live",
         "prefills_in_batch",
+        "boundaries",
     )
 
     def __init__(
@@ -5678,6 +6239,7 @@ class _TextBatchRow:
         prefills_in_batch = True,
     ):
         self.handle = handle
+        self.boundaries = None
         self.plan = plan
         self.uid = None
         self.cache_key = cache_key
@@ -5753,6 +6315,7 @@ def _row_kwargs(request):
         stop = request.get("stop"),
         prompt_ids = request.get("prompt_ids"),
         penalty_window = request.get("penalty_window"),
+        thought_goes_on = request.get("thought_goes_on", False),
     )
 
 
@@ -5888,8 +6451,12 @@ class _TextBatchSession:
         )
         if image is not None:
             row.processing_at, row.live = began, live
-        elif sink is not None:
-            row.live = _LiveProgress(sink, row.cached)
+        else:
+            row.boundaries = backend._prompt_boundaries(
+                cache_key, all_tokens, cache, row.cached, plan.max_tokens
+            )
+            if sink is not None:
+                row.live = _LiveProgress(sink, row.cached)
         uids = self.generator.insert(
             [remainder],
             max_tokens = [plan.max_tokens],
@@ -5939,12 +6506,19 @@ class _TextBatchSession:
             if row.live is not None and row.prefills_in_batch:
                 # Each chunk is reported by the next() that runs it, so the pass began with that step.
                 row.live.prefill(*event.progress, started = row.processing_at)
+            if row.boundaries is not None:
+                row.boundaries.reached(
+                    *event.progress,
+                    lambda uid = event.uid: self.generator.extract_cache([uid])[uid][0],
+                )
         # A processor runs a step ahead, so the single path raises before yielding this token;
         # reported first, so a sibling ending in this step cannot answer the request as done.
         for row in [row for row in self._rows.values() if row.failure is not None]:
             self.generator.remove([row.uid])
             self._rows.pop(row.handle, None)
             self._by_uid.pop(row.uid, None)
+            # The failure's traceback holds the row, and with it the budget its snapshots took.
+            row.boundaries = None
             yield row.handle, row.failure
         for event in events:
             row = self._by_uid.get(event.uid)
@@ -5975,14 +6549,18 @@ class _TextBatchSession:
             [row.uid],
             return_prompt_caches = event.finish_reason is None,
         )
-        self.backend._bank_row_cache(
-            row.cache_key,
-            event,
-            banked.get(row.uid),
-            row.all_tokens,
-            stream,
-        )
-        yield from self._retire(row, cancelled = False)
+        try:
+            # First: keeping the cache copies its rows, which would delay the reply.
+            yield from self._retire(row, cancelled = False)
+        finally:
+            self.backend._bank_row_cache(
+                row.cache_key,
+                event,
+                banked.get(row.uid),
+                row.all_tokens,
+                stream,
+                row.boundaries,
+            )
 
     def withdraw(self, handles):
         rows = [self._rows[handle] for handle in handles if handle in self._rows]
@@ -5997,6 +6575,7 @@ class _TextBatchSession:
                 taken.get(row.uid),
                 row.all_tokens,
                 row.plan.stream,
+                row.boundaries,
             )
             yield from self._retire(row, cancelled = True)
         self._release_held_cache_beside_live_rows()
@@ -6025,6 +6604,7 @@ class _TextBatchSession:
             row.generated / max(decoded, 1e-9),
             row.cached,
             finish_reason = row.reason,
+            stop_sequence = stream.stop_sequence,
         )
         yield row.handle, None
 
@@ -6119,6 +6699,11 @@ class _VisionBatchRow:
         self.drafts = None
         self.failure = None
         self.live = None
+
+
+def _scope_draft_context(draft, prompt_cache_state):
+    if getattr(draft, "context_window", 0):
+        draft.context_scope = getattr(prompt_cache_state, "_key", None)
 
 
 def _vision_batch_reports_ids(engine, speculative):
@@ -6259,6 +6844,9 @@ class _VisionBatchSession:
         elif state is None:
             backend._release_held_vlm_snapshots()
         options = {} if state is None else {"prompt_cache_state": state}
+        # Rows never report per-token logprobs, so they opt out wherever the engine has the field.
+        if "logprobs" in getattr(GenerationRequest, "__dataclass_fields__", ()):
+            options["logprobs"] = False
         # Only a reply that asked: a reporting row waits for each of its chunks to run.
         if (
             request.get("generation_progress")
@@ -6270,6 +6858,7 @@ class _VisionBatchSession:
         image_context = (
             backend._expanded_image_context() if plan.images and not plan.videos else None
         )
+        _scope_draft_context(self._speculative, state)
         clip_files = ExitStack()
         try:
             if image_context:
@@ -6425,6 +7014,7 @@ class _VisionBatchSession:
             cached_n = row.cached_tokens,
             finish_reason = row.reason or "stop",
             drafts = row.drafts,
+            stop_sequence = stream.stop_sequence,
         )
         yield row.handle, None
 
@@ -6436,6 +7026,101 @@ class _VisionBatchSession:
             self._by_row.clear()
             self._settled.clear()
             self._held.close()
+
+
+def _audio_history(messages):
+    # LFM3-Audio reads prior reasoning from thinking.
+    return [
+        {**m, "thinking": m["reasoning_content"]}
+        if isinstance(m, dict) and m.get("reasoning_content") and "thinking" not in m
+        else m
+        for m in messages
+    ]
+
+
+def _from_first_user_turn(messages):
+    # Strict templates (Gemma 3n) refuse an assistant first turn.
+    first = next((i for i, m in enumerate(messages) if m.get("role") == "user"), 0)
+    return [m for i, m in enumerate(messages) if i >= first or m.get("role") == "system"]
+
+
+def _clip_sample_limit(processor):
+    # mlx-vlm silently drops a clip's samples past either of these.
+    extractor = getattr(processor, "feature_extractor", None)
+    kept = (
+        inspect.signature(extractor).parameters.get("max_length") if callable(extractor) else None
+    )
+    tokens = getattr(processor, "audio_seq_length", None) or 0
+    token_ms = getattr(processor, "audio_ms_per_token", None) or 0
+    limits = (
+        getattr(kept, "default", None),
+        int(tokens * token_ms * _AUDIO_INPUT_SAMPLE_RATE / 1000),
+    )
+    return min((limit for limit in limits if isinstance(limit, int) and limit > 0), default = None)
+
+
+def _clip_parts(clip, limit):
+    import numpy as np
+
+    from core.inference.stt_sidecar import _stt_quiet_window_end
+
+    parts = []
+    while len(clip) > limit:
+        end = _stt_quiet_window_end(clip, 0, limit) or limit
+        end -= end % _CLIP_STEP_SAMPLES
+        parts.append(clip[:end])
+        clip = clip[end:]
+    parts.append(np.pad(clip, (0, -len(clip) % _CLIP_STEP_SAMPLES)))
+    # One sample short: mlx-vlm's float math can add a placeholder to a whole step, shifting later clips.
+    return [part[:-1] for part in parts]
+
+
+def _fit_clips(model, processor, messages, audios):
+    limit = _clip_sample_limit(processor)
+    if limit is None:
+        return messages, audios
+    # In parts, Gemma 3n loses questions and transcripts it gets right from the first 30 seconds.
+    whole = _mlx_vlm_model_config(model)[1] == "gemma3n"
+    split = [
+        [clip] if whole and len(clip) >= _CLIP_STEP_SAMPLES else _clip_parts(clip, limit)
+        for clip in audios
+    ]
+    counts = iter([len(parts) for parts in split])
+    messages = [
+        {
+            **m,
+            "content": [
+                copy
+                for part in m["content"]
+                for copy in [part] * (next(counts, 1) if _count_vlm_audios([part]) else 1)
+            ],
+        }
+        if isinstance(m.get("content"), list)
+        else m
+        for m in messages
+    ]
+    return messages, [part for parts in split for part in parts]
+
+
+@functools.cache
+def _unpadded_tower_class(base):
+    def __call__(self, features, mask):
+        import mlx.core as mx
+        import numpy as np
+
+        rows, padded = base.__call__(self, features, mask)
+        heard = mx.array(np.flatnonzero(~np.array(padded)))
+        rows = rows.reshape(1, -1, rows.shape[-1])[:, heard]
+        return rows, mx.zeros(rows.shape[:2], dtype = mx.bool_)
+
+    return type(base.__name__, (base,), {"__call__": __call__})
+
+
+def _drop_clip_padding(model):
+    # mlx-vlm's Gemma 4 leaves the padding in, so a clip after a shorter one is read from it.
+    tower = getattr(model, "audio_tower", None)
+    if type(tower).__module__ == "mlx_vlm.models.gemma4.audio":
+        tower.__class__ = _unpadded_tower_class(type(tower))
 
 
 class MLXInferenceBackend:
@@ -6456,6 +7141,7 @@ class MLXInferenceBackend:
         self._model_fusion = ExitStack()
         self._tokenizer = None
         self._processor = None
+        self._vlm_batch_encoding = None
         self._is_vlm = False
         self._reads_vision = None
         self._turboquant_refusal = ""
@@ -6485,6 +7171,7 @@ class MLXInferenceBackend:
         self._int8_prefill = _int8_prefill_status(False, None)
         self._ane_prefill = _ane_prefill_status(False, None)
         self._fast_verify = _fast_verify_status(False, None)
+        self._inference_only = False
         self._kv_cache_window = None
         self._kv_context_budget = None
         self._served_context = None
@@ -6531,15 +7218,23 @@ class MLXInferenceBackend:
             getattr(self, "_prompt_cache_mib", None),
         )
         room = getattr(self, "_prompt_cache_room", None)
-        return max_bytes if room is None else min(max_bytes, room)
+        total = max_bytes if room is None else min(max_bytes, room)
+        draft = getattr(self, "_speculative_draft", None)
+        if not getattr(draft, "context_window", 0):
+            return total
+        draft.context_bytes = min(int(total * DRAFT_CONTEXT_FRACTION), DRAFT_CONTEXT_MAX_BYTES)
+        return total - draft.context_bytes
 
     def _clear_prompt_cache(self):
+        if getattr(getattr(self, "_speculative_draft", None), "context_window", 0):
+            self._speculative_draft.context_bytes = 0
         self._prompt_cache_history = None
         self._prompt_cache_unavailable = False
         self._prompt_cache_room = None
         self._vlm_snapshot_store = None
         self._vlm_snapshot_store_unavailable = False
         self._vlm_is_diffusion_model = None
+        self._vlm_batch_encoding = None
 
     def _resume_weight_files(self):
         from pathlib import Path
@@ -6555,6 +7250,10 @@ class MLXInferenceBackend:
                 files.append((str(path), st.st_size, st.st_mtime_ns))
         return tuple(files)
 
+    def _cache_model_name(self):
+        """/load names a cached model by repo id, a /v1 switch by snapshot path: same weights, same KV."""
+        return hf_cache_repo_id(self.active_model_name) or self.active_model_name
+
     def _resume_fingerprint(self):
         """What a restore must match: the weights this load read and every KV-affecting setting."""
         import mlx.core as mx
@@ -6566,13 +7265,12 @@ class MLXInferenceBackend:
         for module in ("mlx_lm", "mlx_vlm"):
             versions.append(getattr(sys.modules.get(module), "__version__", None))
         return (
-            self.active_model_name,
+            self._cache_model_name(),
             files,
             tuple(versions),
             self._is_vlm,
             self._kv_quant_bits(),
             bool(getattr(self, "_turboquant", False)),
-            self._kv_cache_window,
             bool(self._int8_prefill.get("active")),
             bool(self._ane_prefill.get("active")),
             bool(self._fast_verify.get("active")),
@@ -6597,16 +7295,20 @@ class MLXInferenceBackend:
         if not self._generation_lock.acquire(blocking = False):
             return None
         try:
-            kept = [
-                (store_name, store.resume_entries() if store is not None else ())
-                for store_name, store in self._resume_stores()
-            ]
             # llama-slots' bounds: a cap, and 1 GiB of disk left after it.
-            total = sum(cache_entries_nbytes(item[2]) for _, items in kept for item in items)
-            if total > _resume_save_max_bytes() or shutil.disk_usage(directory).free < total + (
-                1 << 30
-            ):
-                logger.debug("MLX prompt cache: %d bytes do not fit the save budget", total)
+            free = shutil.disk_usage(directory).free
+            fits = lambda total: total <= _resume_save_max_bytes() and free >= total + (1 << 30)
+            for held, replays in ((True, True), (True, False), (False, True), (False, False)):
+                kept = [
+                    (name, [] if store is None else store.resume_entries(include_held = held))
+                    for name, store in self._resume_stores()
+                ]
+                kept = [(name, [i for i in items if replays or not i[3]]) for name, items in kept]
+                total = sum(cache_entries_nbytes(i[2]) for _, items in kept for i in items)
+                if any(items for _, items in kept) and fits(total):
+                    break
+            else:
+                logger.debug("MLX prompt cache: nothing to save fits the save budget")
                 return None
             slots = []
             for store_name, items in kept:
@@ -6614,16 +7316,31 @@ class MLXInferenceBackend:
                     filename = f"{store_name}-{index}.safetensors"
                     save_resume_cache(os.path.join(directory, filename), key, tokens, entries)
                     slots.append({"filename": filename, "store": store_name, "replay": replay})
-            if not slots:
-                return None
             return {
                 "engine": "mlx",
                 "dir": directory,
                 "fingerprint": self._resume_fingerprint(),
+                "window": self._kv_cache_window,
                 "slots": slots,
             }
         finally:
             self._generation_lock.release()
+
+    def _rewindow(self, entries):
+        own = _make_kv_entries(self._model, self._is_vlm, max_kv_size = self._kv_cache_window)
+        if [type(entry) for entry in entries] != [type(entry) for entry in own]:
+            return False
+        for entry, fresh in zip(entries, own):
+            size = getattr(fresh, "max_size", None)
+            if size == getattr(entry, "max_size", None):
+                continue
+            rows = entry.offset
+            if rows > entry.max_size or rows >= size:
+                return False
+            # Without the spare rows, which a smaller window would keep instead of real ones.
+            entry.keys, entry.values = entry.keys[..., :rows, :], entry.values[..., :rows, :]
+            entry.max_size = size
+        return True
 
     def restore_prompt_cache_for_resume(self, manifest):
         """Restores a manifest saved under this exact load; the entry count."""
@@ -6634,7 +7351,15 @@ class MLXInferenceBackend:
             return 0
         restored = 0
         with self._generation_lock:
+            # A store ever written to is newer than the save, even with its newest entry gone.
+            text, vlm = self._prompt_cache_history, self._vlm_snapshot_store
+            used = {
+                "text": text is not None and text._newest is not None,
+                "vlm": vlm is not None and vlm._newest_key is not None,
+            }
             for slot in manifest.get("slots") or ():
+                if used.get(slot.get("store")):
+                    continue
                 if slot.get("store") == "text":
                     store = self._prompt_cache()
                 elif slot.get("store") == "vlm":
@@ -6646,10 +7371,12 @@ class MLXInferenceBackend:
                 key, tokens, entries = load_resume_cache(
                     os.path.join(manifest["dir"], slot["filename"])
                 )
+                if manifest["window"] != self._kv_cache_window and not self._rewindow(entries):
+                    continue
                 if slot["store"] == "text":
                     store.insert(key, tokens, entries)
                 else:
-                    store.store(key, tokens, entries, replay = bool(slot.get("replay")))
+                    store.store(key, tokens, entries, replay = bool(slot.get("replay")), lineage = True)
                 restored += 1
         return restored
 
@@ -6736,6 +7463,7 @@ class MLXInferenceBackend:
         drafting = False,
         max_new_tokens = 0,
         prepared_image_inputs = None,
+        audios = None,
     ):
         store = self._vlm_prompt_cache_store()
         if store is None or self._vlm_is_diffusion_model(self._model):
@@ -6748,8 +7476,16 @@ class MLXInferenceBackend:
         if images and not media_ids:
             # Neither side can tell where the image's rows end without them.
             return None
+        if audios and images and self._vlm_bidirectional_vision(self._model):
+            # Its media inputs come from the images alone and would skip the clip.
+            return None
+        if audios and _mlx_vlm_model_config(self._model)[1] not in ("gemma3n", "gemma4"):
+            # mlx-vlm resumes past a clip, keeping its features; Nemotron Omni raises on the count.
+            return None
         try:
-            language_model, key, make_cache = self._vlm_snapshot_scope(adapter_state, images)
+            language_model, key, make_cache = self._vlm_snapshot_scope(
+                adapter_state, images, audios
+            )
             block = self._vlm_media_block(prompt, images, make_cache, prepared_image_inputs)
             dispatch = vlm_checkpoint_dispatch()
             return VLMPromptCacheSession(
@@ -6777,16 +7513,28 @@ class MLXInferenceBackend:
             logger.info("MLX VLM prompt cache unavailable (%s); prefilling every request", exc)
             return None
 
-    def _vlm_snapshot_scope(self, adapter_state, images):
+    def _vlm_snapshot_scope(
+        self,
+        adapter_state,
+        images,
+        audios = None,
+    ):
         """The language model, store key and cache factory every path resumes and banks under."""
         from mlx_vlm.models.cache import make_prompt_cache
 
         language_model = getattr(self._model, "language_model", self._model)
         window = self._kv_cache_window
         # Base-vs-LoRA compare must not serve one side's KV to the other.
-        key = f"{self.active_model_name}|{adapter_state!r}"
+        key = f"{self._cache_model_name()}|{adapter_state!r}"
         if images:
             key += f"|{self._vlm_image_digest(images)}"
+        if audios:
+            import numpy as np
+
+            digest = hashlib.sha256()
+            for clip in audios:
+                digest.update(np.asarray(clip, dtype = np.float32).tobytes() + b"|")
+            key += f"|audio:{digest.hexdigest()[:16]}"
         make_cache = lambda: self._prepare_kv_entries(
             make_prompt_cache(language_model, max_kv_size = window)
         )
@@ -6880,12 +7628,25 @@ class MLXInferenceBackend:
             tokens = list(prompt) if isinstance(prompt, list) else self._encode_prompt(prompt)
             if not tokens:
                 return prompt, None, None, None, 0
-            key = f"{self.active_model_name}|{adapter_state!r}"
+            key = f"{self._cache_model_name()}|{adapter_state!r}"
             cache, rest = history.fetch(self._model, key, tokens, lend = lend)
         except Exception as exc:
             logger.debug("MLX prompt cache lookup failed: %s", exc)
             return prompt, None, None, None, 0
         return rest, cache, key, tokens, len(tokens) - len(rest)
+
+    def _prompt_boundaries(self, key, tokens, cache, cached, max_new_tokens):
+        history = self._prompt_cache_history
+        if history is None or key is None or not tokens or not isinstance(cache, list):
+            return None
+        try:
+            boundaries = history.record(cache, cached, len(tokens) + int(max_new_tokens or 0))
+            if boundaries is not None:
+                boundaries.prompt_n = len(tokens) - 1
+            return boundaries
+        except Exception as exc:
+            logger.debug("MLX prompt cache: prompt boundaries not recorded (%s)", exc)
+            return None
 
     def _unset_generation_budget(
         self,
@@ -6954,9 +7715,8 @@ class MLXInferenceBackend:
         if prompt_tokens is None and isinstance(prompt, list):
             prompt_tokens = prompt
         budget = getattr(self, "_kv_context_budget", None)
-        # Without a budget, media is prepared only where its placeholder count misses spliced columns.
         splices = bool(images) and getattr(self, "_media_splices", False)
-        if prompt_tokens is None and (budget or splices):
+        if prompt_tokens is None and (budget or splices or audio):
             try:
                 prompt_tokens = range(self._count_prompt_tokens(prompt, images, audio, videos))
             except Exception as exc:
@@ -6994,7 +7754,9 @@ class MLXInferenceBackend:
     def _prefill_decision_scopes(self):
         """Outermost scopes of a generation, whose Int8 and Neural Engine Prefill decisions every Zoo
         scope nested in them inherits. Each is pinned off when inactive, so Zoo's full-precision NAX
-        routes still run and no scope reads either env switch."""
+        routes still run and no scope reads either env switch. An inference-only load pinned both in Zoo."""
+        if getattr(self, "_inference_only", False):
+            return ExitStack()
         with ExitStack() as stack:  # a scope that fails to enter unwinds the ones before it
             for status, zoo, name in (
                 (getattr(self, "_int8_prefill", None), _int8_prefill_zoo, "nax_quantized_linear"),
@@ -7006,6 +7768,25 @@ class MLXInferenceBackend:
                 elif zoo() is not None:
                     stack.enter_context(_mlx_optional_fusion(name, self._model, False))
             return stack.pop_all()
+
+    def _release_inference_only(self):
+        if getattr(self, "_inference_only", False):
+            release = _mlx_inference_patch("release_inference_only")
+            if release is not None:
+                release(self._model)
+        self._inference_only = False
+
+    def _reads_audio(self):
+        entry = self.models.get(self.active_model_name) or {}
+        return self._is_vlm and bool(entry.get("chat_audio"))
+
+    def _renders_chat_audio(self):
+        try:
+            plain = [{"role": "user", "content": [{"type": "text", "text": "audio"}]}]
+            clip = self._render_vlm_prompt(_CHAT_AUDIO_PROBE, None, audios = [None])[0]
+            return bool(clip and clip != self._render_vlm_prompt(plain, None)[0])
+        except Exception:
+            return False
 
     def _generation_scopes(self, *call):
         """Zoo's scopes for a generation of this load, under its Int8 Prefill decision. Nested in
@@ -7074,8 +7855,10 @@ class MLXInferenceBackend:
         limit = None,
         enable_thinking = None,
         resumes_thought = False,
+        goes_on = False,
     ):
-        """Reasoning budget for templated replies; a thinking reply is also capped to the window's room."""
+        """Reasoning budget for templated replies; a thinking reply is also capped to the window's
+        room, unless the next request ``goes_on`` with a thought the window cuts."""
         if not isinstance(prompt, str):
             return None
         if constraint is not None and not constraint.allows_reasoning:
@@ -7087,6 +7870,7 @@ class MLXInferenceBackend:
         closed = (getattr(self, "_thought_close", "") or "").strip()
         if (
             prompt_n is not None
+            and not goes_on
             and enable_thinking is not False
             and getattr(self, "_template_reasons", False)
             and not (closed and prompt.rstrip().endswith(closed))
@@ -7263,7 +8047,7 @@ class MLXInferenceBackend:
         videos = None,
     ):
         """Prompt length as generation tokenizes it; vision models follow mlx_vlm's marker rule."""
-        if not self._reads_vision_input():
+        if not self._reads_vision_input() and not (audio or videos):
             return len(self._encode_prompt(prompt))
         expanded = self._count_media_prompt_tokens(prompt, images, audio, videos)
         if expanded is not None:
@@ -7551,6 +8335,9 @@ class MLXInferenceBackend:
         if precision_folder:
             from hub.utils.mlx_variants import download_precision_folder
             load_source = download_precision_folder(model_name, precision_folder, hf_token)
+        elif getattr(config, "config_dir", None):
+            # The root checkpoint a precision-folder download left off refs/main, as classified.
+            load_source = str(config.config_dir)
 
         preserve_dtype = (
             preserve_dtype
@@ -7601,7 +8388,11 @@ class MLXInferenceBackend:
         load_kwargs.update(offload["kwargs"])
 
         # Freed before the replacement weights are allocated, for headroom.
+        self._release_inference_only()
         self._model_fusion.close()
+        import gc
+
+        gc.unfreeze()
         self._prompt_cache_mib = (
             prompt_cache_mib if prompt_cache_mib is not None and prompt_cache_mib >= 0 else None
         )
@@ -7691,6 +8482,7 @@ class MLXInferenceBackend:
             if is_lora:
                 processor = load_mlx_adapter_processor(processor, model_name, hf_token)
             _stream_spm_tokens_eagerly(processor)
+            _drop_clip_padding(model)
             self._model = model
             self._processor = processor
             self._tokenizer = getattr(processor, "tokenizer", processor)
@@ -7918,7 +8710,7 @@ class MLXInferenceBackend:
         )
         # The shipped template too: a request an override cannot render falls back to it.
         self._template_reasons = _template_reasons(
-            self._tokenizer, self._processor, native_template
+            self._tokenizer, self._processor, native_template, model_name
         )
         self._thought_close = _thought_close(self._tokenizer, self._processor)
         # Release after the media checks: the pairs reference tokenizer and processor and would outlive the unload
@@ -7936,6 +8728,13 @@ class MLXInferenceBackend:
             self._resume_files = self._resume_weight_files()
         except OSError:
             self._resume_files = False
+        speaks = (
+            _audio_type == "audio_vlm"
+            and getattr(self._model, "joint_audio_text_generation", False) is True
+        )
+        reads_aloud = speaks and has_lfm3_codec(
+            getattr(self._model, "model_path", None), _mlx_vlm_model_config(self._model)[1]
+        )
         self.models[model_name] = {
             # Per-model token for the native-template fallback (matches transformers).
             "hf_token": hf_token,
@@ -7959,8 +8758,13 @@ class MLXInferenceBackend:
             "is_audio": _audio_type is not None and _audio_type != "audio_vlm",
             "audio_type": _audio_type,
             "has_audio_input": is_audio_input_type(_audio_type),
-            "speaks": _audio_type == "audio_vlm"
-            and getattr(self._model, "joint_audio_text_generation", False) is True,
+            "speaks": speaks,
+            "audio_workflows": ["speak"] if reads_aloud else None,
+            "audio_options": [
+                {"name": "voice", "type": "enum", "values": ["female", "male"], "default": "female"}
+            ]
+            if reads_aloud
+            else None,
             "has_video_input": is_vision and _mlx_reads_video(self._processor),
             "context_length": _served_ctx,
             # Matches llama.cpp requested_n_ctx; served window alone cannot tell if a size was asked for.
@@ -8006,6 +8810,9 @@ class MLXInferenceBackend:
         }
         # Capture chat_template_info for the worker IPC reply and route capability classification.
         self._populate_chat_template_info(model_name, native_template, renderer_flags)
+        self.models[model_name]["chat_audio"] = (
+            _audio_type == "audio_vlm" and self._renders_chat_audio()
+        )
 
         # The worker owns fixed base weights until unload; adapter requests stay scoped.
         if not is_lora:
@@ -8016,6 +8823,10 @@ class MLXInferenceBackend:
                 _mlx_warm_inference(
                     model, self._int8_prefill["active"], self._fast_verify_decision()
                 )
+            # Before the batch warm-up, so the first reply keeps its scopes.
+            self._inference_only = _mlx_serve_inference_only(
+                model, self._int8_prefill["active"], self._ane_prefill["active"]
+            )
             with mlx_rng_preserved():
                 self._warm_resident_batch()
             if self._ane_prefill["active"]:
@@ -8024,9 +8835,14 @@ class MLXInferenceBackend:
                     mlx_ane_prefill = self._ane_prefill["active"],
                     mlx_ane_prefill_reason = self._ane_prefill["reason"],
                 )
+                if self._inference_only and not self._ane_prefill["active"]:
+                    _mlx_serve_inference_only(model, self._int8_prefill["active"], False)
         self._media_splices = bool(use_vlm and is_vision and not is_distributed) and (
             self._measure_media_splice()
         )
+        # Frozen out of full collections, which stall a reply ~100 ms; unload or the next load unfreezes.
+        gc.collect()
+        gc.freeze()
         logger.info("Model %s loaded successfully", model_name)
         return True
 
@@ -8130,11 +8946,15 @@ class MLXInferenceBackend:
         if self.resident_unavailable_reason({}) is not None:
             return
         messages = [{"role": "user", "content": "Count from one to ten."}]
-        # Cold replies would teach the drafter's controller that drafting does not pay.
+        # Cold replies would teach the drafter's controller and tree budget that drafting does not pay.
         draft = self._speculative_draft
         controller = getattr(draft, "controller", None)
         if controller is not None:
             draft.controller = copy.deepcopy(controller)
+        drafter = getattr(draft, "drafter", None)
+        tree_budget = getattr(drafter, "tree_budget", None)
+        if tree_budget is not None:
+            drafter.tree_budget = copy.deepcopy(tree_budget)
         try:
             for temperature in (0.0, 0.0, 0.7):
                 session = self.open_resident_batch(width = 1)
@@ -8160,6 +8980,8 @@ class MLXInferenceBackend:
         finally:
             if controller is not None:
                 draft.controller = controller
+            if tree_budget is not None:
+                drafter.tree_budget = tree_budget
             room = self._prompt_cache_room
             self._clear_prompt_cache()
             self._prompt_cache_room = room
@@ -8264,6 +9086,7 @@ class MLXInferenceBackend:
         import mlx.core as mx
         import gc
 
+        self._release_inference_only()
         self._model_fusion.close()
         if self._ane_prefill["active"] and self._model is not None:
             # The Neural Engine worker can hold its last request's program past the model; a failed release must not
@@ -8295,6 +9118,7 @@ class MLXInferenceBackend:
         if self.active_model_name == model_name:
             self.active_model_name = None
         self._clear_prompt_cache()
+        gc.unfreeze()
         gc.collect()
         _drain_generation_streams(mx)
         mx.clear_cache()
@@ -8372,8 +9196,10 @@ class MLXInferenceBackend:
         image,
         video = 0,
         images = (),
+        audios = None,
     ):
         """The turns this request renders, whichever way its reply is decoded."""
+        messages = _from_first_user_turn(messages) if audios else messages
         if (self._is_vlm or self._reads_vision_input()) and (image is not None or video):
             from core.inference.chat_template_helpers import (
                 chat_render_target as _chat_render_target,
@@ -8395,6 +9221,8 @@ class MLXInferenceBackend:
             full_messages = coalesce_consecutive_user_turns(full_messages, join_text_seam = True)
         else:
             full_messages = self._with_system_prompt(messages, system_prompt)
+            if audios:
+                full_messages = coalesce_consecutive_user_turns(full_messages, join_text_seam = True)
         return full_messages
 
     def count_chat_tokens(
@@ -8408,14 +9236,19 @@ class MLXInferenceBackend:
         preserve_thinking = None,
         images = None,
         computer_use = False,
+        audios = None,
     ) -> int:
         """Prompt tokens this model would receive for these messages. Renders and tokenizes exactly
-        as generation does."""
+        as generation does. ``audios`` are the clips the messages' audio parts carry, in order."""
         if self._model is None:
             raise RuntimeError("No model loaded")
+        if audios and not self._reads_audio():
+            raise RuntimeError("The loaded model does not read audio.")
         images = list(images or ())
+        if audios:
+            messages, audios = _fit_clips(self._model, self._processor, messages, audios)
         full_messages = self._conversation_to_render(
-            messages, system_prompt, images or None, images = images
+            messages, system_prompt, images or None, images = images, audios = audios
         )
 
         if self._is_vlm:
@@ -8423,13 +9256,14 @@ class MLXInferenceBackend:
             prompt, _target, _markers = self._render_vlm_prompt(
                 full_messages,
                 images or None,
+                audios = audios,
                 tools = tools,
                 enable_thinking = enable_thinking,
                 reasoning_effort = reasoning_effort,
                 preserve_thinking = preserve_thinking,
             )
             with self._screenshot_processor(computer_use):
-                return self._count_prompt_tokens(prompt, images)
+                return self._count_prompt_tokens(prompt, images, audio = audios or None)
 
         render_result = self._render_text_prompt(
             full_messages,
@@ -8508,9 +9342,22 @@ class MLXInferenceBackend:
         tool_protocol_active = None,
         videos = None,
         computer_use = False,
+        forced_tools = None,
+        audios = None,
+        thought_goes_on = False,
     ) -> Generator[str, None, None]:
+        """``audios`` are 16 kHz clips for the messages' ``{"type": "audio"}`` parts, in order."""
         if self._model is None:
             raise RuntimeError("No model loaded")
+        if forced_tools:
+            from core.inference.forced_tool_call import pick_forced_tools
+
+            # Never from a client: JSON cannot spell this object, so public validation never sees it.
+            response_format = pick_forced_tools(
+                forced_tools.get("names"), tools, forced_tools.get("parallel", True)
+            )
+        if audios and not self._reads_audio():
+            raise RuntimeError("The loaded model does not read audio.")
         if videos:
             if not _mlx_vlm_decodes_video():
                 raise RuntimeError("The installed mlx-vlm does not read video.")
@@ -8520,6 +9367,9 @@ class MLXInferenceBackend:
         # Reset so a failed run cannot surface stale stats.
         self.last_generation_stats = None
 
+        if audios:
+            messages, audios = _fit_clips(self._model, self._processor, messages, audios)
+        messages = _from_first_user_turn(messages) if audios else messages
         full_messages = self._with_system_prompt(messages, system_prompt)
 
         # History first, the attachment last: MLX binds pixels to markers in order.
@@ -8566,6 +9416,8 @@ class MLXInferenceBackend:
                 full_messages = list(full_messages)
                 trim_image_turns(full_messages, attached, limit = 1, keep = (keep,))
             full_messages = coalesce_consecutive_user_turns(full_messages, join_text_seam = True)
+        elif audios:
+            full_messages = coalesce_consecutive_user_turns(full_messages, join_text_seam = True)
 
         if self._is_vlm:
             stream = self._generate_vlm(
@@ -8590,9 +9442,11 @@ class MLXInferenceBackend:
                 _adapter_state = _adapter_state,
                 stop = stop,
                 tool_protocol_active = tool_protocol_active,
+                thought_goes_on = thought_goes_on,
                 response_format = response_format,
                 reasoning_is_extracted = reasoning_is_extracted,
                 videos = videos,
+                audios = audios,
             )
         else:
             stream = self._generate_text(
@@ -8617,6 +9471,7 @@ class MLXInferenceBackend:
                 _adapter_state = _adapter_state,
                 stop = stop,
                 tool_protocol_active = tool_protocol_active,
+                thought_goes_on = thought_goes_on,
                 response_format = response_format,
                 reasoning_is_extracted = reasoning_is_extracted,
             )
@@ -8715,10 +9570,11 @@ class MLXInferenceBackend:
         else:
             yield from self._generate_text(None, *args, **sampling)
 
-    def _mark_stopped(self):
-        """Record that a text sequence ended the turn, not the runtime."""
+    def _mark_stopped(self, sequence):
+        """Record that a text sequence ended the turn, not the runtime, and which one."""
         if isinstance(self.last_generation_stats, dict):
             self.last_generation_stats["finish_reason"] = "stop"
+            self.last_generation_stats["stop_sequence"] = sequence
 
     def _generate_text(
         self,
@@ -8743,6 +9599,7 @@ class MLXInferenceBackend:
         logit_bias = None,
         _adapter_state = None,
         tool_protocol_active = None,
+        thought_goes_on = False,
         stop = None,
         response_format = None,
         reasoning_is_extracted = False,
@@ -8802,6 +9659,8 @@ class MLXInferenceBackend:
                 reasoning_is_extracted = reasoning_is_extracted,
                 # Must match the prefill's answer, or a closer it re-emits would be refused.
                 reply_keeps_special_tokens = preserve_native_channels or think_close_survives,
+                messages = messages,
+                continue_final_message = continue_final_message,
             )
             if constraint is not None and not constraint.allows_reasoning:
                 think_prefix = ""
@@ -8809,6 +9668,7 @@ class MLXInferenceBackend:
                 keeps_think_close = False
         # Not the request flag: a later tool-loop pass keeps it but renders an ordinary post-tool prompt.
         _resumed_partial = bool(continue_final_message and trailing_assistant_text(messages))
+        _goes_on = _goes_on_in_a_text(messages, continue_final_message)
         if seed is None:
             sampler = make_sampler(
                 temp = temperature,
@@ -8864,6 +9724,7 @@ class MLXInferenceBackend:
                 native_token_decoder,
                 self._tokenizer,
                 stop_token_ids,
+                continued = _goes_on,
             )
             if preserve_native_channels
             else None
@@ -8873,6 +9734,7 @@ class MLXInferenceBackend:
             reply_text = None
         elif native_token_decoder is not None:
             reply_text = _ReplyText(
+                after = _id_before(self._tokenizer) if _goes_on else None,
                 decoder = native_token_decoder,
                 stop_ids = stop_token_ids,
                 prefix = think_prefix,
@@ -8893,6 +9755,7 @@ class MLXInferenceBackend:
                         else {}
                     ),
                 ),
+                after = _id_before(self._tokenizer) if _goes_on else None,
             )
         normalizer = (
             make_reasoning_normalizer(
@@ -8906,7 +9769,16 @@ class MLXInferenceBackend:
             else None
         )
         # Match sampled text, ahead of prefill and think rewriting: delivered markup would end turns the model never wrote, and never find a requested native marker
-        sequences = _mlx_stop_sequences(stop)
+        sequences = _mlx_stop_sequences(
+            stop,
+            _mlx_guided_thought(
+                constraint,
+                think_prefix,
+                reasoning_channel_markers if preserve_native_channels else None,
+                prompt,
+                _resumed_partial,
+            ),
+        )
         stopped = False
         sampled = ""
         released = 0
@@ -8939,6 +9811,7 @@ class MLXInferenceBackend:
                 max_tokens = max_new_tokens,
                 enable_thinking = enable_thinking,
                 resumes_thought = _resumes_thought(messages, continue_final_message),
+                goes_on = thought_goes_on,
             )
             max_new_tokens, prompt_n = self._sized_generation(prompt, max_new_tokens, prompt_tokens)
             budget = self._reasoning_budget_processor(
@@ -8960,7 +9833,7 @@ class MLXInferenceBackend:
                 type(self._model).__name__,
                 type(self._tokenizer).__name__,
             )
-            final_response = None
+            final_response = boundaries = None
             try:
                 # Enter request-scoped model state before yielding any response.
                 if think_prefix:
@@ -8991,6 +9864,17 @@ class MLXInferenceBackend:
                 live = self._live_progress(cached_n)
                 if live is not None:
                     gen_kwargs["prompt_progress_callback"] = live.prefill
+                boundaries = self._prompt_boundaries(
+                    cache_key, prompt_tokens, prompt_cache, cached_n, max_new_tokens
+                )
+                if boundaries is not None:
+
+                    def _prefilled(done, total):
+                        boundaries.reached(done, total, lambda: prompt_cache)
+                        if live is not None:
+                            live.prefill(done, total)
+
+                    gen_kwargs["prompt_progress_callback"] = _prefilled
                 for response in _stream_until_cancelled(
                     stream_generate,
                     cancel_event,
@@ -9047,9 +9931,21 @@ class MLXInferenceBackend:
                     history = self._prompt_cache_history
                     if history is not None:
                         try:
-                            history.insert(cache_key, prompt_tokens + token_ids, prompt_cache)
+                            history.insert(
+                                cache_key, prompt_tokens + token_ids, prompt_cache, boundaries
+                            )
                         except Exception as exc:
                             logger.debug("MLX prompt cache insert failed: %s", exc)
+            except GeneratorExit:
+                if boundaries is not None and boundaries.banked:
+                    # Stopped by its reader: the prompt it read still serves the next turn.
+                    try:
+                        self._prompt_cache_history.insert(
+                            cache_key, prompt_tokens + token_ids, prompt_cache, boundaries
+                        )
+                    except Exception as exc:
+                        logger.debug("MLX prompt cache insert failed: %s", exc)
+                raise
             except Exception as e:
                 import traceback
                 logger.error("stream_generate failed:\n%s", traceback.format_exc())
@@ -9101,7 +9997,7 @@ class MLXInferenceBackend:
                 normalized_output += tail
                 yield with_thought_spans(normalized_output, normalizer, think_prefix)
         if stopped:
-            self._mark_stopped()
+            self._mark_stopped(_mlx_stop_match(sampled, cut, sequences))
 
     def _plan_text_row(
         self,
@@ -9124,6 +10020,7 @@ class MLXInferenceBackend:
         logit_bias = None,
         stop = None,
         tool_protocol_active = None,
+        thought_goes_on = False,
         prompt_ids = None,
         penalty_window = None,
         response_format = None,
@@ -9134,7 +10031,7 @@ class MLXInferenceBackend:
 
         if prompt_ids is not None:
             prompt, reasoning_channel_markers, think_prefix = list(prompt_ids), None, ""
-            _resumed_partial = False
+            _resumed_partial = _goes_on = False
             preserve_native_channels = False
             keeps_think_close = False
             constraint = _raw_prompt_constraint(grammar, self._tokenizer)
@@ -9150,6 +10047,7 @@ class MLXInferenceBackend:
             prompt = render_result.prompt
             reasoning_channel_markers = render_result.reasoning_channel_markers
             _resumed_partial = bool(continue_final_message and trailing_assistant_text(messages))
+            _goes_on = _goes_on_in_a_text(messages, continue_final_message)
 
             preserve_native_channels = reasoning_channel_markers is not None
             keeps_think_close = _keeps_prefilled_think_close(
@@ -9174,6 +10072,8 @@ class MLXInferenceBackend:
                 reasoning_markers = reasoning_channel_markers,
                 reasoning_is_extracted = reasoning_is_extracted,
                 reply_keeps_special_tokens = preserve_native_channels or think_close_survives,
+                messages = messages,
+                continue_final_message = continue_final_message,
             )
             if constraint is not None and not constraint.allows_reasoning:
                 think_prefix = ""
@@ -9240,6 +10140,7 @@ class MLXInferenceBackend:
                 native_token_decoder,
                 self._tokenizer,
                 stop_token_ids,
+                continued = _goes_on,
             )
             if preserve_native_channels
             else None
@@ -9249,6 +10150,7 @@ class MLXInferenceBackend:
             decode = None
         elif native_token_decoder is not None:
             decode = _ReplyText(
+                after = _id_before(self._tokenizer) if _goes_on else None,
                 decoder = native_token_decoder,
                 stop_ids = stop_token_ids,
                 prefix = think_prefix,
@@ -9267,6 +10169,7 @@ class MLXInferenceBackend:
                         else {}
                     ),
                 ),
+                after = _id_before(self._tokenizer) if _goes_on else None,
             )
         if max_new_tokens is None:
             max_tokens = self._unset_generation_budget(prompt, prompt_ids)
@@ -9275,7 +10178,16 @@ class MLXInferenceBackend:
             max_tokens = max_new_tokens
         row = _RowStream(
             prefix = think_prefix,
-            sequences = _mlx_stop_sequences(stop),
+            sequences = _mlx_stop_sequences(
+                stop,
+                _mlx_guided_thought(
+                    constraint,
+                    think_prefix,
+                    reasoning_channel_markers if preserve_native_channels else None,
+                    prompt,
+                    _resumed_partial,
+                ),
+            ),
             normalizer = normalizer,
             decode = decode,
         )
@@ -9296,6 +10208,7 @@ class MLXInferenceBackend:
                 max_tokens = max_new_tokens,
                 enable_thinking = enable_thinking,
                 resumes_thought = _resumes_thought(messages, continue_final_message),
+                goes_on = thought_goes_on,
             ),
         )
 
@@ -9305,6 +10218,7 @@ class MLXInferenceBackend:
         images,
         *,
         videos = None,
+        audios = None,
         tools = None,
         enable_thinking = None,
         reasoning_effort = None,
@@ -9346,6 +10260,20 @@ class MLXInferenceBackend:
                 f"VLM conversation contains {structured_videos} structured video "
                 f"item(s) for {attached_videos} attached video(s)."
             )
+        attached_audios = len(audios or ())
+        if attached_audios:
+            messages = _audio_history(messages)
+        structured_audios = sum(
+            _count_vlm_audios(message.get("content"))
+            for message in messages
+            if isinstance(message, dict)
+        )
+        if structured_audios != attached_audios:
+            raise RuntimeError(
+                f"VLM conversation contains {structured_audios} structured audio "
+                f"item(s) for {attached_audios} attached clip(s)."
+            )
+        audio_marker = _image_placeholder(self._tokenizer, self._processor, "audio_token")
         prompt = None
         has_tool_history = _vlm_messages_have_tool_history(messages)
         prompt_error = None
@@ -9359,6 +10287,7 @@ class MLXInferenceBackend:
                 preserve_thinking = preserve_thinking,
                 continue_final_message = continue_final_message,
                 image_marker = _image_placeholder(self._tokenizer, self._processor),
+                audio_marker = audio_marker,
             )
         except Exception as exc:
             if images is None or has_tool_history:
@@ -9372,12 +10301,17 @@ class MLXInferenceBackend:
                 f"VLM chat template returned {prompt_issue} and cannot be recovered "
                 "without dropping tool-call history."
             ) from prompt_error
-        if prompt_issue and attached_videos:
-            # mlx-vlm's registered renderers take image and audio counts only.
+        if prompt_issue and (attached_videos or attached_audios):
+            # mlx-vlm's renderers place clips on the newest turn, not where they were sent.
             raise RuntimeError(
                 f"VLM chat template returned {prompt_issue} and cannot be recovered "
-                "for a video turn."
+                f"for {'a video' if attached_videos else 'an audio'} turn."
             ) from prompt_error
+        if attached_audios and audio_marker and prompt.count(audio_marker) != attached_audios:
+            raise RuntimeError(
+                f"VLM chat template marked {prompt.count(audio_marker)} clip(s) for "
+                f"{attached_audios} attached."
+            )
 
         if images is not None and prompt_issue:
             if tools or any(
@@ -9456,7 +10390,15 @@ class MLXInferenceBackend:
             prompt, markers = recovered.prompt, recovered.reasoning_channel_markers
         return prompt, chat_target, markers
 
-    def _media_sized_generation(self, prompt, max_new_tokens, prompt_ids, images, videos):
+    def _media_sized_generation(
+        self,
+        prompt,
+        max_new_tokens,
+        prompt_ids,
+        images,
+        videos,
+        audios = None,
+    ):
         # Counted from a temp file (base64 is unreadable to the processor), discarded here.
         counted_clips = []
         try:
@@ -9468,8 +10410,9 @@ class MLXInferenceBackend:
                 max_new_tokens,
                 prompt_ids,
                 images = images,
+                audio = audios or None,
                 videos = counted_clips or None,
-                cap = UNSET_GENERATION_BUDGET if images or videos else None,
+                cap = UNSET_GENERATION_BUDGET if images or videos or audios else None,
             )
         finally:
             for counted_clip in counted_clips:
@@ -9508,6 +10451,38 @@ class MLXInferenceBackend:
             **_row_kwargs(request),
         )
 
+    def _vlm_batch_text_ids(self, prompt):
+        from transformers import PreTrainedTokenizerBase
+        from unsloth_zoo.mlx.generate import vlm_batch_adds_special_tokens
+
+        tokenizer = self._tokenizer
+        if (
+            not self._reads_vision_input()
+            or not getattr(tokenizer, "is_fast", False)
+            or type(tokenizer).encode is not PreTrainedTokenizerBase.encode
+        ):
+            return None
+        model_type = getattr(getattr(self._model, "config", None), "model_type", None)
+        add_special = _vlm_add_special_tokens(model_type, self._processor)
+        if add_special != vlm_batch_adds_special_tokens(self._model, self._processor):
+            return None
+
+        cached = self._vlm_batch_encoding
+        if cached is not None and cached[0] is tokenizer and cached[1:3] == (prompt, add_special):
+            return list(cached[3])
+        try:
+            ids = tokenizer.encode(prompt, add_special_tokens = add_special)
+        except Exception as exc:
+            if is_metal_queue_dead(exc):
+                raise
+            return None
+        if not ids:
+            return None
+        nbytes = sys.getsizeof(prompt) + sys.getsizeof(ids) + len(ids) * sys.getsizeof(0)
+        if self._prompt_cache_mib != 0 and nbytes <= VLM_TOKENIZED_PROMPT_MAX_BYTES:
+            self._vlm_batch_encoding = tokenizer, prompt, add_special, tuple(ids)
+        return ids
+
     def _plan_vlm_row(
         self,
         messages,
@@ -9532,6 +10507,7 @@ class MLXInferenceBackend:
         prompt_ids = None,
         penalty_window = None,
         tool_protocol_active = None,
+        thought_goes_on = False,
         response_format = None,
         reasoning_is_extracted = False,
         decodes_ids = False,
@@ -9573,6 +10549,8 @@ class MLXInferenceBackend:
                     tools = tools,
                     reasoning_is_extracted = reasoning_is_extracted,
                     reply_keeps_special_tokens = True,
+                    messages = messages,
+                    continue_final_message = continue_final_message,
                 )
             if constraint is not None and not constraint.allows_reasoning:
                 think_prefix = ""
@@ -9588,6 +10566,7 @@ class MLXInferenceBackend:
                     preserved_tokens = reasoning_control_tokens(markers),
                 )
         _continued = bool(continue_final_message and trailing_assistant_text(messages))
+        _goes_on = _goes_on_in_a_text(messages, continue_final_message)
         normalizer = (
             make_reasoning_normalizer(
                 markers,
@@ -9600,16 +10579,34 @@ class MLXInferenceBackend:
         )
         row = _RowStream(
             prefix = think_prefix,
-            sequences = _mlx_stop_sequences(stop),
+            sequences = _mlx_stop_sequences(
+                stop,
+                _mlx_guided_thought(
+                    constraint,
+                    think_prefix,
+                    markers if normalizer is not None else None,
+                    prompt,
+                    _continued,
+                ),
+            ),
             normalizer = normalizer,
         )
         budget_kwargs = dict(
             max_tokens = max_new_tokens,
             enable_thinking = enable_thinking,
             resumes_thought = _resumes_thought(messages, continue_final_message),
+            goes_on = thought_goes_on,
         )
+        batch_ids = prompt if prompt_ids is not None else None
+        if (
+            batch_ids is None
+            and not images
+            and not videos
+            and getattr(self, "_speculative_draft", None) is not None
+        ):
+            batch_ids = self._vlm_batch_text_ids(prompt)
         max_new_tokens, prompt_n = self._media_sized_generation(
-            prompt, max_new_tokens, prompt_ids, images, videos
+            prompt, max_new_tokens, batch_ids, images, videos
         )
         vlm_kwargs = dict(
             max_tokens = max_new_tokens,
@@ -9662,11 +10659,14 @@ class MLXInferenceBackend:
                 token_decoder,
                 self._tokenizer,
                 _mlx_stop_token_ids(self._tokenizer, self._model),
+                continued = _goes_on,
             )
             _require_row_detokenizer(streamed)
+        elif _goes_on:
+            raise RowRefused("the batch drops the space a continued reply begins with")
 
         return _VLMRowPlan(
-            prompt = prompt,
+            prompt = batch_ids if batch_ids is not None else prompt,
             images = images,
             videos = videos,
             think_prefix = think_prefix,
@@ -9707,6 +10707,7 @@ class MLXInferenceBackend:
         logit_bias = None,
         _adapter_state = None,
         tool_protocol_active = None,
+        thought_goes_on = False,
         stop = None,
         videos = None,
         response_format = None,
@@ -9715,6 +10716,7 @@ class MLXInferenceBackend:
         penalty_window = None,
         grammar = None,
         n_probs = 0,
+        audios = None,
     ):
         from mlx_vlm import stream_generate as vlm_stream
 
@@ -9728,6 +10730,7 @@ class MLXInferenceBackend:
                 messages,
                 images,
                 videos = videos or None,
+                audios = audios,
                 tools = tools,
                 enable_thinking = enable_thinking,
                 reasoning_effort = reasoning_effort,
@@ -9750,29 +10753,35 @@ class MLXInferenceBackend:
                 and decoder_preserves_token(self._tokenizer, "</think>"),
             )
         vlm_continued = bool(continue_final_message and trailing_assistant_text(messages))
+        goes_on = _goes_on_in_a_text(messages, continue_final_message)
         # Matched on the sampled text, for the reason _generate_text gives.
         sequences = _mlx_stop_sequences(stop)
         stopped = False
+        stopped_on = None
         budget_kwargs = dict(
             max_tokens = max_new_tokens,
             enable_thinking = enable_thinking,
             resumes_thought = _resumes_thought(messages, continue_final_message),
+            goes_on = thought_goes_on,
         )
         prepared_image_inputs = None
         sizing_ids = prompt_ids
-        if prompt_ids is None and images and not videos and self._expanded_image_context():
+        # The processor expands clip placeholders, so a clip prompt is never pre-expanded.
+        clips = bool(videos or audios)
+        if prompt_ids is None and images and not clips and self._expanded_image_context():
             prepared_image_inputs = _vlm_prepared_inputs(
                 self._model, self._processor, prompt, images
             )
             sizing_ids = range(int(prepared_image_inputs["input_ids"].shape[-1]))
         max_new_tokens, prompt_n = self._media_sized_generation(
-            prompt, max_new_tokens, sizing_ids, images, videos
+            prompt, max_new_tokens, sizing_ids, images, videos, audios
         )
         logger.info(
-            "VLM generating: prompt_len=%d, images=%d, videos=%d",
+            "VLM generating: prompt_len=%d, images=%d, videos=%d, audios=%d",
             len(prompt),
             len(images or ()),
             len(videos or ()),
+            len(audios or ()),
         )
         # generate_step expects temperature=; temp= is silently ignored (stuck at greedy)
         vlm_kwargs = dict(
@@ -9807,6 +10816,8 @@ class MLXInferenceBackend:
                 tools = tools,
                 reasoning_is_extracted = reasoning_is_extracted,
                 reply_keeps_special_tokens = True,
+                messages = messages,
+                continue_final_message = continue_final_message,
             )
         )
         document_only = constraint is not None and not constraint.allows_reasoning
@@ -9815,6 +10826,10 @@ class MLXInferenceBackend:
         elif constraint is not None:
             # The grammar lets a kept </think> close the block: re-emit the opener or it all reads as content.
             prefill = detect_think_prefill(prompt, preserves_think_close = True)
+        if not document_only:
+            sequences.thought = _mlx_reply_thought(
+                prefill, vlm_reasoning_markers, prompt, vlm_continued
+            )
         if constraint is not None and _vlm_generation_is_diffusion(self._model):
             from core.inference.grammar_constraint import ResponseFormatError
             raise ResponseFormatError(_DIFFUSION_RESPONSE_FORMAT)
@@ -9894,7 +10909,13 @@ class MLXInferenceBackend:
             else None
         )
         vlm_streamed_text = (
-            _MlxStreamedText(vlm_detokenizer, vlm_token_decoder, self._tokenizer, vlm_stop_ids)
+            _MlxStreamedText(
+                vlm_detokenizer,
+                vlm_token_decoder,
+                self._tokenizer,
+                vlm_stop_ids,
+                continued = goes_on,
+            )
             if vlm_token_decoder is not None
             else None
         )
@@ -9904,7 +10925,7 @@ class MLXInferenceBackend:
             vlm_kwargs["input_ids"] = mx.array([list(prompt_ids)])
             # As the text path and llama-server: control tokens are not reply text.
             vlm_kwargs["skip_special_tokens"] = True
-        elif not self._reads_vision_input():
+        elif not self._reads_vision_input() and not clips:
             # mlx-vlm adds special tokens by family, doubling a BOS the template already emitted.
             import mlx.core as mx
             vlm_kwargs["input_ids"] = mx.array([self._encode_prompt(prompt)])
@@ -9916,6 +10937,7 @@ class MLXInferenceBackend:
                 for processor in processors
             )
             or _vlm_generation_is_diffusion(self._model)
+            or audios
         ):
             draft = None
         session = self._vlm_prompt_cache_session(
@@ -9926,6 +10948,7 @@ class MLXInferenceBackend:
             drafting = draft is not None,
             max_new_tokens = max_new_tokens,
             prepared_image_inputs = prepared_image_inputs,
+            audios = audios,
         )
         vlm_kwargs.update(self._kv_runtime_quant_kwargs())
         if session is not None:
@@ -9939,7 +10962,7 @@ class MLXInferenceBackend:
             vlm_kwargs.update(self._kv_quant_generate_kwargs())
             vlm_kwargs.update(self._prefill_step_kwargs())
         session_scope = session if session is not None else nullcontext()
-        if "input_ids" not in vlm_kwargs and not videos:
+        if "input_ids" not in vlm_kwargs and not clips:
             if prepared_image_inputs is not None:
                 vlm_kwargs.update(_vlm_generate_kwargs(prepared_image_inputs))
             elif draft is not None:
@@ -9951,7 +10974,7 @@ class MLXInferenceBackend:
         live = self._live_progress()
 
         def _stream_vlm_snapshots():
-            nonlocal stopped
+            nonlocal stopped, stopped_on
             sampled = ""
             released = 0
             # Hold the lock and adapter state for the whole stream (Base-vs-LoRA compare)
@@ -9962,13 +10985,17 @@ class MLXInferenceBackend:
                 ExitStack() as generation_scope,
                 session_scope,
             ):
-                if session is None and (images or videos):
+                if session is None and (images or clips):
                     # Free headroom for the vision pass under the lock; a video turn resumes no snapshot, so retained ones are pure occupancy
                     self._release_vlm_snapshots()
                 elif session is None:
                     self._release_held_vlm_snapshots()
                 generation_scope.enter_context(
-                    self._generation_scopes("vision", *(() if draft is None else ("speculative",)))
+                    self._generation_scopes(
+                        "vision",
+                        *(("audio",) if audios else ()),
+                        *(() if draft is None else ("speculative",)),
+                    )
                 )
                 spliced = generation_scope.enter_context(_spliced_columns(self._model))
                 final_response = None
@@ -9994,6 +11021,8 @@ class MLXInferenceBackend:
                             )
                     if draft is not None:
                         from unsloth_zoo.mlx.generate import SamplingParams
+
+                        _scope_draft_context(draft, session)
                         draft.prepare(
                             vlm_kwargs["input_ids"][0].tolist(),
                             SamplingParams(
@@ -10017,17 +11046,25 @@ class MLXInferenceBackend:
                                     self._processor,
                                     prompt,
                                     images,
+                                    **({"audio": list(audios)} if audios else {}),
                                     **vlm_kwargs,
                                 )
                             )
                         ) as responses,
                         _vlm_prefill_scope(live, session),
                     ):
-                        raw_ids = [] if prompt_ids is not None else None
+                        decodes = prompt_ids is not None or (goes_on and vlm_streamed_text is None)
+                        raw_ids = [] if decodes else None
+                        unshown = (
+                            _mlx_stop_token_ids(self._tokenizer, self._model)
+                            if decodes and goes_on
+                            else ()
+                        )
                         raw_text = (
                             _ReplyText(
                                 self._tokenizer,
                                 dict(skip_special_tokens = True, clean_up_tokenization_spaces = False),
+                                after = _id_before(self._tokenizer) if goes_on else None,
                             )
                             if raw_ids is not None
                             else None
@@ -10054,7 +11091,9 @@ class MLXInferenceBackend:
                                             self._tokenizer,
                                         )
                                     )
-                                decoded = raw_text.feed(raw_ids[-1]).rstrip("\ufffd")
+                                if raw_ids[-1] not in unshown:
+                                    raw_text.feed(raw_ids[-1])
+                                decoded = raw_text.text.rstrip("\ufffd")
                                 token_text = (
                                     decoded[len(sampled) :] if decoded.startswith(sampled) else ""
                                 )
@@ -10099,6 +11138,8 @@ class MLXInferenceBackend:
                     # As in _generate_text: what was withheld is ordinary text now.
                     if sequences and not stopped and released < len(sampled):
                         yield prefill + sampled
+                    if stopped:
+                        stopped_on = _mlx_stop_match(sampled, cut, sequences)
                 finally:
                     for clip_path in clip_paths:
                         _discard_video_clip(clip_path)
@@ -10141,6 +11182,10 @@ class MLXInferenceBackend:
                             drafts = None
                             if draft is None
                             else (draft.draft_n, draft.draft_n_accepted),
+                            # Diffusion writes its first token inside the timed part too.
+                            decode_steps = getattr(final_response, "generation_tokens", 0)
+                            if _vlm_generation_is_diffusion(self._model)
+                            else None,
                         )
                         if token_logprobs is not None:
                             self.last_generation_stats["token_logprobs"] = token_logprobs
@@ -10161,7 +11206,7 @@ class MLXInferenceBackend:
                 prefix = prefill,
             )
         if stopped:
-            self._mark_stopped()
+            self._mark_stopped(stopped_on)
 
     def _kv_policy_batch_reason(self, resident = False):
         if self._kv_quant_bits() is None and not getattr(self, "_kv_context_budget", None):
@@ -10527,7 +11572,15 @@ class MLXInferenceBackend:
             return make_prompt_cache(self._model)
         return make_prompt_cache(self._model, max_kv_size = window)
 
-    def _bank_row_cache(self, cache_key, event, withdrawn, prompt_tokens, stream):
+    def _bank_row_cache(
+        self,
+        cache_key,
+        event,
+        withdrawn,
+        prompt_tokens,
+        stream,
+        boundaries = None,
+    ):
         history = self._prompt_cache_history
         if history is None or cache_key is None:
             return
@@ -10540,7 +11593,8 @@ class MLXInferenceBackend:
         if not tokens:
             tokens = prompt_tokens + stream.token_ids
         try:
-            history.insert(cache_key, list(tokens), cache)
+            # mlx-lm hands a row over as its own copy, never as a view of the batch.
+            history.insert(cache_key, list(tokens), cache, boundaries, owned = True)
         except Exception as exc:
             logger.debug("MLX prompt cache insert failed: %s", exc)
 
@@ -10556,13 +11610,25 @@ class MLXInferenceBackend:
         extra_audio_arrays = None,
         speak = False,
         tools = None,
-        **_sampler,
+        enable_thinking = None,
+        reasoning_effort = None,
+        preserve_thinking = None,
+        temperature = 0.7,
+        top_p = 0.9,
+        top_k = 40,
+        min_p = 0.0,
+        repetition_penalty = 1.0,
+        presence_penalty = 0.0,
+        frequency_penalty = 0.0,
+        seed = None,
+        logit_bias = None,
     ):
         """Audio-input chat (omni models): waveform in, incremental text deltas out (the audio route
-        forwards deltas, unlike the snapshot-diffing text/vision paths). Greedy, so the worker's
-        sampler kwargs go unused. ``speak`` answers in the model's own voice instead: the reply
+        forwards deltas, unlike the snapshot-diffing text/vision paths), sampled as the chat path
+        samples. ``speak`` answers in the model's own voice instead: the reply
         text, then one ``{"speech": <base64 wav>, "sample_rate": ...}`` item. ``tools`` (a list,
-        empty for tool history alone) renders the catalogue and keeps ``messages`` as sent."""
+        empty for tool history alone) renders the catalogue and keeps ``messages`` as sent; the
+        reasoning controls reach the template as they do on the chat path."""
         entry = self.models.get(self.active_model_name) or {}
         if entry.get("audio_type") != "audio_vlm":
             raise RuntimeError(
@@ -10582,42 +11648,108 @@ class MLXInferenceBackend:
 
         from mlx_vlm import stream_generate as vlm_stream
 
-        if not system_prompt:
-            system_prompt = "You are an assistant that transcribes speech accurately."
-
+        # No transcription default: the reply answers with the caller's prompt, as GGUF's does.
+        turns = alternating_turns(messages, keep_reasoning = True) if tools is None else messages
+        turns = _audio_history(turns)
         audio_messages = messages_with_attached_image(
-            alternating_turns(messages) if tools is None else messages,
+            turns,
             system_prompt = system_prompt,
-            fallback_user_text = "Please transcribe this audio.",
             image = 0,
             audio = audio_array,
         )
+        from core.inference.chat_template_helpers import (
+            chat_render_target,
+            fit_reasoning_kwargs,
+        )
+
+        target = chat_render_target(self._processor)
+        controls = {
+            key: value
+            for key, value in (
+                ("enable_thinking", enable_thinking),
+                ("reasoning_effort", reasoning_effort),
+                ("preserve_thinking", preserve_thinking),
+            )
+            if value is not None
+        }
         prompt = _render_registered_vlm_prompt(
             self._processor,
             self._model,
             audio_messages,
             num_images = 0,
             num_audios = 1,
-            **({"tools": tools} if tools else {}),
+            # Fitted to the template that renders, as the chat path fits them; this renderer passes
+            # them on unchecked.
+            **fit_reasoning_kwargs(target, {**({"tools": tools} if tools else {}), **controls}),
         )
         if prompt is None:
             raise RuntimeError(
                 "mlx-vlm has no registered prompt renderer for this model family; "
                 "cannot build an audio prompt."
             )
+        # A prompt that opens the thought leaves its opener out of the sampled text.
+        prefill = _think_prefix(
+            prompt,
+            getattr(target, "all_special_tokens", None),
+            audio_messages,
+            False,
+        )
 
-        max_new_tokens = self._generation_limit(
+        requested = max_new_tokens
+        # The clip's one placeholder stands for all its frames, on any load, so count them as
+        # GGUF does; an uncountable clip falls back to the usual count.
+        counted = self._count_media_prompt_tokens(prompt, audio = [audio_array])
+        max_new_tokens, prompt_n = self._sized_generation(
             prompt,
             max_new_tokens,
+            None if counted is None else range(counted),
             audio = [audio_array],
             cap = UNSET_GENERATION_BUDGET,
         )
         logger.info("MLX audio-input generating: prompt_len=%d", len(prompt))
         markers = detect_reasoning_channel_markers(self._processor)
-        normalizer = make_reasoning_normalizer(markers) if markers is not None else None
-        budget = self._reasoning_budget_processor(prompt, markers)
+        normalizer = (
+            # A prompt ending in the opener (Gemma 4 after a tool result) starts inside the thought.
+            make_reasoning_normalizer(
+                markers, in_reasoning = prompt_opens_reasoning_channel(prompt, markers)
+            )
+            if markers is not None
+            else None
+        )
+        budget = self._reasoning_budget_processor(
+            prompt,
+            markers,
+            prompt_n = prompt_n,
+            max_tokens = requested,
+            limit = max_new_tokens,
+            enable_thinking = enable_thinking,
+        )
+        sampling = dict(
+            temperature = temperature,
+            top_p = top_p,
+            top_k = int(top_k or 0),
+            min_p = float(min_p or 0.0),
+        )
+        if seed is not None:
+            # generate_step builds its sampler only when none is given, so this one carries the chain.
+            sampling["sampler"] = _make_seeded_mlx_sampler(
+                seed,
+                temp = temperature,
+                top_p = top_p,
+                top_k = sampling["top_k"],
+                min_p = sampling["min_p"],
+            )
+        processors = _mlx_sampling_processors(
+            repetition_penalty = repetition_penalty,
+            presence_penalty = presence_penalty,
+            frequency_penalty = frequency_penalty,
+            logit_bias = logit_bias,
+            reasoning_budget = budget,
+        )
+        if processors:
+            sampling["logits_processors"] = processors
         # Matched on the sampled deltas, for the reason _generate_text gives.
-        sequences = _mlx_stop_sequences(stop)
+        sequences = _mlx_stop_sequences(stop, _mlx_reply_thought(prefill, markers, prompt))
         sampled = ""
         released = 0
         stopped = False
@@ -10632,6 +11764,8 @@ class MLXInferenceBackend:
             self._release_vlm_snapshots()
             generation_scope.enter_context(self._generation_scopes("vision", "audio"))
             final_response = None
+            if prefill:
+                yield prefill
             try:
                 with closing(
                     _iter_vlm_responses(
@@ -10641,13 +11775,11 @@ class MLXInferenceBackend:
                             prompt,
                             audio = [audio_array],
                             max_tokens = max_new_tokens,
-                            # Greedy; the knobs below are load-time state, not caller kwargs.
-                            temperature = 0.0,
+                            **sampling,
                             **self._kv_runtime_quant_kwargs(),
                             **self._kv_quant_generate_kwargs(),
                             **self._kv_window_generate_kwargs(),
                             **self._prefill_step_kwargs(),
-                            **({"logits_processors": [budget]} if budget is not None else {}),
                         )
                     )
                 ) as responses:
@@ -10698,7 +11830,7 @@ class MLXInferenceBackend:
             if tail:
                 yield tail
         if stopped:
-            self._mark_stopped()
+            self._mark_stopped(_mlx_stop_match(sampled, cut, sequences))
 
     def _speak_audio_reply(
         self,
@@ -10711,8 +11843,6 @@ class MLXInferenceBackend:
     ):
         """One spoken question answered in interleaved text and speech, not streamed."""
         import base64
-
-        from mlx_vlm.generate import generate_audio
 
         if not (self.models.get(self.active_model_name) or {}).get("speaks"):
             raise RuntimeError("The loaded model cannot answer in speech.")
@@ -10730,9 +11860,82 @@ class MLXInferenceBackend:
             num_images = 0,
             num_audios = 1,
         )
-        max_new_tokens = self._generation_limit(
-            prompt, max_new_tokens, audio = [audio_array], cap = UNSET_GENERATION_BUDGET
+        result, wav = self._generate_speech(
+            [prompt], [audio_array], max_new_tokens, use_adapter, cancel_event
         )
+        if result is None:
+            return
+        if result.text:
+            yield result.text
+        if wav:
+            yield {
+                "speech": base64.b64encode(wav).decode("ascii"),
+                "sample_rate": result.sample_rate,
+            }
+
+    def generate_audio_response(
+        self,
+        text,
+        max_new_tokens = 2048,
+        use_adapter = None,
+        cancel_event = None,
+        language = None,
+        audio_options = None,
+        seed = None,
+        **kwargs,
+    ):
+        from core.inference.audio_errors import (
+            AudioBackendUnsupportedError,
+            AudioGenerationCancelledError,
+        )
+
+        entry = self.models.get(self.active_model_name) or {}
+        if "speak" not in (entry.get("audio_workflows") or ()):
+            raise AudioBackendUnsupportedError("The loaded MLX model cannot read text aloud.")
+        prompts = [
+            _render_registered_vlm_prompt(
+                self._processor,
+                self._model,
+                [
+                    {"role": "system", "content": _tts_system_prompt(language, audio_options)},
+                    {"role": "user", "content": part},
+                ],
+                num_images = 0,
+            )
+            for part in split_for_speech(text)
+        ]
+        result, wav = self._generate_speech(
+            prompts, None, max_new_tokens, use_adapter, cancel_event, seed
+        )
+        if result is None:
+            raise AudioGenerationCancelledError("Audio generation cancelled")
+        if not wav:
+            raise RuntimeError("The model returned no speech.")
+        self.last_generation_stats["truncated"] = (
+            self.last_generation_stats["finish_reason"] == "length"
+        )
+        self.last_generation_stats["seed"] = seed
+        return wav, result.sample_rate
+
+    def _generate_speech(
+        self,
+        prompts,
+        audio,
+        max_new_tokens,
+        use_adapter,
+        cancel_event,
+        seed = None,
+    ):
+        import numpy as np
+        from mlx_vlm.generate import generate_audio
+
+        if cancel_event is not None and cancel_event.is_set():
+            return None, None
+        limits = [
+            self._generation_limit(prompt, max_new_tokens, audio = audio, cap = UNSET_GENERATION_BUDGET)
+            for prompt in prompts
+        ]
+        results = []
         with (
             self._generation_lock,
             _temporary_mlx_adapter_state(self._model, use_adapter),
@@ -10741,34 +11944,46 @@ class MLXInferenceBackend:
             self._release_vlm_snapshots()
             generation_scope.enter_context(self._generation_scopes("vision", "audio"))
             generation_scope.enter_context(_slots_until_cancelled(self._model, cancel_event))
-            result = generate_audio(
-                self._model,
-                self._processor,
-                prompt,
-                audio = [audio_array],
-                generation_mode = "interleaved",
-                max_tokens = max_new_tokens,
-            )
-            cancelled = cancel_event is not None and cancel_event.is_set()
+            if seed is not None:
+                generation_scope.enter_context(_seeded_mlx_rng(seed))
+            for prompt, limit in zip(prompts, limits):
+                if results:
+                    limit = min(limit, max_new_tokens - sum(r.generation_tokens for r in results))
+                    if limit <= 0:
+                        break
+                results.append(
+                    generate_audio(
+                        self._model,
+                        self._processor,
+                        prompt,
+                        audio = audio,
+                        generation_mode = "interleaved" if audio else "audio",
+                        max_tokens = limit,
+                    )
+                )
+                cancelled = cancel_event is not None and cancel_event.is_set()
+                if cancelled:
+                    break
             # Nothing to encode once stopped, nor for a reply that ended before its first speech frame.
-            spoke = not cancelled and result.audio is not None and result.audio.size > 0
-            wav = result.to_wav_bytes() if spoke else None
-        self.last_generation_stats = _build_generation_stats(
-            result.prompt_tokens,
-            result.prompt_tps,
-            result.generation_tokens,
-            result.generation_tps,
-            finish_reason = result.finish_reason,
+            spoken = [r for r in results if r.audio is not None and r.audio.size > 0]
+            result = (spoken or results)[0]
+            if len(spoken) > 1:
+                result.audio = np.concatenate([np.asarray(r.audio) for r in spoken])
+            wav = result.to_wav_bytes() if spoken and not cancelled else None
+        cut = (
+            len(results) < len(prompts)
+            or 0 < len(spoken) < len(results)
+            or any(r.finish_reason == "length" for r in results)
         )
-        if cancelled:
-            return
-        if result.text:
-            yield result.text
-        if spoke:
-            yield {
-                "speech": base64.b64encode(wav).decode("ascii"),
-                "sample_rate": result.sample_rate,
-            }
+        self.last_generation_stats = _build_generation_stats(
+            sum(r.prompt_tokens for r in results),
+            _overall_rate((r.prompt_tokens, r.prompt_tps) for r in results),
+            sum(r.generation_tokens for r in results),
+            _overall_rate((r.generation_tokens, r.generation_tps) for r in results),
+            finish_reason = "length" if cut else result.finish_reason,
+            decode_steps = sum(max(r.generation_tokens - 1, 0) for r in results),
+        )
+        return (None, None) if cancelled else (result, wav)
 
     def generate_with_adapter_control(
         self,

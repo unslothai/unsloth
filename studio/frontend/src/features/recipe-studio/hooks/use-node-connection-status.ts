@@ -12,7 +12,6 @@ export function useNodeConnectionStatus(
   nodeId: string,
   config: NodeConfig | undefined,
 ): ConnectionStatus {
-  // Returns one of three shared objects, so a node re-renders only when its own status changes.
   return useRecipeStudioStore((state) =>
     nodeConnectionStatus(nodeId, config, state.edges, state.configs),
   );

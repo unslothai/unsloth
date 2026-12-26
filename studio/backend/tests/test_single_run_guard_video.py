@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Permanent G1 guard for the video queue, shared-denoise clips and the image slot turn: one clip alone never waits,
-is byte-identical under every UNSLOTH_VIDEO_BATCH mode, and is priced and run as one clip."""
+"""G1 guard: one video clip alone never waits and runs as one clip."""
 
 from __future__ import annotations
 

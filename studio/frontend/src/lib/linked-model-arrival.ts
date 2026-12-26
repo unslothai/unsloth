@@ -16,9 +16,7 @@ function sameModel(raw: string | null, wanted: string): boolean {
   }
 }
 
-/** Whether ?model=<wanted> came with the document itself: the tab was opened at that address from outside
- * the app, and any site can send a signed-in tab there. Answers once per page load, since every later pick
- * is an in-app navigation. */
+/** Any site can set ?model=; this answers only once per page load. */
 export function modelLinkedFromOutside(wanted: string): boolean {
   if (checked) return false;
   checked = true;
@@ -26,7 +24,6 @@ export function modelLinkedFromOutside(wanted: string): boolean {
     const entry = performance.getEntriesByType("navigation")[0] as { name?: string } | undefined;
     if (!entry?.name) return false;
     const first = new URL(entry.name);
-    // Opened on this same media page: a Hub page opened with ?model= hands over with Run, in the app.
     const path = (p: string) => p.replace(/\/+$/, "");
     return (
       first.origin === window.location.origin &&
@@ -38,7 +35,6 @@ export function modelLinkedFromOutside(wanted: string): boolean {
   }
 }
 
-/** A linked model downloads and loads only once the user says so; an in-app pick is unchanged. */
 export function confirmLinkedModel(wanted: string, start: () => void): void {
   toast(translate("picker.linkedModelTitle", { model: wanted }), {
     description: translate("picker.linkedModelBody"),

@@ -14,7 +14,7 @@ function signalReloadSnapshotReady(): void {
   window.dispatchEvent(new Event("unsloth:app-shell-ready"));
 }
 
-/** Each mounted desktop subtree owns its callback; late work cannot reveal its successor. */
+/** Late work from a disposed subtree must not signal ready. */
 export function createAppReadinessScope(onReady: () => void) {
   let active = true;
   return {

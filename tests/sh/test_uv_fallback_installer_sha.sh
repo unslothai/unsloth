@@ -1,10 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-#
-# Hosts without a pinned uv build fall back to astral's versioned installer script. It now runs
-# only when its sha256 matches the pinned script, so a swapped script is refused like a failed
-# download, and a host with no sha256 tool keeps the old behaviour.
 set -e
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
@@ -41,7 +37,7 @@ _run_fallback() {
         if [ "$2" = 1 ]; then
             _setup_uv_sha256() { :; }
         elif [ "$2" = 2 ]; then
-            # sha256sum present but awk missing: the pipeline fails, under set -e as setup.sh runs.
+            # sha256sum without awk fails the pipeline, under set -e as setup.sh runs.
             set -e
             _setup_uv_sha256() { return 127; }
         fi

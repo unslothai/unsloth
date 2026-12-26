@@ -1,9 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# $HasNvidiaSmi means "an NVIDIA GPU is present"; a missed nvidia-smi means CPU-only
-# PyTorch. Each check plants exactly one copy in a fake filesystem.
-# Run: pwsh -NoProfile -File tests/studio/test_nvidia_smi_discovery.ps1
+# $HasNvidiaSmi means "an NVIDIA GPU is present"; a miss means CPU-only PyTorch.
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path
@@ -27,7 +25,6 @@ function Get-FunctionText($file, $name) {
     return $fn[0].Extent.Text
 }
 
-# install.ps1 nests one level deeper, so compare without indentation.
 $installText = Get-FunctionText $installPs1 "Get-NvidiaSmiCandidatePaths"
 $setupText = Get-FunctionText $setupPs1 "Get-NvidiaSmiCandidatePaths"
 $strip = { param($t) (($t -split "`n") | ForEach-Object { $_.TrimStart() }) -join "`n" }
@@ -74,7 +71,6 @@ try {
         Check "found in $($case.Name)" ($found.Count -eq 1 -and $found[0] -eq $planted)
     }
 
-    # ProgramW6432 is the 64-bit Program Files whatever the process bitness.
     Reset-FakeMachine
     $env:ProgramFiles = Join-Path $tmp "Program Files (x86)"
     $planted = Add-FakeSmi "Program Files/NVIDIA Corporation/NVSMI"
@@ -82,12 +78,10 @@ try {
     Check "found through ProgramW6432 when ProgramFiles points at the x86 tree" (
         $found.Count -eq 1 -and $found[0] -eq $planted)
 
-    # Control: no copy anywhere must come back empty.
     Reset-FakeMachine
     New-Item -ItemType Directory -Force -Path (Join-Path $tmp "Windows/System32") | Out-Null
     Check "control: nothing planted, nothing found" ((@(Get-NvidiaSmiCandidatePaths)).Count -eq 0)
 
-    # Runs before anything is installed, so an absent directory must not throw.
     Reset-FakeMachine
     Check "a machine missing every directory is handled" ((@(Get-NvidiaSmiCandidatePaths)).Count -eq 0)
 
@@ -99,13 +93,12 @@ try {
     Check "System32 is offered before the legacy NVSMI directory" (
         $found.Count -eq 2 -and $found[0] -eq $current)
 
-    # Each probe is a bounded spawn; ProgramFiles == ProgramW6432 on a 64-bit host.
     Reset-FakeMachine
     $planted = Add-FakeSmi "Program Files/NVIDIA Corporation/NVSMI"
     $found = @(Get-NvidiaSmiCandidatePaths)
     Check "a directory reached twice is probed once" ($found.Count -eq 1 -and $found[0] -eq $planted)
 
-    # DriverStore holds every package ever installed; walking it whole can hang an install.
+    # Walking the whole DriverStore can hang an install.
     Reset-FakeMachine
     for ($i = 0; $i -lt 40; $i++) { $null = Add-FakeSmi "Windows/System32/DriverStore/FileRepository/nv$i.inf_amd64_$i/" }
     $null = Add-FakeSmi "Windows/System32/DriverStore/FileRepository/unrelated.inf_amd64_9/"
@@ -120,15 +113,13 @@ try {
     Check "the DriverStore is reached through SysNative as well as System32" (
         $found.Count -eq 1 -and $found[0] -eq $planted)
 
-    # SysNative and System32 name one directory, so the bound is on the whole contribution.
     Reset-FakeMachine
     for ($i = 0; $i -lt 12; $i++) { $null = Add-FakeSmi "Windows/System32/DriverStore/FileRepository/nva$i.inf_amd64_$i/" }
     for ($i = 0; $i -lt 12; $i++) { $null = Add-FakeSmi "Windows/SysNative/DriverStore/FileRepository/nvb$i.inf_amd64_$i/" }
     $found = @(Get-NvidiaSmiCandidatePaths)
     Check "both DriverStore spellings still share one bound of eight" ($found.Count -le 8)
 
-    # The bound applies to dirs that HOLD the binary: newer nv* packages (audio, network)
-    # lack it. Plant the real one FIRST so it is the oldest.
+    # Newer nv* packages lack the binary, so plant the real one first, as the oldest.
     Reset-FakeMachine
     $repo = "Windows/System32/DriverStore/FileRepository"
     $planted = Add-FakeSmi "$repo/nvmii.inf_amd64_0001/"
@@ -141,7 +132,6 @@ try {
     Check "a display driver buried under newer nv* packages that ship no nvidia-smi is still found" (
         $found.Count -eq 1 -and $found[0] -eq $planted)
 
-    # In a 32-bit process a stale x86 toolkit copy wins unless 64-bit locations come first.
     Reset-FakeMachine
     $env:ProgramFiles = Join-Path $tmp "Program Files (x86)"
     $env:ProgramW6432 = Join-Path $tmp "Program Files"
@@ -169,13 +159,11 @@ try {
     if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
-# The first binary prints no parseable CUDA version, the second 12.8; taking the first
-# would send a cu128 host to cu126.
+# Taking the first binary, with no parseable CUDA version, would send a cu128 host to cu126.
 $setupAll = Get-Content -Raw -LiteralPath $setupPs1
 $start = $setupAll.IndexOf('$smiCandidates = @(Get-NvidiaSmiCandidatePaths)')
 if ($start -lt 0) { Check "the detection loop still makes two passes" $false }
 else {
-    # Bounded by the next statement, not a character count.
     $loopEndForRead = $setupAll.IndexOf('if (-not $HasNvidiaSmi -and (Get-NvidiaLibraryInventory))', $start)
     $loop = $setupAll.Substring($start, $loopEndForRead - $start)
     Check "the loop prefers a candidate that also reports a CUDA version" (
@@ -194,7 +182,6 @@ function Invoke-NvidiaSmiBounded {
 }
 function Write-StudioLine { param([string]$Line, [string]$ForegroundColor = "") }
 function Get-NvidiaSmiCandidatePaths { return @("C:\first\nvidia-smi.exe", "C:\second\nvidia-smi.exe") }
-# Anchored on the deadline, or $probeDeadline is undefined inside the slice.
 $loopStart = $setupAll.IndexOf('$smiCandidates = @(Get-NvidiaSmiCandidatePaths)')
 $loopEnd = $setupAll.IndexOf('if (-not $HasNvidiaSmi -and (Get-NvidiaLibraryInventory))', $loopStart)
 # The slice carries the enclosing block's closing brace, so supply the opener.
@@ -205,7 +192,6 @@ Invoke-Expression $loopSrc
 Check "the candidate that reports a CUDA version wins over the one searched first" (
     $HasNvidiaSmi -eq $true -and $NvidiaSmiExe -eq "C:\second\nvidia-smi.exe")
 
-# When nothing reports a version, the first GPU listing is still used.
 function Invoke-NvidiaSmiBounded { param($Exe, $Arguments) return "no version here" }
 $HasNvidiaSmi = $false
 $NvidiaSmiExe = $null
@@ -213,8 +199,7 @@ Invoke-Expression $loopSrc
 Check "with no version anywhere, the first listing candidate is still taken" (
     $HasNvidiaSmi -eq $true -and $NvidiaSmiExe -eq "C:\first\nvidia-smi.exe")
 
-# Each candidate waits out its own bound on a wedged driver, so probes really sleep. The
-# shipped 30 s deadline is rewritten to 2 and asserted separately.
+# Probes really sleep; the shipped 30 s deadline is rewritten to 2.
 Check "the shipped soft deadline is 30 seconds" ($setupAll -match '\$probeDeadline = \(Get-Date\)\.AddSeconds\(30\)')
 Check "the shipped hard deadline is 60 seconds" ($setupAll -match '\$probeHardDeadline = \(Get-Date\)\.AddSeconds\(60\)')
 $fastLoop = ($loopSrc -replace 'AddSeconds\(30\)', 'AddSeconds(2)') -replace 'AddSeconds\(60\)', 'AddSeconds(4)'
@@ -239,7 +224,6 @@ Check "the whole loop is bounded near its deadline, not by the candidate count" 
 Check "giving up early still reports the GPU it did find" (
     $HasNvidiaSmi -eq $true -and $NvidiaSmiExe -eq "C:\wedged1\nvidia-smi.exe")
 
-# Control: with nothing hanging the loop walks the whole list.
 $script:Probed = 0
 function Test-NvidiaSmiHasGpu { param([string]$Exe) $script:Probed++; return $false }
 $HasNvidiaSmi = $false
@@ -247,8 +231,6 @@ $NvidiaSmiExe = $null
 Invoke-Expression $fastLoop
 Check "control: with fast probes every candidate is still tried" ($script:Probed -eq 10)
 
-# The wedge flag must describe the binary the loop settles on, not a later one, or a
-# working binary has its name/capability/driver queries skipped.
 $script:NvidiaSmiWedged = $false
 function Test-NvidiaSmiHasGpu {
     param([string]$Exe)
@@ -268,7 +250,6 @@ Check "the working candidate is the one selected" (
 Check "a later candidate hanging does not mark the selected binary wedged" (
     $script:NvidiaSmiWedged -eq $false)
 
-# Control: if the settled binary itself hung, the flag must stay set.
 function Test-NvidiaSmiHasGpu {
     param([string]$Exe)
     $script:NvidiaSmiWedged = $true
@@ -281,8 +262,7 @@ Invoke-Expression $loopSrc
 Check "control: a selected binary that did hang is still reported wedged" (
     $script:NvidiaSmiWedged -eq $true)
 
-# Two budgets: the soft one applies only once there is a usable answer; only the hard one
-# may end the search empty-handed.
+# The soft budget applies only with a usable answer; only the hard one may end empty-handed.
 $script:Probed = 0
 function Test-NvidiaSmiHasGpu {
     param([string]$Exe)
@@ -302,7 +282,6 @@ Check "a slow FAILING first probe does not end the search" ($script:Probed -ge 2
 Check "the working copy behind it is still found" (
     $HasNvidiaSmi -eq $true -and $NvidiaSmiExe -eq "C:\legacy\nvidia-smi.exe")
 
-# The hard bound still stops the loop when nothing works anywhere.
 $script:Probed = 0
 function Test-NvidiaSmiHasGpu { param([string]$Exe) $script:Probed++; Start-Sleep -Milliseconds 700; return $false }
 function Get-NvidiaSmiCandidatePaths { return @(1..20 | ForEach-Object { "C:\wedged$_\nvidia-smi.exe" }) }
@@ -315,8 +294,6 @@ Check "with nothing working the hard bound still stops the walk" ($script:Probed
 Check "and it spends the HARD budget, not the soft one, before giving up" ($spent -ge 2)
 Check "control: giving up empty-handed really reports no GPU" ($HasNvidiaSmi -eq $false)
 
-# The banner probe must respect the deadline too, or a late candidate adds nearly two
-# probe timeouts.
 $script:Listings = 0
 $script:Banners = 0
 function Test-NvidiaSmiHasGpu { param([string]$Exe) $script:Listings++; Start-Sleep -Milliseconds 900; return $true }
@@ -340,8 +317,7 @@ Check "the loop does not spend two probe bounds per candidate after expiry" ($sp
 Check "control: the GPU found before the deadline is still reported" (
     $HasNvidiaSmi -eq $true -and $NvidiaSmiExe -eq "C:\slow1\nvidia-smi.exe")
 
-# Get-WoaNvidiaSmiPath must answer with a WORKING binary: its callers treat a non-answer
-# as "no NVIDIA".
+# Callers treat a non-answer from Get-WoaNvidiaSmiPath as "no NVIDIA".
 $woaFn = Get-FunctionText $installPs1 "Get-WoaNvidiaSmiPath"
 $script:WoaNvidiaSmiProbed = $false
 $script:WoaNvidiaSmiPath = $null
@@ -367,20 +343,17 @@ Check "the ARM64 picker skips a stale copy and returns one that answers" (
     $woaAnswer -eq "C:\working\nvidia-smi.exe")
 Check "it really probed rather than pattern-matching the name" ($script:WoaProbes.Count -ge 2)
 
-# Memoised: a second call must not re-probe.
 $before = $script:WoaProbes.Count
 $null = Get-WoaNvidiaSmiPath
 Check "a second call is served from the memo" ($script:WoaProbes.Count -eq $before)
 
-# When nothing answers it still returns the first that exists, as before.
 $script:WoaNvidiaSmiProbed = $false
 $script:WoaNvidiaSmiPath = $null
 function Invoke-NvidiaSmiBounded { param($Exe, $Arguments) $global:LASTEXITCODE = 1; return "" }
 Check "with nothing answering it falls back to the first existing copy" (
     (Get-WoaNvidiaSmiPath) -eq "C:\stale\nvidia-smi.exe")
 
-# A null banner skips the CUDA-major guard in Initialize-WoaNativeCudaTorch, so a
-# listing-only candidate must not win over one that names a version.
+# A null banner skips the CUDA-major guard in Initialize-WoaNativeCudaTorch.
 $script:WoaNvidiaSmiProbed = $false
 $script:WoaNvidiaSmiPath = $null
 function Invoke-NvidiaSmiBounded {
@@ -407,7 +380,6 @@ function Invoke-NvidiaSmiBounded {
 Check "with no version anywhere the first listing candidate is still used" (
     (Get-WoaNvidiaSmiPath) -eq "C:\listingonly\nvidia-smi.exe")
 
-# Bounded as a whole: a wedged driver plus many DriverStore copies held the install.
 Check "the ARM64 scan carries a soft and a hard deadline" (
     $woaFn -match '\$woaDeadline = \(Get-Date\)\.AddSeconds\(30\)' -and
     $woaFn -match '\$woaHardDeadline = \(Get-Date\)\.AddSeconds\(60\)')

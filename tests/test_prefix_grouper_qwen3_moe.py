@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO PrefixGrouper on transformers-native Qwen3-MoE: per-completion log-probs and grads match
-unshared rows. CPU flex has no backward, so the grad test uses a dense-mask SDPA reference."""
-
 import importlib.util
 import sys
 import types
@@ -70,7 +67,7 @@ def _moe_env(monkeypatch):
     monkeypatch.setenv(pghf.MOE_ENV, "1")
     monkeypatch.delenv("UNSLOTH_GRPO_ROUTING_REPLAY", raising = False)
     if not CUDA:
-        # Same mask and kernel, plus the zoo-patched router, run eager: CPU Inductor builds cost ~20 s.
+        # CPU runs the kernel and zoo-patched router eager, as CPU Inductor builds are slow.
         monkeypatch.setattr(pgk, "flex_shared_prefix_attention", _eager_flex)
         with torch.compiler.set_stance("force_eager"):
             yield
@@ -148,7 +145,7 @@ def _stream(groups):
 
 
 def _pg_logps(model, groups):
-    """Flat [P_g, c_g0, c_g1, ...] stream; per-completion logps read back from it."""
+    """Takes a flat [P_g, c_g0, c_g1, ...] stream."""
     seg, meta, ids, position_ids = _stream(groups)
     logits = model(
         input_ids = ids, position_ids = position_ids, prefix_seg_info = seg, use_cache = False
@@ -175,7 +172,6 @@ def _max_diff(model, groups):
 
 
 def _dense_reference_kernel(groups):
-    """Dense-mask SDPA stand-in for flex_shared_prefix_attention, mask from the specs only."""
     labels = []  # (group, suffix or -1 for prefix)
     for gi, (p, cs) in enumerate(groups):
         labels += [(gi, -1)] * p.numel()
@@ -231,7 +227,6 @@ def test_eager_attention_matches_too():
 
 
 def test_no_leak_across_completions():
-    """Changing completion 1 must not move completion 0 or 2 (same group) or the other group."""
     model = _model(_config())
     assert pg.prefix_seg_info_applied(model) is True
     groups = _groups(seed = 5)
@@ -241,7 +236,7 @@ def test_no_leak_across_completions():
         cs2 = list(cs)
         cs2[1] = (cs[1] + 17) % (VOCAB - 1) + 1
         moved = _pg_logps(model, [(p, cs2)] + groups[1:])
-    # Rounding noise only (CUDA expert GEMM shapes, CPU MoE batch variance ~1e-6); a leak is whole nats.
+    # Tolerance covers rounding noise (expert GEMM shapes, batch variance); a leak is whole nats.
     atol = 1e-4 if CUDA else 1e-5
     for idx in (0, 2):
         assert torch.allclose(base[0][idx], moved[0][idx], rtol = 0, atol = atol)
@@ -257,7 +252,6 @@ def _grads(model, fn):
 
 
 def test_grads_match_per_row(monkeypatch):
-    """Weighted sum of completion logps: param grads (router + experts too) equal the unshared rows."""
     model = _model(_config())
     model.train()
     assert pg.prefix_seg_info_applied(model) is True
@@ -329,6 +323,48 @@ def test_moe_needs_opt_in(monkeypatch):
     assert not getattr(model, pghf.MOE_OK_ATTR, False)
 
 
+@pytest.mark.parametrize(
+    "device_type, quant, zoo_replays, expected",
+    [
+        ("cuda", {"load_in_4bit": True, "quant_method": "bitsandbytes"}, True, True),
+        ("cuda", {"load_in_4bit": True, "quant_method": "bitsandbytes"}, False, True),
+        ("cuda", "bnb_config_object", True, True),
+        ("cuda", None, True, True),
+        ("cuda", None, False, False),
+        ("cuda", {"load_in_8bit": True, "quant_method": "bitsandbytes"}, True, False),
+        ("cuda", {"quant_method": "fp8"}, True, False),
+        ("hip", {"load_in_4bit": True, "quant_method": "bitsandbytes"}, True, False),
+        ("hip", None, True, False),
+        ("xpu", {"load_in_4bit": True, "quant_method": "bitsandbytes"}, True, False),
+        ("cpu", None, True, False),
+    ],
+)
+def test_moe_default_on_for_4bit_and_16bit_on_nvidia_cuda_only(
+    monkeypatch, device_type, quant, zoo_replays, expected
+):
+    """Unset: on for NVIDIA 4-bit/unquantized; 16-bit needs a zoo that replays expert GEMMs."""
+    monkeypatch.delenv(pghf.MOE_ENV, raising = False)
+    monkeypatch.setitem(
+        sys.modules, "unsloth.device_type", types.SimpleNamespace(DEVICE_TYPE = device_type)
+    )
+    monkeypatch.setattr(pghf, "_zoo_replays_16bit_experts", lambda: zoo_replays)
+    config = _config()
+    if quant == "bnb_config_object":
+        from transformers import BitsAndBytesConfig
+        quant = BitsAndBytesConfig(load_in_4bit = True)
+    if quant is not None:
+        config.quantization_config = quant
+    assert pghf.moe_opt_in(config) is expected
+    assert pghf.moe_opt_in() is False
+    model = _model(config)
+    assert pg.prefix_seg_info_applied(model) is expected
+    assert bool(getattr(model, pghf.MOE_OK_ATTR, False)) is expected
+    monkeypatch.setenv(pghf.MOE_ENV, "1")
+    assert pghf.moe_opt_in() is True and pghf.moe_opt_in(config) is True
+    monkeypatch.setenv(pghf.MOE_ENV, "0")
+    assert pghf.moe_opt_in(config) is False
+
+
 def test_routing_replay_keeps_it_off(monkeypatch):
     monkeypatch.setenv("UNSLOTH_GRPO_ROUTING_REPLAY", "1")
     model = _model(_config())
@@ -342,7 +378,6 @@ def test_router_logits_in_loss_keeps_it_off():
 
 
 def test_disabled_after_wrap_raises_instead_of_leaking(monkeypatch):
-    """A wrapped class used by a model that no longer qualifies raises (caller falls back)."""
     model = _model(_config())
     assert pg.prefix_seg_info_applied(model) is True
     monkeypatch.setenv(pghf.MOE_ENV, "0")
@@ -351,7 +386,6 @@ def test_disabled_after_wrap_raises_instead_of_leaking(monkeypatch):
 
 
 def test_plain_forward_unchanged_by_wrap():
-    """Without a seg table the wrapped forward is the original one, bit for bit."""
     config = _config()
     fresh = _model(config)
     ids = torch.randint(1, VOCAB, (2, 11), generator = torch.Generator().manual_seed(4)).to(DEVICE)

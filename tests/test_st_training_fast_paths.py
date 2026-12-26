@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FastSentenceTransformer training fast paths: lean LoRA, prefetch, decoder packing."""
-
 import threading
 import types
 
@@ -57,7 +55,7 @@ def test_fast_encoder_lora_runs_lean_forward(fast_encoder):
     )
     layers = [m for m in model[0].auto_model.modules() if hasattr(m, "_unsloth_peft_forward")]
     if Linear.forward.__name__ == "unsloth_forward":
-        # An earlier FastModel load compiled PEFT's own forward, which the lean one must not replace.
+        # An earlier FastModel load compiled PEFT's forward, which the lean one must not replace.
         assert not layers
         return
     assert len(layers) == 6 and all(m.forward.__func__ is lean_lora_forward for m in layers)
@@ -72,7 +70,7 @@ def test_fast_encoder_lora_runs_lean_forward(fast_encoder):
     (grad_peft,) = torch.autograd.grad(peft.square().sum(), x)
     torch.testing.assert_close(lean, peft)
     torch.testing.assert_close(grad_lean, grad_peft)
-    # A second adapter selected after install: the output must follow it, not the cached "default".
+    # The output must follow a newly selected adapter, not the cached "default".
     from peft import LoraConfig
 
     peft_model = model[0].auto_model
@@ -160,7 +158,7 @@ def test_prefetched_loader_order_early_stop_and_errors():
 
 
 class _FakeTransformer(torch.nn.Module):
-    """Token embedding = f(token, position): any packing that drops or shifts tokens shows up."""
+    """f(token, position), so packing that drops or shifts tokens shows up."""
 
     model_forward_params = {"input_ids", "attention_mask", "position_ids"}
 
@@ -195,7 +193,7 @@ def test_decoder_packing_restores_the_padded_layout(monkeypatch, side):
 
 
 def test_prefetched_loader_keeps_accelerate_identity_for_resume():
-    # Trainer resumes mid-epoch through accelerate.skip_first_batches, which dispatches on isinstance.
+    # Resume uses accelerate.skip_first_batches, which dispatches on isinstance.
     accel = pytest.importorskip("accelerate.data_loader")
     loader = prefetch.prefetched(accel.DataLoaderShard(list(range(12)), batch_size = 2))
     assert isinstance(loader, accel.DataLoaderShard)
@@ -208,7 +206,7 @@ def test_prefetched_loader_keeps_accelerate_identity_for_resume():
 
 
 def test_prefetch_is_off_under_a_distributed_process_group(monkeypatch):
-    # Loader collectives (dispatcher broadcasts, RNG sync) must stay on the training thread.
+    # Loader collectives must stay on the training thread.
     trainer = types.SimpleNamespace(
         model = types.SimpleNamespace(_unsloth_trust_remote_code = False),
         args = types.SimpleNamespace(dataloader_num_workers = 0),
@@ -220,8 +218,6 @@ def test_prefetch_is_off_under_a_distributed_process_group(monkeypatch):
 
 
 def test_prefetch_patch_skips_a_trainer_without_a_train_dataloader():
-    # A trainer class without get_train_dataloader (a test stand-in, or a non-transformers trainer) keeps every
-    # other Unsloth patch: the prefetch wrapper has nothing to wrap, so it must not raise.
     from unsloth.models._sentence_transformer_prefetch import patch_train_dataloader
 
     class Trainer:

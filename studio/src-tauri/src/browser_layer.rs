@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! macOS: browser pages sit under the app's webview, which is transparent over them, so panel
-//! overlays draw on top of the live page. The app's webview returns nil from `hitTest:`,
-//! `_hitTest:dragTypes:` and `hitTestForContext:` over the page unless panel UI covers that point
-//! (`browser_view_input`).
+//! macOS: pages sit under the transparent app webview, which passes hits through to them.
 
 use crate::browser_webview::ViewBounds;
 use block2::RcBlock;
@@ -26,22 +23,18 @@ type DragHitTest = unsafe extern "C-unwind" fn(
     *mut NSPoint,
     *mut AnyObject,
 ) -> *mut AnyObject;
-/// macOS 27+: clicks, scrolls and cursor updates hit-test through `hitTestForContext:`, which
-/// WKWebView answers itself without calling `hitTest:`.
+/// macOS 27+: clicks, scrolls, cursors use `hitTestForContext:`, skipping `hitTest:`.
 type ContextHitTest =
     unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> *mut AnyObject;
 
-/// The app's webview, set once on the main thread; it lives as long as the app.
 static MAIN: AtomicPtr<AnyObject> = AtomicPtr::new(null_mut());
 static INSTALLING: AtomicBool = AtomicBool::new(false);
 static HIT_TEST: OnceLock<HitTest> = OnceLock::new();
 static DRAG_HIT_TEST: OnceLock<DragHitTest> = OnceLock::new();
 static CONTEXT_HIT_TEST: OnceLock<ContextHitTest> = OnceLock::new();
-/// Which webview takes mouse moves (`APP` or `PAGE`, 0 before the first). WebKit's tracking
-/// areas hand every move in the window to both views whatever is on top, so both would set the
-/// cursor and hover in turn, a flicker over links, text and annotate.
+/// WebKit hands every mouse move to both views, so only one may take them (0 before the first).
 static MOVES_TO: AtomicU8 = AtomicU8::new(0);
-/// The view that just lost moves, cut off on the next one so it sees the pointer leave first.
+/// The view that lost moves is cut off one move later, so it sees the pointer leave.
 static LAGGING: AtomicU8 = AtomicU8::new(0);
 const APP: u8 = 1;
 const PAGE: u8 = 2;
@@ -50,15 +43,13 @@ static INPUT: Mutex<Input> = Mutex::new(Input {
     exclude: Vec::new(),
 });
 
-/// Panel UI over the page, in the app's CSS pixels.
+/// In the app's CSS pixels.
 struct Input {
-    /// A menu or dialog is open, so the panel takes all page input.
     blocked: bool,
-    /// `(x, y, width, height, viewport_width)` of clickable UI over the page (toasts, find bar).
+    /// Clickable UI over the page: `(x, y, width, height, viewport_width)`
     exclude: Vec<(f64, f64, f64, f64, f64)>,
 }
 
-/// Sets which parts of the page the panel's UI covers; true when `blocked` changed.
 pub fn set_input(blocked: bool, exclude: &[ViewBounds]) -> bool {
     let mut input = INPUT.lock().unwrap();
     let changed = input.blocked != blocked;
@@ -67,7 +58,7 @@ pub fn set_input(blocked: bool, exclude: &[ViewBounds]) -> bool {
     changed
 }
 
-/// Gives mouse moves to whichever view owns the pointer now, e.g. after a menu opened. Main thread.
+/// Main thread only.
 pub fn reroute_moves() {
     let Some(main) = main_view() else {
         return;
@@ -75,7 +66,6 @@ pub fn reroute_moves() {
     let Some(window) = main.window() else {
         return;
     };
-    // Safety: AppKit class and window methods, on the main thread.
     let point: NSPoint = unsafe {
         let screen: NSPoint = msg_send![class!(NSEvent), mouseLocation];
         msg_send![&*window, convertPointFromScreen: screen]
@@ -100,10 +90,9 @@ fn route_moves(main: &NSView, point: NSPoint) {
     }
 }
 
-/// `_setIgnoresMouseMoveEvents:` (private, macOS 13+, checked first) on the app or every page.
+/// `_setIgnoresMouseMoveEvents:` is private, macOS 13+.
 fn ignore_moves(main: &NSView, which: u8, ignore: bool) {
     let set = |view: &NSView| {
-        // Safety: a live view of wry's class, on the main thread.
         unsafe {
             let responds: bool =
                 msg_send![view, respondsToSelector: sel!(_setIgnoresMouseMoveEvents:)];
@@ -116,7 +105,6 @@ fn ignore_moves(main: &NSView, which: u8, ignore: bool) {
         set(main);
         return;
     }
-    // Safety: the main thread's view tree.
     let Some(parent) = (unsafe { main.superview() }) else {
         return;
     };
@@ -127,14 +115,13 @@ fn ignore_moves(main: &NSView, which: u8, ignore: bool) {
     }
 }
 
-/// Makes the app's webview transparent and routes input. Runs once, before any page exists.
+/// Must run before any page exists.
 pub fn install<R: Runtime>(main: &Webview<R>) {
     if INSTALLING.swap(true, Ordering::SeqCst) {
         return;
     }
     let _ = main.with_webview(|platform| {
         let view = platform.inner() as *mut AnyObject;
-        // Safety: wry's live WKWebView, on the main thread.
         unsafe { install_on(view) };
     });
 }
@@ -145,7 +132,6 @@ pub fn place<R: Runtime>(page: &Webview<R>) {
         if main.is_null() {
             return;
         }
-        // Safety: both are live NSViews, used on the main thread.
         unsafe {
             let main = &*(main as *const NSView);
             let page = &*(platform.inner() as *const NSView);
@@ -178,7 +164,7 @@ unsafe fn install_on(view: *mut AnyObject) {
     };
     // Absent before macOS 27.
     let context_hit_test = class.instance_method(sel!(hitTestForContext:));
-    // Safety: same signatures; the originals are stored before the swap can call them.
+    // Safety: same signatures; originals are stored before the swap.
     unsafe {
         let _ = HIT_TEST.set(std::mem::transmute::<Imp, HitTest>(
             hit_test.implementation(),
@@ -218,9 +204,8 @@ unsafe fn install_on(view: *mut AnyObject) {
         );
     }
     MAIN.store(view, Ordering::Release);
-    // Before dispatch, so the view losing moves is cut off at the move that leaves it.
+    // Runs before dispatch, so the losing view is cut off at the move that leaves it.
     let route = RcBlock::new(|event: *mut AnyObject| -> *mut AnyObject {
-        // Safety: AppKit passes a live NSEvent to the monitor, on the main thread.
         if let (Some(main), Some(moved)) =
             (main_view(), unsafe { (event as *const NSEvent).as_ref() })
         {
@@ -233,22 +218,19 @@ unsafe fn install_on(view: *mut AnyObject) {
         }
         event
     });
-    // NSEventMaskMouseMoved. Kept for the app's lifetime, like the main webview.
+    // NSEventMaskMouseMoved.
     let mask: u64 = 1 << 5;
-    // Safety: a class method taking a mask and an `NSEvent *(^)(NSEvent *)` block.
     let monitor: Option<Retained<AnyObject>> = unsafe {
         msg_send![class!(NSEvent), addLocalMonitorForEventsMatchingMask: mask, handler: &*route]
     };
     std::mem::forget(monitor);
 }
 
-/// Whether `point` (main view coordinates) belongs to the page.
 fn over_page(main: &NSView, point: NSPoint) -> bool {
     let input = INPUT.lock().unwrap();
     if input.blocked {
         return false;
     }
-    // Safety: the main thread's view tree.
     let Some(parent) = (unsafe { main.superview() }) else {
         return false;
     };
@@ -291,7 +273,6 @@ fn point_in(rect: NSRect, point: NSPoint) -> bool {
 }
 
 fn main_view() -> Option<&'static NSView> {
-    // Safety: set once to the app's webview, which outlives every event.
     unsafe { (MAIN.load(Ordering::Acquire) as *const NSView).as_ref() }
 }
 
@@ -302,14 +283,13 @@ unsafe extern "C-unwind" fn routed_hit_test(
 ) -> *mut AnyObject {
     if let Some(main) = main_view().filter(|main| std::ptr::eq(*main as *const NSView, this.cast()))
     {
-        // The point is in the superview's coordinates. Safety: the main thread's view tree.
+        // The point is in the superview's coordinates.
         let local = main.convertPoint_fromView(point, unsafe { main.superview() }.as_deref());
         if over_page(main, local) {
             return null_mut();
         }
     }
     let original = HIT_TEST.get().expect("installed before routing");
-    // Safety: AppKit's arguments, forwarded to the original implementation.
     unsafe { original(this, cmd, point) }
 }
 
@@ -320,7 +300,7 @@ unsafe extern "C-unwind" fn routed_context_hit_test(
 ) -> *mut AnyObject {
     if let Some(main) = main_view().filter(|main| std::ptr::eq(*main as *const NSView, this.cast()))
     {
-        // Point is in window coordinates (hitTest: uses superview's). Safety: main thread.
+        // The point is in window coordinates, unlike in `hitTest:`.
         if let Some(context) = unsafe { context.as_ref() } {
             let has_point: bool = unsafe { msg_send![context, respondsToSelector: sel!(point)] };
             if has_point {
@@ -332,11 +312,9 @@ unsafe extern "C-unwind" fn routed_context_hit_test(
         }
     }
     let original = CONTEXT_HIT_TEST.get().expect("installed before routing");
-    // Safety: AppKit's arguments, forwarded to the original implementation.
     unsafe { original(this, cmd, context) }
 }
 
-/// Files dragged over the page drop on it, as before it sat under the app's webview.
 unsafe extern "C-unwind" fn routed_drag_hit_test(
     this: *mut AnyObject,
     cmd: Sel,
@@ -345,7 +323,6 @@ unsafe extern "C-unwind" fn routed_drag_hit_test(
 ) -> *mut AnyObject {
     if let Some(main) = main_view().filter(|main| std::ptr::eq(*main as *const NSView, this.cast()))
     {
-        // Safety: AppKit passes a live point in the superview's coordinates, on the main thread.
         if let Some(at) = unsafe { point.as_ref() } {
             let local = main.convertPoint_fromView(*at, unsafe { main.superview() }.as_deref());
             if over_page(main, local) {
@@ -354,6 +331,5 @@ unsafe extern "C-unwind" fn routed_drag_hit_test(
         }
     }
     let original = DRAG_HIT_TEST.get().expect("installed before routing");
-    // Safety: AppKit's arguments, forwarded to the original implementation.
     unsafe { original(this, cmd, point, types) }
 }

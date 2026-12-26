@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses CP on a Gemma 4 checkpoint that ships vision and audio towers (Gemma-4-E2B / E4B): the towers'
-attention layers are also named self_attn, but CP batches are text only, so they must not decide the attention
-route. Two gloo CPU ranks vs one process on a tiny random config (sliding window crossing the shard seam, a
-global layer with its own head dim, a KV-shared layer): the loss and every language model gradient."""
-
 import importlib
 import os
 
@@ -65,8 +60,7 @@ def _model():
     torch.manual_seed(0)
     model = Gemma4ForConditionalGeneration(config)
     model.config.text_config._attn_implementation = "sdpa"
-    # float64: the check is about routing, not precision; in float32 the layer 0 q/k_proj grads
-    # reach 1.3x the tolerance on some CI runners' CPU kernels, but float64 is about 100x under.
+    # float64: float32 layer 0 q/k_proj grads exceed the tolerance on some CI CPU kernels.
     return model.double().train()
 
 
@@ -106,9 +100,8 @@ def _worker(rank, world, out_dir):
         grad = torch.zeros_like(param) if param.grad is None else param.grad.clone()
         dist.all_reduce(grad)
         want = reference.get(name, torch.zeros_like(param))
-        # Scale-relative atol: tied / per-layer embedding rows sum many tokens' float32 contributions.
+        # Scale-relative atol: tied / per-layer embedding rows sum many float32 contributions.
         atol = 1e-5 * max(1.0, float(want.abs().max()))
-        # Keep torch's mismatch report (count, greatest abs / rel difference): a bare name hides how far off it is.
         torch.testing.assert_close(
             grad, want, rtol = 1e-4, atol = atol, msg = lambda report, name = name: f"{name}: {report}"
         )
@@ -120,6 +113,6 @@ def _worker(rank, world, out_dir):
 
 
 def test_gemma4_with_towers_matches_one_process(tmp_path):
-    _model()  # skip before forking when Gemma 4 is unavailable
+    _model()
     generic._spawn(_worker, 2, str(tmp_path))
     assert (tmp_path / "ok").exists()

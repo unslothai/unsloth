@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Checks the T4 payloads' pass/fail rules on CPU, so no Kaggle session is needed to test them."""
-
 from __future__ import annotations
 
 import json
@@ -52,7 +50,6 @@ INF = float("inf")
 
 
 def test_a_field_logged_by_only_one_run_is_a_difference():
-    """A field logged by only one run is a difference, not a skip, matching check_reference's shape rule."""
     from determinism import compare_metrics
 
     a = [{"step": 1, "loss": 1.0, "grad_norm": 2.0}]
@@ -71,7 +68,6 @@ def test_a_field_absent_from_both_runs_is_still_not_a_difference():
 
 
 def test_repeated_runs_must_agree_on_their_step_coordinates():
-    """Same values in the same positions, against different step numbers."""
     from determinism import compare_metrics
 
     a = [{"step": 1, "loss": 1.0}, {"step": 2, "loss": 0.5}, {"step": 3, "loss": 0.25}]
@@ -92,8 +88,7 @@ def test_matching_step_coordinates_are_not_reported_as_a_difference():
 
 
 def test_two_runs_that_both_overflowed_on_the_same_step_agree():
-    """fp16 overflow logs infinity and abs(inf-inf) is NaN, which is never 0.0, so identical
-    overflowing traces were reported as nondeterministic."""
+    """fp16 overflow logs inf, and abs(inf-inf) is NaN, which never equals 0.0."""
     from determinism import compare_metrics
 
     a = [{"step": 1, "loss": 10.0, "grad_norm": INF}, {"step": 2, "loss": 9.0, "grad_norm": 4.0}]
@@ -142,7 +137,6 @@ def test_the_canary_can_be_downgraded_to_a_warning():
 
 
 def test_an_infinite_gradient_norm_is_not_an_applied_update():
-    """Infinite grad_norm is a skipped step, not an applied update; a NaN-only check counted it applied."""
     from run_t4_smoke import optimisation_failures
 
     metrics = [{"step": s, "loss": 10.0 - s, "grad_norm": INF} for s in (1, 2, 3)]
@@ -215,7 +209,7 @@ def test_an_all_zero_adapter_is_a_failure():
 
 
 def test_an_adapter_whose_b_matrices_are_all_zero_is_a_failure():
-    """Count nonzero lora_B matrices, not all tensors: lora_A is random and nonzero before any step."""
+    """lora_A is random and nonzero before any step, so count only lora_B."""
     from run_t4_smoke import saved_adapter_failures
 
     failures = saved_adapter_failures(
@@ -225,9 +219,7 @@ def test_an_adapter_whose_b_matrices_are_all_zero_is_a_failure():
 
 
 def test_an_adapter_with_no_b_matrices_at_all_is_unusable_rather_than_fine():
-    """Dropped B matrices, or a peft naming change: either way, no reading."""
     from run_t4_smoke import saved_adapter_failures
-
     failures = saved_adapter_failures(
         _adapter_state(nonzero_tensors = 112, b_tensors = 0, nonzero_b_tensors = 0)
     )
@@ -235,9 +227,7 @@ def test_an_adapter_with_no_b_matrices_at_all_is_unusable_rather_than_fine():
 
 
 def test_an_adapter_nobody_checked_the_names_of_is_not_a_pass():
-    """No derivable expected key names means the save is unchecked, which must fail rather than pass."""
     from run_t4_smoke import saved_adapter_failures
-
     failures = saved_adapter_failures(
         _adapter_state(keys_checked = False, keys_error = "ImportError: no such name")
     )
@@ -259,7 +249,7 @@ def test_lora_tensors_under_names_peft_does_not_use_are_a_failure():
 
 
 def test_a_non_lora_tensor_beside_the_adapter_is_not_a_failure(tmp_path):
-    """Non-LoRA tensors like an embedding copy are not failures; only names PEFT must match are checked."""
+    """Only names PEFT must match are checked; other tensors such as an embedding copy are allowed."""
     save_file, saved_adapter_failures, torch, verify_saved_adapter = _shared_setup_1()
 
     lora = "base_model.model.layers.0.self_attn.q_proj.lora_B.weight"
@@ -276,7 +266,7 @@ def test_a_non_lora_tensor_beside_the_adapter_is_not_a_failure(tmp_path):
 
 
 def test_the_key_oracle_reports_a_failure_rather_than_raising():
-    """It runs inside the payload, so a raise here would lose the whole leg."""
+    """This runs inside the payload, so a raise would lose the whole leg."""
     from run_t4_smoke import peft_adapter_keys
 
     out = peft_adapter_keys(object())
@@ -284,7 +274,6 @@ def test_the_key_oracle_reports_a_failure_rather_than_raising():
 
 
 def test_an_adapter_peft_would_ignore_on_reload_does_not_pass(tmp_path):
-    """An adapter whose tensor names PEFT ignores on reload must fail, though its weights look trained."""
     pytest.importorskip("peft")
     pytest.importorskip("transformers")
     pytest.importorskip("safetensors")
@@ -302,7 +291,6 @@ def test_an_adapter_peft_would_ignore_on_reload_does_not_pass(tmp_path):
     model = get_peft_model(
         _base(), LoraConfig(r = 4, target_modules = ["c_attn"], task_type = "CAUSAL_LM")
     )
-    # lora_B starts at zero and only an applied optimizer step moves it.
     with torch.no_grad():
         for name, param in model.named_parameters():
             if "lora_B" in name:
@@ -348,7 +336,6 @@ def test_a_missing_adapter_config_is_a_failure():
 
 
 def test_the_adapter_check_reads_a_real_file_it_just_wrote(tmp_path):
-    """The check must reject a real file the old count accepted: random lora_A, lora_B never trained."""
     save_file, saved_adapter_failures, torch, verify_saved_adapter = _shared_setup_1()
 
     (tmp_path / "adapter_config.json").write_text(json.dumps({"peft_type": "LORA", "r": 16}))
@@ -386,7 +373,7 @@ def test_the_adapter_check_reads_a_real_file_it_just_wrote(tmp_path):
 
 
 def test_a_syntactically_valid_but_empty_adapter_config_is_not_a_pass(tmp_path):
-    """An empty adapter_config.json is valid JSON but PEFT cannot load it; the check must ask PEFT."""
+    """An empty adapter_config.json is valid JSON that PEFT cannot load."""
     pytest.importorskip("peft")
     save_file, saved_adapter_failures, torch, verify_saved_adapter = _shared_setup_1()
 
@@ -404,7 +391,6 @@ def test_a_syntactically_valid_but_empty_adapter_config_is_not_a_pass(tmp_path):
 
 
 def test_an_adapter_config_for_a_different_adapter_than_the_one_trained_fails(tmp_path):
-    """A loadable config still fails if it does not match the get_peft_model arguments the run used."""
     pytest.importorskip("peft")
     save_file, saved_adapter_failures, torch, verify_saved_adapter = _shared_setup_1()
 
@@ -456,7 +442,6 @@ def _write_reference(
 
 
 def test_a_band_check_against_a_reference_from_another_card_is_refused(tmp_path):
-    """Refuse a band check against a reference from another GPU: a loss trace belongs to its hardware."""
     from run_t4_smoke import check_reference, reference_failures
 
     ref = tmp_path / "ref.json"
@@ -504,7 +489,6 @@ def test_a_band_check_against_a_reference_from_another_card_is_refused(tmp_path)
 
 
 def test_a_reference_that_records_no_hardware_is_unchecked_not_a_mismatch(tmp_path):
-    """A reference that does not name its GPU is unchecked, not a mismatch, and the skip is recorded."""
     check_reference, ref, reference_failures = _shared_setup_2(tmp_path)
     observed = [{"step": s, "loss": 1.0 / s, "grad_norm": 3.0} for s in (1, 2, 3)]
     verdict = check_reference(
@@ -532,7 +516,6 @@ def test_a_reference_that_records_no_hardware_is_unchecked_not_a_mismatch(tmp_pa
     ],
 )
 def test_a_run_that_cannot_name_its_card_is_refused_not_waved_through(tmp_path, environment):
-    """A probe failure must not switch off the GPU check: a run that cannot name its card is refused."""
     from run_t4_smoke import check_reference, reference_failures
 
     ref = tmp_path / "ref.json"
@@ -566,7 +549,6 @@ def test_a_run_that_cannot_name_its_card_is_refused_not_waved_through(tmp_path, 
 
 
 def test_the_committed_reference_names_the_card_the_gate_reads(tmp_path):
-    """A recaptured reference without gpu_name would silently turn the card check into a skip."""
     reference = SMOKE_DIR / "references" / "t4_qwen2.5-0.5b.json"
     environment = json.loads(reference.read_text(encoding = "utf-8"))["environment"]
     assert environment["gpu_name"] == "Tesla T4"
@@ -624,7 +606,6 @@ def test_a_reference_captured_for_another_model_is_refused(tmp_path):
 
 
 def test_the_repeat_count_does_not_invalidate_a_reference(tmp_path):
-    """Each cycle is a fresh process, so how many were run is not the run."""
     check_reference, ref = _shared_setup_3(tmp_path)
     observed = [{"step": s, "loss": 1.0 / s, "grad_norm": 3.0} for s in (1, 2, 3)]
     verdict = check_reference(
@@ -634,7 +615,6 @@ def test_the_repeat_count_does_not_invalidate_a_reference(tmp_path):
 
 
 def test_a_reference_that_predates_a_setting_does_not_refuse_on_it(tmp_path):
-    """An older file simply does not carry the key; that is not a mismatch."""
     from run_t4_smoke import check_reference
 
     ref = tmp_path / "ref.json"
@@ -643,12 +623,10 @@ def test_a_reference_that_predates_a_setting_does_not_refuse_on_it(tmp_path):
     observed = [{"step": s, "loss": 1.0 / s, "grad_norm": 3.0} for s in (1, 2, 3)]
     verdict = check_reference(observed, ref, 0.10, 0.05, max_steps = 3, config = REFERENCE_CONFIG)
     assert verdict["status"] == "ok"
-    # A pin present on one side only is recorded as unchecked.
     assert verdict["config_unchecked"] == ["gradient_checkpointing", "model"]
 
 
 def test_the_reference_check_still_works_without_an_observed_config(tmp_path):
-    """Backwards compatible: the step-count guard is what it always was."""
     check_reference, ref = _shared_setup_3(tmp_path)
     observed = [{"step": s, "loss": 1.0 / s, "grad_norm": 3.0} for s in (1, 2, 3)]
     assert check_reference(observed, ref, 0.10, 0.05, max_steps = 3)["status"] == "ok"
@@ -702,9 +680,7 @@ def test_the_model_revision_travels_with_the_reference(tmp_path):
 
 
 def test_a_repo_id_that_differs_only_in_case_is_the_same_reference(tmp_path):
-    """The Hub treats repo ids case-insensitively, and #8058 changed the loader from reporting
-    the lower-case spelling to the canonical one. The committed reference still carries the
-    old spelling; that is the same checkpoint, and the revision pin is what moves with weights."""
+    """#8058 changed the reported repo id's case; the Hub ignores case, so it is the same checkpoint."""
     check_reference, ref, reference_failures = _shared_setup_2(tmp_path)
     payload = json.loads(ref.read_text())
     payload["model"] = "unsloth/qwen2.5-0.5b-instruct"
@@ -726,7 +702,6 @@ def test_a_repo_id_that_differs_only_in_case_is_the_same_reference(tmp_path):
     assert recased["status"] == "ok", recased
     assert not reference_failures(recased, 0.10)
 
-    # Only case is forgiven; a different revision is still a different experiment.
     other = check_reference(
         observed,
         ref,
@@ -750,8 +725,6 @@ def test_a_repo_id_that_differs_only_in_case_is_the_same_reference(tmp_path):
 
 
 def test_a_local_checkpoint_path_keeps_its_case(tmp_path):
-    """Only Hub repo ids are case-insensitive. A local directory is a path, and on a
-    case-sensitive filesystem another capitalisation can hold other weights."""
     check_reference, ref, reference_failures = _shared_setup_2(tmp_path)
     upper = tmp_path / "models" / "Foo"
     lower = tmp_path / "models" / "foo"
@@ -791,7 +764,6 @@ def test_a_local_checkpoint_path_keeps_its_case(tmp_path):
 
 
 def test_a_reference_with_no_recorded_revision_does_not_refuse(tmp_path):
-    """The committed file predates this; unknown is unknown, not a mismatch."""
     check_reference, ref = _shared_setup_3(tmp_path)
     observed = [{"step": s, "loss": 1.0 / s, "grad_norm": 3.0} for s in (1, 2, 3)]
     verdict = check_reference(observed, ref, 0.10, 0.05, max_steps = 3, resolved_revision = "abc123")
@@ -800,8 +772,6 @@ def test_a_reference_with_no_recorded_revision_does_not_refuse(tmp_path):
 
 
 def test_a_pin_the_run_could_not_read_is_recorded_as_unchecked(tmp_path):
-    """When the reference names a commit but the run cannot read one, the pin must be recorded as
-    unchecked, not silently skipped."""
     check_reference, ref = _shared_setup_3(tmp_path)
     payload = json.loads(ref.read_text())
     payload["resolved_revision"] = "10413c288cb9629acdf60b3e0229f3ba75efe413"
@@ -814,9 +784,7 @@ def test_a_pin_the_run_could_not_read_is_recorded_as_unchecked(tmp_path):
 
 
 def test_what_the_band_did_not_compare_reaches_the_summary():
-    """A skip nobody can see reads as a comparison that passed."""
     import report as report_module
-
     lines = report_module.render(
         {
             "label": "control",
@@ -835,9 +803,7 @@ def test_what_the_band_did_not_compare_reaches_the_summary():
 
 
 def test_the_committed_reference_pins_the_model_it_was_captured_on():
-    """The committed reference must pin DEFAULT_MODEL, since the control leg passes no --model."""
     from run_t4_smoke import DEFAULT_MODEL
-
     reference = json.loads(
         (SMOKE_DIR / "references" / "t4_qwen2.5-0.5b.json").read_text(encoding = "utf-8")
     )
@@ -845,7 +811,6 @@ def test_the_committed_reference_pins_the_model_it_was_captured_on():
 
 
 def _batch_record(**over):
-    """A healthy batched-generation record, with fields overridable per test."""
     base = {
         "prompt_token_lengths": [11, 14, 9, 17, 12, 20, 8, 15],
         "distinct_lengths": 8,
@@ -872,7 +837,6 @@ def _cycle(index: int, losses: list[float]) -> dict:
         ],
         "generated": "__UNSLOTH__!!!",
         "canary_found": True,
-        # A healthy simulated cycle needs this record: batched generation is checked by default.
         "batched_generation": _batch_record(),
         "adapter_files": ["adapter_config.json", "adapter_model.safetensors"],
         "saved_adapter": _adapter_state(),
@@ -907,7 +871,6 @@ def _drive_main(monkeypatch, tmp_path, cycles: dict, argv: list[str]) -> tuple[i
 
 
 def test_every_requested_repeat_is_compared_against_the_baseline(monkeypatch, tmp_path):
-    """--repeat 3 compared cycles 0 and 1 and threw cycle 2 away."""
     cycles = {
         0: _cycle(0, [3.0, 2.0, 1.0]),
         1: _cycle(1, [3.0, 2.0, 1.0]),
@@ -936,9 +899,6 @@ def test_two_agreeing_repeats_still_pass(monkeypatch, tmp_path):
 
 
 def test_the_summary_renderer_still_reads_a_multi_repeat_report(monkeypatch, tmp_path):
-    """report.py renders `identical` / `first_diff_step` / `max_abs_diff`
-    straight off `reproducibility`; a shape change there is a silent
-    "**DIFFERED**" on every healthy run."""
     from report import render
 
     cycles = {0: _cycle(0, [3.0, 2.0, 1.0]), 1: _cycle(1, [3.0, 2.0, 1.0])}
@@ -951,7 +911,6 @@ def test_the_summary_renderer_still_reads_a_multi_repeat_report(monkeypatch, tmp
 
 
 def test_a_failed_cycle_still_reports_its_environment(monkeypatch, tmp_path):
-    """The one case where knowing which library set died matters most."""
     code, report = _drive_main(monkeypatch, tmp_path, {}, ["--repeat", "2", "--max-steps", "3"])
     assert code == 1
     assert report["passed"] is False
@@ -1009,10 +968,7 @@ def test_gptoss_fails_when_the_forced_float32_path_stopped_firing():
 
 
 def test_gptoss_does_not_demand_float32_on_a_card_with_bf16():
-    """The force path exists for cards without bf16; elsewhere it is right
-    that it does not fire, and a red there would be the harness's own bug."""
     from run_gptoss_t4 import failures_for
-
     result = _gptoss_result(
         environment = {"bf16_supported": True, "gpu_name": "NVIDIA A100"},
         precision = {
@@ -1035,7 +991,6 @@ def test_gptoss_fails_when_precision_was_never_recorded():
 
 
 def test_gptoss_measures_compilation_across_training_only():
-    """Loading compiled 32 graphs and training compiled none."""
     from run_gptoss_t4 import failures_for
 
     result = _gptoss_result(
@@ -1047,7 +1002,7 @@ def test_gptoss_measures_compilation_across_training_only():
 
 @pytest.mark.parametrize("value", ["0", "", None, "true"])
 def test_gptoss_requires_the_forcing_to_be_on_rather_than_merely_recorded(value):
-    """UNSLOTH_FORCE_FLOAT32 must be exactly 1; its ordinary-branch value 0 is a truthy string."""
+    """UNSLOTH_FORCE_FLOAT32 must be exactly "1", since "0" is a truthy string."""
     from run_gptoss_t4 import failures_for
 
     result = _gptoss_result(
@@ -1063,7 +1018,6 @@ def test_gptoss_requires_the_forcing_to_be_on_rather_than_merely_recorded(value)
 
 
 def test_gptoss_refuses_a_compile_check_that_has_no_baseline():
-    """A post-training read with no pre-training one to subtract."""
     from run_gptoss_t4 import failures_for
 
     result = _gptoss_result(compile = {"available": True, "unique_graphs": 32})
@@ -1092,7 +1046,6 @@ def test_gptoss_fails_when_no_optimizer_update_was_applied():
 
 
 def _moved(**over) -> dict:
-    """An adapter reading from a run that trained."""
     reading = {
         "ok": True,
         "changed": True,
@@ -1107,9 +1060,7 @@ def _moved(**over) -> dict:
 
 
 def test_gptoss_does_not_infer_a_verdict_from_an_unlogged_grad_norm():
-    """With no logged grad_norm the gpt-oss verdict comes from the adapter weights, not from a guess."""
     from run_gptoss_t4 import failures_for
-
     result = _gptoss_result(
         metrics = [{"step": s, "loss": 3.0 - s} for s in (1, 2, 3)],
         adapter_update = _moved(),
@@ -1118,7 +1069,6 @@ def test_gptoss_does_not_infer_a_verdict_from_an_unlogged_grad_norm():
 
 
 def test_gptoss_fails_when_nothing_at_all_can_say_the_adapter_moved():
-    """With no grad_norm and no adapter reading, gpt-oss fails: other numbers come from the base model."""
     from run_gptoss_t4 import failures_for
 
     result = _gptoss_result(
@@ -1130,7 +1080,6 @@ def test_gptoss_fails_when_nothing_at_all_can_say_the_adapter_moved():
 
 
 def test_gptoss_fails_when_the_adapter_is_the_one_it_started_with():
-    """Healthy grad norms do not count if the adapter weights did not move: the adapter reading decides."""
     from run_gptoss_t4 import failures_for
 
     result = _gptoss_result(
@@ -1183,15 +1132,7 @@ def test_gptoss_fails_when_the_adapter_is_the_one_it_started_with():
     ],
 )
 def test_gptoss_fails_when_the_checkpoint_did_not_stay_on_the_gpu(placement, expected):
-    """The leg's documented result is that 20B fits on one T4. Assert it.
-
-    Every other number in the report survives an offload: the losses are finite,
-    the adapter moves, compilation engages and generation returns text, just
-    slower. So a loader or memory regression that spills to CPU, disk or meta
-    reports green while the thin-memory condition this leg exists to hold has
-    stopped holding. `placement_after_load` recorded that on every run and
-    `failures_for` never read it.
-    """
+    """An offload to CPU, disk or meta still looks healthy, so assert 20B stayed on the one T4."""
     from run_gptoss_t4 import failures_for
 
     result = _gptoss_result(placement_after_load = placement)
@@ -1200,9 +1141,7 @@ def test_gptoss_fails_when_the_checkpoint_did_not_stay_on_the_gpu(placement, exp
 
 
 def test_gptoss_accepts_the_placement_the_probe_measured():
-    """A healthy run keeps every parameter on the one visible CUDA device with no accelerate dispatch."""
     from run_gptoss_t4 import failures_for
-
     result = _gptoss_result(
         placement_after_load = {
             "parameters_by_device": {"cuda:0": 20_900_000_000},
@@ -1214,7 +1153,6 @@ def test_gptoss_accepts_the_placement_the_probe_measured():
 
 
 def test_gptoss_refuses_a_placement_record_it_cannot_read():
-    """A non-boolean offload flag is a failure, not a pass: a check that can switch off never fires."""
     from run_gptoss_t4 import failures_for
 
     result = _gptoss_result(
@@ -1225,7 +1163,6 @@ def test_gptoss_refuses_a_placement_record_it_cannot_read():
 
 
 def test_grpo_fails_when_nothing_at_all_can_say_the_adapter_moved():
-    """GRPO fails when nothing shows the adapter moved: reward and completions need no optimizer step."""
     from run_grpo_t4 import failures_for
 
     result = _grpo_result(
@@ -1245,8 +1182,6 @@ def test_grpo_reads_the_adapter_when_the_trainer_logged_no_norms():
 
 
 class _Tensor:
-    """The two calls adapter_fingerprint makes on a parameter, and no more."""
-
     def __init__(self, value):
         self._value = value
 
@@ -1267,7 +1202,6 @@ class _Tensor:
 
 
 def test_an_empty_norm_list_is_not_the_same_answer_as_a_useless_one():
-    """The distinction the `if norms and not applied` spelling collapsed."""
     from training_evidence import update_verdict
 
     useless = [{"step": 1, "loss": 1.0, "grad_norm": 0.0}]
@@ -1279,7 +1213,6 @@ def test_an_empty_norm_list_is_not_the_same_answer_as_a_useless_one():
 
 
 def test_the_adapter_reading_beats_the_grad_norms_it_is_a_proxy_for():
-    """Healthy norms over weights that did not move is still nothing trained."""
     from training_evidence import update_verdict
 
     healthy = [{"step": s, "loss": 1.0, "grad_norm": 2.0} for s in (1, 2)]
@@ -1290,7 +1223,6 @@ def test_the_adapter_reading_beats_the_grad_norms_it_is_a_proxy_for():
 
 
 def test_a_fingerprint_of_a_model_with_no_lora_parameters_is_not_an_answer():
-    """`ok: False` means the question could not be answered, never "no"."""
     from training_evidence import adapter_fingerprint, adapter_update
 
     class _Bare:
@@ -1306,7 +1238,6 @@ def test_a_fingerprint_of_a_model_with_no_lora_parameters_is_not_an_answer():
 
 
 def test_a_fingerprint_that_raises_is_reported_rather_than_propagated():
-    """A diagnostic that kills the payload it diagnoses is worse than the gap."""
     from training_evidence import adapter_fingerprint
 
     class _Broken:
@@ -1319,7 +1250,6 @@ def test_a_fingerprint_that_raises_is_reported_rather_than_propagated():
 
 
 def test_the_zero_initialised_b_matrices_are_what_make_the_comparison_safe():
-    """Both sums are compared, so an exact float equality can be a red."""
     from training_evidence import adapter_fingerprint, adapter_update
 
     class _Adapter:
@@ -1344,7 +1274,7 @@ def test_the_zero_initialised_b_matrices_are_what_make_the_comparison_safe():
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
 def test_a_non_finite_lora_weight_is_not_read_as_a_successful_update(bad):
-    """NaN and inf LoRA weights must not count as an applied update; != finite reads them as changed."""
+    """NaN != finite reads as changed, so non-finite LoRA weights must not count as an update."""
     from training_evidence import adapter_fingerprint, adapter_update, update_verdict
 
     class _Corrupt:
@@ -1376,7 +1306,6 @@ def test_a_non_finite_lora_weight_is_not_read_as_a_successful_update(bad):
 
 @pytest.mark.parametrize("field", ["abs_sum", "b_abs_sum"])
 def test_a_non_finite_sum_is_refused_by_the_comparison_as_well(field):
-    """Checked where the exact `!=` happens, not only where it was summed."""
     from training_evidence import adapter_update, update_verdict
 
     before = {"ok": True, "tensors": 4, "abs_sum": 1.0, "b_abs_sum": 0.0}
@@ -1388,7 +1317,6 @@ def test_a_non_finite_sum_is_refused_by_the_comparison_as_well(field):
 
 
 def test_a_non_finite_adapter_turns_both_legs_red():
-    """The verdict has to reach a failure string, or it is not a check."""
     from run_gptoss_t4 import failures_for as gptoss_failures
     from run_grpo_t4 import failures_for as grpo_failures
 
@@ -1404,7 +1332,7 @@ def test_a_non_finite_adapter_turns_both_legs_red():
 
 
 def test_a_verdict_neither_leg_has_been_taught_about_is_still_a_failure():
-    """A verdict the legs have not been taught fails: they test for applied, not unverifiable."""
+    """The legs must test for "applied", so that an unknown verdict fails."""
     import run_gptoss_t4
     import run_grpo_t4
 
@@ -1494,7 +1422,6 @@ def test_grpo_fails_when_the_final_generation_skipped_the_trained_adapter():
 
 
 def test_grpo_records_the_engine_it_built_before_a_later_failure(monkeypatch, tmp_path):
-    """Construction succeeded and training raised: the report must say so."""
     import run_grpo_t4
 
     def exploding_train(args, report = None):
@@ -1529,7 +1456,6 @@ def test_grpo_still_reports_an_engine_that_never_built(monkeypatch, tmp_path):
 
 
 def test_the_recapture_recipe_selects_the_control_report_by_label():
-    """`reports[0]` is whichever kernel slug sorted first, not the control."""
     readme = (SMOKE_DIR / "references" / "README.md").read_text(encoding = "utf-8")
     assert 'reports"][0]' not in readme.replace(" ", "")
     assert '"control"' in readme
@@ -1544,7 +1470,6 @@ def _recapture_recipe() -> str:
 
 
 def test_the_recapture_recipe_records_the_kernel_it_came_from(tmp_path, monkeypatch):
-    """The recapture recipe records source_kernel, the one field tying a band to its hardware run."""
     evidence = tmp_path / "kaggle_evidence"
     kernels = [
         ("danielhanchen/unsloth-t4-ci-9f0e1a2b", ("control", "canary")),
@@ -1595,7 +1520,6 @@ def test_the_committed_reference_names_a_kernel_and_not_a_leg():
 
 
 def test_reports_are_not_ordered_control_first(tmp_path):
-    """The fact behind the item above, driven through the real extractor."""
     from launch import extract_reports
 
     def notebook(label: str) -> str:
@@ -1630,7 +1554,6 @@ def test_reports_are_not_ordered_control_first(tmp_path):
     ],
 )
 def test_gptoss_fails_when_the_cards_bf16_support_is_unreadable(environment):
-    """Anything other than a literal True or False for bf16 support is unverifiable, so gpt-oss fails."""
     from run_gptoss_t4 import failures_for
 
     result = _gptoss_result(environment = environment)
@@ -1639,10 +1562,7 @@ def test_gptoss_fails_when_the_cards_bf16_support_is_unreadable(environment):
 
 
 def test_gptoss_still_reads_a_bf16_card_and_a_t4_the_way_it_did():
-    """The two literal readings keep their meanings, so the widening above
-    cannot be satisfied by turning every card into a failure."""
     from run_gptoss_t4 import failures_for
-
     assert failures_for(_gptoss_result(), _gptoss_args()) == []
     assert (
         failures_for(
@@ -1657,7 +1577,6 @@ def test_gptoss_still_reads_a_bf16_card_and_a_t4_the_way_it_did():
 
 
 def test_batched_generation_runs_end_to_end_against_a_stub_model():
-    """Runs the real batched_generation on a stub; dict-fed tests never ran it, so a missing import hid."""
     import torch
 
     from run_t4_smoke import batched_generation, batched_generation_failures
@@ -1708,7 +1627,6 @@ def test_batched_generation_runs_end_to_end_against_a_stub_model():
             max_new_tokens = 8,
             **_kw,
         ):
-            # The continuation depends only on the row's unpadded content.
             outs = []
             for row in input_ids:
                 real = [int(v) for v in row if int(v) != 0]
@@ -1716,7 +1634,6 @@ def test_batched_generation_runs_end_to_end_against_a_stub_model():
                 outs.append([int(v) for v in row] + tail)
             return torch.tensor(outs)
 
-    # Eight prompts of lengths 1..8, matching the largest batch size, so every batch pads.
     prompts = ["abcdefgh"[:n] * 1 for n in range(1, 9)]
     record = batched_generation(_Model(), _Tok(), prompts, max_new_tokens = 4)
 
@@ -1820,7 +1737,6 @@ def test_an_empty_row_inside_a_batch_is_a_failure_even_when_the_singles_are_fine
 
 
 def test_batched_generation_records_a_row_that_is_empty_only_inside_the_batch():
-    """Row 2 is empty only inside a batch of 8; the record must list it under empty_batched_outputs."""
     import torch
 
     from run_t4_smoke import batched_generation, batched_generation_failures
@@ -1904,12 +1820,11 @@ def test_a_missing_batched_record_is_a_failure_not_a_pass():
 
 
 def _completions(*lengths):
-    """GRPO hands reward functions a list of message lists."""
     return [[{"role": "assistant", "content": "x" * n}] for n in lengths]
 
 
 def test_the_length_reward_still_discriminates_at_the_lengths_the_model_emits():
-    """reward_length saturated at 200 chars, under the 2534-3396 char completions seen; assert at those."""
+    """reward_length once saturated at 200 chars, far below real completion lengths."""
     sys.path.insert(0, str(SMOKE_DIR))
     from run_grpo_t4 import reward_length
 
@@ -1922,8 +1837,6 @@ def test_the_length_reward_still_discriminates_at_the_lengths_the_model_emits():
 
 
 def test_the_length_reward_is_strictly_increasing_and_never_saturates():
-    """Strict monotonicity must hold for lengths nobody has seen; a cap is a length where it stops
-    being true, which is how the previous version passed review."""
     from run_grpo_t4 import reward_length
 
     lengths = [0, 1, 50, 200, 1000, 3000, 10000, 100000]
@@ -1933,17 +1846,12 @@ def test_the_length_reward_is_strictly_increasing_and_never_saturates():
 
 
 def test_two_identical_completions_still_tie_because_that_is_real():
-    """Identical completions should tie, since that is degenerate generation the leg should fail on;
-    the bug was ties between different completions."""
     from run_grpo_t4 import reward_length
-
     scores = reward_length(_completions(2534, 2534))
     assert scores[0] == scores[1]
 
 
 def _gguf_record(**over):
-    """A healthy export, shaped like the one measured on
-    unsloth-probe-gguf-q8-peft-920e3e: the GGUF in the SIBLING directory."""
     record = {
         "save_dir": "/tmp/q8p",
         "requested_quantization": "q8_0",
@@ -1968,7 +1876,7 @@ def test_a_healthy_gguf_export_reports_no_failures():
 
 
 def test_an_export_that_reported_ok_but_wrote_no_gguf_is_a_failure():
-    """save_pretrained_gguf writes the GGUF to a sibling dir, so globbing the passed dir finds nothing."""
+    """save_pretrained_gguf writes the GGUF to a sibling _gguf dir, not the passed dir."""
     from gguf_export import export_failures
 
     failures = export_failures(_gguf_record(ggufs = []), accept_quantizations = ("q8_0",))
@@ -1977,8 +1885,6 @@ def test_an_export_that_reported_ok_but_wrote_no_gguf_is_a_failure():
 
 
 def test_a_gguf_search_finds_the_file_in_the_sibling_directory(tmp_path):
-    """Executed against a real directory pair rather than a hand-written dict,
-    because the whole point is WHERE the file is."""
     from gguf_export import find_ggufs
 
     save = tmp_path / "out"
@@ -2013,9 +1919,7 @@ def test_a_gguf_that_is_only_a_header_is_not_an_export():
 
 
 def test_a_model_allowed_to_override_the_quantization_still_passes():
-    """gpt-oss answers q8_0 with "GPT-OSS does not support GGUF quantization
-    (requested: q8_0). Overriding to MXFP4 format." That is documented
-    behaviour, so a leg that accepts MXFP4 must not fail on it."""
+    """gpt-oss overrides q8_0 to MXFP4 by design, so a leg accepting MXFP4 must pass."""
     from gguf_export import export_failures
 
     record = _gguf_record(
@@ -2059,11 +1963,7 @@ def test_one_successful_runner_is_enough():
 
 
 def test_a_bundle_with_no_runners_at_all_is_reported_as_that():
-    """Distinct from "the file does not run": a missing binary is a bundle
-    problem and blaming the model file for it would send the reader to the
-    wrong place."""
     from gguf_export import run_failures
-
     failures = run_failures(
         {
             "gguf": "/tmp/x.gguf",
@@ -2095,8 +1995,6 @@ def test_the_llama_cpp_facts_read_a_tuple_not_a_directory(tmp_path):
 
 
 def test_a_source_build_is_visible_even_though_it_succeeds():
-    """The failure to catch is not "kernel missing" but "kernel built from
-    source": silent, correct, and many minutes on 4 vCPUs."""
     from gguf_export import llama_cpp_facts
 
     facts = llama_cpp_facts("-- Configuring done\ncmake --build . -j 4\n", ())
@@ -2106,23 +2004,22 @@ def test_a_source_build_is_visible_even_though_it_succeeds():
 
 # Options only the parent acts on; each entry needs a stated reason.
 PARENT_ONLY_DESTS = {
-    "outdir",  # the parent gives each cycle its own subdirectory
-    "cycle",  # set by the parent per child, never forwarded verbatim
-    "repeat",  # how many children to launch
-    "reference",  # band check runs in the parent, over collected cycles
-    "rel_tol",  # ... and its tolerances
+    "outdir",  # each cycle gets its own subdirectory
+    "cycle",  # set by the parent per child
+    "repeat",
+    "reference",  # band check runs in the parent
+    "rel_tol",
     "abs_floor",
-    "require_canary",  # evaluated by the parent's failure collector
+    "require_canary",  # evaluated by the parent
     "check_batched_generation",
-    "export_gguf",  # forwarded as a bare flag, asserted separately below
-    # The pin check runs in the parent over the cycles' reports.
+    "export_gguf",  # forwarded as a bare flag
     "pins",
     # Spawned and judged by the parent after the cycles.
     "compare_naive_trl",
     "control_oom_is_ok",
-    # Collected in the child, but the flag goes via the bare-flag block; see test_kernel_provenance.py.
+    # Collected in the child, but the flag is forwarded as a bare flag.
     "kernel_provenance",
-    # Spawned by the parent in its own process: two 4bit models on a 14.56GB T4 would OOM.
+    # Run in its own process: two 4bit models on a 14.56GB T4 would OOM.
     "vision_run",
 }
 
@@ -2132,7 +2029,6 @@ def _smoke_source() -> str:
 
 
 def _child_command_block() -> str:
-    """The argv the parent builds for each cycle."""
     source = _smoke_source()
     start = source.index("cmd = [\n            sys.executable,")
     end = source.index("proc = subprocess.run(cmd)", start)
@@ -2140,14 +2036,12 @@ def _child_command_block() -> str:
 
 
 def test_every_option_the_child_needs_actually_reaches_the_child():
-    """A flag the parser accepts but the parent's child argv list omits is silently ignored by the child."""
     import argparse
     import importlib
 
     sys.path.insert(0, str(SMOKE_DIR))
     module = importlib.import_module("run_t4_smoke")
 
-    # Build the parser as main() does, using a sentinel that makes it return.
     parser = argparse.ArgumentParser()
     source = _smoke_source()
     dests = set(re.findall(r'dest\s*=\s*"([a-z_0-9]+)"', source))
@@ -2170,8 +2064,6 @@ def test_every_option_the_child_needs_actually_reaches_the_child():
 
 
 def test_the_export_flag_is_forwarded_as_a_bare_flag():
-    """store_true options cannot ride the (flag, value) loop, since --export-gguf True is not valid,
-    so they need their own append line."""
     block = _child_command_block()
     assert 'cmd.append("--export-gguf")' in block
     assert "if args.export_gguf:" in block
@@ -2184,7 +2076,7 @@ def test_the_export_settings_ride_the_value_loop():
 
 
 def test_a_second_cycle_cannot_report_an_already_installed_llama_cpp_as_a_source_build():
-    """Prebuilt banner prints only on install; a cycle that did not install reports None, not false."""
+    """The prebuilt banner prints only on install, so a silent cycle reports None, not False."""
     from gguf_export import llama_cpp_facts
 
     quiet = llama_cpp_facts("", ())
@@ -2203,7 +2095,7 @@ def test_a_second_cycle_cannot_report_an_already_installed_llama_cpp_as_a_source
 
 
 def test_the_text_leg_gguf_export_does_not_land_in_the_artifact_directory():
-    """GGUF export must use a tempdir: the artifact dir ships back, and a big merge fills the disk."""
+    """The artifact dir ships back and a big merge fills the disk, so GGUF export uses a tempdir."""
     src = _smoke_source()
     call = src[src.index("gguf_export_record = export_gguf(") :]
     call = call[: call.index(")")]

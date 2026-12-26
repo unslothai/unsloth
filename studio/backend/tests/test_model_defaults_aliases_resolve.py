@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Each id a defaults file names must resolve to its YAML, or it silently falls back to default.yaml."""
-
 import re
 from pathlib import Path
 
@@ -18,12 +16,10 @@ _DEFAULT_CONFIG = yaml.safe_load((_DEFAULTS_DIR / "default.yaml").read_text(enco
 
 
 def _configs():
-    """Every tuned defaults file, by filename."""
     return sorted(p.name for p in _DEFAULTS_DIR.rglob("*.yaml") if p.name != "default.yaml")
 
 
 def _claimed_aliases():
-    """(config filename, alias) for every name a defaults file claims to cover."""
     for path in sorted(_DEFAULTS_DIR.rglob("*.yaml")):
         if path.name == "default.yaml":
             continue
@@ -33,7 +29,6 @@ def _claimed_aliases():
             continue
         for alias in match.group(1).split(","):
             alias = alias.strip().strip('"').strip()
-            # Skip prose such as "and its GGUF variants".
             if alias and " " not in alias:
                 yield path.name, alias
 
@@ -47,12 +42,10 @@ def _primary_name(config_name):
 
 
 def _on_disk(model_id):
-    """Local scan rows carry a filesystem path, not a repo id, which is what the defaults lookup gets."""
     return f"/home/u/.lmstudio/models/{model_id}"
 
 
 def _load_tuned(model_id, config_name):
-    """Load `model_id`'s defaults, failing if it fell through to default.yaml."""
     config = load_model_defaults(model_id)
     assert config and config != _DEFAULT_CONFIG, (
         f"{model_id} got default.yaml, not {config_name}: it reaches its config through "
@@ -62,14 +55,12 @@ def _load_tuned(model_id, config_name):
 
 
 def test_the_fixtures_are_not_empty():
-    """A rename or a header reformat should fail loudly, not quietly pass."""
     assert len(_CONFIGS) > 20, f"only found {len(_CONFIGS)} defaults files"
     assert len(_CLAIMED) > 20, f"only found {len(_CLAIMED)} claimed aliases"
 
 
 @pytest.mark.parametrize("config_name", _CONFIGS, ids = lambda v: v)
 def test_config_loads_under_its_own_name(config_name):
-    """Bare id and local directory both have to reach the file named after them."""
     primary = _primary_name(config_name)
     own = _load_tuned(primary, config_name)
     assert _load_tuned(_on_disk(primary), config_name) == own
@@ -77,7 +68,6 @@ def test_config_loads_under_its_own_name(config_name):
 
 @pytest.mark.parametrize("config_name, alias", _CLAIMED, ids = lambda v: v)
 def test_claimed_alias_loads_its_own_defaults(config_name, alias):
-    """Same for every name the header claims, in both forms."""
     own = _load_tuned(_primary_name(config_name), config_name)
     assert _load_tuned(alias, config_name) == own
     assert _load_tuned(_on_disk(alias), config_name) == own
@@ -120,7 +110,7 @@ _QWEN35_SIZES = ["0.8B", "2B", "4B", "9B", "27B", "35B-A3B"]
     ],
 )
 def test_qwen35_ids_use_all_linear_defaults(model_id):
-    # default.yaml's q/k/v/o list leaves the GatedDeltaNet layers and the vision tower without LoRA.
+    # default.yaml's q/k/v/o list misses GatedDeltaNet layers and the vision tower.
     config = _load_tuned(model_id, "unsloth_Qwen3.5.yaml")
     assert config["lora"]["target_modules"] == ["all-linear"]
 

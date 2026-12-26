@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Latent-query MQA sinks (DeepSeek-V4.1) are sharded by tp_native, so the registry must not refuse tp. CPU, meta."""
-
 import types
 
 import pytest

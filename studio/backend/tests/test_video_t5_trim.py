@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wan's trimmed umT5 encode returns what diffusers' padded encode returns, and only where it is allowed to run."""
-
 from __future__ import annotations
 
 import types
@@ -21,7 +19,7 @@ MAX_LEN = 64
 
 
 class _Tokenizer:
-    """Right-padded ids from the word count, the shape contract of the real tokenizer call."""
+    """Right-padded ids, matching the shape contract of the real tokenizer call."""
 
     def __call__(
         self,
@@ -55,7 +53,7 @@ def _encoder():
 
 
 class _Pipe:
-    """Borrows diffusers' own Wan prompt encode so the test follows the pinned diffusers, not a copy of it."""
+    """Borrows diffusers' Wan prompt encode so the test follows the pinned diffusers."""
 
     _get_t5_prompt_embeds = WanPipeline._get_t5_prompt_embeds
 

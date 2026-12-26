@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { type ViteDevServer, createServer } from "vite";
+import type { ViteDevServer } from "vite";
 
 import {
   checkFailureDetail,
@@ -12,6 +12,7 @@ import {
   suggestedModelIds,
 } from "../src/features/chat/connection-status.ts";
 import { readSrc } from "./helpers/kit.ts";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 const NOW = 1_800_000_000_000;
 const keyed = { hasApiKey: true, models: ["m"] };
@@ -176,10 +177,7 @@ let buildConnectionGallery: (registry: unknown[], query?: string) => Group[];
 let formatContextWindow: (tokens: number) => string;
 
 before(async () => {
-  vite = await createServer({
-    appType: "custom",
-    server: { middlewareMode: true },
-  });
+  vite = await createSsrServer();
   const gallery = await vite.ssrLoadModule(
     "/src/features/chat/connection-gallery.tsx",
   );
@@ -215,7 +213,7 @@ test("the gallery leads with popular providers and always offers the self-hosted
   );
   assert.deepEqual(
     groups[0].items.map((item) => item.providerType),
-    ["openai_codex", "openai", "anthropic", "deepseek", "custom"],
+    ["openai_codex", "openai", "anthropic", "deepseek", "unsloth_studio", "custom"],
   );
   assert.deepEqual(
     groups[1].items.map((item) => item.providerType),
@@ -229,6 +227,26 @@ test("the gallery leads with popular providers and always offers the self-hosted
   assert.deepEqual(
     groups[3].items.map((item) => item.name),
     ["Azure OpenAI", "Google Vertex AI", "TypeSafe"],
+  );
+});
+
+test("Remote Unsloth leads the picker just before Custom, in one group only", () => {
+  const groups = buildConnectionGallery(REGISTRY);
+  assert.deepEqual(
+    groups[0].items.slice(-2).map((item) => [item.providerType, item.name]),
+    [
+      ["unsloth_studio", "Remote Unsloth"],
+      ["custom", "Custom"],
+    ],
+  );
+  const listed = groups.flatMap((group) =>
+    group.items.map((item) => item.providerType),
+  );
+  assert.equal(listed.filter((type) => type === "unsloth_studio").length, 1);
+  assert.equal(listed.filter((type) => type === "custom").length, 1);
+  assert.deepEqual(
+    buildConnectionGallery(REGISTRY, "remote unsloth").map((group) => group.id),
+    ["popular"],
   );
 });
 
@@ -338,6 +356,16 @@ test("a key the listing cannot vouch for is tested first", () => {
   assert.match(
     dialog,
     /if \(!silent && typedKey && KEY_CHECKED_SEPARATELY\.has\(backendProviderType\)\) \{\s*const keyTest = await testProviderConnection\(/,
+  );
+});
+
+test("a Remote Unsloth connection keeps its own backend type", async () => {
+  const providers = await vite.ssrLoadModule(
+    "/src/features/chat/external-providers.ts",
+  );
+  assert.equal(
+    providers.toExternalBackendProviderType("unsloth_studio"),
+    "unsloth_studio",
   );
 });
 

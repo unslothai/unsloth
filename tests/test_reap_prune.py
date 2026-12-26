@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""REAP expert pruning (unsloth/models/reap.py) against a brute-force oracle, on CPU tiny MoEs."""
-
 import copy
 import importlib.util
 import json
@@ -27,7 +25,7 @@ _spec.loader.exec_module(reap)
 
 @pytest.fixture(autouse = True)
 def _one_thread():
-    # Tiny CPU ops thrash on a loaded many-core host; one thread is faster and deterministic.
+    # One thread: tiny CPU ops thrash on a loaded many-core host.
     threads = torch.get_num_threads()
     torch.set_num_threads(1)
     yield
@@ -36,8 +34,7 @@ def _one_thread():
 
 @pytest.fixture(autouse = True)
 def _float64_moe_backend(monkeypatch):
-    # These models are float64; Unsloth's grouped_mm MoE backend (picked when a GPU is visible) has no
-    # float64 kernel, so pin the looped backend. The backend choice is lru_cached per module copy.
+    # Pin the looped MoE backend: grouped_mm has no float64 kernel; the choice is lru_cached per module.
     monkeypatch.setenv("UNSLOTH_MOE_BACKEND", "native_torch")
     caches = [
         getattr(vars(module).get("select_moe_backend"), "cache_clear", None)
@@ -130,8 +127,7 @@ def _samples(n = 7, seed = 1):
 
 
 def _oracle(model, samples, n_drop):
-    """Sequential REAP written from the paper: per sample (no padding), per (token, slot) eager
-    expert matmuls in float64, each layer pruned before the next one is scored."""
+    """Brute-force REAP from the paper: unpadded samples, each layer pruned before the next is scored."""
     model = copy.deepcopy(model)
     kept, scores = {}, {}
     for index, layer in enumerate(model.model.layers):
@@ -186,7 +182,6 @@ def test_matches_sequential_oracle_with_padded_batches():
     # A small token budget forces several right-padded batches.
     reap.reap_prune(model, None, sparsity = 0.25, dataset = samples, max_batch_tokens = 40, device = "cpu")
     hook.remove()
-    # No autograd graph may keep calibration activations alive, and weights stay trainable.
     assert grad_modes and not any(grad_modes)
     assert model.model.layers[1].mlp.experts.gate_up_proj.requires_grad
     assert model._unsloth_reap_report == kept
@@ -280,7 +275,6 @@ def test_rejects_bad_requests():
         model.config.distributed_config = layout
         with pytest.raises(RuntimeError, match = match):
             reap.reap_prune(model, None, sparsity = 0.25, dataset = samples, device = "cpu")
-    # Size 1 is not model parallel.
     model.config.distributed_config = {"tp_size": 1, "pp_size": 1}
     assert reap._model_parallel_layout(model) is None
     del model.config.distributed_config
@@ -306,7 +300,7 @@ def test_rejects_bad_requests():
         reap.reap_prune(lora, None, sparsity = 0.25, dataset = samples, device = "cpu")
     with pytest.raises(RuntimeError, match = "get_peft_model"):
         reap.reap_prune(lora.base_model.model, None, sparsity = 0.25, dataset = samples, device = "cpu")
-    # Adapters that are not tuner layers (adaption prompt wraps attention in its own module).
+    # Adaption prompt's adapters are not tuner layers.
     wrapper = type(
         "AdaptedAttention", (torch.nn.Module,), {"__module__": "peft.tuners.adaption_prompt.layer"}
     )
@@ -321,7 +315,6 @@ def test_rejects_bad_requests():
     with pytest.raises(RuntimeError, match = "get_peft_model"):
         reap.reap_prune(model, None, sparsity = 0.25, dataset = samples, device = "cpu")
     del model.model.layers[0].adapted
-    # Nothing was touched by the refused calls.
     assert model.model.layers[1].mlp.experts.gate_up_proj.shape[0] == 16
 
 
@@ -357,7 +350,7 @@ def test_save_directory_becomes_the_merge_base(tmp_path):
         device = "cpu",
         save_directory = str(tmp_path / "pruned"),
     )
-    # Later merged / GGUF saves of a LoRA on top read the base checkpoint from config._name_or_path.
+    # Later merged / GGUF saves of a LoRA read the base checkpoint from config._name_or_path.
     assert model.config._name_or_path == str((tmp_path / "pruned").resolve())
     assert model._unsloth_reap_saved == model.config._name_or_path == model.name_or_path
     saved = json.loads((tmp_path / "pruned" / "config.json").read_text(encoding = "utf-8"))
@@ -384,7 +377,7 @@ def test_gguf_reuses_the_pruned_copy_of_a_merged_model(tmp_path):
 @pytest.mark.parametrize(
     "build",
     [
-        # Router weight in a child module (`gate.wg`); top_k per layer, as in Hunyuan-A13B.
+        # Router weight is in a child module (`gate.wg`), with a per-layer top_k.
         lambda T, base: T.HunYuanMoEV1Config(
             **{**base, "num_experts_per_tok": [2] * base["num_hidden_layers"]}, num_experts = 8
         ),
@@ -472,8 +465,7 @@ def test_pretokenized_padding_is_dropped_via_attention_mask():
 
 
 def test_latent_moe_scores_expert_outputs_in_hidden_space():
-    # Nemotron-H with moe_latent_size: experts run in a latent space and fc2_latent_proj maps
-    # their summed output back, so ||f_j|| is taken after that projection.
+    # Nemotron-H latent experts: ||f_j|| is taken after fc2_latent_proj maps back to hidden space.
     NemotronHConfig = getattr(transformers, "NemotronHConfig", None)
     if NemotronHConfig is None:
         pytest.skip("this transformers has no Nemotron-H")
@@ -505,12 +497,13 @@ def test_latent_moe_scores_expert_outputs_in_hidden_space():
     ).eval()
     samples = _samples()
     block = model.model.layers[0].mixer
-    # The experts call's own inputs (latent states, routing): the router's return tuple varies by version.
+    # Record the experts' own inputs: the router's return tuple varies by version.
     calls = []
     hook = block.experts.register_forward_pre_hook(lambda module, args: calls.append(args[:3]))
     with torch.no_grad():
         for x in samples:
-            model(torch.tensor([x]))
+            # No cache: transformers 5.27.1 Nemotron-H cannot build one when layer 0 is a MoE block.
+            model(torch.tensor([x]), use_cache = False)
     hook.remove()
     total = torch.zeros(8, dtype = torch.float64)
     count = torch.zeros(8, dtype = torch.float64)
@@ -540,14 +533,14 @@ def test_refuses_layers_with_several_moe_blocks_and_keeps_training_modes():
     model = _qwen3_moe()
     samples = _samples()
     layer = model.model.layers[1]
-    layer.vision_mlp = copy.deepcopy(layer.mlp)  # e.g. Ernie 4.5 VL's text_moe + vision_moe
+    layer.vision_mlp = copy.deepcopy(layer.mlp)
     with pytest.raises(ValueError, match = "one MoE block per decoder layer"):
         reap.reap_prune(model, None, sparsity = 0.25, dataset = samples, device = "cpu")
     assert layer.mlp.experts.gate_up_proj.shape[0] == 16
     del layer.vision_mlp
 
     model.train()
-    model.model.layers[0].eval()  # e.g. a frozen tower kept in eval mode
+    model.model.layers[0].eval()
     reap.reap_prune(model, None, sparsity = 0.25, dataset = samples, device = "cpu")
     assert model.training and model.model.layers[1].training
     assert not model.model.layers[0].training
@@ -584,8 +577,7 @@ def _saliency_rank(rank, init_file, shards, out):
 
 
 def test_saliency_is_summed_across_ranks(tmp_path):
-    # Two gloo ranks with different calibration shards (rank 1 routed nothing) must both end with
-    # the one-process sums, so every rank of a DDP job prunes the same experts.
+    # A rank that routed nothing must still end with the one-process sums.
     import multiprocessing
 
     ids = torch.tensor([0, 1, 1, 3])
@@ -608,7 +600,6 @@ def test_saliency_is_summed_across_ranks(tmp_path):
         assert p.exitcode == 0
     for _, total, count in results:
         assert total == one.total.tolist() and count == one.count.tolist()
-    # Single process (no process group): unchanged.
     before = one.total.clone()
     one.all_reduce()
     assert torch.equal(one.total, before)
@@ -635,7 +626,7 @@ def test_saliency_reduces_on_the_accelerator_for_xccl_and_hccl(monkeypatch):
 
 
 def test_dataset_dict_uses_a_split_not_its_names():
-    # load_dataset(...) without split= returns a DatasetDict; its iteration yields split names.
+    # Iterating a DatasetDict yields split names.
     datasets = pytest.importorskip("datasets")
     samples = _samples(n = 6, seed = 9)
     split = datasets.Dataset.from_list([{"input_ids": ids} for ids in samples])
@@ -707,7 +698,6 @@ def _prune_rank(
 
             reap._prune_block = fail_slice
         if bad_shard == "post" and rank == 1:
-            # Rank 1 fails in the post-prune pass (an OOM on a larger shard, say).
             original_prune = reap._prune_block
 
             def prune_then_fail(block, *args, **kwargs):
@@ -719,7 +709,6 @@ def _prune_rank(
                 block.register_forward_hook(boom)
 
             reap._prune_block = prune_then_fail
-        # Each rank calibrates on its own shard, as a DDP job would.
         try:
             reap.reap_prune(
                 model,
@@ -761,7 +750,6 @@ def test_ddp_ranks_keep_the_same_experts_and_one_writes(tmp_path):
     (_, report0, path0), (_, report1, path1) = results
     assert report0 == report1 and path0 == path1 == save_dir
     assert (tmp_path / "saved_by_0").exists() and not (tmp_path / "saved_by_1").exists()
-    # The one shared-data answer: both shards together, in one process.
     one = _qwen3_moe(seed = 0)
     reap.reap_prune(
         one,
@@ -774,7 +762,6 @@ def test_ddp_ranks_keep_the_same_experts_and_one_writes(tmp_path):
 
 
 def test_a_failed_rank_zero_save_stops_every_rank(tmp_path):
-    # Rank 0's write fails (disk full): every rank must raise, none may wait forever.
     import multiprocessing
 
     ctx = multiprocessing.get_context("spawn")
@@ -823,7 +810,7 @@ def test_a_failed_rank_zero_report_write_stops_every_rank(tmp_path):
 
 
 def test_one_bad_calibration_shard_stops_every_rank(tmp_path):
-    # Rank 1's shard is empty: it must not leave rank 0 waiting in the first per-layer collective.
+    # An empty shard must not leave rank 0 waiting in the first per-layer collective.
     import multiprocessing
 
     ctx = multiprocessing.get_context("spawn")
@@ -845,14 +832,14 @@ def test_group_metadata_must_be_complete():
     model.config.n_group = 2
     with pytest.raises(ValueError, match = "no topk_group"):
         reap.reap_prune(model, None, sparsity = 0.25, dataset = _samples(), device = "cpu")
-    # n_group 1 (or a lone topk_group) routes ungrouped and prunes globally.
+    # n_group 1 routes ungrouped and prunes globally.
     model.config.n_group = 1
     reap.reap_prune(model, None, sparsity = 0.25, dataset = _samples(), device = "cpu")
     assert model._unsloth_reap_report
 
 
 def test_one_rank_failing_at_capture_stops_every_rank(tmp_path):
-    # Rank 1's shard has an out-of-range token id: its embedding lookup fails while capturing.
+    # The out-of-range token id makes rank 1's embedding lookup fail while capturing.
     import multiprocessing
 
     ctx = multiprocessing.get_context("spawn")
@@ -883,7 +870,6 @@ def test_metadata_free_streaming_token_rows_need_no_tokenizer():
     reap.reap_prune(a, None, sparsity = 0.25, dataset = samples, device = "cpu")
     reap.reap_prune(b, None, sparsity = 0.25, dataset = stream, device = "cpu")
     assert a._unsloth_reap_report == b._unsloth_reap_report
-    # Text rows still need one, now reported when the first text row is read.
     with pytest.raises(ValueError, match = "needs a tokenizer"):
         reap.reap_prune(
             copy.deepcopy(model), None, sparsity = 0.25, dataset = [{"text": "hi"}], device = "cpu"
@@ -905,7 +891,6 @@ def test_failure_after_pruning_a_layer_marks_the_model_unsaved(monkeypatch):
     monkeypatch.setattr(reap, "_prune_block", flaky)
     with pytest.raises(RuntimeError, match = "out of memory"):
         reap.reap_prune(model, None, sparsity = 0.25, dataset = _samples(), device = "cpu")
-    # The completed layer keeps its experts; the one cut short is recorded too, both unsaved.
     done, cut = list(model._unsloth_reap_report.values())
     assert done and cut == [] and model._unsloth_reap_saved is None
 
@@ -972,7 +957,6 @@ def test_several_moe_decoder_stacks_are_refused():
     before = experts.gate_up_proj.shape
     with pytest.raises(ValueError, match = "several decoder stacks"):
         reap.reap_prune(model, None, sparsity = 0.25, dataset = _samples(), device = "cpu")
-    # Refused before anything changed.
     assert experts.gate_up_proj.shape == before
     assert model.config.num_experts == before[0]
 
@@ -997,9 +981,7 @@ def test_one_rank_failing_to_stream_a_layer_in_stops_every_rank(tmp_path):
 
 
 def test_shared_layer_state_follows_each_layer_without_offloading(monkeypatch):
-    # Gemma 4 passes one mutable `shared_kv_states` mapping to every layer. Under a device_map the
-    # layers sit on different GPUs, so it must be moved to each layer's device even when the
-    # activations stay put (no offload store).
+    # Gemma 4's mutable `shared_kv_states` must follow each layer's device, even without offloading.
     from collections import UserDict
 
     model = _qwen3_moe(seed = 0)
@@ -1032,8 +1014,7 @@ def test_shared_layer_state_follows_each_layer_without_offloading(monkeypatch):
 
 
 def test_mistral_common_backend_is_not_unwrapped():
-    # MistralCommonBackend is an HF tokenizer whose `.tokenizer` is the raw mistral_common one,
-    # which has neither __call__ nor apply_chat_template. Only processors are unwrapped.
+    # MistralCommonBackend's raw `.tokenizer` is not callable; only processors are unwrapped.
     from transformers import ProcessorMixin
 
     class Raw:
@@ -1098,8 +1079,6 @@ def test_provenance_names_a_local_source_without_its_path(tmp_path):
 
 
 class _SyncsOnTrain(torch.nn.Module):
-    """A train() override that keeps its own copy of the mode, as Int4PackedLinear does."""
-
     def __init__(self):
         super().__init__()
         self.synced = self.training
@@ -1115,4 +1094,4 @@ def test_restores_mode_through_train_overrides():
     model.train()
     reap.reap_prune(model, None, sparsity = 0.25, dataset = _samples(), device = "cpu")
     assert model.training and model.probe.training
-    assert model.probe.synced is True  # reap_prune's model.eval() ran it with False
+    assert model.probe.synced is True

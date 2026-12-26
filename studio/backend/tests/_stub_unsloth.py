@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import contextlib
+import importlib
+import sys
+import types
+from unittest.mock import MagicMock
+
+_ATTRS = {
+    "unsloth": ("FastLanguageModel", "FastVisionModel", "is_bfloat16_supported"),
+    "unsloth.chat_templates": ("get_chat_template",),
+    "trl": ("SFTTrainer", "SFTConfig"),
+}
+
+
+@contextlib.contextmanager
+def stubbed_unsloth():
+    stubbed = []
+    try:
+        for name, attrs in _ATTRS.items():
+            try:
+                importlib.import_module(name)
+                continue
+            except Exception:  # noqa: BLE001 - unusable here either way
+                pass
+            module = types.ModuleType(name)
+            for attr in attrs:
+                setattr(module, attr, MagicMock())
+            sys.modules[name] = module
+            stubbed.append(name)
+        yield
+    finally:
+        for name in stubbed:
+            sys.modules.pop(name, None)

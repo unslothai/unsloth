@@ -10,6 +10,7 @@ import {
   compareStoredMessages,
   createParentResolver,
   orderParentsFirst,
+  relinkLostParents,
   resolveSavedBranchHead,
 } from "../src/features/chat/utils/message-order.ts";
 
@@ -20,7 +21,7 @@ type Row = {
   role: string;
 };
 
-// edited user messages can be stored after replies, so createdAt alone orders replies first.
+// Edited user messages can be stored after replies, so createdAt alone misorders them.
 const ANOMALOUS = [
   { id: "R", parentId: null, createdAt: 1, role: "user" },
   { id: "A1", parentId: "R", createdAt: 2, role: "assistant" },
@@ -30,7 +31,6 @@ const ANOMALOUS = [
   { id: "R2", parentId: "E2", createdAt: 19, role: "assistant" },
 ];
 
-// use the production comparator to exercise the load path's ordering.
 function byCreatedAt(rows: Row[]): Row[] {
   return [...rows].sort(compareStoredMessages);
 }
@@ -46,7 +46,6 @@ function countMissingParents(ordered: Row[]): number {
   return missing;
 }
 
-// user and assistant messages require distinct properties, so assert the literal as the union type.
 function threadMessage(id: string, role: string): ThreadMessage {
   return {
     id,
@@ -106,7 +105,6 @@ test("the fallback head stays on the newest row's branch after reordering", () =
 });
 
 test("the saved-branch head resolves to a leaf, so import keeps every reply", () => {
-  // mirror the load path through a real repository import.
   const resolveParent = createParentResolver();
   const ordered = orderParentsFirst(
     byCreatedAt(ANOMALOUS).map((m) => ({
@@ -115,7 +113,7 @@ test("the saved-branch head resolves to a leaf, so import keeps every reply", ()
       parentId: resolveParent(m),
     })),
   );
-  // choose leaf R2 because resetHead drops a non-leaf head's descendants.
+  // resetHead drops a non-leaf head's descendants.
   const headId = resolveSavedBranchHead(byCreatedAt(ANOMALOUS), "A1");
   assert.equal(headId, "R2");
   const repo = new MessageRepository();
@@ -136,9 +134,46 @@ test("a missing parent is treated as a root rather than crashing or looping", ()
     { id: "orphan", parentId: "gone", createdAt: 1, role: "user" },
     { id: "child", parentId: "orphan", createdAt: 2, role: "assistant" },
   ];
-  // ignore missing-parent edges so present parents stay ordered and the walk terminates.
   assert.deepEqual(
     orderParentsFirst(rows).map((r) => r.id),
     ["orphan", "child"],
   );
+});
+
+// #25006: one dangling link blanked a whole chat.
+test("links to lost messages, or in a loop, still open every remaining row", () => {
+  const row = (id: string, parentId: string | null, createdAt: number, role = "assistant") => ({
+    id, parentId, createdAt, role,
+  });
+  const cases: [Row[], string, (string | null)[]][] = [
+    [[row("u", "gone", 1, "user"), row("a", "u", 2)], "a", [null, "u"]],
+    [
+      [row("u1", null, 1, "user"), row("a1", "u1", 2), row("a2", "gone", 4), row("a2b", "gone", 5), row("u3", "a2b", 6, "user")],
+      "a1",
+      [null, "u1", "a1", "a1", "a2b"],
+    ],
+    [[row("x", "y", 1, "user"), row("y", "x", 2)], "y", ["y", null]],
+    [[row("self", "self", 1, "user"), row("next", "self", 2)], "next", [null, "self"]],
+  ];
+  for (const [rows, savedHead, parents] of cases) {
+    const relinked = relinkLostParents(rows);
+    assert.deepEqual(relinked.map((r) => r.parentId), parents);
+    assert.equal(relinkLostParents(relinked), relinked);
+    const repo = new MessageRepository();
+    repo.import({
+      headId: resolveSavedBranchHead(relinked, savedHead),
+      messages: orderParentsFirst(relinked).map((r) => ({
+        parentId: r.parentId,
+        message: threadMessage(r.id, r.role),
+      })),
+    });
+    assert.equal(repo.export().messages.length, rows.length);
+  }
+});
+
+test("an intact chat is not relinked", () => {
+  const rows = byCreatedAt(ANOMALOUS);
+  assert.equal(relinkLostParents(rows), rows);
+  const legacy = [{ id: "a" }, { id: "b", parentId: null }];
+  assert.equal(relinkLostParents(legacy), legacy);
 });

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A full-model merged_16bit save keeps the model's own 16-bit dtype, the one its saved config names.
-Casting fp16 to bf16 on bf16 hardware rounded 65504 to 65536, which reloads as inf under the fp16
-config; casting bf16 to fp16 on fp16-only hardware wrote inf outright."""
+"""merged_16bit must keep the config's dtype: casting between fp16 and bf16 can produce inf."""
 
 from __future__ import annotations
 

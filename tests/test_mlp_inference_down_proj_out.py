@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Decode MLPs reuse `up` as down_proj's output only when intermediate_size >= hidden_size."""
-
 import types
 
 import pytest

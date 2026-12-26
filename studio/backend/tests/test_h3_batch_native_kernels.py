@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image batched forward without per-row work: the q/k RMSNorm + RoPE kernel takes a ``B > 1`` batch in
-one launch (its own device check, keyed apart from the batch-1 verdict; per-row launches where it fails or is off),
-and the AdaLN index is repeated once per block instead of once per row op.
-
-On CPU the kernel runs under the Triton interpreter (its inline PTX and libdevice calls emulated in float32), so
-the pointer math is tested: one batched launch equals the per-row launches row for row. Bit identity of the real
-kernel is a CUDA check (skipped without one)."""
-
 from __future__ import annotations
 
 import os
@@ -65,8 +57,6 @@ def _batch(
     ang = torch.cat((ang, ang), dim = -1).to(device)
     return x, w, ang.cos(), ang.sin()
 
-
-# --- the kernel under the Triton interpreter ----------------------------------------------------------------------
 
 _INTERP = textwrap.dedent(
     """
@@ -175,9 +165,6 @@ def test_one_launch_over_a_batch_equals_its_per_row_launches_under_the_interpret
     )
 
 
-# --- dispatch ---------------------------------------------------------------------------------------------------
-
-
 def _record_launches(monkeypatch):
     launched = []
 
@@ -238,7 +225,7 @@ def test_a_batch_keeps_the_per_row_launches(monkeypatch, case):
         x = torch.cat((x.reshape(3, -1), x.new_zeros(3, 1)), dim = 1)[:, :-1].view(x.shape)
         assert x.stride(0) % 16
     if case == "misaligned":
-        # rows 16-byte strided but 2 bytes off: per row, F.rms_norm would see misaligned contiguous rows
+        # 16-byte strided but 2 bytes off: per row, F.rms_norm would see misaligned contiguous rows.
         flat = torch.zeros(x.numel() + 8, dtype = x.dtype)
         flat[1 : 1 + x.numel()] = x.reshape(-1)
         x = flat[1 : 1 + x.numel()].view(x.shape)
@@ -256,6 +243,46 @@ def test_a_batch_keeps_the_per_row_launches(monkeypatch, case):
     assert torch.equal(got, Q.reference_qk_norm_rope(x, w, cos, sin, 1e-5))
     assert launched == [(1, True)] * 3
     assert Q.STATS["fused"] == 3 and Q.STATS["stock"] == 0
+
+
+@pytest.mark.parametrize("rounding", [Q.ROUNDING_EAGER, Q.ROUNDING_ONCE])
+def test_a_failed_batched_launch_is_latched_off(monkeypatch, rounding):
+    monkeypatch.setattr(Q, "_BATCH_VERDICTS", {})
+    launched = _record_launches(monkeypatch)
+    monkeypatch.setattr(Q, "_mode", lambda x, w, c, *_r: "fused" if x.shape[0] == 1 else None)
+    monkeypatch.setattr(Q, "batch_verdict", lambda *a, **k: True)
+    real = Q._launch
+    batched = []
+
+    def launch(x, *a, **k):
+        if x.shape[0] > 1:
+            batched.append(int(x.shape[0]))
+            raise RuntimeError("no batched kernel")
+        return real(x, *a, **k)
+
+    monkeypatch.setattr(Q, "_launch", launch)
+    x, w, cos, sin = _batch()
+    want = Q.reference_qk_norm_rope(x, w, cos, sin, 1e-5, rounding)
+    for _ in range(3):
+        assert torch.equal(Q.qk_norm_rope_impl(x, w, cos, sin, 1e-5, rounding), want)
+    assert batched == [3]
+    assert launched == [(1, True)] * 9
+    assert list(Q._BATCH_VERDICTS.values()) == [False]
+
+
+def test_an_oom_in_the_batched_launch_is_not_latched(monkeypatch):
+    monkeypatch.setattr(Q, "_BATCH_VERDICTS", {})
+    monkeypatch.setattr(Q, "_mode", lambda x, w, c, *_r: "fused" if x.shape[0] == 1 else None)
+    monkeypatch.setattr(Q, "batch_verdict", lambda *a, **k: True)
+
+    def launch(x, *a, **k):
+        raise torch.OutOfMemoryError("out of memory")
+
+    monkeypatch.setattr(Q, "_launch", launch)
+    x, w, cos, sin = _batch()
+    with pytest.raises(torch.OutOfMemoryError):
+        Q.qk_norm_rope_impl(x, w, cos, sin, 1e-5)
+    assert Q._BATCH_VERDICTS == {}
 
 
 def test_batch_one_never_asks_the_batch_check(monkeypatch):
@@ -336,9 +363,6 @@ def test_batch_probes_hold_three_distinct_rows_strided_and_contiguous():
     for x, *_rest in probes:
         assert x.shape[0] == 3 and x.stride(0) % 16 == 0 and torch.isfinite(x).all()
         assert not torch.equal(x[0], x[1]) and not torch.equal(x[0], x[2])
-
-
-# --- the AdaLN index, repeated once per block ---------------------------------------------------------------------
 
 
 def test_the_block_repeats_the_adaln_index_once_for_its_four_row_ops(monkeypatch):
@@ -437,7 +461,18 @@ def test_the_race_verdict_key_names_per_row_q_k(monkeypatch):
     assert on == "load#1024x1024|s6#k4" and off != on
 
 
-# --- CUDA: the real kernel ----------------------------------------------------------------------------------------
+@pytest.mark.parametrize("env", ["UNSLOTH_H3_QK_ROPE", "UNSLOTH_H3_QK_ROPE_ROCM"])
+def test_the_race_verdict_key_names_stock_q_k(monkeypatch, env):
+    import core.inference.diffusion_batch_race as race
+    from core.inference import diffusion_minimax_h3_image_batch_race as h3_race
+    from core.inference import video_minimax_h3_qknorm as qk
+
+    monkeypatch.setattr(race, "load_key", lambda state: "load")
+    monkeypatch.setattr(qk, "is_rocm_torch", lambda torch: True)
+    on = h3_race.verdict_key(None, 1024, 1024, 6, 4)
+    monkeypatch.setenv(env, "0")
+    off = h3_race.verdict_key(None, 1024, 1024, 6, 4)
+    assert on == "load#1024x1024|s6#k4" and off == on + "#qkstock"
 
 
 @cuda

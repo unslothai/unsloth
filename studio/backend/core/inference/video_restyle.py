@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cosmos3-Nano-Sim-Transfer video restyle on a resident sd-server. Import-light: numpy, PIL and av load lazily."""
+"""Import-light: numpy, PIL and av load lazily."""
 
 from __future__ import annotations
 
@@ -22,7 +22,17 @@ from typing import Any, Callable, Optional
 from core.inference.sd_cpp_args import SdCppModelFiles
 from loggers import get_logger
 
+from .video_color import sdr_image, tagged_rgb_kwargs
+from .video_frames import (
+    decoded_frames,
+    default_video_track,
+    frame_threads_first,
+    square_pixels,
+)
+
 logger = get_logger(__name__)
+
+_DEFAULT_TRACK_ENV = "UNSLOTH_COSMOS3_DEFAULT_VIDEO_TRACK"
 
 MODEL_ID = "nvidia/Cosmos3-Nano-Sim-Transfer"
 WIDTH = 832
@@ -65,7 +75,6 @@ def snap_frame_count(count: int) -> int:
 
 
 def model_files(env: Optional[dict[str, str]] = None) -> SdCppModelFiles:
-    """The env overrides when either is set, else the files Restyle setup wrote to Studio's cache."""
     env = os.environ if env is None else env
     model = (env.get(MODEL_ENV) or "").strip()
     vae = (env.get(VAE_ENV) or "").strip()
@@ -98,68 +107,92 @@ def fit_frame(
     image: Any,
     width: int = WIDTH,
     height: int = HEIGHT,
+    *,
+    upload: bool = False,
+    background: Any = None,
 ) -> Any:
-    """Scale to cover ``width`` x ``height`` and centre-crop, so the clip is never stretched."""
     from PIL import Image
 
-    image = image.convert("RGB")
+    if upload and os.environ.get("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", "1") != "0":
+        from .image_orientation import exif_upright
+        from .mcp_images import flattened_rgb
+
+        image.load()  # PNG can carry EXIF after the pixel data.
+        image = flattened_rgb(exif_upright(image), background)
+    else:
+        image = image.convert("RGB")
     if image.size == (width, height):
         return image
-    # Resample only the centred source box: scaling the whole frame first can allocate far past the output.
+    # Resample only the centred box: scaling the whole frame first can allocate far past the output.
     scale = max(width / image.width, height / image.height)
-    box_w, box_h = width / scale, height / scale
+    # min: rounding can put the box a hair outside the frame, which Pillow refuses.
+    box_w, box_h = min(image.width, width / scale), min(image.height, height / scale)
     left, top = (image.width - box_w) / 2, (image.height - box_h) / 2
     return image.resize(
         (width, height), Image.Resampling.BICUBIC, box = (left, top, left + box_w, top + box_h)
     )
 
 
+def _open_upload(data: bytes) -> Any:
+    import av
+
+    from utils.media_playlist import refuse_playlist
+
+    refuse_playlist(data)
+    return av.open(io.BytesIO(data), container_options = _NO_PROTOCOLS)
+
+
+@frame_threads_first
 def frames_from_video(
     data: bytes,
     limit: int = MAX_FRAMES,
     fps: int = FPS,
 ) -> list[Any]:
     """Frames at ``fps`` by presentation time (held when the source is slower), up to ``limit``."""
-    import av
     from PIL import Image
 
+    from .video_cosmos3_timing import frame_interval
     from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
 
     out: list[Any] = []
     try:
-        with av.open(io.BytesIO(data), options = _NO_PROTOCOLS) as container:
+        with _open_upload(data) as container:
             if not container.streams.video:
                 raise RestyleError("The file has no video track.")
-            stream = container.streams.video[0]
+            stream = container.streams.video[default_video_track(container, _DEFAULT_TRACK_ENV)]
             rate = float(stream.average_rate or stream.guessed_rate or fps)
             first: Optional[float] = None
-            last = 0.0
+            last_end = 0.0
             prev = None
             fitted = None
 
             def keep() -> Any:
-                # Fit only kept frames (120 fps keeps 1 in 4): all 121 would hold about 3 GB.
+                # Fit only kept frames: a fast source has many that are dropped.
                 nonlocal fitted
                 if fitted is None:
                     theta = display_rotation_degrees(prev, stream)
-                    fitted = fit_frame(apply_display_rotation(prev.to_image(), theta, Image))
+                    image = prev.to_image(**tagged_rgb_kwargs(prev))
+                    fitted = fit_frame(
+                        apply_display_rotation(square_pixels(image, stream), theta, Image)
+                    )
+                    fitted = sdr_image(fitted, stream)
                 return fitted
 
-            for index, frame in enumerate(container.decode(stream)):
+            for index, frame in enumerate(decoded_frames(container, stream)):
                 t = frame.time if frame.time is not None else index / rate
                 if first is None:
                     first = t
-                t -= first
+                t, duration = frame_interval(frame, t - first, rate)
                 while prev is not None and len(out) < limit and t > len(out) / fps + 1e-6:
                     out.append(keep())
                 if len(out) >= limit:
                     break
-                prev, fitted, last = frame, None, t
+                prev, fitted, last_end = frame, None, t + duration
             # The final frame is held for its own interval too, so a slow source keeps its last scene.
             while (
                 prev is not None
                 and len(out) < limit
-                and (not out or last + 1 / rate > len(out) / fps + 1e-6)
+                and (not out or last_end > len(out) / fps + 1e-6)
             ):
                 out.append(keep())
     except RestyleError:
@@ -175,12 +208,11 @@ def frames_from_video(
 
 
 def video_seconds(data: bytes) -> Optional[float]:
-    import av
     try:
-        with av.open(io.BytesIO(data), options = _NO_PROTOCOLS) as container:
+        with _open_upload(data) as container:
             if container.duration:
                 return container.duration / 1_000_000
-            stream = container.streams.video[0]
+            stream = container.streams.video[default_video_track(container, _DEFAULT_TRACK_ENV)]
             if stream.duration and stream.time_base:
                 return float(stream.duration * stream.time_base)
     except Exception:  # noqa: BLE001
@@ -189,20 +221,35 @@ def video_seconds(data: bytes) -> Optional[float]:
 
 
 def frames_from_images(items: list[tuple[str, bytes]], limit: int = MAX_FRAMES) -> list[Any]:
-    """A folder of frames, in file-name order like sd-cli's ``--control-video``."""
+    """File-name order, like sd-cli's ``--control-video``."""
     from PIL import Image
+
+    from .mcp_images import flatten_background
 
     named = sorted(
         ((name, data) for name, data in items if name.lower().endswith(IMAGE_SUFFIXES)),
         key = lambda item: item[0],
     )
-    out = []
+    out, background, blank = [], None, []
+    normalize = os.environ.get("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", "1") != "0"
     for name, data in named[:limit]:
         try:
             with Image.open(io.BytesIO(data)) as image:
-                out.append(fit_frame(image))
+                # One backdrop per clip: a per-frame pick flips white/black as the subject's tone drifts.
+                if background is None and normalize:
+                    picked = flatten_background(image)
+                    if (
+                        picked is False
+                    ):  # A fade-in's empty frame must not pick for the visible ones.
+                        blank.append(len(out))
+                    else:
+                        background = picked
+                out.append(fit_frame(image, upload = True, background = background))
         except Exception as exc:  # noqa: BLE001
             raise RestyleError(f"Could not read frame {Path(name).name}: {exc}") from exc
+    if background is not None:
+        for i in blank:
+            out[i] = Image.new("RGB", out[i].size, background)
     return out
 
 
@@ -211,7 +258,7 @@ def canny_edges(
     low: int = CANNY_LOW,
     high: int = CANNY_HIGH,
 ) -> Any:
-    """``cv2.Canny(rgb, low, high)`` in numpy (3x3 Sobel, L1, strongest channel): OpenCV is not a Studio dependency."""
+    """``cv2.Canny`` in numpy (3x3 Sobel, L1, strongest channel): OpenCV is not a Studio dependency."""
     import numpy as np
 
     img = np.asarray(rgb, dtype = np.int32)
@@ -309,28 +356,18 @@ def preview(frames: list[Any], source_seconds: Optional[float] = None) -> dict[s
     }
 
 
-# The progress line ``parse_progress`` reads; only an sd.cpp build with the Cosmos3 port prints it.
+# Progress line ``parse_progress`` reads; only an sd.cpp build with the Cosmos3 port prints it.
 _COSMOS3_MARKER = b"cosmos3: latent frame"
 # The embedded Metal kernel of builds whose ggml-metal runs IM2COL_3D, the Wan2.2 VAE's conv3d path.
 _METAL_IM2COL_3D_MARKER = b"kernel_im2col_3d"
-_MARKER_CACHE: dict[tuple[str, int, int, bytes], bool] = {}
 
 
 def _file_has_marker(path: Path, marker: bytes) -> bool:
-    import mmap
-    try:
-        stat = path.stat()
-        key = (str(path), stat.st_mtime_ns, stat.st_size, marker)
-        if key not in _MARKER_CACHE:
-            with path.open("rb") as f, mmap.mmap(f.fileno(), 0, access = mmap.ACCESS_READ) as m:
-                _MARKER_CACHE[key] = m.find(marker) >= 0
-        return _MARKER_CACHE[key]
-    except (OSError, ValueError):
-        return False
+    from utils import binary_scan
+    return binary_scan.contains(path, marker)
 
 
 def _binary_has_marker(binary: str, marker: bytes) -> bool:
-    """The sd-server binary, or a stable-diffusion library next to it, carries ``marker``."""
     path = Path(binary)
     candidates = [
         path,
@@ -345,8 +382,7 @@ def binary_supports_cosmos3(binary: str) -> bool:
 
 
 def server_args(binary: Optional[str], platform: Optional[str] = None) -> list[str]:
-    """sd-server flags. Metal without IM2COL_3D runs Wan2.2 VAE conv3d on ggml-metal's naive kernel
-    (~4.5x slower than Accelerate), so the VAE goes to CPU; paravirtual GPUs already do."""
+    """Metal without IM2COL_3D runs the Wan2.2 VAE conv3d on a slow naive kernel, so the VAE goes to CPU."""
     platform = sys.platform if platform is None else platform
     if platform != "darwin":
         return []
@@ -363,8 +399,6 @@ def env_overrides_weights(env: Optional[dict[str, str]] = None) -> bool:
 
 
 def availability(env: Optional[dict[str, str]] = None) -> dict[str, Any]:
-    """Whether Restyle can run, what is missing (``engine``, ``weights``), and whether Set up Restyle can fetch it
-    on this machine (``can_setup``) or why not (``refusal``)."""
     from core.inference import video_restyle_setup as setup
 
     missing: list[str] = []
@@ -410,7 +444,7 @@ def build_restyle_request(
     height: int = HEIGHT,
     fps: int = FPS,
 ) -> dict:
-    """POST body for sd-server ``/sdcpp/v1/vid_gen``; the sampler is fixed by the model, so no steps or CFG."""
+    """The sampler is fixed by the model, so no steps or CFG."""
     if not (prompt or "").strip():
         raise RestyleError("A prompt is required.")
     frames = snap_frame_count(len(control_frames))
@@ -519,7 +553,7 @@ class RestyleRunner:
         owner: Optional[str] = None,
         reservation: Optional[str] = None,
     ) -> dict[str, Any]:
-        """Validate and claim the runner; the caller runs ``run`` on a worker thread."""
+        """The caller runs ``run`` on a worker thread."""
         count, files = validate_request(prompt, frames)
         seed = (
             int(seed) if seed is not None else int.from_bytes(os.urandom(4), "little") & 0x7FFFFFFF
@@ -590,8 +624,7 @@ class RestyleRunner:
         return True
 
     def retire(self, owner: str) -> bool:
-        """Cancel ``owner``'s job for account retirement; True while it still holds the runner.
-        A reservation of ``owner``'s is dropped; its request then meets the fence in ``start``."""
+        """True while ``owner``'s job still holds the runner; a dropped reservation meets the fence in ``start``."""
         with self._lock:
             if self._reservation is not None and self._reservation_owner == owner:
                 self._reservation = None
@@ -601,8 +634,7 @@ class RestyleRunner:
         return held
 
     def _finish(self, **fields: Any) -> None:
-        # Detach in the same step that ends the job, so none reuses it; idle it would sit outside
-        # holds_gpu.
+        # Detach in the step that ends the job: an idle server would sit outside holds_gpu.
         with self._lock:
             server = self._detach_locked()
             self._update(active = False, **fields)
@@ -650,7 +682,6 @@ class RestyleRunner:
                 self._stopped.notify_all()
 
     def holds_gpu(self) -> bool:
-        """A job runs, a request is reserved to start one, or a detached server is still exiting."""
         with self._lock:
             return (
                 bool(self._state.get("active"))
@@ -659,8 +690,7 @@ class RestyleRunner:
             )
 
     def unload_if_idle(self, owner: Optional[str] = None) -> bool:
-        """Detach under the lock start claims; a reservation is busy, and a foreign owner gets
-        RestyleBusy."""
+        """Detach under the lock start claims; a foreign owner gets RestyleBusy."""
         with self._lock:
             if self._state.get("active") or self._reservation is not None:
                 return False
@@ -838,5 +868,5 @@ runner = RestyleRunner()
 
 
 def generation_in_flight() -> bool:
-    """For the desktop watchdog's busy budget; a lock-free read, like the other media modules'."""
+    """Lock-free read for the desktop watchdog."""
     return bool(runner._state.get("active"))

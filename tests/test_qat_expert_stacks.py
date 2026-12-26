@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Batched expert-stack fake quantization equals the per-expert path bit for bit (CPU)."""
-
 import importlib.util
 import pathlib
 
@@ -75,7 +73,7 @@ def test_batched_equals_per_expert(name, dtype, transposed):
         pytest.skip("fp8-int4 targets bf16 weights")
     torch.manual_seed(0)
     E, N, K = 4, 32, 128
-    w = torch.randn(E, N, K) * torch.logspace(-3, 1, E).view(E, 1, 1)  # per-expert scale spread
+    w = torch.randn(E, N, K) * torch.logspace(-3, 1, E).view(E, 1, 1)
     w[3, 5, :40] = 0  # an all-zero group
     w = w.to(dtype)
     if transposed:
@@ -85,13 +83,12 @@ def test_batched_equals_per_expert(name, dtype, transposed):
     looped = qes.fake_quantize_expert_stack_per_expert(w, q, transposed)
     assert batched.shape == w.shape and batched.dtype == w.dtype
     assert torch.equal(batched, looped), (batched - looped).abs().max()
-    assert not torch.equal(batched, w)  # it quantized something
+    assert not torch.equal(batched, w)
     g = torch.randn_like(w)
     (ga,) = torch.autograd.grad(batched, w, g)
     (gb,) = torch.autograd.grad(looped, w, g)
     if transposed:
-        # torchao's scale gradient (fp8 / intx amax paths) accumulates in a different order on the transposed
-        # view: ulp-level only. The forward above is bit-identical.
+        # torchao's scale gradient accumulates in another order when transposed: ulp-level only.
         torch.testing.assert_close(ga, gb, rtol = 1e-5, atol = 1e-5)
     else:
         assert torch.equal(ga, gb)
@@ -120,8 +117,7 @@ def test_per_tensor_refused():
 
 
 def test_int4_expert_stack_trains_on_the_export_values():
-    # The int4 export stores the group scale and zero point in bf16; torchao's fake quantizer keeps them fp32, about a
-    # third of the bf16 weights one rounding step off. The stack quantizer must match the export, like the dense path.
+    # The int4 export stores scale and zero point in bf16, torchao's fake quantizer in fp32.
     if "int4" not in CONFIGS:
         pytest.skip(reason = "this torchao has no Int4WeightOnlyConfig")
     from torchao.quantization.qat.fake_quantizer import FakeQuantizerBase
@@ -142,10 +138,7 @@ def test_int4_expert_stack_trains_on_the_export_values():
         .bfloat16()
     )
     assert torch.equal(got, export)
-    assert (
-        ref(stack.detach().reshape(-1, 256)).view(4, 64, 256) != export
-    ).any()  # torchao's own values differ
-    # Gradient: torchao's fake quantizer gradient, unchanged.
+    assert (ref(stack.detach().reshape(-1, 256)).view(4, 64, 256) != export).any()
     g = torch.randn(4, 64, 256).bfloat16()
     (dw,) = torch.autograd.grad(got, stack, g)
     w2 = stack.detach().requires_grad_()
@@ -154,7 +147,7 @@ def test_int4_expert_stack_trains_on_the_export_values():
 
 
 def test_int4_expert_stack_export_values_compile():
-    # Inductor drops a .to(bf16).to(fp32) pair (emulate_precision_casts off), which would train on torchao's values.
+    # Inductor may drop a bf16/fp32 cast pair (emulate_precision_casts off), giving torchao's values.
     if "int4" not in CONFIGS:
         pytest.skip(reason = "this torchao has no Int4WeightOnlyConfig")
     from torch._dynamo.utils import counters

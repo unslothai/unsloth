@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A downloaded repo's README is the publisher's: listing cached models reads only its top."""
-
 import tracemalloc
 
 from hub.services.models import cache_inventory

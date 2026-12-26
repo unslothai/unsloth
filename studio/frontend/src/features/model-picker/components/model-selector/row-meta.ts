@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Pure helpers for model-row presentation: owner/name split, lora trigger label, format pills,
-// param chip, tabular size. No React/DOM deps so they stay easy to test.
-
 import {
   audioCppDisplayName,
   isAudioCppFolderId,
@@ -12,7 +9,7 @@ import type { LoraModelOption } from "./types";
 
 export type FormatTone = "gguf" | "mlx" | "checkpoint" | "adapter" | "npu";
 
-// Looked up by full token and by first word, so "Full finetune" resolves via "full".
+// Matched by full token or first word: "Full finetune" uses "full".
 export const FORMAT_TONE: Record<string, FormatTone> = {
   gguf: "gguf",
   mlx: "mlx",
@@ -43,18 +40,15 @@ export function isUnslothOwner(owner: string | null | undefined): boolean {
   return normalized === "unsloth" || normalized === "unslothai";
 }
 
-/** On Device label: an audio.cpp umbrella folder reads as its folder, any other id as itself. */
 export function onDeviceRepoLabel(id: string): string {
   return isAudioCppFolderId(id) ? audioCppDisplayName(id) : id;
 }
 
-/** On Device rows grouped with Unsloth's: our Hub owners and the audio.cpp catalog folders. */
 export function isFeaturedOnDeviceRepoId(id: string): boolean {
   return isUnslothOwner(splitRepoLabel(id).owner) || isAudioCppFolderId(id);
 }
 
-/** Selector trigger label. Training and exported runs are named "<run>/<model>", so the run is the
- *  label; local inventory rows keep theirs, since an Ollama repo name carries real slashes. */
+/** Local names stay whole: Ollama repo names contain slashes. */
 export function loraOptionLabel(
   option: Pick<LoraModelOption, "name" | "source">,
 ): string {
@@ -62,6 +56,37 @@ export function loraOptionLabel(
     return option.name;
   }
   return option.name.split("/")[0].trim();
+}
+
+const RUN_SEPARATOR_RE = /^[-_.\s]+/;
+
+export function exportVariantLabels(
+  options: readonly Pick<LoraModelOption, "id" | "name" | "source">[],
+): Map<string, string> {
+  const byRun = new Map<string, { id: string; folder: string }[]>();
+  for (const option of options) {
+    const slash = option.name.indexOf("/");
+    if (option.source !== "exported" || slash < 0) {
+      continue;
+    }
+    const run = option.name.slice(0, slash).trim();
+    const folder = option.name.slice(slash + 1).trim();
+    const rest = folder.startsWith(run)
+      ? folder.slice(run.length).replace(RUN_SEPARATOR_RE, "")
+      : "";
+    const exports = byRun.get(run) ?? [];
+    exports.push({ id: option.id, folder: rest || folder });
+    byRun.set(run, exports);
+  }
+  const labels = new Map<string, string>();
+  for (const exports of byRun.values()) {
+    if (exports.length > 1) {
+      for (const { id, folder } of exports) {
+        labels.set(id, folder);
+      }
+    }
+  }
+  return labels;
 }
 
 export type MetaToken =
@@ -77,12 +102,11 @@ const META_RUN_RE = /\bto run$/i;
 const META_PARAM_RE = /^\d+(?:\.\d+)?[MB]$/i;
 const META_WHITESPACE_RE = /\s+/;
 
-/** Classify a meta token: size (has KB/MB/GB/TB or leading "~"), param (bare "<n>B" or "<n>M";
- *  never "<n>K", which is a context length), format keyword, or plain text. */
+/** "<n>K" is a context length, not a param count. */
 export function classifyMetaToken(raw: string): MetaToken | null {
   const t = raw.trim();
   if (!t) return null;
-  // Before the size test, which "12.2 GB to run" (an audio.cpp estimate) also matches.
+  // Test before size, which "12.2 GB to run" also matches.
   if (META_RUN_RE.test(t)) {
     return { kind: "resident", label: t.replace(META_RUN_RE, "").trim() };
   }

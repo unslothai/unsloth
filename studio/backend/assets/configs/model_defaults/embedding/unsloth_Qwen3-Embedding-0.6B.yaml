@@ -3,7 +3,7 @@
 training:
   max_seq_length: 512
   num_epochs: 0
-  learning_rate: 3e-5
+  learning_rate: 1.5e-4
   batch_size: 256
   gradient_accumulation_steps: 1
   warmup_ratio: 0.03

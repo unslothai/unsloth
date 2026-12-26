@@ -27,9 +27,7 @@ export type LocalPromptQueueStopPlan = {
   heldItemIndexes: number[];
 };
 
-/** A local model change ends the local reply in flight, so that item is cancelled and dropped as a
- *  Stop drops it. Unsent local prompts are held for Resume instead of discarded (#10428), and
- *  external-provider items are untouched since they never used the outgoing model. */
+/** Hold unsent local prompts for Resume; never discard (#10428). */
 export function planLocalPromptQueueStop(
   items: readonly PromptQueueModelStopItem[],
   runIndex: number,

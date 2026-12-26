@@ -1,17 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_PP_SIZE with tp / dp inside the HF Trainer (test_pp_env_gloo's run): the other axis really engaged
-(tp DTensor shards, FSDP2 shards, dp replicas on different rows) and the Trainer's registry query lands on the
-registry cell that cites these runs. CPU gloo, 4 ranks."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    from real_accelerator import hide_accelerators
+    hide_accelerators()
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -64,7 +61,7 @@ def _worker(rank, world, port, tmp, env, ckpt):
 
         from unsloth import parallel_capabilities as caps
 
-        # The query the Trainer's own registry check builds (models/_utils.py check_layout).
+        # Mirrors the Trainer's own registry check query (models/_utils.py check_layout).
         queries = []
         check = caps.check
 
@@ -140,19 +137,18 @@ def test_pp_env_composed_axis_engages(env, cell):
         for query, status, name in res["queries"]:
             assert status == "supported" and name.startswith(cell), (rank, status, name, query)
         engaged = res["engaged"]
-        if res["stage"] == 1:  # the later stage ran on the first stage's rows
+        if res["stage"] == 1:
             assert res["stage_ids"] and sum(res["stage_ids"]) == sum(res["seen"]), res
-        # tp: the stage's linear weights are tp DTensor shards; FSDP2: its modules are fully_shard roots.
         assert engaged["is_tp"] is tp, (rank, engaged)
         assert (engaged["fsdp_modules"] > 0) is fsdp2, (rank, engaged)
         assert bool(engaged["sharded"]) is (tp or fsdp2), (rank, engaged)
-    if not tp:  # dp replicas trained on different rows; both stages of a replica on the same ones
+    if not tp:
         by_replica = {}
         for rank, res in enumerate(results):
             by_replica.setdefault(rank % 2, []).append(res["seen"])
         assert all(s == seen[0] for seen in by_replica.values() for s in seen), by_replica
         assert by_replica[0][0] != by_replica[1][0], by_replica
-    else:  # tp peers of a stage saw the same rows
+    else:
         by_stage = {}
         for res in results:
             by_stage.setdefault(res["stage"], []).append(res["seen"])

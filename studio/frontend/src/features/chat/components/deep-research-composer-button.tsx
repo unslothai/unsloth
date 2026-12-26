@@ -23,6 +23,8 @@ import {
   useEffect,
   useState,
 } from "react";
+import { mcpServerScope, resolveProjectId } from "../api/chat-adapter";
+import { getChatProject } from "../api/chat-api";
 import {
   listResearchMcpTools,
   type ResearchMcpTool,
@@ -167,6 +169,28 @@ function McpSourceList({
   onChange: Dispatch<SetStateAction<ResearchMcpSource[]>>;
 }) {
   const [tools, setTools] = useState<ResearchMcpTool[] | null>(null);
+  const threadId = useChatRuntimeStore((state) => state.activeThreadId);
+  const projectId = useChatRuntimeStore((state) => state.activeProjectId);
+  const [projectIds, setProjectIds] = useState<string[] | null>(null);
+  const assistantIds = mcpServerScope(threadId).mcp_server_ids;
+  const offLimits = (serverId: string) =>
+    (projectIds !== null && !projectIds.includes(serverId)) ||
+    (assistantIds !== undefined && !assistantIds.includes(serverId));
+
+  useEffect(() => {
+    let cancelled = false;
+    resolveProjectId(threadId ?? undefined, undefined, {
+      composerProjectId: projectId,
+    })
+      .then((id) => (id ? getChatProject(id, { requireWorkspace: false }) : null))
+      .catch(() => null)
+      .then((project) => {
+        if (!cancelled) setProjectIds(project?.mcpServerIds ?? null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [threadId, projectId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -215,6 +239,12 @@ function McpSourceList({
               {tool.description ? (
                 <span className="block line-clamp-2 text-xs text-muted-foreground">
                   {tool.description}
+                </span>
+              ) : null}
+              {offLimits(tool.serverId) ? (
+                <span className="block text-xs text-muted-foreground">
+                  Not searched in this chat. Its project or assistant does not
+                  use this app.
                 </span>
               ) : null}
             </span>

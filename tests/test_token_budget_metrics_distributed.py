@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_TOKEN_BUDGET under several processes: TRL gathers each forward's metric sums across ranks,
-so split-chunk entries must be folded with token counts summed over ranks to match an unsplit step.
-Two CPU ranks over gloo."""
-
 from __future__ import annotations
 
 import contextlib
@@ -44,15 +40,13 @@ class _Accelerator:
         yield
 
     def gather_sum(self, value):
-        # accelerator.gather_for_metrics(x).sum() for a scalar.
         value = torch.as_tensor(value, dtype = torch.float64).clone()
         dist.all_reduce(value, op = dist.ReduceOp.SUM)
         return value
 
 
 class _TRL115Trainer:
-    """TRL 1.15 SFTTrainer.compute_loss (sft_trainer.py:1638-1642): accuracy and entropy are global
-    sums over valid labels divided by the global valid-label count."""
+    """TRL 1.15 (sft_trainer.py:1638-1642): global sums over the global valid-label count."""
 
     num_virtual_tokens = 0
 
@@ -84,8 +78,7 @@ class _TRL115Trainer:
 
 
 class _TRL022Trainer(_TRL115Trainer):
-    """TRL 0.22.2 (sft_trainer.py:1056-1061, 1099-1105): entropy is the mean of per-rank attention
-    ratios (not refoldable), accuracy is global correct over global shifted labels."""
+    """TRL 0.22.2 (sft_trainer.py:1056-1061, 1099-1105): mean of per-rank entropy ratios, not refoldable."""
 
     def compute_loss(self, inputs):
         ids = inputs["input_ids"]
@@ -104,9 +97,11 @@ class _TRL022Trainer(_TRL115Trainer):
 _TRAINERS = {"trl115": _TRL115Trainer, "trl022": _TRL022Trainer}
 
 
-def _rank_batch(rank):
-    # Unequal row lengths per rank, so chunks differ in token count within and across ranks.
+def _rank_batch(rank, light_rank = None):
     lengths = [[2, 3, 3, 12], [9, 2, 12, 5]][rank]
+    if rank == light_rank:
+        # Two rows fit the budget, so this rank is cut to the other rank's chunk count.
+        lengths = lengths[:2]
     width = 12
     gen = torch.Generator().manual_seed(rank)
     input_ids = torch.randint(1, 50, (len(lengths), width), generator = gen)
@@ -124,13 +119,14 @@ def _worker(
     trainer_name,
     queue,
     shift_labels_on_rank = None,
+    light_rank = None,
 ):
     try:
         dist.init_process_group(
             "gloo", init_method = f"file://{init_file}", rank = rank, world_size = _WORLD
         )
         trainer_cls = _TRAINERS[trainer_name]
-        batch = _rank_batch(rank)
+        batch = _rank_batch(rank, light_rank)
         if rank == shift_labels_on_rank:
             # A second label source makes only this rank decline to fold.
             batch["shift_labels"] = batch["labels"][..., 1:].contiguous()
@@ -163,7 +159,11 @@ def _worker(
         raise
 
 
-def _run(trainer_name, shift_labels_on_rank = None):
+def _run(
+    trainer_name,
+    shift_labels_on_rank = None,
+    light_rank = None,
+):
     ctx = multiprocessing.get_context("fork")
     queue = ctx.Queue()
     with tempfile.TemporaryDirectory() as tmp:
@@ -171,7 +171,7 @@ def _run(trainer_name, shift_labels_on_rank = None):
         procs = [
             ctx.Process(
                 target = _worker,
-                args = (rank, init_file, trainer_name, queue, shift_labels_on_rank),
+                args = (rank, init_file, trainer_name, queue, shift_labels_on_rank, light_rank),
             )
             for rank in range(_WORLD)
         ]
@@ -199,7 +199,6 @@ def test_multi_process_split_accuracy_matches_unsplit(trainer_name):
         assert _mean(split["mean_token_accuracy"]) == pytest.approx(
             _mean(reference["mean_token_accuracy"]), rel = 1e-9
         )
-    # Both ranks log the same gathered value, as TRL does.
     assert results[0]["split"] == results[1]["split"]
 
 
@@ -211,14 +210,32 @@ def test_multi_process_split_entropy_matches_unsplit_on_label_weighted_trl():
 
 
 def test_multi_process_attention_entropy_left_unfolded():
-    # Older TRL averages per-rank entropy ratios; a token-weighted fold cannot reproduce that.
     for result in _run("trl022").values():
         assert len(result["split"]["entropy"]) == result["n_chunks"]
 
 
 def test_ranks_that_disagree_on_folding_neither_fold_nor_hang():
-    # The fold adds a collective; if one rank cannot fold, every rank must skip it (else the others hang).
+    # The fold adds a collective: if one rank cannot fold, all must skip it or hang.
     results = _run("trl115", shift_labels_on_rank = 1)
     for result in results.values():
         assert result["splits"] == 1
         assert len(result["split"]["mean_token_accuracy"]) == result["n_chunks"] > 1
+
+
+@pytest.mark.parametrize("trainer_name", ["trl115", "trl022"])
+def test_rank_cut_down_to_the_heavier_ranks_count_folds_metrics_like_unsplit(trainer_name):
+    results = _run(trainer_name, light_rank = 1)
+    assert results[0]["n_chunks"] == 2 and results[1]["n_chunks"] == 1
+    for result in results.values():
+        assert result["splits"] == 1
+        reference, split = result["reference"], result["split"]
+        assert len(split["mean_token_accuracy"]) == 1
+        assert split["mean_token_accuracy"][0] == pytest.approx(
+            reference["mean_token_accuracy"][0], rel = 1e-9
+        )
+        if trainer_name == "trl115":
+            assert len(split["entropy"]) == 1
+            assert split["entropy"][0] == pytest.approx(reference["entropy"][0], rel = 1e-9)
+        else:
+            assert len(split["entropy"]) == 2
+    assert results[0]["split"] == results[1]["split"]

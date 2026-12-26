@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A fresh offloaded two-expert Wan load whose dense experts would not fit host RAM builds the native int8 per shard
-into the prequant cache: same bytes as the in-place runtime build, never a dense expert in RAM."""
-
 from __future__ import annotations
 
 import gc
@@ -43,7 +40,7 @@ def _family():
 
 
 def _tiny_config() -> dict:
-    # 2 x 256 = 512 wide: every attention / FFN Linear passes the 512 filter and the g256 ConvRot divides it.
+    # 2 x 256 = 512 wide: the Linears pass the 512 filter and g256 ConvRot divides them.
     return dict(
         patch_size = (1, 2, 2),
         num_attention_heads = 2,
@@ -62,7 +59,6 @@ def _tiny_config() -> dict:
 
 
 def _write_base(root: Path, dtype, sharded: bool) -> str:
-    """A two-expert Wan base like the real A14B repo: fp32 experts on disk (``dtype``), plus a model_index.json."""
     kwargs = {"max_shard_size": "2MB"} if sharded else {}
     for seed, component in enumerate(COMPONENTS):
         torch.manual_seed(seed)
@@ -109,7 +105,6 @@ def _runtime_build(
     act_int8 = True,
     device = None,
 ):
-    """Today's offloaded load: dense bf16 from_pretrained, then the in-place native pass (host linears on ``device``)."""
     model = CLS.from_pretrained(base_dir, subfolder = component, torch_dtype = torch.bfloat16)
     view = types.SimpleNamespace(transformer = model)
     with quantise_host_linears_on(device):
@@ -176,9 +171,6 @@ def _forward(model):
         return model(hidden, torch.tensor([500]), text, return_dict = False)[0]
 
 
-# -- decision ----------------------------------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "dense, available, reserve, forced, disabled, engaged",
     [
@@ -200,10 +192,10 @@ def _forward(model):
             False,
         ),  # Wan2.2-TI2V-5B: the dense load fits, unchanged
         (46_000, 51_000, 5_300, False, False, True),  # fits only without the reserve: engage
-        (46_000, 51_000, 5_300, False, True, False),  # kill switch
-        (20_000, 51_000, 5_300, True, False, True),  # forced
-        (None, 51_000, 5_300, False, False, False),  # unreadable size: the dense load, as before
-        (58_600, None, 5_300, False, False, False),  # unreadable host: the dense load, as before
+        (46_000, 51_000, 5_300, False, True, False),
+        (20_000, 51_000, 5_300, True, False, True),
+        (None, 51_000, 5_300, False, False, False),
+        (58_600, None, 5_300, False, False, False),
         (58_600, 51_000, 5_300, True, True, False),  # off wins over force
     ],
 )
@@ -232,7 +224,6 @@ def test_dense_size_prices_loaded_dtype_and_keep_in_fp32(fp32_dir, tmp_path):
     loaded = sum(t.numel() * t.element_size() for t in model.state_dict().values())
     assert sizes["transformer"] == -(-loaded // (1024 * 1024))
     assert total == sum(sizes.values())
-    # a companion with weights counts, one already injected does not; a missing expert is "unknown"
     te = Path(fp32_dir) / "text_encoder"
     te.mkdir()
     from safetensors.torch import save_file
@@ -258,9 +249,6 @@ def test_dense_size_prices_loaded_dtype_and_keep_in_fp32(fp32_dir, tmp_path):
         ]
         is None
     )
-
-
-# -- bit identity ------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("act_int8", [True, False])
@@ -304,7 +292,6 @@ def test_cache_entries_are_byte_identical_to_the_runtime_entries(fp32_dir, tmp_p
 
 
 def test_default_mode_still_declines_fp32_and_keep_in_fp32(fp32_dir):
-    # The image path's call (no cast_floats) keeps its old contract.
     assert _streamed(fp32_dir, "transformer", cast_floats = False) is None
 
 
@@ -324,23 +311,27 @@ def test_mover_builds_every_quantised_linear(fp32_dir, monkeypatch):
     assert len(seen) == sum(is_native_linear(m) for m in got.modules()) and set(seen) == {"cpu"}
 
 
-def test_oom_is_raised_not_swallowed(fp32_dir, monkeypatch):
+@pytest.mark.parametrize(
+    "exc",
+    [
+        torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 1 GiB"),
+        RuntimeError("Couldn't open shared file mapping: <torch_1>, error code: <1455>"),
+    ],
+    ids = ["gpu", "page_file"],
+)
+def test_oom_is_raised_not_swallowed(fp32_dir, monkeypatch, exc):
     from core.inference import diffusion_native_quant as NQ
 
     real = NQ.native_linear_class()
 
     class Boom(real):
         def __init__(self, *a, **k):
-            raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 1 GiB")
+            raise exc
 
     monkeypatch.setattr(NQ, "native_linear_class", lambda: Boom)
-    with pytest.raises(torch.OutOfMemoryError):
+    with pytest.raises(type(exc)):
         _streamed(fp32_dir, "transformer", reraise_oom = True)
-    # the image path's call keeps returning None
     assert _streamed(fp32_dir, "transformer", cast_floats = False, reraise_oom = False) is None
-
-
-# -- the load-time route -----------------------------------------------------------------------------------------
 
 
 def _small_host(
@@ -366,8 +357,6 @@ def _route(base_dir, **kwargs):
 
 
 def _refuse_dense(monkeypatch):
-    """The dense expert load must never run on this route."""
-
     def refuse(*a, **k):
         raise AssertionError("dense from_pretrained of a denoiser")
 
@@ -411,7 +400,6 @@ def test_small_host_builds_every_expert_into_the_cache_and_the_returning_load_re
         "2 native int8 denoiser(s) ready" in text
         and "(2 from the local prequant cache, 0 kept in memory)" in text
     )
-    # The returning load: the existing read serves both experts.
     hits = V._read_native_quant_from_cache(
         _family(), _spec(), base = BASE, source = fp32_dir, config_kwargs = {}
     )

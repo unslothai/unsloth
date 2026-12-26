@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Resident video VAE decodes untiled when it fits, tiled otherwise, and falls back to tiled on OOM."""
-
+import threading
 import types
+from pathlib import Path
 
 import pytest
 
@@ -377,3 +377,287 @@ def test_fit_check_skips_the_hook_once_offloaded_and_survives_a_failing_hook(mon
     assert U.run_offload_hook_first(failing) is False
     plain = FakeVAE()
     assert U.run_offload_hook_first(plain) is False
+
+
+def _measured_room(
+    monkeypatch,
+    capability = (12, 0),
+    rocm = False,
+    platform = "linux",
+    wsl2 = False,
+):
+    from core.inference import diffusion_memory, rocm_bf16
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda t: rocm)
+    monkeypatch.setattr(U.sys, "platform", platform)
+    monkeypatch.setattr(diffusion_memory, "_is_wsl2", lambda: wsl2)
+
+
+CUDA = types.SimpleNamespace(type = "cuda", index = 0)
+
+
+def test_wan22_5b_asks_for_its_measured_peak_on_an_rtx_card(monkeypatch):
+    _measured_room(monkeypatch)
+    need = U.untiled_decode_bytes(WAN, tuple(Z.shape))
+    asked = U._needed_bytes(WAN, need, tuple(Z.shape), 2, CUDA) >> 20
+    assert 11630 + 512 <= asked <= 13151  # what a 16 GB card with only the VAE on it has left
+    assert int(need * U._MARGIN + U._MARGIN_BYTES) >> 20 > 13808
+
+
+@pytest.mark.parametrize(
+    "kw,itemsize,env",
+    [
+        ({"platform": "win32"}, 2, None),
+        ({"wsl2": True}, 2, None),
+        ({"rocm": True}, 2, None),
+        ({"capability": (7, 5)}, 2, None),
+        ({}, 4, None),
+        ({}, 2, "0"),
+    ],
+)
+def test_unmeasured_setups_keep_the_generic_allowance(monkeypatch, kw, itemsize, env):
+    _measured_room(monkeypatch, **kw)
+    if env is not None:
+        monkeypatch.setenv(U.MEASURED_MARGIN_ENV, env)
+    assert U._needed_bytes(WAN, 2**30, tuple(Z.shape), itemsize, CUDA) == int(
+        2**30 * U._MARGIN + U._MARGIN_BYTES
+    )
+
+
+@pytest.mark.parametrize(
+    "shape,measured",
+    [
+        ((1, 48, 31, 44, 80), True),
+        ((1, 48, 31, 80, 44), True),
+        ((1, 48, 11, 30, 52), True),
+        ((1, 48, 32, 44, 80), False),
+        ((1, 48, 61, 30, 52), False),
+        ((1, 48, 31, 46, 80), False),
+        ((2, 48, 31, 44, 80), False),
+    ],
+)
+def test_a_clip_past_the_measured_ones_keeps_the_generic_allowance(monkeypatch, shape, measured):
+    _measured_room(monkeypatch)
+    generic = int(2**30 * U._MARGIN + U._MARGIN_BYTES)
+    assert (U._needed_bytes(WAN, 2**30, shape, 2, CUDA) < generic) is measured
+
+
+def test_only_wan22_5b_has_a_measured_allowance(monkeypatch):
+    _measured_room(monkeypatch)
+    assert set(U._MEASURED_MARGIN) == {WAN}
+
+
+def test_a_tiled_plan_kept_under_the_generic_allowance_is_picked_anew(monkeypatch, tmp_path):
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    _measured_room(monkeypatch)
+    monkeypatch.setattr(U, "_decode_device", lambda vae, z: CUDA)
+    monkeypatch.setattr(U, "_plan_key", lambda *a: "card|shape")
+    monkeypatch.setattr(U, "_plan_budget", lambda pipe, device: 13151 * 2**20)
+    monkeypatch.setattr(U, "_free_bytes", lambda device: 13808 * 2**20)
+
+    def decode():
+        vae = FakeVAE()
+        assert U.install_untiled_decode(_pipe(vae), WAN)
+        return vae.decode(Z, return_dict = False)
+
+    monkeypatch.setenv(U.MEASURED_MARGIN_ENV, "0")
+    assert decode() == ("tiled",)
+    monkeypatch.delenv(U.MEASURED_MARGIN_ENV)
+    assert decode() == ("untiled",)
+    monkeypatch.setenv(U.MEASURED_MARGIN_ENV, "0")
+    assert decode() == ("tiled",)
+
+
+def test_running_out_of_memory_under_the_measured_allowance_still_decodes_tiled(monkeypatch):
+    _measured_room(monkeypatch)
+    monkeypatch.setattr(U, "_decode_device", lambda vae, z: CUDA)
+    monkeypatch.setattr(U, "_plan_key", lambda *a: None)
+    monkeypatch.setattr(U, "_free_bytes", lambda device: 13808 * 2**20)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    vae = FakeVAE(oom_untiled = True)
+    assert U.install_untiled_decode(_pipe(vae), WAN)
+    assert vae.decode(Z, return_dict = False) == ("tiled",)
+    assert vae.decode._unsloth_untiled_stats["oom_fallback"] == 1
+
+
+def test_the_measured_need_is_checked_against_the_memory_free_at_decode_time(monkeypatch, tmp_path):
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    _measured_room(monkeypatch)
+    monkeypatch.setattr(U, "_decode_device", lambda vae, z: CUDA)
+    monkeypatch.setattr(U, "_plan_key", lambda *a: "card|shape")
+    monkeypatch.setattr(U, "_plan_budget", lambda pipe, device: 13151 * 2**20)
+    asked = U._needed_bytes(
+        WAN, U.untiled_decode_bytes(WAN, tuple(Z.shape)), tuple(Z.shape), 2, CUDA
+    )
+    free = [asked]
+    monkeypatch.setattr(U, "_free_bytes", lambda device: free[0])
+    vae = FakeVAE()
+    assert U.install_untiled_decode(_pipe(vae), WAN)
+    assert vae.decode(Z, return_dict = False) == ("untiled",)
+    free[0] = asked - 2**20
+    assert vae.decode(Z, return_dict = False) == ("tiled",)
+    free[0] = asked
+    assert vae.decode(Z, return_dict = False) == ("untiled",)
+    assert vae.decode._unsloth_untiled_stats["oom_fallback"] == 0
+
+
+def test_a_card_that_already_decoded_whole_keeps_its_free_memory_check(monkeypatch, tmp_path):
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    _measured_room(monkeypatch)
+    monkeypatch.setattr(U, "_decode_device", lambda vae, z: CUDA)
+    monkeypatch.setattr(U, "_plan_key", lambda *a: "card|shape")
+    monkeypatch.setenv(U.PAIR_FRAMES_ENV, "0")
+    need = U.untiled_decode_bytes(WAN, tuple(Z.shape))
+    monkeypatch.setattr(U, "_plan_budget", lambda pipe, device: 20 * 2**30)
+    monkeypatch.setattr(U, "_free_bytes", lambda device: need + 2**20)
+    assert need + 2**20 < U._needed_bytes(WAN, need, tuple(Z.shape), 2, CUDA)
+    for env in ("0", "1"):
+        monkeypatch.setenv(U.MEASURED_MARGIN_ENV, env)
+        vae = FakeVAE()
+        assert U.install_untiled_decode(_pipe(vae), WAN)
+        assert vae.decode(Z, return_dict = False) == ("untiled",)
+
+
+@pytest.mark.parametrize(
+    "card_mib,smi_mib,way",
+    [
+        (13151, 13820, "untiled"),
+        (
+            13151,
+            11004,
+            "tiled",
+        ),  # torch still reports 13808 MiB: another program's memory is not in it
+        (13151, None, "tiled"),  # nvidia-smi unreadable: the generic allowance, as before
+        (
+            22000,
+            11004,
+            "untiled",
+        ),  # this card decoded whole before: its own check, nvidia-smi not asked
+    ],
+)
+def test_windows_counts_what_other_programs_hold(monkeypatch, tmp_path, card_mib, smi_mib, way):
+    from core.inference import diffusion_device, diffusion_memory
+
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    monkeypatch.setenv(U.PAIR_FRAMES_ENV, "0")
+    _measured_room(monkeypatch, platform = "win32")
+    monkeypatch.setattr(U, "_decode_device", lambda vae, z: CUDA)
+    monkeypatch.setattr(U, "_plan_key", lambda *a: "card|shape")
+    monkeypatch.setattr(U, "_plan_budget", lambda pipe, device: card_mib * 2**20)
+    monkeypatch.setattr(U, "_free_bytes", lambda device: 13808 * 2**20)
+    asked = []
+    monkeypatch.setattr(
+        diffusion_device,
+        "smi_free_total_mib",
+        lambda ordinal, unreserved: asked.append((ordinal, unreserved)) or (smi_mib, 16311),
+    )
+    monkeypatch.setattr(diffusion_memory, "cuda_reusable_cache_bytes", lambda device: 0)
+    monkeypatch.setattr(diffusion_memory, "user_budget_reserve_bytes", lambda device, total: 0)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda device: types.SimpleNamespace(total_memory = 16311 * 2**20),
+    )
+    vae = FakeVAE()
+    assert U.install_untiled_decode(_pipe(vae), WAN)
+    assert vae.decode(Z, return_dict = False) == (way,)
+    assert asked == ([] if card_mib == 22000 else [(0, True)])
+    assert U._WINDOWS_FREE.get() is None
+
+
+def test_a_short_windows_reading_is_not_kept_for_later_clips(monkeypatch, tmp_path):
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    monkeypatch.setenv(U.PAIR_FRAMES_ENV, "0")
+    _measured_room(monkeypatch, platform = "win32")
+    monkeypatch.setattr(U, "_decode_device", lambda vae, z: CUDA)
+    monkeypatch.setattr(U, "_plan_key", lambda *a: "card|shape")
+    monkeypatch.setattr(U, "_free_bytes", lambda device: 13808 * 2**20)
+    held = [None]
+    monkeypatch.setattr(U, "_windows_free_bytes", lambda device: held[0])
+    for budget in (13151 * 2**20, None):
+        monkeypatch.setattr(U, "_plan_budget", lambda pipe, device: budget)
+        (tmp_path / "plans.json").unlink(missing_ok = True)
+        for mib, way in ((11004, "tiled"), (None, "tiled"), (13820, "untiled"), (11004, "tiled")):
+            held[0] = None if mib is None else mib * 2**20
+            vae = FakeVAE()  # a new process: only the stored plan is left
+            assert U.install_untiled_decode(_pipe(vae), WAN)
+            assert vae.decode(Z, return_dict = False) == (way,)
+
+
+def test_a_hanging_nvidia_smi_holds_up_one_decode_for_a_moment_only(monkeypatch):
+    from core.inference import diffusion_device
+
+    release, asked = threading.Event(), []
+
+    def hang(ordinal, unreserved):
+        asked.append(ordinal)
+        release.wait(30)
+        return 13820, 16311
+
+    monkeypatch.setattr(U, "_SMI_WAIT_S", 0.05)
+    monkeypatch.setattr(U, "_smi_reader", None)
+    monkeypatch.setattr(diffusion_device, "smi_free_total_mib", hang)
+    assert U._smi_free_mib(0) is None
+    assert U._smi_free_mib(0) is None
+    assert asked == [0]
+    release.set()
+    U._smi_reader.join(30)
+    monkeypatch.setattr(U, "_SMI_WAIT_S", 30)
+    assert U._smi_free_mib(0) == 13820
+
+
+def test_windows_reads_no_free_memory_for_other_families(monkeypatch):
+    _measured_room(monkeypatch, platform = "win32")
+    monkeypatch.setattr(U, "_windows_free_bytes", lambda device: pytest.fail("read"))
+    monkeypatch.setattr(U, "_free_bytes", lambda device: 100 * 2**30)
+    vae = FakeVAE()
+    assert U.install_untiled_decode(_pipe(vae), "wan2.2-t2v-a14b")
+    assert vae.decode(torch.zeros(1, 16, 5, 16, 16), return_dict = False) == ("untiled",)
+
+
+@pytest.mark.parametrize("fail_at", [1, 2, 4])
+def test_a_whole_decode_that_runs_out_midway_gives_the_tiled_frames(monkeypatch, fail_at):
+    monkeypatch.syspath_prepend(str(Path(__file__).parent))
+    from test_video_vae_wan_pair_frames import _tiny_wan
+
+    _measured_room(monkeypatch)
+    monkeypatch.setattr(U, "_decode_device", lambda vae, z: CUDA)
+    monkeypatch.setattr(U, "_plan_key", lambda *a: None)
+    monkeypatch.setattr(U, "_decoder_itemsize", lambda vae: 2)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setenv(U.PAIR_FRAMES_ENV, "0")
+    z = torch.randn(1, 4, 5, 24, 40, generator = torch.Generator().manual_seed(1))
+    need = U.untiled_decode_bytes(WAN, tuple(z.shape), itemsize = 2)
+    generic = int(need * U._MARGIN + U._MARGIN_BYTES)
+    assert U._needed_bytes(WAN, need, tuple(Z.shape), 2, CUDA) < generic
+    monkeypatch.setattr(U, "_free_bytes", lambda device: generic - 2**20)
+
+    def decode(fail_at = None):
+        vae = _tiny_wan("wan2.2-5b")
+        vae.enable_tiling()
+        assert U.install_untiled_decode(_pipe(vae), WAN)
+        whole, forward = [0], vae.decoder.forward
+
+        def failing(*args, **kwargs):
+            if not vae.use_tiling:
+                whole[0] += 1
+                if whole[0] == fail_at:
+                    raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+            return forward(*args, **kwargs)
+
+        monkeypatch.setattr(vae.decoder, "forward", failing)
+        with torch.no_grad():
+            return vae.decode(z).sample, vae, whole[0]
+
+    monkeypatch.setenv(U.MEASURED_MARGIN_ENV, "0")
+    before, vae, whole = decode()
+    assert whole == 0 and vae._unsloth_untiled_stats["tiled"] == 1
+    wide = vae._unsloth_untiled_stats["wide"]
+    monkeypatch.delenv(U.MEASURED_MARGIN_ENV)
+    after, vae, whole = decode(fail_at)
+    stats = vae._unsloth_untiled_stats
+    assert whole == fail_at and stats["oom_fallback"] == 1 and stats["untiled"] == 0
+    assert stats["wide"] == wide == 1
+    assert torch.equal(after, before)
+    assert vae.use_tiling and all(c is None for c in vae._feat_map)

@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// FastFlowLM run settings for AMD NPU models: kept like any run setting, sent with the NPU load,
-// and read back from the status so the panel describes the resident model.
-
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 
+import { enText } from "./helpers/en-text.ts";
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 
 installLocalStorageFake();
@@ -152,10 +150,17 @@ test("lowering the context clamps a saved prefill chunk, so the reload matches t
     (page.match(/contextPinPatch\([^)]*config\.npuPrefillChunkLen\)/g) ?? []).length,
     2,
   );
-  assert.match(page, /const NPU_DEFAULT_LABEL = "Default";/);
-  assert.match(page, /value=\{config\.npuPrefillChunkLen \?\? ""\}\s*placeholder=\{NPU_DEFAULT_LABEL\}/);
+  assert.equal(enText("modelConfigPage.common.default"), "Default");
+  assert.match(
+    page,
+    /value=\{config\.npuPrefillChunkLen \?\? ""\}\s*placeholder=\{t\("modelConfigPage\.common\.default"\)\}/,
+  );
   assert.equal(
-    (page.match(/<SelectItem value=\{NPU_DEFAULT_CHOICE\}>\{NPU_DEFAULT_LABEL\}<\/SelectItem>/g) ?? []).length,
+    (
+      page.match(
+        /<SelectItem value=\{NPU_DEFAULT_CHOICE\}>\{t\("modelConfigPage\.common\.default"\)\}<\/SelectItem>/g,
+      ) ?? []
+    ).length,
     2,
   );
 });
@@ -164,8 +169,13 @@ test("the run settings panel offers Advanced settings for NPU models", () => {
   const page = readSrc("features/model-picker/components/model-config-page.tsx");
   assert.doesNotMatch(page, /\{!targetIsNpu && \(\s*<>\s*<AdvancedSettingsToggle/);
   assert.match(page, /<NpuAdvancedSettings/);
-  for (const label of ["Power Mode", "Prefill Chunk Length", "Image Pre-resize"]) {
-    assert.ok(page.includes(label), label);
+  for (const [key, label] of [
+    ["powerMode", "Power Mode"],
+    ["prefillChunk", "Prefill Chunk Length"],
+    ["imagePreResize", "Image Pre-resize"],
+  ]) {
+    assert.ok(page.includes(`t("modelConfigPage.npu.${key}")`), label);
+    assert.equal(enText(`modelConfigPage.npu.${key}`), label);
   }
 });
 

@@ -29,10 +29,7 @@ function partialFormatFamily(
   return modelFormat === "gguf" ? "gguf" : "model";
 }
 
-/**
- * Family an unclassified partial row can be proven to belong to, or null. An absent transport
- * does not mean GGUF: snapshot partials without a marker report none too.
- */
+/** Absent transport does not mean GGUF for a partial. */
 export function provenUnknownPartialFamily(
   row: Pick<CachedInventoryRow | LocalInventoryRow, "partialTransport">,
 ): PartialFormatFamily | null {

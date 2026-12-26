@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Mirror of `keyless_api_access.keyless_authority_address_allowed`: loopback always, private LAN
- * under `inference`, nothing else. A mismatch prints a `Bearer not-needed` command that gets 401.
- */
+/** Mirrors backend keyless_authority_address_allowed. */
 
 import type {
   KeylessApiAccessExposure,
@@ -12,10 +9,9 @@ import type {
 } from "../api/keyless-api-access.ts";
 import { isLoopbackHost, normalizeHost } from "./agent-command.ts";
 
-// Same networks as the backend's _PRIVATE_LAN_NETWORKS.
+// Mirrors _PRIVATE_LAN_NETWORKS in lan_access_settings.py.
 export function isPrivateLanHost(hostname: string): boolean {
   const host = normalizeHost(hostname).toLowerCase();
-  // No IPv4-mapped unwrapping: admission refuses that form because browsers do not unwrap it.
   const ipv4 = host.split(".").map(Number);
   if (
     ipv4.length === 4 &&
@@ -46,12 +42,10 @@ function isUnspecifiedHost(host: string): boolean {
   return host === "0.0.0.0" || (host.includes(":") && /^[0:]+$/.test(host));
 }
 
-// The serializer emits "::ffff:7f00:1"; the expanded form is matched too.
 function isIpv4MappedHost(host: string): boolean {
   return host.startsWith("::ffff:") || /^(?:0{1,4}:){5}ffff:/i.test(host);
 }
 
-/** Well-formed literals like `[::ffff:192.168.1.24]`, `[::]` and `8.8.8.8` are still refused. */
 export function isKeylessAllowedAuthority(hostname: string): boolean {
   const host = normalizeHost(hostname).toLowerCase();
   if (!isIpLiteralHost(host)) return false;
@@ -71,7 +65,7 @@ export function keylessBaseEligible(
     const host = normalizeHost(new URL(base).hostname);
     if (isLoopbackHost(host)) return true;
     if (!isKeylessAllowedAuthority(host)) return false;
-    // `exposure` comes from the resolved address, so it must never widen a rejected base.
+    // `exposure` must never widen a rejected base.
     return scope === "inference";
   } catch {
     return false;

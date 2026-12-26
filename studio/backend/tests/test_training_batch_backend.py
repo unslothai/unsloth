@@ -127,7 +127,9 @@ def test_member_events_get_their_own_rows_metrics_and_terminal_states(db, tmp_pa
     assert rows["job_b"]["output_dir"] == outs["job_b"]
 
 
-def test_process_complete_finalizes_only_running_members(db, tmp_path):
+def test_process_complete_finalizes_only_running_members(db, tmp_path, monkeypatch):
+    failures = []
+    monkeypatch.setattr(training_mod, "log_job_error", lambda *args: failures.append(args))
     b = _batch_backend(tmp_path)
     saved = _exported(tmp_path, "job_b")
     for run_id in MEMBERS:
@@ -144,6 +146,9 @@ def test_process_complete_finalizes_only_running_members(db, tmp_path):
     assert db.get_run("job_b")["status"] == "completed"
     assert db.get_run("job_c")["status"] == "error"
     assert "without saving" in db.get_run("job_c")["error_message"]
+    assert failures == [
+        ("batch training", db.get_run(run)["error_message"], run) for run in ("job_a", "job_c")
+    ]
 
 
 def test_member_finalize_survives_a_transient_db_error(db, tmp_path, monkeypatch):

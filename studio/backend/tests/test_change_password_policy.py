@@ -15,7 +15,6 @@ if str(_BACKEND_ROOT) not in sys.path:
 
 from models.auth import ChangePasswordRequest  # noqa: E402
 
-# Load routes/auth.py directly to skip routes/__init__.py, which imports heavy routers.
 _route_path = _BACKEND_ROOT / "routes" / "auth.py"
 _spec = importlib.util.spec_from_file_location("_change_password_route", _route_path)
 assert _spec is not None and _spec.loader is not None
@@ -42,7 +41,7 @@ def _change(new_password):
         current_password = "bootstrap-pw",
         new_password = new_password,
     )
-    # Pass is_desktop by keyword, as the truthy Depends default would take the desktop branch.
+    # Pass is_desktop explicitly: the Depends default object is truthy.
     return asyncio.run(auth_routes.change_password(payload, None, "unsloth", False))
 
 

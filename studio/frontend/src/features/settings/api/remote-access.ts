@@ -28,9 +28,20 @@ export const startRemoteAccess = () =>
   requestRemoteAccess("/start", { method: "POST" });
 export const stopRemoteAccess = () =>
   requestRemoteAccess("/stop", { method: "POST" });
+export const restartRemoteAccess = () =>
+  requestRemoteAccess("/restart", { method: "POST" });
 export const updateRemoteAccessAutoStart = (enabled: boolean) =>
   requestRemoteAccess("/auto-start", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ enabled }),
+  });
+export const updateRemoteAccessAllow = (allow: {
+  tools?: boolean;
+  mcp?: boolean;
+}) =>
+  requestRemoteAccess("/allow", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(allow),
   });

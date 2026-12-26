@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Starting training frees the GPU by stopping the export worker. Another account's running export is not
-stopped: the start is refused the way a running video restyle refuses it. The caller's own export, and a
-loaded but idle export checkpoint, are freed as before."""
+"""Another account's running export refuses the start; own or idle exports are freed."""
 
 from __future__ import annotations
 

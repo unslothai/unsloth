@@ -34,7 +34,7 @@ export function useSelectedModelMetadata(
       return;
     }
 
-    // No AbortController: cachedModelInfo shares one in-flight request per repo across callers.
+    // No AbortController: cachedModelInfo shares one request per repo.
     let cancelled = false;
 
     cachedModelInfo({

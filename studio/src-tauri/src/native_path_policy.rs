@@ -48,8 +48,6 @@ pub fn classify_native_model_path(path: &Path) -> Result<ClassifiedPath, String>
 
 /// Keep in sync with `config.SUPPORTED_UPLOAD_EXTS`.
 pub const ATTACHMENT_EXTS: &[&str] = &["pdf", "txt", "md", "markdown", "docx", "html", "htm"];
-/// Office, Outlook and saved-page types RAG sources accept from a drop zone; chat drops take only the
-/// ones with a composer adapter (`DOC_EXTS` in `drop-paths.ts`).
 pub const OFFICE_ATTACHMENT_EXTS: &[&str] = &[
     "doc", "xls", "xlt", "xlsx", "xlsm", "xltx", "xltm", "ppt", "pps", "pptx", "pptm", "ppsx",
     "ott", "ots", "otp", "msg", "mht", "mhtml", "xhtml", "xht",
@@ -57,8 +55,8 @@ pub const OFFICE_ATTACHMENT_EXTS: &[&str] = &[
 /// Read on the server by the composer; keep in sync with `SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS`.
 pub const SERVER_DOCUMENT_ATTACHMENT_EXTS: &[&str] = &[
     "doc", "docm", "dotx", "dotm", "xls", "xlt", "xltx", "xltm", "ppt", "pps", "pptm", "potx",
-    "potm", "ppsx", "ppsm", "odp", "ott", "ots", "otp", "msg", "mht", "mhtml", "epub", "xhtml",
-    "xht",
+    "potm", "ppsx", "ppsm", "odp", "ott", "ots", "otp", "msg", "eml", "mht", "mhtml", "epub",
+    "xhtml", "xht",
 ];
 
 pub fn is_server_document_attachment(path: &Path) -> bool {
@@ -66,7 +64,7 @@ pub fn is_server_document_attachment(path: &Path) -> bool {
         .iter()
         .any(|ext| has_extension(path, ext))
 }
-/// OpenDocument files the chat composer parses directly rather than indexing as RAG sources.
+/// OpenDocument files the chat composer reads into the message rather than indexing as RAG sources.
 pub const OPEN_DOCUMENT_ATTACHMENT_EXTS: &[&str] = &["ods", "odt"];
 pub const RTF_ATTACHMENT_EXTS: &[&str] = &["rtf"];
 /// Keep in sync with `open-document-accept.ts`.
@@ -212,7 +210,6 @@ pub const TEXT_ATTACHMENT_EXTS: &[&str] = &[
     "xlf",
     "ics",
     "vcf",
-    "eml",
     "mbox",
     "m3u8",
     "pls",
@@ -650,8 +647,7 @@ pub fn has_office_template_extension(path: &Path) -> bool {
     has_extension(path, "dot") || has_extension(path, "pot")
 }
 
-/// Legacy Word `.dot` and PowerPoint `.pot` templates are OLE compound files,
-/// unlike Graphviz `.dot` and gettext `.pot`.
+/// Legacy .dot/.pot Office templates are OLE files, unlike Graphviz .dot and gettext .pot.
 pub fn is_binary_office_template(path: &Path, bytes: &[u8]) -> bool {
     has_office_template_extension(path) && bytes.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
 }
@@ -758,8 +754,7 @@ pub const AUDIO_ATTACHMENT_EXTS: &[&str] = &[
     "amr", "mp2", "m4b", "weba", "mka",
 ];
 
-/// Keep in sync with `drop-paths.ts` `CHAT_VIDEO_DROP_ACCEPT`. llama-server decodes with ffmpeg,
-/// so this is what ffmpeg reads, not what the webview can play.
+/// Keep in sync with drop-paths.ts CHAT_VIDEO_DROP_ACCEPT; lists what ffmpeg reads.
 pub const VIDEO_ATTACHMENT_EXTS: &[&str] = &[
     "mp4", "m4v", "mov", "webm", "mkv", "avi", "mpg", "mpeg", "wmv", "flv", "3gp", "3g2", "ogv",
     "m2ts",
@@ -884,27 +879,33 @@ pub fn refresh_path_fingerprint(
 }
 
 #[cfg(unix)]
-fn stable_path_identity(path: &Path) -> Result<(String, String), String> {
-    use std::os::unix::fs::MetadataExt;
-
+pub(crate) fn stable_path_identity(path: &Path) -> Result<(String, String), String> {
     let metadata = fs::metadata(path).map_err(|e| format!("Path is no longer available: {e}"))?;
-    Ok((
+    Ok(unix_identity(&metadata))
+}
+
+#[cfg(unix)]
+fn unix_identity(metadata: &fs::Metadata) -> (String, String) {
+    use std::os::unix::fs::MetadataExt;
+    (
         format!("{:x}", metadata.dev()),
         format!("{:x}", metadata.ino()),
-    ))
+    )
+}
+
+/// The identity of an already open file, so a path swapped after the open cannot pass.
+#[cfg(unix)]
+pub(crate) fn open_file_identity(file: &fs::File) -> Result<(String, String), String> {
+    let metadata = file
+        .metadata()
+        .map_err(|e| format!("Path is no longer available: {e}"))?;
+    Ok(unix_identity(&metadata))
 }
 
 #[cfg(windows)]
-fn stable_path_identity(path: &Path) -> Result<(String, String), String> {
-    use std::mem::zeroed;
+pub(crate) fn stable_path_identity(path: &Path) -> Result<(String, String), String> {
     use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-        BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO,
-    };
 
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     let file = fs::OpenOptions::new()
@@ -912,6 +913,20 @@ fn stable_path_identity(path: &Path) -> Result<(String, String), String> {
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
         .map_err(|e| format!("Path is no longer available: {e}"))?;
+    open_file_identity(&file)
+}
+
+/// The identity of an already open file, so a path swapped after the open cannot pass.
+#[cfg(windows)]
+pub(crate) fn open_file_identity(file: &fs::File) -> Result<(String, String), String> {
+    use std::mem::zeroed;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+        BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO,
+    };
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { zeroed() };
     let ok = unsafe {
         GetFileInformationByHandle(file.as_raw_handle() as _, std::ptr::addr_of_mut!(info))
@@ -1267,13 +1282,10 @@ fn has_extension(path: &Path, expected: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Serialises tests that set or read XDG_DATA_HOME; `set_var` is process-wide.
-/// `main.rs`'s `with_xdg_data_home` takes it too.
+/// Serialises tests using XDG_DATA_HOME; set_var is process-wide.
 #[cfg(test)]
 pub(crate) static PROCESS_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// A writable scratch directory the path policy accepts. temp_dir is rejected on macOS
-/// (/private), so each candidate is probed for real. Chosen once, under `PROCESS_ENV_LOCK`.
 #[cfg(test)]
 pub(crate) fn scratch_root() -> PathBuf {
     static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -1289,8 +1301,7 @@ pub(crate) fn scratch_root() -> PathBuf {
             dirs::home_dir(),
         ];
         for candidate in candidates.into_iter().flatten() {
-            // tempfile, not a PID-derived name: in a shared temp dir another user could plant a
-            // symlink for the probe write to follow.
+            // tempfile, not a PID name: another user could plant a symlink in a shared temp dir.
             let Ok(child) = tempfile::Builder::new()
                 .prefix("unsloth-test-scratch-")
                 .tempdir_in(&candidate)
@@ -1318,8 +1329,6 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_path(name: &str) -> PathBuf {
-        // Parallel tests plus macOS's microsecond clock can collide on names; the counter keeps
-        // them unique.
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nanos = SystemTime::now()

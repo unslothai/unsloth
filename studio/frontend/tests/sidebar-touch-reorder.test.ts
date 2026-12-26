@@ -44,7 +44,6 @@ test("rows that reorder can open their menu on touch", async () => {
 });
 
 test("a folder row reserves the room its touch actions take", async () => {
-  // Revealed without reserved padding, the buttons sit on top of the name.
   const source = APP_SIDEBAR;
   const row = /className="(sidebar-nav-btn h-\[33px\] rounded-full gap-\[8\.5px\][^"]*group-hover\/recent-item:pr-16[^"]*)"/.exec(
     source,

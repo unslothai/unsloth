@@ -13,7 +13,7 @@ from typing import Any, Optional
 
 from .patches import source_digest
 
-# Host-sync / data-dependent constructs that break a dynamo graph (zoo compiler.py screens the same set).
+# Host-sync / data-dependent constructs that break a dynamo graph; zoo compiler.py screens the same set.
 GRAPH_BREAK_PATTERNS: tuple[tuple[str, str], ...] = (
     (".item()", r"\.item\(\s*\)"),
     (".tolist()", r"\.tolist\(\s*\)"),
@@ -59,7 +59,7 @@ class ModelProfile:
 
     @property
     def repeated_blocks(self) -> tuple[str, ...]:
-        """What the regional compile will use: declared, else verified-and-present (Studio's ensure_repeated_blocks)."""
+        """What the regional compile will use: declared blocks, else verified-and-present (ensure_repeated_blocks)."""
         if self.declared_blocks:
             return self.declared_blocks
         return tuple(n for n in self.verified_blocks if n in self.discovered_blocks)
@@ -69,7 +69,6 @@ class ModelProfile:
         return {b.name: b.graph_break_suspects for b in self.blocks if b.graph_break_suspects}
 
     def compile_decline(self) -> Optional[str]:
-        """Why a regional compile cannot engage on this class, or None."""
         if not self.has_compile_repeated_blocks:
             return "denoiser has no compile_repeated_blocks (not a diffusers ModelMixin)"
         if self.repeated_blocks:
@@ -117,7 +116,6 @@ def _source(fn: Any) -> Optional[str]:
 
 
 def screen_source(source: Optional[str]) -> tuple[str, ...]:
-    """Graph-break suspects in ``source`` (labels of :data:`GRAPH_BREAK_PATTERNS`), comment lines ignored."""
     if not source:
         return ()
     code = "\n".join(line.split("#", 1)[0] for line in source.splitlines())
@@ -141,7 +139,7 @@ def _block_classes(model: Any, names: tuple[str, ...]) -> dict[str, tuple[type, 
 
 
 def profile_model(model: Any) -> Optional[ModelProfile]:
-    """Profile ``model``'s class (cached). None for a non-module (stubs, views)."""
+    """None for a non-module (stubs, views)."""
     if model is None:
         return None
     cls = type(model)

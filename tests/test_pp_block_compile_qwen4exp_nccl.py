@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Qwen4Exp (Qwen3.8-Flash-Next) pp2 under block compile over NCCL on two GPUs, vs one block-compiled process."""
-
 import multiprocessing
 import os
 import sys
@@ -23,7 +21,7 @@ STEPS = 3
 
 
 def _helpers(gpus):
-    # Import real unsloth before gloo (it stubs the package); gloo blanks CUDA_VISIBLE_DEVICES, so it is reset below.
+    # Import real unsloth before gloo stubs it; gloo blanks CUDA_VISIBLE_DEVICES, so reset it.
     os.environ["CUDA_VISIBLE_DEVICES"] = gpus
     import unsloth  # noqa: F401
     from unsloth.models import pp_native  # noqa: F401
@@ -68,7 +66,7 @@ def _case(rank, world, tmp, schedule, n_mb):
     )
     try:
         ids, labels, mask = (t.cuda() for t in gloo.batch("qwen4_exp"))
-        # All ranks run the reference: compiling may use the process group, so skipping it hangs the first broadcast.
+        # All ranks run the reference: skipping it on one may hang the first broadcast.
         ref_model = gloo.build("qwen4_exp", lora = "experts", aux = False).cuda()
         out = {"ref_classes": _compiled(ref_model)}
         ref = gloo._reference(ref_model, ids, labels, mask, n_mb, STEPS)

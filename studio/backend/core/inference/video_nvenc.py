@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in NVENC H.264 mp4 export (UNSLOTH_STUDIO_VIDEO_ENCODER=nvenc), falls back to libx264 on
-failure; not default: larger files, slower on many-core hosts."""
+"""NVENC mp4 if UNSLOTH_STUDIO_VIDEO_ENCODER=nvenc, else/on failure libx264; larger, slower on many cores."""
 
 from __future__ import annotations
 
@@ -16,7 +15,7 @@ from .rocm_bf16 import is_rocm_torch
 
 ENCODER_ENV = "UNSLOTH_STUDIO_VIDEO_ENCODER"
 CODEC = "h264_nvenc"
-# b=0 lifts FFmpeg's 2 Mbit/s default bitrate cap, which otherwise overrides the cq quality target.
+# b=0 lifts FFmpeg's 2 Mbit/s default bitrate cap, which otherwise overrides the cq target.
 NVENC_OPTIONS = {
     "preset": "p5",
     "tune": "hq",
@@ -64,22 +63,35 @@ def _encode(
 ) -> None:
     import av
 
+    from .video_encode import (
+        _tag_bt709,
+        bt709_export_enabled,
+        write_audio,
+        x264_frame,
+        x264_reformatter,
+    )
+
+    color = bt709_export_enabled()
+    reformatter = x264_reformatter(av, reference = color)
     stream = container.add_stream(CODEC, rate = int(fps), options = {**NVENC_OPTIONS, "gpu": str(gpu)})
     stream.width = int(frames.shape[2])
     stream.height = int(frames.shape[1])
     stream.pix_fmt = "yuv420p"
+    if color:
+        _tag_bt709(stream.codec_context)
     audio_stream = None
     if audio is not None:
         from diffusers.utils.export_utils import _prepare_audio_stream
         audio_stream = _prepare_audio_stream(container, audio_sample_rate)
     for frame in frames:
-        for packet in stream.encode(av.VideoFrame.from_ndarray(frame, format = "rgb24")):
+        for packet in stream.encode(
+            x264_frame(av, frame, reference = color, reformatter = reformatter)
+        ):
             container.mux(packet)
     for packet in stream.encode():
         container.mux(packet)
     if audio_stream is not None:
-        from diffusers.utils.export_utils import _write_audio
-        _write_audio(container, audio_stream, audio, audio_sample_rate, av)
+        write_audio(container, audio_stream, audio, audio_sample_rate, av)
 
 
 def _probe(gpu: int) -> bool:
@@ -94,7 +106,6 @@ def _probe(gpu: int) -> bool:
 
 
 def nvenc_gpu(device: Any = None, logger: Any = None) -> Optional[int]:
-    """CUDA ordinal to encode on if NVENC is requested and works, else None."""
     if not nvenc_requested():
         return None
     try:
@@ -131,7 +142,6 @@ def nvenc_gpu(device: Any = None, logger: Any = None) -> Optional[int]:
 
 
 def _uint8_frames(video: Any) -> Any:
-    """Frames as diffusers' encode_video would convert them; None when unsure."""
     import numpy as np
 
     if isinstance(video, list):
@@ -159,7 +169,7 @@ def encode_nvenc(
     audio: Any = None,
     audio_sample_rate: Any = None,
 ) -> bool:
-    """Write ``path`` with NVENC; False (nothing usable written) when the caller should encode with libx264."""
+    """False when the caller should encode with libx264."""
     frames = _uint8_frames(video)
     if frames is None or frames.ndim != 4 or frames.shape[-1] != 3 or len(frames) == 0:
         return False

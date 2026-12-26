@@ -1,35 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Merged QAT-LoRA on packed 3-D MoE expert stacks (qat_lora_merged = True with PEFT `target_parameters` LoRA).
-
-Base-only QAT rounds a frozen expert stack once (qat_expert_stacks._round_stack), so the adapter trains on
-Q(W) + delta and the export, merge then quantize, writes Q(W + delta): not the trained model. Here each frozen
-stack under one plain LoRA adapter trains on Q(M), M = W + delta, with W the unrounded 16-bit stack, exactly as
-_qat_lora_merged.py does for LoRA Linear layers, and the export writes that Q(M).
-
-How: the registered parameter holds the residual R = Q(M) - delta (no grad). Every training forward adds the
-adapter's delta to the registered parameter: unsloth_zoo's separated path computes x @ R + LoRA(x), PEFT's own
-fold reads parametrizations[name].original + delta, the compiled fold swaps R + delta into _parameters, so each
-computes Q(M) up to the 16-bit rounding of R. The LoRA factors get the ordinary LoRA gradients and dX = G Q(M)
-(straight through Q). R is recomputed when the adapter changes (storage or version of lora_A / lora_B, or an optimizer
-step) by a forward pre-hook on the outermost PEFT wrapper of the experts module, before any of
-those paths reads the parameter. The recomputed R is a new tensor swapped into _parameters, never written in place:
-a backward still pending (a reference forward under disable_adapter between the policy forward and its backward)
-keeps the R its forward used.
-
-UNSLOTH_QAT_LORA_MASTER: auto keeps a master beside a GPU stack unless offload_layers is planned or the card lacks
-room for every master plus a training margin (then host memory, one copy per stack per step); host/device force it.
-
-state_dict() emits W, not R, and load_state_dict() refreshes the master and R, so checkpoints hold the downloaded
-weights. The export (unsloth_zoo merge_and_overwrite_lora) merges the adapter onto the checkpoint W as usual, then
-unsloth_zoo.saving_utils.MERGED_WEIGHT_HOOK replaces each merged expert tensor by the trained Q(M) slice; Q(M) is
-16-bit representable, so the cast the merge ends with rounds nothing.
-
-Adapter disabled (disable_adapter(), a reference model) or no active adapter: the stack computes Q(W), the
-base-only QAT behaviour. Adapter merged into the stack (PEFT merge_adapter): the stack holds R + delta, Q(M) up to
-16-bit rounding, and is left alone. Refused at prepare (ValueError): several adapters, lora_dropout > 0, DoRA or
-another variant, lora_bias, fake quantized adapter weights, a trainable stack, a meta / packed / non-float stack."""
+"""The registered expert stack holds R = Q(W + delta) - delta, so PEFT's R + delta computes Q(W + delta)."""
 
 import contextlib
 import os
@@ -61,8 +33,7 @@ _MASTER_MODES = ("auto", "host", "device")
 _LOADING = "_unsloth_qat_lora_merged_loading"
 _CHUNK = 1 << 24  # elements per quantization chunk: bounds the float32 temporaries
 _STATS = {"stacks": 0, "refreshes": 0, "master_bytes": 0, "host_master_bytes": 0}
-# Optimizer steps seen: part of the refresh key, since an optimizer that writes the factors through raw pointers
-# (bitsandbytes 8-bit) leaves their _version unchanged.
+# Part of the refresh key: bitsandbytes 8-bit writes the factors without bumping their _version.
 _STEPS = {"count": 0, "hooked": False}
 
 
@@ -123,13 +94,12 @@ def _host_room():
 
 
 def masters_fit_on_card(nbytes, largest, free, total):
-    """Whether `nbytes` of masters fit with `largest`, one refresh's transient residual, and the margin to spare."""
+    """`largest` covers one refresh's transient residual."""
     margin = max(_AUTO_MARGIN_MIN, int(total * _AUTO_MARGIN_FRACTION))
     return nbytes + largest + margin <= free
 
 
 def check_host_room(nbytes, count, why):
-    """Refuse host-bound masters that free host RAM cannot hold: running the host out freezes or kills the run."""
     room = _host_room()
     if not nbytes or room is None or nbytes <= room:
         return
@@ -141,7 +111,6 @@ def check_host_room(nbytes, count, why):
 
 
 def auto_masters_on_host(tensors):
-    """Under auto: True if offload is planned, or the card cannot hold the masters and host RAM can."""
     tensors = [t for t in tensors if t is not None]
     nbytes = sum(t.numel() * t.element_size() for t in tensors)
     if master_mode() == "device" or not tensors:
@@ -200,7 +169,7 @@ def offload_planned(offload_layers):
 
 
 def _host_copy(t):
-    # A refresh may run under inference_mode (generation): an inference tensor tracks no _version for the key.
+    # An inference tensor tracks no _version for the refresh key.
     with torch.inference_mode(False), torch.no_grad():
         t = t.detach()
         host = None
@@ -216,7 +185,7 @@ def _host_copy(t):
 
 
 def swapped_blocks_of(params):
-    """(swap, block) pairs holding `params`; unsloth_zoo 2026.11.13 lacks _swapped_blocks_of, so scan _LIVE_SWAPS."""
+    """unsloth_zoo 2026.11.13 lacks _swapped_blocks_of, so scan _LIVE_SWAPS."""
     try:
         from unsloth_zoo import block_swap
     except Exception:
@@ -272,7 +241,7 @@ def _is_param_wrapper(module):
 
 
 def expert_stack_lora_wrappers(model):
-    """{(id(experts module), parameter name): (wrappers, outermost wrapper)} for every PEFT ParamWrapper LoRA."""
+    """{(id(experts module), parameter name): (wrappers, outermost wrapper)}"""
     wrappers = [m for m in model.modules() if _is_param_wrapper(m)]
     inner = {id(m.base_layer) for m in wrappers}
     outermost = {}
@@ -289,7 +258,7 @@ def expert_stack_lora_wrappers(model):
 
 
 def _expert_parallel_refusal(param):
-    """apply_expert_parallel cannot cut the merged whole-stack master buffer, so it would shard no MoE block."""
+    """apply_expert_parallel cannot cut the merged whole-stack master buffer."""
     from .ep_native import _EP, ep_env_size
 
     if getattr(param, _EP, None) is not None:
@@ -304,7 +273,6 @@ def _expert_parallel_refusal(param):
 
 
 def merged_expert_stack_refusal(wrappers, param, name):
-    """Why merged QAT-LoRA cannot train this stack, or None."""
     ep = _expert_parallel_refusal(param)
     if ep is not None:
         return f"{name} {ep}"
@@ -350,7 +318,7 @@ def merged_expert_stack_refusal(wrappers, param, name):
 
 
 def _sliceable_delta(wrapper):
-    """PEFT's ParamWrapper.get_delta_weight or unsloth_zoo's layout patch: sliceable per expert."""
+    """PEFT's own get_delta_weight or unsloth_zoo's layout patch can be sliced per expert."""
     if int(getattr(wrapper, "num_experts", 0) or 0) <= 1:
         return False
     fn = getattr(type(wrapper), "get_delta_weight", None)
@@ -365,7 +333,7 @@ def _sliceable_delta(wrapper):
 
 
 def _lora_b_grouped(wrapper, adapter):
-    """lora_B packed (out, experts, rank), mirroring when unsloth_zoo's patched get_delta_weight reads it so."""
+    """True when unsloth_zoo's patched get_delta_weight reads lora_B as (out, experts, rank)."""
     if not getattr(type(wrapper).get_delta_weight, "_unsloth_moe_layout_patched", False):
         return False
     try:
@@ -399,7 +367,7 @@ def _delta_shape(wrapper, adapter):
 
 
 def _delta_slice(wrapper, adapter, start, stop):
-    """get_delta_weight(adapter)[start:stop] from factor slices, bit identical to slicing the whole delta."""
+    """Must be bit identical to get_delta_weight(adapter)[start:stop]."""
     if not _sliceable_delta(wrapper):
         return wrapper.get_delta_weight(adapter)[start:stop]
     num = int(wrapper.num_experts)
@@ -426,7 +394,7 @@ def _delta_slice(wrapper, adapter, start, stop):
 
 
 class _MergedStack:
-    """One stack's state. Bound to its experts module (`owner`), so a deep copy carries its own."""
+    """Bound to its experts module, so a deep copy carries its own state."""
 
     def __init__(self, owner, attr, wrapper, quantizer, transposed):
         self.owner = owner
@@ -449,7 +417,7 @@ class _MergedStack:
         buffer = self.owner._buffers.get(name)
         if buffer is not None:
             return buffer
-        # module.to(dtype) converts a buffer master with its stack but not a host one: every reader converts it here.
+        # module.to(dtype) converts a buffer master but not a host one, so convert it here.
         m, p = self.owner.__dict__[name], self.owner._parameters.get(self.attr)
         if p is not None and p.numel() and p.is_floating_point() and p.dtype != m.dtype:
             m = self.owner.__dict__[name] = _host_copy(m.to(p.dtype))
@@ -524,8 +492,6 @@ class _MergedStack:
         return self.key_for(self.adapter())
 
     def key_for(self, adapter):
-        """What Q(W + delta) (adapter given) or Q(W) depends on: the master and, for an adapter, its factors by
-        storage and version, the optimizer step count and its scaling."""
         master = self.master
         base = (master.data_ptr(), master._version, master.dtype)
         if adapter is None:
@@ -538,8 +504,7 @@ class _MergedStack:
         )
 
     def _delta(self, adapter, start, stop):
-        """Experts start..stop-1 of the delta, outside autocast so the refresh (inside a mixed-precision forward)
-        and the export form the same Q(W + delta)."""
+        """Autocast is off so the refresh and the export form the same Q(W + delta)."""
         device = self.wrapper.lora_A[adapter].weight.device.type
         with torch.no_grad(), torch.autocast(device_type = device, enabled = False):
             return _delta_slice(self.wrapper, adapter, start, stop).detach()
@@ -549,8 +514,7 @@ class _MergedStack:
         adapter,
         residual = False,
     ):
-        """Q(W + delta) (adapter given) or Q(W), in the stack's dtype; with residual, Q(W + delta) - delta.
-        One expert chunk at a time: the quantization is per expert, so chunking changes no bit."""
+        """With residual, returns Q(W + delta) - delta. Quantization is per expert, so chunking changes no bit."""
         from .qat_expert_stacks import _quantize_stack
 
         W = self.master
@@ -571,8 +535,7 @@ class _MergedStack:
         return out
 
     def install_for(self, adapter):
-        """Put R for `adapter` (or Q(W) for None) in the slot now, whatever the forward-time adapter state: PEFT's
-        merge merges the adapters it is given even while they are disabled."""
+        """PEFT's merge merges the adapters it is given even while they are disabled."""
         if self.attr not in self.owner._parameters:
             return
         value = self.quantized(adapter, residual = adapter is not None)
@@ -582,18 +545,23 @@ class _MergedStack:
         _STATS["refreshes"] += 1
 
     def detach_to_base(self):
-        """PEFT unload without merging: the plain model keeps Q(W), the base-only QAT weights, and this stack
-        leaves merged QAT-LoRA (no master, no export hook, state dicts write the live Q(W))."""
+        """PEFT unload without merging: the plain model keeps Q(W)."""
         owner = self.owner
         if self.attr in owner._parameters:
             owner._parameters[self.attr] = torch.nn.Parameter(
                 self.quantized(None), requires_grad = False
             )
+        self.detach_merged()
+
+    def detach_merged(self):
+        """PEFT unload after merging: the stack already holds Q(W + delta), so only the state is dropped."""
+        owner = self.owner
         plan = owner.__dict__.get(_PLAN) or {}
         plan.pop(self.attr, None)
         owner._buffers.pop(_MASTER + self.attr, None)
         owner.__dict__.pop(_MASTER + self.attr, None)
         if not plan:
+            owner.__dict__.pop(_PLAN, None)
             owner.__dict__.pop(MERGED_WEIGHT_HOOK, None)
 
     def refresh(self, force = False):
@@ -609,15 +577,14 @@ class _MergedStack:
                 return False  # the stack holds R + delta = Q(M): leave it
             w.unmerge()
         key = self.wanted_key()
-        # FSDP2's unshard (recompute, the next accumulation step) puts its own parameter back, holding an older R.
+        # FSDP2's unshard puts its own parameter back, holding an older R.
         installed = self.installed() if self.installed is not None else None
         if not force and key == self.key and owner._parameters[self.attr] is installed:
             return False
         if self.follow_swap():
             key = self.wanted_key()
         adapter = key[0]
-        # A refresh inside inference_mode (generation between steps) must still leave a normal tensor: the next
-        # training forward reuses it and autograd saves it for the input gradient.
+        # Even under inference_mode this must be a normal tensor: the next training forward's autograd saves it.
         with torch.inference_mode(False), torch.no_grad():
             value = self.quantized(adapter, residual = adapter is not None)
             owner._parameters[self.attr] = torch.nn.Parameter(value, requires_grad = False)
@@ -641,20 +608,16 @@ except Exception:
 
 _EXPORT_CACHE = (
     OrderedDict()
-)  # (experts module, attr, key) -> Q(M): at most 2 stacks for the whole export
+)  # (experts module id, attr, key) -> Q(W + delta), at most 2 stacks for the whole export
 
 
 def release_export_cache():
-    """Drop the Q(M) stacks the export cached; qat_expert_stacks.release_export_caches calls it when an export ends."""
+    """qat_expert_stacks.release_export_caches calls this when an export ends."""
     _EXPORT_CACHE.clear()
 
 
 class _MergedWeightHook:
-    """unsloth_zoo.saving_utils.MERGED_WEIGHT_HOOK: the trained Q(M) in place of a merged expert tensor.
-
-    `merged` is the export's merged tensor (checkpoint W plus the adapter's delta): a fused (E, d1, d2) stack or one
-    expert's (out, in) gate / up / down weight. Returns Q(M) in that layout, None for stacks this module does not
-    train merged, and raises when Q(M) cannot be mapped onto `merged` (the export is then stopped)."""
+    """Returns trained Q(W + delta) in `merged`'s layout, or None for a stack not trained merged."""
 
     def __init__(self, owner):
         self.owner = owner
@@ -666,15 +629,13 @@ class _MergedWeightHook:
         key = (
             state.attr,
             state.key_for(adapter),
-        )  # the merged adapter's own key, even while it is disabled
+        )
         key = (id(self.owner),) + key
         stack = _EXPORT_CACHE.get(key)
         if stack is None:
             stack = state.quantized(adapter)
             _EXPORT_CACHE[key] = stack
-            while (
-                len(_EXPORT_CACHE) > 2
-            ):  # across the whole model: the export walks the stacks in turn
+            while len(_EXPORT_CACHE) > 2:
                 _EXPORT_CACHE.popitem(last = False)
         return stack
 
@@ -708,9 +669,7 @@ class _MergedWeightHook:
 
 
 class _RefreshThenMerge:
-    """The wrapper's `merge` (merge_adapter / merge_and_unload): bring R up to date first. The residual refreshes
-    on the next forward, so after an optimizer step it is still R_old, and PEFT would merge R_old + delta_new instead
-    of Q(W + delta_new). A class bound to its wrapper (not a closure) so deep copies stay bound to their own copy."""
+    """R is stale after an optimizer step: refresh before merging. A class, not a closure, so deep copies rebind."""
 
     def __init__(self, wrapper):
         self.wrapper = wrapper
@@ -731,24 +690,28 @@ class _RefreshThenMerge:
 
 
 class _UnloadKeepsBase:
-    """The wrapper's `unload_and_optionally_merge_module`. With merge, the patched `merge` already put R in place.
-    Without merge (`model.unload()`), the stacks under this wrapper chain return to Q(W) and leave merged QAT-LoRA,
-    instead of keeping an adapter-dependent R with no hook left to refresh it."""
+    """Unloading without merge restores Q(W): no hook would remain to refresh an adapter-dependent R."""
 
     def __init__(self, wrapper):
         self.wrapper = wrapper
 
     def __call__(self, merge, *args, **kwargs):
+        states = []
+        m = self.wrapper
+        while hasattr(m, "base_layer"):
+            hook = m.__dict__.get("merge")
+            states.extend(getattr(hook, "states", ()))
+            m = m.base_layer
         if not merge:
-            m = self.wrapper
-            while hasattr(m, "base_layer"):
-                hook = m.__dict__.get("merge")
-                for state in list(getattr(hook, "states", ())):
-                    state.detach_to_base()
-                m = m.base_layer
-        return type(self.wrapper).unload_and_optionally_merge_module(
+            for state in states:
+                state.detach_to_base()
+        result = type(self.wrapper).unload_and_optionally_merge_module(
             self.wrapper, merge, *args, **kwargs
         )
+        if merge:
+            for state in states:
+                state.detach_merged()
+        return result
 
 
 def install_merged_expert_stack(

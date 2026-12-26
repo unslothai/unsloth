@@ -14,7 +14,6 @@ import {
 const CARD = readSrc("components/assistant-ui/tool-ui-web-search.tsx");
 
 test("the card tells the three action types apart", () => {
-  // open_page and find_in_page carry no `action.query`.
   assert.match(
     CARD,
     /actionType === "find_in_page" \|\| \(!!url && !!pattern\.trim\(\)\)/,
@@ -41,7 +40,7 @@ test("a finished find_in_page does not claim it found the pattern", () => {
 });
 
 test("the url variants show the page they read, whatever else the card has", () => {
-  // The link must survive the citation backfill replacing this card's result with sources.
+  // The citation backfill replaces the card's result; the link must survive it.
   const body = CARD.slice(
     CARD.indexOf("      <ToolFallbackContent>"),
     CARD.indexOf("</ToolFallbackContent>"),

@@ -445,3 +445,15 @@ def test_text_students_are_not_checked(fake_trl, monkeypatch):
     monkeypatch.setattr(rl, "_packing_honored", lambda *a, **k: calls.append(1) or True)
     trainer = fake_trl(_tiny(), lora_sync = True)
     assert calls == [] and getattr(trainer, "_unsloth_packed_positions", None) is None
+
+
+def test_a_vlm_whose_check_cannot_run_is_refused(fake_trl, monkeypatch):
+    def raises(*args, **kwargs):
+        raise RuntimeError("no such kernel")
+
+    monkeypatch.setattr(rl, "_packing_honored", raises)
+    with pytest.raises(ValueError, match = "no such kernel.*UNSLOTH_PACK_UNCHECKED_ROWS=1"):
+        fake_trl(_vlm(copied = True).float(), lora_sync = True)
+    monkeypatch.setenv("UNSLOTH_PACK_UNCHECKED_ROWS", "1")
+    trainer = fake_trl(_vlm(copied = True).float(), lora_sync = True)
+    assert getattr(trainer, "_unsloth_packed_positions", None) is None

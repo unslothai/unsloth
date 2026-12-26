@@ -31,6 +31,8 @@ def _headers(*set_cookies):
 
 
 class _Client:
+    headers: dict = {}
+
     async def is_disconnected(self):
         return False
 

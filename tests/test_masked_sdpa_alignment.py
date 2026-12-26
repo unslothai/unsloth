@@ -1,14 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Compiled masked training SDPA on torch < 2.14 pads the call to a multiple of 8: Inductor otherwise
-hands the memory-efficient backward an unaligned bias for lengths that are not a multiple of 8
-("attn_bias is not correctly aligned" or a misaligned address fault). The padded call is exact."""
+"""torch < 2.14: compiled masked SDPA backward can fault at lengths not a multiple of 8, so pad."""
 
 import pytest
 import torch
 import torch.nn.functional as F
 from packaging.version import Version
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 from unsloth.utils import attention_dispatch as ad
 
@@ -66,7 +64,6 @@ def test_gate_matches_affected_torch_versions():
 @pytest.mark.parametrize("additive", [False, True])
 @pytest.mark.parametrize("gqa", [False, True])
 def test_padded_masked_call_is_exact(monkeypatch, q_len, additive, gqa):
-    """CPU fp32: the 2..9 row pad (keys masked, queries sliced) leaves outputs and grads unchanged."""
     seen = []
     real = ad.scaled_dot_product_attention
 
@@ -95,7 +92,6 @@ def test_padded_masked_call_is_exact(monkeypatch, q_len, additive, gqa):
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 @pytest.mark.parametrize("gqa", [False, True])
 def test_compiled_masked_training_sdpa_backward_at_unaligned_lengths(gqa):
-    """Compiled bf16 backward at lengths 9..17: no fault, matches eager, one dynamic graph."""
     import torch._dynamo
     from torch._dynamo.utils import counters
 

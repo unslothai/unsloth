@@ -1,19 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Byte-budgeted LRU of object URLs for auth-protected gallery media, which would otherwise be pinned
-// all session. The caller drives recency; prune never evicts a protected id.
-
 export interface CachedBlobUrl {
   url: string;
   bytes: number;
 }
 
 export class BlobUrlCache {
-  // Insertion order IS the LRU order: touch() re-inserts.
+  // Insertion order is LRU order: touch() re-inserts.
   private readonly entries = new Map<string, CachedBlobUrl>();
   private totalBytes = 0;
-  // A field, not a parameter property: erasableSyntaxOnly forbids that form.
+  // erasableSyntaxOnly bans parameter properties.
   private readonly budgetBytes: number;
 
   constructor(budgetBytes: number) {
@@ -53,7 +50,6 @@ export class BlobUrlCache {
     this.entries.set(id, entry);
   }
 
-  /** Replacing an id revokes the URL it had. */
   set(id: string, url: string, bytes: number): void {
     this.delete(id);
     this.entries.set(id, { url, bytes });
@@ -75,7 +71,6 @@ export class BlobUrlCache {
     this.totalBytes = 0;
   }
 
-  /** Returns evicted ids so callers drop them from render state. */
   prune(protectedIds: Iterable<string> = []): string[] {
     const keep = protectedIds instanceof Set ? protectedIds : new Set(protectedIds);
     const evicted: string[] = [];

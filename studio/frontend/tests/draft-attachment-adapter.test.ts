@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import type { AttachmentAdapter, PendingAttachment } from "@assistant-ui/react";
 import {
   DraftScopedAttachmentAdapter,
@@ -187,10 +187,12 @@ function runtimeScope() {
   let current: { id: string; remoteId?: string } = { id: "local" };
   const switchRef: { current: {
     attempt: number;
+    draftAttempt: number;
     activeNonce: string;
     nonceThread: { nonce: string; threadId: string } | null;
   } } = { current: {
     attempt: 1,
+    draftAttempt: 1,
     activeNonce: "original-draft",
     nonceThread: { nonce: "original-draft", threadId: "local" },
   } };
@@ -211,7 +213,7 @@ function runtimeScope() {
     "readThreadCreationClaim", "useChatRuntimeStore", "trackStoredChatThreadRecord", factoryCode,
   )(
     () => undefined,
-    { getState: () => ({ params: {}, adoptDefaultThreadRun: () => {
+    { getState: () => ({ params: {}, draftMemoryOff: [], adoptDefaultThreadRun: () => {
       if (failInitialization) throw new Error("Initialization failed");
     } }) },
     () => {}, // Persistence is separate; exercise the actual synchronous ownership boundary.
@@ -221,8 +223,10 @@ function runtimeScope() {
   };
   return {
     captureCurrent,
+    pickProject() { switchRef.current.attempt += 1; },
     switchDraft() {
       switchRef.current.attempt += 1;
+      switchRef.current.draftAttempt = switchRef.current.attempt;
       switchRef.current.activeNonce = `draft-${switchRef.current.attempt}`;
       switchRef.current.nonceThread = null;
     },
@@ -244,6 +248,16 @@ test("a draft saved through Sources retains pending attachments after New chat",
   await h.initialize();
   h.switchDraft();
   assert.equal(valid(), true, "the saved original retains its pending picker read");
+});
+
+test("a project picked for the draft keeps a file still being read, before and after the send", async () => {
+  const h = runtimeScope();
+  const valid = h.captureCurrent();
+  h.pickProject();
+  assert.equal(valid(), true);
+  await h.initialize();
+  h.switchDraft();
+  assert.equal(valid(), true, "sent with the draft that picked it");
 });
 
 test("initialization started before navigation retains the original pending add", async () => {

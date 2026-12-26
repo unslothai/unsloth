@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 interface CodexOAuthFlow {
   flow_id: string;
@@ -41,10 +42,7 @@ interface CopilotProps {
 let GitHubCopilotConnect: (props: CopilotProps) => ReturnType<typeof createElement>;
 
 before(async () => {
-  vite = await createServer({
-    appType: "custom",
-    server: { middlewareMode: true },
-  });
+  vite = await createSsrServer();
   const loaded = await vite.ssrLoadModule(
     "/src/features/chat/openai-codex-connect.tsx",
   );

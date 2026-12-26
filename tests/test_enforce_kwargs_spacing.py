@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Tests for scripts/enforce_kwargs_spacing.py rewrite rules (AST-preserving, idempotent)."""
 
 from __future__ import annotations

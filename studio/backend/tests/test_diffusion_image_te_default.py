@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Image families default to a hosted pre-quantized text encoder; ``none`` still pins the bf16 one.
-
-The scheme per family is the ComfyUI template's where ours holds up against the bf16 encoder, else the best hosted
-scheme that does (measured numbers in each family's comment). FLUX.2 klein, HiDream-I1 and Ideogram 4 keep bf16 by
-default (nothing hosted came close enough), SDXL's CLIPs are too small to bother.
-"""
-
 from __future__ import annotations
 
 import types
@@ -30,7 +23,7 @@ _T5_FP8 = ("unsloth/FLUX.1-schnell-FP8", "FLUX.1-schnell-text_encoder_2-FP8.safe
 _QWEN25VL_INT8 = ("unsloth/Qwen-Image-FP8", "Qwen-Image-text_encoder-INT8-ConvRot.safetensors")
 _QWEN25VL_FP8 = ("unsloth/Qwen-Image-FP8", "Qwen-Image-text_encoder-FP8.safetensors")
 
-# family -> (scheme an unset request resolves to, component, hosted (repo, filename), fp8 (repo, filename) behind it)
+# family -> (unset-request scheme, component, hosted (repo, file), fp8 (repo, file) behind it)
 EXPECTED = {
     "flux.1-kontext": ("fp8", "text_encoder_2", _T5_FP8, None),
     "flux.2-dev": (
@@ -39,8 +32,7 @@ EXPECTED = {
         ("unsloth/FLUX.2-dev-FP8", "FLUX.2-dev-text_encoder-INT8-ConvRot.safetensors"),
         None,
     ),
-    # Families with a torchao keep-bf16 int8 schedule have no fp8 file behind the int8 one: a missing file takes the
-    # on-the-fly int8 cast, as before the file existed.
+    # Families with a torchao keep-bf16 int8 schedule have no fp8 file behind the int8 one.
     "qwen-image": ("int8", "text_encoder", _QWEN25VL_INT8, None),
     "qwen-image-edit": ("int8", "text_encoder", _QWEN25VL_INT8, None),
     "qwen-image-layered": ("fp8", "text_encoder", _QWEN25VL_FP8, None),
@@ -52,8 +44,7 @@ EXPECTED = {
         ("unsloth/Krea-2-Turbo-FP8", "Krea-2-Turbo-text_encoder-FP8.safetensors"),
     ),
 }
-# Measured and deliberately left on the bf16 encoder by default: a small encoder (about 5B or less) stays bf16 unless
-# ComfyUI's template quantizes it (FLUX.1's T5, Z-Image, Lumina-2, klein), and HiDream / Ideogram 4 missed the bar.
+# Deliberately bf16 by default: small encoders, HiDream and Ideogram 4; 4.6 is not measured yet.
 KEEP_BF16 = (
     "flux.1",
     "z-image",
@@ -61,12 +52,12 @@ KEEP_BF16 = (
     "flux.2-klein",
     "hidream-i1",
     "ideogram-4",
+    "ideogram-4.6",
     "sdxl",
     "chroma",
     "anima",
 )
-# Families whose in-tree loader picks the encoder itself, outside te_quant_auto: MiniMax-H3-Image's loader defaults
-# its Qwen3-VL-32B conditioner to Studio's hosted int8 ConvRot file (text_encoder_quant = "int8").
+# These families' in-tree loaders pick the encoder themselves, outside te_quant_auto.
 IN_TREE_TE_DEFAULT = ("minimax-h3-image",)
 
 
@@ -85,7 +76,7 @@ def test_unset_request_resolves_to_the_hosted_scheme(name):
     )[component]
     assert (source.location, source.filename) == hosted
     if fp8 is not None:
-        # The int8 file's fallback is the fp8 file in the same repo, never the dense shards.
+        # The int8 file falls back to the fp8 file, never to the dense shards.
         assert source.fallback_filenames[0] == fp8[1]
     # The pre-load gate asks about fp8 support only: neither hosted file needs torchao.
     assert effective_te_quant(scheme, name) == "fp8"
@@ -95,7 +86,6 @@ def test_unset_request_resolves_to_the_hosted_scheme(name):
 @pytest.mark.parametrize("value", ["none", "off", "None", "OFF"])
 def test_none_still_pins_the_bf16_encoder(name, value):
     fam = _fam(name)
-    # Paired with the default: the same family resolves an unset request to a hosted scheme.
     assert resolve_te_quant_request(None, fam.te_quant_auto)[0] is not None
     assert resolve_te_quant_request(value, fam.te_quant_auto) == (None, False)
     assert (
@@ -106,7 +96,7 @@ def test_none_still_pins_the_bf16_encoder(name, value):
 
 def test_every_image_family_is_either_defaulted_or_measured_and_kept_bf16():
     undefaulted = {f.name for f in _FAMILIES if f.te_quant_auto is None}
-    # FLUX.3 Klein and Qwen-Image-2.1 default to int8 ConvRot on their own; everything else is listed above.
+    # FLUX.3 Klein and Qwen-Image-2.1 default to int8 ConvRot on their own.
     assert undefaulted == set(KEEP_BF16) | set(IN_TREE_TE_DEFAULT)
     for name in KEEP_BF16:
         assert resolve_te_quant_request(None, _fam(name).te_quant_auto) == (None, False)
@@ -137,13 +127,10 @@ def test_every_release_of_the_same_encoder_gets_the_default_file(name, base):
     assert (source.location, source.filename) == hosted
 
 
-# ── an automatic default never fails a load ───────────────────────────────────
-
 MPS_BF16 = types.SimpleNamespace(device = "mps", dtype = torch.bfloat16, backend = "mps")
 
 
 def _missing_file(monkeypatch):
-    """The hosted file cannot be loaded (not uploaded yet, offline, refused) and the dense shards are on disk."""
     import core.inference.media_locality as ml
 
     monkeypatch.setattr(tpq, "load_prequant_text_encoder", lambda *a, **k: None)
@@ -204,7 +191,7 @@ def test_auto_with_the_dense_shards_left_out_fetches_them_instead_of_failing(mon
             dense_source = snap,
         )
     assert out == {} and fetched == [("krea/Krea-2-Turbo", ["text_encoder/*"])]
-    # offline: nothing to fall back to, so the load explains itself as before
+    # Offline there is nothing to fall back to, so the load raises.
     with tpq.auto_te_request(True), pytest.raises(RuntimeError):
         tpq.te_prequant_pipe_kwargs(
             fam,
@@ -225,14 +212,12 @@ def test_auto_on_a_device_that_cannot_run_the_scheme_keeps_the_dense_encoder(dev
     target = types.SimpleNamespace(device = device, dtype = torch.bfloat16)
     for name in sorted(EXPECTED):
         fam = _fam(name)
-        # nothing pre-cast is planned or loaded ...
         assert (
             tpq.te_prequant_sources_for_base(
                 fam, fam.base_repo, te_quant_mode = fam.te_quant_auto, target = target
             )
             == {}
         )
-        # ... and the in-place pass reports it unsupported instead of raising, leaving the encoder dense
         pipe = types.SimpleNamespace(text_encoder = torch.nn.Linear(4, 4))
         out = prec.quantize_text_encoders(pipe, target, mode = fam.te_quant_auto, family = name)
         assert out.mode is None and pipe.text_encoder.weight.dtype == torch.float32
@@ -254,16 +239,12 @@ def test_the_auto_flag_follows_the_raw_request():
     assert tpq.te_request_is_auto() is False
 
 
-# ── explicit int8 with the file missing: never worse than before the file existed ─
-
-
 @pytest.mark.parametrize(
     "name", ["qwen-image", "qwen-image-edit", "qwen-image-layered", "flux.2-dev"]
 )
 def test_explicit_int8_without_the_file_still_takes_the_torchao_int8_cast(name, monkeypatch):
     import core.inference.diffusion_precision as prec
 
-    # no fp8 file behind the int8 one: a missing file means the dense encoder, then the old on-the-fly int8
     src = tpq.resolve_te_prequant_source(_fam(name), "text_encoder", "int8")
     assert src.filename.endswith("INT8-ConvRot.safetensors") and src.fallback_filenames == ()
     monkeypatch.setattr(prec, "te_quant_supported", lambda *a, **k: True)
@@ -273,15 +254,11 @@ def test_explicit_int8_without_the_file_still_takes_the_torchao_int8_cast(name, 
     pipe = types.SimpleNamespace(text_encoder = torch.nn.Linear(4, 4))
     out = prec.quantize_text_encoders(pipe, CUDA_BF16, mode = "int8", family = name)
     assert out.mode == "int8" and calls == [prec._TE_INT8_SKIP[name]]
-    # without torchao it is the fp8 cast, never a refusal
     monkeypatch.setattr(prec, "torchao_quantize_importable", lambda: False)
     fp8 = []
     monkeypatch.setattr(prec, "_cast_fp8", lambda enc, tgt: fp8.append(enc))
     out = prec.quantize_text_encoders(pipe, CUDA_BF16, mode = "int8", family = name)
     assert out.mode == "fp8" and fp8 == [pipe.text_encoder]
-
-
-# ── an automatic int8 default without its file is the dense encoder, never fp8 or torchao ─
 
 
 INT8_DEFAULTS = sorted(n for n, row in EXPECTED.items() if row[0] == "int8")
@@ -293,7 +270,7 @@ def test_the_automatic_int8_default_never_plans_the_fp8_file_behind_it(name):
     mode, auto = resolve_te_quant_request(None, fam.te_quant_auto)
     assert auto and mode == "int8"
     component = EXPECTED[name][1]
-    # outside a load (download plan, memory budget): the resolved mode itself carries the automatic pick
+    # Outside a load (download plan, memory budget), the resolved mode carries the automatic pick.
     source = tpq.te_prequant_sources_for_base(
         fam, fam.base_repo, te_quant_mode = mode, target = CUDA_BF16
     )[component]
@@ -351,7 +328,6 @@ def test_an_automatic_int8_file_that_will_not_build_is_not_retried_as_fp8(monkey
         )
     assert calls == ["Krea-2-Turbo-text_encoder-INT8-ConvRot.safetensors"]
     calls.clear()
-    # explicit int8 keeps the int8 -> fp8 chain
     with tpq.auto_te_request(False):
         tpq.te_prequant_pipe_kwargs(
             fam,
@@ -365,9 +341,6 @@ def test_an_automatic_int8_file_that_will_not_build_is_not_retried_as_fp8(monkey
         "Krea-2-Turbo-text_encoder-INT8-ConvRot.safetensors",
         "Krea-2-Turbo-text_encoder-FP8.safetensors",
     ]
-
-
-# ---- memory budget: an automatic default budgets dense until its hosted file is confirmed ------------------------
 
 
 def _budget(
@@ -433,7 +406,6 @@ def test_automatic_default_budgets_dense_when_the_hub_cannot_answer(monkeypatch)
 def test_automatic_default_budgets_int8_once_the_hub_lists_the_file(monkeypatch):
     scale, _ = _budget(monkeypatch, _auto_int8(), listed = (_QWEN25VL_INT8[1],))
     explicit, _ = _budget(monkeypatch, "int8")
-    # Auto takes only the int8 file, priced there; explicit int8 keeps the fp8 ceiling.
     assert scale == tpq.te_int8_convrot_budget_scale(_fam("qwen-image")) < explicit < 1.0
 
 
@@ -453,9 +425,6 @@ def test_explicit_request_budget_is_unchanged_by_the_confirmation(monkeypatch):
     scale, calls = _budget(monkeypatch, "int8", listed = ())
     assert scale < 1.0
     assert calls == []
-
-
-# ---- review round 1 ---------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("name", ["flux.1-kontext", "qwen-image-layered"])
@@ -519,7 +488,6 @@ def test_companion_cleanup_reads_four_field_rows_and_int8_convrot_files():
         ("unsloth/HiDream-I1-Full-FP8", "HiDream-I1-Full-text_encoder_4-FP8.safetensors"),
     ):
         assert filename.lower() in _te_prequant_names(repo), filename
-    # names stay per repo: another repo's ConvRot file is not a companion here
     assert "qwen-image-text_encoder-int8-convrot.safetensors" not in flux1
 
 
@@ -590,15 +558,11 @@ def test_mps_automatic_int8_prices_the_file_only_once_it_is_confirmed(
     fam = _fam("flux.2-dev")
     mode, _ = resolve_te_quant_request(None, fam.te_quant_auto)
     got = DiffusionBackend._precast_text_encoder_mib(fam, fam.base_repo, MPS_BF16, mode)
-    # None leaves the scanned / table dense encoder as the plan's encoder term
+    # None leaves the dense encoder as the plan's encoder term.
     assert (got is not None) is priced
-    # an explicit request keeps pricing the file it either loads or refuses on
     assert (
         DiffusionBackend._precast_text_encoder_mib(fam, fam.base_repo, MPS_BF16, "int8") is not None
     )
-
-
-# ---- review round 2 ---------------------------------------------------------------------------------------------
 
 
 def test_dense_fallback_fills_the_staged_snapshot_in_its_own_cache_root(monkeypatch, tmp_path):
@@ -704,8 +668,6 @@ def test_mps_preflight_still_refuses_explicit_fp8():
         _preflight(_fam("qwen-image"), "fp8")
 
 
-# ---- review round 3: one answer to "will this explicit int8 load the hosted int8 ConvRot file here" --------------
-
 _DEVICES = {
     "cuda": CUDA_BF16,
     "mps": MPS_TARGET,
@@ -726,7 +688,7 @@ def _table_env(monkeypatch, device, present, keep_head):
         monkeypatch.delenv(KEEP_LM_HEAD_ENV, raising = False)
     import core.inference.diffusion as D
 
-    # fp8 runs on the CUDA card only; MPS and CPU do not. diffusion.py imports the helper by name, so patch both.
+    # diffusion.py imports te_quant_supported by name, so patch both.
     supported = lambda target, mode: getattr(target, "device", None) == "cuda"
     monkeypatch.setattr(prec, "te_quant_supported", supported)
     monkeypatch.setattr(D, "te_quant_supported", supported)
@@ -750,7 +712,6 @@ def test_explicit_int8_takes_the_hosted_file_table(name, device, present, keep_h
         assert checked is None
     else:
         assert checked in ("int8", "fp8")
-    # a supplied encoder for a hosted component replaces the file
     comp = next(iter(tpq.TE_INT8_CONVROT_FILES[name]))
     assert (
         tpq.explicit_int8_takes_hosted_file(fam, fam.base_repo, target, supplied = (comp,)) is False
@@ -903,9 +864,6 @@ def test_hidream_none_on_mps_still_loads_the_dense_te4(monkeypatch):
     assert out["text_encoder_4"] is dense
 
 
-# ---- review round 4: both cache roots --------------------------------------------------------------------------
-
-
 def _cache_file(
     root,
     repo,
@@ -970,9 +928,6 @@ def test_dense_shards_in_the_import_time_root_count_as_cached(monkeypatch, tmp_p
     assert not tpq._dense_component_cached("Qwen/Qwen-Image", "vae")
 
 
-# ---- review round 5 ---------------------------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("te4_scheme, te4_runtime", [("fp8", None), (None, "fp8"), (None, None)])
 def test_hidream_fourth_encoder_off_the_scheme_is_partial(monkeypatch, te4_scheme, te4_runtime):
     import core.inference.diffusion_precision as prec
@@ -1023,8 +978,7 @@ def test_a_confirmed_automatic_file_that_fails_to_build_refuses_when_dense_is_no
 def test_an_online_load_whose_confirmed_file_fails_to_build_still_refuses_the_dense_fetch(
     monkeypatch,
 ):
-    # Online, assembly passes no dense_source (it may still fetch), but the plan priced the file and left the dense
-    # shards out, so the fallback would download and materialize an encoder the plan never covered.
+    # The plan priced the file and left dense shards out, so a dense fallback would be unplanned.
     fetched = []
     _failing_build(monkeypatch, confirmed = True, dense_cached = False, fetched = fetched)
     fam = _fam("krea-2")
@@ -1077,7 +1031,7 @@ def test_an_unconfirmed_automatic_file_still_falls_back_to_dense(target, monkeyp
     assert out == {} and fetched == [fam.base_repo]
 
 
-# Table from te_prequant_budget_scale on origin/main 6583ae4de8; fp8 supported on CUDA only.
+# From te_prequant_budget_scale on origin/main 6583ae4de8; fp8 supported on CUDA only.
 _ORIGIN_MAIN_BUDGET_SCALE = {
     "flux.1|fp8|cuda": 0.65,
     "flux.1|fp8|mps": 1.0,
@@ -1153,9 +1107,6 @@ def test_no_pick_budgets_above_origin_main_with_the_file_confirmed(key, monkeypa
     assert scale <= _ORIGIN_MAIN_BUDGET_SCALE[key] + 1e-9
 
 
-# ---- review round 6 ---------------------------------------------------------------------------------------------
-
-
 def _kontext_pipe():
     clip, t5 = torch.nn.Linear(4, 4), torch.nn.Linear(4, 4)
     setattr(t5, tpq.TE_PREQUANT_SCHEME_ATTR, "fp8")
@@ -1227,16 +1178,12 @@ def test_the_uncached_precast_price_leaves_out_the_dense_sibling(monkeypatch):
     assert mib == int(hosted * 1000**3 * tpq.te_int8_convrot_budget_scale(fam)) // (1024 * 1024)
 
 
-# ---- review round 7 ---------------------------------------------------------------------------------------------
-
-
 def test_hidream_is_the_only_family_with_more_than_one_hosted_int8_encoder():
     assert [n for n, comps in tpq.TE_INT8_CONVROT_FILES.items() if len(comps) > 1] == ["hidream-i1"]
 
 
 def _hidream_partial(monkeypatch, device, te4_present):
     target = _table_env(monkeypatch, device, True, False)
-    # TE3's T5 file is confirmed; TE4's Llama file only when te4_present
     monkeypatch.setattr(
         tpq,
         "te_prequant_sources_confirmed",
@@ -1283,9 +1230,6 @@ def test_explicit_hidream_int8_with_neither_file_is_not_a_partial_refusal(monkey
     target = _table_env(monkeypatch, "cuda", False, False)
     fam = _fam("hidream-i1")
     assert prec.preflight_te_quant("int8", fam, fam.base_repo, target) == "fp8"
-
-
-# ---- review round 8 ---------------------------------------------------------------------------------------------
 
 
 def _hub_lists_everything(monkeypatch):
@@ -1382,7 +1326,7 @@ def test_begin_load_and_the_gated_route_pass_local_files_only_to_the_preflight()
     gated = inspect.getsource(R.load_diffusion_model_gated)
     calls = gated.split("backend.assert_precision_available,")[1:]
     assert calls and all(
-        "local_files_only = not user_initiated" in c.split("\n            )", 1)[0] for c in calls
+        "local_files_only = not allow_network" in c.split("\n            )", 1)[0] for c in calls
     )
 
 
@@ -1402,7 +1346,6 @@ def test_explicit_hidream_int8_with_a_supplied_te3_refuses_in_preflight(monkeypa
         match = "supplied text_encoder_3 is not int8.*fp8 or Dense \\(bf16\\).*supply every",
     ):
         prec.preflight_te_quant("int8", fam, fam.base_repo, target, supplied = ("text_encoder_3",))
-    # supplying every hosted slot is not a mix
     assert (
         prec.preflight_te_quant(
             "int8", fam, fam.base_repo, target, supplied = ("text_encoder_3", "text_encoder_4")
@@ -1426,7 +1369,7 @@ def test_the_load_preflight_refuses_a_mixed_hidream_int8_build_before_the_load(m
         return ("text_encoder_3",)
 
     monkeypatch.setattr(backend, "_planned_supplied_text_encoders", planned)
-    # The component overrides are installed only inside the load, so the preflight plans the slots itself.
+    # Component overrides are installed only inside the load, so the preflight plans the slots itself.
     with pytest.raises(RuntimeError, match = "supplied text_encoder_3 is not int8"):
         backend.assert_precision_available(
             fam,
@@ -1512,5 +1455,4 @@ def test_hidream_table_share_leaves_out_the_separately_priced_te4(monkeypatch):
     expected = int(HIDREAM_LLAMA_BF16_BYTES * tpq.TE_PREQUANT_BUDGET_SCALE) + int(
         t5_gb * 1000**3 * tpq.TE_PREQUANT_BUDGET_SCALE
     )
-    # TE4 once, on its own dense size; the table share is T5's alone.
     assert mib == max(1, expected // (1024 * 1024))

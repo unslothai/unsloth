@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_FORCE_CUSTOM_DTYPE: dtypes come from a fixed table; code runs only if set in-process."""
-
 import ast
 import pathlib
 import re
@@ -24,7 +22,6 @@ LOADER = pathlib.Path(__import__("unsloth.models.loader", fromlist = ["x"]).__fi
 
 
 def _shipped_values():
-    """Read out of loader.py rather than copied, so the test cannot drift."""
     tree = ast.parse(LOADER)
     values = []
     for node in ast.walk(tree):
@@ -51,7 +48,6 @@ def test_the_producers_were_all_found():
 
 @pytest.mark.parametrize("value", _shipped_values())
 def test_shipped_dtype_fields_resolve(value):
-    """A false rejection here breaks loading one of the six model families."""
     checker, dtype, bnb_compute_dtype, custom_datatype, execute_code = value.split(";", 4)
     assert resolve_dtype(dtype) is None or isinstance(resolve_dtype(dtype), torch.dtype)
     assert resolve_dtype(bnb_compute_dtype) is None or isinstance(
@@ -61,7 +57,6 @@ def test_shipped_dtype_fields_resolve(value):
 
 @pytest.mark.parametrize("value", _shipped_values())
 def test_shipped_dtype_fields_match_the_old_eval(value):
-    """The table must return exactly what `eval(field)` returned."""
     _, dtype, bnb_compute_dtype, _, _ = value.split(";", 4)
     for field in (dtype, bnb_compute_dtype):
         reference = eval(field, {"torch": torch})
@@ -91,7 +86,10 @@ def test_table_covers_only_dtypes():
 
 
 def test_a_value_we_set_is_trusted(monkeypatch):
-    monkeypatch.delenv("UNSLOTH_FORCE_CUSTOM_DTYPE", raising = False)
+    monkeypatch.setenv(
+        "UNSLOTH_FORCE_CUSTOM_DTYPE", ""
+    )  # delenv alone would not undo the write below
+    monkeypatch.delenv("UNSLOTH_FORCE_CUSTOM_DTYPE")
     value = _shipped_values()[0]
     register_custom_dtype(value)
     got, trusted = trusted_custom_dtype()
@@ -100,7 +98,6 @@ def test_a_value_we_set_is_trusted(monkeypatch):
 
 
 def test_an_inherited_value_is_not_trusted(monkeypatch):
-    """The case that matters: the variable arrives from outside this process."""
     payload = "all;None;None;pass;import os; os.system('touch /tmp/pwned')"
     monkeypatch.setenv("UNSLOTH_FORCE_CUSTOM_DTYPE", payload)
     got, trusted = trusted_custom_dtype()
@@ -109,7 +106,6 @@ def test_an_inherited_value_is_not_trusted(monkeypatch):
 
 
 def test_an_inherited_value_that_mimics_ours_is_still_not_trusted(monkeypatch):
-    """Trust is on the exact string we set, so a near miss does not qualify."""
     value = _shipped_values()[0] + " "
     monkeypatch.setenv("UNSLOTH_FORCE_CUSTOM_DTYPE", value)
     _, trusted = trusted_custom_dtype()
@@ -122,5 +118,4 @@ def test_vision_does_not_eval_the_dtype_fields():
     )
     assert "eval(_dtype)" not in source
     assert "eval(_bnb_compute_dtype)" not in source
-    # The remaining exec is the code field, and it is gated.
     assert re.search(r"if _code_is_trusted:", source), "the code fields lost their gate"

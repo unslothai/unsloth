@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Lowercased mapper keys must resolve to exact-case repo ids (#2506). mapper.py is loaded by
-path because importing the unsloth package needs an accelerator."""
+"""mapper.py is loaded by path because importing unsloth needs an accelerator."""
 
 import importlib.util
 import os

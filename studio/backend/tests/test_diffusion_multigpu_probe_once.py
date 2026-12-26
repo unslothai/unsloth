@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One nvidia-smi reading per probe_devices call, same probes as per-helper reads (CPU, fake smi)."""
-
 from __future__ import annotations
 
 import itertools
@@ -30,7 +28,7 @@ def _rows(cards):
 
 
 class _Smi:
-    """Fake ``_smi_visible_utilization``: answers ``readings`` in turn (the last one repeats), counting the runs."""
+    """Answers the readings in turn; the last one repeats."""
 
     def __init__(self, *readings):
         self.readings = list(readings)
@@ -66,7 +64,6 @@ def _host(
 
 
 def _per_helper(ordinals, primary):
-    """What probe_devices reported before: each secondary's memory and utilisation from their own reads."""
     out = {}
     for o in ordinals:
         if o == primary:
@@ -81,7 +78,7 @@ def _as_tuples(probes):
     return {o: (p.free_mib, p.total_mib, p.util_pct) for o, p in probes.items()}
 
 
-_FREE_USED = (300, 9000, 15360)  # idle, half used, full
+_FREE_USED = (300, 9000, 15360)
 _UTIL = (0, 3, 90, None)
 
 
@@ -101,9 +98,7 @@ def test_probe_matches_the_per_helper_reads_with_one_run(monkeypatch, used1, use
         probes = mg.probe_devices((0, 1, 2))
     assert smi.calls == 1
     assert _as_tuples(probes) == expected
-    # every card is the faked model, so the partner decisions below compare like with like
     assert {p.name for p in probes.values()} == {"Tesla T4"}
-    # the decisions built from the probes
     with mg.selection_scope(selection):
         assert mg.best_secondary(selection, probes) == mg.best_secondary(
             selection,
@@ -124,7 +119,6 @@ def test_probe_matches_the_per_helper_reads_with_one_run(monkeypatch, used1, use
 
 def test_each_probe_reads_afresh(monkeypatch):
     first = _rows({0: (15360, 300, 0), 1: (15360, 300, 0), 2: (15360, 300, 0)})
-    # card 2 vanishes and card 1 gets busy between two probes
     second = _rows({0: (15360, 300, 0), 1: (15360, 9000, 80)})
     smi = _Smi(first, second)
     _host(monkeypatch, smi)
@@ -145,7 +139,7 @@ def test_a_failed_read_is_not_shared(monkeypatch):
     selection = mg.MultiGpuSelection(primary = 0, secondaries = (1,), automatic = True)
     with mg.selection_scope(selection):
         probes = mg.probe_devices((0, 1))
-    # memory unread (the run failed), utilisation from the retry: the same as two independent reads
+    # Memory is unread (the run failed); utilisation comes from the retry.
     assert smi.calls == 2
     assert _as_tuples(probes)[1] == (None, None, 5.0)
 

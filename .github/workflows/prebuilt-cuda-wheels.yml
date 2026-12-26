@@ -16,13 +16,9 @@
 # smoke tests and signs, and leaves everything as artifacts to inspect. Nothing here is reachable
 # from a pull request, because the publish job writes a release under our name.
 #
-# What is signed and how, in the same shape release-desktop.yml and woa-wheelhouse.yml sign their
-# binaries: a `release-signing` environment so the job is gateable, and no key material we own.
-# For a Python wheel the mechanism is Sigstore rather than Authenticode -- a .whl is a zip and has
-# no Authenticode subject interface package, and unlike the win_arm64 wheelhouse there are no PE
-# images inside these to sign individually. Sigstore signs with an ephemeral, GitHub-OIDC-issued
-# certificate, so what a consumer verifies is "this workflow, in this repository, produced this
-# file", which is the claim worth making and needs no long-lived private key to make it.
+# Signed twice, both in the `release-signing` environment. The .pyd inside every Windows wheel gets our Authenticode
+# signature, which is what Smart App Control judges. Every wheel gets a Sigstore signature from an ephemeral,
+# GitHub-OIDC-issued certificate: "this workflow, in this repository, produced this file".
 name: Prebuilt CUDA wheels
 
 on:
@@ -85,7 +81,7 @@ jobs:
       pure_count: ${{ steps.plan.outputs.pure_count }}
     steps:
       - name: Harden runner (egress block)
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           disable-sudo: true
@@ -147,7 +143,7 @@ jobs:
       - name: Harden runner (audit)
         # Audit egress because package downloads use changing endpoints. Its agent is Linux-only.
         if: runner.os == 'Linux'
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: audit
 
@@ -553,7 +549,7 @@ jobs:
       - name: Harden runner (audit)
         # Audit egress because package downloads use changing endpoints. Its agent is Linux-only.
         if: runner.os == 'Linux'
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: audit
 
@@ -1076,7 +1072,7 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.pure_matrix) }}
     steps:
       - name: Harden runner (audit)
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: audit
 
@@ -1235,12 +1231,58 @@ jobs:
           ./gpu-smoke-venv/bin/python -m pip install --quiet --no-deps "dist/${WHEEL_NAME}"
           ./gpu-smoke-venv/bin/python .github/scripts/prebuilt_wheels_forward.py "$PACKAGE"
 
+  sign-windows:
+    name: Sign the Windows libraries
+    needs: [plan, build]
+    # The resolved plan, not the input: an empty input builds Windows wheels too.
+    if: ${{ !cancelled() && needs.build.result == 'success' && contains(needs.plan.outputs.matrix, 'win_') }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    environment: release-signing
+    steps:
+      - name: Harden runner (audit)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/sign-windows-wheels
+            .github/scripts/sign_wheel_binaries.py
+            studio/src-tauri/windows/sign-with-trusted-signing.ps1
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: wheel-win_*
+          merge-multiple: true
+          path: wheels
+
+      - uses: ./.github/actions/sign-windows-wheels
+        with:
+          wheels: wheels
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-account-name: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+          azure-profile-name: ${{ secrets.AZURE_CERTIFICATE_PROFILE_NAME }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: signed-windows-wheels
+          path: wheels/*.whl
+          if-no-files-found: error
+          compression-level: 0
+
   sign:
     name: Sign and attest
-    needs: [plan, build, pure, pure-windows]
+    needs: [plan, build, sign-windows, pure, pure-windows]
     # Extension-free wheel is skipped unless mamba-ssm is built; then both its jobs must pass.
     if: >-
       ${{ !cancelled() && needs.build.result == 'success'
+      && (needs.sign-windows.result == 'success' || !contains(needs.plan.outputs.matrix, 'win_'))
       && (needs.plan.outputs.pure_count == '0'
       || (needs.pure.result == 'success' && needs.pure-windows.result == 'success')) }}
     runs-on: ubuntu-latest
@@ -1254,7 +1296,7 @@ jobs:
       contents: read
     steps:
       - name: Harden runner (audit)
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: audit
 
@@ -1271,6 +1313,16 @@ jobs:
           pattern: wheel-*
           merge-multiple: true
           path: wheels
+
+      # Over the unsigned copies of the same name.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        if: ${{ needs.sign-windows.result == 'success' }}
+        with:
+          name: signed-windows-wheels
+          path: wheels
+
+      - name: No unsigned Windows library is left
+        run: python .github/scripts/sign_wheel_binaries.py --check wheels/*.whl
 
       # Assert every planned wheel arrived, so a partial set is never published.
       - name: Every planned wheel arrived
@@ -1347,7 +1399,7 @@ jobs:
       contents: write
     steps:
       - name: Harden runner (audit)
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: audit
 

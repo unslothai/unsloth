@@ -19,7 +19,6 @@ test("shift click takes the block between anchor and row, either way round", () 
 });
 
 test("a lost anchor selects only the clicked row", () => {
-  // Selecting from a missing anchor would grab rows the user never pointed at.
   assert.deepEqual(rangeBetween(rows, "gone", "c"), ["c"]);
   assert.deepEqual(rangeBetween(rows, "a", "gone"), []);
 });

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A GGUF download that fetches a standalone Engram table keeps that choice when it is retried
-// and across a page reload, so recovery never fetches the quant's own table instead.
+// A retry or reload must keep the standalone Engram table choice.
 
 import assert from "node:assert/strict";
 import test from "node:test";

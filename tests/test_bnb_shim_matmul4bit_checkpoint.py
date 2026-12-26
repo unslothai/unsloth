@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""The bitsandbytes stand-in's matmul_4bit under non-reentrant checkpoint takes dX from the recomputed weight,
-not the forward-time view that block swap / FSDP later refills with another layer. CPU only; each case runs
-in a fresh interpreter that loads the stand-in by path (no `import unsloth`), like tests/test_bnb_shim.py."""
+"""dX must use the recomputed weight: block swap / FSDP later refill the forward-time view."""
 
 import json
 import os
@@ -125,7 +123,7 @@ print("OUT " + json.dumps({"saved": seen, "depth": getattr(_fn._CHECKPOINT_DEPTH
 
 
 def test_rebound_parameter_data_like_block_swap():
-    # Block swap rebinds param.data to a slot; Unsloth Zoo's Linear4bit forward passes weight.data.t().
+    # Block swap rebinds param.data; Unsloth Zoo's Linear4bit forward passes weight.data.t().
     out = run(
         """
         p = torch.nn.Parameter(packed.clone(), requires_grad = False)

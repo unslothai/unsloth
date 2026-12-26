@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Lint CI's file scans read the committed tree, not the working directory.
-
-The Lint CI job runs its checks as one parallel group next to background lanes, and the
-load-orchestrator lane builds a venv under ``.lanes/`` while they run. The debugger check
-walked ``pathlib.Path(".").rglob("*.py")``, listed a file pip was about to remove
-(``.lanes/venv-load-orchestrator/.../~ip/__init__.py``), and crashed on ``read_text`` with
-FileNotFoundError, failing PR #13700's lint for a file nobody committed. The YAML and JSON
-parse checks walk the same way and would report such a file as unparseable instead.
-"""
+"""Lint scans read the committed tree; lanes add and remove files."""
 
 import re
 from pathlib import Path
@@ -45,7 +37,6 @@ def test_the_file_scans_list_committed_files():
         assert (
             '"git", "ls-files"' in block and "tracked(" in block
         ), f"the {name} scan does not read git ls-files"
-        # Paths may not be UTF-8: strict .decode() would abort, unlike rglob's surrogateescape.
         assert (
             "os.fsdecode(out)" in block and "out.decode()" not in block
         ), f"the {name} scan decodes git's paths strictly"

@@ -260,8 +260,7 @@ def test_wav_duration_seconds_reads_header():
 
 
 def test_the_speech_route_asks_for_the_full_audio_token_budget(monkeypatch):
-    """CreateSpeech has no field for it, so the chat default of 2048 silently truncated
-    any input past roughly half a minute and still returned HTTP 200 with a short WAV."""
+    """CreateSpeech has no token field, and the 2048 chat default silently truncates audio."""
     from core.inference.orchestrator import AUDIO_GENERATION_MAX_TOKENS
 
     cli, calls, _saved = _make_client(monkeypatch)
@@ -293,8 +292,6 @@ def test_the_budget_leaves_room_for_the_prompt(monkeypatch):
 
 
 def test_an_over_context_prompt_is_a_client_error(monkeypatch):
-    """Flooring at one token forwarded the whole over-context prompt anyway and failed deep
-    in generation. Both routes share this guard through _generate_tts_wav."""
     from fastapi import HTTPException
 
     monkeypatch.setattr(routes_module, "_monitor_context_length", lambda: 2048)
@@ -386,8 +383,7 @@ def test_the_gallery_is_bounded_so_an_api_client_cannot_fill_the_disk(monkeypatc
 
 
 def test_the_gallery_is_bounded_by_bytes_not_only_by_count(monkeypatch, tmp_path):
-    """A count alone does not bound the disk: 2000 clips of maximum-length speech is tens
-    of gigabytes, and stopping /v1/audio/speech filling the disk is what the cap is for."""
+    """A clip count alone does not bound disk use."""
     monkeypatch.setattr(gallery, "gallery_dir", lambda: tmp_path)
     monkeypatch.setenv("UNSLOTH_AUDIO_GALLERY_MAX_CLIPS", "1000")
     monkeypatch.setenv("UNSLOTH_AUDIO_GALLERY_MAX_BYTES", str(4 * 1024))
@@ -1133,3 +1129,81 @@ def test_audio_generate_answers_with_the_text_the_clip_speaks(monkeypatch):
     )
     assert resp.status_code == 200
     assert resp.json()["choices"][0]["message"]["content"] == text
+
+
+def test_audio_generate_passes_a_builtin_voice(monkeypatch):
+    cli, calls, _saved = _make_client(monkeypatch)
+    body = {"messages": [{"role": "user", "content": "Hi."}], "voice": "ryan", "persist": False}
+    assert cli.post("/v1/audio/generate", json = body).status_code == 200
+    assert calls[0]["voice"] == "ryan"
+
+
+def test_audio_generate_saved_voice_wins_over_a_builtin_voice(monkeypatch):
+    cli, calls, _saved = _make_client(monkeypatch)
+    runs = []
+
+    async def _fake_speak(
+        run,
+        request,
+        current_subject,
+        *,
+        persist = True,
+        **tts_kwargs,
+    ):
+        runs.append({"run": run, **tts_kwargs})
+        return None, _WAV, 24000, "qwen3-tts-base"
+
+    monkeypatch.setattr(routes_module, "_speak", _fake_speak)
+    body = {
+        "messages": [{"role": "user", "content": "Hi."}],
+        "voice_id": "voice1",
+        "voice": "ryan",
+        "persist": False,
+    }
+    assert cli.post("/v1/audio/generate", json = body).status_code == 200
+    assert calls == []
+    assert runs[0]["run"].inputs.reference.voice_id == "voice1"
+    assert "voice" not in runs[0]
+    assert "voice" not in (runs[0]["run"].options or {})
+
+
+def test_audio_generate_from_chat_completions_sends_no_voice(monkeypatch):
+    from models.inference import ChatCompletionRequest
+
+    _cli, calls, _saved = _make_client(monkeypatch)
+    payload = ChatCompletionRequest(messages = [{"role": "user", "content": "Hi."}], voice = "ryan")
+    request = SimpleNamespace(url = SimpleNamespace(path = "/v1/chat/completions"))
+    asyncio.run(routes_module.generate_audio(payload, request, current_subject = "test-user"))
+    assert calls[0]["voice"] is None
+
+
+@pytest.mark.parametrize(
+    "extra, status",
+    [
+        ({"voice": "af_heart"}, 200),
+        ({"provider_id": "conn-1", "model": "kokoro"}, 403),
+        ({"voice": "voice1"}, 403),
+        ({"voice": {"id": "voice1"}}, 403),
+        ({"reference": {"input_id": "input1"}}, 403),
+    ],
+)
+@pytest.mark.parametrize("caller", ["keyless", "inference_key"])
+def test_inference_scope_speech_uses_only_the_resident_model(monkeypatch, caller, extra, status):
+    import core.inference.audio_voices as audio_voices
+    import core.inference.load_policy as load_policy
+
+    cli, calls, saved = _make_client(monkeypatch)
+
+    async def _held_back(_request):
+        return caller == "keyless"
+
+    monkeypatch.setattr(routes_module, "_keyless_caller_held_back", _held_back)
+    if caller == "inference_key":
+        monkeypatch.setattr(
+            load_policy, "current_load_policy", lambda: load_policy.LoadPolicy.NEVER
+        )
+    monkeypatch.setattr(audio_voices, "get", lambda voice_id: voice_id == "voice1")
+    resp = cli.post("/v1/audio/speech", json = {"input": "hi", "response_format": "wav", **extra})
+    assert resp.status_code == status
+    assert saved == []
+    assert len(calls) == (status == 200)

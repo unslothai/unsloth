@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Static contract for the chat response-details action and metadata."""
-
 from __future__ import annotations
 
 import re
@@ -24,21 +22,19 @@ CHAT_TAB_TSX = REPO / "studio/frontend/src/features/settings/tabs/chat-tab.tsx"
 EN_LOCALE_TS = REPO / "studio/frontend/src/i18n/locales/en.ts"
 
 
-# Distinct from None (no className): an unreadable className must not quietly pass.
+# Distinct from None: an unreadable className must not quietly pass.
 _UNREADABLE = "\x00unreadable"
 
 
 def _class_list(source: str, marker: str) -> str | None:
-    """Comments are stripped first, or a commented-out element matching the marker is read instead."""
     source = _without_block_comments(source)
     start = source.find(marker)
     if start == -1:
         return None
-    # Back up to the opening `<`: className may be written before the marker.
     opens = source.rfind("<", 0, start + len(marker))
     if opens == -1:
         return None
-    # Only a `>` outside JSX expression braces closes the tag (`onClick={() => ...}`).
+    # A `>` inside JSX braces does not close the tag.
     depth, end = 0, None
     for index in range(opens, len(source)):
         char = source[index]
@@ -52,14 +48,13 @@ def _class_list(source: str, marker: str) -> str | None:
     if end is None:
         return None
     opening = _without_comments(source[opens : end + 1])
-    # A spread after className makes the class list unknown; one before it is overridden.
     if _spread_overrides(opening, "className"):
         return _UNREADABLE
-    # Anchored so `data-className=` does not match on its suffix.
+    # Anchored so `data-className=` does not match.
     literal = re.search(r'(?:^|[\s{])className="([^"]*)"', opening)
     if literal:
         return literal.group(1)
-    # Returning None for an unreadable expression would make the caller pass on base classes.
+    # None for an unreadable expression would let the caller pass on base classes.
     expression = re.search(r"(?:^|[\s{])className=\{", opening)
     if not expression:
         return None
@@ -74,7 +69,6 @@ def _class_list(source: str, marker: str) -> str | None:
                 break
     if body is None:
         return _UNREADABLE
-    # Only plain string literals inside one cn(...): anything else makes the list unknown.
     body = body.strip()
     wrapper = re.fullmatch(r"cn\((.*)\)", body, re.S)
     if wrapper:
@@ -86,7 +80,6 @@ def _class_list(source: str, marker: str) -> str | None:
 
 
 def _split_arguments(body: str) -> list[str]:
-    """`body` split on top-level commas, ignoring those inside brackets or strings."""
     parts, depth, quoted, current = [], 0, False, []
     for char in body:
         if quoted:
@@ -111,12 +104,10 @@ def _split_arguments(body: str) -> list[str]:
 
 
 def _assert_only_shrinks(tokens: list[str], what: str, evidence: str) -> None:
-    """Precedence is not decided: exactly one unqualified min-w-0 passes, and anything else is refused."""
-    # min-w-0 is not enough: `shrink-0` or `flex-none` still stops the trigger shrinking.
     pinned = [
         token
         for token in tokens
-        # `grow-0` leaves flex-shrink alone, so it is not refused.
+        # `grow-0` leaves flex-shrink alone.
         if re.fullmatch(r"(?:\S*:)?!?(?:shrink-0|flex-none)!?", token)
     ]
     assert not pinned, (
@@ -137,14 +128,14 @@ def _assert_only_shrinks(tokens: list[str], what: str, evidence: str) -> None:
     )
 
 
-# `[min-width:...]` sets the same property; matched before variants are stripped.
+# `[min-width:...]` is matched before variants are stripped.
 _ARBITRARY_MIN_WIDTH = re.compile(r"(?:^|:)!?\[min-width:[^\]]*\]!?$")
 
 
 def _is_min_width(token: str) -> bool:
     if _ARBITRARY_MIN_WIDTH.search(token.removeprefix("!")):
         return True
-    # Arbitrary values can contain `:`, so bracketed spans are masked before the variant split.
+    # Arbitrary values can contain `:`, so mask brackets before splitting variants.
     masked = re.sub(r"\[[^\]]*\]", lambda found: "\x00" * len(found.group(0)), token)
     _, _, tail = masked.rpartition(":")
     utility = token[len(masked) - len(tail) :]
@@ -152,7 +143,6 @@ def _is_min_width(token: str) -> bool:
 
 
 def _cn_literals(source: str, anchor: str) -> str | None:
-    """Comments are removed first, or a dead cn(...) in a block comment matches before the live one."""
     source = _without_block_comments(source)
     at = source.find(anchor)
     if at == -1:
@@ -188,7 +178,6 @@ def _cn_literals(source: str, anchor: str) -> str | None:
 
 
 def _opening_tags(source: str, marker: str) -> list[str]:
-    """Every opening JSX tag beginning at `marker`, brace-aware."""
     tags, at = [], source.find(marker)
     while at != -1:
         tag = _opening_tag(source[at:], marker)
@@ -199,7 +188,6 @@ def _opening_tags(source: str, marker: str) -> list[str]:
 
 
 def _opening_tag(source: str, marker: str) -> str | None:
-    """Brace-aware: a `>` inside an earlier prop's arrow function would truncate a [^>]* match."""
     opens = source.find(marker)
     if opens == -1:
         return None
@@ -215,14 +203,12 @@ def _opening_tag(source: str, marker: str) -> str | None:
 
 
 def _without_block_comments(source: str) -> str:
-    """Line comments count too: a stale `// <ReasoningBody>` would be found and read as live."""
+    """Also strips line comments, so stale commented JSX is not read as live."""
     source = re.sub(r"\{?\s*/\*.*?\*/\s*\}?", " ", source, flags = re.S)
     return "\n".join(re.sub(r"(?<!:)//.*$", "", line) for line in source.splitlines())
 
 
 def _spread_overrides(tag: str, attribute: str) -> bool:
-    """JSX takes the last write, so only a spread placed after the attribute can override it."""
-    # Only spreads at the tag's own attribute level can reach className.
     spreads = []
     depth = 0
     for index, char in enumerate(tag):
@@ -239,13 +225,11 @@ def _spread_overrides(tag: str, attribute: str) -> bool:
 
 
 def _without_comments(tag: str) -> str:
-    """Commented-out props are removed, since every check is a substring match that would count them."""
     kept = [line for line in tag.splitlines() if not line.lstrip().startswith("//")]
     return re.sub(r"/\*.*?\*/", " ", "\n".join(kept), flags = re.S)
 
 
 def test_assistant_more_menu_exposes_response_details_action():
-    """Matches today's wiring literally: a refactor that respells it must update this test."""
     src = _without_block_comments(THREAD_TSX.read_text(encoding = "utf-8"))
     assert "MessageResponseDetailsSheet" in src
     assert re.search(
@@ -337,7 +321,6 @@ def test_response_model_badge_is_user_configurable_and_rendered_once_per_message
     assert "showResponseModel: boolean" in prefs_src
     assert "showResponseModel: false" in prefs_src
     assert "showResponseModel: saved?.showResponseModel ?? false" in prefs_src
-    # By key, not wording: the English label text has changed before.
     assert en_string("settings.chat.showResponseModel", EN_LOCALE_TS)
     assert 't("settings.chat.showResponseModel")' in chat_tab_src
     assert "setShowResponseModel" in chat_tab_src
@@ -357,8 +340,7 @@ def test_response_model_badge_is_user_configurable_and_rendered_once_per_message
     assert "group/assistant-message aui-assistant-message-root" in thread_src
     assert "pointer-events-none relative h-0" in thread_src
     assert "MessageResponseModelBadge" not in reasoning_src
-    # Whole tokens on the element's className, base and call site both read: `md:min-w-0`
-    # or `data-className` would otherwise pass while the trigger cannot shrink.
+    # Match whole tokens: `md:min-w-0` or `data-className` would otherwise pass.
     live = _without_block_comments(reasoning_src)
     base_tags = [
         tag for tag in _opening_tags(live, "<Trigger") if 'data-slot="reasoning-trigger"' in tag
@@ -384,12 +366,11 @@ def test_response_model_badge_is_user_configurable_and_rendered_once_per_message
         "ReasoningTrigger composes its className from something this guard cannot resolve, "
         "so it cannot tell what the trigger ends up with. Widen the reader before trusting it"
     )
-    # _class_list returns None for an absent call site too, so check it renders at all.
+    # _class_list also returns None for an absent call site.
     assert "<ReasoningTrigger" in _without_block_comments(reasoning_src), (
         "ReasoningTrigger is no longer rendered, so the shrinking this test is about belongs "
         "to an element that is not on the page"
     )
-    # An inline style beats every utility, so a `minWidth` style is refused.
     header_tags = [
         tag for tag in _opening_tags(live, "<div") if 'data-slot="reasoning-header"' in tag
     ]
@@ -397,8 +378,7 @@ def test_response_model_badge_is_user_configurable_and_rendered_once_per_message
         'reasoning.tsx no longer renders a div with data-slot="reasoning-header", so this '
         "guard cannot tell which element the trigger has to shrink inside"
     )
-    # The header is a plain data-slot div. The base Trigger forwards `{...props}` by design,
-    # so spreads are refused only on the call site and header.
+    # The base Trigger forwards `{...props}` by design, so its spreads are allowed.
     for tag in [*_opening_tags(live, "<ReasoningTrigger"), *header_tags]:
         assert not _spread_overrides(tag, "style"), (
             f"an element the min-w-0 chain depends on takes a spread that may carry a style, "
@@ -453,10 +433,8 @@ def test_reasoning_uses_continuous_transcript_without_legacy_height_cap():
 
 
 def test_reasoning_clears_manual_open_on_a_new_stream():
-    """A manual open outranks the visibility preference for one round, so a new stream must clear it."""
     src = _without_block_comments(REASONING_TSX.read_text(encoding = "utf-8"))
 
-    # The override is identified as the value given to resolveReasoningOpen, not by name.
     opener = re.search(r"resolveReasoningOpen\(\{(.*?)\}\)", src, re.S)
     assert opener, (
         "reasoning.tsx no longer resolves its open state through resolveReasoningOpen, so "
@@ -494,7 +472,7 @@ def test_reasoning_clears_manual_open_on_a_new_stream():
         1
     ), "the hand toggle must store the requested open state directly"
 
-    # Regenerate reuses this component instance, so a new round must clear the override.
+    # Regenerate reuses this component, so a new round must clear the override.
     round_at = src.find("startsNewReasoningRound(")
     assert round_at != -1, (
         "reasoning.tsx no longer asks whether a new reasoning round started, so nothing "
@@ -507,8 +485,7 @@ def test_reasoning_clears_manual_open_on_a_new_stream():
         "not a new round, and leave the one that is untouched, which is the inverse of what "
         "this guards"
     )
-    # _without_block_comments drops braces around a comment-only body, so the brace is
-    # located exactly. Predicate is `isStreaming && !wasStreaming`; swapped, it inverts.
+    # Predicate is `isStreaming && !wasStreaming`; swapped arguments invert it.
     previous = re.search(rf"const \[(\w+), set\w+\] = useState\({re.escape(held_streaming)}\)", src)
     assert previous, (
         f"reasoning.tsx no longer keeps the previous streaming value in a useState seeded "
@@ -524,7 +501,7 @@ def test_reasoning_clears_manual_open_on_a_new_stream():
         f"It reads (current, previous) and returns true only when a round begins; the other "
         f"order type-checks and fires when one ends, leaving the override alive into the next"
     )
-    # Only the closing `)` may sit between the call and the brace (rejects `=== false`).
+    # Only `)` may sit between the call and the brace, rejecting `=== false`.
     opened = src.find("{", round_at)
     assert opened != -1 and re.fullmatch(
         r"startsNewReasoningRound\([^()]*\)\s*\)\s*", src[round_at:opened]
@@ -567,7 +544,6 @@ def test_response_details_metadata_is_persisted_without_backend_schema_change():
     builder_block = src[
         src.find("const buildResponseDetails") : src.find("const externalCapabilities")
     ]
-    # Code is recorded from the placement the request sends; read inside the builder only.
     assert re.search(
         r"code:\s*hostedCodeToolsForThisTurn\.length > 0\s*\|\|\s*"
         r"\(\s*supportsStudioToolsForThisTurn\s*&&\s*studioLocalCodeTools\.length > 0\s*\)",

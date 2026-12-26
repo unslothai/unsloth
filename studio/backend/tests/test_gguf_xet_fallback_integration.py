@@ -154,3 +154,59 @@ def test_companion_cancelled_skips_download(hf_cache):
 
     assert out is None
     assert called["n"] == 0, "a cancelled load must not start a companion download"
+
+
+def test_a_chat_gguf_download_waits_out_a_network_blip(tmp_path, monkeypatch):
+    import utils.hf_xet_fallback as shim
+
+    monkeypatch.delenv("UNSLOTH_XET_STALL_TIMEOUT", raising = False)
+    monkeypatch.setattr(
+        "utils.hf_cache_settings.get_hf_cache_paths",
+        lambda: _types.SimpleNamespace(hub_cache = tmp_path),
+    )
+    files = ["Q4_K_M/m-Q4_K_M-00001-of-00002.gguf", "Q4_K_M/m-Q4_K_M-00002-of-00002.gguf"]
+    stall_timeouts = {}
+
+    def seam(repo_id, filename, token, **kwargs):
+        stall_timeouts[filename] = kwargs.get("stall_timeout")
+        return str(tmp_path / filename)
+
+    with (
+        patch("huggingface_hub.list_repo_files", lambda *a, **k: files),
+        patch(
+            "huggingface_hub.get_paths_info",
+            lambda _repo, paths, **_k: [_types.SimpleNamespace(path = p, size = 4) for p in paths],
+        ),
+        patch("huggingface_hub.try_to_load_from_cache", lambda *a, **k: None),
+        patch("core.inference.llama_cpp.download_free_bytes", lambda _path: 1 << 40),
+        patch.object(shim, "_shared_hf_hub_download_with_xet_fallback", seam),
+    ):
+        LlamaCppBackend()._download_gguf(hf_repo = "unsloth/m-GGUF", hf_variant = "Q4_K_M")
+
+    assert stall_timeouts == dict.fromkeys(files, 300.0)
+
+
+def test_every_download_entry_point_shares_the_data_patience(tmp_path, monkeypatch):
+    import utils.hf_xet_fallback as shim
+    from utils.hf_cache_settings import get_hf_cache_paths
+
+    monkeypatch.delenv("UNSLOTH_XET_STALL_TIMEOUT", raising = False)
+    seen = {}
+    monkeypatch.setattr(
+        shim,
+        "_shared_snapshot_download_with_xet_fallback",
+        lambda repo_id, **kw: seen.setdefault("snapshot", kw.get("stall_timeout")),
+    )
+    monkeypatch.setattr(shim, "_load_shared", lambda: False)
+    monkeypatch.setattr(
+        shim,
+        "_degraded_start_watchdog",
+        lambda **kw: seen.setdefault("watchdog", kw.get("stall_timeout")),
+    )
+    shim.snapshot_download_with_xet_fallback("unsloth/m", cache_dir = str(tmp_path))
+    shim.start_watchdog(repo_ids = ["unsloth/m"], on_stall = print)
+    seen["worker env"] = float(get_hf_cache_paths().child_env({})["UNSLOTH_XET_STALL_TIMEOUT"])
+    assert seen == dict.fromkeys(["snapshot", "watchdog", "worker env"], 300.0)
+
+    monkeypatch.setenv("UNSLOTH_XET_STALL_TIMEOUT", "900")
+    assert float(get_hf_cache_paths().child_env({})["UNSLOTH_XET_STALL_TIMEOUT"]) == 900.0

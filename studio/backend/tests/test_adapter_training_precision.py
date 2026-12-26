@@ -36,7 +36,9 @@ def _self_attrs(fn, ctx):
 
 def _trainer(is_cpt, load_in_4bit):
     """A trainer as UnslothTrainer.__init__ leaves it, for the attributes _patch_adapter_config reads."""
-    return SimpleNamespace(is_cpt = is_cpt, load_in_4bit = load_in_4bit, gguf_file = None)
+    return SimpleNamespace(
+        is_cpt = is_cpt, load_in_4bit = load_in_4bit, gguf_file = None, _applied_base_precision = None
+    )
 
 
 class _RaisingLogger(logging.Logger):
@@ -53,6 +55,7 @@ def _patch_adapter_config(bnb_usable = True):
         "json": json,
         "logger": _RaisingLogger(__name__),
         "_bitsandbytes_allows_4bit": lambda: bnb_usable,
+        "write_base_precision_note": lambda *_args: None,
     }
     exec(compile(ast.Module(body = [fn], type_ignores = []), str(_TRAINER), "exec"), namespace)
     return namespace["_patch_adapter_config"]

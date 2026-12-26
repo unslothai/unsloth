@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Mirrors NUDGE_TOOL_CALLS_STATUS in backend core/inference/tool_call_parser.py; keep in sync. */
+/** Mirrors NUDGE_TOOL_CALLS_STATUS in core/inference/tool_call_parser.py. */
 export const NUDGE_TOOL_CALLS_STATUS = "Nudging tool calls";
 
 export type ToolStatusKind =
@@ -12,7 +12,8 @@ export type ToolStatusKind =
   | "computer"
   | "image"
   | "video"
-  | "tool";
+  | "tool"
+  | "queue";
 
 const CALLED_TOOL = /^Calling: (?:.+ · )?([\w-]+)$/;
 
@@ -53,6 +54,9 @@ export function toolStatusKind(status: string): ToolStatusKind {
     return "nudge";
   }
   if (status.startsWith("Waiting for approval:")) return "approval";
+  if (status.startsWith("Waiting for ")) {
+    return "queue";
+  }
   if (TERMINAL_STATUS_PREFIXES.some((prefix) => status.startsWith(prefix))) {
     return "terminal";
   }
@@ -93,7 +97,7 @@ export function toolStatusLabel(status: string): string {
   const action = /^(Generating (?:image|video)|Typing):/.exec(status)?.[1];
   if (action) return action;
 
-  // MCP status prefixes the server; the full status shows on hover.
+  // MCP status prefixes the server; hover shows it all.
   const call = CALLED_TOOL.exec(status);
   if (!call) return status.replace(/^Calling: /, "");
 

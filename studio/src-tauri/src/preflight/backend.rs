@@ -167,8 +167,7 @@ fn backend_capability_stale_reason(health: &BackendHealth) -> Option<String> {
     }
 }
 
-/// Deliberately NOT part of `backend_capability_stale_reason`: only the desktop spawn sets
-/// the secret, so this is always true of a terminal-started backend. Apply only where we restart.
+/// Apply only where we restart: terminal backends always trip it.
 fn backend_native_lease_stale_reason(health: &BackendHealth) -> Option<String> {
     if health.native_path_leases_supported != Some(true) {
         return Some("native_path_leases_unsupported".to_string());
@@ -179,41 +178,6 @@ fn backend_native_lease_stale_reason(health: &BackendHealth) -> Option<String> {
 #[derive(Serialize)]
 struct DesktopLoginProbe<'a> {
     secret: &'a str,
-}
-
-pub(super) async fn probe_ownerless_spawned_backend(port: u16) -> BackendProbe {
-    let client = match crate::loopback_http::client(Duration::from_secs(2)) {
-        Ok(client) => client,
-        Err(_) => return BackendProbe::Missing,
-    };
-    let Some(health) = backend_health(&client, port).await else {
-        return BackendProbe::Missing;
-    };
-    if let Some(reason) = backend_capability_stale_reason(&health) {
-        return BackendProbe::Old { port, reason };
-    }
-    if let Some(reason) = backend_native_lease_stale_reason(&health) {
-        return BackendProbe::Old { port, reason };
-    }
-
-    let response = client
-        .post(format!("http://127.0.0.1:{port}/api/auth/desktop-login"))
-        .json(&DesktopLoginProbe {
-            secret: "desktop-preflight-invalid-secret",
-        })
-        .send()
-        .await;
-    match response.map(|response| response.status()) {
-        Ok(reqwest::StatusCode::UNAUTHORIZED) => BackendProbe::Ready { port },
-        Ok(reqwest::StatusCode::NOT_FOUND) => BackendProbe::Old {
-            port,
-            reason: "desktop_login_not_found".to_string(),
-        },
-        _ => BackendProbe::Old {
-            port,
-            reason: "desktop_login_probe_failed".to_string(),
-        },
-    }
 }
 
 pub(super) async fn backend_desktop_auth_status(
@@ -310,6 +274,17 @@ pub(super) async fn backend_desktop_auth_status(
             }
         }
     }
+}
+
+pub(super) async fn probe_backend_port(port: u16, timeout: Duration) -> BackendProbe {
+    let Ok(client) = crate::loopback_http::client(timeout) else {
+        return BackendProbe::Missing;
+    };
+    let Some(health) = backend_health(&client, port).await else {
+        return BackendProbe::Missing;
+    };
+    let expected_studio_root_id = crate::desktop_backend_owner::read_expected_studio_root_id();
+    backend_desktop_auth_status(&client, port, &health, expected_studio_root_id.as_deref()).await
 }
 
 /// Callers pick from the result: launch may step over an unadoptable backend, a venv rewrite may not.

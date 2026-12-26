@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_RMSNORM_SAVE_OUTPUT: Fast_RMS_Layernorm saves its output Y instead of X and rebuilds
-normed = Y / W in backward, so the norm and the LoRA layer after it share one saved activation."""
-
 import pytest
 import torch
 
@@ -126,14 +123,13 @@ def test_save_output_grads_and_storage(gemma, dtype, dim, monkeypatch):
     y0, dx0, saved0 = _run(x, w, gemma, False, monkeypatch)
     y1, dx1, saved1 = _run(x, w, gemma, True, monkeypatch)
     assert torch.equal(y0, y1)
-    # Old path saves X, new path saves the returned Y itself (shared storage, no extra bytes).
     assert saved0[0].data_ptr() != y0.data_ptr()
     assert saved1[0].data_ptr() == y1.data_ptr()
     ref = _ref_grad(x, w, gemma)
     err0 = (dx0.double() - ref).abs().max().item()
     err1 = (dx1.double() - ref).abs().max().item()
     scale = ref.abs().max().item()
-    # Y / W carries one rounding of Y: at most a few output ulps over the X path.
+    # Y / W carries one rounding of Y, adding at most a few output ulps.
     assert err1 <= 2 * err0 + 4 * torch.finfo(dtype).eps * scale, (err0, err1, scale)
     assert torch.isfinite(dx1).all()
 
@@ -149,7 +145,6 @@ def test_save_output_off_or_unsafe_is_bitwise_old_path(gemma, monkeypatch):
     y0, dx0, _ = _run(x, w, gemma, False, monkeypatch)
     y1, dx1, saved = _run(x, w, gemma, True, monkeypatch, enabled = False)
     assert torch.equal(dx0, dx1) and saved[0].data_ptr() != y1.data_ptr()
-    # A weight Y cannot be divided by falls back to saving X.
     w_bad = w.clone()
     w_bad[5] = -1 if gemma else 0
     y2, dx2, _ = _run(x, w_bad, gemma, False, monkeypatch)
@@ -171,13 +166,13 @@ def test_lora_does_not_overwrite_a_saved_norm_output(monkeypatch):
         y = rms_layernorm.Fast_RMS_Layernorm.apply(
             x.clone().requires_grad_(True), w, 1e-6, False, True
         )
-        # LoRA_QKV / LoRA_MLP write dX into their input X in backward unless the norm saved it.
+        # LoRA_QKV / LoRA_MLP write dX into input X in backward unless the norm saved it.
         assert fast_lora._may_overwrite_input(y) is not enabled
 
 
 @cuda
 def test_views_of_a_saved_norm_output_are_not_overwritten(monkeypatch):
-    # The tiled MLP backward feeds the LoRA MLP chunk views of its saved input: split + unsqueeze.
+    # The tiled MLP backward feeds LoRA MLP views of its saved input.
     from unsloth.kernels import fast_lora
 
     x = torch.randn(2, 8, 128, device = "cuda", dtype = torch.float16)
@@ -197,7 +192,7 @@ def test_guard_does_not_sync_inside_cuda_graph_capture():
     w = torch.full((8,), 0.5, device = "cuda")
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):
-        # Inside capture the check would need .item(): fall back to saving X, cache nothing.
+        # Inside CUDA graph capture the check would need .item().
         assert not rms_layernorm._save_output_ok(w, False, torch.bfloat16)
     assert rms_layernorm._save_output_ok(w, False, torch.bfloat16)
 

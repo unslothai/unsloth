@@ -37,6 +37,6 @@ test("headed groups name themselves once and vanish when empty", () => {
   assert.match(dialog, /role="group"\s+aria-labelledby=\{headingId\}/);
   assert.match(
     dialog,
-    /group-data-stacked\/settings:hidden"\s*>\s*\{t\(group\.headingKey\)\}/,
+    /id=\{headingId\}\s+className="[^"]*"\s*>\s*\{t\(group\.headingKey\)\}/,
   );
 });

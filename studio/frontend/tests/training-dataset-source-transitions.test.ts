@@ -3,8 +3,8 @@
 
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
-import { createServer } from "vite";
 
 const values = new Map<string, string>();
 const storage = {
@@ -62,11 +62,7 @@ Object.assign(globalThis, {
   window: windowTarget,
 });
 
-const server = await createServer({
-  appType: "custom",
-  logLevel: "silent",
-  server: { middlewareMode: true },
-});
+const server = await createSsrServer();
 const { useTrainingConfigStore } = await server.ssrLoadModule(
   "/src/features/training/stores/training-config-store.ts",
 );

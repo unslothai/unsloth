@@ -25,7 +25,7 @@ function compactFormatter(
   return formatter;
 }
 
-/** Probed through a latn formatter: ar-EG/ar-SA default to arab digits, which Number() reads as NaN. */
+/** Format with latn digits: ar-EG/ar-SA default to arab digits, which Number() reads as NaN. */
 function compactInteger(locale: Locale, value: number): number {
   for (const part of compactFormatter(locale, 1, "latn").formatToParts(value)) {
     if (part.type === "integer") {
@@ -41,12 +41,9 @@ function hasCompactUnit(locale: Locale, value: number): boolean {
     .some((part) => part.type === "compact");
 }
 
-/** One decimal below 100 of a unit; zero digits above it also avoids "1000K". */
 export function formatCompactNumber(value: number, locale: Locale): string {
   if (!Number.isFinite(value)) return "0";
-  // Below a locale's first compact unit values stay whole (12.5 tokens reads as false precision;
-  // averageTokensPerChat is the one fractional caller); compaction is asked of Intl, not hardcoded
-  // at 1000, since en and hi compact at 1K while ja and de wait for 万 and Mio.
+  // Compaction threshold comes from Intl: en and hi compact at 1K, ja and de later.
   if (!hasCompactUnit(locale, value))
     return compactFormatter(locale, 0).format(value);
   return compactInteger(locale, value) < 100
@@ -107,7 +104,7 @@ type CountTemplate = { other: string } & Partial<
   Record<PluralCategory, string>
 >;
 
-// Intl has no plural forms for app nouns like tokens or messages, so they live here.
+// Intl has no plural forms for app nouns like tokens or messages.
 const PROFILE_COUNT_TEMPLATES = {
   en: {
     token: { one: "{value} token", other: "{value} tokens" },
@@ -371,7 +368,7 @@ export function formatMilliseconds(ms: number): string {
 
 export type HeatLevel = 0 | 1 | 2 | 3 | 4;
 
-/** Quartiles of the active days, then the busiest. Not ratios to the peak: one outlier washed out every other day. */
+/** Quartiles, not ratios to the peak: one outlier washed out every other day. */
 export function heatThresholds(values: readonly number[]): [number, number, number, number] {
   const active = values.filter((value) => value > 0).sort((a, b) => a - b);
   if (active.length === 0) return [0, 0, 0, 0];
@@ -380,7 +377,7 @@ export function heatThresholds(values: readonly number[]): [number, number, numb
   return [at(0.25), at(0.5), at(0.75), active.at(-1) ?? 0];
 }
 
-/** A day's shade, 0 for none. The busiest always takes the strongest: with 2 to 4 active days it is the top quartile itself. */
+/** The busiest day always gets 4: with 2 to 4 active days it is the top quartile itself. */
 export function heatLevel(
   tokens: number,
   thresholds: readonly [number, number, number, number],
@@ -395,7 +392,7 @@ export function heatLevel(
 
 export type ActivityCell<Day> = { key: string; day: Day | null; value: number };
 
-/** The latest `columns` Monday-started weeks; days after today stay `null`. */
+/** Weeks start Monday; days after today stay null. */
 export function buildActivityColumns<Day extends { date: string }>(
   daily: readonly Day[],
   values: readonly number[],
@@ -431,12 +428,11 @@ export function buildActivityColumns<Day extends { date: string }>(
 
 const DAYS_PER_WEEK = 7;
 
-/** 0 for Monday through 6 for Sunday. */
 function mondayIndex(dayKey: string): number {
   return (parseDayKey(dayKey).getDay() + 6) % DAYS_PER_WEEK;
 }
 
-/** One label per shown 1st; a leading partial month yields to it, never the reverse (lost Jan). */
+/** A leading partial month's label yields to the next 1st, never the reverse (lost Jan). */
 export function monthLabelColumns(
   grid: ReadonlyArray<ReadonlyArray<{ day: { date: string } | null }>>,
 ): Array<{ column: number; date: string }> {
@@ -452,7 +448,7 @@ export function monthLabelColumns(
   return labels;
 }
 
-/** Local YYYY-MM-DD, matching the backend's day keys (which use local time). */
+/** Local time, matching the backend's day keys. */
 export function toLocalDayKey(date: Date): string {
   const year = date.getFullYear();
   const month = `${date.getMonth() + 1}`.padStart(2, "0");
@@ -460,7 +456,7 @@ export function toLocalDayKey(date: Date): string {
   return `${year}-${month}-${day}`;
 }
 
-/** Parse as a local date; UTC would shift a day. */
+/** Parse as local; UTC would shift a day. */
 export function parseDayKey(key: string): Date {
   const [year, month, day] = key.split("-").map(Number);
   return new Date(year, (month ?? 1) - 1, day ?? 1);
@@ -468,10 +464,7 @@ export function parseDayKey(key: string): Date {
 
 export type ActivityMode = "daily" | "weekly" | "cumulative";
 
-/**
- * Subtracted from a cumulative series once older days drop, or the first visible bar opens at the
- * hidden total.
- */
+/** Subtract once older days drop, or the first visible bar opens at the hidden total. */
 export function windowBaseline(
   values: number[],
   start: number,
@@ -510,10 +503,7 @@ export function activitySummaryForMode(
 
 export type WeekChartPoint = { week: string; tokens: number };
 
-/**
- * One point per visible week, keyed by its first shown day; the week's largest value is its total
- * for weekly series or its end-of-week running total for cumulative ones.
- */
+/** A week's largest value is its total (weekly) or end-of-week running total (cumulative). */
 export function weekChartPoints(
   grid: Array<Array<{ day: { date: string } | null; value: number }>>,
 ): WeekChartPoint[] {
@@ -549,7 +539,6 @@ export function seriesForMode(
     });
   }
 
-  // Weekly: every day carries its Monday-started week's total.
   const weekTotals: number[] = [];
   const weekOfDay: number[] = [];
   let week = -1;

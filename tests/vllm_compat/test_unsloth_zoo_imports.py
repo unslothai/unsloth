@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""CPU smoke imports of unsloth_zoo vLLM/GRPO modules; rl_replacements and empty_model need no vllm."""
 
 from __future__ import annotations
 
@@ -51,7 +50,6 @@ _stub_module(
 
 @pytest.fixture(autouse = True)
 def _torch_distributed_safe(monkeypatch):
-    """Give torch.distributed probes safe single-process defaults."""
     try:
         import torch.distributed as dist
 
@@ -72,8 +70,7 @@ def _has_vllm() -> bool:
 
 
 def _pulls_in_vllm(module_name: str, *exports: str) -> tuple[bool, list[str]]:
-    """Runs in a fresh interpreter: sys.modules is per-process, so in-process checks depend on test
-    order."""
+    """Uses a fresh interpreter, since in-process sys.modules checks depend on test order."""
     probe = (
         "import sys\n"
         f"sys.path.insert(0, {str(_SPOOF_DIR)!r})\n"
@@ -100,7 +97,6 @@ def _pulls_in_vllm(module_name: str, *exports: str) -> tuple[bool, list[str]]:
 
 @pytest.mark.skipif(not _has_unsloth_zoo(), reason = "unsloth_zoo not installed")
 def test_rl_replacements_imports_without_vllm():
-    """unsloth_zoo.rl_replacements must NOT pull in vllm at import time."""
     # A transitive vllm import crashes GRPOTrainer construction on Colab.
     pulled, exports = _pulls_in_vllm(
         "unsloth_zoo.rl_replacements",

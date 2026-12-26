@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cheap row counts for check-format's ``total_rows`` where the preview itself cannot give one: a Hub
-dataset id (the dataset viewer's ``/size`` metadata) and an uploaded JSON / JSONL / CSV file (a bounded
-scan). Every helper answers None rather than a guess, never raises, and never waits long."""
-
 from __future__ import annotations
 
 import re
@@ -26,16 +22,14 @@ _hub_rows_cache: "OrderedDict[tuple, tuple[float, int]]" = OrderedDict()
 _hub_rows_lock = threading.Lock()
 _hub_rows_pool = ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "hub-rows")
 
-# Caps keep each count well under a second: a JSONL line scan is ~1 GB/s, a full CSV parse (quoted
-# newlines included) ~40 MB/s, a JSON array is parsed whole.
+# Size caps keep each count well under a second.
 LINE_SCAN_MAX_BYTES = 256 * 1024 * 1024
 CSV_PARSE_MAX_BYTES = 16 * 1024 * 1024
 JSON_ARRAY_MAX_BYTES = 32 * 1024 * 1024
 
 
 def _hub_rows_source() -> Optional[str]:
-    """The datasets server to ask, or None where it cannot answer for the configured Hub (same gate as
-    the viewer rows preview: offline, ModelScope, or a mirrored HF_ENDPOINT with no HF_DATASETS_SERVER)."""
+    """None where the datasets server cannot answer for the configured Hub."""
     import os
 
     from utils.hf_endpoint import _DEFAULT_HF_ENDPOINT, browser_hf_endpoint, get_hf_datasets_server
@@ -50,7 +44,6 @@ def _hub_rows_source() -> Optional[str]:
 
 
 def _split_rows_from_size(body: dict, subset: Optional[str], split: str) -> Optional[int]:
-    """``num_rows`` of the one (config, split) the loader would read; None when ambiguous or partial."""
     size = body.get("size") or {}
     splits = [
         entry
@@ -60,14 +53,14 @@ def _split_rows_from_size(body: dict, subset: Optional[str], split: str) -> Opti
     if subset:
         splits = [entry for entry in splits if entry.get("config") == subset]
     elif len(splits) > 1:
-        # load_dataset with no name reads the "default" config; several named ones would raise.
+        # With no name, load_dataset reads the "default" config; several named ones raise.
         splits = [entry for entry in splits if entry.get("config") == "default"]
     if len(splits) != 1:
         return None
     entry = splits[0]
     rows = entry.get("num_rows")
     if body.get("partial"):
-        # A partial conversion counts only the converted part; the server's full-split estimate stands in.
+        # A partial conversion's num_rows covers only that part, so use the full estimate.
         rows = entry.get("estimated_num_rows")
     if isinstance(rows, bool) or not isinstance(rows, int) or rows <= 0:
         return None
@@ -120,7 +113,7 @@ def _cached_rows(key: tuple) -> Optional[int]:
 
 
 def _store_rows(key: tuple, rows: Optional[int]) -> Optional[int]:
-    # Only answers are kept: a miss or an outage is retried on the next check.
+    # Misses and outages are not cached, so they are retried.
     if rows is not None:
         with _hub_rows_lock:
             _hub_rows_cache[key] = (time.monotonic(), rows)
@@ -138,9 +131,7 @@ def start_hub_split_rows(
     *,
     timeout: float = HUB_ROWS_TIMEOUT_S,
 ) -> Callable[[], Optional[int]]:
-    """Begin looking up a Hub split's row count in the background and return a getter for it. The getter
-    waits only for what is left of ``timeout`` since the start, so a preview slower than that pays nothing.
-    The caller uses the answer only once its own (gated) preview read succeeded."""
+    """Use the getter's answer only after the gated preview read succeeded."""
     split = split or "train"
     try:
         server = _hub_rows_source()
@@ -173,7 +164,6 @@ def start_hub_split_rows(
 
 
 def _count_jsonl_lines(path: Path) -> Optional[int]:
-    """Non-blank lines, as the JSON loader reads JSON Lines; None over the cap."""
     if path.stat().st_size > LINE_SCAN_MAX_BYTES:
         return None
     rows = 0
@@ -184,13 +174,10 @@ def _count_jsonl_lines(path: Path) -> Optional[int]:
     return rows
 
 
-# A JSON Lines row longer than this is not a cheap count; the first line is read at most this far.
 FIRST_LINE_MAX_BYTES = 1024 * 1024
 
 
 def _first_non_blank_line(path: Path) -> Optional[bytes]:
-    """The first non-blank line, read at most FIRST_LINE_MAX_BYTES at a time; None when longer
-    (a minified array or a huge row), so a big single-line file is never read whole."""
     with open(path, "rb") as handle:
         while True:
             line = handle.readline(FIRST_LINE_MAX_BYTES + 1)
@@ -229,14 +216,13 @@ def _count_json_rows(path: Path) -> Optional[int]:
 
 
 def _count_csv_rows(path: Path) -> Optional[int]:
-    """Records as pandas reads them (the CSV loader's parser), so quoted newlines and blank lines
-    count the same way; None over the cap."""
+    """Counts with pandas, the CSV loader's parser; None over the cap."""
     if path.stat().st_size > CSV_PARSE_MAX_BYTES:
         return None
     import pandas as pd
 
     rows = 0
-    # Every column is tokenised (no usecols): a row with extra fields must raise here as it does in the load.
+    # No usecols: a row with extra fields must raise here as it does in the load.
     with pd.read_csv(
         path,
         dtype = str,
@@ -261,7 +247,7 @@ def _local_rows_key(path: Path) -> Optional[tuple]:
     except Exception:
         return None
     caps = (LINE_SCAN_MAX_BYTES, CSV_PARSE_MAX_BYTES, JSON_ARRAY_MAX_BYTES, FIRST_LINE_MAX_BYTES)
-    # ctime too (POSIX): still moves when a same-size rewrite resets mtime.
+    # ctime still moves (POSIX) when a same-size rewrite resets mtime.
     return (
         resolved,
         stat.st_dev,
@@ -274,7 +260,6 @@ def _local_rows_key(path: Path) -> Optional[tuple]:
 
 
 def count_local_file_rows(path: Path) -> Optional[int]:
-    """Exact row count of one uploaded JSON / JSONL / CSV file when it is cheap; None otherwise."""
     key = _local_rows_key(path)
     if key is not None:
         with _local_rows_lock:

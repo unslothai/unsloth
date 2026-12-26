@@ -42,6 +42,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { normalizeTypedNumber } from "@/lib/typed-number";
 import { cn } from "@/lib/utils";
 import { UnstructuredDropZone, type FileEntry } from "./unstructured-drop-zone";
 import {
@@ -59,6 +60,7 @@ import {
   resolveUnstructuredUploadBlockId,
 } from "../../utils/config-factories";
 import { resolveImagePreview } from "../../utils/image-preview";
+import { parseIntNumber } from "../../utils/parse";
 import type {
   GithubItemType,
   SeedConfig,
@@ -177,10 +179,8 @@ export function GithubRepoSeedForm({
     configuredItemTypes && configuredItemTypes.length > 0
       ? configuredItemTypes
       : ["issues", "pulls"];
-  const limitNum = Number.parseInt(githubLimitString(config.github_limit), 10);
-  const boundedLimit = Number.isFinite(limitNum)
-    ? Math.min(5000, Math.max(1, limitNum))
-    : 100;
+  const limitNum = parseIntNumber(githubLimitString(config.github_limit));
+  const boundedLimit = limitNum === null ? 100 : Math.min(5000, Math.max(1, limitNum));
   const estimatedItems = repos.length * itemTypes.length * boundedLimit;
   const includeComments = config.github_include_comments ?? true;
   const hasToken = Boolean(config.github_token?.trim());
@@ -532,7 +532,7 @@ function parseChunkNumber(
 ): number {
   const raw = value?.trim();
   if (!raw) return fallback;
-  const parsed = Number(raw);
+  const parsed = Number(normalizeTypedNumber(raw, true));
   if (!Number.isFinite(parsed)) return fallback;
   const int = Math.floor(parsed);
   if (int < min) return min;

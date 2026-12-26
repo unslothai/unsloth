@@ -33,7 +33,7 @@ _INJECTED_TAGS = (
 _INJECTED = re.compile(rf"<({_INJECTED_TAGS})>.*?</\1>|</?(?:{_INJECTED_TAGS})\s*/?>", re.DOTALL)
 _REDACTED = re.compile(r"^[ \t]*\[REDACTED\][ \t]*$", re.MULTILINE)
 _IMAGE_FILES = re.compile(r"<image_files>(.*?)</image_files>", re.DOTALL)
-_LISTED_FILE = re.compile(r"^\s*\d+\.\s+(.+?)\s*$", re.MULTILINE)
+_LISTED_FILE = re.compile(r"^[^\S\n]*\d+\.\s+(.+?)\s*$", re.MULTILINE)
 _PLACEHOLDER = re.compile(r"^[ \t]*\[Image\][ \t]*$|</?user_query>", re.MULTILINE)
 
 
@@ -57,8 +57,7 @@ def list_projects(home: Path) -> list[SourceProject]:
     if not root.is_dir():
         return []
     entries = [e for e in sorted(root.iterdir()) if e.is_dir() and not e.name.startswith(".")]
-    # A session started before a folder was opened is filed under both that folder and the
-    # no-folder window; the folder keeps it, so the no-folder window goes last.
+    # The no-folder window goes last, so a session also filed under a folder stays with that folder.
     entries.sort(key = lambda e: e.name == NO_FOLDER_SLUG)
     claimed: set[str] = set()
     projects = []

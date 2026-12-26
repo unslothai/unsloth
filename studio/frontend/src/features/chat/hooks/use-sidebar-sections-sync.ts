@@ -67,11 +67,10 @@ export function useSidebarSectionsSync(): void {
         ? state.customSections.length > 0 || layout.sectionOrder[0] === "projects"
         : base !== snapshot);
 
-      // Freeze the edit before sending it. Reloads and other tabs can retry the same operation
-      // after a lost reply, even when the user has already made further changes.
+      // Freeze the edit so a retry after a lost reply is the same operation.
       let edit = state.pendingLayoutEdit;
       if (!edit && dirty) {
-        // Give the editing tab a poll interval to save before a peer takes over.
+        // Let the editing tab save before a peer takes over.
         if (peerEditedAt !== undefined && Date.now() - peerEditedAt < SIDEBAR_POLL_INTERVAL_MS) return;
         edit = { id: createNavigationNonce(), layout: snapshot, orderMoves: state.orderMoves };
       }
@@ -111,7 +110,7 @@ export function useSidebarSectionsSync(): void {
             reconcilePersistedSidebarOrganization();
             const now = store.getState();
             if (now.pendingLayoutEdit?.id === edit.id) {
-              // The server refused the body before applying it. Keep the visible edits retryable.
+              // The server refused the body before applying it: keep the visible edits retryable.
               const latest = sidebarLayout(now);
               const orderMoves = [...(edit.orderMoves ?? []), ...(now.orderMoves ?? [])].filter(
                 ({ id, targetId, sectionId, unpinKind }) => {
@@ -143,13 +142,11 @@ export function useSidebarSectionsSync(): void {
         }
         if (JSON.stringify(sidebarLayout(now)) !== sent || now.orderMoves?.some((move) => move.afterUnpin)) {
           if (edit) {
-            // The tab that acknowledges the pending operation can send the next edit.
             peerEditedAt = undefined;
             store.setState({ syncedLayout: sent, pendingLayoutEdit: undefined });
             rememberSidebarSyncBaseline(sent);
           } else if (peerEditedAt === undefined && base === undefined) {
-            // The first GET started before this local edit. Use the pre-edit view
-            // as the base for the user's next write.
+            // The first GET predates this edit, so use the pre-edit view as the next base.
             store.setState({ syncedLayout: sent });
           }
           schedule();

@@ -36,13 +36,12 @@ test("the API monitor marks the primary's own quant active, not the first copy o
 
 test("the API monitor lists a local primary once, under the monitor's name, not its path", () => {
   const served = MONITOR.slice(MONITOR.indexOf("function servedModels("));
-  // By checkpoint only when no row carries the monitor's id, so a kept slot never outranks it.
+  // By checkpoint only if no row has the monitor's id, so a kept slot never outranks it.
   assert.match(served, /const named = loaded\.some\(byId\)\s*\?\s*byId/);
   assert.match(served, /checkpointNamesMonitor\(model\.checkpoint \?\? model\.id, activeId\)/);
   assert.match(served, /name: byPath\s*\?\s*activeModel/);
   assert.match(served, /id: byPath \? activeId : monitorSelection\(model\.id\)\.id,/);
   const overlay = readSrc("features/api-monitor/api-monitor-overlay.tsx");
-  // Only the entry `active` names: Chat's resident can be a kept slot.
   assert.match(
     overlay,
     /modelIdsMatch\(publicModelId\(model\.checkpoint \?\? model\.id\), activeId\) &&\s*modelIdsMatch\(model\.checkpoint \?\? model\.id, residentCheckpoint\)/,
@@ -56,13 +55,12 @@ test("the API page's Run settings open on the live config Chat holds for the mon
     /activeModelCheckpoint:\s*runtimeIsResident && runtimeCheckpoint === residentCheckpoint\s*\?\s*runtimeCheckpoint\s*:\s*null,/,
   );
   const picker = readSrc("components/assistant-ui/composer-model-picker/composer-model-picker.tsx");
-  // Either id: a Hub row matches the public id, the Run settings target Chat's path.
+  // A Hub row matches the public id, the Run settings target Chat's path.
   assert.match(picker, /\[checkpoint, source\?\.activeModelCheckpoint\]\.some\(/);
 });
 
 test("adopting a model loaded elsewhere drops the previous file grant", () => {
-  // Run settings would otherwise reload the granted file instead of the adopted model.
-  // Keyed on the name alone: the post-load read of a file pick brings its first quant.
+  // Keyed on the name alone: a file pick's post-load read brings its first quant.
   assert.match(
     RUNTIME,
     /if \(checkpointId !== selectedCheckpoint\) \{\s*useChatRuntimeStore\.setState\(\{\s*activeNativePathToken: null,\s*activeNativePathExpiresAtMs: null,/,
@@ -95,6 +93,7 @@ const TRANSLATE = readSrc("features/translate/translate-runner.ts");
 
 test("translate in Chat-model mode runs on the selected quant's copy", () => {
   const fn = TRANSLATE.slice(TRANSLATE.indexOf("async function chatModel("));
+  assert.match(fn, /useChatModel: modelId === CHAT_TRANSLATE_MODEL/);
   assert.match(fn, /servedCheckpoint\(loadedModels, picked, activeGgufVariant\)/);
   assert.match(fn, /getInferenceStatus\(signal, served \|\| undefined\)/);
   assert.match(fn, /const pinned = pinnedCheckpoint\(served, activeGgufVariant\);/);

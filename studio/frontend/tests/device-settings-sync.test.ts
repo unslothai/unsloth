@@ -6,6 +6,7 @@ import { register } from "node:module";
 import test from "node:test";
 
 import { installLocalStorageFake } from "./helpers/kit.ts";
+import { mockElapsedTime } from "./helpers/mock-timer-drain.ts";
 
 register("./helpers/tauri-webview-resolver.mjs", import.meta.url);
 register("./helpers/settings-api-resolver.mjs", import.meta.url);
@@ -32,6 +33,7 @@ const empty = {
   spellcheck: null,
   translate: null,
   globalSystemPrompt: null,
+  characters: null,
 };
 let account: Record<string, unknown> = empty;
 const puts: Record<string, unknown>[] = [];
@@ -50,11 +52,14 @@ const { useBrowserPrefsStore } = await import("../src/features/browser/prefs-sto
 const { useChatPreferencesStore } = await import(
   "../src/features/chat/stores/chat-preferences-store.ts"
 );
-const { PLUS_MENU_ORDER, usePlusMenuPrefsStore } = await import(
+const { PLUS_MENU_LAYOUT, PLUS_MENU_ORDER, usePlusMenuPrefsStore } = await import(
   "../src/features/chat/stores/plus-menu-prefs-store.ts"
 );
 const { useGlobalSystemPromptStore } = await import(
   "../src/features/chat/stores/global-system-prompt-store.ts"
+);
+const { useCharacterPreferences } = await import(
+  "../src/features/characters/preferences-store.ts"
 );
 const { useMaterialStore } = await import(
   "../src/features/chat-background/material.ts"
@@ -63,12 +68,16 @@ const { getTimeFormat, setTimeFormat, TIME_FORMAT_STORAGE_KEY, watchTimeFormat }
   await import("../src/lib/time-format.ts");
 const { getSpellCheck, setSpellCheck, SPELLCHECK_STORAGE_KEY, watchSpellCheck } =
   await import("../src/lib/spellcheck.ts");
+const { useInterfaceScaleStore } = await import(
+  "../src/features/settings/stores/interface-scale-store.ts"
+);
 const { BROWSER_ACCOUNT_KEY } = await import("../src/lib/account-transition.ts");
-const { markPending, readPending } = await import(
+const { forcePending, markPending, readPending } = await import(
   "../src/features/settings/lib/client-prefs-pending.ts"
 );
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 1600));
+const elapse = mockElapsedTime();
+const settle = () => elapse(1600);
 
 function freshBrowser() {
   store.clear();
@@ -78,6 +87,7 @@ function freshBrowser() {
   usePlusMenuPrefsStore.setState(usePlusMenuPrefsStore.getInitialState());
   useMaterialStore.setState(useMaterialStore.getInitialState());
   useGlobalSystemPromptStore.setState(useGlobalSystemPromptStore.getInitialState());
+  useCharacterPreferences.setState(useCharacterPreferences.getInitialState());
   setTimeFormat("system");
   store.clear();
 }
@@ -215,6 +225,59 @@ test("turning Glass on sends its style with it, so another device's newer style 
   ]);
 });
 
+test("an account menu saved on the old default layout moves to the new one and syncs it back", async () => {
+  freshBrowser();
+  const v1Order = ["deepResearch", "chatWithFiles", "browserUse", "computerUse", "mcp", "skills", "memory", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "projects", "characters"];
+  const v1Pins = { deepResearch: true, chatWithFiles: true, browserUse: true, computerUse: true, mcp: false, skills: true,
+    memory: false, projects: false, enhancePrompt: false, savedPrompts: false, compareChat: false, exportChat: false, characters: false };
+  account = { ...empty, saved: true, plusMenu: { pins: v1Pins, order: v1Order } };
+  const stop = startClientPreferencesSync();
+  await settle();
+  stop();
+  const state = usePlusMenuPrefsStore.getState();
+  assert.ok(Object.values(state.pins).every(Boolean));
+  assert.deepEqual(state.order, [...PLUS_MENU_ORDER]);
+  const sent = puts.find((put) => (put.plusMenu as { layout?: number } | undefined)?.layout === PLUS_MENU_LAYOUT);
+  assert.ok(sent, "the upgraded layout is sent to the account");
+});
+
+test("plus menu items hidden here stay hidden after a reload, here and in a new browser", async () => {
+  for (const record of [null, { order: [...PLUS_MENU_ORDER].reverse() }]) {
+    for (const newBrowser of [false, true]) {
+      freshBrowser();
+      account = { ...empty, saved: true, plusMenu: record };
+      let stop = startClientPreferencesSync();
+      await settle();
+      usePlusMenuPrefsStore.getState().togglePin("mcp");
+      usePlusMenuPrefsStore.getState().setPin("exportChat", false);
+      await settle();
+      stop();
+      for (const put of puts) {
+        account = { ...account, plusMenu: { ...(account.plusMenu as object), ...(put.plusMenu as object) } };
+      }
+      if (newBrowser) freshBrowser();
+      stop = startClientPreferencesSync();
+      await settle();
+      stop();
+      const { pins } = usePlusMenuPrefsStore.getState();
+      assert.equal(pins.mcp, false, `record ${JSON.stringify(record)}, new browser ${newBrowser}`);
+      assert.equal(pins.exportChat, false);
+      assert.equal(pins.memory, true);
+    }
+  }
+});
+
+test("an account menu from before the layout stamp with hidden items still moves to the new layout", async () => {
+  freshBrowser();
+  const defaults = usePlusMenuPrefsStore.getInitialState();
+  account = { ...empty, saved: true, plusMenu: { pins: { ...defaults.pins, computerUse: false } } };
+  const stop = startClientPreferencesSync();
+  await settle();
+  stop();
+  assert.ok(Object.values(usePlusMenuPrefsStore.getState().pins).every(Boolean));
+  assert.ok(puts.some((put) => (put.plusMenu as { layout?: number } | undefined)?.layout === PLUS_MENU_LAYOUT));
+});
+
 test("resetting the plus menu sends default pins and order even if one already matched here", async () => {
   freshBrowser();
   account = {
@@ -226,12 +289,14 @@ test("resetting the plus menu sends default pins and order even if one already m
   await settle();
   usePlusMenuPrefsStore.getState().resetMenu();
   await settle();
-  usePlusMenuPrefsStore.getState().togglePin("mcp");
+  usePlusMenuPrefsStore.getState().togglePin("computerUse");
   await settle();
   stop();
   const defaults = usePlusMenuPrefsStore.getInitialState();
-  assert.deepEqual(puts[0], { plusMenu: { pins: defaults.pins, order: [...PLUS_MENU_ORDER] } });
-  assert.deepEqual(puts[1], { plusMenu: { pins: { ...defaults.pins, mcp: true } } });
+  assert.deepEqual(puts[0], {
+    plusMenu: { pins: defaults.pins, order: [...PLUS_MENU_ORDER], headingLabels: {}, showDescriptions: true, widthPercent: 100, layout: PLUS_MENU_LAYOUT },
+  });
+  assert.deepEqual(puts[1], { plusMenu: { pins: { ...defaults.pins, computerUse: false }, layout: PLUS_MENU_LAYOUT } });
   assert.deepEqual(usePlusMenuPrefsStore.getState().pinnedPromptIds, ["p1"]);
 });
 
@@ -240,7 +305,7 @@ test("a window still loading keeps fields another window just reset, even ones i
   const reversed = [...PLUS_MENU_ORDER].reverse();
   usePlusMenuPrefsStore.setState({ order: reversed });
   const defaults = usePlusMenuPrefsStore.getInitialState();
-  account = { ...empty, saved: true, plusMenu: { pins: { ...defaults.pins, mcp: true }, order: reversed } };
+  account = { ...empty, saved: true, layout: undefined, plusMenu: { pins: { ...defaults.pins, computerUse: false }, order: reversed, layout: PLUS_MENU_LAYOUT } };
   const realFetch = globalThis.fetch;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => (release = resolve));
@@ -255,8 +320,8 @@ test("a window still loading keeps fields another window just reset, even ones i
   await settle();
   stop();
   globalThis.fetch = realFetch;
-  assert.equal(usePlusMenuPrefsStore.getState().pins.mcp, false);
-  assert.deepEqual(puts, [{ plusMenu: { order: [...PLUS_MENU_ORDER] } }]);
+  assert.equal(usePlusMenuPrefsStore.getState().pins.computerUse, true);
+  assert.deepEqual(puts, [{ plusMenu: { order: [...PLUS_MENU_ORDER], layout: PLUS_MENU_LAYOUT } }]);
 });
 
 test("sending some of a section's fields leaves another window's unsent fields marked", async () => {
@@ -269,7 +334,7 @@ test("sending some of a section's fields leaves another window's unsent fields m
   usePlusMenuPrefsStore.setState({ order: [...PLUS_MENU_ORDER] });
   await settle();
   stop();
-  assert.deepEqual(puts, [{ plusMenu: { order: [...PLUS_MENU_ORDER] } }]);
+  assert.deepEqual(puts, [{ plusMenu: { order: [...PLUS_MENU_ORDER], layout: PLUS_MENU_LAYOUT } }]);
   assert.deepEqual(readPending().plusMenu, ["pins"]);
 });
 
@@ -282,7 +347,9 @@ test("resetting a plus menu that already matched here still sends default pins a
   await settle();
   stop();
   const defaults = usePlusMenuPrefsStore.getInitialState();
-  assert.deepEqual(puts, [{ plusMenu: { pins: defaults.pins, order: [...PLUS_MENU_ORDER] } }]);
+  assert.deepEqual(puts, [
+    { plusMenu: { pins: defaults.pins, order: [...PLUS_MENU_ORDER], headingLabels: {}, showDescriptions: true, widthPercent: 100, layout: PLUS_MENU_LAYOUT } },
+  ]);
 });
 
 test("applying a theme sends every Glass field it sets, even ones that already matched here", async () => {
@@ -296,6 +363,8 @@ test("applying a theme sends every Glass field it sets, even ones that already m
     "@/lib/base64-bytes": {},
     "@/lib/image-fit": {},
     "@/lib/native-files": {},
+    "../../holiday/holiday-store.ts": { pickHolidayTheme: () => undefined },
+    "../lib/color-themes.ts": { isHolidayThemeId: () => false },
     "../lib/client-prefs-pending.ts": pending,
     "../stores/appearance-custom-store.ts": {
       useAppearanceCustomStore: { getState: () => ({ replaceAll: () => undefined }) },
@@ -316,6 +385,34 @@ test("applying a theme sends every Glass field it sets, even ones that already m
   await settle();
   stop();
   assert.deepEqual(puts, [{ material: glass }]);
+});
+
+test("resetting the scale and composer position sends both, even if they already matched here", async () => {
+  freshBrowser();
+  useInterfaceScaleStore.getState().reset();
+  store.clear();
+  const { newChatComposerPosition } = useChatPreferencesStore.getState();
+  account = {
+    ...empty,
+    saved: true,
+    interfaceScale: 100,
+    chat: { newChatComposerPosition },
+  };
+  const stop = startClientPreferencesSync();
+  await settle();
+  puts.length = 0;
+  // Another device changes both here; this window never hears of it.
+  forcePending("scale", ["scale"], useInterfaceScaleStore.getState().reset);
+  forcePending("chat", ["newChatComposerPosition"], () =>
+    useChatPreferencesStore
+      .getState()
+      .setNewChatComposerPosition(newChatComposerPosition),
+  );
+  await settle();
+  stop();
+  assert.deepEqual(puts, [
+    { interfaceScale: 100, chat: { newChatComposerPosition } },
+  ]);
 });
 
 test("choices made here before the account had any are uploaded once", async () => {
@@ -369,6 +466,26 @@ test("the global system prompt is saved to the account and follows it to another
     useGlobalSystemPromptStore.getState().systemPrompt,
     "Answer in British English.",
   );
+  assert.deepEqual(puts, []);
+});
+
+test("only the example dialogue choice of the character settings follows the account", async () => {
+  freshBrowser();
+  account = { ...empty, saved: true };
+  let stop = startClientPreferencesSync();
+  await settle();
+  useCharacterPreferences.getState().set({ exampleDialogue: "never", cardShape: "square" });
+  await settle();
+  stop();
+  assert.deepEqual(puts, [{ characters: { exampleDialogue: "never" } }]);
+
+  freshBrowser();
+  account = { ...empty, saved: true, characters: { exampleDialogue: "never" } };
+  stop = startClientPreferencesSync();
+  await settle();
+  stop();
+  assert.equal(useCharacterPreferences.getState().exampleDialogue, "never");
+  assert.equal(useCharacterPreferences.getState().cardShape, "portrait");
   assert.deepEqual(puts, []);
 });
 

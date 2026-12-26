@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Decoupled weight decay order of the bitsandbytes stand-in's Adam / AdamW / AdEMAMix (CPU): the weight is decayed
-before the step, p * (1 - lr * wd) + step, as torch.optim.AdamW and bitsandbytes >= 0.51;
-UNSLOTH_BNB_DECAY_AFTER_STEP=1 keeps bitsandbytes 0.50's (p + step) * (1 - lr * wd). Routing an installed
-bitsandbytes onto Unsloth's kernels picks the installed one's order (unsloth/optimizers/own_8bit.py)."""
-
 import contextlib
 import importlib
 import importlib.util
@@ -22,7 +17,7 @@ ENV = "UNSLOTH_BNB_DECAY_AFTER_STEP"
 
 
 def _shim_optim():
-    # the stand-in's plain torch path, without importing unsloth (or registering a bitsandbytes)
+    # Avoids importing unsloth or registering a bitsandbytes.
     name = "_unsloth_decay_order_optim"
     if name not in sys.modules:
         pkg = types.ModuleType(name)
@@ -69,9 +64,9 @@ def test_adam_decays_before_the_step_like_torch_adamw(monkeypatch, lr, wd):
     first = _adam_shim(p0, grads, lr, wd)
     monkeypatch.setenv(ENV, "1")
     after = _adam_shim(p0, grads, lr, wd)
-    # float64: decay first is torch.optim.AdamW (bitsandbytes rounds lr / betas to float32 first)
+    # bitsandbytes rounds lr and betas to float32 first, so compare with a tolerance.
     assert (first - ref).abs().max().item() < 1e-6 * lr
-    # decay after the step shrinks every step by lr * wd: about lr * lr * wd per step, 10 steps
+    # Decay after the step shrinks each step by about lr * lr * wd.
     gap = (after - ref).abs().max().item()
     assert 0.5 * lr * lr * wd * len(grads) < gap < 1.5 * lr * lr * wd * len(grads), gap
 
@@ -144,7 +139,7 @@ def test_routing_follows_the_installed_bitsandbytes_order(monkeypatch, after):
     assert own._DECAY_ORDER == ["after" if after else "first"]
     assert os.environ.get(ENV) == ("1" if after else None)
     own._ORIGINAL_32BIT[:] = [_bnb_32bit(not after)]
-    assert own.match_installed_decay_order(torch.device("cpu")) is True  # probed once per process
+    assert own.match_installed_decay_order(torch.device("cpu")) is True
     assert own._DECAY_ORDER == ["after" if after else "first"]
 
 
@@ -178,10 +173,8 @@ def test_capture_or_oom_keeps_bitsandbytes_until_the_probe_runs(monkeypatch):
     own = _own_8bit(monkeypatch)
     own._ORIGINAL_32BIT[:] = [_bnb_32bit(False)]
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
-    assert (
-        own.match_installed_decay_order(torch.device("cpu")) is False
-    )  # bitsandbytes' own kernel this step
-    assert own._DECAY_ORDER == [] and os.environ.get(ENV) is None  # nothing cached from a capture
+    assert own.match_installed_decay_order(torch.device("cpu")) is False
+    assert own._DECAY_ORDER == [] and os.environ.get(ENV) is None
 
     def oom(*args, **kwargs):
         raise torch.cuda.OutOfMemoryError("probe")
@@ -204,14 +197,11 @@ def test_unknown_order_never_routes(monkeypatch):
     own._ORIGINAL_32BIT[:] = [broken]
     assert own.match_installed_decay_order(torch.device("cpu")) is False
     own._ORIGINAL_32BIT[:] = [_bnb_32bit(True)]
-    assert (
-        own.match_installed_decay_order(torch.device("cpu")) is False
-    )  # cached: bitsandbytes' own kernels
+    assert own.match_installed_decay_order(torch.device("cpu")) is False
     assert own._DECAY_ORDER == ["unknown"] and os.environ.get(ENV) is None
 
 
 def test_fake_tensor_trace_retries_instead_of_caching(monkeypatch):
-    # a first call under FakeTensorMode (torch.compile tracing) must not decide the order for the process
     from torch._subclasses.fake_tensor import FakeTensorMode
 
     own = _own_8bit(monkeypatch)
@@ -244,7 +234,7 @@ def test_explicit_env_wins_over_the_probe(monkeypatch):
 
 
 def test_probe_resets_the_cached_kernel_order(monkeypatch):
-    # the kernels read the order once per process; the probe result must reach launches made after it
+    # Kernels read the order once per process, so the probe must reset their cache.
     own = _own_8bit(monkeypatch)
     resets = []
     for name in (

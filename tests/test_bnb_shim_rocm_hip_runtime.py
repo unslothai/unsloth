@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""ROCm GPU: the bnb stand-in's driver identity must read the HIP runtime torch mapped, never open a second one
-(#21763: a system libamdhip64.so found through ld.so.conf aborted the process in rocprofiler)."""
+"""Opening a second HIP runtime, not the one torch mapped, aborted the process (#21763)."""
 
 import json
 import os

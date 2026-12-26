@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 import ast
 import re
 import types
@@ -7,7 +8,7 @@ import pytest
 
 
 def _load_change_system_message():
-    # Extract _change_system_message without importing unsloth (needs unsloth_zoo / a GPU).
+    # Extracted by AST: importing unsloth needs unsloth_zoo or a GPU.
     source = Path(__file__).parents[2] / "unsloth" / "chat_templates.py"
     tree = ast.parse(source.read_text(encoding = "utf-8"))
     funcs = [
@@ -27,7 +28,7 @@ def _load_change_system_message():
     return namespace["_change_system_message"]
 
 
-CUSTOM = "mycustom"  # no predefined default
+CUSTOM = "mycustom"
 
 
 def test_custom_template_fills_placeholder():
@@ -39,7 +40,7 @@ def test_custom_template_fills_placeholder():
 
 
 def test_custom_template_preserves_backslashes():
-    # str.replace, not re.sub: backslashes in messages must be inserted verbatim.
+    # str.replace, not re.sub: backslashes must stay verbatim.
     fn = _load_change_system_message()
     for msg in (r"C:\Users\me", r"\frac{a}{b}", r"see \1 here"):
         template, used = fn("System: {system_message}", CUSTOM, msg)
@@ -69,7 +70,6 @@ def test_predefined_template_uses_default_then_override():
 
 
 def test_predefined_template_escapes_but_custom_does_not():
-    # Predefined templates escape {system_message} inside a Jinja literal; custom ones keep it raw.
     fn = _load_change_system_message()
     msg = """it's a \\test "x"."""
     predefined, used = fn("System: {system_message}", "unsloth", msg)

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Early cuInit via ctypes before the torch CUDA probe, releasing the GIL; idempotent, never raises;
-UNSLOTH_STUDIO_DISABLE_CUDA_PRIME=1 disables it"""
-
 from __future__ import annotations
 
 import os
@@ -28,7 +25,7 @@ def _driver_names() -> tuple[str, ...]:
 def _should_prime(torch_module) -> bool:
     if os.environ.get(DISABLE_ENV_VAR) == "1":
         return False
-    # The user asked torch to answer from NVML so the process is not cuInit'ed here (fork safety).
+    # The user asked for the NVML-based CUDA check, so do not cuInit here (fork safety).
     if os.environ.get("PYTORCH_NVML_BASED_CUDA_CHECK") == "1":
         return False
     cvd = os.environ.get("CUDA_VISIBLE_DEVICES")
@@ -62,13 +59,11 @@ def _cu_init() -> bool:
 
 
 def prime_cuda_driver(torch_module = None) -> bool:
-    """Run ``cuInit`` off the GIL once per process, before torch's first CUDA probe. True iff this call ran it."""
     global _claimed
     if _done.is_set():
         return False
     if torch_module is None:
-        # Never imports torch (would deadlock mid-import waiters). Torch absent or mid-import (no ``torch.cuda`` yet)
-        # must not latch, so hardware detection's later call still primes.
+        # Never imports torch; an absent or mid-import torch must not latch.
         torch_module = sys.modules.get("torch")
         if torch_module is None or getattr(torch_module, "cuda", None) is None:
             return False
@@ -91,7 +86,7 @@ def prime_cuda_driver(torch_module = None) -> bool:
 
 
 def _after_fork_in_child() -> None:
-    # The thread that would set _done exists only in the parent, and cuInit is not fork-safe: the child never primes.
+    # cuInit is not fork-safe, and the thread that would set _done is not in the child, so the child never primes.
     global _claim_lock, _claimed, _done
     _claim_lock = threading.Lock()
     _claimed = True

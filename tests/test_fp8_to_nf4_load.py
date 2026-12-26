@@ -1,21 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""`load_in_4bit = True` on a block-FP8 checkpoint must give NF4 bytes identical to loading the
-same checkpoint dequantized to bf16 by an independent formula."""
 
 import json
 import os
@@ -37,8 +21,7 @@ _KEEP_16BIT = "model.layers.1.self_attn.o_proj"
 cuda_available = torch.cuda.is_available()
 xpu_available = hasattr(torch, "xpu") and torch.xpu.is_available()
 dev = "cuda" if cuda_available else "xpu" if xpu_available else "cpu"
-# The tests ask for bf16; as the loaders do, a GPU without bf16 (T4) loads in fp16 instead, except XPU,
-# which keeps an explicit bf16 request. fp8 dequantizes to the load dtype.
+# GPUs without bf16 load fp16, except XPU with explicit bf16; fp8 dequantizes to the load dtype.
 _LOAD_DTYPE = (
     torch.bfloat16 if is_bfloat16_supported() or xpu_keeps_explicit_bf16() else torch.float16
 )
@@ -99,7 +82,6 @@ def _is_fp8_candidate(key, tensor):
 
 
 def _write_pair(bf16_dir, root, deq_dtype):
-    """bf16 save -> (fp8 dir, dequantized-bf16 dir)."""
     from safetensors.torch import load_file, save_file
 
     fp8_dir, deq_dir = os.path.join(root, "fp8"), os.path.join(root, "deq")
@@ -191,7 +173,6 @@ def moe_pair(tmp_path_factory):
 
 
 def _fingerprint(model):
-    """name -> tensors that define the loaded weight: packed NF4 bytes and the full quant state."""
     out = {}
     for name, param in model.named_parameters():
         state = getattr(param, "quant_state", None)
@@ -262,8 +243,7 @@ def _free(*models):
 
 @pytest.fixture(scope = "module")
 def dense_fp8_nf4(dense_pair):
-    """The plain fp8 -> NF4 load of the dense checkpoint, read once for every test that inspects it (each load is
-    the slow part): what it printed, its counts, fingerprint, 16-bit module and saved skip list."""
+    """Shared by the tests that inspect it, since each load is slow."""
     import contextlib
     import io
 
@@ -284,9 +264,7 @@ def dense_fp8_nf4(dense_pair):
         fingerprint = _fingerprint(model),
         keep_type = type(module),
         keep_weight = module.weight.detach().cpu().clone(),
-        skip_modules = list(
-            quantization_config.get("llm_int8_skip_modules") or []
-        ),  # asserted by the test
+        skip_modules = list(quantization_config.get("llm_int8_skip_modules") or []),
     )
     _free(model)
     return loaded
@@ -363,8 +341,7 @@ def test_default_load_in_4bit_and_kill_switch_keep_fp8(dense_pair, monkeypatch):
 @needs_gpu
 @needs_feature
 def test_fp8_keys_the_model_does_not_have_are_ignored(dense_pair, dense_fp8_nf4, tmp_path):
-    """MTP layers ship in fp8 but transformers drops them as unexpected (DeepSeek-V3, GLM-4 MoE,
-    Qwen3-Next): they must not count as unapplied scales."""
+    """transformers drops fp8 MTP layers as unexpected; they must not count as unapplied scales."""
     from safetensors.torch import load_file, save_file
 
     fp8_dir, _ = dense_pair
@@ -422,7 +399,7 @@ def test_moe_merged_16bit_save_equals_dequantized_checkpoint(moe_pair, tmp_path)
     model = FastModel.get_peft_model(
         model, r = 8, target_modules = ["q_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
     )
-    # lora_B starts at zero, so the merge must equal the fp8 weights read from disk, not the NF4 copy.
+    # lora_B is zero, so the merge must equal the fp8 weights on disk, not the NF4 copy.
     model.save_pretrained_merged(str(tmp_path / "merged"), tokenizer, save_method = "merged_16bit")
     _free(model)
     merged = {}
@@ -434,7 +411,7 @@ def test_moe_merged_16bit_save_equals_dequantized_checkpoint(moe_pair, tmp_path)
     assert merged.keys() == reference.keys()
     for key, tensor in reference.items():
         dtype = merged[key].dtype  # fp16 for merged weights on a GPU without bf16
-        if key + "_scale_inv" in fp8_state:  # straight from fp8 to the saved dtype
+        if key + "_scale_inv" in fp8_state:
             tensor = _dequantize_reference(fp8_state[key], fp8_state[key + "_scale_inv"], dtype)
         assert torch.equal(merged[key], tensor.to(dtype)), key
 
@@ -540,8 +517,30 @@ def test_packed_fp4_expert_checkpoints_are_not_armed(monkeypatch):
 
 
 @needs_feature
+def test_packed_fp4_experts_named_on_the_root_config_are_not_armed(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_FP8_TO_NF4", "1")
+    config = _fp8_config()
+    config.expert_dtype = "fp4"
+    assert "expert_dtype" not in config.quantization_config
+    assert check_and_disable_bitsandbytes_loading(config, load_in_4bit = True, verbose = False)[:2] == (
+        False,
+        False,
+    )
+    assert config.quantization_config["quant_method"] == "fp8"
+
+    from unsloth.parallel_auto import _fp8_to_nf4_armed
+
+    from unsloth.models.tp_native import _block_fp8_quantization
+
+    assert _fp8_to_nf4_armed(True, lambda: config) is False
+    assert _block_fp8_quantization(config) is False
+    config.expert_dtype = "fp8"
+    assert _fp8_to_nf4_armed(True, lambda: config) is True
+    assert _block_fp8_quantization(config) is True
+
+
+@needs_feature
 def test_a_packed_fp4_release_says_it_keeps_the_released_weights(monkeypatch, capsys):
-    # DeepSeek-V4.1's release: fp8 32x32 ue8m0 linears, fp4 experts. An explicit load_in_4bit keeps them.
     from unsloth.models import fp8_to_nf4
 
     monkeypatch.setattr(fp8_to_nf4, "explicit_4bit_requested", lambda: True)
@@ -550,7 +549,7 @@ def test_a_packed_fp4_release_says_it_keeps_the_released_weights(monkeypatch, ca
     assert fp8_to_nf4.maybe_arm_fp8_to_nf4(config, True, False, verbose = True) is False
     out = capsys.readouterr().out
     assert "FP4 (4-bit)" in out and "does not re-quantize the experts to NF4" in out
-    # No residency or memory promise: hardware fallback or `dequantize = True` can still expand the weights.
+    # No memory promise: hardware fallback or `dequantize = True` can still expand the weights.
     assert "memory" not in out
     assert config.quantization_config["quant_method"] == "fp8"
 
@@ -601,7 +600,7 @@ def test_stacked_16bit_weight_with_a_scale_is_copied_into_the_stack():
 
 @needs_feature
 def test_a_load_that_raises_before_loading_hands_the_config_back(monkeypatch):
-    # Prefetch or device-map planning can raise after arming, before the load restores the config.
+    # Prefetch or device-map planning can raise after arming, before the config is restored.
     from unsloth.models import fp8_to_nf4
 
     monkeypatch.delenv("UNSLOTH_FP8_TO_NF4", raising = False)
@@ -681,7 +680,7 @@ def test_planner_sizes_an_armed_load_expert_merge_in_the_load_dtype():
 
 
 def test_mistral_format_views_are_not_armed(monkeypatch):
-    # A Mistral-format view renames its fp8 scales itself; fp8 -> 4bit keeps the fp8 load there.
+    # A Mistral-format view renames its fp8 scales itself, so it keeps the fp8 load.
     from unsloth.models import fp8_to_nf4, mistral_format
 
     config = SimpleNamespace(

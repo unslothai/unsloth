@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Saved connections run durably: the server holds their key, so the reply outlives the tab."""
-
 import asyncio
 import json
 import threading
@@ -89,7 +87,7 @@ class _Server:
 def thread(monkeypatch):
     from routes import inference
 
-    # A Stop stashes a pending cancel under the run id; a later test reusing "run-1" would inherit it.
+    # A Stop stashes a pending cancel under the run id; a later "run-1" would inherit it.
     monkeypatch.setattr(inference, "_PENDING_CANCELS", {})
     studio_db.upsert_chat_thread(
         {"id": "thread-1", "title": "Chat", "modelType": "base", "modelId": MODEL, "createdAt": 1}
@@ -285,7 +283,7 @@ async def test_a_connection_run_finishes_with_no_tab_attached(thread):
     with _Server(chunks = 3) as upstream:
         _connection(f"http://127.0.0.1:{upstream.server_address[1]}/v1")
         supervisor = ChatGenerationSupervisor(SimpleNamespace(state = SimpleNamespace()))
-        # Another request in flight: the run must not drop its count from the keep-warm tally.
+        # Another request in flight: the run must not drop its keep-warm count.
         llama_keepwarm._note_start()
         try:
             await _create(supervisor)
@@ -294,7 +292,7 @@ async def test_a_connection_run_finishes_with_no_tab_attached(thread):
         finally:
             llama_keepwarm._note_end()
     run = runs_db.get_run("run-1", "alice")
-    # The proxy sets the shared cancel event in its teardown; that must not read as a Stop.
+    # The proxy's teardown sets the shared cancel event; that must not read as a Stop.
     assert (run["status"], run["finishReason"], run["error"]) == ("completed", "stop", None)
     assert _chunk_text() == "w0 w1 w2 "
     authorization, body = upstream.requests[-1]
@@ -323,13 +321,15 @@ async def test_stop_reaches_a_connection_run_and_closes_the_upstream(thread):
         assert upstream.sent < 400
 
 
-@pytest.mark.parametrize("provider_type,admitted", [("openai_codex", False), ("custom", True)])
+@pytest.mark.parametrize(
+    "provider_type,admitted", [("openai_codex", False), ("claude_agent", False), ("custom", True)]
+)
 def test_an_agent_key_cannot_spend_a_chatgpt_subscription(
     thread, monkeypatch, provider_type, admitted
 ):
     from routes import inference
 
-    # An `unsloth start` key: it may spend a saved key, but the live proxy refuses it a subscription.
+    # An `unsloth start` key may spend a saved key, but not a subscription.
     monkeypatch.setattr(inference, "_request_may_use_saved_provider_key", lambda _request: True)
     monkeypatch.setattr(inference, "_request_has_api_key", lambda _request: True)
     monkeypatch.setattr(inference, "_request_is_saved_credential_workflow", lambda _request: False)
@@ -355,7 +355,6 @@ async def test_a_refusal_before_streaming_reads_as_its_message(thread, monkeypat
     from utils.api_errors import openai_error_body
 
     async def fake(_payload, _request, _subject, *, cancel_on_disconnect):
-        # What the proxy raises when the conversation no longer fits the provider's window.
         raise HTTPException(
             status_code = 400,
             detail = openai_error_body(
@@ -380,7 +379,7 @@ async def test_a_refusal_before_streaming_reads_as_its_message(thread, monkeypat
 
 @pytest.mark.asyncio
 async def test_a_caller_with_its_own_cancel_event_does_not_see_it_set(thread):
-    """Scheduled tasks pass their event this way; the proxy's teardown must not read to them as a cancel."""
+    """Scheduled tasks pass their own event; proxy teardown must not read as a cancel."""
     from models.inference import ChatCompletionRequest
     from routes import inference
 

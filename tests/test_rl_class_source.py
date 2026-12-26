@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""_class_source (unsloth/models/rl_replacements.py) must equal inspect.getsource byte for byte.
-
-The helper is lifted via ast so the test needs neither a GPU nor `import unsloth`.
-"""
+"""The helper is lifted via ast so the test needs neither a GPU nor `import unsloth`."""
 
 from __future__ import annotations
 
@@ -43,8 +40,7 @@ def _module_classes(module):
 
 
 def _pristine(name):
-    """Re-execute a TRL module from its file: conftest's `import unsloth` may already have
-    rebound the patched trainers to generated Unsloth* copies, so the module dict is not TRL's."""
+    """Re-executed from file: conftest's `import unsloth` may have rebound the trainers."""
     spec = importlib.util.find_spec(name)
     if spec is None or not spec.origin or not spec.origin.endswith(".py"):
         return None
@@ -99,7 +95,6 @@ def test_trl_trainer_and_config_classes_match_getsource(trl_modules):
                 continue
             assert _class_source(cls) == expected, f"{module.__name__}.{cls.__qualname__}"
             checked += 1
-    # The patched trainers (SFT, GRPO, DPO, KTO, ...) and their configs are all in here.
     assert checked >= 30, checked
 
 
@@ -129,7 +124,7 @@ def test_patched_trl_classes_take_fast_path(trl_modules, monkeypatch, module_nam
 
     monkeypatch.setattr(inspect, "getsource", spy)
     assert _class_source(cls) == expected
-    # The fast path must actually run on Python < 3.13 (no silent fallback).
+    # The fast path must run on Python < 3.13.
     if sys.version_info < (3, 13):
         assert fallbacks == []
 
@@ -315,14 +310,14 @@ def test_ambiguous_cases_fall_back(synthetic, monkeypatch):
 
     monkeypatch.setattr(inspect, "getsource", spy)
     for cls in (
-        synthetic.Outer.Nested,  # nested qualname
-        synthetic.Duplicate,  # two column-0 class lines
-        synthetic.MultiLineDecorator,  # multi-line decorator
-        synthetic.BlankAfterDecorator,  # decorator separated by a blank line
-        synthetic.CommentAfterDecorator,  # decorator separated by a comment
-        synthetic.InString,  # unique column-0 hit is inside a string, methods disagree
-        synthetic.NoMethods,  # no method to confirm the match
-        synthetic.Stubbed,  # an indented stub earlier in the file is what inspect returns
+        synthetic.Outer.Nested,
+        synthetic.Duplicate,
+        synthetic.MultiLineDecorator,
+        synthetic.BlankAfterDecorator,
+        synthetic.CommentAfterDecorator,
+        synthetic.InString,  # string hit, methods disagree
+        synthetic.NoMethods,
+        synthetic.Stubbed,  # inspect returns the earlier stub
     ):
         calls.clear()
         _class_source(cls)
@@ -331,7 +326,7 @@ def test_ambiguous_cases_fall_back(synthetic, monkeypatch):
         synthetic.Plain,
         synthetic.Decorated,
         synthetic.DecoratedCall,
-        synthetic.AfterCall,  # column-0 `)` above: steps up to the statement start
+        synthetic.AfterCall,  # column-0 `)` above
     ):
         calls.clear()
         _class_source(cls)

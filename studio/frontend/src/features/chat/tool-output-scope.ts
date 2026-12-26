@@ -10,10 +10,12 @@ import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 
 import type { ModelType } from "./types";
 
-/** Local GGUF tool ids repeat per response and panes stream concurrently, so keys need a pane scope. */
+/** Local GGUF tool ids repeat across concurrent panes. */
 export function toolPaneScope(modelType?: ModelType, pairId?: string): string {
   return `${modelType ?? "base"}\u0000${pairId ?? ""}`;
 }
+
+export const SIDE_CHAT_TOOL_SCOPE = toolPaneScope("base", "\u0000side");
 
 export function toolThreadScope(paneScope: string, threadId?: string): string {
   return `${paneScope}\u0000${threadId ?? ""}`;
@@ -21,7 +23,6 @@ export function toolThreadScope(paneScope: string, threadId?: string): string {
 
 export const ToolPaneScopeContext = createContext<string>(toolPaneScope());
 
-/** Uses `remoteId`, not `id`: the adapter's unstable_threadId comes from remoteId. */
 export function useToolPaneScope(): string {
   const paneScope = useContext(ToolPaneScopeContext);
   const threadId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
@@ -32,7 +33,6 @@ export function useUnresolvedToolPaneScope(): string {
   return toolThreadScope(useContext(ToolPaneScopeContext), undefined);
 }
 
-/** Selects only this card's keys, not the whole map, so another tool's write leaves it alone. */
 export function useToolOutput(
   field: "toolFullOutput" | "toolLiveOutput",
   toolCallId: string,
@@ -45,7 +45,7 @@ export function useToolOutput(
   const unresolved = useChatRuntimeStore(
     (s) => s[field][toolOutputKey(unresolvedScope, toolCallId)],
   );
-  // Only a running thread falls back (ids repeat); isRunning would re-render every tool card.
+  // Fall back only while running: ids repeat.
   const fallback = useAuiState(({ thread }) =>
     own === undefined && thread.isRunning ? (unresolved ?? "") : "",
   );
@@ -56,7 +56,6 @@ export function toolOutputKey(paneScope: string, toolCallId: string): string {
   return `${paneScope}\u0000${toolCallId}`;
 }
 
-// Kept React-free so node tests can import it without the runner hanging.
 export {
   preferFullToolOutput,
   preferSanitizedFullToolOutput,

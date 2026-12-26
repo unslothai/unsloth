@@ -22,8 +22,11 @@ class _Session:
 
     def admit(self, request, _handle):
         self.backend.temperatures.append(request["temperature"])
-        if self.backend._speculative_draft is not None:
-            self.backend._speculative_draft.controller.replies += 1
+        draft = self.backend._speculative_draft
+        if draft is not None:
+            draft.controller.replies += 1
+            if getattr(draft, "drafter", None) is not None:
+                draft.drafter.tree_budget.samples.append(request["temperature"])
         self.rows_in_flight = 1
 
     def step(self):
@@ -61,11 +64,13 @@ def test_warm_serves_greedy_twice_then_sampled_and_clears_the_cache():
     assert backend.cleared == 1 and backend._prompt_cache_room == 123
 
 
-def test_warm_replies_leave_the_drafter_controller_untaught():
-    controller = SimpleNamespace(replies = 0)
-    draft = SimpleNamespace(controller = controller)
-    _warmed(draft = draft)
-    assert draft.controller is controller and controller.replies == 0
+def test_warm_replies_leave_the_drafter_controller_and_tree_budget_untaught():
+    for fail in (None, ValueError("row")):
+        controller, budget = SimpleNamespace(replies = 0), SimpleNamespace(samples = [])
+        draft = SimpleNamespace(controller = controller, drafter = SimpleNamespace(tree_budget = budget))
+        _warmed(fail = fail, draft = draft)
+        assert draft.controller is controller and controller.replies == 0
+        assert draft.drafter.tree_budget is budget and budget.samples == []
 
 
 def test_the_load_warms_the_batch_with_the_rng_preserved():
@@ -204,13 +209,18 @@ def _held(fields = {"context_length": 4096}, **settings):
     return backend, config, sent
 
 
-def test_the_held_worker_takes_a_smaller_context_and_the_parent_mirrors_it():
-    backend, config, sent = _held()
+def test_the_held_worker_takes_a_smaller_context_and_the_parent_mirrors_it(monkeypatch):
+    backend, config, sent = _held(model_name = "org/m")
+    noted = []
+    monkeypatch.setattr(orchestrator.pc_restart_guard, "note_load", lambda *a: noted.append(a[1:]))
     assert backend._retune_in_place(config, "org/m", 1) is True
+    assert noted == [("org/m", None, 4096)], "a PC crash must be blamed on the context in use"
     retunable = dict.fromkeys(orchestrator._RETUNABLE.values())
     assert sent == ["idle", {"type": "retune", "max_seq_length": 4096, **retunable}]
     assert backend.models["org/m"]["context_length"] == 4096 and backend.load_generation == 1
     assert backend._worker_reserved_for is None and not backend._gen_lock.locked()
+    backend._serves_mlx = lambda: True
+    assert backend.restore_prompt_cache_for_resume({}) == 0 and len(sent) == 2
 
 
 def test_the_held_worker_takes_a_retunable_setting_at_the_context_it_serves():
@@ -237,6 +247,7 @@ def test_a_load_declined_or_cancelled_meanwhile_is_not_published(outcome):
     backend._wait_response = answered
     assert backend._retune_in_place(config, "org/m", 1, event) is False
     assert backend.models["org/m"]["context_length"] == 8192 and backend.load_generation == 0
+    assert (backend._worker_load_settings is None) == (outcome != "declined")
 
 
 @pytest.mark.parametrize(

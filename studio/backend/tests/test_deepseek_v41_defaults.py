@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""DeepSeek-V4.1-Flash-1017 (llama.cpp arch ``deepseek41``).
-
-Sampling comes from the ``deepseek-v4`` family in ``inference_defaults.json``
-(temperature 1.0, top_p 1.0), which every V4.1 id shape matches by substring.
-The template gates thinking on ``enable_thinking`` / ``thinking_mode`` and maps
-``reasoning_effort`` low / medium / high / max to a budget, so the Think menu
-offers all four. Like deepseek4, the arch has its own KV cache and no
-kv_lora_rank, so the K == V rule is matched by name.
-"""
+"""The deepseek41 arch has no kv_lora_rank, so the K == V rule is matched by name."""
 
 from __future__ import annotations
 
@@ -23,8 +15,7 @@ if str(_backend_root) not in sys.path:
     sys.path.insert(0, str(_backend_root))
 
 
-# Faithful slice of the DeepSeek-V4.1 GGUF template: the thinking gate and the
-# reasoning_effort budget map.
+# Faithful slice of the DeepSeek-V4.1 GGUF template.
 DEEPSEEK_V41_TEMPLATE = """
 {%- if thinking_mode is not defined or thinking_mode is none -%}
     {%- if enable_thinking is defined and enable_thinking is not none -%}

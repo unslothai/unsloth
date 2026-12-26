@@ -1,18 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """#2760: triton < 3.4 reused a driver module another Python version compiled."""
 
 import importlib.util
@@ -50,7 +37,7 @@ _TRITON_34_DRIVER = textwrap.dedent(
 
 
 def _install_backend(monkeypatch, tmp_path, source):
-    # Load the way triton.backends does: spec_from_file_location, never in sys.modules.
+    # Never in sys.modules, as in triton.backends.
     path = tmp_path / "driver.py"
     path.write_text(source, encoding = "utf-8")
     spec = importlib.util.spec_from_file_location("nvidia", path)

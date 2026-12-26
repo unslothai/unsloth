@@ -1,24 +1,22 @@
-<#
-    Find-InstalledUv, executed rather than read; the shell suite only greps setup.ps1.
-
-    On Windows a non-PE .exe is never launched: CreateProcess would raise the modal
-    "Unsupported 16-Bit Application" dialog, so Start-Process is shadowed for those.
-#>
+# SPDX-License-Identifier: AGPL-3.0-only
+<# On Windows a non-PE .exe must never be launched: CreateProcess raises a modal dialog. #>
 
 BeforeAll {
     . (Join-Path $PSScriptRoot 'Get-FunctionSource.ps1')
     $setup = Join-Path $PSScriptRoot '../../studio/setup.ps1'
     foreach ($fn in @('Get-UvInstallDir', 'Get-SetupUvExecutableVerdict', 'Get-InstalledUvVerdict',
-                      'Test-SetupUvVersionAtLeast', 'Find-InstalledUv')) {
+                      'Test-SetupUvVersionAtLeast', 'Test-SetupUvAtCap', 'Set-SetupUvTooNew', 'Find-InstalledUv')) {
         $src = Get-FunctionSource -Path $setup -Name $fn
         if (-not $src) { throw "could not extract $fn from setup.ps1" }
         . ([scriptblock]::Create($src))
     }
-    # Read from setup.ps1 so a change to the number cannot leave these cases stale.
     $script:SetupUvMinVersionSource = (Select-String -Path $setup -Pattern '^\$SetupUvMinVersion = "([^"]+)"' |
         Select-Object -First 1).Matches[0].Groups[1].Value
     if (-not $script:SetupUvMinVersionSource) { throw "could not read `$SetupUvMinVersion from setup.ps1" }
     $SetupUvMinVersion = $script:SetupUvMinVersionSource
+    $SetupUvCapVersion = (Select-String -Path $setup -Pattern '^\$SetupUvCapVersion = "([^"]+)"' |
+        Select-Object -First 1).Matches[0].Groups[1].Value
+    if ($SetupUvCapVersion -ne '0.14.0') { throw "could not read `$SetupUvCapVersion from setup.ps1" }
     function substep { param([string]$Message, [string]$Color = 'DarkGray') }
 
     $script:UvCandidateVars = @(
@@ -36,7 +34,7 @@ BeforeAll {
     }
 
     function Copy-RunnableExe {
-        # Must launch alone; pwsh.exe needs its runtime files, curl.exe and tar.exe do not.
+        # The stand-in must launch alone; pwsh.exe needs its runtime files.
         param([Parameter(Mandatory)][string]$Destination)
         foreach ($src in $script:RunnableExeCandidates) {
             if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { continue }
@@ -83,8 +81,7 @@ BeforeAll {
         }
     }
 
-    # A plain function, not a Pester Mock: an unmatched Mock filter behaves differently in
-    # Pester 5 and 6. Non-PE files throw as a refused launch does.
+    # A function, not a Pester Mock: unmatched Mock filters behave differently in Pester 5 and 6.
     $script:RefusedLaunches = [System.Collections.Generic.List[string]]::new()
     function Start-ProcessUnlessNonPe {
         [CmdletBinding()]
@@ -104,8 +101,7 @@ BeforeAll {
     }
 
     function New-FakeUv {
-        # ok: runs and exits 0. broken: exists, cannot launch. folder: a directory named uv.exe.
-        # old: runs, answers below the floor (POSIX only, where the stand-in is a script).
+        # ok: exits 0. broken: cannot launch. folder: a directory. old: below the floor, POSIX only.
         param([Parameter(Mandatory)][string]$Dir, [string]$Kind = 'ok')
         New-Item -ItemType Directory -Force -Path $Dir | Out-Null
         $exe = Join-Path $Dir 'uv.exe'
@@ -118,10 +114,10 @@ BeforeAll {
             return $exe
         }
         if ($IsWindows) {
-            if ($Kind -eq 'old') { throw "the Windows stand-in cannot choose what it prints" }
+            if ($Kind -ne 'ok') { throw "the Windows stand-in cannot choose what it prints" }
             Copy-RunnableExe -Destination $exe | Out-Null
         } else {
-            $version = if ($Kind -eq 'old') { '0.12.1' } else { '0.13.5' }
+            $version = switch ($Kind) { 'old' { '0.12.1' } 'new' { '0.14.0' } 'newpre' { '0.14.0-rc.1' } default { '0.13.5' } }
             Set-Content -LiteralPath $exe -Value "#!/bin/sh`nprintf 'uv $version\n'`nexit 0`n"
             & chmod +x $exe
         }
@@ -168,6 +164,56 @@ Describe "Find-InstalledUv" {
     AfterEach {
         foreach ($v in $script:UvCandidateVars) { Remove-Item -Path ("env:" + $v) -ErrorAction SilentlyContinue }
         if ($script:Sandbox) { Remove-Item -LiteralPath $script:Sandbox -Recurse -Force -ErrorAction SilentlyContinue }
+        $script:SetupUvPrivateDir = $null
+        $script:SetupUvTooNew = $null
+    }
+
+    It "passes over a uv at the cap and points the pinned install at Studio's own dir" -Skip:$IsWindows {
+        $StudioHome = Join-Path $script:Sandbox 'studio home'
+        $mine = Join-Path $script:Sandbox 'my uv'
+        $env:UV_INSTALL_DIR = $mine
+        New-FakeUv -Dir $mine -Kind new | Out-Null
+        Find-InstalledUv | Should -BeNullOrEmpty
+        $script:SetupUvTooNew | Should -Be ([System.IO.Path]::Combine($mine, 'uv.exe'))
+        (Get-UvInstallDir) | Should -Be (Join-Path $StudioHome 'uv')
+        $env:UV_UNMANAGED_INSTALL | Should -Be (Join-Path $StudioHome 'uv')
+    }
+
+    It "treats a prerelease of the cap as the cap" -Skip:$IsWindows {
+        $StudioHome = Join-Path $script:Sandbox 'studio home'
+        $mine = Join-Path $script:Sandbox 'my uv'
+        $env:UV_INSTALL_DIR = $mine
+        New-FakeUv -Dir $mine -Kind newpre | Out-Null
+        Find-InstalledUv | Should -BeNullOrEmpty
+    }
+
+    It "reuses Studio's own pinned uv behind a too-new one" -Skip:$IsWindows {
+        $StudioHome = Join-Path $script:Sandbox 'studio home'
+        $mine = Join-Path $script:Sandbox 'my uv'
+        $env:UV_INSTALL_DIR = $mine
+        New-FakeUv -Dir $mine -Kind new | Out-Null
+        Set-SetupUvTooNew -Path (Join-Path $mine 'uv.exe')
+        New-FakeUv -Dir (Join-Path $StudioHome 'uv') | Out-Null
+        Find-InstalledUv | Should -Be (Join-Path $StudioHome 'uv')
+    }
+
+    It "reuses Studio's own pinned uv behind a too-new one found off PATH" -Skip:$IsWindows {
+        $StudioHome = Join-Path $script:Sandbox 'studio home'
+        $mine = Join-Path $script:Sandbox 'my uv'
+        $env:UV_INSTALL_DIR = $mine
+        New-FakeUv -Dir $mine -Kind new | Out-Null
+        New-FakeUv -Dir (Join-Path $StudioHome 'uv') | Out-Null
+        Find-InstalledUv | Should -Be (Join-Path $StudioHome 'uv')
+        $script:SetupUvTooNew | Should -Be ([System.IO.Path]::Combine($mine, 'uv.exe'))
+    }
+
+    It "keeps the cap version parse strict" {
+        Test-SetupUvAtCap -VersionLine 'uv 0.14.0 (abc 2026-12-17)' | Should -BeTrue
+        Test-SetupUvAtCap -VersionLine 'uv 0.14.0-rc.1' | Should -BeTrue
+        Test-SetupUvAtCap -VersionLine 'uv 1.0.0' | Should -BeTrue
+        Test-SetupUvAtCap -VersionLine 'uv 0.13.17 (abc 2026-11-01)' | Should -BeFalse
+        Test-SetupUvAtCap -VersionLine 'curl 8.9.1' | Should -BeFalse
+        Test-SetupUvAtCap -VersionLine '' | Should -BeFalse
     }
 
     It "is a miss when no destination holds a uv, and names what it looked at" {
@@ -269,7 +315,6 @@ Describe "Find-InstalledUv" {
 }
 
 Describe "the uv version floor" {
-    # install.ps1 refuses a uv below the same floor outright.
     It "reads <line> as clearing <floor>: <expected>" -ForEach @(
         @{ line = 'uv 0.12.1 (0123456 2026-01-01)'; floor = '0.9.3'; expected = $true }
         @{ line = 'uv 0.9.3';                       floor = '0.9.3'; expected = $true }
@@ -294,7 +339,6 @@ Describe "the uv version floor" {
     }
 
     It "compares numerically, not as text" {
-        # 0.12.1 sorts below 0.9.3 as a string; that is the comparison this must not be.
         Test-SetupUvVersionAtLeast -VersionLine 'uv 0.12.1' -Minimum '0.9.3' | Should -BeTrue
     }
 
@@ -302,7 +346,6 @@ Describe "the uv version floor" {
         $script:SetupUvMinVersionSource | Should -Not -BeNullOrEmpty
         Test-SetupUvVersionAtLeast -VersionLine 'uv 0.13.5' -Minimum $script:SetupUvMinVersionSource |
             Should -BeTrue
-        # uv 0.12.x still trusts the emSign roots (GHSA-hq85-5cpj-mr62).
         Test-SetupUvVersionAtLeast -VersionLine 'uv 0.12.1' -Minimum $script:SetupUvMinVersionSource |
             Should -BeFalse
     }

@@ -43,7 +43,6 @@ from studio_mcp.outputs import (
 from studio_mcp.progress import with_heartbeat
 from studio_mcp.tools import WRITES, opt_text, present, route_json, strings, try_json
 
-# 16-bit samples; channels are not reported, so mono is assumed and a stereo clip may still be fetched and then linked.
 _WAV_BYTES_PER_SAMPLE = 2
 
 
@@ -63,7 +62,6 @@ async def _clip_contents(
     return [resource_link(clip.download_url or clip.url, f"{clip.id}.wav", "audio/wav")]
 
 
-# Workflows a model must list to serve; any other speech model can try the rest, as the route routes them.
 _DEDICATED = frozenset({"music", "separate", "transcribe"})
 
 
@@ -118,7 +116,6 @@ async def _checked_options(
     """``options`` with each enum value spelled as the running model lists it; the route drops a value it does not list, so that is refused here instead."""
     status = await _audio_status(caller, workflow, model)
     if status is None:
-        # Not loaded yet, or not ours to guess: its choices are unknown here.
         return options
     by_workflow = status.get("audio_options_by_workflow")
     schema = (by_workflow.get(workflow) if isinstance(by_workflow, dict) else None) or status.get(
@@ -184,7 +181,6 @@ async def _run_takes(
             f"cancel_id {cancel_id!r} is running or was just cancelled; pass a new cancel_id."
         )
     if not 1 <= variations <= 4:
-        # The route refuses more, but take by take only after the first four ran.
         raise ToolError("variations must be 1 to 4.")
     run = _RUNS[key] = _Run()
     try:
@@ -230,14 +226,12 @@ async def _run_takes(
             if not isinstance(payload, dict):
                 break
             if take == 1:
-                # Later takes reuse take 1's seed, as the Audio page does.
                 first = next(iter(payload.get("clips") or []), None)
                 drawn = first.get("seed") if isinstance(first, dict) else None
                 seed = drawn if isinstance(drawn, int) and not isinstance(drawn, bool) else seed
             _merge_take(merged, payload)
             finished = take
             if isinstance(payload.get("audio"), dict):
-                # History could not save this take, so it came back inline; stop here.
                 merged["audio"] = payload["audio"]
                 break
         if run.cancelled and finished < takes:
@@ -340,7 +334,6 @@ async def generate_audio(
     for row in payload.get("clips") or []:
         if not isinstance(row, dict) or not opt_text(row.get("id")):
             continue
-        # workflow, voice_id, source_clip_id and seed are copied when the route sends them.
         clip = AudioClip.from_route(
             row,
             url = public_url(caller, audio_gallery_path(row["id"])),
@@ -351,7 +344,6 @@ async def generate_audio(
     saved = True
     fallback = payload.get("audio")
     if isinstance(fallback, dict) and isinstance(fallback.get("data"), str):
-        # History could not save the clip, so the route sent it inline instead.
         saved = False
         try:
             data = base64.b64decode(fallback["data"], validate = True)
@@ -366,7 +358,6 @@ async def generate_audio(
                 audio_content(data, f"audio/{opt_text(fallback.get('format')) or 'wav'}")
             )
         elif clips:
-            # Earlier takes were saved: report them, with the lost take as a warning.
             payload["warnings"] = [*(payload.get("warnings") or []), too_large]
         else:
             raise ToolError(too_large)
@@ -375,7 +366,6 @@ async def generate_audio(
     return media_result(contents, AudioResult.from_route(payload, clips = clips, saved = saved))
 
 
-# OpenAI's own upload limit for /audio/transcriptions; past it the tool uploads first.
 MULTIPART_LIMIT = 25 * 1024 * 1024
 NOT_DOWNLOADED = "is not downloaded"
 TIMESTAMPS_HINT = (
@@ -385,7 +375,6 @@ TIMESTAMPS_HINT = (
 
 
 def _segments(payload: dict) -> list[TranscriptSegment]:
-    # The routes leave segments out when there are none, which is not the same as not asking.
     rows = payload.get("segments")
     if not isinstance(rows, list):
         return []
@@ -444,7 +433,6 @@ async def _multipart(
 ):
     fields: dict[str, Any] = {"response_format": "verbose_json" if timestamps else "json"}
     if timestamps and not translate:
-        # The route times segments only when asked, and refuses loudly on an engine that cannot.
         fields["timestamp_granularities[]"] = "segment"
     if model:
         fields["model"] = model
@@ -492,7 +480,6 @@ async def _transcribe_source(
         body["language"] = language
     if speakers:
         body["speakers"] = True
-    # A diarized transcript comes back with its segments.
     timestamps = timestamps or speakers
 
     async def send():
@@ -507,11 +494,9 @@ async def _transcribe_source(
             raise ToolError("Unsloth Studio returned no transcript") from None
 
     response, payload = await send()
-    # A missing model is refused as a 409 before the stream starts, or as an error line within it.
     if payload is None:
         missing = response.status_code == 409 and NOT_DOWNLOADED in response.text
     else:
-        # Only an error line: a transcript can say anything.
         missing = (
             isinstance(payload, dict)
             and payload.get("type") == "error"
@@ -595,9 +580,7 @@ async def transcribe(
             ),
             expected_text,
         )
-    # Without a model the multipart route runs its Transformers default, not the loaded one.
     model, engine = await _resident_stt(caller, model)
-    # A whisper.cpp id is shared with Transformers, so only the stored-audio route keeps that engine.
     if engine == "gguf" and not translate:
         source = {"input_id": await upload_audio(caller, data, name)}
         return await _scored(
@@ -622,7 +605,6 @@ async def transcribe(
     if response.status_code == 409 and NOT_DOWNLOADED in response.text:
         await _download_then_retry(caller, ctx, model)
         response = await send()
-    # Off audio.cpp the route refuses timestamps up front: 501 without language, 400 with it.
     untimed = timestamps and engine != "audiocpp"
     hints = {400: TIMESTAMPS_HINT, 501: TIMESTAMPS_HINT} if untimed else None
     payload = raise_for_route(response, hints = hints)
@@ -630,8 +612,6 @@ async def transcribe(
         raise ToolError("Unsloth Studio returned no transcript")
     result = TranscriptResult(
         text = payload.get("text") if isinstance(payload.get("text"), str) else "",
-        # This route answers with the text alone, so report what was asked for and what ran.
-        # A translation is always English; its verbose form spells it "english".
         language = "en" if translate else (opt_text(payload.get("language")) or language),
         model = model or (await _resident_stt(caller))[0],
         segments = _segments(payload) if timestamps else None,
@@ -691,6 +671,5 @@ async def analyze_audio(
 TOOLS = (
     (generate_audio, WRITES, AudioResult.model_json_schema()),
     (transcribe, WRITES),
-    # Not read-only: inline audio or a path is uploaded to Unsloth Studio first.
     (analyze_audio, WRITES),
 )

@@ -124,6 +124,15 @@ def test_completed_clip_is_copied_into_the_workdir_with_a_files_row(tmp_path, ba
     assert keepwarm == [("begin", gpu_arbiter.VIDEO), ("end", gpu_arbiter.VIDEO, True)]
 
 
+def test_a_setting_sent_empty_is_left_out(tmp_path, backend, keepwarm):
+    sent = []
+    for empty in ({}, {"seconds": 0, "width": 0, "height": 0, "seed": ""}):
+        assert _run(tmp_path, {"prompt": "a fox", **empty}).startswith("Generated a video (")
+        sent.append({k: v for k, v in backend.last_generate_kwargs.items() if k != "seed"})
+    keys = ("prompt", "width", "height", "num_frames", "fps")
+    assert [sent[0].get(k) for k in keys] == [sent[1].get(k) for k in keys]
+
+
 def test_model_none_never_reaches_the_auto_switch_or_a_load(
     tmp_path, backend, keepwarm, monkeypatch
 ):

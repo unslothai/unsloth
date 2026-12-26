@@ -13,7 +13,6 @@ const { normalizeDownloadTransportCapabilities } = await import(
 );
 
 test("the backend's auto verdict survives normalization", () => {
-  // Rebuilding from http/xet alone discarded the backend's verdict.
   const caps = normalizeDownloadTransportCapabilities({
     http: { available: true, reason: null },
     xet: { available: true, reason: null },
@@ -26,7 +25,7 @@ test("the backend's auto verdict survives normalization", () => {
 });
 
 test("a backend with no auto fields still resolves to xet", () => {
-  // Older backends predate Auto, but their download ladder falls back to HTTP, so Xet is safe.
+  // Older backends lack Auto, but their download ladder falls back to HTTP, so Xet is safe.
   const caps = normalizeDownloadTransportCapabilities({
     http: { available: true, reason: null },
     xet: { available: true, reason: null },

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// One toast per Hub pick, from planning through download to loading.
-
 import { toast } from "@/lib/toast";
 
 export type PickToastPhase = "preparing" | "queued" | "downloading" | "waiting" | "ready";
@@ -25,7 +23,6 @@ export interface PickToast {
   show: (modelName?: string) => string;
   dismiss: (id: string | undefined) => void;
   dismissAll: () => void;
-  /** `modelName` renames the pick, e.g. to the repo its plan actually downloads; omitted keeps the name. */
   setPhase: (
     id: string | undefined,
     phase: PickToastPhase,
@@ -33,7 +30,6 @@ export interface PickToast {
     modelName?: string,
   ) => void;
   progress: (progress: StagedPlanProgress | null) => void;
-  /** Transfer ownership to the load; return undefined if the toast is gone. */
   take: (id: string | undefined) => string | undefined;
 }
 

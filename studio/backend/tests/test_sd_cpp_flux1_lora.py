@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.1 LoRAs on sd.cpp: staged split pieces and the sd-server conditioning-cache env."""
-
 from __future__ import annotations
 
 import json
@@ -66,7 +64,7 @@ def _read_safetensors(path):
 
 
 def _studio_flux1_lora(rng):
-    """Same key layout as Studio's FLUX.1 trainer output (2 double + 2 single blocks, tiny dims)."""
+    """Same key layout as Studio's FLUX.1 trainer output."""
     t = {}
 
     def pair(prefix, out_dim):
@@ -90,7 +88,7 @@ def _studio_flux1_lora(rng):
     return t
 
 
-# sd.cpp convert_diffusers_dit_to_original_flux: diffusers module -> (fused target, piece).
+# Mirrors sd.cpp convert_diffusers_dit_to_original_flux: module -> (fused target, piece).
 def _sdcpp_target(key):
     parts = key.split(".")
     assert parts[0] == "transformer"
@@ -120,7 +118,7 @@ _MODEL_OUT_DIM = {
 
 
 def _sdcpp_at_runtime_deltas(tensors, alpha = ALPHA):
-    """Mirror of sd.cpp's LoraModel::get_out_diff: walk pieces to the first gap; skip size mismatches."""
+    """Mirrors sd.cpp LoraModel::get_out_diff: walk pieces to the first gap; skip size mismatches."""
     by_target = {}
     for key in tensors:
         if not key.endswith(".lora_A.weight"):
@@ -147,7 +145,7 @@ def _sdcpp_at_runtime_deltas(tensors, alpha = ALPHA):
 
 
 def _expected_deltas(tensors, alpha = ALPHA):
-    """The adapter's own merged deltas (PEFT: B @ A * alpha / r), placed into the fused BFL rows."""
+    """PEFT's merged delta is B @ A * alpha / r, placed into the fused BFL rows."""
     out = {}
     for key in tensors:
         if not key.endswith(".lora_A.weight"):
@@ -195,7 +193,6 @@ def test_flux1_staged_lora_applies_every_target_on_sdcpp(tmp_path):
 
 
 def test_flux1_original_lora_loses_single_blocks_on_sdcpp(tmp_path):
-    """Documents the defect the staging step fixes: the as-trained file drops every single block."""
     rng = np.random.default_rng(1)
     original = {k: v.astype(np.float32) for k, v in _studio_flux1_lora(rng).items()}
     applied = _sdcpp_at_runtime_deltas(original)
@@ -215,7 +212,7 @@ def test_flux1_missing_split_pieces_completes_partial_groups_only():
             "shape": [16, 4],
             "data_offsets": [128, 256],
         },
-        # Double block 0: only to_v -> to_q and to_k are added so the walk reaches piece 2.
+        # Only to_v: to_q and to_k must be added so sd.cpp's walk reaches piece 2.
         "transformer_blocks.0.attn.to_v.lora_A.weight": {
             "dtype": "F16",
             "shape": [4, 16],
@@ -278,9 +275,6 @@ def test_flux1_complete_or_unparseable_files_link_as_is(tmp_path):
     out = dl.materialize_native_dir(resolved, tmp_path / "stage2", real_files = True, family = "flux.1")
     assert os.path.samefile(out[0].path, junk)
     assert not list((tmp_path / "stage2").glob("*.partial"))
-
-
-# --- sd-server env: SD_COND_CACHE_STRICT ---
 
 
 class _Popen:
@@ -387,7 +381,7 @@ def test_sd_server_without_clip_l_keeps_default_conditioning_cache(monkeypatch):
     ],
 )
 def test_flux1_malformed_header_links_as_is(tmp_path, extra):
-    """A header the stager cannot read falls back to the plain link instead of failing the generation."""
+    """An unreadable header falls back to the plain link instead of failing generation."""
     rng = np.random.default_rng(3)
     src = tmp_path / "bad.safetensors"
     _write_safetensors(src, _studio_flux1_lora(rng))
@@ -403,7 +397,7 @@ def test_flux1_malformed_header_links_as_is(tmp_path, extra):
 
 
 def test_split_copy_refuses_a_header_that_claims_a_huge_hidden_size(tmp_path):
-    """A few-hundred-byte file declaring a giant lora_A width must not make staging allocate the padding."""
+    """A tiny file declaring a giant lora_A width must not make staging allocate the padding."""
     huge = 1 << 40
     header = {
         "single_transformer_blocks.0.attn.to_q.lora_A.weight": {
@@ -423,6 +417,6 @@ def test_split_copy_refuses_a_header_that_claims_a_huge_hidden_size(tmp_path):
     src.write_bytes(len(blob).to_bytes(8, "little") + blob + b"\0" * 8)
     dst = tmp_path / "staged.safetensors"
     assert dl.flux1_missing_split_pieces(header)
-    assert dl.write_flux1_split_complete_copy(str(src), dst) is False
+    assert dl.write_native_lora_copy(str(src), dst, "flux.1") is False
     assert not dst.exists()
     assert not dst.with_name(dst.name + ".partial").exists()

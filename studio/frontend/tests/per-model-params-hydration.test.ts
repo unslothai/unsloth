@@ -9,9 +9,10 @@ import { register } from "node:module";
 import test from "node:test";
 
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
+import { mockElapsedTime } from "./helpers/mock-timer-drain.ts";
 
 const { store: localStorageFake } = installLocalStorageFake();
-// Skip the legacy import path: it would look for settings this test never wrote.
+// Skip the legacy import path, which would look for settings never written.
 localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./store-settings-resolver.mjs", import.meta.url);
 
@@ -63,9 +64,8 @@ function applyStatus(
   );
 }
 
-async function settled(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 600));
-}
+const elapse = mockElapsedTime();
+const settled = () => elapse(600);
 
 test("a status response that beats hydration keeps the model's settings", async () => {
   settingsHttp.settings = {
@@ -560,7 +560,6 @@ test("the cap wins over the remembered budget", () => {
   assert.equal(useChatRuntimeStore.getState().params.maxTokens, 32768);
 });
 
-// A mirrored scalar setting, so it persists via setScalarSettingVersion.
 test("turning the memory off is persisted and hydrated back", async () => {
   useChatRuntimeStore.setState({
     settingsHydrated: true,
@@ -871,7 +870,6 @@ test("a resident GGUF context does not cap an external model", async () => {
   assert.equal(useChatRuntimeStore.getState().params.maxTokens, 8192);
 });
 
-/** Loads `checkpoint` the way the load and status paths do: defaults, then the replay, capped. */
 function loadAt(checkpoint: string, context: number) {
   const store = useChatRuntimeStore.getState();
   store.setParams(
@@ -880,7 +878,6 @@ function loadAt(checkpoint: string, context: number) {
   );
 }
 
-/** What the settings writer sent for one model, merged across PUTs. */
 function writtenFor(modelId: string): Record<string, unknown> {
   const written: Record<string, unknown> = {};
   for (const put of settingsHttp.puts) {
@@ -894,9 +891,7 @@ function writtenFor(modelId: string): Record<string, unknown> {
   return written;
 }
 
-// #10671: "Max" was remembered as the window it was loaded with, so a reload at a
-// larger context replayed a cap one token short of nothing, admission charged it in
-// full, and every other chat queued behind it.
+// #10671: Max remembered as a window number replayed at a larger context and queued other chats.
 test("Max Tokens left on Max stays Max at a larger context", async () => {
   useChatRuntimeStore.setState({
     settingsHydrated: true,
@@ -912,10 +907,8 @@ test("Max Tokens left on Max stays Max at a larger context", async () => {
 
   loadAt(QWEN, 35000);
   assert.equal(useChatRuntimeStore.getState().params.maxTokens, 35000);
-  // And what survives a restart: the row the server keeps.
   assert.equal(writtenFor(QWEN).maxTokens, REMEMBERED_MAX_TOKENS_MAX);
 
-  // An edit recorded while on Max says the same.
   const store = useChatRuntimeStore.getState();
   store.setParams({ ...store.params, temperature: 0.33 });
   assert.equal(
@@ -926,7 +919,6 @@ test("Max Tokens left on Max stays Max at a larger context", async () => {
   assert.equal(useChatRuntimeStore.getState().params.maxTokens, 8192);
 });
 
-// Turning the memory on adopts what is on screen, which for a model on Max is its window.
 test("turning the memory on records Max as Max", async () => {
   useChatRuntimeStore.setState({
     settingsHydrated: true,
@@ -1016,8 +1008,7 @@ test("an external model's cap is remembered as a number", () => {
   );
 });
 
-// A compare pane loads through setCheckpoint alone, so the window it reports has to
-// count there too, or leaving that model records its Max as the number.
+// A compare pane loads via setCheckpoint alone, so its window must count there too.
 test("a compare load keeps Max as Max when the next pane loads", () => {
   useChatRuntimeStore.setState({
     settingsHydrated: true,
@@ -1044,8 +1035,7 @@ test("a compare load keeps Max as Max when the next pane loads", () => {
   assert.equal(useChatRuntimeStore.getState().params.maxTokens, 35000);
 });
 
-// A cap the user chose is not Max just because a smaller load clamped it to the
-// window, or met it exactly: the next larger load gets the chosen cap back.
+// A chosen cap clamped to, or meeting, a smaller window is not Max.
 test("a chosen cap clamped to a smaller window stays the chosen cap", () => {
   useChatRuntimeStore.setState({
     settingsHydrated: true,
@@ -1068,7 +1058,6 @@ test("a chosen cap clamped to a smaller window stays the chosen cap", () => {
     assert.equal(useChatRuntimeStore.getState().params.maxTokens, 30000);
   }
 
-  // Moving it to Max is the user saying Max.
   const chosen = useChatRuntimeStore.getState();
   chosen.setParams({ ...chosen.params, maxTokens: 50000 });
   assert.equal(
@@ -1079,8 +1068,7 @@ test("a chosen cap clamped to a smaller window stays the chosen cap", () => {
   assert.equal(useChatRuntimeStore.getState().params.maxTokens, 60000);
 });
 
-// The compare pane reloads the model it already shows through setCheckpoint,
-// which replays nothing for an unchanged checkpoint.
+// setCheckpoint replays nothing for an unchanged checkpoint, as in a compare pane reload.
 test("a compare reload of the same model keeps Max as Max", () => {
   useChatRuntimeStore.setState({
     settingsHydrated: true,
@@ -1093,7 +1081,6 @@ test("a compare reload of the same model keeps Max as Max", () => {
     .setCheckpoint(QWEN, undefined, { maxTokensCap: 35000 });
   assert.equal(useChatRuntimeStore.getState().params.maxTokens, 35000);
 
-  // A chosen cap is left alone.
   const store = useChatRuntimeStore.getState();
   store.setParams({ ...store.params, maxTokens: 4096 });
   useChatRuntimeStore

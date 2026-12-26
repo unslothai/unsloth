@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Where the planner declines, argv must be unchanged; a plan must carry --fit off and -ngl -1."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -18,6 +16,8 @@ import core.inference.llama_cpp as llama_mod
 import inspect
 import sys
 
+from ._sparse_file import extend_sparse
+
 
 class _SmtHost:
     @staticmethod
@@ -25,7 +25,6 @@ class _SmtHost:
         return 16 if logical else 8
 
 
-# Decision table is in test_offload_planner.py; this tests the launch-path seam.
 FFN_SPILL_PATTERN = r"blk\.\d+\.ffn_"
 LM_HEAD_SPILL_PATTERN = LM_HEAD_PATTERN
 
@@ -35,29 +34,29 @@ MIB = 1024 * 1024
 
 @pytest.fixture(autouse = True)
 def _discrete_host(monkeypatch):
-    """Pin is_apple_silicon to False: the seam reads it live, so an arm64 Mac would grade the runner."""
+    """The seam reads is_apple_silicon live, so an arm64 Mac would change the results."""
     import utils.hardware
     monkeypatch.setattr(utils.hardware, "is_apple_silicon", lambda: False)
 
 
 @pytest.fixture(autouse = True)
 def _no_cgroup_cpu_quota(monkeypatch):
-    """The runner's own cgroup cpu.max would cap the decode threads; tests that price a quota pin their own."""
+    """The runner's own cgroup cpu.max would cap the decode threads."""
     import core.inference.cpu_quota as cpu_quota
     monkeypatch.setattr(cpu_quota, "_cgroup_cpu_limit", lambda *a, **k: None)
 
 
 @pytest.fixture(scope = "session")
 def sparse_adapter(tmp_path_factory):
-    """Truncate a sparse 3 GiB file rather than write it: only st_size is read, and zeros spike RSS."""
+    """The adapter file is sparse because only st_size is read, and writing zeros spikes RSS."""
     path = tmp_path_factory.mktemp("adapters") / "adapter.gguf"
     with open(path, "wb") as handle:
-        handle.truncate(3 * GIB)
+        extend_sparse(handle, 3 * GIB)
     return path
 
 
 class _Stub:
-    """Declare only what the seam touches: a declared _HOST_RAM_HEADROOM_MIB hides a missing attribute."""
+    """Declaring _HOST_RAM_HEADROOM_MIB here would hide its absence on the real backend."""
 
     _PIPELINE_PER_DEVICE_OVERHEAD_MIB = 1024
     _unified = False
@@ -93,7 +92,6 @@ class _Stub:
     _drop_tensor_spill = LlamaCppBackend._drop_tensor_spill
 
     def _tensor_spill_layout(self, model_path):
-        """Stub for the GGUF read; ffn = None stands for an unreadable model, which must abstain."""
         if self._ffn_weight_bytes is None or not model_path:
             return None
         n = 64
@@ -176,7 +174,6 @@ def _plan(
 
 
 def test_the_seam_reads_no_attribute_the_real_backend_lacks():
-    """The seam may read only attributes the real backend has; a double once hid a missing one."""
     for name in ("_HOST_RAM_HEADROOM_MIB",):
         assert not hasattr(_Stub, name), (
             f"the double declares {name}, so it can hide a missing attribute on the "
@@ -187,7 +184,6 @@ def test_the_seam_reads_no_attribute_the_real_backend_lacks():
 
 
 def test_the_planner_is_off_by_default():
-    """The planner must stay opt-in, and only spill-plan loads reveal a default that flipped back on."""
     assert smart_offload_enabled({}) is False
     assert _Stub()._planned_tensor_spill(_inputs(), env = {}) is None
     assert _Stub()._planned_tensor_spill(_inputs(free_mib = 14 * 1024), env = {}) is None
@@ -205,21 +201,16 @@ def test_the_gate_accepts_the_usual_spellings(value):
 
 @pytest.mark.parametrize("value", ["0", "off", "", "no", "disabled", "false"])
 def test_an_explicit_off_still_disables(value):
-    """The escape hatch has to keep working."""
     assert smart_offload_enabled({"UNSLOTH_SMART_OFFLOAD": value}) is False
     assert _Stub()._planned_tensor_spill(_inputs(), env = {"UNSLOTH_SMART_OFFLOAD": value}) is None
 
 
 @pytest.mark.parametrize("value", ["nope", "flase", "onn", "2"])
 def test_an_unrecognised_value_disables_rather_than_enables(value):
-    """A fumbled on-spelling must not turn the planner on by accident, and now
-    lands on the same answer as setting nothing at all."""
     assert smart_offload_enabled({"UNSLOTH_SMART_OFFLOAD": value}) is False
 
 
 def test_an_unpriced_placement_abstains():
-    """The except arm restores use_fit without pricing anything, so the seam
-    reads None here rather than an UnboundLocal kv_cache_bytes."""
     assert _Stub()._planned_tensor_spill(None, env = {"UNSLOTH_SMART_OFFLOAD": "1"}) is None
 
 
@@ -235,14 +226,13 @@ def test_an_unpriced_placement_abstains():
         ["--device", "CUDA0"],
         ["-dev", "none"],
         ["--fit", "on"],
-        # --fit off too: retries append "--fit on" after extras, so a plan would overturn the user.
+        # Retries append "--fit on" after extras, so a plan would overturn a user's --fit off.
         ["--fit", "off"],
         ["--fit=off"],
         ["-fit", "off"],
     ],
 )
 def test_a_pass_through_placement_override_declines(extra_args):
-    """Pricing a placement the child won't receive is a recurring bug; decline instead."""
     assert _plan(_Stub(), extra_args = extra_args) is None
 
 
@@ -256,7 +246,6 @@ def test_a_pass_through_placement_override_declines(extra_args):
     ],
 )
 def test_an_inherited_placement_env_declines(env):
-    """The child inherits these, so they outlive any flag stripping."""
     assert _plan(_Stub(), env = env) is None
 
 
@@ -277,8 +266,6 @@ def test_no_gpus_abstains():
 
 
 def test_an_absent_layout_abstains():
-    """_ffn_weight_bytes is the planner-core half and does not exist yet, so the
-    feature is inert until it lands even with the gate on."""
     assert _plan(_Stub(ffn = None)) is None
 
 
@@ -299,8 +286,6 @@ def test_a_moe_load_spills_expert_tensors_not_dense_ffn():
 
 
 def test_lm_head_is_only_spilled_after_ffn():
-    """lm_head is 43% of generation alone, 16% on a host-bound step, so it is never first."""
-    # Single card no longer withholds a pipeline GiB, so free_mib is lower to reach lm_head.
     tight = _plan(_Stub(), model_size = 60 * GIB, kv = 2 * GIB, free_mib = 4608)
     assert tight is not None
     assert tight.spilled_lm_head is True
@@ -309,21 +294,18 @@ def test_lm_head_is_only_spilled_after_ffn():
 
 
 def test_the_lm_head_pattern_is_anchored():
-    """An unanchored "output\\.weight" also matches every blk.N.attn_output.weight
-    under std::regex_search, which silently moves the attention output projections
-    too (measured: an extra 357 MiB on a 27B)."""
+    """Unanchored also matches blk.N.attn_output.weight."""
     assert LM_HEAD_SPILL_PATTERN.startswith("^output")
     assert LM_HEAD_SPILL_PATTERN.endswith("$"), "must not match blk.N.attn_output.weight"
 
 
 def test_a_spill_host_ram_cannot_hold_abstains():
-    """--fit on at least demand-pages; a plan here would be an OOM kill."""
     got = _plan(_Stub(avail_mib = 3 * 1024), model_size = 30 * GIB, kv = 2 * GIB, free_mib = 12 * 1024)
     assert got is None or got.load_mode_none is False
 
 
 def test_a_floor_that_does_not_fit_emits_no_flags():
-    """Assert the flags, not the plan: a dataclass is always truthy, so abstained plans emit -ngl -1."""
+    """Assert the flags: a plan is always truthy, so an abstained one could emit -ngl -1."""
     got = _plan(_Stub(), model_size = 30 * GIB, kv = 2 * GIB, free_mib = 3 * 1024)
     assert got is not None
     assert got.insufficient
@@ -331,7 +313,6 @@ def test_a_floor_that_does_not_fit_emits_no_flags():
 
 
 def test_an_abstaining_plan_emits_no_flags():
-    """plan_placement abstentions return a Plan, not None, so no abstaining case reaches argv."""
     for plan in (
         plan_placement(ModelLayout(), [8 * GIB], 32 * GIB, 4096),
         plan_placement(
@@ -346,15 +327,13 @@ def test_an_abstaining_plan_emits_no_flags():
 
 
 def test_a_plan_that_already_fits_emits_no_flags():
-    """The planner disagreeing with Unsloth ("it fits after all") is not licence
-    to pin every layer and turn the fitter off."""
     got = _plan(_Stub(), free_mib = 200 * 1024)
     assert got is not None and not got.spills_anything
     assert LlamaCppBackend._spill_plan_flags_for(got) == []
 
 
 def test_the_measured_cache_floors_the_planners_own_estimate():
-    """kv_bytes is a bare f16 GQA estimate, so floor it at the measured cache: under-counting is unsafe."""
+    """kv_bytes is a bare f16 estimate, and under-counting the cache is unsafe."""
     stub = _Stub()
     layout = stub._tensor_spill_layout("/models/stub.gguf")
     unfloored = plan_placement(layout, [20 * GIB], 64 * GIB, 32768)
@@ -363,7 +342,6 @@ def test_the_measured_cache_floors_the_planners_own_estimate():
 
 
 def test_the_seam_hands_the_planner_studios_cache_size():
-    """The byte-accurate KV size comes from the call site; a bigger cache must buy more spill."""
     small = _plan(_Stub(), kv = 2 * GIB, free_mib = 14 * 1024)
     large = _plan(_Stub(), kv = 10 * GIB, free_mib = 14 * 1024)
     assert small is not None and large is not None
@@ -381,7 +359,6 @@ def test_a_retry_takes_the_plan_back_out_and_restores_the_fitter():
 
 
 def test_the_revocation_keeps_the_record_for_a_later_respawn():
-    """The CPU fallback respawns from an argv that may still carry the tokens."""
     stub = _Stub()
     stub._spill_plan_flags = ["-ngl", "-1", "--fit", "off", "-ot", FFN_SPILL_PATTERN]
     stub._drop_tensor_spill(["a", *stub._spill_plan_flags], "retry")
@@ -403,9 +380,7 @@ def test_the_revocation_is_a_no_op_when_the_argv_never_carried_it():
 
 
 def test_repeated_ot_flags_rather_than_a_joined_value():
-    """llama-server accumulates repeated -ot and splits an -ot VALUE on ",".
-    Joining with ";" is llama-bench's syntax and would be parsed as one pattern.
-    """
+    """llama-server splits an -ot value on ","; joining with ";" is llama-bench syntax."""
     plan = Plan(ot_patterns = (FFN_SPILL_PATTERN, LM_HEAD_SPILL_PATTERN))
     tokens = [tok for pat in plan.ot_patterns for tok in ("-ot", f"{pat}=CPU")]
     assert tokens.count("-ot") == 2
@@ -417,7 +392,6 @@ def _load_model_source() -> str:
 
 
 def test_the_abstain_branch_still_emits_exactly_fit_on():
-    """A declined plan must still emit exactly the old --fit on, checked through the real flag builder."""
     from core.inference.offload_planner import Plan
 
     for reason in (
@@ -437,7 +411,6 @@ def test_the_abstain_branch_still_emits_exactly_fit_on():
 
 
 def test_the_plan_disables_the_fitter_and_pins_every_layer_to_a_gpu():
-    """--fit off stops the fitter re-placing layers; -ngl -1 keeps every layer, and the cache, on a GPU."""
     got = _plan(_Stub(), free_mib = 12 * 1024)
     assert got is not None and got.spills_anything
     flags = LlamaCppBackend._spill_plan_flags_for(got)
@@ -447,14 +420,14 @@ def test_the_plan_disables_the_fitter_and_pins_every_layer_to_a_gpu():
 
 
 def test_a_spill_plan_startup_failure_can_revoke_the_plan():
-    """A spill-plan startup failure must reach _drop_tensor_spill, or the --fit on retry is skipped."""
+    """_drop_tensor_spill must run on startup failure, or the --fit on retry is skipped."""
     body = inspect.getsource(LlamaCppBackend.load_model)
     body = body[body.index("def _spawn_and_wait") :]
     assert body.count("_drop_tensor_spill") >= 2
 
 
 def test_the_revocation_runs_only_on_retries():
-    """Gated on label, empty only on the first spawn, so any later retry gets the revocation."""
+    """label is empty only on the first spawn."""
     src = inspect.getsource(LlamaCppBackend.load_model)
     idx = src.index("def _spawn_and_wait")
     head = src[idx : idx + 1600]
@@ -463,7 +436,7 @@ def test_the_revocation_runs_only_on_retries():
 
 
 def test_a_unified_memory_apu_is_declared_to_the_planner():
-    """Tell the planner when memory is unified: shared_gpu_ids is Vulkan-only, so ROCm APUs count twice."""
+    """shared_gpu_ids is Vulkan-only, so ROCm APUs would count memory twice."""
     discrete = _Stub()
     apu = _Stub()
     apu._unified = True
@@ -485,7 +458,6 @@ def test_a_unified_memory_apu_is_declared_to_the_planner():
 
 @pytest.mark.parametrize("extra_args", [["--split-mode", "row"], ["-sm", "row"]])
 def test_tensor_parallel_split_still_declines(extra_args):
-    """-sm row is tensor parallelism, which the row split model does not describe."""
     assert _plan(_Stub(), extra_args = extra_args) is None
     assert _plan(_Stub()) is not None, "not vacuous: the same load plans without it"
 
@@ -495,8 +467,7 @@ def test_tensor_parallel_split_still_declines(extra_args):
     [["--split-mode", "none"], ["-sm", "none"], ["-sm=none"]],
 )
 def test_split_mode_none_plans_against_one_card(extra_args):
-    """-sm none is a device list of ONE and not a reason to decline: llama.cpp keeps only
-    devices[main_gpu] (llama.cpp:288-299), so plan one card, not a two-card pool."""
+    """With -sm none llama.cpp keeps only devices[main_gpu] (llama.cpp:288-299)."""
     two_cards = [(0, 14 * 1024), (1, 14 * 1024)]
     got = _plan(_Stub(), gpus = two_cards, extra_args = extra_args)
     assert got is not None
@@ -515,14 +486,13 @@ def test_split_mode_none_plans_against_one_card(extra_args):
     ],
 )
 def test_tensor_parallel_split_mode_tensor_declines(extra_args, env):
-    """-sm tensor declines: llama.cpp makes one meta device, so a per-device budget describes nothing."""
+    """-sm tensor makes one meta device in llama.cpp, so a per-device budget means nothing."""
     two_cards = [(0, 14 * 1024), (1, 14 * 1024)]
     assert _plan(_Stub(), gpus = two_cards, extra_args = extra_args, env = env) is None
     assert _plan(_Stub(), gpus = two_cards) is not None, "not vacuous"
 
 
 def test_split_mode_none_with_an_explicit_main_gpu_still_declines():
-    """-sm none is budgeted only at the default main GPU 0; an explicit --main-gpu declines the plan."""
     two_cards = [(0, 14 * 1024), (1, 14 * 1024)]
     assert _plan(_Stub(), gpus = two_cards, extra_args = ["-sm", "none", "-mg", "1"]) is None
     assert (
@@ -549,7 +519,6 @@ def test_split_mode_none_with_an_explicit_main_gpu_still_declines():
     ],
 )
 def test_tensor_split_becomes_the_row_weights(extra_args, env):
-    """-ts replaces the free-memory split, so its shares are the row weights for the per-device check."""
     two_cards = [(0, 14 * 1024), (1, 14 * 1024)]
     assert _plan(_Stub(), gpus = two_cards, extra_args = extra_args, env = env) is not None
 
@@ -563,9 +532,7 @@ def test_tensor_split_becomes_the_row_weights(extra_args, env):
     ],
 )
 def test_a_slash_delimited_tensor_split_is_the_same_override(extra_args, env):
-    """llama.cpp splits -ts on ``[,/]+`` (common/arg.cpp:2791-2804), so ``3/1`` IS
-    ``3,1`` to the child. Failing to parse it returned None, which the caller
-    cannot tell from "no override": it planned 1:1 while the child ran 3:1."""
+    """llama.cpp splits -ts on [,/]+ (common/arg.cpp:2791-2804)."""
     assert _extra_args_tensor_split(extra_args, env or {}) == [3.0, 1.0]
 
     two_cards = [(0, 14 * 1024), (1, 14 * 1024)]
@@ -576,7 +543,6 @@ def test_a_slash_delimited_tensor_split_is_the_same_override(extra_args, env):
 
 
 def test_a_malformed_or_short_tensor_split_declines():
-    """A malformed or short -ts must decline rather than fall through; semicolons are no delimiter."""
     two_cards = [(0, 14 * 1024), (1, 14 * 1024)]
     assert _plan(_Stub(), gpus = two_cards, extra_args = ["-ts", "3"]) is None
     assert _plan(_Stub(), gpus = two_cards, extra_args = ["-ts", "abc"]) is None
@@ -587,7 +553,6 @@ def test_a_malformed_or_short_tensor_split_declines():
 
 
 def test_the_planner_gets_the_budget_the_fit_tested_not_raw_free():
-    """The planner gets the budget the fit tested, not raw free VRAM: the user's budget fraction applies."""
     stub = _Stub()
     on_free = _plan(stub, free_mib = 14 * 1024)
     on_budget = _plan(stub, free_mib = 14 * 1024, usable_mib = 13 * 1024)
@@ -598,7 +563,6 @@ def test_the_planner_gets_the_budget_the_fit_tested_not_raw_free():
 
 
 def test_the_projector_and_mtp_reserve_reach_the_planner():
-    """Projector and MTP reserve are invisible to the GGUF layout, so they must be passed in explicitly."""
     stub = _Stub()
     without = _plan(stub, free_mib = 14 * 1024)
     with_extra = _plan(stub, free_mib = 14 * 1024, extra_gpu = 2 * GIB)
@@ -609,7 +573,6 @@ def test_the_projector_and_mtp_reserve_reach_the_planner():
 
 
 def test_the_layout_cache_notices_a_gguf_replaced_in_place(tmp_path, monkeypatch):
-    """The layout cache must notice a GGUF replaced in place, or a larger file understates the deficit."""
     from core.inference import offload_layout
 
     class _CacheStub:
@@ -640,21 +603,19 @@ def test_the_layout_cache_notices_a_gguf_replaced_in_place(tmp_path, monkeypatch
 
 @pytest.mark.parametrize("extra_args", [["-nkvo"], ["--no-kv-offload"]])
 def test_a_forced_cpu_kv_cache_is_priced_not_declined(extra_args):
-    """-nkvo is priced rather than declined: the whole cache goes to host RAM whatever -ngl says."""
+    """-nkvo puts the whole cache in host RAM whatever -ngl says."""
     baseline = _plan(_Stub(), free_mib = 14 * 1024)
     forced = _plan(_Stub(), free_mib = 14 * 1024, extra_args = extra_args)
     assert forced is not None, "a host-resident cache is not a reason to abstain"
 
     assert len(forced.spilled_blocks) < len(baseline.spilled_blocks)
 
-    # host_bytes must carry the cache too, or the mmap decision underestimates the footprint.
     assert forced.host_bytes >= 512 * MIB + 2 * GIB
 
 
 @pytest.mark.parametrize("env", [{"LLAMA_ARG_KV_OFFLOAD": "0"}, {"LLAMA_ARG_KV_OFFLOAD": "false"}])
 def test_an_inherited_kv_offload_env_is_priced_too(env):
-    """Same resolution as argv: LLAMA_ARG_ is rewritten to LLAMA_ARG_NO_ and
-    presence alone forces the value (common/arg.cpp:127-141)."""
+    """For LLAMA_ARG_NO_ variables presence alone forces the value (common/arg.cpp:127-141)."""
     forced = _plan(_Stub(), free_mib = 14 * 1024, env = env)
     baseline = _plan(_Stub(), free_mib = 14 * 1024)
     assert forced is not None
@@ -663,15 +624,13 @@ def test_an_inherited_kv_offload_env_is_priced_too(env):
 
 
 def test_the_positive_kv_offload_form_still_plans():
-    """-kvo / --kv-offload is the enabling half of the paired -nkvo argument
-    (common/arg.cpp:2402-2409); argv is last-wins, so a re-enable is not a decline."""
+    """argv is last-wins, so -kvo after -nkvo re-enables offload (common/arg.cpp:2402-2409)."""
     assert _plan(_Stub(), extra_args = ["-kvo"]) is not None
     assert _plan(_Stub(), extra_args = ["-nkvo", "--kv-offload"]) is not None
     assert _plan(_Stub(), env = {"LLAMA_ARG_KV_OFFLOAD": "1"}) is not None
 
 
 def test_an_engaged_draft_charges_the_excluded_mtp_blocks():
-    """An engaged draft makes trailing MTP blocks resident; omitting them understates the deficit."""
     stub = _Stub()
     stub._excluded_bytes = 3 * GIB
 
@@ -684,7 +643,6 @@ def test_an_engaged_draft_charges_the_excluded_mtp_blocks():
 
 
 def test_an_ordinary_model_is_unaffected_by_the_draft_flag():
-    """No excluded blocks, nothing to charge: the draft flag must not move a non-MTP plan."""
     stub = _Stub()
     assert stub._excluded_bytes == 0
     idle = _plan(stub, free_mib = 14 * 1024, mtp = False)
@@ -693,7 +651,7 @@ def test_an_ordinary_model_is_unaffected_by_the_draft_flag():
 
 
 def test_a_shared_device_the_child_keeps_declines_the_plan():
-    """A shared iGPU that the child keeps declines the plan; the budget cannot stop llama.cpp using it."""
+    """The budget cannot stop llama.cpp using a shared iGPU it keeps."""
     stub = _Stub()
     gpus = [(0, 12 * 1024), (1, 12 * 1024)]
     assert _plan(stub, gpus = gpus, shared = {1}) is None
@@ -704,7 +662,6 @@ def test_a_shared_device_the_child_keeps_declines_the_plan():
 
 
 def test_the_compute_buffer_reaches_the_planner():
-    """The compute buffer and _cc_bytes must reach the planner, or long contexts under-reserve."""
     stub = _Stub()
     base = _plan(stub, free_mib = 14 * 1024)
     assert base is not None and base.spills_anything
@@ -719,7 +676,7 @@ def test_the_compute_buffer_reaches_the_planner():
 
 
 def test_the_seam_hands_the_planner_raw_free_vram_for_the_split():
-    """Pass raw free VRAM for the row split: llama.cpp sizes its ranges from raw free, not the budget."""
+    """llama.cpp sizes row ranges from raw free VRAM, not the budget."""
     seen = {}
     stub = _Stub()
     import core.inference.offload_planner as mod
@@ -737,13 +694,12 @@ def test_the_seam_hands_the_planner_raw_free_vram_for_the_split():
     finally:
         mod.plan_placement = real
 
-    # The split weights must be raw free on both devices, ignoring usable_mib overrides.
     assert seen["split_weights_per_device"] == [8 * 1024 * MIB, 16 * 1024 * MIB]
     assert seen["vram"] == [6 * 1024 * MIB, 16 * 1024 * MIB]
 
 
 def test_a_pinned_draft_device_declines_the_plan():
-    """A drafter pinned to a card declines the plan: its reserve would be booked on device 0."""
+    """A pinned drafter's reserve would be booked on device 0."""
     stub = _Stub()
     assert _plan(stub, extra_args = ["--spec-draft-device", "CUDA1"]) is None
     assert _plan(stub, extra_args = ["--device-draft", "CUDA0,CUDA1"]) is None
@@ -753,7 +709,6 @@ def test_a_pinned_draft_device_declines_the_plan():
 
 
 def test_a_pass_through_parallel_that_grows_the_cache_declines_the_plan():
-    """A pass-through --parallel that grows the cache past Unsloth's count declines the plan."""
     stub = _Stub()
     assert _plan(stub, n_parallel = 1, extra_args = ["--parallel", "8"]) is None
     assert _plan(stub, n_parallel = 1, extra_args = ["-np", "4"]) is None
@@ -774,7 +729,7 @@ def test_a_pass_through_parallel_that_grows_the_cache_declines_the_plan():
     ],
 )
 def test_an_rpc_device_declines_the_plan(extra_args, env):
-    """An --rpc device is remote and first in llama.cpp's device list, so local VRAM cannot price it."""
+    """An --rpc device is remote and first in llama.cpp's device list."""
     assert _plan(_Stub(), extra_args = extra_args, env = env) is None
     assert _plan(_Stub()) is not None, "not vacuous: the same load plans without it"
 
@@ -789,16 +744,15 @@ def test_an_rpc_device_declines_the_plan(extra_args, env):
     ],
 )
 def test_an_explicit_fit_target_declines_the_plan(extra_args, env):
-    """An explicit --fit-target reserves VRAM for others; emitting --fit off would silently drop that."""
+    """Emitting --fit off would silently drop the user's --fit-target reserve."""
     assert _plan(_Stub(), extra_args = extra_args, env = env) is None
     assert _plan(_Stub()) is not None, "not vacuous"
 
 
 def test_a_pass_through_adapter_is_charged_as_resident_vram(sparse_adapter, monkeypatch):
-    """LoRA and control-vector sidecars are GPU-resident and in no other term; price them as VRAM."""
     adapter = sparse_adapter
 
-    # Sized so the adapter is what tips the load over: the term must be load-bearing.
+    # Sized so the adapter is what tips the load over.
     stub = _Stub()
     free = 17 * 1024
     bare = _plan(stub, free_mib = free)
@@ -810,14 +764,13 @@ def test_a_pass_through_adapter_is_charged_as_resident_vram(sparse_adapter, monk
     ctrl = _plan(stub, free_mib = free, extra_args = ["--control-vector", str(adapter)])
     assert ctrl.spilled_blocks == with_lora.spilled_blocks
 
-    # Relative path: an absolute Windows path has a drive colon that llama.cpp's split rejects.
+    # Relative path: llama.cpp's split rejects the drive colon of a Windows absolute path.
     monkeypatch.chdir(adapter.parent)
     scaled = _plan(stub, free_mib = free, extra_args = ["--lora-scaled", "adapter.gguf:0.5"])
     assert scaled.spilled_blocks == with_lora.spilled_blocks
 
 
 def test_a_drive_lettered_scaled_adapter_is_skipped_rather_than_priced():
-    """A drive-lettered scaled adapter is skipped: the child cannot parse it, leaving nothing to price."""
     drive_lettered = "C:\\dir\\adapter.gguf:0.5"
 
     stub = _Stub()
@@ -828,13 +781,11 @@ def test_a_drive_lettered_scaled_adapter_is_skipped_rather_than_priced():
 
 
 def test_an_unreadable_adapter_abstains():
-    """Adapter os.stat fails: abstain rather than plan a footprint short by an unknown amount."""
     assert _plan(_Stub(), extra_args = ["--lora", "/no/such/adapter.gguf"]) is None
     assert _plan(_Stub()) is not None, "not vacuous"
 
 
 def test_an_inherited_projector_is_charged_rather_than_ignored():
-    """LLAMA_ARG_MMPROJ applies before argv, so an inherited projector is GPU-resident; charge it."""
     stub = _Stub()
     free = 17 * 1024
     bare = _plan(stub, free_mib = free)
@@ -845,21 +796,17 @@ def test_an_inherited_projector_is_charged_rather_than_ignored():
 
 
 def test_an_unsized_inherited_projector_abstains():
-    """An LLAMA_ARG_MMPROJ_URL projector has unknown size until fetched: abstain, do not plan short."""
     assert _plan(_Stub(), free_mib = 14 * 1024, env_mmproj_unsized = True) is None
     assert _plan(_Stub(), free_mib = 14 * 1024) is not None, "not vacuous"
 
 
 def test_the_seam_hands_the_planner_the_inherited_projector():
-    """Planner can only charge snapshotted launch values; load-mode fit already computes them."""
     compact = "".join(inspect.getsource(LlamaCppBackend.load_model).split())
     assert '_spill_inputs["env_mmproj_unsized"]=_fit_env_mmproj_unsized' in compact
     assert '_spill_inputs["env_mmproj_bytes"]=' in compact
 
 
 class _FlatAttentionStub(_Stub):
-    """Every layer caches, no window, no trailing blocks: the layout _per_device_shortfall can check."""
-
     def _tensor_spill_layout(self, model_path):
         n = 8
         return ModelLayout(
@@ -879,11 +826,11 @@ class _FlatAttentionStub(_Stub):
 
 
 def test_a_multi_gpu_adapter_declines_rather_than_booking_it_all_on_device_0(sparse_adapter):
-    """Multi-GPU adapters decline: LoRA follows its base layer's card, but extra bytes book to device 0."""
+    """LoRA follows its base layer's card, but extra bytes are booked to device 0."""
     adapter = sparse_adapter
 
     stub = _FlatAttentionStub()
-    # Only an all-blocks spill reaches the per-device check; the adapter rows belong to device 1.
+    # Only an all-blocks spill reaches the per-device check.
     two_cards = dict(model_size = 21 * GIB, kv = 2 * GIB, gpus = [(0, 10 * 1024), (1, 3 * 1024)])
     for flag in ("--lora", "--control-vector"):
         assert _plan(stub, extra_args = [flag, str(adapter)], **two_cards) is None
@@ -895,7 +842,6 @@ def test_a_multi_gpu_adapter_declines_rather_than_booking_it_all_on_device_0(spa
 
 
 def test_apple_silicon_declines_the_plan(monkeypatch):
-    """Apple silicon declines: a spill inside unified memory frees nothing."""
     import utils.hardware
 
     monkeypatch.setattr(utils.hardware, "is_apple_silicon", lambda: True)
@@ -906,7 +852,7 @@ def test_apple_silicon_declines_the_plan(monkeypatch):
 
 
 def test_an_integrated_cuda_device_declines_the_plan():
-    """An integrated CUDA SoC is unified memory no other guard sees, so its VRAM and RAM count twice."""
+    """An integrated CUDA SoC is unified memory that other guards miss."""
     discrete = _Stub()
     soc = _Stub()
     soc._integrated_cuda = True
@@ -916,14 +862,12 @@ def test_an_integrated_cuda_device_declines_the_plan():
 
 
 def test_a_multi_gpu_separate_drafter_declines_rather_than_booking_it_on_device_0():
-    """A multi-GPU separate drafter declines: it spreads across cards, but its reserve books on device 0."""
     stub = _FlatAttentionStub()
-    # Only all-blocks spill reaches the per-device check; extra_gpu carries the drafter reserve.
+    # Only an all-blocks spill reaches the per-device check.
     two_cards = dict(
         model_size = 21 * GIB,
         kv = 2 * GIB,
         extra_gpu = 3 * GIB,
-        # 9 GiB: split reserve is now charged only for the second card.
         gpus = [(0, 9 * 1024), (1, 3 * 1024)],
     )
     assert _plan(stub, separate_draft = True, **two_cards) is None
@@ -936,7 +880,6 @@ def test_a_multi_gpu_separate_drafter_declines_rather_than_booking_it_on_device_
 
 
 def test_the_flat_mtp_reserve_reaches_the_spill_budget():
-    """An unsized draft KV means the budget must drop _MTP_VRAM_RESERVE_FRAC, or the plan spends it."""
     compact = "".join(inspect.getsource(LlamaCppBackend.load_model).split())
     assert '"gpu_usable_mib":{_idx:max(0.0,_gpu_usable((_idx,_free),_pin_fraction))' in compact
 
@@ -948,7 +891,7 @@ def test_the_flat_mtp_reserve_reaches_the_spill_budget():
 
 
 def test_the_seam_computes_a_per_layer_kv_vector():
-    """Only RATIOS cross to the planner: full attention holds the context, a window layer its window."""
+    """Only ratios cross to the planner."""
     b = LlamaCppBackend.__new__(LlamaCppBackend)
     b._n_layers = 6
     b._n_kv_heads = 8
@@ -968,7 +911,7 @@ def test_the_seam_computes_a_per_layer_kv_vector():
     weights = b._kv_layer_weights(131072)
     assert len(weights) == 6
     assert weights[0] == max(weights), "the full-attention layer is the big one"
-    # Compact SWA allowance = window + one micro-batch, padded to 256 cells.
+    # Compact SWA cells = window + one micro-batch, padded to 256.
     assert weights[0] // weights[1] == 131072 // (1024 + 512)
 
     b._sliding_window_pattern = None
@@ -998,7 +941,7 @@ def _swa_backend(n_layers = 6, shared = None):
 
 
 def test_shared_kv_layers_carry_no_weight():
-    """Gemma shared-KV trailing layers allocate no cache, so they carry no weight; else cards under-book."""
+    """Gemma shared-KV trailing layers allocate no cache."""
     plain = _swa_backend(shared = None)
     gemma = _swa_backend(shared = 2)
 
@@ -1011,7 +954,6 @@ def test_shared_kv_layers_carry_no_weight():
 
 
 def test_swa_weights_follow_the_effective_cache_geometry():
-    """Cache weights follow launch geometry: --swa-full makes each SWA layer hold full context."""
     b = _swa_backend()
 
     full = b._kv_layer_weights(131072, swa_full = True)
@@ -1026,7 +968,6 @@ def test_swa_weights_follow_the_effective_cache_geometry():
 
 
 def test_the_seam_passes_the_launch_geometry_to_the_kv_vector():
-    """Knobs must travel from the launch path, or the fixes only hold in a unit test."""
     src = inspect.getsource(LlamaCppBackend.load_model)
     call = src[src.index('"kv_layer_weights"') :][:400]
     compact = "".join(call.split())
@@ -1037,7 +978,7 @@ def test_the_seam_passes_the_launch_geometry_to_the_kv_vector():
 
 
 def test_an_inherited_split_mode_none_declines():
-    """An inherited non-layer LLAMA_ARG_SPLIT_MODE is scrubbed at launch, so the plan must decline."""
+    """An inherited non-layer LLAMA_ARG_SPLIT_MODE is scrubbed at launch, so decline."""
     two_cards = [(0, 14 * 1024), (1, 14 * 1024)]
     assert _plan(_Stub(), gpus = two_cards, env = {"LLAMA_ARG_SPLIT_MODE": "none"}) is None
     assert _plan(_Stub(), gpus = two_cards, extra_args = ["-sm", "none"]) is not None
@@ -1055,7 +996,6 @@ def test_an_inherited_split_mode_none_declines():
 
 
 def test_a_reconciliation_still_strips_a_non_layer_split_mode_env():
-    """Anchors the decline: if load_model stops scrubbing an inherited split mode, this must fail."""
     assert "self._reconcile_split_mode_env(env" in inspect.getsource(LlamaCppBackend.load_model)
     compact = "".join(inspect.getsource(LlamaCppBackend._reconcile_split_mode_env).split())
     assert 'if_inherited_smand_inherited_sm!="layer":' in compact
@@ -1064,7 +1004,6 @@ def test_a_reconciliation_still_strips_a_non_layer_split_mode_env():
 
 
 def test_an_inherited_tensor_split_scrubbed_with_its_mode_is_not_planned_against():
-    """An inherited LLAMA_ARG_TENSOR_SPLIT is scrubbed with its mode; never plan against its shares."""
     import core.inference.offload_planner as mod
 
     two_cards = [(0, 8 * 1024), (1, 16 * 1024)]
@@ -1095,7 +1034,7 @@ def test_an_inherited_tensor_split_scrubbed_with_its_mode_is_not_planned_against
 
 @pytest.mark.parametrize("value", ["nan,1", "inf,1", "1,nan", "-nan,1", "infinity,1"])
 def test_a_non_finite_tensor_split_declines_instead_of_raising(value):
-    """A non-finite -ts value (nan, inf) must decline: it passes the guards, then raises and aborts."""
+    """A non-finite -ts value passes the guards, then raises and aborts."""
     assert _extra_args_tensor_split(["-ts", value], {}) is None
     two_cards = [(0, 14 * 1024), (1, 14 * 1024)]
     assert _plan(_Stub(), gpus = two_cards, extra_args = ["-ts", value]) is None
@@ -1113,7 +1052,6 @@ def test_a_cumulative_float32_tensor_split_overflow_declines_instead_of_raising(
 
 
 def test_the_vector_refuses_a_cache_the_estimator_prices_on_another_path():
-    """A window vector must refuse MLA and hybrid caches, priced on another path."""
     b = _swa_backend()
     assert b._kv_layer_weights(131072), "the plain SWA model still answers"
 
@@ -1162,9 +1100,8 @@ def test_a_recurrent_hybrid_stays_on_the_abstain_path():
 
 
 def test_flash_disabled_v_padding_reaches_the_layer_weights():
-    """With flash attention off, V pads to the model's max width, so layer weights must pad too."""
+    """With flash attention off, llama.cpp pads V to the model's max width."""
     b = _swa_backend()
-    # SWA layers wider than global, so the max width is SWA and the padding moves.
     b._kv_key_length_swa = 256
     b._kv_value_length_swa = 256
 
@@ -1181,7 +1118,7 @@ def test_flash_disabled_v_padding_reaches_the_layer_weights():
     swa = (8 * 256 * 2 + pad * 2) * swa_cells
     assert off[0] == glob and off[1] == swa
 
-    # A quantised K floors bpe_v at f16, moving the ratio too.
+    # A quantised K floors bpe_v at f16.
     from core.inference.llama_cpp import _kv_bytes_per_elem
 
     bpe_k = _kv_bytes_per_elem("q8_0")
@@ -1191,7 +1128,6 @@ def test_flash_disabled_v_padding_reaches_the_layer_weights():
 
 
 def test_the_seam_passes_the_flash_state_and_cache_type_to_the_kv_vector():
-    """The call site is checked by AST: the flash state and cache type must reach the KV vector."""
     import ast
     import textwrap
 
@@ -1214,7 +1150,6 @@ def test_the_seam_passes_the_flash_state_and_cache_type_to_the_kv_vector():
 
 
 def test_a_single_card_pays_no_split_reserve():
-    """The pipeline reserve is a layer-split cost: a single card pays none of it."""
     from core.inference.offload_planner import ContextPolicy, PlanOptions, plan_placement
 
     layout = _Stub()._tensor_spill_layout("/models/stub.gguf")
@@ -1233,7 +1168,7 @@ def test_a_single_card_pays_no_split_reserve():
         f"was spilled anyway: {one.reason}"
     )
 
-    # Charged once per device after the first; asserted on budgets since plans hide it.
+    # The split reserve is charged per device after the first; plans hide it.
     from core.inference.offload_planner import _usable_vram
 
     card = 8 * GIB
@@ -1243,7 +1178,6 @@ def test_a_single_card_pays_no_split_reserve():
 
 
 def test_the_cost_model_is_told_physical_cores_not_hyperthreads(monkeypatch):
-    """Tell the cost model physical cores: an unset --threads makes llama.cpp size its pool by them."""
     monkeypatch.setattr(llama_mod, "_linux_math_core_count", lambda: None)
     assert llama_mod._spilled_decode_threads() >= 1
 
@@ -1398,7 +1332,6 @@ def _restricted_x86_host(
     allowed,
     quota = None,
 ):
-    """A 16-logical / 8-core x86 host whose process may use only ``allowed`` CPUs (taskset, cpuset, cgroup)."""
     import core.inference.cpu_quota as cpu_quota
 
     monkeypatch.setattr(llama_mod, "_linux_math_core_count", lambda: 8)
@@ -1417,7 +1350,6 @@ def _restricted_x86_host(
     "allowed, quota, threads", [(4, None, 4), (16, 3, 3), (6, 5, 5), (12, None, 8)]
 )
 def test_a_restricted_cpu_set_plans_with_the_allowed_threads(monkeypatch, allowed, quota, threads):
-    """Docker / Kubernetes / Slurm / taskset: the plan prices the CPUs the process may use, and the launch passes them."""
     _restricted_x86_host(monkeypatch, allowed, quota)
     import core.inference.offload_planner as planner_mod
 
@@ -1432,12 +1364,10 @@ def test_a_restricted_cpu_set_plans_with_the_allowed_threads(monkeypatch, allowe
     assert plan is not None and plan.spills_anything
     assert priced == [threads]
     assert llama_mod._restricted_cpu_default_threads() == threads
-    # An explicit CPU mask is the user's placement: the launch adds no --threads.
+    # An explicit CPU mask is the user's placement, so no --threads is added.
     assert llama_mod._restricted_cpu_default_threads(["-C", "0-3"]) is None
     assert llama_mod._restricted_cpu_default_threads(["--cpu-range=0-3"]) is None
-    # The launch default reaches the planner as n_threads and still prices.
     assert _plan(_Stub(), free_mib = 14 * 1024, n_threads = threads) is not None
-    # More threads than the process may run on is oversubscription, which stays unpriced.
     assert _plan(_Stub(), free_mib = 14 * 1024, extra_args = ["--threads", str(threads + 1)]) is None
 
 
@@ -1459,7 +1389,7 @@ def test_oversubscribed_decode_threads_decline_spill_planning(monkeypatch):
     monkeypatch.setattr(
         llama_mod.os, "sched_getaffinity", lambda _pid: set(range(16)), raising = False
     )
-    # Pin psutil to the 16/8 host so the affinity reads unrestricted on wide CI boxes.
+    # Pin psutil to 16/8 so affinity reads unrestricted on wide CI boxes.
     monkeypatch.setitem(sys.modules, "psutil", _SmtHost)
     assert _plan(_Stub(), free_mib = 14 * 1024, extra_args = ["--threads", "16"]) is None
     plan = _plan(
@@ -1793,9 +1723,6 @@ def test_invalid_linux_topology_falls_back_to_psutil(monkeypatch):
 
 
 def test_a_larger_micro_batch_compute_buffer_spills_more_experts():
-    """The expert-spill raise (ubatch 512 -> 2048) adds ~0.5-0.9 GiB of compute
-    buffer. Priced into compute_buffer_flat, it comes out of the experts kept on the
-    GPU instead of becoming a graph_reserve OOM."""
     stub = _Stub(moe = 40)
     at_512 = _plan(
         stub, model_size = 30 * GIB, kv = 2 * GIB, free_mib = 12 * 1024, compute_flat = 300 * MIB

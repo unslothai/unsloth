@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Use the ruff-unsloth .pre-commit-config.yaml pins or refuse; its output changes between releases."""
+"""ruff-unsloth output changes between releases, so use the pinned version or refuse."""
 
 from __future__ import annotations
 
@@ -62,11 +62,9 @@ class TestReadingThePin:
         assert pinned_ruff_version(text) == expected
 
     def test_the_requirement_lines_come_back_installable(self):
-        # The quotes are YAML's, not part of the requirement pip is handed.
         assert pinned_requirements(f"  - {_LINUX}\n") == [_LINUX.strip('"')]
 
     def test_stock_ruff_is_not_the_pin(self):
-        # The lint hook's ruff is a different tool; only ruff-unsloth formats.
         assert pinned_ruff_version("  - ruff==0.6.9\n") is None
 
     def test_no_pin_is_not_a_mismatch(self):
@@ -86,12 +84,12 @@ class TestTheMismatchRule:
         assert version_mismatch("0.6.9", "0.6.9") is False
 
     def test_an_unreadable_version_string_is_not(self):
-        # An unparsable version is not a mismatch; a ruff that does not run is refused earlier.
+        # A ruff that does not run is refused earlier.
         assert version_mismatch("0.6.9", None) is False
 
 
 class TestRuffHasToBeRunnableFirst:
-    """A missing or broken ruff must refuse before the pre-pass strips magic commas from any file."""
+    """Must refuse before the pre-pass strips magic commas from any file."""
 
     def test_a_binary_that_is_not_there_is_reported_not_raised(self, tmp_path):
         reason = run_ruff_format.ruff_unavailable_reason(str(tmp_path / "no-such-python"))
@@ -160,7 +158,6 @@ class TestRuffHasToBeRunnableFirst:
 class TestRefusing:
     @staticmethod
     def _fake_ruff(tmp_path: Path, version: str) -> str:
-        """A python whose `-m ruff_unsloth --version` answers `version` and formats nothing."""
         pkg = tmp_path / "ruff_unsloth"
         pkg.mkdir()
         (pkg / "__init__.py").write_text("")
@@ -184,7 +181,6 @@ class TestRefusing:
         assert "ruff 9.9.9" in out.stdout
 
     def test_it_refuses_before_touching_a_file(self, tmp_path, monkeypatch):
-        # The refusal must come before any rewriting.
         target = tmp_path / "sample.py"
         original = "x = f(a = 1)\n"
         target.write_text(original, encoding = "utf-8")
@@ -198,25 +194,20 @@ class TestRefusing:
         reason = "this one really runs the formatter, and ruff-unsloth is not installed here",
     )
     def test_the_override_lets_it_through(self, tmp_path, monkeypatch):
-        # Skipped without ruff: main() forwards the formatter's exit code, unrelated to the gate.
+        # Skipped without ruff: main() forwards the formatter's exit code.
         target = tmp_path / "sample.py"
         target.write_text("x = f(a=1)\n", encoding = "utf-8")
         monkeypatch.setattr("run_ruff_format.installed_ruff_version", lambda *a, **k: "9.9.9")
         monkeypatch.setenv(ANY_VERSION_ENV, "1")
         assert main([str(target)]) == 0
-        # ruff-unsloth is what puts the spaces in, so this proves it ran.
         assert target.read_text(encoding = "utf-8") == "x = f(a = 1)\n"
 
     def test_no_files_is_rejected_before_the_version_is_consulted(self, monkeypatch):
-        # pre-commit skips this hook when no python files match, so it is never run empty.
         monkeypatch.setattr("run_ruff_format.installed_ruff_version", lambda *a, **k: "9.9.9")
         assert main([]) == 2
 
 
 class TestArgumentsAreTakenSeriously:
-    """Every argument must be a file to rewrite; an unknown flag or missing path is an error, not
-    dropped."""
-
     def test_an_unknown_flag_is_refused_and_nothing_is_written(self, tmp_path, monkeypatch):
         target = tmp_path / "sample.py"
         original = "x = f(a=1)\n"
@@ -233,7 +224,7 @@ class TestArgumentsAreTakenSeriously:
         assert "always rewrites" in error
 
     def test_it_does_not_offer_ruff_as_a_read_only_equivalent(self):
-        # `ruff format --check` covers only the middle pass, so it is not a valid substitute.
+        # `ruff format --check` covers only the middle pass, so it is no substitute.
         _, error = parse_files(["--check", "any.py"])
         assert error is not None
         lowered = error.lower()
@@ -266,8 +257,6 @@ class TestArgumentsAreTakenSeriously:
 
 
 class TestTheScriptStaysRunnable:
-    """Keeps the shebang and executable bit, since people still run the script directly."""
-
     @pytest.mark.skipif(sys.platform.startswith("win"), reason = "no POSIX mode bits")
     def test_the_formatter_is_executable(self):
         script = _ROOT / "scripts" / "run_ruff_format.py"

@@ -11,9 +11,13 @@ torch = pytest.importorskip("torch")
 
 
 def _fake_platform(monkeypatch, windows_rocm):
-    # Patch the one ROCm probe, not sys.platform: psutil and others read it at import.
+    # Not sys.platform: psutil etc. read it at import.
     import core._torchao_stub as stub
+
     monkeypatch.setattr(stub, "_is_windows_rocm", lambda: windows_rocm)
+    import core._rocm_wide_head_sdpa as guard
+
+    monkeypatch.setattr(guard, "_linux_may_have_gfx11", lambda: False)
 
 
 @pytest.mark.parametrize("windows_rocm", [True, False])
@@ -64,7 +68,6 @@ def rocm_h3i(monkeypatch):
     monkeypatch.setenv(h3i.HOST_BUDGET_ENV, "512")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda dev = None: (11, 5))
-    # Restored at teardown, dropping the stub's finder.
     monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
     torchao_quantize_importable.cache_clear()
     yield h3i

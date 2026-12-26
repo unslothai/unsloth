@@ -5,11 +5,16 @@
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import os
 import secrets
+import sys
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from .base import BackendError
 
@@ -19,6 +24,7 @@ _REMOTE = "org.freedesktop.portal.RemoteDesktop"
 _CAST = "org.freedesktop.portal.ScreenCast"
 _REQUEST = "org.freedesktop.portal.Request"
 _SESSION = "org.freedesktop.portal.Session"
+_MUTTER = "org.gnome.Mutter.RemoteDesktop"
 
 KEYBOARD, POINTER = 1, 2
 MONITOR = 1
@@ -26,11 +32,21 @@ CURSOR_HIDDEN, CURSOR_EMBEDDED, CURSOR_METADATA = 1, 2, 4
 PERSIST_UNTIL_REVOKED = 2
 _CALL_TIMEOUT_S = 10.0
 _PROBE_TIMEOUT_S = 5.0
+_CANCEL_POLL_S = 0.25
+_PR_GET_DUMPABLE, _PR_SET_DUMPABLE = 3, 4
+_dumpable_lock = threading.Lock()
 
 _NO_PORTAL = (
     "This is a Wayland session, and computer use there needs the desktop's remote desktop "
     "portal, but {what}. Install xdg-desktop-portal with your desktop's backend "
     "(xdg-desktop-portal-kde or xdg-desktop-portal-gnome), or sign in with an X11 (Xorg) session."
+)
+_NO_REMOTE = (
+    "This is a Wayland session, and computer use there needs the desktop portal's RemoteDesktop "
+    "interface (org.freedesktop.portal.RemoteDesktop) to control the mouse and keyboard. The "
+    "desktop portal is running, but the portal backend for {desktop} does not provide that "
+    "interface. KDE Plasma (xdg-desktop-portal-kde) and GNOME (xdg-desktop-portal-gnome) provide "
+    "it; an X11 (Xorg) session works too."
 )
 
 
@@ -82,11 +98,14 @@ def probe() -> tuple[Optional[str], int]:
         return _NO_PORTAL.format(what = "the desktop session bus could not be reached"), 0
     try:
         try:
-            version = int(_property(conn, _REMOTE, "version"))
-            devices = int(_property(conn, _REMOTE, "AvailableDeviceTypes"))
             sources = int(_property(conn, _CAST, "AvailableSourceTypes"))
         except Exception:  # noqa: BLE001 - not activatable, no such interface, timeout
             return _NO_PORTAL.format(what = "no remote desktop portal answered"), 0
+        try:
+            version = int(_property(conn, _REMOTE, "version"))
+            devices = int(_property(conn, _REMOTE, "AvailableDeviceTypes"))
+        except Exception:  # noqa: BLE001
+            return _NO_REMOTE.format(desktop = _desktop_name()), 0
     finally:
         conn.close()
     if devices & (KEYBOARD | POINTER) != KEYBOARD | POINTER:
@@ -94,6 +113,31 @@ def probe() -> tuple[Optional[str], int]:
     if not sources & MONITOR:
         return _NO_PORTAL.format(what = "it can't share a screen"), version
     return None, version
+
+
+def _desktop_name() -> str:
+    name = os.environ.get("XDG_CURRENT_DESKTOP", "").split(":")[0].strip()
+    return name or "this desktop"
+
+
+@contextlib.contextmanager
+def _identifiable():
+    """Lift PR_SET_DUMPABLE (tools.py clears it) so the portal can read /proc/<pid>/root; it caches that per connection."""
+    with _dumpable_lock:
+        try:
+            prctl = ctypes.CDLL(None).prctl if sys.platform == "linux" else None
+        except (OSError, AttributeError):
+            prctl = None
+        lifted = (
+            prctl is not None
+            and prctl(_PR_GET_DUMPABLE, 0, 0, 0, 0) == 0
+            and prctl(_PR_SET_DUMPABLE, 1, 0, 0, 0) == 0
+        )
+        try:
+            yield
+        finally:
+            if lifted:
+                prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0)
 
 
 def _sender_path(unique_name: str) -> str:
@@ -108,14 +152,18 @@ class PortalSession:
         version: int,
         token_path: Optional[Path] = None,
         answer_timeout: float = 180.0,
+        cancelled: Callable[[], bool] = lambda: False,
     ) -> None:
         self._version = version
+        self._cancelled = cancelled
         self._token_path = token_path
         self._answer_timeout = answer_timeout
         self._conn: Any = None
+        self._identified = False
         self._closed_filter: Any = None
         self.handle = ""
         self.streams: list[Stream] = []
+        self.mutter = False
 
     @property
     def closed(self) -> bool:
@@ -145,7 +193,13 @@ class PortalSession:
         jeepney, _ = _jeepney()
         address = jeepney.DBusAddress(path, bus_name = _BUS_NAME, interface = interface)
         message = jeepney.new_method_call(address, method, signature, body)
-        return _check(self._conn.send_and_get_reply(message, timeout = _CALL_TIMEOUT_S))
+        if self._identified:
+            return _check(self._conn.send_and_get_reply(message, timeout = _CALL_TIMEOUT_S))
+        with _identifiable():
+            reply = self._conn.send_and_get_reply(message, timeout = _CALL_TIMEOUT_S)
+        result = _check(reply)
+        self._identified = True
+        return result
 
     def _bus_call(self, method: str, rule: Any) -> None:
         jeepney, _ = _jeepney()
@@ -167,14 +221,23 @@ class PortalSession:
         try:
             with self._conn.filter(rule) as queue:
                 self._call(interface, method, signature, body)
-                try:
-                    signal = self._conn.recv_until_filtered(queue, timeout = timeout)
-                except TimeoutError:
+                deadline = time.monotonic() + timeout
+                while True:
+                    wait = min(_CANCEL_POLL_S, max(0.0, deadline - time.monotonic()))
                     try:
-                        self._call(_REQUEST, "Close", "", (), path = path)
-                    except Exception:  # noqa: BLE001 - the request may be gone already
-                        pass
-                    raise
+                        signal = self._conn.recv_until_filtered(queue, timeout = wait)
+                        break
+                    except TimeoutError:
+                        stopped = self._cancelled()
+                        if not stopped and time.monotonic() < deadline:
+                            continue
+                        try:
+                            self._call(_REQUEST, "Close", "", (), path = path)
+                        except Exception:  # noqa: BLE001 - the request may be gone already
+                            pass
+                        if stopped:
+                            raise BackendError("it was stopped.") from None
+                        raise
         finally:
             try:
                 self._bus_call("RemoveMatch", rule)
@@ -212,6 +275,7 @@ class PortalSession:
     def start(self) -> list[Stream]:
         jeepney, open_dbus_connection = _jeepney()
         self._conn = open_dbus_connection(bus = "SESSION", enable_fds = True)
+        self._identified = False
         try:
             created = self._request(
                 _REMOTE,
@@ -273,6 +337,8 @@ class PortalSession:
             self.streams = self._streams(started.get("streams") or [])
             if not self.streams:
                 raise BackendError("no screen was shared in the screen sharing prompt.")
+            owned = jeepney.new_method_call(jeepney.message_bus, "NameHasOwner", "s", (_MUTTER,))
+            (self.mutter,) = _check(self._conn.send_and_get_reply(owned, timeout = _CALL_TIMEOUT_S))
             return self.streams
         except BaseException:
             self.close()
@@ -309,6 +375,11 @@ class PortalSession:
             "NotifyPointerMotionAbsolute",
             "oa{sv}udd",
             (self.handle, {}, stream.node, float(x - stream.x), float(y - stream.y)),
+        )
+
+    def motion(self, dx: float, dy: float) -> None:
+        self._call(
+            _REMOTE, "NotifyPointerMotion", "oa{sv}dd", (self.handle, {}, float(dx), float(dy))
         )
 
     def button(self, code: int, down: bool) -> None:

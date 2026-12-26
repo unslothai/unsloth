@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Tests for the optional FlashAttention installer."""
 
 from __future__ import annotations
@@ -299,8 +300,7 @@ class TestEnsureFlashAttn:
         assert kwargs["uv_needs_system"] is True
 
     def test_wheel_that_does_not_import_is_not_trusted(self):
-        """pip exits 0 on a wrong-arch or ABI wheel, so only a successful import shows flash-attn is
-        ready."""
+        """pip exits 0 on a wrong-arch or ABI wheel, so only an import shows flash-attn works."""
         step_messages: list[tuple[str, str]] = []
 
         with (
@@ -359,8 +359,6 @@ class TestEnsureFlashAttn:
         assert ("warning", "Continuing without flash-attn") in step_messages
 
     def test_uninstall_targets_the_interpreter_install_wheel_used(self):
-        """install_wheel passes --python as well as --system, and its pip fallback runs
-        sys.executable directly, so --system alone would uninstall from the wrong Python."""
         commands: list[list[str]] = []
 
         def fake_run(cmd, **kwargs):
@@ -784,6 +782,7 @@ class TestInstallPythonStackFlashAttnIntegration:
             mock.patch("pathlib.Path.is_file", return_value = True),
             mock.patch.dict(os.environ, {"SKIP_STUDIO_BASE": "1"}, clear = False),
             mock.patch.object(ips, "_ensure_expected_torch_flavor", side_effect = fix_flavor),
+            mock.patch.object(ips, "_torchcodec_blocker", return_value = None),
             mock.patch.object(
                 ips, "_probe_installed_torch_version", side_effect = lambda: torch_version[0]
             ),

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-type Listener = () => void;
+type Listener = (repoId?: string) => void;
 
 const listeners = new Set<Listener>();
 const repoVersions = new Map<string, number>();
@@ -11,10 +11,6 @@ let versionSequence = 0;
 
 function repoKey(repoId: string): string {
   return repoId.trim().toLowerCase();
-}
-
-function emit(): void {
-  for (const listener of [...listeners]) listener();
 }
 
 function nextVersion(): number {
@@ -35,7 +31,9 @@ export function bumpGgufVariantsCacheVersion(repoId?: string): void {
   } else {
     globalVersion = nextVersion();
   }
-  emit();
+  for (const listener of [...listeners]) {
+    listener(key || undefined);
+  }
 }
 
 export function getGgufVariantsCacheVersion(repoId?: string | null): string {

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A deleted torchao class must not end LoRA creation for models that never touch it."""
-
 import os
 import sys
 import types
@@ -24,7 +22,6 @@ _WANTED = (
 
 
 def _fix(warning = None):
-    """Load the fix without importing unsloth (which needs a GPU)."""
     import ast
     import functools
     import importlib
@@ -66,9 +63,7 @@ MISSING = ImportError(
 
 
 def _require_peft():
-    """importorskip only skips on a MISSING module, but peft mostly fails to import some other
-    way (0.17 against transformers 5 raises `cannot import name 'HybridCache'`), which says
-    nothing about this fix and must not be reported as a failure of it."""
+    """peft may fail to import without a missing module, which importorskip does not skip."""
     try:
         import peft  # noqa: F401
     except ImportError as exc:
@@ -77,8 +72,6 @@ def _require_peft():
 
 
 class _BlockTorchao:
-    """A meta path finder that makes torchao look absent rather than merely reduced."""
-
     def find_module(
         self,
         fullname,
@@ -99,7 +92,7 @@ class _BlockTorchao:
 
 @pytest.fixture
 def fake_torchao(monkeypatch):
-    """Stub torchao, since torchao 0.18 keeps AffineQuantizedTensor only as an empty stub."""
+    """torchao 0.18 keeps AffineQuantizedTensor only as an empty stub."""
 
     def build(affine = True, linear_activation = False):
         for name in [k for k in sys.modules if k == "torchao" or k.startswith("torchao.")]:
@@ -147,8 +140,6 @@ class _FakeBaseTunerLayer:
 
 
 class _FakeTorchaoLoraLinear:
-    """Stands in for peft's TorchaoLoraLinear so construction is observable."""
-
     def __init__(self, target, adapter_name, **kwargs):
         self.target = target
         self.adapter_name = adapter_name
@@ -157,7 +148,6 @@ class _FakeTorchaoLoraLinear:
 
 @pytest.fixture
 def peft_env(monkeypatch, fake_torchao):
-    """A fake peft: the module defining dispatch_torchao plus the one that imported it."""
     saved = {k: v for k, v in sys.modules.items() if k.startswith("peft")}
 
     def build(dispatcher, torchao_available = True):
@@ -262,7 +252,7 @@ def test_every_spelling_of_the_missing_class_is_handled(peft_env, fake_torchao, 
 
 
 def test_an_affine_quantized_weight_still_gets_the_torchao_lora_layer(peft_env, fake_torchao):
-    """The regression this guards: returning None would give a real torchao weight plain LoRA."""
+    """Returning None would give a real torchao weight plain LoRA."""
     classes = fake_torchao(affine = True, linear_activation = False)
     definer, _ = peft_env(_raiser(MISSING))
     FIX()
@@ -474,7 +464,6 @@ def test_metadata_survives(peft_env, fake_torchao):
 
 
 def test_repeated_application_never_stacks_wrappers(peft_env, fake_torchao):
-    """`import unsloth` can run more than once; five passes must leave one wrapper."""
     fake_torchao()
     definer, caller = peft_env(_raiser(MISSING))
     assert FIX() is True
@@ -489,9 +478,7 @@ def test_repeated_application_never_stacks_wrappers(peft_env, fake_torchao):
 def test_an_unrelated_decorator_already_wrapping_the_dispatcher_is_preserved(
     peft_env, fake_torchao
 ):
-    """Another library may get to `dispatch_torchao` first: the wrapper must call that decorator
-    rather than reach past it, and `functools.wraps` sets `__wrapped__`, so `inspect.signature`
-    still follows down to upstream's real parameter list."""
+    """Another library may wrap dispatch_torchao first; our wrapper must call that decorator."""
     import functools
 
     fake_torchao(affine = True, linear_activation = False)
@@ -529,7 +516,7 @@ def test_the_degraded_path_still_matches_through_an_unrelated_decorator(peft_env
 
 
 def test_the_patched_dispatcher_still_pickles():
-    """Patched dispatcher must still pickle: functools.wraps keeps the qualname that pickle looks up."""
+    """functools.wraps keeps the qualname that pickle looks up."""
     import pickle
 
     _require_peft()
@@ -541,7 +528,6 @@ def test_the_patched_dispatcher_still_pickles():
 
 
 def test_real_plain_lora_survives_this_torchao():
-    """The user-visible failure: a plain 16-bit LoRA layer on a torchao without the class."""
     _require_peft()
     torch = pytest.importorskip("torch")
     from peft import LoraConfig, get_peft_model
@@ -557,7 +543,6 @@ def test_real_plain_lora_survives_this_torchao():
 
 
 def test_the_real_torchao_class_lookup_agrees_with_the_imports_peft_does():
-    """Against whatever torchao is installed, the helper must mirror peft's two imports."""
     pytest.importorskip("torchao")
     ns = {}
     import ast
@@ -596,7 +581,6 @@ def test_the_real_torchao_class_lookup_agrees_with_the_imports_peft_does():
 
 
 def _in_child(body):
-    """Run `body` in a fresh interpreter, so import order is really fresh."""
     import subprocess
     import textwrap
 
@@ -628,9 +612,7 @@ def _in_child(body):
 
 
 def test_a_bare_import_peft_is_enough_to_patch_the_dispatching_module():
-    """The sweep only sees modules already in `sys.modules`, so if a bare `import peft` did not
-    pull in `peft.tuners.lora.model`, the real caller would be left raising while the defining
-    module looked patched."""
+    """The patch only sees sys.modules, so bare `import peft` must load peft.tuners.lora.model."""
     _require_peft()
     code, out = _in_child(
         """
@@ -672,7 +654,7 @@ def test_applying_the_fix_before_peft_is_imported_still_patches_and_lora_works()
 
 
 def test_a_fresh_interpreter_does_not_inherit_the_patch_but_can_apply_it():
-    """The patch lives in one process; a spawned worker has to redo it itself."""
+    """The patch lives in one process; a spawned worker has to redo it."""
     _require_peft()
     code, out = _in_child(
         """
@@ -688,9 +670,7 @@ def test_a_fresh_interpreter_does_not_inherit_the_patch_but_can_apply_it():
 
 
 def test_an_earlier_dispatcher_short_circuits_before_the_torchao_one():
-    """Why QLoRA never saw this bug: anything matching ahead of `dispatch_torchao` means it is
-    never called. `dispatch_bnb_4bit` is such a slot, and `_custom_modules` reaches the same
-    position without needing bitsandbytes, which has no wheel on every platform unsloth runs on."""
+    """_custom_modules preempts dispatch_torchao as dispatch_bnb_4bit does, without needing bitsandbytes."""
     _require_peft()
     torch = pytest.importorskip("torch")
     from peft import LoraConfig, get_peft_model
@@ -728,7 +708,6 @@ def test_an_earlier_dispatcher_short_circuits_before_the_torchao_one():
 
 
 def test_mixed_module_types_all_resolve_under_the_patch():
-    """Only some targets reach the torchao dispatcher; none of them may break."""
     _require_peft()
     torch = pytest.importorskip("torch")
     from peft import LoraConfig, get_peft_model
@@ -753,9 +732,6 @@ def test_mixed_module_types_all_resolve_under_the_patch():
 
 
 def test_a_surviving_stub_class_cannot_silently_match_a_real_weight():
-    """torchao 0.18 keeps `AffineQuantizedTensor` only as an `object` subclass, so the degraded
-    path answers None for every weight this torchao can build. A later torchao restoring a real
-    tensor subclass under that name fails this test, which is the point of pinning it."""
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchao")
     try:
@@ -770,7 +746,6 @@ def test_a_surviving_stub_class_cannot_silently_match_a_real_weight():
 
 
 def test_both_torchao_peft_fixes_can_be_active_at_once():
-    """The stale-version fix patches `is_torchao_available`, which this one calls."""
     _require_peft()
     torch = pytest.importorskip("torch")
     code, out = _in_child(

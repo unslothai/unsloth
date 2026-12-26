@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Skips MTP drafter GGUFs and takes the largest snapshot, so a partial revision cannot undercount."""
+"""The largest snapshot wins, so a partial revision cannot undercount."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def test_resolves_quant_from_parent_directory_layout(tmp_path):
 
 
 def test_skips_mtp_drafter_for_main_weights(tmp_path):
-    # Main Q8_0 weights next to a same-quant MTP drafter that sorts first by name.
+    # The MTP drafter sorts first by name.
     root = tmp_path / "repo"
     main = _write(root / "model-Q8_0.gguf", 100)
     _write(root / "MTP" / "model-Q8_0-MTP.gguf", 50)

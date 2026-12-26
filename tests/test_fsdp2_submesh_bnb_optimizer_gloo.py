@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A sub-mesh writer (rank 2 of meshes [0, 1] / [2, 3]) saves the same bnb 4-bit model and 8-bit
-optimizer state as rank 0, and gathers the optimizer export per parameter to its host."""
-
 import multiprocessing
 import os
 
@@ -139,15 +136,14 @@ def _worker(rank, world, port, outdir):
     )
     import torch.distributed as dist
 
-    # The two pairs train independently and are compared byte for byte: with 2 intra-op threads the
-    # CPU bf16 forward is not bit-reproducible under load, so the pairs' Adam states drift by ~1e-3.
+    # With 2 intra-op threads CPU bf16 is not bit-reproducible under load, so the pairs' states drift.
     torch.set_num_threads(1)
     dist.init_process_group(
         "gloo", rank = rank, world_size = world, timeout = datetime.timedelta(seconds = 150)
     )
     try:
         res = _case(rank, outdir)
-    except BaseException as exc:  # a rank must report, not vanish
+    except BaseException as exc:
         import traceback
         res = {"crash": f"{type(exc).__name__}: {exc}\n{traceback.format_exc()[-3000:]}"}
     torch.save(res, os.path.join(outdir, f"result_{rank}.pt"))

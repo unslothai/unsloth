@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A resident denoiser's CUDA graph after an edit gives it offload hooks (hook_resident_denoiser): the graph bakes the
-weight addresses it recorded, so a replay after the weights moved reads freed memory (illegal address, NaN or wrong
-pixels). It re-records at the new addresses, runs eager while a group streams, and keeps replaying when the weights
-come back where they were. Fake torch, CPU only."""
-
 from __future__ import annotations
 
 import types
@@ -33,8 +28,6 @@ def _clean(monkeypatch):
 
 
 class _Weight:
-    """A weight leaf: a device and a data pointer, which is all a recorded graph bakes in."""
-
     def __init__(
         self,
         ptr,
@@ -65,7 +58,6 @@ class _HookedDiT(_FakeDiT):
         return []
 
     def take_offload_hooks(self, monkeypatch):
-        """What hook_resident_denoiser leaves: a group-offload hook registry, every group resident."""
         self.groups = [_Group(), _Group()]
         self._diffusers_hook = types.SimpleNamespace(hooks = {"group_offloading": object()})
         monkeypatch.setattr(dm, "_offload_groups", lambda m: list(getattr(m, "groups", []) or []))
@@ -88,7 +80,6 @@ def test_a_resident_graph_re_records_after_the_weights_move(stub_torch, monkeypa
     handle = _graphed(module)
     first = next(iter(handle.cache.values())).graph
 
-    # The edit hooks the transformer: every weight goes to its host copy and comes back at a new address.
     module.take_offload_hooks(monkeypatch)
     module.weights = [_Weight(0x9000), _Weight(0xA000)]
     op.bump_placement_epoch()
@@ -108,7 +99,7 @@ def test_a_resident_graph_runs_eager_while_an_offload_group_streams(stub_torch, 
     module.take_offload_hooks(monkeypatch)
     calls = module.calls
 
-    # An oversized request streams a group: its weights sit on the host copy, onloaded by a hook a replay skips.
+    # A streamed group's weights are onloaded by a hook that a graph replay skips.
     module.groups[1]._unsloth_resident = False
     module.weights[1] = _Weight(0x5000, device = "cpu")
     op.bump_placement_epoch()
@@ -128,7 +119,7 @@ def test_the_graph_keeps_replaying_when_the_weights_come_back_where_they_recorde
     handle = _graphed(module)
     first = next(iter(handle.cache.values())).graph
     module.take_offload_hooks(monkeypatch)
-    op.bump_placement_epoch()  # hooked, every group resident at the recorded addresses
+    op.bump_placement_epoch()
     _step(handle)
     assert first.replays == 3
 
@@ -162,7 +153,7 @@ def test_a_sealed_prompt_length_re_records_after_the_weights_move(stub_torch, mo
     _step(handle)
     _step(handle)
 
-    # Same shapes at new addresses: not a new prompt length, so it records again instead of running eager for good.
+    # New addresses at the same shapes must re-record, not run eager for good.
     assert handle.stats["captures"] == 2
     assert handle.stats.get("length_eager", 0) == 0
     assert next(iter(handle.cache.values())).graph.replays == 2
@@ -176,7 +167,7 @@ def test_weights_are_walked_once_per_epoch_change_and_only_after_a_graph_recorde
     reads = []
     real = cg._weights_token
     monkeypatch.setattr(cg, "_weights_token", lambda m: reads.append(1) or real(m))
-    op.bump_placement_epoch()  # nothing recorded yet and no hooks: an epoch change walks nothing
+    op.bump_placement_epoch()
     assert handle._resident_weights_streamed() is False
     assert reads == []
     _step(handle)
@@ -197,7 +188,6 @@ def test_weights_are_walked_once_per_epoch_change_and_only_after_a_graph_recorde
 
 
 def test_a_failed_hook_install_that_moved_the_weights_re_records(stub_torch, monkeypatch):
-    """A failed hook install moved the weights without the graph seeing hooks: it must re-record."""
     module = _HookedDiT()
     handle = _graphed(module)
     first = next(iter(handle.cache.values())).graph
@@ -205,7 +195,7 @@ def test_a_failed_hook_install_that_moved_the_weights_re_records(stub_torch, mon
     module.weights = [
         _Weight(0x9000),
         _Weight(0xA000),
-    ]  # back on the card, at new addresses, no hooks left
+    ]
     op.bump_placement_epoch()
     _step(handle)
 
@@ -223,7 +213,7 @@ def test_a_failed_hook_install_that_left_the_weights_in_place_keeps_replaying(
     handle = _graphed(module)
     first = next(iter(handle.cache.values())).graph
 
-    op.bump_placement_epoch()  # unhooked again, every weight at the address the graph recorded
+    op.bump_placement_epoch()
     _step(handle)
     _step(handle)
 

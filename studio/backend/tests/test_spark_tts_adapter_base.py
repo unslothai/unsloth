@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Spark-TTS LoRA checkpoints must stay exportable (#13411).
-
-Spark-TTS trains from ``<snapshot>/LLM``. Rewriting that pinned path to the bare repo id dropped the
-subfolder, so adapter_config.json named a repo root with no config.json and every export failed.
-"""
+"""Rewriting Spark-TTS's pinned <snapshot>/LLM path to the repo id broke export (#13411)."""
 
 import json
 import sys

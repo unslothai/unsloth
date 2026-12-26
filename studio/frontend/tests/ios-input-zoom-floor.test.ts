@@ -8,7 +8,6 @@ import { readSrc } from "./helpers/kit.ts";
 
 const css = readSrc("index.css");
 
-// Below 16px iOS Safari zooms into a focused field and never zooms back out.
 const FLOOR_BLOCK =
   /@layer base \{\s*@media \(hover: none\) and \(pointer: coarse\) \{([\s\S]*?)\n\t\}\n\}/;
 

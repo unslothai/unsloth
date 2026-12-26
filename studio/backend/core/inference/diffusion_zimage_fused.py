@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Z-Image-Turbo fused QKV GEMM (active LoRA wrappers fall back to stock); UNSLOTH_DIFFUSION_ZIMAGE_FUSED=0.
-
-On the int8 GEMM swap (``diffusion_int8_gemm``) Q / K / V and the MLP's w1 / w3 each read one activation: they share
-one ConvRot rotation + act quant (``shared_rotq_linears``: the same op on the same tensor, so bit-identical)."""
+"""Z-Image fused QKV GEMM, shared int8 act quant; active LoRA uses stock; UNSLOTH_DIFFUSION_ZIMAGE_FUSED=0."""
 
 from __future__ import annotations
 
@@ -18,10 +15,10 @@ ZIMAGE_FUSED_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_FUSED"
 _MODULE = "diffusers.models.transformers.transformer_z_image"
 _FINGERPRINTS = {"ZSingleStreamAttnProcessor.__call__": frozenset({"c87f9c27d7df695f"})}
 _QKV_ATTR = "_unsloth_fused_qkv"
-# FeedForward.forward: stock diffusers bodies the shared w1 / w3 quant replaces (0.40 / 0.42 annotate differently)
+# FeedForward.forward: stock diffusers bodies the shared w1 / w3 quant replaces
 _FF_FINGERPRINTS = frozenset({"5afbdd7ffeae3f76", "8da1c726cda22eb3"})
 _FF_MARK = "__unsloth_zimage_shared_ff__"
-# stock FeedForward._forward_silu_gating (``F.silu(x1) * x3``), the product the fused SwiGLU rotation + quant computes
+# stock FeedForward._forward_silu_gating bodies (F.silu(x1) * x3)
 _GATING_FINGERPRINTS = frozenset({"a1b4d9c056bd0362"})
 ZIMAGE_SWIGLU_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_SWIGLU"
 _SWIGLU_OK: dict = {"on": False}
@@ -46,8 +43,7 @@ def _stock_digest(cls: Any) -> Optional[str]:
 
 
 def _real_rope(x: Any, freqs_cis: Any, fusion: tuple) -> Any:
-    """``view_as_real(view_as_complex(x.float()) * freqs_cis.unsqueeze(2)).flatten(3).type_as(x)`` in real ops.
-    ``x``: [B, S, H, D]; ``freqs_cis``: [B, S, D/2] complex64."""
+    """Complex RoPE multiply in real ops. x: [B, S, H, D]; freqs_cis: [B, S, D/2] complex64."""
     import torch
 
     xf = x.float()
@@ -68,7 +64,6 @@ def _real_rope(x: Any, freqs_cis: Any, fusion: tuple) -> Any:
 
 
 def _lora_base(module: Any) -> Any:
-    """The wrapped Linear of a PEFT LoRA layer, else ``module`` itself."""
     base = getattr(module, "base_layer", None)
     if base is not None and isinstance(module.__dict__.get("scaling"), dict):
         return base
@@ -76,8 +71,7 @@ def _lora_base(module: Any) -> Any:
 
 
 def _qkv_intact(attn: Any) -> Any:
-    """The fused Linear, if ``to_q/to_k/to_v`` are still the exact modules it was built from and none is a LoRA
-    layer with its adapters on. A baked LoRA switched off (every weight 0) takes the fused GEMM a plain load runs."""
+    """The fused Linear, if to_q/to_k/to_v are still its source modules and no LoRA adapter is on."""
     rec = attn.__dict__.get(_QKV_ATTR)
     if rec is None:
         return None
@@ -93,17 +87,13 @@ def _qkv_intact(attn: Any) -> Any:
 
 
 def _swapped_rotated(lin: Any) -> bool:
-    """``lin`` is a swapped int8 Linear whose act quant the fused rotation covers (traced: plain attribute reads)."""
     from . import diffusion_int8_gemm as gemm
-
     rec = gemm._swapped_rec(lin)
     return rec is not None and bool(rec[2])
 
 
 def _shared_qkv(attn: Any, hidden_states: Any) -> Optional[list]:
-    """``[to_q(x), to_k(x), to_v(x)]`` on one shared rotation + act quant, else None."""
     from . import diffusion_int8_gemm as gemm
-
     if not _swapped_rotated(_lora_base(attn.to_q)):
         return None
     return gemm.shared_rotq_linears(hidden_states, (attn.to_q, attn.to_k, attn.to_v))
@@ -112,11 +102,10 @@ def _shared_qkv(attn: Any, hidden_states: Any) -> Optional[list]:
 def _make_call(stock: Any) -> Any:
     import torch
 
-    # bound here, not inside the traced __call__
     from . import diffusion_int8_gemm  # noqa: F401 - imported eagerly: an import under the trace breaks the graph
     from .diffusion_int8_fused import ensure_intmm_module, int8_linear
 
-    ensure_intmm_module()  # resolved here, eagerly: an import under the trace is a graph break per Linear
+    ensure_intmm_module()  # resolved eagerly: an import under the trace is a graph break per Linear
     diffusion_int8_gemm.resolve_peft_forward()
 
     def __call__(
@@ -193,11 +182,7 @@ def _make_call(stock: Any) -> Any:
 
 
 def _make_ff_forward(stock: Any) -> Any:
-    """``FeedForward.forward`` with w1 / w3 on one shared rotation + act quant; stock when they are not covered.
-
-    The shared quant is the call each of w1 / w3 makes alone (same tensor, same ``exact`` flag, set per swap), so it
-    is bit-identical eager or traced. The fused SwiGLU runs only while tracing: it keeps ``silu(x1) * x3`` in fp32 like
-    Inductor does, while an eager denoiser (a failed ``compile_repeated_blocks``) rounds the product to bf16 first."""
+    """w1/w3 share one quant, else stock. Fused SwiGLU only when tracing: it keeps fp32, eager rounds to bf16."""
 
     from . import diffusion_int8_gemm as gemm
 
@@ -232,7 +217,7 @@ def _patch_ff(logger: Any = None) -> bool:
     from .diffusion_qwenimage21_rope import _digest
 
     with _LOCK:
-        # per load (the kill switch may change between loads); read before the first compile traces the forward
+        # set per load, before the first compile traces the forward
         _SWIGLU_OK["on"] = (
             not zimage_swiglu_disabled()
             and _digest(cls.__dict__.get("_forward_silu_gating")) in _GATING_FINGERPRINTS
@@ -254,7 +239,6 @@ def _patch_ff(logger: Any = None) -> bool:
 
 
 def _shared_count(root: Any, cls: Any) -> int:
-    """Attention modules whose Q / K / V share one rotation + act quant (swapped rotated int8, not densely fused)."""
     n = 0
     for module in root.modules():
         if type(getattr(module, "processor", None)) is not cls or _QKV_ATTR in module.__dict__:
@@ -266,7 +250,6 @@ def _shared_count(root: Any, cls: Any) -> int:
 
 
 def _ff_count(root: Any) -> int:
-    """FeedForward modules whose w1 / w3 share one rotation + act quant (both swapped rotated int8)."""
     try:
         import importlib
         ff_cls = importlib.import_module(_MODULE).FeedForward
@@ -285,7 +268,6 @@ def _ff_count(root: Any) -> int:
 
 
 def _swiglu_state(cards: Any) -> str:
-    """``on`` / ``off (...)`` for the fused SwiGLU w2 quant: the gating fingerprint + switch and each card's probe."""
     if not _SWIGLU_OK["on"]:
         return "off (switch or FeedForward gating differs)"
     try:
@@ -305,8 +287,7 @@ def _stock_rope(x_in: Any, freqs_cis: Any) -> Any:
 
 
 def _rotation_group(linears: list) -> Any:
-    """0 when every part is a plain ``nn.Linear``, the shared ConvRot group when every part rotates its input at the
-    same group, else None (a mix cannot share one input)."""
+    """0 for plain nn.Linear parts, the shared ConvRot group if all rotate alike, else None."""
     from torch import nn
 
     if all(type(lin) is nn.Linear for lin in linears):
@@ -328,8 +309,6 @@ def _rotation_group(linears: list) -> Any:
 
 
 def _fuse_linears(linears: list) -> Any:
-    """One Linear over the concatenated outputs, or None; torchao tensors are rebuilt from their data/attribute lists.
-    Parts that all rotate their input at one ConvRot group give a fused ConvRotLinear at that group."""
     import torch
     from torch import nn
 
@@ -415,7 +394,7 @@ def install(
     logger: Any = None,
     offload_active: bool = False,
 ) -> dict:
-    """Before the first compile; probe + QKV fusion wait for the first forward if the weights are not on the GPU."""
+    """Call before the first compile; fusion waits for the first forward if weights are not on the GPU."""
     if zimage_fused_disabled():
         uninstall()  # a previous load may have patched the process-global class
         return {"real_rope": False, "fused_qkv": 0}
@@ -474,9 +453,7 @@ def install_modules(
     from .diffusion_int8_fused import resident_cuda_cards
 
     cls = importlib.import_module(_MODULE).ZSingleStreamAttnProcessor
-    cards = resident_cuda_cards(
-        root
-    )  # one card, or each card of a layer split (the processor reads its query's card)
+    cards = resident_cuda_cards(root)  # one card, or each card of a layer split
     if not cards:
         return result
     with _LOCK:
@@ -522,13 +499,12 @@ def install_modules(
 
 
 def is_replica_record(key: str, value: Any) -> bool:
-    """The fused Q/K/V Linear lives outside the module tree: a CFG replica's deep copy would keep it on the source
-    card (a second copy there, and a stale one the replica's processor skips)."""
+    """A CFG replica's deep copy would keep the fused Q/K/V Linear on the source card."""
     return key == _QKV_ATTR
 
 
 def rebuild_replica(source: Any, replica: Any) -> int:
-    """Re-fuse on the replica's own card each attention module the source fused (the copy dropped the records)."""
+    """Re-fuse on the replica's own card: the copy dropped the records."""
     n = 0
     with _LOCK:
         for src, rep in zip(source.modules(), replica.modules()):
@@ -547,8 +523,7 @@ def rebuild_replica(source: Any, replica: Any) -> int:
 
 
 def probe_split_cards(cards: Any) -> tuple:
-    """Probe the split's other cards (an unprobed card takes the complex RoPE the regional compile cannot lower).
-    Returns the cards whose probe passed."""
+    """Probe the split's other cards; unprobed ones take complex RoPE, which regional compile can't lower."""
     if zimage_fused_disabled() or not _FUSION:
         return ()
     import torch
@@ -569,7 +544,7 @@ def probe_split_cards(cards: Any) -> tuple:
 
 
 def uninstall(transformer: Any = None) -> None:
-    """Restore the stock processor; drop the fused Linears (the per-row views stay valid) and pending install."""
+    """Restore the stock processor; the per-row views stay valid after the fused Linears are dropped."""
     if transformer is not None:
         from .diffusion_int8_fused import cancel_first_call
         cancel_first_call(transformer, "zimage_fused")

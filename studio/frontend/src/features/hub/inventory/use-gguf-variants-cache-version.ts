@@ -15,7 +15,7 @@ export function useGgufVariantsCacheVersion(repoId?: string | null): string {
   );
 }
 
-/** Invalidation is per repo, so read every repo's version, not just the global one. */
+/** Invalidation is per repo. */
 export function useGgufVariantsCacheVersions(
   repoIds: readonly string[],
 ): string {

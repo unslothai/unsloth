@@ -1,20 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""GRPOTrainer subclasses that override TRL's ``_compute_loss`` (TRL's experimental GMPOTrainer, user objectives).
-
-Unsloth's GRPO ``compute_loss`` computes the GRPO objective in unsloth_zoo's fused loss and never calls
-``self._compute_loss``, so a subclass objective would be dead code and the run would silently train GRPO. When a
-class below Unsloth's fused ``compute_loss`` in the MRO overrides ``_compute_loss``, the fused ``compute_loss`` hands
-the batch to it instead, through ordinary method lookup.
-
-For such a trainer Unsloth's generated ``_get_per_token_logps_and_entropies`` (and the legacy
-``_get_per_token_logps``) delegate every scoring pass to ``grpo_subclass_logps_and_entropies``: the rollout's old /
-reference passes and the objective's gradient pass share one scorer, so the three tensors have the completion's
-width (Unsloth's own scorer returns a left-packed window that only the fused loss understands) and the importance
-ratio starts at exactly 1. Text batches are scored from the final hidden states by unsloth_zoo's fused linear kernel,
-so no tokens x vocab logits tensor is materialised; heads the kernel cannot read, a trainable head under DDP with
-``find_unused_parameters``, and batches carrying vLLM's sampling candidate sets use TRL's math on the logits."""
+"""Runs GRPOTrainer subclasses' own ``_compute_loss``, which Unsloth's fused compute_loss would skip."""
 
 import contextlib
 import functools
@@ -28,7 +15,7 @@ __all__ = [
     "grpo_subclass_logps_and_entropies",
 ]
 
-# Found via code object importing this name; a generated class cannot mark its own function.
+# The fused compute_loss is found by its code importing this name: keep both in sync.
 _FUSED_COMPUTE_LOSS_NAME = "grpo_subclass_compute_loss"
 
 
@@ -151,7 +138,7 @@ def _temperature(trainer):
 
 
 def _entropy_from_logits(logits):
-    """TRL's entropy_from_logits (TRL >= 0.20); TRL 0.18 / 0.19 have none, so the same math inline there."""
+    """TRL 0.18 / 0.19 have no entropy_from_logits, so its math is inlined for them."""
     try:
         from trl.trainer.utils import entropy_from_logits
     except ImportError:
@@ -189,10 +176,7 @@ def grpo_subclass_logps_and_entropies(
     *args,
     **kwargs,
 ):
-    """TRL's ``_get_per_token_logps_and_entropies`` contract for a subclass objective, for every pass (rollout old /
-    reference scores under no_grad, the objective's gradient pass): per-token log-probs of the completion tokens
-    under the trainer's temperature, and entropies. With TRL >= 1.15 completion pads score 0 and the entropy keeps
-    its gradient, as TRL's fused lm_head returns them; older TRL computes the entropy under no_grad."""
+    """TRL's scorer contract for every pass, so old, reference and current log-probs share one scorer."""
     if args:
         raise NotImplementedError(
             "Unsloth: a GRPO subclass _compute_loss passed positional arguments after compute_entropy to "
@@ -202,7 +186,7 @@ def grpo_subclass_logps_and_entropies(
         raise NotImplementedError(
             "Unsloth: the MoE router aux loss is not supported for GRPO subclass losses."
         )
-    # vLLM's sampling candidates (TRL >= 1.18): the log-probs are normalised over them, as vLLM's were.
+    # vLLM's sampling candidates (TRL >= 1.18): log-probs are normalised over them, as vLLM's were.
     sampling_mask = kwargs.pop("sampling_mask", None)
     # Vision tensors and token type ids need TRL's per-chunk slicing: refuse rather than mis-slice.
     unsupported = sorted(k for k, v in kwargs.items() if v is not None)
@@ -215,8 +199,7 @@ def grpo_subclass_logps_and_entropies(
     from .rl_replacements import _unsloth_grpo_autocast, _unsloth_grpo_refuse_unscored_support
     from ._fused_rl_logprobs import _unwrap, fused_head, score_hidden_states
 
-    # Kept-set scoring rebuilds the sampler's top_k / top_p / min_p set from Unsloth's own scorer, which a subclass
-    # objective never runs: refuse it (with a warning) so every pass scores the same distribution.
+    # Kept-set (top_k / top_p / min_p) scoring needs Unsloth's own scorer, which a subclass loss never runs.
     _unsloth_grpo_refuse_unscored_support(self)
 
     modern = _modern_scorer_contract()

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GET /api/npu/compat from fixture FastFlowLM and converter files; nothing on the host is read."""
-
 from __future__ import annotations
 
 import asyncio
@@ -135,7 +133,7 @@ class _Installer:
 
 def test_converter_architectures_are_parsed_from_its_source():
     support = nc.converter_support(Path("unused"), _Installer(installed = True))
-    # Each architecture from the converter it is routed to; qwen35 by the q4k geometry table.
+    # Each arch comes from its routed converter; qwen35 from the q4k geometry table.
     assert support["architectures"] == sorted(
         {
             "gemma-4",

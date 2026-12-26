@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Single-file fp8 checkpoints without a scaled_fp8 marker: scaled ones read as the legacy format, plain ones as
-unit-scale fp8 layers on the image single-file route, mixed ones refused."""
-
 from __future__ import annotations
 
 import sys
@@ -42,8 +39,6 @@ class _Block(nn.Module):
 
 
 class _Tiny(nn.Module):
-    """Stand-in diffusers transformer: diffusers names; the checkpoint has a fused qkv."""
-
     _keep_in_fp32_modules = None
     _keys_to_ignore_on_load_unexpected = None
 
@@ -100,7 +95,6 @@ def _sfm():
 
 
 def _dense_tensors(seed: int = 3) -> tuple:
-    """``_Tiny`` in its original layout (fused qkv): ``{layer: (weight, bias)}`` plus the norm."""
     torch.manual_seed(seed)
     dense = _Tiny()
     layers = {}
@@ -127,9 +121,8 @@ def _scaled_file(
     scalar: bool = True,
     fp8_rest: bool = False,
     prefix: str = "",
+    marker_elems: int = 0,
 ):
-    """The legacy scaled layout (``.scale_weight`` / ``.scale_input``), with or without the marker; ``fp8_rest``
-    stores biases and norms as unscaled fp8 too, ``prefix`` puts every key (marker included) under a container."""
     _dense, layers, norm = _dense_tensors()
     fp8 = getattr(torch, fmt)
     tensors = {k: v.to(fp8) if fp8_rest else v for k, v in norm.items()}
@@ -140,7 +133,7 @@ def _scaled_file(
         tensors[f"{layer}.scale_input"] = torch.ones(()) if scalar else torch.ones(1)
         tensors[f"{layer}.bias"] = bias.to(fp8) if fp8_rest else bias.clone()
     if marker:
-        tensors["scaled_fp8"] = torch.zeros(2, dtype = fp8)
+        tensors["scaled_fp8"] = torch.zeros(marker_elems, dtype = fp8)
     tensors = {prefix + k: v for k, v in tensors.items()}
     return _save(tmp_path / name, tensors), tensors
 
@@ -150,7 +143,7 @@ def _plain_file(
     name = "plain_fp8.safetensors",
     fmt = "float8_e4m3fn",
 ):
-    """Every tensor fp8, no scales: the common unit-scale single-file fp8 layout (norms and biases included)."""
+    """The common unit-scale single-file fp8 layout: norms and biases are fp8 too."""
     _dense, layers, norm = _dense_tensors()
     fp8 = getattr(torch, fmt)
     tensors = {k: v.to(fp8) for k, v in norm.items()}
@@ -192,7 +185,6 @@ def test_unmarked_scaled_fp8_reads_as_the_legacy_format(tmp_path, fmt, scalar):
 
 @pytest.mark.parametrize("backend, storage", [(None, False), (None, True), ("native", False)])
 def test_unmarked_scaled_fp8_loads_exactly_like_the_marked_file(tmp_path, backend, storage):
-    """Same layers, same scales applied: the marker is the only difference between the two files."""
     marked, tensors = _scaled_file(tmp_path, "marked.safetensors", marker = True)
     unmarked, _ = _scaled_file(tmp_path, "unmarked.safetensors", marker = False)
     want = _load(marked, cq.refuse_comfy_quant(marked), fp8_backend = backend, fp8_storage = storage)
@@ -203,7 +195,6 @@ def test_unmarked_scaled_fp8_loads_exactly_like_the_marked_file(tmp_path, backen
     for key, value in want_sd.items():
         assert torch.equal(got_sd[key], value), key
     if backend is None and not storage:
-        # the scale is applied, not dropped
         w = tensors["blocks.0.out.weight"].float() * tensors["blocks.0.out.scale_weight"]
         assert torch.equal(got.blocks[0].to_out.weight, w.to(torch.bfloat16))
 
@@ -212,7 +203,7 @@ def test_unmarked_scaled_fp8_loads_exactly_like_the_marked_file(tmp_path, backen
 def test_unmarked_scaled_fp8_casts_unscaled_fp8_biases_and_norms_like_the_marked_file(
     tmp_path, backend
 ):
-    """Only weight matrices carry scales in the legacy layout; fp8 biases and norms beside them are cast as they are."""
+    """Legacy layout scales only weight matrices; fp8 biases and norms are cast as they are."""
     marked, _ = _scaled_file(tmp_path, "marked.safetensors", marker = True, fp8_rest = True)
     unmarked, tensors = _scaled_file(tmp_path, "unmarked.safetensors", marker = False, fp8_rest = True)
     scan = cq.refuse_comfy_quant(unmarked)
@@ -227,7 +218,6 @@ def test_unmarked_scaled_fp8_casts_unscaled_fp8_biases_and_norms_like_the_marked
 
 
 def test_a_prefixed_marker_is_the_legacy_marker(tmp_path):
-    """``model.diffusion_model.scaled_fp8`` marks a file whose keys carry that container prefix."""
     prefix = "model.diffusion_model."
     path, tensors = _scaled_file(
         tmp_path, "prefixed.safetensors", marker = True, fp8_rest = True, prefix = prefix
@@ -306,17 +296,16 @@ def test_mixed_or_ambiguous_unmarked_files_are_refused(tmp_path, case, why):
 
 def test_plain_fp8_is_unit_scale_layers_only_when_asked(tmp_path):
     path, _tensors = _plain_file(tmp_path)
-    assert cq.scan_comfy_quant(path) is None  # every other caller: unchanged
+    assert cq.scan_comfy_quant(path) is None
     scan = cq.refuse_comfy_quant(path, plain_fp8 = True)
     assert scan.plain_fp8 and not scan.problems
     assert scan.counts() == {"float8_e4m3fn": 6}
     assert all(layer.unit_scale for layer in scan.layers.values())
-    # 1-D fp8 norms / biases are no layer: they are cast like any other tensor
+    # 1-D fp8 norms and biases are not layers.
     assert "norm" not in scan.layers
 
 
 def test_plain_fp8_dequant_is_the_widened_load_bitwise(tmp_path):
-    """Without an fp8 runtime the weights are exactly what the generic widening load produced."""
     path, tensors = _plain_file(tmp_path)
     model = _load(path, cq.refuse_comfy_quant(path, plain_fp8 = True), fp8_backend = None)
     assert model._unsloth_comfy_quant["dequantized"] == 6
@@ -371,7 +360,7 @@ def test_plain_fp8_torchao_backend_keeps_codes_at_unit_scale(tmp_path):
 @pytest.mark.parametrize(
     "tensors",
     [
-        # two fp8 formats, FNUZ codes, or no fp8 matrix: the generic widened load keeps it, as before
+        # Two fp8 formats, FNUZ codes, or no fp8 matrix keep the generic widened load.
         {
             "a.weight": torch.zeros(8, 8).to(torch.float8_e4m3fn),
             "b.weight": torch.zeros(8, 8).to(torch.float8_e5m2),
@@ -395,8 +384,7 @@ def test_plain_fp8_resident_size_is_priced_at_the_stored_codes(tmp_path):
 
 
 def _diffusers_importable(monkeypatch):
-    """The switch imports diffusers before asking for the family class (stubbed by these tests); CPU shards
-    without diffusers would otherwise answer "no class" for every family."""
+    """The switch imports diffusers first, so CPU shards without it need a stub module."""
     try:
         import diffusers  # noqa: F401
     except ImportError:
@@ -437,7 +425,6 @@ def test_plain_fp8_route_is_only_where_the_generic_load_widens(monkeypatch):
             name = "x", transformer_class = cls, single_file_is_pipeline = False, **kw
         )
 
-    # off by default: a plain file keeps the generic widened load
     monkeypatch.delenv(cq.PLAIN_FP8_ENV, raising = False)
     assert not d._single_file_plain_fp8_native(fam())
     monkeypatch.setenv(cq.PLAIN_FP8_ENV, "1")
@@ -456,7 +443,6 @@ def test_plain_fp8_route_is_only_where_the_generic_load_widens(monkeypatch):
 
 
 def test_plain_fp8_pricing_follows_the_switch(tmp_path, monkeypatch):
-    """Planning prices a plain file through the same switch as the load: the widened estimate unless opted in."""
     from core.inference import diffusion as d
 
     class _WithSingleFile:
@@ -485,3 +471,21 @@ def test_plain_fp8_pricing_follows_the_switch(tmp_path, monkeypatch):
     assert seen[-1] is True
     d.DiffusionBackend._comfy_single_file_resident_mib(path, fam, target, "base/repo", lora = True)
     assert seen[-1] is False
+
+
+@pytest.mark.parametrize("backend", ["torchao", "native"])
+def test_a_two_element_marker_runs_every_layer_at_full_precision(tmp_path, backend, monkeypatch):
+    monkeypatch.setenv(cq.FULL_PRECISION_MM_ENV, "1")
+    if backend == "torchao":
+        pytest.importorskip("torchao")
+    marked, _tensors = _scaled_file(tmp_path, "marked.safetensors", marker = True, marker_elems = 2)
+    scan = cq.refuse_comfy_quant(marked)
+    assert all(layer.full_precision_mm for layer in scan.layers.values())
+    got = _load(marked, scan, fp8_backend = backend)
+    want = _load(marked, scan, fp8_backend = None)
+    info = got._unsloth_comfy_quant
+    assert info["fp8"] == 0 and info["fp8_stored"] == 10 and info["full_precision_mm"] == 10
+    x = torch.randn(4, 9, DIM, dtype = torch.bfloat16)
+    for name, layer in want.named_modules():
+        if isinstance(layer, nn.Linear):
+            assert torch.equal(got.get_submodule(name)(x), layer(x)), name

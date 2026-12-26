@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// DOM writes are limited to highlights so the observer cannot retrigger itself.
+// Only write highlights to the DOM, or the observer retriggers itself.
 
 import { completeProgressiveMounts } from "@/components/assistant-ui/progressive-messages";
 import {
@@ -14,16 +14,15 @@ import {
 import {
   cancelRevealPasses,
   clearHighlights,
+  firstMatchFromViewport,
   indexReaches,
   mutatesSearchableText,
   paintHighlights,
   paintWindow,
   rangeForMatch,
-  rangeTop,
   resolveFindScope,
   resolvePortalSurfaces,
   revealRangeWhenPainted,
-  scrollViewportTop,
   selectRangeFallback,
   supportsHighlightApi,
   viewportOffset,
@@ -41,48 +40,16 @@ import {
   renumbersMatches,
 } from "../lib/find-text-index.ts";
 
-/**
- * Shortest gap between two rebuilds while the document is changing.
- *
- * A throttle rather than a debounce: a reply streams for as long as it takes to write, and a
- * debounce would leave the count frozen and the new text unfindable for that whole time. This
- * bounds the cost instead, at one flatten per interval however fast the tokens arrive.
- */
+/** A throttle rather than a debounce: streaming text stays findable. */
 export const REINDEX_INTERVAL_MS = 300;
 
 export interface FindResults {
   count: number;
   active: number;
-  /** True when the cap cut something off, so `count` is a floor. */
   capped: boolean;
   truncated: boolean;
   next: () => void;
   previous: () => void;
-}
-
-/** First match at or below the viewport top; binary search since rects follow doc order. */
-function firstMatchFromViewport(
-  index: FindTextIndex,
-  matches: FindMatch[],
-): number {
-  if (matches.length === 0) return -1;
-  let lo = 0;
-  let hi = matches.length - 1;
-  let found = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    const range = rangeForMatch(index, matches[mid]);
-    if (!range) return 0;
-    const top = rangeTop(range);
-    if (top === null) return 0;
-    if (top >= scrollViewportTop(range)) {
-      found = mid;
-      hi = mid - 1;
-    } else {
-      lo = mid + 1;
-    }
-  }
-  return found === -1 ? 0 : found;
 }
 
 function ordinalOfStart(matches: FindMatch[], start: number): number {
@@ -112,7 +79,7 @@ export function useFindInPage(
   const scopeRef = useRef<Element | null>(null);
   const indexRef = useRef<FindTextIndex>(EMPTY_TEXT_INDEX);
   const matchesRef = useRef<FindMatch[]>([]);
-  /** The active occurrence's offset; ordinals are not stable once the capped window slides. */
+  /** Ordinals shift as the capped window slides. */
   const activeStartRef = useRef<number | null>(null);
   const cappedRef = useRef(false);
   const activeRef = useRef(-1);
@@ -123,7 +90,6 @@ export function useFindInPage(
   const queryPendingRef = useRef(queryPending);
   queryPendingRef.current = queryPending;
 
-  /** The only place highlights and React state are written. */
   const apply = useCallback((reveal: boolean) => {
     if (queryPendingRef.current) return;
     const index = indexRef.current;
@@ -169,8 +135,6 @@ export function useFindInPage(
   const search = useCallback(
     (reveal: boolean, fromViewport: boolean) => {
       const index = indexRef.current;
-      // Search one past the cap to tell a floor from the total. The anchor is a thunk so layout
-      // is read only when the cap is hit.
       let anchoredAt: number | null = null;
       const matches = findMatches(
         index,
@@ -189,7 +153,7 @@ export function useFindInPage(
       if (fromViewport) {
         activeRef.current = firstMatchFromViewport(index, matches);
       } else {
-        // Match by offset, valid only because the document merely grew at the tail.
+        // Offsets still match only because the text grew at the tail.
         const at = wasAt === null ? -1 : ordinalOfStart(matches, wasAt);
         activeRef.current =
           at === -1 ? firstMatchFromViewport(index, matches) : at;
@@ -199,8 +163,6 @@ export function useFindInPage(
     [apply],
   );
 
-  /** Rebuild the index; true when matches were renumbered (anything but a tail append),
-   *  which means re-anchoring to the viewport. */
   const reindex = useCallback((): boolean => {
     staleRef.current = false;
     const before = indexRef.current;
@@ -208,7 +170,6 @@ export function useFindInPage(
     indexRef.current = scope
       ? buildTextIndex(
           scope as unknown as FindElementLike,
-          // Resolved every time: popovers open and close under an open bar.
           resolvePortalSurfaces(scope) as unknown as FindElementLike[],
         )
       : EMPTY_TEXT_INDEX;
@@ -219,10 +180,9 @@ export function useFindInPage(
     const scope = resolveFindScope();
     scopeRef.current = scope;
     reindex();
-    // A fresh open always starts from the reader, whatever the index says.
+    // A fresh open always starts from the reader.
     search(false, true);
 
-    // The thread mounts its tail first, so complete progressive mounts for this scope only.
     let live = true;
     const fill = new AbortController();
     void completeProgressiveMounts(
@@ -230,7 +190,6 @@ export function useFindInPage(
       fill.signal,
     ).then(() => {
       if (!live) return;
-      // Only re-anchor if completion actually renumbered, so a mid-run Enter is kept.
       search(false, reindex());
     });
 
@@ -254,8 +213,6 @@ export function useFindInPage(
       search(false, reindex());
     };
 
-    // Mark the index stale and schedule one rebuild. No reveal: something moved under the reader,
-    // they did not ask to go anywhere.
     const invalidate = () => {
       staleRef.current = true;
       if (queryRef.current.length === 0) return;
@@ -264,7 +221,7 @@ export function useFindInPage(
       timerRef.current = setTimeout(flush, REINDEX_INTERVAL_MS);
     };
 
-    // Breakpoints hide columns without DOM mutations, so resize must invalidate too.
+    // Resizes can hide columns without DOM mutations.
     window.addEventListener("resize", invalidate);
     window.addEventListener("wheel", noteScroll, { capture: true, passive: true });
     window.addEventListener("touchmove", noteScroll, {
@@ -272,10 +229,8 @@ export function useFindInPage(
       passive: true,
     });
 
-    // Container queries change without a window resize, so observe the scope's size.
     let sized: ResizeObserver | null = null;
     if (scope && typeof ResizeObserver !== "undefined") {
-      // The initial observe callback reports the existing size; skip it.
       let measured = false;
       sized = new ResizeObserver(() => {
         if (!measured) {
@@ -287,12 +242,11 @@ export function useFindInPage(
       sized.observe(scope);
     }
 
-    // Observe body, not scope: portaled surfaces are siblings of the shell.
+    // Body, not scope: portals are siblings of the shell.
     const watched = scope?.ownerDocument?.body ?? scope;
     let observer: MutationObserver | null = null;
     if (watched && typeof MutationObserver !== "undefined") {
       observer = new MutationObserver((records) => {
-        // The bar lives inside the scope, so ignore its own counter re-renders.
         if (!records.some(mutatesSearchableText)) return;
         invalidate();
       });
@@ -300,9 +254,7 @@ export function useFindInPage(
         childList: true,
         subtree: true,
         characterData: true,
-        // Workspace switches flip `inert`; filtered since `class` changes on every hover.
         attributes: true,
-        // `open` toggles <details>; `data-state` marks closing popovers, menus and accordions.
         attributeFilter: [
           "inert",
           "hidden",
@@ -334,7 +286,6 @@ export function useFindInPage(
     };
   }, [reindex, search]);
 
-  // Repaint immediately on input; the settled search is coalesced so typing never stalls.
   useLayoutEffect(() => {
     if (queryPending) {
       cancelRevealPasses();

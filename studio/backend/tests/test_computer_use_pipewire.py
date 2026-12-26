@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Wayland frame reader: SPA pods built by hand, frames turned into RGB, the helper's lifecycle.
-
-The live case needs a PipeWire daemon and WirePlumber: set UNSLOTH_PW_TEST_ROOT to an extracted
-root (usr/bin/pipewire, usr/lib/...) or have both on PATH; it skips otherwise.
-"""
+"""The live case needs PipeWire and WirePlumber: set UNSLOTH_PW_TEST_ROOT or put both on PATH."""
 
 import os
 import shutil
@@ -39,7 +35,6 @@ def test_the_format_offer_names_raw_video_in_every_reader_format_and_no_modifier
 
 
 def test_the_offer_defaults_to_the_portals_stream_size():
-    # KWin streams at the offer's default size, so a wrong default pads or crops the screen.
     kind, body = _props(pipewire._enum_format(1280, 800))[pipewire._FORMAT_VIDEO_SIZE]
     assert (kind, struct.unpack("<II", body)) == (pipewire._POD_RECTANGLE, (1280, 800))
 

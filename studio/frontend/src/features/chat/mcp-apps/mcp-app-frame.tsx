@@ -29,7 +29,7 @@ import {
 } from "./mcp-ui";
 
 const MAX_PENDING_TOOL_CALLS = 8;
-// Each call can hold a server worker for a minute, so cap in-flight calls.
+// Each call can hold a server worker for a minute.
 const MAX_IN_FLIGHT_SERVER_CALLS = 8;
 const SERVER_METHODS = new Set(["tools/call", "resources/read"]);
 const DEFAULT_HEIGHT = 320;
@@ -70,7 +70,7 @@ interface PendingToolCall {
   argsPreview: string;
   scope: string;
   toolKey: string;
-  /** Opened from the Open click itself so the browser sees a user gesture. */
+  /** Opened in the Open click, so the browser sees a user gesture. */
   link?: string;
   decide: (allow: boolean, always: boolean) => void;
 }
@@ -78,14 +78,14 @@ interface PendingToolCall {
 const clampHeight = (h: number) =>
   Math.min(Math.max(h, MIN_HEIGHT), MAX_HEIGHT);
 
-// The shell's CSP is fixed at request time, so declared domains ride the URL; never the auth token.
+// CSP is fixed at request time, so domains ride the URL; never the auth token.
 function frameSrc(csp: McpUiResource["ui"]["csp"] | null): string {
   const query = cspFrameQuery(csp);
   return apiUrl(`/api/inference/mcp-app-frame${query ? `?${query}` : ""}`);
 }
 
 export interface McpAppFrameProps {
-  /** From the host's tool part; never taken from the widget. */
+  /** Never taken from the widget. */
   serverId: string;
   toolName: string;
   ui: McpUiEnvelope;
@@ -129,7 +129,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
     };
   }, [serverId, ui.resourceUri, threadId, sessionId]);
 
-  // One token per fetched template, so a re-seed cannot be replayed.
+  // One token per template, so a re-seed can't be replayed.
   const frame = useMemo(() => {
     const token = resource ? newBridgeToken() : null;
     if (!resource || !token) return null;
@@ -166,7 +166,8 @@ export function McpAppFrame(props: McpAppFrameProps) {
       const { serverId, threadId, sessionId } = frame.scope;
       const scope = toolApprovalScope(sessionId, threadId);
       const toolKey = `mcp__${serverId}__${name}`;
-      const send = (approved: boolean) =>
+      let connection = "";
+      const send = (approved: boolean, approvedConnection?: string) =>
         callMcpUiTool(serverId, {
           tool_name: name,
           arguments: args,
@@ -174,19 +175,23 @@ export function McpAppFrame(props: McpAppFrameProps) {
           session_id: sessionId ?? null,
           permission_mode: useChatRuntimeStore.getState().permissionMode,
           approved,
-        }).then((res) => ({
-          content: res.content ?? [],
-          ...(res.structured_content !== null
-            ? { structuredContent: res.structured_content }
-            : {}),
-          isError: res.is_error,
-          ...(res.meta ? { _meta: res.meta } : {}),
-        }));
+          connection: approvedConnection ?? null,
+        }).then((res) => {
+          connection = res.connection;
+          return {
+            content: res.content ?? [],
+            ...(res.structured_content !== null
+              ? { structuredContent: res.structured_content }
+              : {}),
+            isError: res.is_error,
+            ...(res.meta ? { _meta: res.meta } : {}),
+          };
+        });
       const { alwaysAllowToolsBySession } = useChatRuntimeStore.getState();
-      const alwaysAllowed =
-        alwaysAllowToolsBySession.get(scope)?.has(toolKey) ?? false;
+      const grant = alwaysAllowToolsBySession.get(scope)?.get(toolKey);
+      const alwaysAllowed = grant !== undefined;
       try {
-        return await send(alwaysAllowed);
+        return await send(alwaysAllowed, grant);
       } catch (err) {
         if (!(err instanceof Error && err.message === "approval_required")) {
           throw err;
@@ -195,7 +200,6 @@ export function McpAppFrame(props: McpAppFrameProps) {
       if (pendingRef.current.length >= MAX_PENDING_TOOL_CALLS) {
         throw new RpcError("Too many tool requests are waiting");
       }
-      // The card shows what an Allow will post; a very long call says how much is not shown.
       const preview = toolArgsForReview(args);
       const [allow, always] = await new Promise<[boolean, boolean]>((done) =>
         setQueue([
@@ -209,13 +213,15 @@ export function McpAppFrame(props: McpAppFrameProps) {
           },
         ]),
       );
+      const choiceVersion = useChatRuntimeStore.getState().chatPermissionChoiceVersion;
       if (!allow) {
         return { content: [{ type: "text", text: DECLINED }], isError: true };
       }
       const result = await send(true);
       // After the call: a failed press must not auto-approve later calls.
-      if (always) {
-        useChatRuntimeStore.getState().allowToolAlways(scope, toolKey);
+      const runtime = useChatRuntimeStore.getState();
+      if (always && runtime.chatPermissionChoiceVersion === choiceVersion) {
+        runtime.allowToolAlways(scope, toolKey, connection);
       }
       return result;
     };
@@ -335,7 +341,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
             }),
         );
       } else if (data.method === "ui/notifications/initialized") {
-        // Nothing may be sent before `initialized`; tool-input precedes the result.
+        // Send nothing before initialized; tool-input precedes the result.
         initializedRef.current = true;
         let args: unknown = {};
         try {
@@ -401,11 +407,10 @@ export function McpAppFrame(props: McpAppFrameProps) {
     });
   }, [theme]);
 
-  // Only the first parent-initiated load is seeded.
   const onLoad = () => {
     if (!frame || frame.fed) return;
     frame.fed = true;
-    // Opaque origin requires a wildcard target; it still only reaches this iframe.
+    // Opaque origin needs a wildcard target.
     iframeRef.current?.contentWindow?.postMessage(
       { type: "unsloth:artifact-html", html: frame.html },
       "*",

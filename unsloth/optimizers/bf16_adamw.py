@@ -218,6 +218,25 @@ def _dtensor_class():
     return DTensor
 
 
+def _from_local_keep_device(local, mesh, placements, shape, stride):
+    """from_local would move a CPU-offloaded shard to the mesh device."""
+    DTensor = _dtensor_class()
+    if local.device.type == mesh.device_type:
+        return DTensor.from_local(
+            local, mesh, placements, run_check = False, shape = shape, stride = stride
+        )
+    try:
+        from torch.distributed.tensor._dtensor_spec import DTensorSpec, TensorMeta
+    except ImportError:
+        from torch.distributed._tensor._dtensor_spec import DTensorSpec, TensorMeta
+    spec = DTensorSpec(
+        mesh,
+        tuple(placements),
+        tensor_meta = TensorMeta(torch.Size(shape), tuple(stride), local.dtype),
+    )
+    return DTensor(local, spec, requires_grad = False)
+
+
 def _is_dtensor(t):
     cls = _dtensor_class()
     return cls is not None and isinstance(t, cls)
@@ -296,8 +315,7 @@ def _ddp_wrapped(model):
 def prepare_bf16_training(model):
     params = [p for p in model.parameters() if p.requires_grad]
     if _ddp_wrapped(model) and any(p.dtype != torch.bfloat16 for p in params):
-        # The dtype swap resets each parameter's AccumulateGrad node, so DDP's all-reduce hooks
-        # never fire again and every rank silently steps on its own gradients.
+        # The dtype swap resets AccumulateGrad nodes, so DDP's all-reduce hooks never fire again.
         raise ValueError(
             "Unsloth: call prepare_bf16_training before wrapping the model in DistributedDataParallel"
         )
@@ -358,7 +376,6 @@ def _moment_like(value, p):
         if _is_dtensor(value):
             value = value.full_tensor()
         return value.to(device = p.device, dtype = torch.float32).contiguous()
-    DTensor = _dtensor_class()
     if _is_dtensor(value):
         if value.device_mesh != p.device_mesh or tuple(value.placements) != tuple(p.placements):
             value = value.redistribute(p.device_mesh, p.placements)
@@ -372,9 +389,8 @@ def _moment_like(value, p):
             f"AdamWBF16 state shard has shape {tuple(local.shape)}, but its parameter shard has "
             f"shape {tuple(_local(p).shape)}"
         )
-    return DTensor.from_local(
-        local, p.device_mesh, p.placements, run_check = False, shape = p.shape, stride = p.stride()
-    )
+    # Under CPUOffloadPolicy the shard stays on the host with its parameter (from_local would move it to the GPU).
+    return _from_local_keep_device(local, p.device_mesh, p.placements, p.shape, p.stride())
 
 
 def _loaded_moment(value, p, param_id, state_dict, key):
@@ -394,6 +410,8 @@ def _loaded_moment(value, p, param_id, state_dict, key):
 
 
 class AdamWBF16(torch.optim.Optimizer):
+    _unsloth_rounds_bf16 = True
+
     def __init__(
         self,
         params,
@@ -600,38 +618,64 @@ class AdamWBF16(torch.optim.Optimizer):
 
     def load_state_dict(self, state_dict):
         saved = state_dict
-        # torch casts every floating state tensor to its parameter's dtype (BF16 here) on its device. The FP32
-        # moments are rebuilt below from the saved values, so torch gets the state without them: no discarded
-        # BF16 copy of every moment (4 bytes per parameter at once, the resume's peak on a full-state load).
+        live_seeds = [g.get("seed", self.defaults["seed"]) for g in self.param_groups]
+        # torch would cast the FP32 moments to BF16; they are rebuilt below.
         light = dict(state_dict)
         light["state"] = {
             key: (
-                {name: v for name, v in value.items() if name not in ("exp_avg", "exp_avg_sq")}
+                {name: v for name, v in value.items() if name in ("step", "sr_seed")}
                 if isinstance(value, dict)
                 else value
             )
             for key, value in state_dict["state"].items()
         }
         super().load_state_dict(light)
-        for group, original_group in zip(self.param_groups, saved["param_groups"]):
+        index = 0
+        for group, original_group, live_seed in zip(
+            self.param_groups, saved["param_groups"], live_seeds
+        ):
+            if "seed" not in original_group:
+                group["seed"] = live_seed
             for p, old_id in zip(group["params"], original_group["params"]):
                 original = saved["state"].get(old_id)
                 if original is None:
+                    index += 1
                     continue
                 state = self.state[p]
-                # The CUDA kernel indexes moments by the parameter's element count and reads step / seed as scalars,
-                # so a mismatched checkpoint must fail here, not read and write out of bounds on the next step.
+                # On a mismatch the CUDA kernel would read and write out of bounds.
                 for name in ("exp_avg", "exp_avg_sq"):
                     if tuple(original[name].shape) != tuple(p.shape):
                         raise ValueError(
                             f"AdamWBF16 state {name} has shape {tuple(original[name].shape)}, "
                             f"but its parameter has shape {tuple(p.shape)}"
                         )
-                for name in ("step", "sr_seed"):
-                    if original[name].numel() != 1:
-                        raise ValueError(f"AdamWBF16 state {name} must be a single value")
+                step = original["step"]
+                if torch.is_tensor(step):
+                    if step.numel() != 1:
+                        raise ValueError("AdamWBF16 state step must be a single value")
+                    step_tensor = step.to(device = p.device, dtype = torch.int64)
+                else:
+                    step_tensor = torch.tensor(int(step), device = p.device, dtype = torch.int64)
+                if "sr_seed" in original:
+                    seed_value = original["sr_seed"]
+                    if torch.is_tensor(seed_value):
+                        if seed_value.numel() != 1:
+                            raise ValueError("AdamWBF16 state sr_seed must be a single value")
+                        sr_seed_tensor = seed_value.to(device = p.device, dtype = torch.int64)
+                    else:
+                        sr_seed_tensor = torch.tensor(
+                            int(seed_value), device = p.device, dtype = torch.int64
+                        )
+                else:
+                    # Resumed from another optimizer: same seed formula as _initialize().
+                    sr_seed_tensor = torch.tensor(
+                        (int(group["seed"]) + (index << 32)) % (2**63 - 1),
+                        device = p.device,
+                        dtype = torch.int64,
+                    )
                 for name in ("exp_avg", "exp_avg_sq"):
                     state[name] = _loaded_moment(original[name], p, old_id, saved, name)
-                state["step"] = original["step"].to(device = p.device, dtype = torch.int64)
-                state["sr_seed"] = original["sr_seed"].to(device = p.device, dtype = torch.int64)
+                state["step"] = step_tensor
+                state["sr_seed"] = sr_seed_tensor
+                index += 1
         self._initialize()

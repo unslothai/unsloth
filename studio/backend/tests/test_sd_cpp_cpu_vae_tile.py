@@ -32,6 +32,8 @@ from core.inference.sd_cpp_args import (
     sd_cpp_vae_tile_size_in_pixels,
 )
 
+from ._sparse_file import extend_sparse
+
 PIXEL_HELP = (
     "  --vae-tile-size                          tile size for vae encode and decode in image pixels, format [W]x[H] or [S]\n"
     "                                           (default: 256x256; requires --vae-tiling)\n"
@@ -147,7 +149,7 @@ def test_pixel_unit_detection_fails_closed(tmp_path):
 def _sized(tmp_path, name: str, mib: int) -> str:
     path = tmp_path / name
     with open(path, "wb") as f:
-        f.truncate(mib << 20)
+        extend_sparse(f, mib << 20)
     return str(path)
 
 

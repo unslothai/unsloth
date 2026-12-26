@@ -1,10 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Windows PowerShell 5.1 cannot load its Security module with PS7's PSModulePath
-# (PowerShell/PowerShell#18681), killing the uv installer. The system dir must be
-# PREPENDED, and Refresh-Environment must not reload it from the registry.
-# Run: pwsh -NoProfile -File tests/studio/test_psmodulepath_normalization.ps1
+# PS 5.1 needs its system module dir first in PSModulePath (PowerShell/PowerShell#18681).
 
 $ErrorActionPreference = "Stop"
 $repoRoot = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path
@@ -62,7 +59,6 @@ while ($pending.Count -gt 0) {
     $current = $pending.Dequeue()
     $body = $setupFunctions[$current]
     if (-not $body) { continue }
-    # Comments dropped: a function named in prose is not a call.
     $code = ($body -split "`r?`n" | Where-Object { -not ($_.TrimStart().StartsWith("#")) }) -join "`n"
     foreach ($name in $setupFunctions.Keys) {
         if ($seen[$name]) { continue }
@@ -75,7 +71,6 @@ while ($pending.Count -gt 0) {
 }
 Check "the closure found Refresh-Environment's own helpers (bites)" ($needed.Count -ge 1)
 
-# Registry reload must not clobber a normalized PSModulePath; off Windows only callability runs.
 $savedPath = $env:Path
 $savedModulePath = $env:PSModulePath
 try {

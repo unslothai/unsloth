@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Unseen finished runs: dots on the Scheduled sidebar row and on each task until opened. */
-
 import { create } from "zustand";
 import { AUTH_SESSION_CLEARED_EVENT, AUTH_SESSION_STORED_EVENT, getAuthToken } from "@/features/auth";
 import { browserAccountKey } from "@/lib/account-transition";
 import { UNSEEN_KEY_PREFIX } from "./results";
 
-/** The signed-in account's record (by id), or none while signed out. */
 function storageKey(): string | null {
   return getAuthToken() ? UNSEEN_KEY_PREFIX + browserAccountKey() : null;
 }
@@ -16,12 +13,12 @@ function storageKey(): string | null {
 interface Stored {
   tasks: Record<string, string | null>;
   page: boolean;
-  /** Result chats not yet opened, apart from `tasks`, which keeps only each task's latest. */
+  /** Unopened result chats; `tasks` holds only each task's latest. */
   threads: string[];
 }
 
 interface UnseenState extends Stored {
-  /** This tab's first opening, retained only until the saved messages finish loading. */
+  /** Kept only until the saved messages finish loading. */
   pendingReadAloudThreadId: string | null;
   openThread: (threadId: string | null, readAloud: boolean) => void;
   takeReadAloud: (threadId: string) => boolean;
@@ -65,7 +62,7 @@ function save({ tasks, page, threads }: Stored): void {
 }
 
 export const useUnseenScheduledRuns = create<UnseenState>()((set, get) => {
-  // Start each change from the stored record: another tab may have changed it, and a stale copy would undo that.
+  // Start from the stored record: another tab may have changed it.
   const change = (apply: (current: Stored) => Stored | null) => {
     const current = stored() ?? { tasks: get().tasks, page: get().page, threads: get().threads };
     const next = apply(current);
@@ -106,7 +103,6 @@ export const useUnseenScheduledRuns = create<UnseenState>()((set, get) => {
           tasks[run.taskId] = run.threadId;
           if (run.threadId) threads.add(run.threadId);
         }
-        // The newest only: a result never opened must not grow the record without end.
         return { tasks, page: current.page || !onPage, threads: [...threads].slice(-200) };
       }),
     clearTask: (taskId) => change((current) => withoutTask(current, taskId)),

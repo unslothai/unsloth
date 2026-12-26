@@ -5,17 +5,15 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { type ViteDevServer, createServer } from "vite";
+import type { ViteDevServer } from "vite";
 import { readSrc } from "./helpers/kit.ts";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 let vite: ViteDevServer;
 let EngineInstall: (props: Record<string, unknown>) => unknown;
 
 before(async () => {
-  vite = await createServer({
-    appType: "custom",
-    server: { middlewareMode: true },
-  });
+  vite = await createSsrServer();
   ({ EngineInstall } = await vite.ssrLoadModule(
     "/src/features/model-picker/components/inference-engines.tsx",
   ));

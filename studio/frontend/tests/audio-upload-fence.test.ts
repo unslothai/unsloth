@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as paddedReply from "../src/lib/padded-reply.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const sent: string[] = [];
@@ -42,6 +43,7 @@ const { uploadAudioInput } = loadWithStubs<{
   },
   "@/lib/account-transition": { accountTransitionPending: () => true },
   "@/lib/api-base": { apiUrl: (path: string) => path },
+  "@/lib/padded-reply": paddedReply,
   "@/lib/format-fastapi-error": {
     formatApiErrorBody: () => null,
     readFastApiError: async () => "error",

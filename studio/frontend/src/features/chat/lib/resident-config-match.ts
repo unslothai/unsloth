@@ -21,7 +21,7 @@ import {
 } from "@/lib/speculative-modes";
 
 import type { InferenceStatusResponse } from "../types/api";
-import { isManagedEngineId, isStackEngine } from "../../../lib/managed-engine.ts";
+import { isGgufEngine, isManagedEngineId, isStackEngine } from "../../../lib/managed-engine.ts";
 import { isCpuFallbackReason } from "./gpu-placement";
 
 type ResidentRuntime = Pick<
@@ -32,6 +32,8 @@ type ResidentRuntime = Pick<
   | "engine_kv_cache_dtype"
   | "engine_seed"
   | "engine_gpu_memory_utilization"
+  | "engine_mtp"
+  | "engine_parallel_requests"
   | "load_in_4bit"
   | "context_length"
   | "requested_context_length"
@@ -87,7 +89,7 @@ function sameList(
   return a.length === b.length && a.every((item, index) => item === b[index]);
 }
 
-/** Order matters: position decides which card is used first. */
+/** Order decides which card is used first. */
 function sameGpuPlacement(
   left: readonly number[] | null | undefined,
   right: readonly number[] | null | undefined,
@@ -95,29 +97,23 @@ function sameGpuPlacement(
   return sameList(left ?? [], right ?? []);
 }
 
-/** Unset values the applier fills in; required so callers cannot forget them. */
 export type StandingConfigDefaults = {
   speculativeType: string | null;
   gpuMemoryMode: "auto" | "manual";
   gpuLayers: number;
   nCpuMoe: number;
-  /** Compare the reconciled pick, not raw saved ids (physical vs Vulkan numbering). */
+  /** Compare reconciled ids: physical and Vulkan numbering differ. */
   reconcileGpuIds: (
     ids: number[] | null,
     savedIndexKind: GpuIndexKind | null | undefined,
   ) => number[] | null;
   defaultEngineGpuIds?: number[];
-  /** The length the load would send: an unset GGUF length resolves to 0 (Auto). */
   resolveContextLength: (customContextLength: number | null) => number;
-  /** Server default for an unset `--parallel`; null when unreadable. */
   parallelSlots: number | null;
-  /** Current store ratio, used only when a staged config does not state its own. */
   splitRatio: number[] | null;
-  /** Passed in rather than imported to keep this module a React-free leaf. */
   normalizeSpeculative: (value: string | null | undefined) => string | null;
 };
 
-/** A transformers resident reads none of these load settings; GGUF and MLX do. */
 function readsNoLoadSwitches(s: ResidentRuntime): boolean {
   return s.is_gguf === false && s.is_mlx !== true;
 }
@@ -127,7 +123,6 @@ type SettingCheck = {
   mlxComparable?: true;
   ggufPlacement?: true;
   diffusionOnly?: true;
-  /** Chat-only settings; status nulls them for diffusion runtimes. */
   chatOnly?: true;
   pinned: (config: PerModelConfig) => boolean;
   agrees: (
@@ -137,7 +132,7 @@ type SettingCheck = {
   ) => boolean;
 };
 
-/** Fallbacks the backend retries on an identical load (see `_runtime_matches_intent`). */
+/** Retried by the backend on an identical load (_runtime_matches_intent). */
 const RETRYABLE_SPEC_FALLBACKS = new Set([
   "drafter_not_found",
   "drafter_unloadable",
@@ -155,7 +150,6 @@ const SPECULATIVE_MODES = new Set([
   "dflash",
 ]);
 
-/** Whether an identical `/load` would repair degraded speculative decoding. Coarser than backend. */
 export function residentSpeculativeNeedsRepair(
   status: Pick<
     InferenceStatusResponse,
@@ -170,12 +164,10 @@ export function residentSpeculativeNeedsRepair(
   resolvedSpeculativeType: string | null,
   sendsGgufPath = false,
 ): boolean {
-  // Every arm below is llama.cpp's; an identical MLX load dedupes.
   if (status.is_mlx === true) {
     return false;
   }
   const mode = resolvedSpeculativeType ?? "auto";
-  // These arms record no fallback reason, so the reason check below cannot see them.
   if (status.spec_probe_retry_pending === true) {
     return true;
   }
@@ -185,7 +177,6 @@ export function residentSpeculativeNeedsRepair(
   ) {
     return true;
   }
-  // ngram-mod runs no drafter, but a binary_outdated stand-down is repaired by an update.
   const modeCanRepair =
     SPECULATIVE_MODES.has(mode) ||
     (mode === "ngram" && status.spec_fallback_reason === "binary_outdated");
@@ -195,9 +186,8 @@ export function residentSpeculativeNeedsRepair(
   ) {
     return false;
   }
-  // DFlash and absent DSpark sidecars are not transient, so they are excluded.
   if (status.spec_fallback_reason === "drafter_not_found") {
-    // Backend arm requires `intent.gguf_path is None`, so a standalone file dedupes.
+    // The backend retries this only with no gguf_path, so a standalone file dedupes.
     if (sendsGgufPath) {
       return false;
     }
@@ -211,7 +201,7 @@ export function residentSpeculativeNeedsRepair(
       return false;
     }
   }
-  // Only an explicit false settles it; older backends keep the coarser answer.
+  // Only an explicit false settles it; older backends omit the field.
   return !(
     BINARY_SPEC_FALLBACKS.has(status.spec_fallback_reason ?? "") &&
     status.spec_fallback_binary_changed === false
@@ -228,7 +218,6 @@ const cleanTemplate = (value: string | null | undefined): string | null =>
 
 const SETTING_CHECKS: SettingCheck[] = [
   {
-    // Resolved, not raw: an unset length is sent as 0 for GGUF and as a default for other engines.
     pinned: () => true,
     agrees: (c, s, standing) =>
       standing.resolveContextLength(c.customContextLength ?? null) ===
@@ -269,7 +258,6 @@ const SETTING_CHECKS: SettingCheck[] = [
       Boolean(c.mlxPreserveDtype) === (s.mlx_preserve_dtype === true),
   },
   {
-    // The request, not the applied fraction: Auto stays Auto whatever it picked.
     mlxComparable: true,
     pinned: () => true,
     agrees: (c, s) =>
@@ -282,8 +270,7 @@ const SETTING_CHECKS: SettingCheck[] = [
       (c.mlxExpertOffload ?? null) === normalizeMlxOffload(s.mlx_offload?.experts?.requested),
   },
   {
-    // Always pinned: an unset mode resolves to the standing preference and the load sends it. Reading
-    // it as silence let a pick asking for "off" adopt a resident MTP runtime.
+    // An unset mode resolves to the standing preference the load sends.
     mlxComparable: true,
     pinned: () => true,
     agrees: (c, s, standing) => {
@@ -306,12 +293,9 @@ const SETTING_CHECKS: SettingCheck[] = [
   },
   {
     mlxComparable: true,
-    // Pinned like the rest: _runtime_matches_intent reloads for the null-against-explicit
-    // flip, so an unset limit asks for the default. No `draft_depth_matters` gate here,
-    // as the status carries a count only when a depth-consuming load recorded an override.
     pinned: () => true,
     agrees: (c, s) =>
-      // After MTP-free recovery null means unknown, not default; let /load decide.
+      // After MTP-free recovery null means unknown; let /load decide.
       s.spec_fallback_reason !== "runtime_error" &&
       (c.specDraftNMax ?? null) === (s.spec_draft_n_max ?? null),
   },
@@ -346,7 +330,6 @@ const SETTING_CHECKS: SettingCheck[] = [
   },
   {
     chatOnly: true,
-    // Always pinned so clearing back to the f16 default still relaunches.
     pinned: () => true,
     agrees: (c, s) =>
       (c.specDraftCacheDtype ?? null) ===
@@ -395,13 +378,11 @@ const SETTING_CHECKS: SettingCheck[] = [
       resolveTensorParallel(c.llamaExtraArgs, c.tensorParallel) ===
         (s.tensor_parallel ?? false) ||
       s.gpu_placement_paravirtual === true ||
-      // A split the architecture gate normalized away still matches.
       (resolveTensorParallel(c.llamaExtraArgs, c.tensorParallel) &&
         s.tensor_parallel !== true &&
         s.tensor_parallel_dropped_by_arch_gate === true),
   },
   {
-    // Backend reloads on mismatch, so adopting would keep projector VRAM spent.
     chatOnly: true,
     mlxComparable: true,
     pinned: () => true,
@@ -409,7 +390,6 @@ const SETTING_CHECKS: SettingCheck[] = [
       readsNoLoadSwitches(s) || c.disableVision === (s.disable_vision ?? false),
   },
   {
-    // The table is part of the weights, so a different one is a different load.
     chatOnly: true,
     pinned: () => true,
     agrees: (c, s) => sameEngramPrecision(c.engramPrecision, s.engram_precision),
@@ -423,7 +403,7 @@ const SETTING_CHECKS: SettingCheck[] = [
         cleanTemplate(s.chat_template_override),
   },
   {
-    // undefined: never read. null: cleared, agrees only with no pass-through args.
+    // undefined: never read; null: cleared, matches only no pass-through args.
     chatOnly: true,
     pinned: (c) => c.llamaExtraArgs !== undefined,
     agrees: (c, s, standing) =>
@@ -443,7 +423,6 @@ const SETTING_CHECKS: SettingCheck[] = [
       (s.gpu_memory_mode ?? standing.gpuMemoryMode),
   },
   {
-    // Only under Manual: under Auto the fitter chooses offload.
     placement: true,
     ggufPlacement: true,
     pinned: () => true,
@@ -452,7 +431,6 @@ const SETTING_CHECKS: SettingCheck[] = [
       requestedGpuLayers(c, standing) === (s.gpu_layers ?? standing.gpuLayers),
   },
   {
-    // Same guard as the backend: hidden nCpuMoe under Auto layers must be ignored.
     placement: true,
     ggufPlacement: true,
     pinned: () => true,
@@ -462,7 +440,6 @@ const SETTING_CHECKS: SettingCheck[] = [
       (c.nCpuMoe ?? standing.nCpuMoe) === (s.n_cpu_moe ?? standing.nCpuMoe),
   },
   {
-    // Unset sends Automatic, so it does not adopt a server pinned to a chosen GPU.
     placement: true,
     pinned: () => true,
     agrees: (c, s, standing) => {
@@ -470,8 +447,7 @@ const SETTING_CHECKS: SettingCheck[] = [
         c.selectedGpuIds ?? null,
         c.selectedGpuIndexKind,
       );
-      // The diffusion runner reports the lowest id of a pick that fits it, else the whole sorted pick
-      // it split over; matches_gpu_ids accepts either.
+      // Diffusion reports a fitting pick's lowest id, else the whole sorted pick.
       const picks: (number[] | null)[] =
         s.is_diffusion === true && reconciled?.length
           ? [[Math.min(...reconciled)], [...reconciled].sort((a, b) => a - b)]
@@ -479,9 +455,7 @@ const SETTING_CHECKS: SettingCheck[] = [
       if (picks.some((pick) => sameGpuPlacement(pick, s.requested_gpu_ids))) {
         return true;
       }
-      // Either pool, as matches_gpu_ids accepts either: fitting may narrow the request to the smallest
-      // subset that holds the model. Guarded on a non-empty echo, since an absent one is no
-      // placement rather than Automatic.
+      // Fitting may narrow to a subset, so either pool matches.
       return (
         Boolean(s.gpu_ids?.length) &&
         picks.some((pick) => sameGpuPlacement(pick, s.gpu_ids))
@@ -489,7 +463,6 @@ const SETTING_CHECKS: SettingCheck[] = [
     },
   },
   {
-    // A remembered split is dropped with its GPU pick; auto loads may report a planner split unasked.
     placement: true,
     ggufPlacement: true,
     pinned: () => true,
@@ -505,14 +478,12 @@ const SETTING_CHECKS: SettingCheck[] = [
     },
   },
   {
-    // A managed override the backend would reject must not be folded into no override.
     pinned: (c) => c.llamaExtraArgs !== undefined,
     agrees: (c, _s, standing) =>
       requestedGpuMemoryMode(c, standing) !== "manual" ||
       parseGpuLayersOverride(c.llamaExtraArgs).kind !== "invalid",
   },
   {
-    // Diffusion compares _diffusion_manual_ngl in place of the placement fields.
     diffusionOnly: true,
     pinned: () => true,
     agrees: (c, s, standing) => {
@@ -529,7 +500,6 @@ const SETTING_CHECKS: SettingCheck[] = [
   },
 ];
 
-/** Under manual a pass-through `-ngl` is copied into the field before comparison. */
 function requestedGpuLayers(
   config: PerModelConfig,
   standing: StandingConfigDefaults,
@@ -553,10 +523,7 @@ function diffusionManualNgl(
     : null;
 }
 
-/** Whether the backend would rewrite this request into the resident CPU fallback.
- *  `adopt_load_intent_if_matched` runs `_preserve_cpu_fallback_intent` first, so after any
- *  Vulkan CPU fallback an Auto request becomes the resident manual/zero-layer intent and
- *  dedupes. Mirrors `_cpu_fallback_request_eligible` minus its environment terms. */
+/** Mirrors _cpu_fallback_request_eligible, minus environment terms. */
 function cpuFallbackPlacementPreserved(
   config: PerModelConfig,
   status: ResidentRuntime,
@@ -580,14 +547,12 @@ function cpuFallbackPlacementPreserved(
   );
 }
 
-/** Whether the resident load already runs this pick's settings. Biased to report differences.
- *  maxSeqLength is client-side and not compared. */
+/** Whether the resident load runs these settings (maxSeqLength aside); biased to report differences. */
 export function residentRuntimeMatchesConfig(
   status: ResidentRuntime,
   config: PerModelConfig | null | undefined,
   standing: StandingConfigDefaults,
 ): boolean {
-  // No config means the load reads the live runtime, which was hydrated from the resident.
   if (!config) {
     return true;
   }
@@ -596,6 +561,13 @@ export function residentRuntimeMatchesConfig(
     (status.engine ?? "auto") === "auto" &&
     typeof status.load_in_4bit === "boolean" &&
     status.load_in_4bit !== (config.loadIn4bit !== false)
+  )
+    return false;
+  if (
+    status.engine === "strata" &&
+    ((status.engine_mtp ?? "auto") !== (config.engineMtp ?? "auto") ||
+      (status.engine_parallel_requests ?? null) !==
+        (config.engineParallelRequests ?? null))
   )
     return false;
   if (isManagedEngineId(status.engine) && status.is_gguf !== true) {
@@ -610,7 +582,14 @@ export function residentRuntimeMatchesConfig(
         (config.engineGpuMemoryUtilization ?? null))
     )
       return false;
-    if (
+    if (isGgufEngine(status.engine)) {
+      if (
+        standing.resolveContextLength(config.customContextLength ?? null) !==
+        (status.requested_context_length ?? 0)
+      ) {
+        return false;
+      }
+    } else if (
       config.maxSeqLength != null &&
       config.maxSeqLength > 0 &&
       config.maxSeqLength !==
@@ -632,10 +611,8 @@ export function residentRuntimeMatchesConfig(
     }
   }
   const placementPreserved =
-    // Paravirtual Metal pins every GGUF to CPU, so placement cannot differ.
     status.gpu_placement_paravirtual === true ||
     cpuFallbackPlacementPreserved(config, status, standing);
-  // Diffusion takes no --parallel, batch sizes or pass-through args.
   const diffusion = status.is_diffusion === true;
   return SETTING_CHECKS.every(
     (check) =>

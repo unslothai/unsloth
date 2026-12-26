@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""generate passes output_router_logits = False when the config has it on (TRL < 1.18's SFTTrainer sets it for
-MoE models), so a hybrid model's forward does not build the aux loss from generate's attention_mask dict."""
+"""TRL < 1.18 sets output_router_logits for MoE; hybrid aux loss would use generate's attention_mask dict."""
 
 import ast
 import inspect
@@ -20,7 +19,11 @@ def _load(*names):
     return namespace
 
 
-NS = _load("_router_logits_off_for_generate", "_unsloth_generate_accepts_kwarg")
+NS = _load(
+    "_router_logits_off_for_generate",
+    "_unsloth_generate_accepts_kwarg",
+    "_forward_takes_transformers_kwarg",
+)
 off = NS["_router_logits_off_for_generate"]
 
 
@@ -99,6 +102,27 @@ def test_model_without_the_kwarg_is_left_alone():
     kwargs = {}
     off(_NoRouterKwarg(_Config(True)), kwargs)
     assert kwargs == {}
+
+
+class _CapturedOutputs(_MoE):
+    def forward(
+        self,
+        input_ids = None,
+        attention_mask = None,
+        **kwargs,
+    ):
+        return None
+
+
+def test_router_logits_read_from_transformers_kwargs_are_turned_off():
+    kwargs = {}
+    off(_CapturedOutputs(_Config(True)), kwargs)
+    assert kwargs == {"output_router_logits": False}
+
+
+def test_transformers_kwargs_still_admit_output_router_logits():
+    from transformers.utils.generic import TransformersKwargs
+    assert "output_router_logits" in TransformersKwargs.__optional_keys__
 
 
 def test_fast_generate_applies_it_after_for_inference():

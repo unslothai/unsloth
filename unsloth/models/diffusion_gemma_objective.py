@@ -4,13 +4,19 @@
 """DiffusionGemma block-diffusion SFT objective matching TRL's examples/sft_diffusion_gemma recipe."""
 
 import contextlib
+import functools
 
 import torch
 import torch.nn.functional as F
 from transformers.cache_utils import Cache, DynamicCache
 
 from .diffusion_loss import chunked_cross_entropy, compile_loss
-from .diffusion_profiles import DiffusionProfile, register_diffusion_profile, unwrap_diffusion_model
+from .diffusion_profiles import (
+    DiffusionProfile,
+    noise_generator,
+    register_diffusion_profile,
+    unwrap_diffusion_model,
+)
 
 __all__ = ["DiffusionGemmaProfile"]
 
@@ -229,7 +235,9 @@ class DiffusionGemmaProfile(DiffusionProfile):
 
         # One response block per example; the decoder sees the prompt plus clean blocks before it, nothing later.
         num_blocks = (response_len - 1).clamp(min = 0) // block_size + 1
-        block_idx = (torch.rand(batch_size, device = device) * num_blocks).long()
+        generator = noise_generator(args, device)
+        rand = functools.partial(torch.rand, device = device, generator = generator)
+        block_idx = (rand(batch_size) * num_blocks).long()
         encoder_len = prefix_len + block_idx * block_size
 
         offsets = torch.arange(block_size, device = device)
@@ -237,9 +245,11 @@ class DiffusionGemmaProfile(DiffusionProfile):
         in_response = offsets < (response_len - block_idx * block_size)[:, None]
         canvas_target = torch.where(in_response, input_ids.gather(1, abs_idx), eos_token_id)
 
-        t = eps + (1 - 2 * eps) * torch.rand(batch_size, 1, device = device)
-        corrupt = torch.rand(batch_size, block_size, device = device) < t
-        random_tokens = torch.randint(vocab_size, (batch_size, block_size), device = device)
+        t = eps + (1 - 2 * eps) * rand(batch_size, 1)
+        corrupt = rand(batch_size, block_size) < t
+        random_tokens = torch.randint(
+            vocab_size, (batch_size, block_size), device = device, generator = generator
+        )
         canvas_ids = torch.where(corrupt, random_tokens, canvas_target)
 
         # Right-align each prefix so sliding layers keep the window ending at the sampled block, as inference does.
@@ -263,7 +273,7 @@ class DiffusionGemmaProfile(DiffusionProfile):
             and not isinstance(model, torch.nn.DataParallel)
             and not _encoder_has_dropout(encoder)
         ):
-            sc_mask = torch.rand(batch_size, device = device) < sc_p
+            sc_mask = rand(batch_size) < sc_p
             outputs = _forward_self_conditioned(
                 model, base, model_kwargs, text_config, prefix_indices, sc_mask
             )
@@ -273,9 +283,7 @@ class DiffusionGemmaProfile(DiffusionProfile):
                     model_kwargs["self_conditioning_logits"] = _forward_with_prefix_cache(
                         model, model_kwargs, text_config, prefix_indices
                     ).logits
-                model_kwargs["self_conditioning_mask"] = (
-                    torch.rand(batch_size, device = device) < sc_p
-                )
+                model_kwargs["self_conditioning_mask"] = rand(batch_size) < sc_p
             outputs = _forward_with_prefix_cache(model, model_kwargs, text_config, prefix_indices)
 
         # Flat CE over the whole canvas, corrupted and clean alike: the uniform kernel's ELBO has no 1/t weight.
@@ -310,8 +318,7 @@ class DiffusionGemmaProfile(DiffusionProfile):
                 lm_head(hidden_states[:, :-1]), ar_targets, softcap = softcap, compiled = compiled
             )
         elif hasattr(lm_head.weight, "ds_id"):
-            # ZeRO-3 re-partitions the head when the gather exits, so the projection must happen inside it
-            # (autograd then keeps the gathered tensor); the fused path would re-read it in backward.
+            # ZeRO-3 re-partitions the head when the gather exits, so the projection must happen inside it.
             with _gather_lm_head(lm_head.weight, lm_head.bias):
                 encoder_hidden, weight = fake_quantize_lm_head_inputs(
                     lm_head, hidden_states[:, :-1], lm_head.weight

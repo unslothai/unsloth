@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Encoder-only audio checkpoints (AST, WavLM, wav2vec2 bases) ship only a feature extractor: FastModel
-returns it instead of failing on the missing tokenizer, and keeps it right padded."""
-
 import ast
 from pathlib import Path
 
@@ -37,7 +34,7 @@ def test_bare_feature_extractor_detection():
 def test_last_resort_tries_feature_extractor_and_keeps_padding():
     source = VISION_PATH.read_text(encoding = "utf-8")
     assert "AutoFeatureExtractor.from_pretrained(" in source
-    # AutoProcessor's fallback keeps the padding_side = "left" it was given; waveforms stay right padded.
+    # AutoProcessor's fallback keeps padding_side = "left", but waveforms must stay right padded.
     assert (
         'tokenizer.padding_side = "right" if _is_bare_feature_extractor(tokenizer) else _padding_side'
         in source
@@ -117,11 +114,11 @@ def test_default_auto_model_loads_the_checkpoints_own_audio_head():
     for config, expected in cases:
         assert resolve(config).__name__ == expected, config.architectures
     assert resolve(transformers.LlamaConfig(architectures = ["LlamaForCausalLM"])) is None
-    # with a causal-LM mapping, a bare checkpoint keeps today's route (Qwen2Model embedding repos)
+    # With a causal-LM mapping, a bare checkpoint keeps its route (Qwen2Model embedding repos).
     assert (
         resolve(transformers.LlamaConfig(architectures = ["LlamaModel"]), include_bare = False) is None
     )
-    assert resolve(transformers.Wav2Vec2Config()) is None  # no architectures: keep today's route
+    assert resolve(transformers.Wav2Vec2Config()) is None
     source = LOADER_PATH.read_text(encoding = "utf-8")
     flat = "".join(source.split())
     assert "_resolve_audio_auto_model(model_config,**_probe_hub_kwargs)" in flat

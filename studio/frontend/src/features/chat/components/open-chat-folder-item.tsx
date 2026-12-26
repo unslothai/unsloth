@@ -24,7 +24,7 @@ import { useState, type ComponentProps, type ComponentType } from "react";
 import type { SidebarItem } from "../hooks/use-chat-sidebar-items";
 import { getSidebarItemThreadIds, sandboxSessionIdsHolding } from "./chat-row-menu";
 
-/** A 404 means no folder yet (made on a tool's first write), not a failure. */
+/** A 404 means no folder yet (made on a tool's first write). */
 function reportRevealError(
   error: unknown,
   t: ReturnType<typeof useT>,
@@ -41,8 +41,6 @@ function reportRevealError(
   });
 }
 
-/** "Open chat folder" (desktop only). Compare chats outside a project get no item. */
-/** None for a compare chat outside a project. */
 export function chatFolderSessionId(item: SidebarItem): string | undefined {
   return item.type === "single" || item.projectId
     ? sandboxSessionIdFor(getSidebarItemThreadIds(item)[0] ?? item.id, item.projectId)
@@ -67,7 +65,7 @@ export function OpenChatFolderItem({
       onSelect={() => {
         void (async () => {
           try {
-            // Read from history: a chat moved between projects keeps its old sandbox.
+            // A chat moved between projects keeps its old sandbox.
             const ids = threadIds.length > 0 ? threadIds : [item.id];
             const distinct = await sandboxSessionIdsHolding(ids);
             if (distinct.length > 1) {
@@ -89,10 +87,6 @@ export function OpenChatFolderItem({
   );
 }
 
-/**
- * "Upload to chat folder": files go to the folder the chat's next tool call runs in, without
- * entering the conversation. The bytes travel to the backend, so a browser session can use it too.
- */
 export function UploadToChatFolderItem({
   item,
   Item = DropdownMenuItem,
@@ -134,7 +128,7 @@ async function uploadToChatFolder(
     try {
       added.push((await uploadToSandbox(sessionId, file, overwrite)).name);
     } catch (error) {
-      // A 409 on a replace is a folder holding the name: offering Replace again would loop.
+      // A 409 on replace is a folder holding the name; offering Replace again would loop.
       if (!overwrite && (error as { status?: number } | null)?.status === 409) taken.push(file);
       else failed(error instanceof Error ? error.message : String(error));
     }
@@ -196,12 +190,8 @@ export function OpenProjectFolderItem({
   );
 }
 
-/**
- * Browser-session variant. Radix `disabled` blocks pointer events, so the row stays enabled,
- * refuses select itself, and drives a controlled tooltip; `title` covers screen readers.
- */
+/** Radix `disabled` blocks pointer events, so the row stays enabled for its tooltip. */
 export function OpenChatFolderUnavailableItem({
-  // The sidebar renders this into its context menu, a different Radix set.
   Item = DropdownMenuItem,
   label,
   hint: hintOverride,
@@ -231,8 +221,7 @@ export function OpenChatFolderUnavailableItem({
       <HugeiconsIcon icon={FolderOpenIcon} strokeWidth={1.75} className="size-icon" />
       <span>{label ?? t("library.chats.folder.openChat")}</span>
       <Tooltip open={hintOpen}>
-        {/* Our wrapper, not the raw primitive: it registers the trigger element,
-            without which the tooltip counts itself blocked by the open menu. */}
+        {/* The raw primitive won't register the trigger, so the open menu would block the tooltip. */}
         <TooltipTrigger asChild={true}>
           <span
             aria-hidden={true}

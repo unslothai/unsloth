@@ -143,6 +143,23 @@ def test_a_user_set_q4_is_kept(tmp_path):
     assert backend.cache_type_kv_auto_stepped is False
 
 
+@pytest.mark.parametrize(
+    "asked, extras, status, effective",
+    [
+        (None, ["-ctk", "q8_0", "-ctv", "f16"], None, None),
+        (None, ["-ctk", "q8_0", "-ctv", "q8_0"], None, "q8_0"),
+        ("f16", [], "f16", "f16"),
+        ("Q8_0", [], "q8_0", "q8_0"),
+    ],
+)
+def test_status_reports_the_asked_kv_type(tmp_path, asked, extras, status, effective):
+    backend, _ = _plan(tmp_path, 4, n_ctx = 8192, cache_type_kv = asked, extra_args = extras)
+
+    assert backend.cache_type_kv == status
+    assert backend.effective_cache_type_kv == effective
+    assert backend._requested_cache_type_kv == status
+
+
 def test_the_kill_switch_keeps_f16_and_the_old_context_cut(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_KV_STEP", "off")
     _, cmd = _plan(tmp_path, 20)
@@ -570,21 +587,35 @@ def _qwen4_plan(
     *,
     caps = None,
     qwen4 = True,
+    cuda_step = False,
     **load_kwargs,
 ):
     _gate(monkeypatch, marker, caps)
+    if cuda_step:
+        monkeypatch.setenv(_CUDA_STEP_ENV, "on")
     if qwen4:
         monkeypatch.setattr(LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, _path: True)
     # f16 plans ~150K on this card, q8_0 the whole 262K.
     return _plan(tmp_path, 8, backend_kwargs = dict(native_ctx = QWEN4_TARGET), **load_kwargs)[1]
 
 
-def test_qwen4_on_a_cuda_501_build_steps_to_q8_at_the_whole_target(tmp_path, monkeypatch):
+def test_qwen4_on_a_cuda_501_build_keeps_the_f16_floor_by_default(tmp_path, monkeypatch):
     cmd = _qwen4_plan(tmp_path / "new", monkeypatch, _NEW_CUDA)
     old = _qwen4_plan(tmp_path / "old", monkeypatch, _OLD_CUDA)
 
+    assert _kv(cmd) == (None, None) and 140_000 < _ctx(cmd) < QWEN4_TARGET, cmd
+    assert _strip_port(cmd) == _strip_port(old), (cmd, old)
+
+
+def test_qwen4_on_a_cuda_501_build_steps_to_q8_at_the_whole_target_when_switched_on(
+    tmp_path, monkeypatch
+):
+    cmd = _qwen4_plan(tmp_path / "new", monkeypatch, _NEW_CUDA, cuda_step = True)
+    old = _qwen4_plan(tmp_path / "old", monkeypatch, _OLD_CUDA, cuda_step = True)
+
     assert _kv(cmd) == ("q8_0", "q8_0") and _ctx(cmd) == QWEN4_TARGET, cmd
-    assert _kv(old) == (None, None) and 140_000 < _ctx(old) < QWEN4_TARGET, old
+    # "on" skips the build probe (test_the_cuda_step_switch_forces_either_way), so an old build steps too.
+    assert _kv(old) == ("q8_0", "q8_0"), old
 
 
 @pytest.mark.parametrize(
@@ -620,8 +651,9 @@ def test_qwen4_no_step_conditions_hold_on_a_fast_cuda_build(
     tmp_path, monkeypatch, load_kwargs, env
 ):
     old = _qwen4_plan(tmp_path / "old", monkeypatch, _OLD_CUDA, **load_kwargs)
-    new = _qwen4_plan(tmp_path / "new", monkeypatch, _NEW_CUDA)
+    new = _qwen4_plan(tmp_path / "new", monkeypatch, _NEW_CUDA, cuda_step = True)
     _gate(monkeypatch, _NEW_CUDA)
+    monkeypatch.setenv(_CUDA_STEP_ENV, "on")
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     cmd = _plan(tmp_path / "gated", 8, backend_kwargs = dict(native_ctx = QWEN4_TARGET), **load_kwargs)[
@@ -637,6 +669,7 @@ def test_qwen4_no_step_conditions_hold_on_a_fast_cuda_build(
 def test_qwen4_tensor_parallel_is_not_stepped_on_a_fast_cuda_build(tmp_path, monkeypatch):
     two = [(0, 24_000, 24_576), (1, 24_000, 24_576)]
     _gate(monkeypatch, _NEW_CUDA, caps = {0: 86, 1: 86})
+    monkeypatch.setenv(_CUDA_STEP_ENV, "on")
     monkeypatch.setattr(LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, _path: True)
     _, cmd = _plan(
         tmp_path,
@@ -716,11 +749,178 @@ def test_the_cuda_quant_kv_gate(monkeypatch, marker, caps, sms, gpu_ids, expecte
 
 def test_qwen4_per_slot_kv_streams_keep_the_f16_floor_on_a_fast_cuda_build(tmp_path, monkeypatch):
     unified = _qwen4_plan(
-        tmp_path / "u", monkeypatch, _NEW_CUDA, extra_args = ["-np", "4", "--kv-unified"]
+        tmp_path / "u",
+        monkeypatch,
+        _NEW_CUDA,
+        cuda_step = True,
+        extra_args = ["-np", "4", "--kv-unified"],
     )
     split = _qwen4_plan(
-        tmp_path / "s", monkeypatch, _NEW_CUDA, extra_args = ["-np", "4", "--no-kv-unified"]
+        tmp_path / "s",
+        monkeypatch,
+        _NEW_CUDA,
+        cuda_step = True,
+        extra_args = ["-np", "4", "--no-kv-unified"],
     )
 
     assert _kv(unified) == ("q8_0", "q8_0"), unified
     assert _kv(split) == (None, None), split
+
+
+_ROCM_F16_ENV = "UNSLOTH_QWEN4_KV_ROCM_F16"
+_ROCM_32GB = [(0, 30_000, 32_768)]
+
+
+def _qwen4_rocm_plan(
+    tmp_path,
+    monkeypatch,
+    *,
+    backend = "rocm",
+    memory = None,
+    qwen4 = True,
+    vendors = ("amd",),
+    apu_ids = (),
+    classified = True,
+    extra_args = None,
+    env = None,
+):
+    import utils.llama_cpp_path_settings as path_settings
+
+    _gate(monkeypatch, {**_NEW_CUDA, "backend": "rocm"})
+    monkeypatch.setattr(
+        path_settings, "host_gpu_vendors", lambda **_k: None if vendors is None else set(vendors)
+    )
+    monkeypatch.delenv(_ROCM_F16_ENV, raising = False)
+    libs = frozenset({"hip"} if backend == "rocm" else {"cuda"})
+    monkeypatch.setattr(
+        LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda _binary = None: libs)
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: False))
+    monkeypatch.setattr(
+        LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: set(apu_ids))
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend, "_rocm_classification_answered", staticmethod(lambda: classified)
+    )
+    if qwen4:
+        monkeypatch.setattr(LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, _path: True)
+    for name, value in (env or {}).items():
+        monkeypatch.setenv(name, value)
+    tmp_path.mkdir(parents = True, exist_ok = True)
+    llama, gguf = _dense_backend(
+        tmp_path, weights_gib = 8, native_ctx = QWEN4_TARGET, memory = memory or _ROCM_32GB
+    )
+    del llama._amd_apu_wants_unified_memory
+    return placement._launch(llama, gguf, n_ctx = 0, extra_args = extra_args)["cmd"]
+
+
+def test_qwen4_on_rocm_keeps_a_resident_f16_plan_past_64k(tmp_path, monkeypatch):
+    cmd = _qwen4_rocm_plan(tmp_path / "rocm", monkeypatch)
+    cuda = _qwen4_rocm_plan(tmp_path / "cuda", monkeypatch, backend = "cuda")
+
+    assert _kv(cmd) == (None, None), cmd
+    assert lc._QWEN4_KV_ROCM_F16_ENOUGH_CTX <= _ctx(cmd) < lc._QWEN4_KV_F16_ENOUGH_CTX, cmd
+    assert _kv(cuda) == ("q8_0", "q8_0") and _ctx(cuda) > _ctx(cmd), cuda
+
+
+def test_qwen4_on_rocm_switched_off_steps_as_before(tmp_path, monkeypatch):
+    cuda = _qwen4_rocm_plan(tmp_path / "cuda", monkeypatch, backend = "cuda")
+    _qwen4_rocm_plan(tmp_path / "warm", monkeypatch)
+    monkeypatch.setenv(_ROCM_F16_ENV, "off")
+    cmd = _plan(
+        tmp_path / "off", 8, backend_kwargs = dict(native_ctx = QWEN4_TARGET, memory = _ROCM_32GB)
+    )[1]
+
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
+    assert _strip_port(cmd) == _strip_port(cuda), (cmd, cuda)
+
+
+def test_qwen4_on_rocm_still_steps_when_f16_falls_short_of_64k(tmp_path, monkeypatch):
+    cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, memory = [(0, 21_000, 24_576)])
+
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
+
+
+def test_a_non_qwen4_model_on_rocm_is_unchanged(tmp_path, monkeypatch):
+    rocm = _qwen4_rocm_plan(tmp_path / "rocm", monkeypatch, qwen4 = False)
+    cuda = _qwen4_rocm_plan(tmp_path / "cuda", monkeypatch, backend = "cuda", qwen4 = False)
+
+    assert _strip_port(rocm) == _strip_port(cuda), (rocm, cuda)
+
+
+def test_the_rocm_f16_floor_needs_f16_on_the_gpu():
+    plans = {None: 70_000, "q8_0": 95_000, "q4_0": 120_000}
+    spills = {None: False, "q8_0": False, "q4_0": False}
+    pick = lambda **kw: lc._kv_step_pick(  # noqa: E731
+        plans.get, 262144, ("q8_0",), spills_at = spills.get, **kw
+    )
+    assert pick(f16_enough_resident = 65536)[0] is None
+    assert pick()[0] == "q8_0"
+    spills[None] = True
+    assert pick(f16_enough_resident = 65536)[0] == "q8_0"
+    spills[None] = False
+    plans[None] = 60_000
+    assert pick(f16_enough_resident = 65536)[0] == "q8_0"
+
+
+@pytest.mark.parametrize(
+    "vendors", [("amd", "nvidia"), ("nvidia",), None], ids = ["mixed", "nvidia_only", "unknown"]
+)
+def test_the_rocm_f16_floor_needs_an_amd_only_host(tmp_path, monkeypatch, vendors):
+    cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, vendors = vendors)
+
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
+
+
+def test_the_rocm_f16_floor_follows_the_planned_card_beside_an_igpu(tmp_path, monkeypatch):
+    cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, memory = [*_ROCM_32GB, (1, 8_000, 0)], apu_ids = (1,))
+
+    assert _kv(cmd) == (None, None), cmd
+    assert lc._QWEN4_KV_ROCM_F16_ENOUGH_CTX <= _ctx(cmd) < lc._QWEN4_KV_F16_ENOUGH_CTX, cmd
+
+
+def test_the_rocm_f16_floor_skips_a_plan_on_an_apu(tmp_path, monkeypatch):
+    cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, apu_ids = (0,))
+
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
+
+
+def test_the_rocm_f16_floor_needs_the_planned_gpu_classified(tmp_path, monkeypatch):
+    cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, classified = False)
+
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [
+        (["--cpu-moe"], None),
+        (["-ot", "exps=CPU"], None),
+        (["--n-cpu-moe", "8"], None),
+        (None, {"LLAMA_ARG_CPU_MOE": "1"}),
+        (None, {"LLAMA_ARG_OVERRIDE_TENSOR": "exps=CPU"}),
+    ],
+    ids = ["cpu_moe", "override_tensor", "n_cpu_moe", "env_cpu_moe", "env_override_tensor"],
+)
+def test_the_rocm_f16_floor_skips_weights_pinned_to_cpu(tmp_path, monkeypatch, extra_args, env):
+    cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, extra_args = extra_args, env = env)
+
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [(["--device", "ROCm1"], None), (None, {"LLAMA_ARG_DEVICE": "ROCm1"})],
+    ids = ["argv", "env"],
+)
+def test_the_rocm_f16_floor_skips_a_user_device_pick(tmp_path, monkeypatch, extra_args, env):
+    cmd = _qwen4_rocm_plan(
+        tmp_path,
+        monkeypatch,
+        memory = [*_ROCM_32GB, (1, 8_000, 0)],
+        apu_ids = (1,),
+        extra_args = extra_args,
+        env = env,
+    )
+
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd

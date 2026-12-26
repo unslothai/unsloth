@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The local-shard bitsandbytes optimizer skips bitsandbytes' per-parameter sync_gpu unless paged.
-Runs on the CPU: sync_gpu is counted, not executed."""
+"""sync_gpu is counted, not executed, so this runs on the CPU."""
 
 import os
 import sys
@@ -95,7 +94,6 @@ def test_paged_local_shard_step_keeps_bitsandbytes_fences(sync_calls):
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA side stream")
 def test_local_shard_step_on_a_side_stream_keeps_every_fence(monkeypatch):
-    """Off the default stream the per-parameter fences stay; on it none are taken."""
     bnb = pytest.importorskip("bitsandbytes")
     _load_native()
     import bitsandbytes.optim.optimizer as bnb_optimizer

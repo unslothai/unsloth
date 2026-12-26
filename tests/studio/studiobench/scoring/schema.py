@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Three distinct states: reading, below floor, not attempted; a bare zero is never printed."""
-
 from __future__ import annotations
 
 import math
@@ -11,11 +9,9 @@ from typing import Any, Iterable, Mapping, Sequence
 
 MEASURE_KIND = "measure"
 
-#: Keys whose numeric zero is genuine rather than missing; anything else must be a `Measure`.
 ZERO_OK_KEYS = frozenset(
     {
         "index",
-        # parity.js numbers message rows from `i: 0`.
         "i",
         # Only counters are exempt, not `visible`/`wire` subtrees; zero `wireChars` must fail.
         "wire_parse_failures",
@@ -32,7 +28,7 @@ ZERO_OK_KEYS = frozenset(
         "step_index",
         "bootstrap_seed",
         "seed",
-        "count",  # only under excluded_cells / histogram buckets, see validate_payload
+        "count",
         "bucket_ms",
         "bucket_count",
         "spike_ms",
@@ -47,7 +43,6 @@ ZERO_OK_KEYS = frozenset(
         "records_written",
         "frames_total",
         "n_pairs",
-        # Harness-row counters whose zero is the good result; written unconditionally per cell.
         "slots_missed",
         "expect_failures",
         "over_budget_ms",
@@ -55,16 +50,13 @@ ZERO_OK_KEYS = frozenset(
         "seeded_messages",
         "seed_seconds",
         "bursts",
-        # Zero seeded-vs-streamed drift is the passing result that licenses seeding rungs above 10K.
         "drift",
-        # The two counts `drift` is computed from; both can legitimately be 0.
         "streamed",
         "seeded",
     }
 )
 
-#: Subtrees the bare-zero walker skips (config, identity, bookkeeping): a contract with the
-#: harness, which puts measurements under `metrics` and bookkeeping under `info`.
+# The bare-zero walker skips these; measurements go under `metrics`, bookkeeping under `info`.
 EXEMPT_SUBTREE_KEYS = frozenset(
     {
         "info",
@@ -105,8 +97,6 @@ class PayloadSchemaError(AssertionError):
 
 @dataclass(frozen = True)
 class Measure:
-    """value is None without a reading; a below-floor value renders as a bound, never as zero."""
-
     value: float | None
     attempted: bool
     unit: str = "ms"
@@ -132,7 +122,6 @@ class Measure:
 
     @classmethod
     def failed(cls, unit: str, reason: str) -> "Measure":
-        """Attempted, but produced no usable reading. Distinct from both zero and skipped."""
         return cls(value = None, attempted = True, unit = unit, note = reason)
 
     @classmethod
@@ -151,7 +140,6 @@ class Measure:
 
     @property
     def sub_floor(self) -> bool:
-        """True when the instrument ran and could not distinguish the result from nothing."""
         return (
             self.has_reading
             and self.floor is not None
@@ -164,7 +152,7 @@ class Measure:
         if self.value is None:
             return f"no reading ({self.note or 'instrument failed'})"
         if self.sub_floor:
-            # A negative sub-floor reading is bounded from below; `< floor` would misread it.
+            # A negative sub-floor reading is bounded from below.
             if float(self.value) < 0:
                 return f"> -{_fmt(self.floor)} {self.unit} (instrument floor)"
             return f"< {_fmt(self.floor)} {self.unit} (instrument floor)"
@@ -191,8 +179,6 @@ class Measure:
         unit: str = "ms",
         floor: float | None = None,
     ) -> "Measure":
-        """Reads flat <key>_attempted and <key>_reason siblings, so the bare-zero ban holds."""
-
         value = row.get(key)
         reason = row.get(f"{key}_reason")
         attempted_key = f"{key}_attempted"
@@ -239,8 +225,6 @@ def _fmt(value: float | None) -> str:
 
 @dataclass
 class ExcludedCell:
-    """Empty excluded_cells claims nothing was excluded; a missing key is an unanswered question."""
-
     cell_id: str
     reason: str
     count: int = 1
@@ -286,9 +270,6 @@ def _is_measure(node: Any) -> bool:
 
 
 def validate_payload(payload: Mapping[str, Any]) -> None:
-    """Raises PayloadSchemaError on a bare numeric zero outside a measure, or a missing
-    excluded_cells key."""
-
     if "excluded_cells" not in payload:
         raise PayloadSchemaError("payload is missing the mandatory `excluded_cells` key")
     if payload["excluded_cells"] is None:
@@ -307,8 +288,6 @@ def validate_payload(payload: Mapping[str, Any]) -> None:
 
 
 def _is_number_list(node: Any) -> bool:
-    """A list of plain numbers, i.e. an instrument's raw samples rather than a structure."""
-
     if not isinstance(node, (list, tuple)) or not node:
         return False
     return all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in node)
@@ -320,8 +299,7 @@ def _walk_for_bare_zeros(node: Any, path: str, problems: list[str]) -> None:
             problems.append(f"{path}: measure object without `attempted`")
         return
     if isinstance(node, Mapping):
-        # Harness rows attest with one `<name>_attempted` flag per instrument block, so it covers
-        # numeric zeros directly inside the mapping, not nested mappings.
+        # An `<name>_attempted` flag covers zeros directly inside this mapping, not nested mappings.
         attested = any(k.endswith("_attempted") and v is True for k, v in node.items())
         for key, child in node.items():
             if key in EXEMPT_SUBTREE_KEYS:
@@ -334,7 +312,7 @@ def _walk_for_bare_zeros(node: Any, path: str, problems: list[str]) -> None:
                 and covered
             ):
                 continue
-            # Also covers a numeric list directly inside: `frame_gaps_ms` can hold a legitimate 0.
+            # A covered numeric list may hold zeros, e.g. `frame_gaps_ms`.
             if covered and _is_number_list(child):
                 continue
             _walk_for_bare_zeros(child, f"{path}.{key}", problems)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The AMSI probe must keep its positive control and must compile the installer, never invoke it."""
-
 from __future__ import annotations
 
 import json
@@ -17,8 +15,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-# Use the shared runner: direct pwsh calls share one startup cache across xdist workers.
-# tests/studio/test_pwsh_calls_use_the_shared_runner.py enforces this.
+# Direct pwsh calls share one startup cache across xdist workers, so use the shared runner.
 from unsloth_pwsh_runner import run_pwsh
 
 
@@ -36,8 +33,7 @@ def test_the_probe_exists() -> None:
 
 
 def test_the_probe_parses() -> None:
-    """It is invoked by a workflow under Windows PowerShell 5.1, where a syntax error would surface
-    as "the probe wrote no result" and be indistinguishable from an absent scanner."""
+    """Under PowerShell 5.1, a syntax error would be indistinguishable from an absent scanner."""
     pwsh = shutil.which("pwsh")
     if pwsh is None:
         pytest.skip("pwsh is unavailable")
@@ -86,7 +82,6 @@ def test_the_probe_compiles_but_never_invokes() -> None:
 
 
 def test_the_positive_control_is_present_and_split() -> None:
-    """Split the AMSI test sample so this repository does not itself carry the detection signature."""
     text = _probe_text()
     assert "$Control" in text, "the probe lost its -Control switch"
     assert "7e72c3ce" in text, (
@@ -100,7 +95,7 @@ def test_the_positive_control_is_present_and_split() -> None:
 
 
 def test_a_block_is_matched_on_the_error_id_and_not_on_message_text() -> None:
-    """Message text is localised. install.rs already keys on the id, and this follows it."""
+    """Message text is localised, so match on the error id."""
     text = _probe_text()
     assert "ScriptContainedMaliciousContent" in text
     assert "ScriptHasAdminBlockedContent" in text, (
@@ -111,9 +106,7 @@ def test_a_block_is_matched_on_the_error_id_and_not_on_message_text() -> None:
 
 
 def test_the_probe_never_exits_non_zero_on_a_detection() -> None:
-    """Whether a detection is a failure depends on the controls and on which side it appeared on,
-    and the caller holds both. A probe that exits non-zero on a detection cannot establish a
-    baseline, which is the first thing this lane needs to do."""
+    """The caller holds the controls and decides the verdict, so the probe must exit zero."""
     text = _probe_text()
     assert re.search(r"^exit 0\s*$", text, re.M), "the probe must end by exiting zero"
     assert "exit 1" not in text, (
@@ -129,9 +122,7 @@ def test_the_workflow_exists_and_is_valid_yaml() -> None:
 
 
 def test_the_lane_is_never_a_required_check_by_schedule_alone() -> None:
-    """Definitions change daily and outside our control. A required check that a Microsoft
-    definition push can turn red is a release-blocking hazard, so the scheduled run exists to
-    notice a new signature, not to gate a merge."""
+    """A Microsoft definition push can turn this red, so it must not be a required check."""
     body = WORKFLOW.read_text(encoding = "utf-8")
     assert "schedule:" in body
     assert "required check" in body, (
@@ -149,15 +140,14 @@ def test_an_absent_scanner_warns_and_never_reports_clean() -> None:
         ("did NOT fire", "the control failing has to be reported explicitly"),
     ):
         assert needle in body, f"{why}: {needle!r} is gone"
-    # The EICAR literal must be split here too, for the same reason as the AMSI sample.
+    # Split the EICAR literal so this repository does not carry the signature.
     assert (
         "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*" not in body
     ), "EICAR appears as one literal in the workflow; assemble it from fragments"
 
 
 def test_the_probe_runs_under_windows_powershell_five_one() -> None:
-    """pwsh 7 is a different host with a different AMSI integration, so its answer does not
-    transfer, and 5.1 is what install.rs spawns and what the #10805 reporter ran."""
+    """pwsh 7 integrates AMSI differently, and install.rs spawns Windows PowerShell 5.1."""
     body = WORKFLOW.read_text(encoding = "utf-8")
     assert "WindowsPowerShell\\v1.0\\powershell.exe" in body
     assert (
@@ -169,7 +159,6 @@ def test_the_probe_runs_under_windows_powershell_five_one() -> None:
 
 
 def test_the_probe_reports_on_a_host_without_amsi_rather_than_crashing() -> None:
-    """On a host with no AMSI provider the probe must still write well-formed JSON, not crash."""
     pwsh = shutil.which("pwsh")
     if pwsh is None:
         pytest.skip("pwsh is unavailable")
@@ -208,7 +197,6 @@ def test_the_probe_reports_on_a_host_without_amsi_rather_than_crashing() -> None
 
 
 def test_the_laid_out_copies_keep_the_bytes_that_ship(tmp_path: Path) -> None:
-    """Scanned copies must keep the shipped bytes; a PowerShell text round trip alters line endings."""
     pwsh = shutil.which("pwsh")
     if pwsh is None:
         pytest.skip("pwsh is unavailable")
@@ -220,8 +208,7 @@ def test_the_laid_out_copies_keep_the_bytes_that_ship(tmp_path: Path) -> None:
 
     repo = tmp_path / "repo"
     repo.mkdir()
-    # CRLF, a byte that is not valid UTF-8, two trailing blank lines and no final newline: each one
-    # is separately destroyed by the text round trip.
+    # The text round trip destroys each of these: CRLF, invalid UTF-8, trailing blanks, no final newline.
     blob = b"Write-Host 'one'\r\nWrite-Host 'two \xff'\r\n\r\n\r\nWrite-Host 'three'"
     (repo / "install.ps1").write_bytes(blob)
     env = {
@@ -233,7 +220,7 @@ def test_the_laid_out_copies_keep_the_bytes_that_ship(tmp_path: Path) -> None:
     }
     for argv in (
         ["git", "init", "-q"],
-        # autocrlf off so checkout cannot normalise line endings; only the extraction is tested.
+        # autocrlf is off so checkout cannot normalise line endings.
         ["git", "config", "core.autocrlf", "false"],
         ["git", "add", "install.ps1"],
         ["git", "commit", "-qm", "b"],
@@ -278,7 +265,6 @@ def test_the_laid_out_copies_keep_the_bytes_that_ship(tmp_path: Path) -> None:
 
 
 def test_the_mark_of_the_web_is_written_the_documented_way() -> None:
-    """Use -Stream Zone.Identifier; a suffix on -LiteralPath can fail silently under SilentlyContinue."""
     body = WORKFLOW.read_text(encoding = "utf-8")
     assert "-Stream Zone.Identifier" in body, (
         "the mark-of-the-web stamp no longer uses -Stream, which is the only documented way to "
@@ -296,7 +282,6 @@ def test_the_mark_of_the_web_is_written_the_documented_way() -> None:
 
 
 def _amsi_step_script() -> str:
-    """The body of the step that turns probe results into a verdict, as CI runs it."""
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))
     for step in workflow["jobs"]["measure"]["steps"]:
         if step.get("id") == "amsi":
@@ -308,7 +293,6 @@ def _amsi_step_script() -> str:
 
 
 def _verdict_logic() -> str:
-    """Everything from the per-row control onwards, with the row collection left to the caller."""
     script = _amsi_step_script()
     marker = "# The control decides whether any of this means anything"
     assert (
@@ -322,7 +306,6 @@ def _run_verdict(
     rows_ps: str,
     no_result_ps: str = "@()",
 ) -> tuple[int, str]:
-    """Run the extracted verdict logic against synthetic probe rows."""
     pwsh = shutil.which("pwsh")
     if pwsh is None:
         pytest.skip("pwsh is unavailable")
@@ -376,7 +359,6 @@ _UNREADABLE = "@{ label = 'f.ps1'; blocked = $false; errorId = ''; unreadable = 
 def test_the_head_verdict_is_never_clean_unless_head_was_really_measured(
     tmp_path: Path, label: str, head: str, head_control: bool, expect_code: int, expect_text: str
 ) -> None:
-    """A head measurement that fails for any reason must never publish a clean verdict."""
     rows = (
         f"@({_row('base', 'install.ps1', control = True, result = _COMPILED)}, "
         + _row("head", "install.ps1", control = head_control, result = head)
@@ -390,7 +372,6 @@ def test_the_head_verdict_is_never_clean_unless_head_was_really_measured(
 
 
 def test_a_probe_that_wrote_no_result_is_not_silently_dropped(tmp_path: Path) -> None:
-    """The row simply vanished before, and a head file that vanishes leaves zero blocked: clean."""
     rows = (
         f"@({_row('base', 'install.ps1', control = True, result = _COMPILED)}, "
         + _row("head", "install.ps1", control = True, result = _COMPILED)
@@ -405,7 +386,6 @@ def test_a_probe_that_wrote_no_result_is_not_silently_dropped(tmp_path: Path) ->
 
 
 def test_a_control_firing_elsewhere_does_not_vouch_for_this_process(tmp_path: Path) -> None:
-    """AMSI is per process, so a control fired by the base run must not vouch for the head process."""
     rows = (
         f"@({_row('base', 'install.ps1', control = True, result = _BLOCKED)}, "
         + _row("head", "install.ps1", control = False, result = _COMPILED)
@@ -434,7 +414,6 @@ def test_a_control_firing_elsewhere_does_not_vouch_for_this_process(tmp_path: Pa
 def test_causality_is_decided_per_script_and_only_against_a_valid_base(
     tmp_path: Path, label: str, base_result: str, base_control: bool, expect: str
 ) -> None:
-    """Introduced-vs-pre-existing is decided per script, and only against a validly measured base row."""
     rows = (
         "@("
         + _row("base", "install.ps1", control = base_control, result = base_result)
@@ -448,8 +427,6 @@ def test_causality_is_decided_per_script_and_only_against_a_valid_base(
 
 
 def test_a_block_on_a_different_base_script_is_not_called_pre_existing(tmp_path: Path) -> None:
-    """The count-based version's exact failure: base blocked on setup.ps1, head blocked on
-    install.ps1, and the run announced the install.ps1 block as pre-existing."""
     rows = (
         "@("
         + _row("base", "setup.ps1", control = True, result = _BLOCKED)
@@ -466,7 +443,6 @@ def test_a_block_on_a_different_base_script_is_not_called_pre_existing(tmp_path:
 
 
 def test_a_real_block_is_reported_even_when_another_row_is_unmeasured(tmp_path: Path) -> None:
-    """An unmeasured row is a warning, but a real block elsewhere must still be reported."""
     rows = (
         "@("
         + _row("base", "install.ps1", control = True, result = _COMPILED)
@@ -484,7 +460,6 @@ def test_a_real_block_is_reported_even_when_another_row_is_unmeasured(tmp_path: 
 
 
 def test_a_parse_error_is_classified_even_when_the_control_is_silent(tmp_path: Path) -> None:
-    """A parse error is a property of the script, so it is reported even when no AMSI control fired."""
     rows = (
         "@("
         + _row("base", "install.ps1", control = True, result = _COMPILED)
@@ -498,7 +473,6 @@ def test_a_parse_error_is_classified_even_when_the_control_is_silent(tmp_path: P
 
 
 def test_a_block_claimed_without_a_live_control_is_not_trusted(tmp_path: Path) -> None:
-    """The other side of the same reordering: only BLOCKED needs the control, and it still needs it."""
     rows = (
         "@("
         + _row("base", "install.ps1", control = True, result = _COMPILED)
@@ -513,7 +487,6 @@ def test_a_block_claimed_without_a_live_control_is_not_trusted(tmp_path: Path) -
 
 
 def test_a_parse_error_is_reported_even_when_no_control_fired_anywhere(tmp_path: Path) -> None:
-    """Compile verdicts come before the no-control gate: a parse error does not depend on AMSI."""
     rows = (
         "@("
         + _row("base", "install.ps1", control = False, result = _COMPILED)
@@ -527,7 +500,6 @@ def test_a_parse_error_is_reported_even_when_no_control_fired_anywhere(tmp_path:
 
 
 def test_cloud_readiness_is_decided_by_maps_and_reports_bafs_separately() -> None:
-    """Cloud readiness is decided by MAPS, since block-at-first-sight needs an on-access open."""
     body = WORKFLOW.read_text(encoding = "utf-8")
     start = body.index("$cloudReady = $false")
     end = body.index("if ($cloudReady) {", start)
@@ -549,7 +521,6 @@ def test_cloud_readiness_is_decided_by_maps_and_reports_bafs_separately() -> Non
 
 
 def test_a_real_block_is_still_reported_when_another_script_fails_to_parse(tmp_path: Path) -> None:
-    """A parse failure must not exit before real AMSI blocks are derived and reported."""
     rows = (
         "@("
         + _row("base", "install.ps1", control = True, result = _COMPILED)
@@ -568,7 +539,6 @@ def test_a_real_block_is_still_reported_when_another_script_fails_to_parse(tmp_p
 
 
 def test_an_unparseable_probe_result_is_not_silently_dropped() -> None:
-    """An unparseable probe result must not become a null row that drops out of the measured set."""
     body = WORKFLOW.read_text(encoding = "utf-8")
     start = body.index("$json = Join-Path $out")
     end = body.index("if ($rows.Count -eq 0)", start)
@@ -586,7 +556,6 @@ def test_an_unparseable_probe_result_is_not_silently_dropped() -> None:
 
 
 def test_the_defender_control_is_scanned_the_way_the_candidates_are() -> None:
-    """The Defender control must be scanned with the candidates' command, or it vouches for nothing."""
     body = WORKFLOW.read_text(encoding = "utf-8")
     scans = [line for line in body.splitlines() if "-Scan -ScanType 3" in line]
     assert scans, "nothing scans any more"
@@ -598,7 +567,6 @@ def test_the_defender_control_is_scanned_the_way_the_candidates_are() -> None:
 
 
 def test_the_laid_out_copies_are_exempt_before_they_are_written() -> None:
-    """Exempt the copies from real-time scanning before writing them, not just before the scan."""
     import yaml as _yaml
 
     workflow = _yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))
@@ -623,7 +591,6 @@ def test_the_laid_out_copies_are_exempt_before_they_are_written() -> None:
 
 
 def test_both_loops_measure_the_expected_set_not_the_survivors() -> None:
-    """Measure the layout manifest's set, not the survivors, so a quarantined copy cannot vanish."""
     body = WORKFLOW.read_text(encoding = "utf-8")
     assert "manifest.json" in body, "the layout step no longer records what it laid out"
     assert (
@@ -639,7 +606,7 @@ def test_both_loops_measure_the_expected_set_not_the_survivors() -> None:
 
 
 def test_the_probe_decodes_the_installer_as_utf8(tmp_path: Path) -> None:
-    """Decode the installer as UTF-8: Windows PowerShell 5.1 reads BOM-less files as ANSI."""
+    """Windows PowerShell 5.1 reads BOM-less files as ANSI."""
     body = PROBE.read_text(encoding = "utf-8")
     assert (
         "Get-Content -Raw -LiteralPath $file" not in body
@@ -669,7 +636,6 @@ def test_the_probe_decodes_the_installer_as_utf8(tmp_path: Path) -> None:
 
 
 def test_the_defender_lane_does_not_claim_block_at_first_sight() -> None:
-    """Exempting the copies from on-access scanning rules out block-at-first-sight; only MAPS applies."""
     body = WORKFLOW.read_text(encoding = "utf-8")
     printed = [
         line
@@ -686,7 +652,7 @@ def test_the_defender_lane_does_not_claim_block_at_first_sight() -> None:
 
 
 def test_the_probe_reports_the_inner_parse_error_id(tmp_path: Path) -> None:
-    """Read ScriptContainedMaliciousContent from the inner ParseException, not the outer record."""
+    """ScriptContainedMaliciousContent is on the inner ParseException, not the outer record."""
     pwsh = shutil.which("pwsh")
     if pwsh is None:
         pytest.skip("pwsh is unavailable")
@@ -721,7 +687,6 @@ def test_the_probe_reports_the_inner_parse_error_id(tmp_path: Path) -> None:
 
 
 def test_the_defender_verdict_assigns_causality_per_script() -> None:
-    """Defender must assign causality per script and compare against base, not drop base results."""
     body = WORKFLOW.read_text(encoding = "utf-8")
     defender = body[body.index("Ask Defender's file scanner") :]
     defender = defender[: defender.index("Upload the measurements")]
@@ -740,12 +705,10 @@ def test_the_defender_verdict_assigns_causality_per_script() -> None:
 
 
 def test_the_defender_control_never_infers_a_block_from_an_exception() -> None:
-    """Exceptions around the EICAR write and scan must never be read as a detected block."""
     body = WORKFLOW.read_text(encoding = "utf-8")
     defender = body[body.index("Ask Defender's file scanner") :]
     defender = defender[: defender.index("Upload the measurements")]
     control = defender[: defender.index("EICAR proves the LOCAL engine scans")]
-    # Every live-declaration must be preceded by a Test-Path on the control file.
     lines = control.splitlines()
     for i, line in enumerate(lines):
         if "$fired = $true" not in line:
@@ -766,7 +729,6 @@ def test_the_defender_control_never_infers_a_block_from_an_exception() -> None:
 
 
 def test_the_defender_control_writes_a_benign_canary_first() -> None:
-    """An absent EICAR file proves nothing unless a benign same-size canary writes successfully first."""
     body = WORKFLOW.read_text(encoding = "utf-8")
     defender = body[body.index("Ask Defender's file scanner") :]
     control = defender[: defender.index("EICAR proves the LOCAL engine scans")]
@@ -787,7 +749,6 @@ def test_the_defender_control_writes_a_benign_canary_first() -> None:
 
 
 def test_the_control_fires_only_through_the_command_the_candidates_are_read_with() -> None:
-    """The control must sit in the exempt root and be found by the candidates' MpCmdRun scan."""
     body = WORKFLOW.read_text(encoding = "utf-8")
     defender = body[body.index("Ask Defender's file scanner") :]
     control = defender[: defender.index("EICAR proves the LOCAL engine scans")]
@@ -812,7 +773,6 @@ def test_the_control_fires_only_through_the_command_the_candidates_are_read_with
 
 
 def test_a_missing_layout_manifest_cannot_produce_a_clean_verdict() -> None:
-    """A missing manifest.json means the expected set is unknown, which must itself reach the verdict."""
     body = WORKFLOW.read_text(encoding = "utf-8")
     assert (
         body.count("$script:UnslothUnknownExpected") >= 6
@@ -823,8 +783,7 @@ def test_a_missing_layout_manifest_cannot_produce_a_clean_verdict() -> None:
     ):
         start = body.index(half)
         end = body.index("- name:", start + 10)
-        # The step bodies run past the next `- name:` marker for the AMSI half, so take the whole
-        # remainder for it and cut at the upload step instead.
+        # The AMSI step body runs past the next `- name:` marker, so cut at the upload step.
         chunk = (
             body[start : body.index("Upload the measurements")] if "AMSI" in half else body[start:]
         )

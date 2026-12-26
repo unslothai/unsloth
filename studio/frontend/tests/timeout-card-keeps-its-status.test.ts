@@ -12,8 +12,7 @@ const { preferFullToolOutput, preferSanitizedFullToolOutput, toolResultText } = 
   "../src/features/chat/tool-output-result.ts"
 );
 
-// A timed-out call's result ends with a backend-only status sentence that the live stream lacks,
-// so substituting the stream for a truncated result must re-attach it.
+// A truncated result replaced by the live stream must re-attach the backend's timeout sentence.
 const SENTENCE = "Execution timed out after 300 seconds.";
 const HEAD = "x".repeat(40);
 const STREAM = `${"x".repeat(200)}\n`;
@@ -53,13 +52,15 @@ test("a stream whose marker line the backend indented is shown once", () => {
   assert.equal(timedOutCard.split("finished step").length - 1, 1, timedOutCard);
   assert.ok(timedOutCard.endsWith(SENTENCE), timedOutCard);
 
-  const completed = "progress\n__FILES__:[]\nfinished step\n";
-  const completedCard = preferFullToolOutput(completed, "progress\n __FILES__:[]\nfinished step\n");
-  assert.equal(completedCard.split("finished step").length - 1, 1, completedCard);
+  for (const marker of ["__FILES__:[]", "__FOLDER__:7"]) {
+    const completed = `progress\n${marker}\nfinished step\n`;
+    const completedCard = preferFullToolOutput(completed, `progress\n ${marker}\nfinished step\n`);
+    assert.equal(completedCard.split("finished step").length - 1, 1, completedCard);
+  }
 });
 
 test("a colored marker line is shown once whether or not the result was truncated", () => {
-  // The backend indents only a line-start marker; a colored one moves there after ANSI stripping.
+  // The backend indents only a line-start marker; ANSI stripping moves a colored one there.
   const esc = String.fromCharCode(27);
   const line = `${esc}[31m__FILES__:[]${esc}[0m`;
 

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A backend-neutral GPU memory cap for the training worker (unsloth#8178). Section 1h
-cannot be called directly, so the block is sliced out of worker.py by its banner
-comments, which are therefore load-bearing, and executed against fakes."""
+"""Section 1h is sliced out of worker.py by its banner comments, so they are load-bearing."""
 
 from __future__ import annotations
 
@@ -149,7 +147,7 @@ def _make_logger():
 
 
 class _FakeCuda:
-    """The fraction is stored per device, so a scalar could not tell all-GPU caps from cuda:0."""
+    """The fraction is stored per device."""
 
     def __init__(
         self,
@@ -324,7 +322,7 @@ def test_the_block_is_still_gated_on_the_rocm_flag():
 
 
 def test_no_settings_route_reads_the_new_variable():
-    """A Settings control is a follow-up; when added it must share this policy path."""
+    """A future Settings control must share this policy path."""
     backend_root = Path(__file__).resolve().parents[1]
     offenders = []
     for path in (backend_root / "routes").rglob("*.py"):
@@ -334,8 +332,7 @@ def test_no_settings_route_reads_the_new_variable():
 
 
 def test_every_visible_gpu_is_capped_not_just_the_current_one():
-    """torch keeps the fraction per device and defaults to `current_device()`, so a
-    sharded run left cuda:1 and up allocating freely (unsloth#8178)."""
+    """torch keeps the fraction per device and defaults to `current_device()` (unsloth#8178)."""
     cuda, log = _run_section_1h(
         is_rocm = False,
         environ = {_GPU_MEM_FRACTION_ENV: "0.75"},
@@ -454,7 +451,6 @@ def _run_section_1g(
 
 
 def test_the_rocm_guard_caps_every_visible_device():
-    """A sharded ROCm run capped cuda:0 and logged success while cuda:1 and up ran free."""
     cuda, log = _run_section_1g(
         environ = {_GPU_MEM_FRACTION_ENV: "0.75"},
         cuda = _FakeRocmCuda(count = 4),
@@ -483,7 +479,7 @@ def test_a_single_rocm_gpu_is_unchanged():
 
 
 def test_each_rocm_device_is_solved_from_its_own_properties():
-    """A mixed APU + discrete host must not cap both from cuda:0: only the APU needs headroom."""
+    """A mixed APU and discrete host must not cap both from cuda:0."""
 
     class _MixedCuda(_FakeRocmCuda):
         def get_device_properties(self, index):

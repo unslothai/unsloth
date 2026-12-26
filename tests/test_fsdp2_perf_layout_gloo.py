@@ -1,22 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 fit layout (unsloth/models/fsdp2_perf.py), two gloo ranks on CPU.
-
-When the model fits: frozen weights stay plain replicated tensors (never DTensor, never gathered),
-trainable weights are sharded DTensors, and loss + reduced gradients match an unsharded copy. Both the
-single root unit (small trainable set) and per-block units are checked. The planner falls back to the
-plain sharded layout when the model does not fit or CPU offload is asked for.
-"""
-
 from __future__ import annotations
 
 import os
 
 import pytest
 
-# Spawned gloo ranks re-import this module: keep them on the CPU (deterministic on GPU hosts; CUDA
-# reads the mask at its lazy first use, after this).
+# Spawned gloo ranks re-import this module: keep them on the CPU.
 if __import__("multiprocessing").parent_process() is not None or getattr(
     __import__("multiprocessing").current_process(), "_inheriting", False
 ):
@@ -31,7 +22,7 @@ if not dist.is_available() or not dist.is_gloo_available():
 
 import importlib.util  # noqa: E402
 
-# Load the module by path: it imports nothing from unsloth, and the spawned ranks skip unsloth's import.
+# Load by path: it imports nothing from unsloth, and the spawned ranks skip unsloth's import.
 _spec = importlib.util.spec_from_file_location(
     "unsloth_fsdp2_perf_under_test",
     os.path.join(os.path.dirname(__file__), "..", "unsloth", "models", "fsdp2_perf.py"),
@@ -178,7 +169,6 @@ def test_planner_cpu_offload_and_overrides(monkeypatch):
     monkeypatch.setenv("UNSLOTH_FSDP2_REPLICATE_FROZEN", "auto")
     monkeypatch.setenv("UNSLOTH_FSDP2_RESHARD_AFTER_FORWARD", "1")
     assert fsdp2_perf.plan_fsdp2_layout(model).reshard_after_forward is True
-    # Full fine-tuning (nothing frozen): nothing to replicate.
     for p in model.parameters():
         p.requires_grad_(True)
     monkeypatch.delenv("UNSLOTH_FSDP2_RESHARD_AFTER_FORWARD")

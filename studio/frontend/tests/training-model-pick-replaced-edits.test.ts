@@ -7,7 +7,6 @@ import { replacedModelDefaultEdits } from "../src/features/training/lib/model-de
 
 import { readSrc } from "./helpers/kit.ts";
 
-// Qwen3-0.6B's defaults, then a GGUF base's, as on the Train page.
 const first = { maxSteps: 30, batchSize: 2, gradientAccumulation: 4, contextLength: 1024, learningRate: 5e-5 };
 const next = { maxSteps: 30, batchSize: 2, gradientAccumulation: 4, contextLength: 2048, learningRate: 2e-4 };
 

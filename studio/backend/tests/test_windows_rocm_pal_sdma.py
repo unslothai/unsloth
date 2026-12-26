@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""PAL_DISABLE_SDMA default for Windows ROCm processes (rocm-systems#12571). CPU only, no torch import."""
+"""PAL_DISABLE_SDMA default for Windows ROCm processes (rocm-systems#12571)."""
 
 from __future__ import annotations
 
@@ -57,7 +57,6 @@ def test_shell_override_is_preserved():
 
 
 def test_main_applies_it_before_torch():
-    """main.py calls the helper at module scope, before its first torch import."""
     src = (Path(__file__).resolve().parent.parent / "main.py").read_text(encoding = "utf-8")
     tree = ast.parse(src)
     call_line = torch_line = None

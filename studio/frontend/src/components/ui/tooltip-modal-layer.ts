@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Whether a trigger sits below the active modal, judged by the nearest ancestor's pointer-events.
- */
 export function isBlockedByActiveModal(element: HTMLElement): boolean {
   for (let node = element.parentElement; node; node = node.parentElement) {
     const pointerEvents = node.style?.pointerEvents;
@@ -13,7 +10,6 @@ export function isBlockedByActiveModal(element: HTMLElement): boolean {
   return false;
 }
 
-// While a modal is up, hovered triggers get no pointerleave, so tooltips must close.
 let modalLayerUp = false;
 const modalLayerListeners = new Set<() => void>();
 let bodyLayerObserver: MutationObserver | null = null;
@@ -33,9 +29,8 @@ function readPointerEvents(style: string | null): string {
 function readStackedLayerMutations(records: MutationRecord[]): void {
   for (const record of records) {
     const previous = record.oldValue;
-    // Live property, not getAttribute, which serialises the whole (often animated) style.
+    // getAttribute would serialise the style.
     const current = (record.target as HTMLElement).style?.pointerEvents ?? "";
-    // Styles that never named pointer-events are skipped (every animation frame and resize drag).
     if (
       current === "" &&
       (previous === null || !previous.includes("pointer-events"))
@@ -49,7 +44,6 @@ function readStackedLayerMutations(records: MutationRecord[]): void {
   }
 }
 
-// Stacking only matters while a modal is up; otherwise this fires on every animated inline style.
 function syncStackedLayerObserver(): void {
   if (!modalLayerUp) {
     stackedLayerObserver?.disconnect();
@@ -75,10 +69,10 @@ function readModalLayer(): void {
 }
 
 export function subscribeModalLayer(listener: () => void): () => void {
-  // Fresh identity per subscription so shared callbacks do not collapse in the Set.
+  // New identity keeps shared callbacks apart.
   const subscription = () => listener();
   modalLayerListeners.add(subscription);
-  // Both checks: a duplicate listener would otherwise orphan a body observer and leak.
+  // A duplicate listener would orphan a body observer.
   if (
     modalLayerListeners.size === 1 &&
     !bodyLayerObserver &&
@@ -89,13 +83,11 @@ export function subscribeModalLayer(listener: () => void): () => void {
       attributes: true,
       attributeFilter: ["style"],
     });
-    // Nothing watched the body while there were no listeners, so the flag needs this read.
     readModalLayer();
   }
   return () => {
     modalLayerListeners.delete(subscription);
     if (modalLayerListeners.size > 0) return;
-    // No reader left: disconnect, or the subtree observer runs with nobody to notify.
     bodyLayerObserver?.disconnect();
     bodyLayerObserver = null;
     modalLayerUp = false;

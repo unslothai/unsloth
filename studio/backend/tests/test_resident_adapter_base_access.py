@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Chatting with, or joining, another account's resident LoRA must clear the adapter's base too:
-the base is the model that answers."""
+"""The adapter's base is the model that answers, so it must be cleared too."""
 
 from __future__ import annotations
 

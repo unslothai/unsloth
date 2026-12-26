@@ -1,4 +1,4 @@
-"""CPOTrainer reuses ORPO's tokenize code, so cpo_trainer must register the same ORPO rewriters."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast
 import os
@@ -9,7 +9,6 @@ RL_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl_replacements.py")
 
 
 def _registrations(source):
-    """Map each RL_FUNCTIONS[key] target to the appended function names."""
     out = {}
     for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.Expr):
@@ -41,7 +40,6 @@ def test_cpo_registration_matches_orpo():
 
 
 def _load_pad_rewriter():
-    """Exec orpo_trainer_processor_pad_token (+ _PAD_FALLBACK) without importing unsloth."""
     tree = ast.parse(open(RL_PATH, encoding = "utf-8").read())
     nodes = []
     for n in tree.body:
@@ -76,7 +74,7 @@ def test_pad_token_default_routed_through_inner_tokenizer():
 
 
 def test_pad_rewrite_noop_without_bare_pad_block():
-    # Older TRL (<=0.24.0) has no bare pad_token block; only pad_token_id may change.
+    # Older TRL (<=0.24.0) has no bare pad_token block.
     rewrite = _load_pad_rewriter()
     init_src = (
         "def __init__(self, model, args, processing_class):\n"

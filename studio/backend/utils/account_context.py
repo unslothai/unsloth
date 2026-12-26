@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Which account a request, job or thread acts for: one ContextVar carried by asyncio tasks but NOT by new threads (they rebind via ``run_as``), keyed by immutable ``account_id``."""
+"""New threads must rebind the account via run_as; asyncio tasks inherit it."""
 
 from __future__ import annotations
 
@@ -22,25 +22,27 @@ _SLOTS = {"slots": True} if sys.version_info >= (3, 10) else {}
 
 @dataclass(frozen = True, **_SLOTS)
 class AccountContext:
-    """The acting account. ``account_id`` is the storage key; ``username`` is not."""
+    """account_id is the storage key; username is not."""
 
     account_id: str
     username: str
     role: str = ROLE_USER
-    # Generation the request authenticated under, for minting a credential later; not identity.
     credential_gen: Optional[str] = field(default = None, compare = False, repr = False)
-    # An sk-unsloth key or keyless API access admitted the request, not a UI session; not part of identity.
     via_api_key: bool = field(default = False, compare = False)
-    # core.inference.load_policy.LoadPolicy value the credential allows; not part of identity.
+    # A core.inference.load_policy.LoadPolicy value.
     load_policy: str = field(default = "any", compare = False)
-    # The chat tools key of a signed-in UI chat, not one an API key started; not part of identity.
     ui_chat: bool = field(default = False, compare = False)
-    # The api_keys row that admitted the request, if any; not part of identity.
     key_id: Optional[int] = field(default = None, compare = False)
+    model_switch: bool = field(default = False, compare = False)
 
     @property
     def is_owner(self) -> bool:
         return self.role == ROLE_OWNER
+
+    @property
+    def is_signed_in_owner(self) -> bool:
+        """No credential_gen means keyless access or background work, not a UI session."""
+        return self.is_owner and self.credential_gen is not None and not self.via_api_key
 
 
 OWNER = AccountContext(OWNER_ACCOUNT_ID, OWNER_USERNAME, ROLE_OWNER)
@@ -54,6 +56,10 @@ def current_account() -> AccountContext:
 
 def current_account_id() -> str:
     return _current.get().account_id
+
+
+def context_is_bound() -> bool:
+    return _current.get(None) is not None
 
 
 def is_owner_context() -> bool:
@@ -79,7 +85,7 @@ def reset_account(token: Token[AccountContext]) -> None:
 
 
 def run_as(account: AccountContext, target: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
-    """Call ``target`` bound to ``account``; synchronous only, a returned coroutine would run after the reset (use ``arun_as``)."""
+    """Synchronous only; use arun_as for coroutines."""
     token = bind_account(account)
     try:
         result = target(*args, **kwargs)
@@ -108,7 +114,7 @@ def account_thread(
     kwargs: dict[str, Any] | None = None,
     **thread_kwargs: Any,
 ) -> threading.Thread:
-    """A thread pinned to one account, captured at creation rather than at start."""
+    """Captures the account at thread creation, not start."""
     bound = account or current_account()
     return threading.Thread(
         target = run_as,

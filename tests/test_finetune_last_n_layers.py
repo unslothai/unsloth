@@ -1,6 +1,4 @@
-# Unsloth - 2x faster, 70% less memory LLM finetuning Tests for the `finetune_last_n_layers` parity knob (translation
-# helper only, no CUDA / real checkpoint);
-# mirrors unsloth-zoo's MLX layers_to_transform path.
+# SPDX-License-Identifier: AGPL-3.0-only
 from __future__ import annotations
 
 import pytest
@@ -62,7 +60,6 @@ def test_get_total_transformer_layers_returns_none_for_missing_config():
 
 
 def test_finetune_last_n_layers_signature_present_on_llama_and_vision():
-    """Both entry points expose finetune_last_n_layers with default None."""
     import inspect
     from unsloth.models.llama import FastLlamaModel
     from unsloth.models.vision import FastBaseModel

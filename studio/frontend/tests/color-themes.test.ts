@@ -9,6 +9,7 @@ import {
   COLOR_THEMES,
   COLOR_THEME_IDS,
   FLAVOR_THEME_IDS,
+  HOLIDAY_THEME_IDS,
   isColorThemeId,
 } from "../src/features/settings/lib/color-themes.ts";
 
@@ -16,6 +17,7 @@ const read = (path: string) =>
   readFileSync(new URL(path, import.meta.url), "utf8");
 
 const indexCss = read("../src/index.css");
+const SEEDED_THEME_IDS = [...FLAVOR_THEME_IDS, ...HOLIDAY_THEME_IDS];
 const themeBoot = read("../public/theme-boot.js");
 const backendSettings = read("../../backend/routes/settings.py");
 
@@ -33,8 +35,8 @@ test("the backend accepts every theme id", () => {
   assert.deepEqual([...accepted].sort(), [...COLOR_THEME_IDS].sort());
 });
 
-test("every flavor theme has light and dark seed blocks", () => {
-  for (const id of FLAVOR_THEME_IDS) {
+test("every flavor and holiday theme has light and dark seed blocks", () => {
+  for (const id of SEEDED_THEME_IDS) {
     assert.ok(
       indexCss.includes(`:root[data-palette="${id}"]:not(.dark) {`),
       `${id} light`,
@@ -103,8 +105,8 @@ function mix(hex: string, target: string, amount: number): string {
 // Trick or Treat's light mode keeps a bright gold on purpose, below the floor.
 const ACCENT_FLOOR_EXEMPT = new Set(["trick-or-treat light"]);
 
-test("flavor accents used as text meet the accent-text floor", () => {
-  for (const id of FLAVOR_THEME_IDS) {
+test("flavor and holiday accents used as text meet the accent-text floor", () => {
+  for (const id of SEEDED_THEME_IDS) {
     for (const [mode, selector] of [
       ["light", `:root[data-palette="${id}"]:not(.dark) {`],
       ["dark", `:root[data-palette="${id}"].dark {`],

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
+import { translate } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import {
   notifyNative,
@@ -8,11 +10,6 @@ import {
 } from "@/lib/native-notifications";
 import { useChatPreferencesStore } from "../stores/chat-preferences-store.ts";
 
-const TITLE = "Reply finished";
-const BODY = "Your reply in Unsloth is ready.";
-
-// A reply cut at Max Tokens resumes as a new run (auto-continue), and a queued prompt starts the
-// next one; any run starting cancels this wait, so one notification fires once replies settle.
 export const REPLY_SETTLE_MS = 3_000;
 
 let sequence = 0;
@@ -47,7 +44,6 @@ export function notifyReplyFinished(): void {
     return;
   }
   cancelReplyFinishedNotification();
-  // A reply that finished in view was seen, even if the user looks away before the timer.
   if (!windowIsInBackground()) {
     return;
   }
@@ -65,11 +61,13 @@ function sendReplyFinished(): void {
     return;
   }
   sequence += 1;
+  const title = translate("notifications.replyFinished");
+  const body = translate("notifications.replyFinishedBody");
   if (isTauri) {
     notifyNative({
       key: `reply-finished:${sequence}`,
-      title: TITLE,
-      body: BODY,
+      title,
+      body,
       requestPermission: false,
     }).catch(() => undefined);
     return;
@@ -79,8 +77,8 @@ function sendReplyFinished(): void {
     return;
   }
   try {
-    // No tag: a same-tag replacement alerts only with renotify, so a later reply would be silent.
-    const notification = new api(TITLE, { body: BODY });
+    // No tag: a same-tag replacement alerts only with renotify.
+    const notification = new api(title, { body });
     notification.onclick = () => {
       window.focus();
       notification.close();
@@ -90,7 +88,7 @@ function sendReplyFinished(): void {
   }
 }
 
-// Called from the settings switch (a user gesture, so the prompt can show); false reverts it.
+// Needs a user gesture; false reverts the switch.
 export async function requestReplyFinishedPermission(): Promise<boolean> {
   if (isTauri) {
     return primeNativeNotificationPermission();

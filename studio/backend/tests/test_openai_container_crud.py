@@ -220,13 +220,23 @@ def test_external_chat_explicit_key_honors_edited_target(monkeypatch):
     class ClientReached(Exception):
         pass
 
-    monkeypatch.setattr(
-        inf_mod.providers_db,
-        "get_provider",
-        lambda _provider_id: (_ for _ in ()).throw(
-            AssertionError("explicit keys must not bind saved metadata")
-        ),
-    )
+    # Only the saved first-token limit may apply; routing, headers and key stay on the request.
+    def get_provider(provider_id):
+        if provider_id != "provider-1":
+            return None
+        return {
+            "provider_type": "openai",
+            "base_url": "https://saved.example/v1",
+            "display_name": "Saved",
+            "is_enabled": True,
+            "api_type": "responses",
+            "extra_headers": {"X-Saved": "1"},
+            "reasoning_config": {"dialect": "openai"},
+            "request_usage": True,
+            "first_token_timeout_minutes": 45,
+        }
+
+    monkeypatch.setattr(inf_mod.providers_db, "get_provider", get_provider)
     monkeypatch.setattr(
         inf_mod,
         "resolve_provider_api_key_or_400",
@@ -254,6 +264,7 @@ def test_external_chat_explicit_key_honors_edited_target(monkeypatch):
         "base_url": "https://new.example/v1",
         "api_key": "replacement-key",
         "api_type": "chat_completions",
+        "first_token_timeout_minutes": 45,
     }
 
 
@@ -376,9 +387,7 @@ def test_container_client_rejects_openai_lookalike_host(monkeypatch):
 
 
 def test_list_route_filters_expired_containers(monkeypatch):
-    """OpenAI keeps containers in /v1/containers with status="expired"
-    after their idle TTL passes — unusable but still listed. The list
-    route must drop them so the picker shows only usable containers."""
+    """OpenAI still lists expired containers."""
     from models.inference import OpenAIContainerRequest
     from routes import inference as inf_mod
 

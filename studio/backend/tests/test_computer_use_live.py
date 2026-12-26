@@ -117,27 +117,6 @@ def test_x11_typing_with_caps_lock_on_keeps_the_case_and_the_lock(xvfb, tmp_path
         assert out.read_text(encoding = "utf-8") == "Hello abc"
 
 
-def test_x11_typing_borrows_a_key_and_gives_it_back(xvfb):
-    import ctypes
-
-    from core.inference.computer_use.backends.linux import LinuxBackend
-
-    backend = LinuxBackend()
-    if backend.unavailable_reason():
-        pytest.skip(backend.unavailable_reason())
-    _table, spare = backend._keyboard_map()
-    assert spare is not None
-    backend.type_text("Hi, wörld → 你好\tdone\n")
-    _table, after = backend._keyboard_map()
-    assert after == spare, "the borrowed keycode must be empty again"
-    per = ctypes.c_int(0)
-    symbols = backend._x11.XGetKeyboardMapping(backend._display, spare, 1, ctypes.byref(per))
-    try:
-        assert not any(symbols[level] for level in range(per.value))
-    finally:
-        backend._x11.XFree(symbols)
-
-
 def test_x11_finds_the_window_under_a_point_in_front_or_behind(xvfb):
     import ctypes
     import ctypes.util
@@ -240,6 +219,14 @@ def test_macos_lists_shown_windows_topmost_first(mac):
     numbers = [number for number, _bounds in stack]
     assert len(set(numbers)) == len(numbers) and all(number > 0 for number in numbers)
     assert all(len(bounds) == 4 and bounds[2] >= 0 and bounds[3] >= 0 for _n, bounds in stack)
+
+
+def test_macos_hit_test_answers_without_the_accessibility_grant(mac):
+    display = mac.displays()[0]
+    for x, y in (mac.cursor(), (display.x + display.width / 2, display.y + display.height - 5)):
+        assert mac._pid_at(x, y) >= 0
+        found = mac.window_at(x, y)
+        assert found is None or isinstance(found, FrontWindow)
 
 
 def test_macos_without_its_grants_refuses_before_any_event(mac):

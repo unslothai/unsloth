@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""A dismissed iGPU notice stays dismissed only for the allocation it was dismissed at."""
 
 import sys
 from pathlib import Path
@@ -125,3 +124,101 @@ class TestTheToleranceBoundary:
             notice.dismiss_notice(reading)
             assert notice.notice_already_dismissed(round(reading + 0.1, 1)) is True, rung
             assert notice.notice_already_dismissed(round(reading + 0.2, 1)) is False, rung
+
+
+class TestClearDismissal:
+    def test_clearing_re_arms_the_notice(self):
+        notice.dismiss_notice(32.0)
+        notice.clear_dismissal()
+        assert notice.get_dismissed_at_gb() is None
+        assert notice.notice_already_dismissed(32.0) is False
+
+    def test_a_later_dismissal_starts_from_nothing(self):
+        # dismiss_notice only raises the record, so clearing must remove it.
+        notice.dismiss_notice(64.0)
+        notice.clear_dismissal()
+        notice.dismiss_notice(16.0)
+        assert notice.get_dismissed_at_gb() == 16.0
+
+    def test_clearing_a_notice_never_dismissed_is_harmless(self):
+        notice.clear_dismissal()
+        assert notice.get_dismissed_at_gb() is None
+
+
+class TestTheRoutes:
+    @pytest.fixture
+    def client(self, monkeypatch):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        import routes.inference as inference_routes
+        import routes.settings as settings
+
+        resident = {"advice": None}
+
+        def _resident():
+            if isinstance(resident["advice"], Exception):
+                raise resident["advice"]
+            return resident["advice"]
+
+        monkeypatch.setattr(inference_routes, "resident_carveout_advice", _resident)
+        app = FastAPI()
+        app.include_router(settings.router)
+        app.dependency_overrides[settings.get_current_subject] = lambda: "admin"
+        return TestClient(app, raise_server_exceptions = False), resident
+
+    ADVICE = {
+        "current_gb": 32.0,
+        "needed_gb": 42.9,
+        "suggested_gb": 48,
+        "machine_gb": 127.8,
+        "host_left_gb": 79.8,
+        "message": "Weights need about 43 GB ...",
+    }
+
+    def test_a_fresh_install_reports_nothing(self, client):
+        c, _ = client
+        response = c.get("/igpu-carveout-notice")
+        assert response.status_code == 200
+        assert response.json() == {"dismissed_at_gb": None, "advice": None}
+
+    def test_delete_undoes_the_toast_action(self, client):
+        c, _ = client
+        assert c.post("/igpu-carveout-notice/dismiss", json = {"current_gb": 32}).status_code == 200
+        assert c.get("/igpu-carveout-notice").json()["dismissed_at_gb"] == 32.0
+
+        response = c.delete("/igpu-carveout-notice/dismiss")
+        assert response.status_code == 200
+        assert response.json() == {"dismissed_at_gb": None}
+        assert c.get("/igpu-carveout-notice").json()["dismissed_at_gb"] is None
+        assert notice.notice_already_dismissed(32.0) is False
+
+    def test_the_advice_is_shown_even_while_dismissed(self, client):
+        c, resident = client
+        resident["advice"] = self.ADVICE
+        c.post("/igpu-carveout-notice/dismiss", json = {"current_gb": 32})
+        assert c.get("/igpu-carveout-notice").json() == {
+            "dismissed_at_gb": 32.0,
+            "advice": self.ADVICE,
+        }
+
+    def test_an_unreadable_backend_reports_no_advice_not_an_error(self, client):
+        c, resident = client
+        resident["advice"] = RuntimeError("backend went away")
+        notice.dismiss_notice(32.0)
+        response = c.get("/igpu-carveout-notice")
+        assert response.status_code == 200
+        assert response.json() == {"dismissed_at_gb": 32.0, "advice": None}
+
+    def test_a_failed_clear_is_reported_not_swallowed(self, client, monkeypatch):
+        import storage.studio_db as studio_db
+
+        c, _ = client
+        notice.dismiss_notice(32.0)
+
+        def _boom(*_args, **_kwargs):
+            raise OSError("database is locked")
+
+        monkeypatch.setattr(studio_db, "upsert_app_settings", _boom)
+        assert c.delete("/igpu-carveout-notice/dismiss").status_code == 500
+        assert notice.get_dismissed_at_gb() == 32.0

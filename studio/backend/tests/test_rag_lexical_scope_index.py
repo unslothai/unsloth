@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The scope index on chunks_fts_content must leave lexical results byte-identical to the unindexed filter."""
-
 import random
 
 from core.rag import store
@@ -59,7 +57,7 @@ def _corpus(conn, rng):
         _add(conn, rng, scope, doc_id, rng.randint(1, 8), d if scope.startswith("conv") else None)
         docs.append(doc_id)
     conn.commit()
-    # Deletes then inserts leave gaps and reuse the top rowids, which the rowid bounds must cover.
+    # Deletes then inserts leave gaps and reuse top rowids, which the rowid bounds must cover.
     store.delete_documents(conn, rng.sample(docs, 15))
     for d in range(60, 75):
         _add(conn, rng, rng.choice(scopes), f"d{d}", rng.randint(1, 5), d)
@@ -131,6 +129,6 @@ def test_scope_probe_never_runs_below_the_joins(rag_conn):
         plan = [r[3] for r in rag_conn.execute("EXPLAIN QUERY PLAN " + sql)]
         join = next(i for i, d in enumerate(plan) if d.startswith("SEARCH c "))
         probes = [i for i, d in enumerate(plan) if rag_db.FTS_SCOPE_INDEX in d]
-        # SQLite places a multi-value IN probe below the joins, so every out-of-scope match pays them.
+        # SQLite places a multi-value IN probe below the joins, so out-of-scope matches pay them.
         assert all(i < join for i in probes), plan
         assert probes or not isinstance(scope, str), plan

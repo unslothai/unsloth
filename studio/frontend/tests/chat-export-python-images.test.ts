@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import * as sandboxFiles from "../src/components/assistant-ui/sandbox-files.ts";
 import { stripSearchImageTokens } from "../src/features/chat/search-images/search-images.ts";
@@ -20,7 +20,9 @@ import {
 } from "../src/features/chat/utils/conversation-markdown-export.ts";
 import { orderByParentChain } from "../src/features/chat/utils/message-order.ts";
 import { unwrapPastedTextContent } from "../src/features/chat/utils/pasted-text.ts";
+import { characterChatTranscript } from "../src/features/characters/export-transcript.ts";
 import { conversationModelLabel } from "../src/features/chat/utils/conversation-markdown-export.ts";
+import { replyModel } from "../src/features/chat/model-switch.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const DIALOG = readSrc("features/chat/prompt-storage/prompt-storage-dialog.tsx");
@@ -28,12 +30,12 @@ const DIALOG = readSrc("features/chat/prompt-storage/prompt-storage-dialog.tsx")
 const PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-const pythonCall = (id: string, image: string) => ({
+const pythonCall = (id: string, image: string, ran: object = { sessionId: "t1" }) => ({
   type: "tool-call",
   toolCallId: id,
   toolName: "python",
   args: { code: "import matplotlib.pyplot as plt" },
-  result: { text: "ok", images: [image], sessionId: "t1", files: [] },
+  result: { text: "ok", images: [image], files: [], ...ran },
 });
 
 const TURNS = [
@@ -113,7 +115,9 @@ async function exportedBodies(turns: unknown[] = TURNS) {
     savedBranchHead: () => undefined,
     conversationExportBasename: () => "plot",
     conversationModelLabel,
+    replyModel,
     orderByParentChain,
+    characterChatTranscript,
     unwrapPastedTextContent,
     toolResultModelText: (result: { text?: unknown }) => result?.text ?? result,
     contentBlocksToMarkdownBlocks,
@@ -126,7 +130,7 @@ async function exportedBodies(turns: unknown[] = TURNS) {
     ...conversationHtml,
     FileReader,
     authFetch: async (url: string) =>
-      url === "/api/inference/sandbox/t1/plot.png"
+      ["t1", "project-p1%401"].some((ran) => url === `/api/inference/sandbox/${ran}/plot.png`)
         ? new Response(Buffer.from(PNG_BASE64, "base64"), {
             headers: { "content-type": "image/png" },
           })
@@ -161,6 +165,13 @@ test("HTML and PDF chat exports keep the pictures the python tool drew", async (
     assert.ok(picture > document.indexOf("import matplotlib.pyplot as plt"));
     assert.ok(picture < document.indexOf("Here is the chart."));
   }
+});
+
+test("a picture is exported from the folder its project used when it was drawn", async () => {
+  const drawn = (folder?: number) => pythonCall("c1", "plot.png", { sessionId: "project-p1", folder });
+  const bodies = (call: object) => exportedBodies([TURNS[0], { ...TURNS[1], content: [call] }]);
+  assert.ok((await bodies(drawn(1))).html.includes(`base64,${PNG_BASE64}" alt="plot.png">`));
+  assert.ok((await bodies(drawn())).html.includes("[image: plot.png]"));
 });
 
 test("a python picture that is no longer on disk is named in the export", async () => {

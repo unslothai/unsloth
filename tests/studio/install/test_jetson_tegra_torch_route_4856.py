@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Jetson (Tegra) before CUDA 13 never gets the generic aarch64 CUDA torch (#4856).
-
-download.pytorch.org's aarch64 CUDA wheels are SBSA server builds that see no GPU on JetPack 5/6,
-so both installers take the CPU index a GPU-less host gets, keep a JetPack torch already in the
-venv, and leave Thor (CUDA 13, SBSA), explicit pins and every non-Tegra host on today's route.
-"""
-
 from __future__ import annotations
 
 import importlib.util
@@ -34,7 +27,7 @@ _STACK_SPEC.loader.exec_module(stack_mod)
 
 BASE = "https://download.pytorch.org/whl"
 
-# The helpers tests/sh/test_get_torch_index_url.sh extracts for get_torch_index_url.
+# Helpers tests/sh/test_get_torch_index_url.sh extracts for get_torch_index_url.
 _SH_FUNCS = (
     "_run_bounded _cvd_hides_nvidia _has_amd_rocm_gpu _has_usable_nvidia_gpu "
     "_rocm_torch_explicitly_requested _ensure_rocm_probe_env _probe_amd_gfx_arch "
@@ -64,7 +57,7 @@ def _host(
     arch: str = "aarch64",
     gpu_name: str = "Orin (nvgpu)",
 ) -> Path:
-    """A fake host root: tegra "" | "release" | "dt" | "dt-other", nvidia-smi on PATH when gpu."""
+    """tegra is "", "release", "dt" or "dt-other"; gpu puts nvidia-smi on PATH."""
     root = tmp_path / "host"
     (root / "bin").mkdir(parents = True)
     (root / "etc").mkdir()
@@ -101,7 +94,7 @@ def _run_install_sh(
 ):
     src = INSTALL_SH.read_text(encoding = "utf-8")
     body = "\n".join(_extract(src, name) for name in _SH_FUNCS)
-    # Point every absolute path into the fake root so the real host cannot leak in.
+    # Redirect absolute paths into the fake root so the real host cannot leak in.
     for real, fake in (
         ("/usr/bin/nvidia-smi", root / "absent-nvidia-smi"),
         ("/opt/rocm", root / "rocm"),
@@ -198,7 +191,6 @@ def _run_cpu_note(
     cuda: str = "",
     root: "Path | None" = None,
 ) -> str:
-    """install.sh's "PyTorch wheel index note" block for a CPU index, on a fake root."""
     root = root or _host(tmp_path, tegra = tegra, gpu = False)
     src = INSTALL_SH.read_text(encoding = "utf-8")
     start = src.index("# ── PyTorch wheel index note ──")
@@ -227,7 +219,7 @@ def _run_cpu_note(
 def test_install_sh_cpu_note_keeps_the_jetson_diagnosis(tmp_path, tegra):
     out = _run_cpu_note(tmp_path, tegra)
     assert "NVIDIA Jetson detected" in out
-    # The JetPack remedy is here too: a Jetson nvidia-smi cannot see returns before get_torch_index_url's warning.
+    # A Jetson hidden from nvidia-smi never reaches get_torch_index_url's warning, so repeat the remedy.
     assert "install-pytorch-jetson-platform" in out
     assert "No GPU detected" not in out and "AMD ROCm users" not in out
     assert "--no-torch" in out
@@ -235,7 +227,7 @@ def test_install_sh_cpu_note_keeps_the_jetson_diagnosis(tmp_path, tegra):
 
 @_POSIX
 def test_install_sh_cpu_note_leaves_thor_off_the_jetson_diagnosis(tmp_path):
-    # Thor (CUDA 13) keeps the generic SBSA route; reaching the CPU index there is some other failure.
+    # Thor (CUDA 13) keeps the generic SBSA route.
     out = _run_cpu_note(tmp_path, "release", cuda = "13.0")
     assert "NVIDIA Jetson detected" not in out and "No GPU detected" in out
     assert "NVIDIA Jetson detected" in _run_cpu_note(tmp_path / "jp6", "release", cuda = "12.6")
@@ -255,7 +247,7 @@ def test_install_sh_cpu_note_leaves_thor_off_the_jetson_diagnosis(tmp_path):
 def test_install_sh_cpu_note_without_a_driver_answer_follows_the_l4t_release(
     tmp_path, release, compatible, jetson
 ):
-    # No CUDA version (GPU-less container): JetPack 7 is not told the generic wheels do not run on it.
+    # Without a CUDA version, JetPack 7 must not be told generic wheels do not run.
     root = tmp_path / "host"
     (root / "etc").mkdir(parents = True)
     (root / "dt").mkdir()
@@ -276,9 +268,6 @@ def test_install_sh_cpu_note_unchanged_off_the_jetson_route(tmp_path, tegra, pin
         assert "index pinned" in out
     else:
         assert "No GPU detected" in out and "AMD ROCm users" in out
-
-
-# ── install_python_stack.py: the family the update / repair path would install ──
 
 
 def _detect_family(
@@ -359,7 +348,6 @@ def _repair(
     cuda: str,
     smi_cuda: str = "12.6",
 ):
-    """_ensure_cuda_torch on an aarch64 NVIDIA host whose installed torch is `version`."""
     monkeypatch.setattr(stack_mod, "_is_tegra", lambda: tegra, raising = False)
     for var in (
         "UNSLOTH_TORCH_INDEX_URL",
@@ -398,7 +386,6 @@ def _repair(
 
 
 def test_stack_jetson_cpu_torch_not_replaced_by_sbsa_wheel(monkeypatch):
-    """A CPU torch on JetPack 6 was 'repaired' to the cu126 SBSA wheel, which sees no GPU."""
     pip = _repair(monkeypatch, tegra = True, version = "2.11.0+cpu", cuda = "")
     pip.assert_not_called()
 
@@ -409,7 +396,6 @@ def test_stack_jetson_jetpack_torch_kept(monkeypatch):
 
 
 def test_stack_non_tegra_arm64_cpu_torch_still_repaired(monkeypatch):
-    """GH200 / DGX Spark: a stray CPU torch on an NVIDIA aarch64 host is still repaired."""
     pip = _repair(monkeypatch, tegra = False, version = "2.11.0+cpu", cuda = "", smi_cuda = "12.8")
     assert pip.call_count == 1
     args = [str(a) for a in pip.call_args.args]
@@ -450,7 +436,7 @@ def test_stack_is_tegra_reads_release_and_device_tree(
 
 
 def test_tegra_detection_matches_the_studio_runtime_helper():
-    """One convention: the installer's paths are the ones studio/backend/utils/tegra.py reads."""
+    """The installer must read the same paths as studio/backend/utils/tegra.py."""
     helper = (PACKAGE_ROOT / "studio" / "backend" / "utils" / "tegra.py").read_text(
         encoding = "utf-8"
     )

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Off by default: wrapping scrollHeight adds cost, so its overhead is measured by a paired cell."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -13,7 +11,7 @@ from ..scoring.schema import Measure
 
 LAYOUTCOST_JS_PATH = Path(__file__).resolve().parents[1] / "instruments" / "layoutcost.js"
 
-# Instrument level this runs at; headline numbers come from level 0 only.
+# Headline numbers come from level 0 only.
 LAYOUTCOST_LEVEL = 3
 
 COUNTER_FAMILIES = (
@@ -32,8 +30,6 @@ def load_layoutcost_js() -> str:
 
 @dataclass
 class LayoutCostReading:
-    """One window's layout-cost counters, as Measures rather than bare integers."""
-
     counters: dict[str, Measure] = field(default_factory = dict)
     timings: dict[str, Measure] = field(default_factory = dict)
     unavailable: list[str] = field(default_factory = list)
@@ -59,7 +55,7 @@ class LayoutCostReading:
 
 
 def reading_from_snapshot(snapshot: Mapping[str, Any] | None) -> LayoutCostReading:
-    """A refused patch reads NOT ATTEMPTED, not zero, so WebKit cannot falsely show zero forced layouts."""
+    """A refused patch reads NOT ATTEMPTED, never zero layouts."""
 
     if not snapshot:
         return LayoutCostReading(
@@ -115,8 +111,6 @@ def reading_from_snapshot(snapshot: Mapping[str, Any] | None) -> LayoutCostReadi
 
 
 def in_situ_overhead(with_instrument_ms: Measure, without_instrument_ms: Measure) -> Measure:
-    """Paired-cell cost, not self-estimate; a negative beyond noise is reported, never clamped to zero."""
-
     if not (with_instrument_ms.has_reading and without_instrument_ms.has_reading):
         return Measure.failed(
             with_instrument_ms.unit,
@@ -130,8 +124,6 @@ def in_situ_overhead(with_instrument_ms: Measure, without_instrument_ms: Measure
 
 
 class LayoutCostInstrument:
-    """Registration happens in register(), not at import, so a harness edit cannot break this package."""
-
     name = "layoutcost"
     level = LAYOUTCOST_LEVEL
 
@@ -145,7 +137,7 @@ class LayoutCostInstrument:
         self._ctx = ctx
 
     def start_cell(self, cell: Any) -> None:
-        # `ctx.page` may be replaced after a renderer crash, so re-read it.
+        # `ctx.page` may be replaced after a renderer crash.
         self._page = getattr(self._ctx, "page", None)
 
     def open(self, window: Any) -> None:
@@ -171,7 +163,6 @@ class LayoutCostInstrument:
         return reading_from_snapshot(snapshot).to_json()
 
     def end_cell(self, cell: Any) -> dict[str, Any] | None:
-        # Declares only the lower bound it can measure; the real number needs the deep-tier paired cell.
         if self._page is None:
             return {"overhead_ms": None, "overhead_attempted": False}
         try:
@@ -197,8 +188,6 @@ class LayoutCostInstrument:
 
 
 def register(register_instrument: Any) -> Any:
-    """Takes the decorator as an argument so this module has no import-time dependency on the harness."""
-
     @register_instrument(name = LayoutCostInstrument.name, level = LAYOUTCOST_LEVEL)
     def _make() -> LayoutCostInstrument:
         return LayoutCostInstrument()

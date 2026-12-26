@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wait limit and prefill lease; Infinity is unlimited in deadline math, None for sockets; durable
-runs renew the lease during permitted waits without disabling orphan cleanup"""
+"""Infinity means unlimited in deadline math; sockets use None."""
 
 from __future__ import annotations
 

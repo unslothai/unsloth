@@ -75,3 +75,13 @@ test("the recovery follow replays chunks through appendRecoveredDelta", () => {
   assert.match(recovery, /appendRecoveredDelta\(/);
   assert.doesNotMatch(recovery, /reasoning_content/);
 });
+
+test("a recovered connection refusal keeps its text", () => {
+  const chunk = { choices: [{ delta: { refusal: "I can't help with that." } }] };
+  assert.equal(generationChunkHasSubstantiveDelta(chunk), true);
+  const reply = appendRecoveredDelta(
+    { raw: "", reasoningOpen: false, parseThink: false, splitReasoningSeen: false },
+    chunk.choices[0].delta,
+  );
+  assert.equal(reply.raw, "I can't help with that.");
+});

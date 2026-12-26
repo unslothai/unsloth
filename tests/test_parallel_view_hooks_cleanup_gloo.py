@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The forward hooks that install local views of DTensor params (FSDP2 float32 replicas, TP head / conv1d
-params) must drop them even when the forward does not return: a non-reentrant checkpoint recompute that stops
-early inside the module, or a forward that raises. A stale view shadows the Parameter between steps and makes
-copy.deepcopy(model) fail on a non-leaf tensor. gloo CPU, 2 ranks."""
-
 import multiprocessing
 import os
 

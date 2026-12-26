@@ -1,18 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""The torchvision check must catch compiled-op ABI breaks, which version metadata alone cannot see."""
 
 import ast
 import builtins
@@ -43,22 +30,18 @@ def test_the_nms_break_is_recognised():
     ],
 )
 def test_the_other_shapes_of_the_same_break_are_recognised(message):
-    """A half-overwritten install and an ABI mismatch reach us differently."""
     assert import_fixes._is_broken_torchvision_error(ImportError(message))
 
 
 @pytest.mark.parametrize(
     "message",
     [
-        # A CPU-only or driverless box: torchvision cannot load, which this probe ignores.
         "libcuda.so.1: cannot open shared object file: No such file or directory",
         "libnvrtc.so: cannot open shared object file: No such file or directory",
         "/lib/libjpeg.so: undefined symbol: jpeg_resync_to_restart",
     ],
 )
 def test_an_unrelated_loader_failure_is_not_claimed(message):
-    """The probe imports torchvision where nothing used to, so it must not turn
-    a failure it did not cause into a hard error on `import unsloth`."""
     assert not import_fixes._is_broken_torchvision_error(ImportError(message))
 
 
@@ -68,7 +51,6 @@ def test_an_unrelated_error_is_not_claimed():
 
 
 def test_a_chained_cause_is_followed():
-    """torchvision surfaces the loader error as __cause__ of its own."""
     outer = ImportError("cannot import name 'ops' from 'torchvision'")
     outer.__cause__ = _NMS
     assert import_fixes._is_broken_torchvision_error(outer)
@@ -80,7 +62,6 @@ def _probe_with_import_raising(
     torch_version_raw = "2.11.0",
     torchvision_version_raw = "0.26.0",
 ):
-    """Run the probe with `import torchvision` raising `error`."""
     real_import = builtins.__import__
 
     def fake_import(name, *args, **kwargs):
@@ -122,7 +103,6 @@ def test_the_repair_command_names_the_companion_release():
 
 
 def test_the_probe_is_told_which_release_the_table_wanted():
-    """Otherwise the message cannot name the companion version."""
     source = ast.unparse(_check_function())
     assert (
         "_probe_torchvision_binary(torch_version_raw, torchvision_version_raw, required)" in source
@@ -130,7 +110,6 @@ def test_the_probe_is_told_which_release_the_table_wanted():
 
 
 def test_an_unrelated_import_error_is_left_alone():
-    """The probe must not turn every torchvision import failure into ours."""
     _probe_with_import_raising(ImportError("No module named 'some_optional_dep'"))
 
 
@@ -151,12 +130,10 @@ def _check_function():
 
 
 def test_the_probe_runs_on_the_path_the_table_calls_compatible():
-    """Which is the only blind spot: a mismatch the table sees already raises."""
     assert "_probe_torchvision_binary" in ast.unparse(_check_function())
 
 
 def test_the_skip_variable_still_skips_everything():
-    """It guards the whole function, so it must come before the probe."""
     source = ast.unparse(_check_function())
     assert source.index("UNSLOTH_SKIP_TORCHVISION_CHECK") < source.index(
         "_probe_torchvision_binary"
@@ -168,7 +145,7 @@ def test_the_skip_variable_still_skips_everything():
 
 
 def test_the_repair_names_the_wheel_for_this_torch_patch():
-    """Wheel 0.22.1 needs torch 2.7.1, and --no-deps keeps torch 2.7.0, so pin the exact patch."""
+    """Wheel 0.22.1 needs torch 2.7.1 and --no-deps keeps torch 2.7.0, so pin the exact patch."""
     from unsloth.import_fixes import _torchvision_repair_command
 
     assert '"torchvision==0.22.0"' in _torchvision_repair_command((0, 22, 0))
@@ -177,17 +154,12 @@ def test_the_repair_names_the_wheel_for_this_torch_patch():
 
 
 def test_a_minor_only_pair_still_gets_a_command():
-    """With no torch patch number there is nothing to derive, so the minor-only range stands."""
     from unsloth.import_fixes import _torchvision_repair_command
-
     assert '"torchvision==0.22.*"' in _torchvision_repair_command((0, 22))
     assert '"torchvision"' in _torchvision_repair_command(None)
 
 
 def test_the_pairing_this_relies_on_is_what_pypi_publishes():
-    """The whole fix rests on torchvision's patch tracking torch's. Asserted
-    against the real metadata rather than against the table, and skipped rather
-    than failed when the network is unavailable."""
     import json
     import urllib.error
     import urllib.request
@@ -210,10 +182,9 @@ def test_the_pairing_this_relies_on_is_what_pypi_publishes():
 
 
 def test_the_repair_command_keeps_the_backend_torch_was_built_for():
-    """PyPI ships only the CUDA torchvision, so an unqualified --no-deps pin breaks ROCm, XPU and CPU."""
+    """PyPI ships only CUDA torchvision, so an unqualified --no-deps pin breaks ROCm, XPU and CPU."""
 
     def advice(torch_raw):
-        """The message a user on `torch_raw` is actually shown."""
         with pytest.raises(ImportError) as excinfo:
             _probe_with_import_raising(
                 _NMS,
@@ -223,7 +194,7 @@ def test_the_repair_command_keeps_the_backend_torch_was_built_for():
             )
         return str(excinfo.value)
 
-    # PyPI ships exactly one CUDA family, so other cu* builds are as mismatched as ROCm.
+    # PyPI ships one CUDA family, so other cu* builds are mismatched too.
     for tag in ("rocm6.3", "rocm6.2.4", "xpu", "cpu", "cu118", "cu126", "cu128"):
         command = advice(f"2.7.0+{tag}")
         assert f"--index-url https://download.pytorch.org/whl/{tag}" in command, command
@@ -234,8 +205,6 @@ def test_the_repair_command_keeps_the_backend_torch_was_built_for():
 
 
 def test_a_build_no_public_index_carries_is_not_sent_to_pip():
-    """Vendor and source torch builds have no pairing index, so a pinned reinstall cannot load."""
-
     def advice(torch_raw, required):
         with pytest.raises(ImportError) as excinfo:
             _probe_with_import_raising(
@@ -247,11 +216,11 @@ def test_a_build_no_public_index_carries_is_not_sent_to_pip():
         return str(excinfo.value)
 
     for raw, required in (
-        ("2.9.1+rocm7.2.0.lw.git7e1940d4", (0, 24, 1)),  # Radeon Linux extra
-        ("2.9.1+rocmsdk20260116", (0, 24, 1)),  # Radeon Windows extra
+        ("2.9.1+rocm7.2.0.lw.git7e1940d4", (0, 24, 1)),
+        ("2.9.1+rocmsdk20260116", (0, 24, 1)),
         ("2.7.0+git1a2b3c", (0, 22, 0)),
         ("2.12.0.dev20260801+cpu", (0, 27, 0)),
-        # Prereleases past the first: no `a0`/`b0` substring to match on.
+        # Prereleases past the first have no `a0`/`b0` substring.
         ("2.11.0a1+cu128", (0, 26, 0)),
         ("2.11.0b2+cu128", (0, 26, 0)),
         ("2.7.0rc1", (0, 22, 0)),
@@ -282,7 +251,6 @@ def test_a_conda_torch_is_not_sent_to_pypis_torchvision(tmp_path):
         conda = advice("2.5.1")
         assert "pip install" not in conda, conda
         assert "torch==2.5.1" in conda, conda
-        # Only the exact version match in conda-meta is conda's; anything else is pip's.
         assert "pip install" in advice("2.6.0")
 
     assert "pip install" in advice("2.5.1")
@@ -305,12 +273,11 @@ def test_a_conda_torch_is_not_sent_to_pypis_torchvision(tmp_path):
     ],
 )
 def test_partially_initialized_torchvision_is_recognised(message):
-    """Half-imported torchvision can raise AttributeError, not a loader error (unsloth#1793)."""
+    """unsloth#1793"""
     assert import_fixes._is_broken_torchvision_error(AttributeError(message))
 
 
 def test_the_lazy_module_wrapper_around_it_is_recognised():
-    """transformers' _LazyModule re-raises as RuntimeError with the original as cause."""
     inner = AttributeError(
         "partially initialized module 'torchvision' has no attribute 'extension' "
         "(most likely due to a circular import)"
@@ -343,7 +310,6 @@ def test_a_healthy_torchvision_or_another_module_is_not_claimed(message):
 
 
 def test_the_probe_names_the_partially_initialized_break():
-    """End to end through the probe, not just the predicate."""
     error = AttributeError(
         "partially initialized module 'torchvision' has no attribute 'extension' "
         "(most likely due to a circular import)"
@@ -355,8 +321,6 @@ def test_the_probe_names_the_partially_initialized_break():
 
 
 def test_the_probe_stays_silent_on_a_typo_against_a_healthy_torchvision():
-    """`import unsloth` must not be turned into "reinstall torchvision" by an
-    AttributeError that carries no evidence of a half-imported module."""
     _probe_with_import_raising(AttributeError("module 'torchvision' has no attribute 'extension'"))
 
 
@@ -364,8 +328,6 @@ def test_the_probe_stays_silent_on_a_typo_against_a_healthy_torchvision():
 def test_a_file_shadowing_torchvision_is_named_rather_than_blamed_on_the_binary(
     tmp_path, monkeypatch, kind
 ):
-    """A local shadow raises the same error while metadata reports the installed torchvision."""
-    # A shadow exists only relative to an installed torchvision.
     pytest.importorskip("torchvision")
     body = "import torchvision\ntorchvision.extension\n"
     if kind == "module":
@@ -399,7 +361,6 @@ def test_the_real_torchvision_is_not_mistaken_for_a_shadow():
 
 
 def test_the_marker_matches_what_this_interpreter_actually_says(tmp_path, monkeypatch):
-    """3.13.12 adds a from '<file>' clause 3.12.3 lacks; a missed marker would look healthy."""
     package = tmp_path / "tvshape"
     package.mkdir()
     (package / "__init__.py").write_text("import tvshape\ntvshape.extension\n")
@@ -429,9 +390,6 @@ def test_the_marker_matches_what_this_interpreter_actually_says(tmp_path, monkey
     ],
 )
 def test_the_other_two_cpython_wordings_of_the_same_break_are_recognised(message):
-    """Four wordings, one fault. The two above carry no "has no attribute" clause at all,
-    so a marker anchored on that clause reports a healthy box for a torchvision that
-    cannot import."""
     assert import_fixes._is_broken_torchvision_error(ImportError(message))
 
 

@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/*
- * Under software compositing every frame redraws the window and recomputes every backdrop-filter, the
- * still sidebar's included. So while something moves, or keys and presses arrive, the moving surface and the standing glass carry
- * data-glass-moving, which index.css turns into a near-opaque fill; the blur returns after SETTLE_MS.
- * The flag sits on each surface and only that surface's rules read it, so it never restyles the chat.
- */
+/* Software compositing recomputes blur each frame, so glass turns near-opaque in motion. */
 
-/** Glass surfaces that can move: the composer, menus, popovers, tooltips, dialogs and floating buttons. */
 export const GLASS_MOTION_SURFACES = [
   ".unsloth-composer-surface",
   ".unsloth-files-panel",
@@ -28,53 +22,49 @@ export const GLASS_MOTION_SURFACES = [
   ".aui-thread-scroll-to-bottom",
 ].join(", ");
 
-/** Surfaces that pause only themselves: hovering a control shows them, which should not flicker the sidebar. */
 const LOCAL_ONLY = '.tooltip-compact, .tooltip-rich, [data-slot="hover-card-content"]';
-/** The page's standing glass, paused with anything that moves. */
 const PAGE_SIDEBAR = '[data-slot="sidebar-inner"]';
 const PAGE_FRAME = "[data-windows-glass-frame]";
 const PAGE_CLASSES = ["unsloth-composer-surface", "unsloth-files-panel"];
-/** The standing glass is looked up again at most this often (or when one of them left the page). */
 const PAGE_REFRESH_MS = 2000;
 const THREAD_SCROLLER = ".aui-thread-viewport";
 const TEXT_FIELDS = 'textarea, input, [contenteditable]:not([contenteditable="false"])';
 
-/** Keys, presses and edits (paste, IME, autocomplete) each draw frames: the glass pauses through a burst of them. */
-export const INTERACTION_EVENTS = ["keydown", "pointerdown", "input"] as const;
+/** Not presses: swapping glass per click costs more than the click. */
+export const INTERACTION_EVENTS = ["keydown", "input"] as const;
 
 export const GLASS_MOVING_ATTR = "data-glass-moving";
 export const GLASS_SETTLING_ATTR = "data-glass-settling";
-/** How long transitions stay off after the blur returns: a few frames, so its style is resolved without one. */
+export const STATIC_GLASS_ATTR = "data-glass-static";
 export const SETTLING_MS = 100;
-/** How long a surface must be still before its blur comes back. */
 export const SETTLE_MS = 200;
-/** A surface that just mounted: its open animation (100-200 ms) plus SETTLE_MS. */
 export const MOUNT_HOLD_MS = 350;
-/** Upper bound while an animation runs whose end event never arrives (an element removed mid-animation). */
 export const ANIMATION_HOLD_MS = 1000;
 
 type Timer = ReturnType<typeof setTimeout>;
 
 export interface GlassMotion {
-  /** Mark `el` moving for `ms` from now (extends a hold already running). Idempotent. */
   hold(el: Element, ms: number): void;
-  /** Surfaces a scroll of `scroller` moves: the surface holding it and the glass floating over it (null: typing). */
+  holdMotion(el: Element, ms: number, pageMs?: number): void;
+  resumeStanding(): void;
   scrollTargets(scroller: Element): Element[] | null;
   stop(): void;
 }
 
 let active: GlassMotion | null = null;
 
-/** Pause `el` for `ms`: a surface animated from script fires no animation events. No-op while glass motion is off. */
-export function holdGlassMotion(el: Element | null, ms: number): void {
-  if (el && active) active.hold(el, ms);
+export function holdGlassMotion(el: Element | null, ms: number, pageMs = ms): void {
+  if (el && active) active.holdMotion(el, ms, pageMs);
+}
+
+export function resumeStandingGlass(): void {
+  active?.resumeStanding();
 }
 
 function isElement(node: unknown): node is Element {
   return typeof Element !== "undefined" && node instanceof Element;
 }
 
-/** Start pausing glass blur during motion; returns the controller (stop() removes every listener and flag). */
 export function startGlassMotion(doc: Document = document): GlassMotion {
   const timers = new Map<Element, Timer>();
   const settling = new Map<Element, Timer>();
@@ -82,8 +72,7 @@ export function startGlassMotion(doc: Document = document): GlassMotion {
     settling.delete(el);
     if (el.hasAttribute(GLASS_SETTLING_ATTR)) el.removeAttribute(GLASS_SETTLING_ATTR);
   };
-  // The blur comes back in one frame: for that frame the surface's own transitions are off (data-glass-settling),
-  // or a dialog's transition-all would fade the blur in over 100 ms and compute it again on every one of those frames.
+  // No transitions while blur returns, or transition-all recomputes it each frame.
   const release = (el: Element) => {
     timers.delete(el);
     until.delete(el);
@@ -95,19 +84,18 @@ export function startGlassMotion(doc: Document = document): GlassMotion {
     settling.set(el, setTimeout(() => settled(el), SETTLING_MS));
   };
   const until = new Map<Element, number>();
-  // `extend`: only ever lengthen the hold, for glass that several motions may be holding at once.
   const hold = (el: Element, ms: number, extend = false) => {
     const end = performance.now() + ms;
     if (extend && (until.get(el) ?? Number.NEGATIVE_INFINITY) >= end) return;
     const prev = timers.get(el);
     if (prev !== undefined) clearTimeout(prev);
-    // Only write on a change: an attribute write restyles the element even when the value is the same.
+    // Same-value attribute writes still restyle.
     if (!el.hasAttribute(GLASS_MOVING_ATTR)) el.setAttribute(GLASS_MOVING_ATTR, "");
     until.set(el, end);
     timers.set(el, setTimeout(() => release(el), ms));
   };
 
-  // The native macOS material keeps its sidebar: there the window itself is the frosted layer.
+  // macOS native glass keeps its sidebar: the window is the frosted layer.
   let page: Element[] = [];
   let pageAt = Number.NEGATIVE_INFINITY;
   const pageGlass = (): Element[] => {
@@ -126,20 +114,26 @@ export function startGlassMotion(doc: Document = document): GlassMotion {
     for (const name of PAGE_CLASSES) for (const el of doc.getElementsByClassName(name)) page.push(el);
     return page;
   };
-  /** Pauses el for ms, and page glass for pageMs unless a tooltip; page glass is only extended. */
+  // Flagging a still copy re-rasterises its blur on each hold and release.
+  const isStill = (el: Element) =>
+    el.hasAttribute(STATIC_GLASS_ATTR) || el.closest(PAGE_FRAME)?.hasAttribute(STATIC_GLASS_ATTR) === true;
+  let standingUntil = Number.NEGATIVE_INFINITY;
   const holdMotion = (el: Element | null, ms: number, pageMs = ms) => {
     if (el) hold(el, ms);
     if (el && el.matches(LOCAL_ONLY)) return;
-    for (const still of pageGlass()) if (still !== el) hold(still, pageMs, true);
+    standingUntil = Math.max(standingUntil, performance.now() + pageMs);
+    for (const standing of pageGlass()) if (standing !== el && !isStill(standing)) hold(standing, pageMs, true);
+  };
+  const resumeStanding = () => {
+    const left = standingUntil - performance.now();
+    if (left > 0) holdMotion(null, left);
   };
 
   const scrollTargets = (scroller: Element): Element[] | null => {
-    // Text scrolling inside a field is typing, not motion.
     if (scroller.matches(TEXT_FIELDS)) return null;
     const out: Element[] = [];
     const own = scroller.closest(GLASS_MOTION_SURFACES);
     if (own) out.push(own);
-    // Chat glass sits beside the thread viewport; only those siblings' subtrees are searched.
     const parent = scroller.parentElement;
     if (parent && !own && scroller.matches(THREAD_SCROLLER)) {
       for (const sibling of parent.children) {
@@ -151,7 +145,6 @@ export function startGlassMotion(doc: Document = document): GlassMotion {
     return out;
   };
 
-  // Scrolls fire every frame; the targets are looked up once per scroller per gesture.
   let lastScroller: Element | null = null;
   let lastTargets: Element[] | null = null;
   let lastScrollAt = 0;
@@ -174,7 +167,6 @@ export function startGlassMotion(doc: Document = document): GlassMotion {
     holdMotion(null, SETTLE_MS);
   };
 
-  // A key or press pauses glass like any motion, or every blur on screen recomputes each frame.
   const onInteraction = (event: Event) => {
     const target = event.target;
     const own = isElement(target) ? target.closest(GLASS_MOTION_SURFACES) : null;
@@ -185,14 +177,16 @@ export function startGlassMotion(doc: Document = document): GlassMotion {
     const el = event.target;
     if (isElement(el) && el.matches(GLASS_MOTION_SURFACES)) holdMotion(el, ANIMATION_HOLD_MS, MOUNT_HOLD_MS);
   };
-  // The animation is over: everything it paused gets its blur back SETTLE_MS from now.
   const onAnimationEnd = (event: Event) => {
     const el = event.target;
     if (isElement(el) && timers.has(el)) holdMotion(el, SETTLE_MS);
   };
 
-  // Portal popups are marked before their first frame; only body's children are watched.
   const onMutations = (records: MutationRecord[]) => {
+    if (lastScroller && !lastScroller.isConnected) {
+      lastScroller = null;
+      lastTargets = null;
+    }
     for (const record of records) {
       for (const node of record.addedNodes) {
         if (!isElement(node)) continue;
@@ -235,7 +229,7 @@ export function startGlassMotion(doc: Document = document): GlassMotion {
     lastTargets = null;
     page = [];
   };
-  const controller: GlassMotion = { hold, scrollTargets, stop };
+  const controller: GlassMotion = { hold, holdMotion, resumeStanding, scrollTargets, stop };
   active = controller;
   return controller;
 }

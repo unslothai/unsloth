@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""adopt_load_intent_if_matched short-circuits a duplicate /load so the just-spawned server survives."""
-
 from __future__ import annotations
 
 import inspect
@@ -44,8 +42,7 @@ _httpx_stub.Client = type(
         "__exit__": lambda s, *a: None,
     },
 )
-# Stub only when httpx is not installed: setdefault ignores an un-imported real httpx, and this
-# stub lacks Response, breaking starlette.testclient for every later module.
+# Stub only without httpx: this stub lacks Response, which breaks starlette.testclient in later modules.
 try:
     import httpx  # noqa: F401
 except ImportError:
@@ -61,8 +58,6 @@ from models.inference import (
 
 
 class _FakeProcess:
-    """Stand-in for subprocess.Popen so atexit cleanup doesn't crash."""
-
     def terminate(self):
         pass
 
@@ -368,11 +363,8 @@ def test_route_checks_reasoning_budget_capabilities_before_teardown():
 
 
 class TestRepeatLoadMatchesTheEffectiveCache:
-    """A repeat /load compares effective cache types, so a cache set via env or extras is not a mismatch."""
-
     @staticmethod
     def _backend_running(effective):
-        """Stub backend holding only the per-axis cache pair the live child was launched with."""
         from core.inference.llama_cpp import LlamaCppBackend
 
         b = LlamaCppBackend.__new__(LlamaCppBackend)
@@ -405,8 +397,6 @@ class TestRepeatLoadMatchesTheEffectiveCache:
         )
 
     def test_the_matcher_compares_the_pair_not_the_managed_scalar(self):
-        """Source-pinned: the scalar cannot describe an extras-only or env cache,
-        so reintroducing it here would bring the spurious reload back."""
         import inspect
 
         from core.inference.llama_cpp import LlamaCppBackend
@@ -416,7 +406,6 @@ class TestRepeatLoadMatchesTheEffectiveCache:
         assert "_norm(self._cache_type_kv)!=_norm(intent.cache_type_kv)" not in src
 
     def test_a_launch_time_rewrite_does_not_force_a_reload(self):
-        """Compare requested cache types; a launch-time f16 rewrite would force reloads."""
         from core.inference.llama_cpp import (
             LlamaCppBackend,
             _effective_main_cache_types,
@@ -441,7 +430,6 @@ class TestRepeatLoadMatchesTheEffectiveCache:
         assert b._requested_cache_types == _planned_main_cache_types(None, extras)
 
     def test_the_requested_pair_is_recorded_next_to_the_effective_one(self):
-        """Both are recorded on the same success path, so one cannot drift."""
         import inspect
 
         from core.inference.llama_cpp import LlamaCppBackend
@@ -460,8 +448,6 @@ def test_reasoning_budget_rejects_booleans(model):
 
 
 def test_the_reuse_check_compares_the_request_not_the_environment():
-    """An inherited LLAMA_ARG_THINK_BUDGET* cannot be sent or cleared by any request, so comparing
-    the live EFFECTIVE value against a resolved request tore down a healthy server on every load."""
     source = inspect.getsource(LlamaCppBackend._runtime_matches_intent)
     assert "self._requested_reasoning_budget" in source
     assert (
@@ -485,8 +471,7 @@ def test_requested_reasoning_budget_is_reported_separately():
 
 
 def test_an_inherited_env_budget_does_not_force_a_reload():
-    """The live EFFECTIVE value carries LLAMA_ARG_THINK_BUDGET*, which no request can send or
-    clear. Comparing against it tore down a healthy server on every load and never converged."""
+    """No request can send or clear the env budget inside the live effective value."""
     backend = _loaded_backend(
         _reasoning_budget = 512,
         _reasoning_budget_message = "from env",
@@ -541,7 +526,6 @@ def test_canonical_model_identity_keeps_other_local_paths():
 
 
 def test_inheritance_works_when_stored_is_snapshot_and_load_is_repo():
-    """Extras stored under a snapshot path still reach a JIT auto-switch load of the same repo id."""
     from routes.inference import _resolve_inherited_extra_args
 
     class FakeRequest:
@@ -578,8 +562,6 @@ def test_inheritance_works_when_stored_is_snapshot_and_load_is_repo():
 
 
 def test_inheritance_works_when_case_differs():
-    """A stored snapshot/repo with different casing than the load model_identifier
-    still inherits extras for the same Hub GGUF + same variant."""
     from routes.inference import _resolve_inherited_extra_args
 
     class FakeRequest:
@@ -616,7 +598,6 @@ def test_inheritance_works_when_case_differs():
 
 
 def test_inheritance_refuses_different_repo():
-    """Different repo ids must not inherit extras."""
     from routes.inference import _resolve_inherited_extra_args
 
     class FakeRequest:
@@ -646,7 +627,6 @@ def test_inheritance_refuses_different_repo():
 
 
 def test_inheritance_refuses_different_variant():
-    """Different variants must not inherit extras."""
     from routes.inference import _resolve_inherited_extra_args
 
     class FakeRequest:
@@ -678,7 +658,6 @@ def test_inheritance_refuses_different_variant():
 
 
 def test_explicit_empty_extras_still_clears():
-    """An explicit [] still clears extras regardless of identity match."""
     from routes.inference import _resolve_inherited_extra_args
 
     class FakeRequest:
@@ -710,7 +689,6 @@ def test_explicit_empty_extras_still_clears():
 
 
 def test_missing_extra_args_source_refuses_without_raising():
-    """Extras with no recorded source are not inherited, and the refusal log must not raise."""
     from routes.inference import _resolve_inherited_extra_args
     import routes.inference as _routes
 

@@ -200,3 +200,32 @@ def test_a_real_start_refuses_an_untrainable_tts_model_before_posting(monkeypatc
     result, studio = run_tool(monkeypatch, {}, "start_training", {"config": config}, fallback = {})
     assert result["isError"] is True and TRAINABLE in result["content"][0]["text"]
     assert [c for c in studio.state.calls if c[1] == "/api/train/start"] == []
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        ({"hf_dataset": None}, "names no dataset"),
+        ({"hf_dataset": None, "local_datasets": ["ref:deadbeef"]}, "does not know the dataset"),
+        ({"epochs": 5, "lr": "2e-4"}, "'epochs' (did you mean 'num_epochs'?), 'lr'"),
+        ({"banana": 1}, "Unknown training setting: 'banana'."),
+        ({"model_name": "unsloth/Qwen3-0.6B-GGUF"}, "Try unsloth/Qwen3-0.6B, the model"),
+    ],
+)
+def test_a_config_the_trainer_would_misread_is_refused(monkeypatch, change, message):
+    _detect(monkeypatch, (None, True))
+    config = {k: v for k, v in {**CONFIG, **change}.items() if v is not None}
+    result = _validate(monkeypatch, config)
+    assert result["isError"] is True and message in result["content"][0]["text"]
+
+
+def test_the_echo_names_the_local_dataset_by_its_ref(monkeypatch, tmp_path):
+    from hub.utils.host_paths import cache_reference
+
+    data = tmp_path / "chats.jsonl"
+    data.write_text("{}")
+    ref = cache_reference(str(data))
+    _detect(monkeypatch, (None, True))
+    result = _validate(monkeypatch, {**CONFIG, "hf_dataset": "", "local_datasets": [ref]})
+    assert result["structuredContent"]["config"]["local_datasets"] == [ref]
+    assert str(tmp_path) not in json.dumps(result)

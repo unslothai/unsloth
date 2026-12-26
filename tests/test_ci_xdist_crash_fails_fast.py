@@ -1,16 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A crashed xdist worker must fail the CI step quickly and name the test, not wedge it.
-
-Under ``--dist loadgroup`` / ``loadscope`` / ``loadfile`` (all ``LoadScopeScheduling``), xdist 3.8 requeues a
-crashed worker's unit, crashed test included, and hands the replacement worker exactly one unit. A worker never
-starts its last queued test until it gets a second one or a shutdown, so the controller waits forever and the
-step ends at the outer ``timeout`` 30 minutes later with nothing named. ``--timeout-method=thread`` ends a hung
-worker by design, so any hang turned into that. ``--max-worker-restart=0`` makes the crash end the run, and
-``faulthandler_timeout`` (written to fd 2, which reaches the log; pytest-timeout's own dump is lost under xdist)
-shows where the test hung.
-"""
+"""A crashed xdist 3.8 worker under load-scope dist hangs the run without --max-worker-restart=0."""
 
 from __future__ import annotations
 
@@ -34,7 +25,6 @@ def _pytest_runs():
         workflow = yaml.safe_load(path.read_text(encoding = "utf-8")) or {}
         for job_name, job in (workflow.get("jobs") or {}).items():
             for step in job.get("steps") or []:
-                # One shell command per line once the backslash continuations are joined.
                 for command in re.sub(r"\\\n", " ", step.get("run") or "").splitlines():
                     if "pytest" in command and _SCOPED_DIST.search(command):
                         yield f"{path.name}:{job_name}:{step.get('name')}", command
@@ -47,7 +37,11 @@ def test_the_scan_sees_the_known_scoped_dist_steps():
     files = {name.split(":")[0] for name, _ in _RUNS}
     assert {
         "studio-backend-ci.yml",
+        "studio-contract-tests-ci.yml",
+        "studio-cross-tests-ci.yml",
+        "studio-installer-tests-ci.yml",
         "distributed-cpu-ci.yml",
+        "core-repo-tests-ci.yml",
         "consolidated-tests-ci.yml",
         "version-compat-ci.yml",
     } <= files, files

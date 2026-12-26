@@ -1,22 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/* Which lines carry token spans. Off-window lines lose only colour, never text or height. */
-
-/** An inclusive line range. `null` means "no window": every line renders its token spans. */
 export type LineWindow = { first: number; last: number };
 
 export const EMPTY_LINE_WINDOW: LineWindow = { first: -1, last: -1 };
 
-// Below the cap a fence is highlighted end to end and produces main's DOM byte for byte; the
-// mechanism exists for the 140K-character fence in #10769. Lines, not characters: the bounded cost
-// is mounted elements, which track lines.
 export const WINDOW_CAP_LINES = 240;
 
-// Viewports of lookahead each way, matching `REACH_MARGIN`.
+// Keep in step with `REACH_MARGIN`.
 export const OVERSCAN_VIEWPORTS = 1;
 
-// Slack before the window moves; without it one line of scroll re-renders both boundaries.
 export const HYSTERESIS_VIEWPORTS = 0.5;
 
 export type WindowGeometry = {
@@ -32,7 +25,6 @@ export type WindowGeometry = {
 const clamp = (value: number, low: number, high: number): number =>
   value < low ? low : value > high ? high : value;
 
-// Arithmetic, not per-line measurement: reading thousands of line boxes costs more than it saves.
 const visibleRange = (geometry: WindowGeometry): LineWindow => {
   const { lineCount, lineHeight, contentTop, viewportTop, viewportHeight } = geometry;
   const top = (viewportTop - contentTop) / lineHeight;
@@ -43,7 +35,6 @@ const visibleRange = (geometry: WindowGeometry): LineWindow => {
   };
 };
 
-/** `null` (every line) also answers untrustworthy geometry, so a wrong answer costs colour, never text. */
 export const selectLineWindow = (geometry: WindowGeometry): LineWindow | null => {
   const cap = geometry.cap ?? WINDOW_CAP_LINES;
   const { lineCount, lineHeight, viewportHeight } = geometry;
@@ -56,7 +47,7 @@ export const selectLineWindow = (geometry: WindowGeometry): LineWindow | null =>
   const visible = visibleRange(geometry);
   const linesPerViewport = Math.ceil(viewportHeight / lineHeight);
 
-  // Checked against the visible range, not the overscanned one, or every scroll moves the window.
+  // Visible range, or every scroll moves it.
   const slack = Math.ceil(linesPerViewport * HYSTERESIS_VIEWPORTS);
   const previous = geometry.previous;
   if (
@@ -119,15 +110,12 @@ export const pinBoundaryLines = (
   return pins.length === 0 ? null : pins;
 };
 
-// Structurally typed rather than importing Shiki's `ThemedToken`, so a bundler-less test runner
-// can load this module.
 type LineToken = { content: string };
 
-/** A blank line must still be one line tall: an empty text node has no line box. */
 export const isBlankLine = (line: readonly LineToken[]): boolean =>
   line.length === 0 || (line.length === 1 && line[0].content === "");
 
-/** From the TOKENS, not a source slice: Shiki drops the CR of CRLF, so a slice would gain a char. */
+/** A source slice would gain a char: Shiki drops CR. */
 export const plainLineText = (line: readonly LineToken[]): string => {
   let text = "";
   for (const token of line) text += token.content;

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""open_login against a scripted page: an ERR_ABORTED from the app's own logout redirect must not use up
-the retry a stalled /login load needs, and a redirect that already loaded /login is used as is."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -22,8 +19,7 @@ class _TimeoutError(_Error):
     pass
 
 
-# The driver only needs Playwright's error types here. Real Playwright is absent from the CPU jobs, and
-# other tests there leave a stub that answers every name with a function, so supply both types directly.
+# Real Playwright is absent on CPU jobs and other tests' stub returns functions, so supply types.
 sync_api = types.SimpleNamespace(Error = _Error, TimeoutError = _TimeoutError)
 
 DRIVER_PATH = Path(__file__).resolve().parent / "playwright_multi_account.py"
@@ -47,7 +43,7 @@ def _driver(monkeypatch):
 
 
 class ScriptedPage:
-    """Each goto: None loads /login, a URL is where a redirect lands, an exception is raised."""
+    """goto outcomes: None loads /login, a str redirects, an exception raises."""
 
     def __init__(self, base_url: str, outcomes: list):
         self.base_url = base_url
@@ -92,7 +88,6 @@ def test_a_redirect_that_already_loaded_login_is_used(driver):
 
 
 def test_a_timeout_after_an_abort_still_gets_its_retry(driver):
-    # The CI failure: the redirect aborts the first goto without reaching /login, the next load stalls.
     page = ScriptedPage(driver.BASE_URL, ["/chat", sync_api.TimeoutError, None])
     driver.open_login(page)
     assert page.gotos == 3 and page.url.endswith("/login")

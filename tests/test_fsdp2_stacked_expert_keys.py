@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FSDP2 sharded loading of per-expert checkpoints transformers 5 stacks on load (CPU, no process group)."""
-
 import glob
 import json
 import os
@@ -95,10 +93,8 @@ def test_gate_up_rows_are_each_experts_gate_then_up():
 
 
 def test_expert_index_is_read_after_the_renamings():
-    """A checkpoint naming experts otherwise (here `moe.experts.N`), renamed before the stacking converter."""
     tp = _tp()
     from safetensors.torch import load_file, save_file
-
     with tempfile.TemporaryDirectory() as d:
         full = _qwen3_moe(d)
         for path in glob.glob(os.path.join(d, "*.safetensors")):
@@ -129,10 +125,8 @@ def test_missing_expert_keeps_the_refusal():
 
 
 def test_packed_per_expert_checkpoint_refuses_as_unsupported():
-    """Packed 4-bit bytes per expert raise _TensorByTensorUnsupported (the pre-quantized fallback) before any read."""
     tp = _tp()
     from safetensors.torch import load_file, save_file
-
     with tempfile.TemporaryDirectory() as d:
         _qwen3_moe(d)
         for path in glob.glob(os.path.join(d, "*.safetensors")):
@@ -208,7 +202,6 @@ FAMILIES = {
 
 @pytest.mark.parametrize("name", sorted(FAMILIES))
 def test_every_stacked_expert_rows_match_the_full_load(name):
-    """Rows read from each expert stack's checkpoint tensors equal the full load."""
     import transformers
 
     if not hasattr(transformers, name):
@@ -273,7 +266,6 @@ def test_expert_index_keeps_the_converter_regex():
 
 
 def test_multi_lora_sizes_experts_from_the_whole_stack():
-    """inject_multi_lora_experts between sharded loading and shard_model sizes A / B from the whole stack."""
     import importlib
     import types
 

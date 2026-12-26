@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The LoftQ variant must initialize the adapter with LoftQ wherever the weights allow it.
-
-PEFT drops loftq_config unless init_lora_weights is "loftq", so Studio sent the config alone and
-every LoftQ run trained plain LoRA.
-"""
+"""PEFT drops loftq_config unless init_lora_weights is "loftq"."""
 
 from __future__ import annotations
 
@@ -89,7 +85,7 @@ def test_no_worker_call_reads_the_toggle_directly():
 
 
 def test_the_fast_encoder_lora_config_forwards_the_initialization():
-    # Encoder embedding models (MiniLM, BGE, ModernBERT) build their own LoraConfig.
+    # Encoder embedding models build their own LoraConfig.
     for node in ast.walk(ast.parse(_SENTENCE_TRANSFORMER.read_text(encoding = "utf-8"))):
         if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "LoraConfig":
             names = {k.arg for k in node.keywords}
@@ -190,7 +186,7 @@ def test_a_resume_reruns_loftq_only_for_a_loftq_checkpoint(tmp_path):
     plain = _checkpoint(tmp_path / "plain" / "checkpoint-30", True)
 
     assert _uses_loftq({"use_loftq": True, "resume_from_checkpoint": loftq}) is True
-    # Saved before Studio applied LoftQ: the checkpoint trained on the original base weights.
+    # Saved without LoftQ: the checkpoint trained on the original base weights.
     assert _uses_loftq({"use_loftq": True, "resume_from_checkpoint": plain}) is False
     gone = str(tmp_path / "gone")
     assert _uses_loftq({"use_loftq": True, "resume_from_checkpoint": gone}) is False

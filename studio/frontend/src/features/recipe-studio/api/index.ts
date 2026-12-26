@@ -344,7 +344,6 @@ export async function downloadRecipeJobDataset(
   const { path, filename } = await getJson<{ path: string; filename: string }>(
     `/jobs/${encodeURIComponent(jobId)}/download-url?${params.toString()}`,
   );
-  // Drop the trailing slash: the native downloader refuses every 3xx redirect.
   const base = DATA_DESIGNER_API_BASE.replace(/\/+$/, "");
   return { url: apiUrl(`${base}${path}`), filename };
 }
@@ -463,7 +462,6 @@ type UnstructuredFileUploadResponse = {
   error?: string;
 };
 
-/** A desktop drop, redeemed server-side so the bytes never cross the Tauri bridge. */
 export interface NativeUnstructuredUpload {
   nativePathLease: string;
   name: string;

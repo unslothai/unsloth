@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""NVFP4 decode callers must get X.dtype back under mixed autocast (in-place / out= ops do not autocast)."""
+"""In-place / out= ops do not autocast."""
 
 import os
 import types
@@ -46,7 +46,7 @@ def _packed(out_features, in_features, seed, dtype):
         torch.float8_e4m3fn
     )
     packed, scale = packed.cuda(), scale.cuda()
-    # Decoded weights stay under 0.15 (scale / global_scale times E2M1), so fp16 never overflows.
+    # Decoded weights stay under 0.15, so fp16 never overflows.
     gs = torch.tensor([20.0], device = "cuda")
     packed.quant_state = nvfp4.NVFP4QuantState(scale, gs, (out_features, in_features), dtype)
     return packed
@@ -97,7 +97,7 @@ def test_fast_linear_forward_lora_decode_under_mixed_autocast(mods, bsz, dtype, 
     Xd = X.double()
     ref = Xd @ W.t() + proj.scaling["default"] * (Xd @ A.t()) @ B.t()
 
-    # Without an X.dtype LoRA scratch, torch.mv / torch.mm autocast the LoRA product (separate, older limitation).
+    # Without an X.dtype LoRA scratch, torch.mv / torch.mm autocast the LoRA product.
     temp_lora = torch.empty((8,) if bsz == 1 else (bsz, 8), device = "cuda", dtype = dtype)
     before = _fwd_calls(nvfp4)
     with torch.no_grad(), torch.autocast("cuda", dtype = amp):
@@ -114,7 +114,7 @@ def _attention(dtype):
         hidden_size = HIDDEN,
         sliding_window = None,
     )
-    # cos = 1 and sin = 0 make RoPE the identity, so the reference needs no rotation.
+    # cos = 1 and sin = 0 make RoPE the identity.
     rotary = types.SimpleNamespace(
         extend_rope_embedding = lambda x, n: None,
         get_cached = lambda n, i: (

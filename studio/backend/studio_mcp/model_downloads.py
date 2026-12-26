@@ -31,7 +31,6 @@ PROGRESS = "/api/hub/download-progress"
 CANCEL = "/api/hub/download/cancel"
 SCOPED = "@diffusion"
 AUDIO_SCOPED = "@audio"
-# Native text-to-speech plans add the companion codec repos the load reads; the Audio page stages them the same way.
 AUDIO_PLAN = "/api/inference/audio/download-plan"
 MAX_PARTS = 16
 WAIT_INTERVAL_S = 2.0
@@ -40,25 +39,23 @@ ACTIVE = ("running", "cancelling")
 PRECEDENCE = ("failed", "cancelling", "running", "cancelled", "idle", "completed")
 STATES = {"complete": "completed", "error": "failed"}
 WAITING = "Waiting for Unsloth Studio's download"
-# How long a load job waits on a download before it fails and names the download to follow.
 MAX_LOAD_WAIT_S = 3600.0
 READ_TIMEOUT_S = 30.0
 
 Part = tuple[str, Optional[str]]
 
-# (account, kind, model) -> parts of the last download_model, so a load waits on the files it staged.
 _remembered: "OrderedDict[tuple[str, str, str], list[Part]]" = OrderedDict()
 _REMEMBER_MAX = 256
 
 
 def _key(caller: Caller, kind: str, model: str) -> tuple[str, str, str]:
-    # tts and audio load the same native speech repos, so a prefetch under either serves both.
+    # tts and audio load the same native speech repos, so they share prefetches.
     return (caller.account_id, "tts" if kind == "audio" else kind, model.lower())
 
 
 def _remember(caller: Caller, kind: str, model: str, parts: list[Part]) -> None:
     key = _key(caller, kind, model)
-    # Prefetches with other options stage other files; a load waits on all of them, newest last.
+    # Merge: prefetches with other options stage other files, and a load waits on all.
     merged = [part for part in _remembered.get(key, []) if part not in parts] + parts
     _remembered[key] = merged[-MAX_PARTS:]
     _remembered.move_to_end(key)
@@ -106,7 +103,6 @@ def _worst(states: list[str]) -> str:
 
 
 def _looks_local(model: str) -> bool:
-    # A host path, or the ref: handle a checkpoint or export load sends.
     return model_identity.is_local(model)
 
 
@@ -164,7 +160,6 @@ async def _plan_parts(
     token: Optional[str],
     knobs: dict[str, str],
 ) -> list[tuple[str, list[str]]]:
-    # The same plan body the load sends, so the files are the ones the load reads.
     body: dict[str, Any] = {"model_path": model}
     if token:
         body["hf_token"] = token
@@ -210,7 +205,6 @@ async def start(
         caller = dataclasses.replace(caller, hf_token = hf_token)
     if kind == "stt":
         status = await loading.stt_status(caller, model)
-        # As load_model picks it: an audio.cpp catalog model is not in any engine's list until downloaded.
         engine = await loading.catalog_stt_engine(caller, status, model)
         wanted = f"{model}:{variant}" if variant and ":" not in model else model
         if wanted not in strings(as_dict(status.get(engine)).get("downloaded_models")):
@@ -221,7 +215,7 @@ async def start(
 
     model, variant = _split(model, variant)
     if variant is None and _native_audio(kind, model, variant):
-        # A speech repo with GGUF variants downloads one of them, not every file through the audio plan.
+        # A speech repo with GGUF variants downloads one variant, not every file.
         variant = await _default_variant(caller, model, required = False)
     if kind in loading.MEDIA_ROUTES or _native_audio(kind, model, variant):
         scope = SCOPED if kind in loading.MEDIA_ROUTES else AUDIO_SCOPED
@@ -233,19 +227,18 @@ async def start(
         parts: list[Part] = [(repo, scope) for repo, _files in staged]
     else:
         if variant is None:
-            # A GGUF repo is one the listing has variants for, whatever it is called.
+            # A GGUF repo is one the listing has variants for, whatever its name.
             variant = await _default_variant(caller, model, required = "gguf" in model.lower())
         bodies = [{"repo_id": model, "transport_mode": "auto"}]
         if variant:
             bodies[0]["gguf_variant"] = variant
         parts = [(model, variant)]
     if not parts:
-        # The plan lists nothing left to fetch.
         return DownloadRef(model = model, kind = kind, variant = variant, status = "completed")
 
     states, attached, generations = [], False, []
     started: list[tuple[Part, Optional[int]]] = []
-    # Recorded first, so a load that starts meanwhile waits on every planned part.
+    # Recorded before starting, so a concurrent load waits on every planned part.
     key = _key(caller, kind, model)
     before = set(_remembered.get(key, []))
     _remember(caller, kind, model, parts)
@@ -267,8 +260,7 @@ async def start(
             states.append(_state(answer))
             generations.append(generation)
     except BaseException:
-        # Stop the parts this call started, so a failed plan leaves nothing running without an id.
-        # Only this call's own parts: an overlapping prefetch may have added its plan meanwhile.
+        # Forget only this call's parts; an overlapping prefetch may have added its own.
         kept = [p for p in _remembered.get(key, []) if p in before or p not in parts]
         if kept:
             _remembered[key] = kept
@@ -304,16 +296,15 @@ async def status(caller: Caller, download_id: str) -> JobStatus:
     for part, generation in parsed:
         answer = await _read(caller, part)
         current = answer.get("generation") if answer is not None else None
-        # Another run, newer or after a restart; a registry that pruned the run reads 0.
+        # A registry that pruned the run reads generation 0.
         if generation is not None and isinstance(current, int) and current not in (0, generation):
-            # A newer run of the same repo replaced the one this id names: report that, not its state.
             stale = stale or (
                 f"Unsloth Studio started a newer download of {part[0]} after this one; "
                 f'follow it with get_job(kind="download", id="{format_id([part], [current])}").'
             )
             answer = None
         answers.append(answer)
-    # A part that is not this account's reads as idle: there is nothing of yours to follow.
+    # A part that is not this account's reads as idle.
     states = [_state(a) if a is not None else "idle" for a in answers]
     error = stale or next(
         (opt_text(a.get("error")) for a in answers if a and opt_text(a.get("error"))), None
@@ -387,10 +378,9 @@ def keys_for(caller: Caller, kind: str, model: str, variant: Optional[str]) -> l
         return list(remembered or [(model, SCOPED)])
     model, variant = _split(model, variant)
     if _native_audio(kind, model, variant):
-        # The plan's parts, codecs included; without a prefetch, the repo or the Audio page's staged download of it.
         remembered = _remembered.get(_key(caller, kind, model))
         return list(remembered or [(model, None), (model, AUDIO_SCOPED)])
-    # A load without a variant reads the repo's default, not the variant download_model last staged.
+    # A load without a variant reads the repo default, not the last staged variant.
     return [(model, variant)]
 
 
@@ -416,7 +406,6 @@ async def wait_for_managed(
         active = []
         for part in keys:
             try:
-                # A stalled read must not hold the load past its cap; an unreadable part is no wait.
                 answer = await asyncio.wait_for(_read(caller, part), READ_TIMEOUT_S)
             except Exception:
                 answer = None

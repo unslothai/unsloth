@@ -5,7 +5,7 @@ import type { Root, RootContent } from "hast";
 import type { Plugin } from "unified";
 
 const MEDIA_TAGS = new Set(["img", "video", "audio", "source", "track"]);
-// `/{datasets|spaces}/owner/repo/blob/rev/...` is the HTML file viewer; `resolve` serves the bytes.
+// /blob/ is an HTML page; /resolve/ serves bytes.
 const HF_BLOB_PATH_RE = /^(\/(?:datasets\/|spaces\/)?[^/]+\/[^/]+\/)blob\//;
 const HF_HOSTS = new Set(["huggingface.co", "www.huggingface.co", "hf.co"]);
 
@@ -22,7 +22,6 @@ export function resolveReadmeUrl(
   } catch {
     return url;
   }
-  // Other schemes pass through untouched for harden to judge.
   if (!/^https?:$/.test(parsed.protocol)) return url;
   const base = new URL(baseUrl);
   if (
@@ -35,11 +34,7 @@ export function resolveReadmeUrl(
   return parsed.toString();
 }
 
-/**
- * Harden blocks a relative URL unless it starts with `/`, `./` or `../`, so a card's
- * `<img src="assets/plot.png">` showed "[Image blocked]": `urlTransform` resolves it only after
- * harden has run. This resolves against the repo first; harden still decides every URL.
- */
+/** harden blocks bare relative URLs. */
 export const rehypeReadmeUrls: Plugin<[{ baseUrl: string }], Root> =
   function rehypeReadmeUrls({ baseUrl }) {
     return (tree) => {

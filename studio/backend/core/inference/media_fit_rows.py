@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Cards and RAM that ran image/video models the picker says do not fit; torch-free as /api/system polls it."""
+
+from __future__ import annotations
+
+import os
+import sys
+from typing import Iterable
+
+_H3_IMAGE = "minimaxai/minimax-h3-image"
+_QWEN_TURBO = "qwen/qwen-image-2.1-turbo"
+_LTX25 = "lightricks/ltx-2.5-diffusers"
+_H3_VIDEO = "minimaxai/minimax-h3"
+
+# repo id (lower case) -> (card GiB, free system RAM GiB). All with an int8 DiT.
+_NVIDIA = {
+    _H3_IMAGE: ((11.5, 28.0), (15.5, 24.0)),
+    _QWEN_TURBO: ((11.5, 10.0),),
+    _LTX25: ((22.0, 50.0),),
+}
+# By chip, since other Radeon generations were not run.
+_RADEON = {
+    "gfx1200": {_H3_IMAGE: ((15.5, 27.0),), _QWEN_TURBO: ((15.5, 27.0),)},
+    "gfx1201": {_H3_IMAGE: ((31.0, 29.0),), _LTX25: ((31.0, 110.0),)},
+}
+# Radeon chips on shared memory: GiB the driver gives the GPU.
+_RADEON_SHARED = {"gfx1151": {_H3_VIDEO: 72.0, _H3_IMAGE: 72.0, _LTX25: 72.0}}
+# Off Linux, the most shared GiB: above it Auto loads bf16, which was not run.
+_INT8_POOL_MAX = {_LTX25: 78.5}
+_INTEGRATED = frozenset("gfx90c gfx1035 gfx1036 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153".split())
+
+
+def _radeon_rows() -> dict:
+    """Empty on a PC with different cards: a load may land on one that was not run."""
+    from utils.hardware import hardware
+    from utils.hardware.amd import amd_kfd_gpu_gfx_targets
+
+    if not hardware.IS_ROCM:
+        return {}
+    chips = set(amd_kfd_gpu_gfx_targets() or ()) - _INTEGRATED
+    return _RADEON.get(chips.pop(), {}) if len(chips) == 1 else {}
+
+
+def shared_memory_fit_tiers(
+    names: Iterable[str] = (), pool_gib: float = 0.0
+) -> dict[str, list[dict]]:
+    from utils.hardware import hardware
+    from utils.hardware.amd import amd_kfd_gpu_gfx_targets
+    from utils.paths.path_utils import _is_wsl
+
+    from .video_minimax_h3 import (
+        H3_DIFFUSERS_FIT_TIERS_ENV,
+        h3_host_total_bytes,
+        h3_shared_memory_host_floor_gb,
+    )
+
+    flag = os.environ.get(H3_DIFFUSERS_FIT_TIERS_ENV, "1").strip().lower()
+    if not hardware.IS_ROCM or flag in ("0", "false", "no", "off") or _is_wsl():
+        return {}
+    chips = set(amd_kfd_gpu_gfx_targets() or map(hardware._rocm_supported_gfx_from_gpu_name, names))
+    rows = _RADEON_SHARED.get(chips.pop(), {}) if len(chips) == 1 else {}
+    if rows and h3_host_total_bytes() / 1e9 + 0.5 < h3_shared_memory_host_floor_gb():
+        return {}
+    return {
+        repo: [
+            {
+                "gpu_gb": pool,
+                "system_ram_gb": 0.0,
+                "requires_quantised_streaming": False,
+                "shared_memory": True,
+            }
+        ]
+        for repo, pool in rows.items()
+        if sys.platform.startswith("linux") or pool_gib <= _INT8_POOL_MAX.get(repo, pool_gib)
+    }
+
+
+def measured_fit_tiers(nvidia: bool = False) -> dict[str, list[dict]]:
+    """Linux only, not WSL2: Windows counts a mapped file as used memory."""
+    if not sys.platform.startswith("linux"):
+        return {}
+    from utils.paths.path_utils import _is_wsl
+
+    from .video_minimax_h3 import H3_DIFFUSERS_FIT_TIERS_ENV
+
+    flag = os.environ.get(H3_DIFFUSERS_FIT_TIERS_ENV, "1").strip().lower()
+    if flag in ("0", "false", "no", "off") or _is_wsl():
+        return {}
+    return {
+        repo: [
+            {
+                "gpu_gb": card,
+                "system_ram_gb": ram,
+                "requires_quantised_streaming": nvidia and repo == _LTX25,
+                # Radeon's int8 scheme list is always empty.
+                "requires_dense_quant": nvidia,
+            }
+            for card, ram in rows
+        ]
+        for repo, rows in (_NVIDIA if nvidia else _radeon_rows()).items()
+    }

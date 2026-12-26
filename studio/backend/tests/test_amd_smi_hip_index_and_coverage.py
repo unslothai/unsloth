@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""amd-smi's gpu ids differ from HIP's, so the VRAM branch maps to HIP ids or declines entirely."""
-
 from __future__ import annotations
 
 import subprocess
@@ -21,9 +19,6 @@ def _hip_sees(
     count,
     totals = None,
 ):
-    """Declare HIP's own inventory: how many devices it opens, and the total memory
-    it reports per physical id. Empty totals mean torch could not describe the
-    devices, which the probe fails open on."""
     monkeypatch.setattr(LlamaCppBackend, "_rocm_hip_device_count", staticmethod(lambda: count))
     monkeypatch.setattr(
         LlamaCppBackend,
@@ -34,7 +29,6 @@ def _hip_sees(
 
 @pytest.fixture
 def rocm(monkeypatch):
-    """HIP reachability and device count are declared rather than inherited, since CI has no GPU."""
     monkeypatch.setattr(LlamaCppBackend, "_torch_is_rocm", staticmethod(lambda torch: True))
     monkeypatch.setattr(LlamaCppBackend, "_rocm_hip_is_reachable", staticmethod(lambda: True))
     monkeypatch.setattr(
@@ -47,7 +41,6 @@ def rocm(monkeypatch):
 
 
 def _payload(*gpus: tuple[int, int, int]):
-    """amd-smi ``metric`` output for (amd-smi gpu id, used MiB, total MiB) triples."""
     return [
         {
             "gpu": idx,
@@ -61,13 +54,10 @@ def _payload(*gpus: tuple[int, int, int]):
 
 
 def _enumeration(hip_by_gpu: dict):
-    """``amd-smi list -e`` output: the amd-smi gpu id -> HIP id mapping."""
     return [{"gpu": gpu, "hip_id": hip} for gpu, hip in hip_by_gpu.items()]
 
 
 def _fake_amd_smi(metric, enumeration = None):
-    """Stub amd-smi: ``metric`` returns the VRAM rows, ``list`` the id mapping."""
-
     def _run(*args, **kwargs):
         if args and args[0] == "list":
             return enumeration
@@ -77,12 +67,7 @@ def _fake_amd_smi(metric, enumeration = None):
 
 
 class TestTheAmdSmiIdIsTranslatedToHip:
-    """Defect A: rows keyed by amd-smi's gpu id were compared against HIP visibility tokens."""
-
     def test_a_reordered_host_reports_each_cards_memory_under_its_hip_id(self, rocm, monkeypatch):
-        """amd-smi gpu 1 is HIP 0 here. Keyed by amd-smi's number, the 96 GiB card's
-        memory lands on HIP id 1 and the planner pins the 16 GiB card for a model
-        only the big one fits."""
         monkeypatch.setattr(
             amd,
             "_run_amd_smi",
@@ -98,7 +83,6 @@ class TestTheAmdSmiIdIsTranslatedToHip:
         ]
 
     def test_the_mask_is_matched_in_hip_space(self, rocm, monkeypatch):
-        """HIP_VISIBLE_DEVICES=0 names the 96 GiB card, which amd-smi calls gpu 1."""
         monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
         monkeypatch.setattr(
             amd,
@@ -111,7 +95,7 @@ class TestTheAmdSmiIdIsTranslatedToHip:
         assert LlamaCppBackend._get_gpu_memory_amd_smi() == [(0, 96256, 98304)]
 
     def test_a_multi_gpu_host_declines_when_the_mapping_is_unavailable(self, rocm, monkeypatch):
-        """Before ROCm 6.4.0 amd-smi lacks list -e, so identity is unproven; defer to torch."""
+        """Before ROCm 6.4.0 amd-smi lacks list -e, so identity is unproven."""
         monkeypatch.setattr(
             amd,
             "_run_amd_smi",
@@ -120,7 +104,7 @@ class TestTheAmdSmiIdIsTranslatedToHip:
         assert LlamaCppBackend._get_gpu_memory_amd_smi() == []
 
     def test_a_partial_mapping_declines(self, rocm, monkeypatch):
-        """``hip_id`` is "N/A" when the library cannot read the device's KFD node."""
+        """hip_id N/A means the library cannot read the device's KFD node."""
         monkeypatch.setattr(
             amd,
             "_run_amd_smi",
@@ -132,15 +116,12 @@ class TestTheAmdSmiIdIsTranslatedToHip:
         assert LlamaCppBackend._get_gpu_memory_amd_smi() == []
 
     def test_a_single_gpu_host_needs_no_mapping(self, rocm, monkeypatch):
-        """One card on both sides forces the mapping, so any amd-smi version keeps the saving."""
         monkeypatch.setattr(amd, "_run_amd_smi", _fake_amd_smi(_payload((0, 4096, 24576)), None))
         assert LlamaCppBackend._get_gpu_memory_amd_smi() == [(0, 20480, 24576)]
 
 
 class TestAnUnreadableMaskDeclines:
-    """Defect A, second half: ``_resolve_visible_physical_ids`` returns None both for
-    "no mask" and for a mask it cannot parse. ROCr accepts UUID tokens, so reading
-    the second as the first offers a deliberately hidden card for ranking."""
+    """ROCr accepts UUIDs, so an unparsable mask must decline, not read as none."""
 
     def test_a_uuid_rocr_mask_is_not_read_as_no_mask(self, rocm, monkeypatch):
         monkeypatch.setenv("ROCR_VISIBLE_DEVICES", "GPU-a1b2c3d4e5f60718")
@@ -161,7 +142,7 @@ class TestAnUnreadableMaskDeclines:
 
 
 class TestAPartialAnswerDefersToTorch:
-    """A row amd-smi cannot size is dropped, so a partial list must defer to torch."""
+    """amd-smi drops unsized rows, so a partial list must defer to torch."""
 
     @pytest.fixture
     def apu_plus_dgpu(self, rocm, monkeypatch):
@@ -179,7 +160,6 @@ class TestAPartialAnswerDefersToTorch:
         assert LlamaCppBackend._get_gpu_memory_amd_smi() == []
 
     def test_the_probe_still_sees_both_devices(self, apu_plus_dgpu, monkeypatch):
-        """End to end: torch answers and both GPUs survive, so tensor-parallel sees both."""
         monkeypatch.setattr(
             LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda binary: False)
         )
@@ -205,7 +185,6 @@ class TestAPartialAnswerDefersToTorch:
         assert LlamaCppBackend._get_gpu_memory() == [(0, 16384, 32768), (1, 7168, 8192)]
 
     def test_a_visible_device_amd_smi_never_enumerated_declines(self, rocm, monkeypatch):
-        """Unenumerated visible devices are unmeasured, not absent, so the probe declines."""
         monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0,1")
         _hip_sees(monkeypatch, 2)
         monkeypatch.setattr(amd, "_run_amd_smi", _fake_amd_smi(_payload((0, 1024, 16384)), None))

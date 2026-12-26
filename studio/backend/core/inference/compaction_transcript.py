@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A plain-text transcript of a compacted chat, linked from the <carried_forward> block.
-
-Written to the chat's sandbox folder (where the python and terminal tools read) on every compacted
-request, so it always holds the whole branch the client sent: the turns the reset dropped included.
-"""
+"""Plain-text transcript of a compacted chat, for the python and terminal tools to read."""
 
 from __future__ import annotations
 
@@ -15,6 +11,9 @@ import os
 import re
 import tempfile
 from typing import Optional
+
+from core.inference.mcp_images import without_image_notes
+from core.inference.message_content import is_injected
 
 _OPEN = "<carried_forward>"
 
@@ -31,8 +30,12 @@ def path_for(thread_id: str) -> Optional[str]:
         return None
 
 
-def write(thread_id: Optional[str], messages: list[dict]) -> Optional[str]:
-    """Plain text; window-cut thought labelled, closed by the model's marker. Path, or None."""
+def write(
+    thread_id: Optional[str],
+    messages: list[dict],
+    *,
+    locate_cut: bool = False,
+) -> Optional[str]:
     if not thread_id:
         return None
     path = path_for(thread_id)
@@ -43,18 +46,22 @@ def write(thread_id: Optional[str], messages: list[dict]) -> Optional[str]:
     cut = cut_thought.recent(thread_id)
     try:
         lines = [f"# Chat transcript ({thread_id})", ""]
-        shown = False
+        # Keeps the line range stable when a later fit rewrites a different subset.
+        if cut is not None:
+            emitted = cut.emitted.replace("\r\n", "\n").replace("\r", "\n")
+            original = emitted.strip()
+            lines += ["## assistant (thinking, stopped by the context window)", ""]
+            first = sum(line.count("\n") + 1 for line in lines) + 1
+            lines += [emitted + cut.close_marker, ""]
         for message in messages:
             role = str(message.get("role") or "")
-            if role in ("system", "developer"):
+            # Recall quotes turns this file already holds.
+            if role in ("system", "developer") or is_injected(message, ("conv_recall_",)):
                 continue
-            text = _text(message.get("content"))
+            text = _text(without_image_notes(message).get("content"))
             reasoning = message.get("reasoning_content")
             reasoning = reasoning.strip() if isinstance(reasoning, str) else ""
-            if cut is not None and reasoning == cut.thought:
-                shown = True
-                lines += _cut_section(role, cut)
-            elif reasoning:
+            if reasoning and (cut is None or reasoning not in (cut.thought, original)):
                 lines += [f"## {role} (thinking)", "", reasoning, ""]
             if role == "tool":
                 name = message.get("name") or message.get("tool_call_id") or ""
@@ -73,16 +80,20 @@ def write(thread_id: Optional[str], messages: list[dict]) -> Optional[str]:
                     arguments or "",
                     "",
                 ]
-        if cut is not None and not shown:
-            lines += _cut_section("assistant", cut)
         _replace_file(path, "\n".join(lines))
+        if locate_cut and cut is not None:
+            last = first + emitted.count("\n")
+            location = f"{path} (lines {first}-{last}"
+            if len(emitted) > 2048:
+                location += f", last 1024 characters at section offset {len(emitted) - 1024}"
+            return location + ")"
         return path
     except Exception:  # noqa: BLE001 -- the search still works without it
         return None
 
 
 def _replace_file(path: str, text: str) -> None:
-    """Tool code can write the chat folder: rename a fresh file over the name so a planted link is replaced, not followed."""
+    """Tool code can write here: replacing the file keeps a planted link from being followed."""
     folder, name = os.path.split(path)
     fd, temp = tempfile.mkstemp(dir = folder, prefix = f".{name}.", suffix = ".tmp")
     try:
@@ -102,9 +113,7 @@ def mention(path: str) -> str:
 
 
 def link_in_block(messages: list[dict], path: str) -> list[dict]:
-    """Adds the transcript's path to the block's opening paragraph (not a quoted bullet, so it is
-    never carried into the next epoch as one of the user's instructions). Idempotent; the same list
-    when nothing changes."""
+    """The transcript path goes outside the quoted bullets, so it is never carried on as a user instruction."""
     sentence = mention(path)
     for index, message in enumerate(messages):
         content = message.get("content")
@@ -124,15 +133,6 @@ def link_in_block(messages: list[dict], path: str) -> list[dict]:
         out[index] = {**message, "content": content[:end] + " " + sentence + content[end:]}
         return out
     return messages
-
-
-def _cut_section(role: str, cut) -> list[str]:
-    return [
-        f"## {role} (thinking, stopped by the context window)",
-        "",
-        cut.thought + (cut.close_marker or ""),
-        "",
-    ]
 
 
 def _text(content) -> str:
