@@ -17,6 +17,7 @@ from functools import lru_cache
 from core._torchao_stub import is_stubbed, torch_is_rocm
 
 from .diffusion_nvfp4_flag import nvfp4_blocked, nvfp4_disabled_message
+from .diffusion_load_stop import raise_if_load_stopped
 from .family_profile import profile_table as _profile_table
 from .diffusion_compiling import is_compiling as _thread_compiling
 
@@ -487,6 +488,7 @@ def _quantize_text_encoders(
             caster(encoder, target)
             cast.append(attr)
         except Exception as exc:  # noqa: BLE001 - leave this encoder dense
+            raise_if_load_stopped()
             failed.append(attr)
             _warn(logger, f"{mode}:{attr}", exc)
     if not cast:

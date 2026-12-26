@@ -6,6 +6,8 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Any, Iterable, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 # Unknown rotation kinds are refused so a future scheme is never misread as this one.
 CONVROT_KIND = "convrot_hadamard_v1"
 ROTATION_KEY = "activation_rotation"
@@ -227,6 +229,7 @@ def rotate_linears_(
     modules = dict(transformer.named_modules())
     rotated: list[str] = []
     for fqn in fqns:
+        raise_if_load_stopped()
         module = modules.get(fqn)
         if not isinstance(module, nn.Linear):
             raise ValueError(f"cannot rotate {fqn!r}: not an nn.Linear on this model")

@@ -15,6 +15,7 @@ from .diffusion_comfy_block import BLOCK_SIZES, MXFP8, NVFP4, tiled_scale_numel
 from .diffusion_fp8_dequant import chunk_rows, dequant_rows, fused_dequant_enabled, prewarm_triton
 from .diffusion_grouped_int8 import GROUPED_BITS, grouped_conf, grouped_layer_problem
 from .diffusion_init_buffers import is_fp32_init_table
+from .diffusion_load_stop import raise_if_load_stopped
 from .diffusion_single_file_converters import host_ram_budget_scope
 from .diffusion_small_host import FP8_STORAGE_HOST_RESERVE_MIB
 
@@ -1670,6 +1671,7 @@ def load_comfy_quant_transformer(
 
     dequantized = 0
     for layer in scan.layers.values():
+        raise_if_load_stopped()
         codes = state.pop(layer.name + ".weight")
         packed_parts = None
         if layer.packed_bits:
@@ -1928,6 +1930,7 @@ def load_comfy_quant_transformer(
     grouped_keep: dict = {}  # fqn -> (packed, steps, channel scale, codebook, bits, group, rotation, bias)
     built = {TQ_INT8: 0, TQ_FP8: 0, TQ_NVFP4: 0, TQ_MXFP8: 0}
     for name, value in list(converted.items()):
+        raise_if_load_stopped()
         if isinstance(value, _BlockWeight):
             fmt = value.fmt
             fqn = name[: -len(".weight")] if name.endswith(".weight") else name
