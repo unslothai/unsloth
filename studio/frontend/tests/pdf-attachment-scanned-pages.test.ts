@@ -202,6 +202,31 @@ test("pictures beside a ruled table are not decoded to read the table", async ()
   assert.equal(pictures, 0);
 });
 
+test("each page checked for a scan lets go of its pictures before the next is read", async (t) => {
+  const page = (n: number) => ({
+    content: `q 50 0 0 50 75 75 cm /Im1 Do Q BT /F1 8 Tf 10 5 Td (${n}) Tj ET`,
+    resources: "<< /XObject << /Im1 9 0 R >> /Font << /F1 10 0 R >> >>",
+  });
+  const bytes = pdf([page(1), page(2), page(3)], [IMAGE, FONT]);
+  const { getDocumentProxy } = await import("unpdf");
+  const doc = await getDocumentProxy(bytes.slice());
+  const proto = Object.getPrototypeOf(await doc.getPage(1));
+  await doc.destroy();
+  const { getOperatorList, cleanup } = proto;
+  const calls: string[] = [];
+  t.mock.method(proto, "getOperatorList", function (this: { pageNumber: number }, ...args: unknown[]) {
+    calls.push(`list ${this.pageNumber}`);
+    return getOperatorList.apply(this, args);
+  });
+  t.mock.method(proto, "cleanup", function (this: { pageNumber: number }, ...args: unknown[]) {
+    calls.push(`free ${this.pageNumber}`);
+    return cleanup.apply(this, args);
+  });
+  const text = await extractPdfAttachmentText(new File([bytes], "photos.pdf", { type: "application/pdf" }));
+  assert.equal(text, "## Page 1\n\n1\n\n## Page 2\n\n2\n\n## Page 3\n\n3");
+  assert.deepEqual(calls, ["list 1", "free 1", "list 2", "free 2", "list 3", "free 3"]);
+});
+
 test("a scan drawn under nested transforms is still read by the server", async () => {
   const requests = serve({ filename: "nested.pdf", text: "Invoice total", truncated: false });
   const nested = {

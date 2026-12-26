@@ -573,6 +573,8 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
                 paintsPageImage(OPS, fnArray, argsArray, page.view, text[index]!.trim() ? 0.5 : 0),
               () => false,
             );
+          // Else the page holds its decoded images until the document closes.
+          page.cleanup();
           if (hasScannedPage) break;
         }
       } finally {
@@ -585,7 +587,6 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
         const listRules = async () => {
           const [{ OPS }, proxy] = await Promise.all([getResolvedPDFJS(), pdf.getPage(index + 1)]);
           const { fnArray, argsArray } = await proxy.getOperatorList();
-          // Else the page holds its decoded images until the document closes.
           proxy.cleanup();
           return pdfRules(OPS, fnArray, argsArray);
         };
