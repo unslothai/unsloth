@@ -8638,6 +8638,7 @@ def _ensure_security_floors() -> None:
 
 
 def _retry_security_floors() -> None:
+    """For an update that skips the dependency pass."""
     global USE_UV
     if _uv_is_offline() or not _security_floor_specs():
         return
