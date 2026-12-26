@@ -229,6 +229,7 @@ def _expression_pattern(*, mixed = False):
     opening = r"(?:[({\[|]|\\(?:\{|lbrack|lbrace|l?[vV]ert))" if mixed else r"[({]"
     closing = r"|(?<!(?<!\w)\[[A-Za-z])\]|(?<=\S)\||\\(?:rbrack|rbrace|r?[vV]ert)" if mixed else ""
     radicals = "√∛∜" if mixed else ""
+    index = r"\s*(?:_\s*(?:\w+|\{[^{}]+\})|\[[^\[\]]+\])" if mixed else r"_(?:\w+|\{\w+\})|\[\w+\]"
     # A sign after a line break, an option label "(C)" or "\text{is }" belongs to the number.
     return _re.compile(
         r"(?:(?:\d|(?<!(?<!\w)\([A-Za-z])\)|(?<![A-Za-z:]{2}\s)(?<!(?<!\w)\([A-Z]\))\}"
@@ -236,7 +237,7 @@ def _expression_pattern(*, mixed = False):
         r"(?:[^\S\n]*[-+*xX]|\*\*(?=[({+-]|\Z)|[^\S\n]+\*\*[^\S\n])"
         rf"|[/^×·⋅÷{radicals}]"
         r"|\\(?:times|cdot|div)\}?|\\[cdt]?frac|\}\s*\{|\{,\}"
-        r"|(?<![A-Za-z])(?:log|ln|lg|sqrt)(?:_(?:\w+|\{\w+\})|\[\w+\])?)"
+        rf"|(?<![A-Za-z])(?:log|ln|lg|sqrt)(?:{index})?)"
         rf"{_TEX_SPACE}(?:(?:\\left)?{opening}{_TEX_SPACE})*[+-]?$"
     )
 
