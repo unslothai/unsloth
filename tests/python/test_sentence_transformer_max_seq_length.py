@@ -117,7 +117,6 @@ def test_router_uses_the_smallest_encoder_position_limit(tmp_path):
 
 
 def test_compile_disable_keeps_fast_encoder_and_skips_compile(tmp_path, monkeypatch):
-    """UNSLOTH_COMPILE_DISABLE=1 keeps the fast encoder path (SDPA, unpadding) and skips only its torch.compile."""
     path = _save_encoder_sentence_model(tmp_path, "bert")
     monkeypatch.setenv("UNSLOTH_COMPILE_DISABLE", "1")
     model = _load(path)
@@ -133,8 +132,7 @@ def test_compile_disable_keeps_fast_encoder_and_skips_compile(tmp_path, monkeypa
 
 @pytest.mark.skipif(not has_real_accelerator(), reason = "bitsandbytes 8-bit loading needs a GPU")
 def test_compile_disable_keeps_8bit_encoders_on_the_loader_that_forwards_it(tmp_path, monkeypatch):
-    """The fast encoder path builds no 8-bit config; with UNSLOTH_COMPILE_DISABLE=1 an 8-bit request stays on the
-    fallback loader (as before that switch kept the fast path) and loads quantized."""
+    """With UNSLOTH_COMPILE_DISABLE=1, 8-bit stays on the fallback loader; the fast path drops it."""
     bnb = pytest.importorskip("bitsandbytes")
     path = _save_encoder_sentence_model(tmp_path, "bert")
     monkeypatch.setenv("UNSLOTH_COMPILE_DISABLE", "1")

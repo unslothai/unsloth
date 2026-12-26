@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Safetensors timings: each stamp syncs the accelerator so it times compute, not kernel dispatch."""
-
 import pytest
 import torch
 
@@ -52,7 +50,6 @@ def test_prefill_boundary_stamps_once_so_decode_steps_do_not_move_it():
 
 
 def test_both_stamps_wait_for_the_accelerator(monkeypatch):
-    """Stamps must sync the accelerator, or a still-queued forward pass times dispatch, not prefill."""
     synced = []
     monkeypatch.setattr(torch.cuda, "synchronize", lambda device = None: synced.append(device))
 
@@ -66,8 +63,6 @@ def test_both_stamps_wait_for_the_accelerator(monkeypatch):
 
 
 def test_a_faulting_device_wait_still_produces_timings(monkeypatch):
-    """An async CUDA fault raised in the stamp must not strand the streamer or kill the worker thread."""
-
     def _boom(device = None):
         raise RuntimeError("CUDA error: device-side assert triggered")
 
@@ -236,7 +231,7 @@ def test_processor_stamps_the_boundary_and_keeps_the_penalty_processor():
 
 
 def test_boundary_lands_after_the_prompt_forward_pass_in_a_real_generate():
-    """The split assumes transformers calls the processor once per step, first on the unextended prompt."""
+    """Assumes transformers calls the processor once per step, first on the unextended prompt."""
     from transformers import GPT2Config, GPT2LMHeadModel
 
     torch.manual_seed(0)

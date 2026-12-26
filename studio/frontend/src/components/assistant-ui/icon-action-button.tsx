@@ -10,7 +10,6 @@ import {
 } from "@/components/ui/tooltip";
 import type { ComponentProps, ReactNode } from "react";
 
-/** Icon-only transcript toolbar button; the label is the accessible name and the tooltip. */
 export function IconActionButton({
   label,
   children,

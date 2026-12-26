@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL >= 1.18 (trl#8103) passes output_router_logits per forward instead of writing the config; the pp
-Trainer step skips compute_loss, so it must honour aux_loss_enabled. gloo pp2 vs one process, tiny Qwen3-MoE."""
-
 import multiprocessing
 import os
 
@@ -24,11 +21,9 @@ from test_pp_moe_aux_gloo import REPO, _load, batch, build  # noqa: E402
 
 ppn = _load("pp_native")
 pp_env = _load("pp_env")
-assert os.path.realpath(pp_env.__file__).startswith(os.path.realpath(REPO))  # this checkout's tree
+assert os.path.realpath(pp_env.__file__).startswith(os.path.realpath(REPO))
 
-CONFIG_COEF = (
-    1.0  # large enough that dropping the term moves the router gradients far past the tolerance
-)
+CONFIG_COEF = 1.0
 
 
 def _gpu_compute_loss(self, *a, **k):
@@ -43,7 +38,6 @@ _zoo_cpu_compute_loss._unsloth_cpu = True  # unsloth_zoo.cpu.trainer._patch_sft_
 
 
 def _trainer(stage, aux_loss_enabled, coef, zoo_cpu):
-    """aux_loss_enabled None = a plain transformers Trainer."""
     body = {"compute_loss": _zoo_cpu_compute_loss if zoo_cpu else _gpu_compute_loss}
     body["_prepare_inputs"] = lambda self, x: x
     trainer = type("SFTTrainer", (), body)()
@@ -66,9 +60,7 @@ def _trainer(stage, aux_loss_enabled, coef, zoo_cpu):
 
 def _one_process(config_flag, kwarg, coef, ids, labels, attention_mask):
     model = build(aux = config_flag, coef = CONFIG_COEF)
-    model.router_aux_loss_coef = (
-        coef  # what Unsloth's SFTTrainer init hands the CausalLM (models/rl.py)
-    )
+    model.router_aux_loss_coef = coef
     n_items = int((labels[:, 1:] != -100).sum())
     extra = {} if kwarg is None else {"output_router_logits": kwarg}
     out = model(
@@ -134,7 +126,7 @@ def _worker(rank, world, port, tmp, kwargs):
         WORLD_SIZE = str(world),
         LOCAL_RANK = str(rank),
         LOCAL_WORLD_SIZE = str(world),
-        UNSLOTH_ALLOW_CPU = "1",  # a step without router loss asks unsloth.utils whether its rows may be packed
+        UNSLOTH_ALLOW_CPU = "1",  # A step without router loss asks unsloth.utils whether rows may be packed.
     )
     import datetime
 
@@ -176,12 +168,9 @@ def _spawn(world = 2, **kwargs):
         ]
 
 
-# (config.output_router_logits after the trainer init, trainer.aux_loss_enabled, trainer coef, zoo CPU compute_loss)
 CELLS = {
-    # TRL >= 1.18: the config keeps the checkpoint's False; only aux_loss_enabled turns the loss on.
     "trl118_on": dict(config_flag = False, aux_loss_enabled = True, coef = 0.5, zoo_cpu = False),
     "trl118_on_zoo_cpu": dict(config_flag = False, aux_loss_enabled = True, coef = 0.5, zoo_cpu = True),
-    # TRL 1.15 - 1.17 wrote the config too: both on, added once.
     "trl117_on": dict(config_flag = True, aux_loss_enabled = True, coef = 0.5, zoo_cpu = False),
     "trl_off": dict(config_flag = False, aux_loss_enabled = False, coef = 0.0, zoo_cpu = False),
     "plain_trainer_config_on": dict(
@@ -218,8 +207,6 @@ def test_pp2_trainer_step_keeps_the_trl_router_aux_loss(cell):
     "cell", ["trl118_on", "trl117_on", "plain_trainer_config_on", "trl118_on_zoo_cpu"]
 )
 def test_pp2_trainer_step_forms_split_aux_over_the_whole_batch(cell):
-    # A batch split into 2 micro-batches (GPipe) takes the aux loss over the whole batch, as the one-process
-    # forward does, not one per micro-batch. Failing before: refused (the pipeline summed per micro-batch).
     results = _spawn(n_mb = 2, **CELLS[cell])
     ref_loss, ref_aux = results[0]["ref"]
     assert ref_aux > 0, (cell, ref_aux)

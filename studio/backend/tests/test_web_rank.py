@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Runs the real RAG store on a temporary rag.db with a fake embedding, so no model is downloaded."""
+"""Real RAG store on a temporary rag.db; fake embeddings avoid a model download."""
 
 import numpy as np
 import pytest
@@ -11,7 +11,6 @@ from core.rag import web_rank
 
 @pytest.fixture
 def rag_home(tmp_path, monkeypatch):
-    """Point rag.db at a throwaway file and rebuild its schema there."""
     from storage import rag_db
 
     db_file = tmp_path / "rag.db"
@@ -22,8 +21,6 @@ def rag_home(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse = True)
 def fake_embeddings(monkeypatch):
-    """Token counter = word count; embedding = 3-d bag over 'lora'/'license' (+ tiny bias),
-    so relevance is deterministic and independent of any downloaded model."""
     from core.rag import embeddings as rag_embeddings
 
     monkeypatch.setattr(
@@ -54,9 +51,7 @@ def fake_embeddings(monkeypatch):
 
 
 def _scope_rows(db_file):
-    """Count leftover ephemeral documents/chunks in the store."""
     import sqlite3
-
     conn = sqlite3.connect(str(db_file))
     try:
         docs = conn.execute(

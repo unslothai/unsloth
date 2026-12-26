@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 resume of an expert LoRA adapter Zoo saved in vanilla PEFT's layout restores it exactly."""
-
 import multiprocessing
 import os
 
@@ -163,7 +161,7 @@ def _expert_deltas(
     rank_major,
     num_experts = 4,
 ):
-    """{lora_B name: [E, out, in]} per-expert B_e @ A_e; lora_B column is e*r+j grouped, j*E+e rank_major."""
+    """{lora_B name: [E, out, in]} B_e @ A_e; lora_B column is e*r+j grouped, j*E+e rank_major."""
     out = {}
     for name, b in params.items():
         if ".lora_B." not in name:

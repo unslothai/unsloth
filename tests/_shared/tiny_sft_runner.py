@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tiny LoRA SFT run in its own process, for the GPU resume-parity and memory-flat tests.
-
-    python tiny_sft_runner.py --out DIR [--resume CKPT] [--save-steps N] [--max-steps M]
-                              [--memory-probe WARMUP] [--leak-bytes B]
-
-Writes DIR/result.json (per-step loss / grad_norm / learning_rate, memory trace) and
-DIR/adapter.pt (trainable weights after train()).
-"""
-
 import argparse
 import gc
 import json

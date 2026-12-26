@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A tied vision-class model whose lm_head (or embedding) was trained apart: the merged checkpoint spells the vocabulary
-tables differently from the live modules, and must still get both."""
-
 import json
 
 import pytest

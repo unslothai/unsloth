@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Transform output size must be bounded by the Resolution controls, not clamped from the upload."""
-
 from __future__ import annotations
 
 import types
@@ -31,7 +29,7 @@ def test_bound_is_the_box_not_just_the_longest_side():
 
 
 def test_small_source_is_never_enlarged():
-    # Growing a source is the Upscale workflow's job; Transform must not do it.
+    # Growing a source is the Upscale workflow's job, not Transform's.
     src = _img(384, 256)
     assert _fit_within(src, 2048, 2048) is src
     on_box = _img(512, 512)
@@ -43,7 +41,6 @@ def test_one_axis_over_still_downscales_both():
 
 
 def test_degenerate_box_does_not_produce_a_zero_dimension():
-    # A 0-px side would raise deep inside the VAE.
     out = _fit_within(_img(1000, 10), 1, 1)
     assert out.size[0] >= 1 and out.size[1] >= 1
 

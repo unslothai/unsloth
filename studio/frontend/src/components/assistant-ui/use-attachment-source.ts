@@ -50,7 +50,7 @@ export const useAttachmentSource = (): AttachmentSource => {
     source.kind === "text" || source.kind === "document" ? undefined : source.file,
   );
 
-  // audio and video pass through unjoined: a clip is up to MAX_VIDEO_SIZE of base64 and every tile mounts this hook
+  // Audio/video stay unjoined: clips are large base64 and every tile mounts this hook.
   return {
     kind: source.kind,
     name: source.name,

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.1 / FLUX.2 / FLUX.3 int8 ConvRot blocks with a baked LoRA: one shared rotation + act quant per block while the
-LoRA is on, and every kernel of a load without a LoRA while its strength is 0. CPU: native int8 Linears on the RDNA
-kernels' reference math, or swapped Linears with the CUDA kernel bodies stubbed."""
-
 from __future__ import annotations
 
 import types
@@ -55,7 +51,6 @@ def _lora(
     names = ("style",),
     dtype = None,
 ):
-    """``names`` adapters on ``targets``, their strengths pinned as tensors as a Studio load leaves them."""
     from core.inference.diffusion_lora_files import _native_layers_as_linears
     from peft import LoraConfig, inject_adapter_in_model
 
@@ -83,7 +78,7 @@ def _switch(module, off):
 
 
 def _swap(module):
-    """Every Linear that is not an adapter counts as a swapped rotated int8 Linear."""
+    """Every non-adapter Linear counts as a swapped rotated int8 Linear."""
     for name, sub in module.named_modules():
         if isinstance(sub, torch.nn.Linear) and "lora_" not in name:
             fwd = types.MethodType(gemm._linear_forward, sub)
@@ -104,7 +99,7 @@ def _swapped(m):
 
 @pytest.fixture()
 def calls(monkeypatch):
-    """Kernel launches: the bodies are stubbed, the checks in front of them are the real ones."""
+    """Kernel bodies are stubbed; the checks in front of them are real."""
     n = {"shared": 0, "merged": 0, "producer": 0, "gelu": 0}
     real = gemm.shared_rotq_linears
 
@@ -189,7 +184,6 @@ def _same(a, b):
 @pytest.mark.parametrize("kind", ["mode", "single"])
 @pytest.mark.parametrize("names", [("style",), ("style", "detail")])
 def test_flux3_native_int8_with_a_lora_quantizes_the_block_input_once(monkeypatch, kind, names):
-    """The real shared path on Radeon's Linears: same bits as the layers one by one."""
     from core.inference import diffusion_native_quant as nq
     from core.inference import diffusion_native_w8a8_rdna as rdna
 
@@ -238,7 +232,6 @@ def test_flux3_native_int8_with_a_lora_quantizes_the_block_input_once(monkeypatc
 @pytest.mark.parametrize("kind", ["mode", "single"])
 @pytest.mark.parametrize("targets", [ALL_F3, QKV, ("linear_in", "linear_out")])
 def test_flux3_swapped_int8_with_a_lora(calls, kind, targets, compiled):
-    """On, off and on again through one compiled block: no stale path, and one Q / K / V GEMM throughout."""
     block, run = _f3_block(kind)
     _swap(_lora(block, targets))
     want = {}
