@@ -49,7 +49,6 @@ export function blurPixels(
 	}
 }
 
-/** Every pixel see-through: the engine lost the picture, or there is nothing to blur. */
 export function isEmptyPicture(pixels: Uint8ClampedArray): boolean {
 	for (let i = 3; i < pixels.length; i += 4) if (pixels[i] !== 0) return false;
 	return true;

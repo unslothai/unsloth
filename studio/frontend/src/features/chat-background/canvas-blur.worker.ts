@@ -18,7 +18,6 @@ async function run({ image, width, height, to, sigma }: BlurJob): Promise<Blob |
 	ctx.imageSmoothingQuality = "high";
 	ctx.drawImage(image, ...to);
 	const picture = ctx.getImageData(0, 0, width, height);
-	// The page then keeps the wallpaper with its live blur instead of showing nothing.
 	if (isEmptyPicture(picture.data)) return null;
 	blurPixels(picture.data, width, height, sigma);
 	ctx.putImageData(picture, 0, 0);

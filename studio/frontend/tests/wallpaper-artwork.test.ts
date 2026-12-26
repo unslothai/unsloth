@@ -132,7 +132,6 @@ test("a picture that reaches the worker empty never replaces the wallpaper", () 
   assert.equal(isEmptyPicture(new Uint8ClampedArray([9, 9, 9, 0, 0, 0, 0, 1])), false);
   assert.match(BLUR_WORKER, /if \(isEmptyPicture\(picture\.data\)\) return null;[\s\S]*blurPixels\(/);
   assert.match(ARTWORK, /if \(cancel\.signal\.aborted \|\| !blob\) return;/, "the live filter stays");
-  // WebKitGTK 2.50 empties a transferred ImageBitmap when it paints on the GPU; a copy arrives whole.
   assert.match(ARTWORK, /worker\.postMessage\(job\);\s*\} catch \{\s*cancel\(\);\s*\}\s*job\.image\.close\(\);/);
   assert.doesNotMatch(ARTWORK, /postMessage\([^)]*\[/);
 });
