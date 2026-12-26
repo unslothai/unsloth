@@ -10,8 +10,7 @@ INSTALL_SH="$SCRIPT_DIR/../../install.sh"
 # Inline: an extracted function missing a helper would send every ROCm case to cpu.
 _FN_FILE=$(mktemp)
 trap 'rm -f "$_FN_FILE"' EXIT
-# Starts at the gate's first statement, since comments get reworded. An explicit end marker: a second `if` at the same
-# indent would truncate at `fi`.
+# Start at the gate's first statement (comments get reworded); end at its marker, since `fi` would cut it short.
 _GATE_START='^        _amd_gfx_gate_probe=[$][(]_probe_amd_gfx_arch physical'
 awk "/$_GATE_START/"',/^        # end of the miscomputing-arch gate/' \
     "$INSTALL_SH" > "$_FN_FILE"

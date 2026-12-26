@@ -985,7 +985,7 @@ def test_the_docstrings_describe_none_as_the_stronger_safetensors_request():
     for name in ("save_pretrained_merged", "push_to_hub_merged"):
         language = getattr(save_module, f"unsloth_{name}").__doc__
         assert "`None` is stronger than the default" in language, name
-        # Vision models and others: no fallback to a pickle on hosts with few CPUs, so nothing to be stronger than.
+        # Generic variants have no few-CPU pickle downgrade for `None` to beat.
         generic = getattr(save_module, f"unsloth_generic_{name}").__doc__
         assert "`None` means the same" in generic, name
     assert "elif safe_serialization and (n_cpus <= 2) and not _keeps_mtp_head:" in source
