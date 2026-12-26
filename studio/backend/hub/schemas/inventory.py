@@ -3,7 +3,7 @@
 
 """Pydantic Hub inventory schemas, kept independent of upstream models/models.py by design."""
 
-from pydantic import BaseModel, Field, PrivateAttr, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 from typing import List, Literal, Optional
 
 from core.inference.audio_workflows import inventory_audio_workflows
@@ -448,7 +448,13 @@ class CachedModelRepo(CachedRepoBase):
     quant_method: Optional[str] = None
     pipeline_tag: Optional[str] = None
     library_name: Optional[str] = None
-    tags: Optional[List[str]] = None
+    tags: List[str] = Field(default_factory = list)
+
+    @field_validator("tags", mode = "before")
+    @classmethod
+    def _null_tags_to_empty(cls, value):
+        return [] if value is None else value
+
     # Diffusion repo with no model_index.json is a single-file checkpoint; pickers must not offer it as a pipeline load unless curated.
     single_file: bool = False
     # sd.cpp companion mirror is never picked but keeps a row, as tens of GB must be seen and deleted.
