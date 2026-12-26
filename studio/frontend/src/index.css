@@ -5265,6 +5265,22 @@ html [data-sonner-toast][data-styled='true'] [data-content] {
 	white-space: pre-wrap;
 }
 
+/* Phones (Sonner's 600px mobile layout): two lines of a description until the
+   toast is tapped (sonner.tsx). Only one toast shows there, so it may grow
+   past the height Sonner measured when it opened. */
+@media (max-width: 600px) {
+	[data-sonner-toast][data-styled='true']:not([data-full-text]) [data-description] {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+		overflow: hidden;
+	}
+	[data-sonner-toast][data-styled='true'][data-front='true'] {
+		height: auto !important;
+	}
+}
+
 [data-sonner-toast][data-styled='true']:has([data-button]) {
 	display: grid !important;
 	grid-template-columns: minmax(0, 1fr);
