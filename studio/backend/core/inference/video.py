@@ -740,8 +740,12 @@ def refuse_video_cpu_host_ram(
         return
     from .video_minimax_h3 import is_h3_native
 
-    if is_h3_native(fam, model_kind) and video_sd_cpp.h3_target(target).backend != "cpu":
-        return  # h3_gguf_host_fit prices the card
+    if is_h3_native(fam, model_kind):
+        device, _engine = h3_gguf_engine(
+            checkpoint_repo or "", checkpoint_filename, target = video_sd_cpp.h3_target(target)
+        )
+        if device != "cpu":
+            return  # h3_gguf_host_fit or the load prices the card
     try:
         base = (
             checkpoint_repo

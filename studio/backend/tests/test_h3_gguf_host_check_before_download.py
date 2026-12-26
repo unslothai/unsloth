@@ -219,6 +219,15 @@ def test_a_card_without_pytorch_is_priced_as_a_card(no_torch, device, cards):
     assert _plan()["incompatible_reason"] == said
 
 
+def test_a_radeon_without_pytorch_is_not_refused_as_a_processor(no_torch, monkeypatch):
+    no_torch("vulkan", ram = 3.0)
+    takes = []
+    monkeypatch.setattr(v, "h3_gguf_takes_vulkan_card", lambda *a, **_k: takes.append(a) or True)
+    assert _refused_for_the_processor() is None and takes == [(REPO, Q3)]
+    monkeypatch.setattr(v, "h3_gguf_takes_vulkan_card", lambda *_a, **_k: False)
+    assert "runs on the CPU" in _refused_for_the_processor()
+
+
 def test_without_pytorch_a_card_that_holds_the_model_or_cannot_be_read_goes_on(no_torch):
     for cards in ((48,), (16, 16), (None,), ()):
         no_torch("cuda", *cards)
