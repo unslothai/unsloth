@@ -141,8 +141,6 @@ def test_bitsandbytes_guard_is_not_gated_on_use_exact_model_name():
 
 
 def test_bitsandbytes_guard_drops_a_bnb_quantization_config(capsys):
-    """A BitsAndBytesConfig in kwargs re-sets the flags downstream, so clearing load_in_4bit and
-    load_in_8bit alone still builds the bnb quantizer; GPTQ, AWQ or fp8 configs stay untouched."""
     src, guards = _bnb_guards()
     for guard in guards:
         assert any(

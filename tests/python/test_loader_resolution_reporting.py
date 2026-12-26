@@ -27,7 +27,6 @@ bf16_repo_loads_16bit = _mapper_function("bf16_repo_loads_16bit")
 
 
 def _run(body, scope):
-    """Run statements of a from_pretrained with loader.py's own name-resolution helpers in scope."""
     helpers = ("_config_get", "_config_wants_bitsandbytes", "_precision_flags_conflict")
     helpers += ("_settle_repo", "_resolve_adapter_base")
     tree = ast.parse(LOADER.read_text(encoding = "utf-8"))

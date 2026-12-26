@@ -128,19 +128,18 @@ def test_both_loaders_drop_load_in_fp8_before_the_online_fp8_check():
 @pytest.mark.parametrize(
     "prequantized, left, requested, flags, expected",
     [
-        (True, False, True, (False, False, False), True),  # the caller named an FP8 repo
-        (False, False, True, (False, False, False), True),  # the mapper moved the name to one
+        (True, False, True, (False, False, False), True),
+        (False, False, True, (False, False, False), True),
         (False, False, "block", (False, False, False), "block"),
-        (False, True, True, (False, False, False), True),  # still to be quantized on the fly
-        (False, False, True, (False, False, True), False),  # a -bf16 adapter base loads in 16bit
-        (False, False, True, (True, False, False), False),  # 4bit left on, as by default
+        (False, True, True, (False, False, False), True),
+        (False, False, True, (False, False, True), False),
+        (False, False, True, (True, False, False), False),
         (False, False, False, (True, False, False), False),
     ],
 )
 def test_fastmodel_delegation_repeats_the_fp8_request(
     prequantized, left, requested, flags, expected
 ):
-    """FastModel maps the caller's name again: without the request it lands on the 16-bit copy."""
     source = (REPO_ROOT / "unsloth" / "models" / "loader.py").read_text(encoding = "utf-8")
     tree = ast.parse(source)
     flm = next(

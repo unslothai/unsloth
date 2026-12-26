@@ -1976,7 +1976,7 @@ def _config_wants_bitsandbytes(quantization_config):
 
 
 def _drop_bitsandbytes_request(model_name, load_in_4bit, load_in_8bit, kwargs):
-    """Say that 4bit / 8bit is off and drop a config asking for it, which would still build the bnb quantizer. A GPTQ / AWQ / fp8 / torchao config passes through untouched. The caller clears its own flags."""
+    """Drop a bnb quantization_config, which would still build the bnb quantizer; others pass through."""
     wants_bnb = _config_wants_bitsandbytes(kwargs.get("quantization_config", None))
     if load_in_4bit or load_in_8bit or wants_bnb or model_name.lower().endswith("-bnb-4bit"):
         print(
@@ -1990,22 +1990,17 @@ def _drop_bitsandbytes_request(model_name, load_in_4bit, load_in_8bit, kwargs):
 def _settle_repo(
     model_name, load_in_4bit, load_in_8bit, load_in_16bit, load_in_fp8, kwargs, on_model_resolved
 ):
-    """What every mapped name goes through, requested or adapter base: strip an unusable pre-quant suffix, report the repo, apply the -bf16 rule. Returns the name and the precision flags."""
     # AMD Instinct GPUs need blocksize = 128 on bitsandbytes < 0.49.2, and our pre-quants use blocksize = 64.
     if not ALLOW_PREQUANTIZED_MODELS and model_name.lower().endswith(
         ("-unsloth-bnb-4bit", "-bnb-4bit")
     ):
         model_name = _strip_unsloth_bnb_4bit_suffix(model_name)
-        # Stripping is a remap (revision dropped); the base may only be cached under its old lowercased id.
         model_name = _prefer_legacy_lowercase_cache(
             model_name, kwargs.get("local_files_only", False), kwargs.get("cache_dir", None)
         )
-    # Report the loader decision before fetching this repo, including adapter bases.
     if on_model_resolved is not None:
         on_model_resolved(model_name)
-    # '-bf16' hub repos load bf16; a local dir keeps the requested quant unless 16bit is set.
     if bf16_repo_loads_16bit(model_name, load_in_16bit):
-        # Warn, or the dropped flags resurface as an OOM. A user quantization_config stays in kwargs and still quantizes.
         if (
             not load_in_16bit
             and (load_in_4bit or load_in_8bit or load_in_fp8 != False)
@@ -2047,7 +2042,6 @@ def _probe_checkpoint_configs(
     load_in_fp8,
     user_config = None,
 ):
-    """Read a resolved name's model config and adapter config. Returns both (None for the one it lacks), the config the model types came from, the model types and the adapter's FP8 source; raises naming both failures if it has neither."""
     local_files_only = kwargs.get("local_files_only", False)
     cache_dir = kwargs.get("cache_dir", None)
     model_config, peft_config = user_config, None
@@ -2112,7 +2106,6 @@ def _probe_checkpoint_configs(
                 f"to obtain the latest transformers build, then restart this session."
             )
         if _is_mistral_format_checkpoint(model_name, token, base_revision, local_files_only):
-            # Known architectures load via a translated view; others keep the error.
             _view = prepare_mistral_format_checkpoint(
                 model_name, token, base_revision, local_files_only, cache_dir = cache_dir
             )
@@ -2149,7 +2142,6 @@ def _probe_checkpoint_configs(
         )
     else:
         adapter_fp8_source = None
-        # The snapshot the config probe pinned, which the weight load reuses.
         _refuse_network_share_raw_adapter_base(
             modelscope_repo_id or model_name,
             local_dir = modelscope_dir,
@@ -2208,7 +2200,6 @@ def _resolve_adapter_base(
     fp8_source,
     on_model_resolved,
 ):
-    """Map an adapter's base to the repo to load. Returns its name, the precision flags, the mode of an offline FP8 conversion or None, the base's revision, and the (repo id, folder) of a ModelScope download or None."""
     local_files_only = kwargs.get("local_files_only", False)
     cache_dir = kwargs.get("cache_dir", None)
     quantization_config = kwargs.get("quantization_config", None)
@@ -2242,7 +2233,6 @@ def _resolve_adapter_base(
         token = token,
         trust_remote_code = trust_remote_code,
     )
-    # As for a requested name: no online FP8 (and its H100 gate) on top of FP8 weights. Conflicting flags are left to the caller's precision check.
     if (
         load_in_fp8 != False
         and fp8_mode is None
@@ -2265,7 +2255,6 @@ def _resolve_adapter_base(
         kwargs,
         on_model_resolved,
     )
-    # The adapter names its base by repo id, so fetch that from ModelScope too; a precision conflict raises in the caller before any weights are needed.
     snapshot = None
     conflict = (
         quantization_config is None or _config_wants_bitsandbytes(quantization_config)
@@ -2977,7 +2966,7 @@ class FastLanguageModel(FastLlamaModel):
                 max_lora_rank = max_lora_rank,
                 disable_log_stats = disable_log_stats,
                 qat_scheme = qat_scheme,
-                # FastModel remaps old_model_name again: without the request it lands on the 16-bit copy. FastModel refuses FP8 next to another precision, which here includes the 4bit default.
+                # FastModel remaps the name again, so the FP8 request is repeated unless another precision (the 4bit default included) is set.
                 load_in_fp8 = fp8_prequantized_request
                 or (
                     load_in_fp8
@@ -3813,7 +3802,6 @@ class FastModel(FastBaseModel):
                 )
             )
         except ValueError as error:
-            # transformers may not register the legacy type "diffusion_gemma"; the diffusion loader aliases it.
             if not getattr(error, "_legacy_diffusion", False):
                 raise
             return _dispatch_diffusion()

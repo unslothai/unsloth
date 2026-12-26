@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""FastLanguageModel and FastModel resolve a model and an adapter's base by the same rules. No weights are loaded."""
 
 import json
 from types import SimpleNamespace
@@ -24,11 +23,11 @@ class _Stop(Exception):
 @pytest.fixture
 def offline(monkeypatch):
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
-    monkeypatch.setattr(loader, "hf_login", lambda token: token)  # never a login saved on this host
+    monkeypatch.setattr(loader, "hf_login", lambda token: token)
     monkeypatch.setattr(loader, "ALLOW_BITSANDBYTES", True)
     monkeypatch.setattr(loader, "ALLOW_PREQUANTIZED_MODELS", True)
     monkeypatch.setattr(loader, "get_transformers_model_type", lambda *a, **k: ["llama"])
-    for module in (loader, loader_utils):  # nor a repo cached on it
+    for module in (loader, loader_utils):
         monkeypatch.setattr(module, "_prefer_legacy_lowercase_cache", lambda name, *a, **k: name)
     monkeypatch.setattr(loader_utils, "_complete_in_cache", lambda *a, **k: False)
 
@@ -68,7 +67,6 @@ def test_an_adapter_trained_on_an_fp8_repo_reloads_on_it(offline, tmp_path, cls)
 
 @both_loaders
 def test_fp8_on_a_4bit_base_takes_its_fp8_or_16bit_copy(offline, monkeypatch, tmp_path, cls):
-    # An adapter trained in 4bit records the 4-bit repo, which holds no FP8 or 16-bit weights.
     monkeypatch.setattr(loader, "_fp8_load_as_is", lambda *a: True)
     no_fp8_copy = "unsloth/DeepSeek-R1-0528-Qwen3-8B"
     adapter = _adapter(tmp_path, f"{no_fp8_copy}-unsloth-bnb-4bit", "without")
@@ -149,7 +147,6 @@ def test_an_fp8_adapter_base_is_not_quantized_to_fp8_again(offline, monkeypatch)
     assert loader_utils._is_fp8_checkpoint_name(name) and left is False
     exact = dict(use_exact_model_name = True, prequantized = True)
     assert _resolve(monkeypatch, "org/base-FP8", **exact) == ("org/base-FP8", False)
-    # No FP8 weights anywhere: the request stays for vLLM to serve.
     assert _resolve(monkeypatch, "unsloth/DeepSeek-R1-0528-Qwen3-8B")[1] is True
     # A base converted here is tagged with its FP8 mode by the caller, although its folder is named as an FP8 repo.
     copy = ("/cache/base-fp8-block", "block")
@@ -157,7 +154,6 @@ def test_an_fp8_adapter_base_is_not_quantized_to_fp8_again(offline, monkeypatch)
         copy[0],
         True,
     )
-    # The caller's precision check still has to see a conflicting request.
     assert _resolve(monkeypatch, "unsloth/Llama-3.2-1B-Instruct", load_in_4bit = True)[1] is True
 
 
@@ -181,7 +177,6 @@ def test_fast_language_model_hands_the_fp8_request_to_fast_model(
     name = FP8_BASE.removesuffix("-FP8")
     with pytest.raises(_Stop) as caught:
         loader.FastLanguageModel.from_pretrained(name, load_in_4bit = load_in_4bit, load_in_fp8 = True)
-    # load_in_4bit is on by default, and FastModel refuses it next to FP8: that load stays 4-bit.
     assert caught.value.args == (name, load_in_4bit, not load_in_4bit)
 
 

@@ -15,7 +15,6 @@ TREE = ast.parse(SRC)
 
 
 def _bf16_notice_guard():
-    """The one `if` whose body is only the '-bf16' notice `print`."""
     guards = []
     for node in ast.walk(TREE):
         if not isinstance(node, ast.If) or len(node.body) != 1:
@@ -34,7 +33,6 @@ def _bf16_notice_guard():
 
 
 def test_every_resolved_name_goes_through_the_one_bf16_rule():
-    """The requested name in both loaders, and an adapter's base."""
     callers = [
         f.name
         for f in ast.walk(TREE)
@@ -60,7 +58,6 @@ def test_the_notice_is_gated_on_no_user_quantization_config():
 
 
 def test_the_flags_are_still_cleared(capsys):
-    """The notice is a message; it must not change what the branch does."""
     mapper = ast.parse((ROOT / "unsloth" / "models" / "mapper.py").read_text(encoding = "utf-8"))
     functions = [
         n
@@ -86,8 +83,6 @@ def test_the_flags_are_still_cleared(capsys):
 
 
 def test_the_notice_never_calls_the_load_requested():
-    """`load_in_4bit` defaults to True, so a bare `from_pretrained("org/model-bf16")`
-    reaches this branch with the flag set without the caller requesting anything."""
     guard = _bf16_notice_guard()
     text = ast.get_source_segment(SRC, guard.body[0]) or ""
     assert "request" not in text.lower(), (
@@ -97,8 +92,6 @@ def test_the_notice_never_calls_the_load_requested():
 
 
 def test_an_explicit_16bit_request_is_not_told_its_quant_was_dropped():
-    """`load_in_16bit` defaults to False and nothing sets it True before this
-    branch, so True here is the caller's own word: they asked for this load."""
     guard = _bf16_notice_guard()
     test_src = ast.get_source_segment(SRC, guard.test) or ""
     assert "load_in_16bit" in test_src, (

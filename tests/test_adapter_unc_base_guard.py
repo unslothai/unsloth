@@ -89,7 +89,6 @@ def test_both_loaders_check_before_the_base_is_used():
     assert len(calls) == 1 and len(uses) == 1 and calls[0] < uses[0]
     probe = source.index("def _probe_checkpoint_configs(")
     assert probe < calls[0] < source.index("\ndef ", probe)
-    # Both loaders reach the adapter's base only through that probe.
     for cls in ("class FastLanguageModel(", "class FastModel("):
         body = source[source.index(cls) :]
         probed = body.index("_probe_checkpoint_configs(")
