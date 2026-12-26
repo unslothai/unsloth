@@ -564,6 +564,18 @@ def _bnb8_missing_fallback(arguments, extra, missing, int8_why):
     return decision
 
 
+def _note_16bit_experts(loaded, load_in_8bit):
+    """8-bit bases convert Linear layers only: say so when a MoE model keeps its fused experts in 16 bit."""
+    model = loaded[0] if isinstance(loaded, tuple) and loaded else loaded
+    if not isinstance(model, torch.nn.Module):
+        return
+    from .packed_expert_loader import experts_in_16bit_note
+
+    note = experts_in_16bit_note(model, f"load_in_8bit = {load_in_8bit!r}")
+    if note is not None:
+        print(note)
+
+
 def onthefly_lowbit_load(fn):
     try:
         signature = inspect.signature(fn)
@@ -599,12 +611,19 @@ def onthefly_lowbit_load(fn):
             if decision in ("int8", "fp8"):
                 args, kwargs = bound.args, bound.kwargs
         if not (keep_bnb or decision == "bnb"):
-            return _load(args, kwargs, bound, arguments, keep_bnb)
+            out = _load(args, kwargs, bound, arguments, keep_bnb)
+            if decision == "int8":
+                _note_16bit_experts(out, l8)
+            return out
+        nested = _BNB8_KEPT.get()
         token = _BNB8_KEPT.set(True)
         try:
-            return _load(args, kwargs, bound, arguments, keep_bnb)
+            out = _load(args, kwargs, bound, arguments, keep_bnb)
         finally:
             _BNB8_KEPT.reset(token)
+        if not nested and not arguments.get("full_finetuning", False):
+            _note_16bit_experts(out, l8)
+        return out
 
     def _load(
         args,

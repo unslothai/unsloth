@@ -471,6 +471,9 @@ export function RecipeStudioPage({
     setRecentCompletedExecution(latestCompleted);
     const hideTimer = window.setTimeout(() => {
       setRecentCompletedExecution(null);
+      if (previousActiveViewRef.current === "editor") {
+        setSelectedExecutionId(latestCompleted.id);
+      }
       setActiveView((currentView) =>
         currentView === "editor" ? "executions" : currentView,
       );
@@ -478,7 +481,7 @@ export function RecipeStudioPage({
     return () => {
       window.clearTimeout(hideTimer);
     };
-  }, [activeExecution, executions]);
+  }, [activeExecution, executions, setSelectedExecutionId]);
 
   const openProcessorsFromSheet = useCallback(() => {
     if (
@@ -773,7 +776,10 @@ export function RecipeStudioPage({
                 currentColumnIcon={currentColumnIcon}
                 minimized={runtimeIslandMinimized}
                 onMinimizedChange={setRuntimeIslandMinimized}
-                onViewExecutions={() => setActiveView("executions")}
+                onViewExecutions={() => {
+                  setSelectedExecutionId(islandExecution.id);
+                  setActiveView("executions");
+                }}
               />
             </Panel>
           )}
