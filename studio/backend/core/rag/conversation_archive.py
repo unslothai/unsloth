@@ -1924,21 +1924,24 @@ _REQUEST_ONLY_TEXT = re.compile(
 
 
 # One request reads every turn of a chat several times, the next one again.
-_seat_texts: dict = {}
-_SEAT_TEXTS_CHARS = 8 << 20
+_seat_texts: dict[tuple, str] = {}
+_seat_chars = 0
+_SEAT_CHARS_MAX = 8 << 20
 
 
 def _seat_text(message: dict) -> str:
+    global _seat_chars
     text = _probe_text(message)
     user = str(message.get("role") or "") == "user"
     key = user, len(text), hash(text)
     seat = _seat_texts.get(key)
     if seat is None:
         seat = _normalise_cased(_REQUEST_ONLY_TEXT.sub("", text) if user else text)
-        _seat_texts[key] = seat
-        _seat_texts[None] = kept = _seat_texts.get(None, 0) + len(seat) + 200
-        if kept > _SEAT_TEXTS_CHARS:
+        _seat_chars += len(seat) + 200
+        if _seat_chars > _SEAT_CHARS_MAX:
             _seat_texts.clear()
+            _seat_chars = len(seat) + 200
+        _seat_texts[key] = seat
     return seat
 
 
