@@ -146,6 +146,7 @@ from core.inference.audio_errors import (
 from core.inference.audio_cpp_outputs import NO_STEMS
 from core.inference import chat_swap_kv, context_refusal, hub_replay
 from core.inference.gen_stepper import ThreadStepper
+from core.inference.checkpoint import earlier_thoughts_fit
 from core.inference.context_window import (
     _counted_overflow,
     estimate_message_tokens as _estimate_message_tokens,
@@ -4979,8 +4980,6 @@ async def _fill_preserve_thinking(
         return
     thoughts = any(message.get("reasoning_content") for message in messages)
     if added and window and thoughts and _rolling_context_policy(payload) is None:
-        from core.inference.checkpoint import earlier_thoughts_fit
-
         count = lambda: backend.count_chat_tokens(
             messages,
             system_prompt,
@@ -5877,8 +5876,6 @@ async def _anthropic_messages_that_fit(
         or not _anthropic_history_has_thinking(payload)
     ):
         return messages
-    from core.inference.checkpoint import earlier_thoughts_fit
-
     # Agents ask for a max_tokens far above what they write, often the whole window.
     room = window - min(payload.max_tokens or window, window // 2)
     prompt, tools = messages, client_tools
@@ -36811,22 +36808,18 @@ async def _proxy_to_external_provider(
     }
     _thought_window = _earlier_thoughts and min(
         filter(None, (payload.context_window, await client.served_context_window(model))),
-        default = None,
+        default = 0,
     )
 
-    def _with_earlier_thoughts_that_fit(
-        messages,
-        tools = _external_fit_tools,
-        refused = False,
-    ):
+    def _with_earlier_thoughts_that_fit(messages, tools = _external_fit_tools):
         """Thoughts go for the rest of the request once the prompt passes half the window (less when
         compacting) or is refused; no message leaves earlier for them."""
         nonlocal _request_branch
         if not _earlier_thoughts:
             return messages
-        if not client.earlier_thoughts_left and not refused:
+        if not client.earlier_thoughts_left:
             size = _external_token_counter(payload, tools, _usage_anchor)(messages)
-            line = (_thought_window or 0) // 2
+            line = _thought_window // 2
             if payload.compaction_threshold:
                 from core.inference.context_window import prompt_budget
                 line = min(line, prompt_budget(*_external_fit_limits(payload, size)))
@@ -36846,7 +36839,8 @@ async def _proxy_to_external_provider(
             async def drop_thoughts():
                 if client.earlier_thoughts_left:
                     return None
-                bare = _with_earlier_thoughts_that_fit(messages, refused = True)
+                client.earlier_thoughts_left = True
+                bare = _with_earlier_thoughts_that_fit(messages)
                 return lambda: _stream_chat(messages = bare, **options)
 
             return stream_with_overflow_retry(
