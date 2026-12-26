@@ -69,6 +69,7 @@ def _ignored_layers(config, model, scheme):
         size = preset_name_to_scheme(scheme, ["Linear"]).weights.group_size
     except Exception:
         size = None
+    ignore += _shards().own_linears(model)
     odd = [
         name
         for name, module in model.named_modules()
@@ -95,6 +96,56 @@ GPT_OSS_WITH_SAMPLES = (
     "Unsloth: this format cannot be written for GPT-OSS under Transformers 5: the file would not load. Use "
     'save_method = "merged_16bit", or `save_pretrained_gguf`, which writes GPT-OSS\'s own 4-bit format.'
 )
+
+
+# Models Transformers lacks, or has only with images: (file in unsloth/models, function that registers the class).
+_OWN_MODELS = {
+    "deepseek_v41": ("deepseek_v41", "register_deepseek_v41"),
+    "deepseek_v41_text": ("deepseek_v41", "register_deepseek_v41"),
+    "glm5_next_text": ("gguf_packed_archs", "glm5_next_causal_lm"),
+    "longcat_flash_lsa": ("longcat_lsa", "register_longcat_lsa"),
+    "muse_glimmer_text": ("muse_glimmer", "muse_glimmer_causal_lm"),
+}
+
+
+def _register_own_model(folder):
+    """Registers a text model class that Unsloth brings; True if so. An empty package holds it: `import unsloth` patches."""
+    import importlib
+    import types
+
+    try:
+        with open(os.path.join(folder, "config.json"), encoding = "utf-8") as file:
+            model_type = json.load(file).get("model_type")
+    except (OSError, ValueError):
+        return False
+    if model_type not in _OWN_MODELS:
+        return False
+    path = os.path.dirname(os.path.abspath(__file__))
+    for name, place in (("_unsloth_files", path), ("_unsloth_files.models", f"{path}/models")):
+        package = sys.modules.setdefault(name, types.ModuleType(name))
+        package.__path__ = [place]
+    module, register = _OWN_MODELS[model_type]
+    getattr(importlib.import_module(f"_unsloth_files.models.{module}"), register)()
+    return True
+
+
+def refuse_unloadable_experts(model, with_samples = True):
+    """`oneshot` writes one matrix per expert; where Transformers 5 only loads stacks, the experts would then be random."""
+    import transformers
+
+    if int(transformers.__version__.split(".")[0]) < 5 or not hasattr(model, "named_modules"):
+        return
+    model_type = getattr(getattr(model, "config", None), "model_type", None)
+    if gpt_oss_needs_its_stacks(model_type, transformers.__version__):
+        raise RuntimeError(GPT_OSS_WITH_SAMPLES)
+    if _shards().experts_that_stay(model):
+        other = (
+            '"nvfp4a16" or "fp8", which leave the experts in 16 bits, or ' if with_samples else ""
+        )
+        raise RuntimeError(
+            f"Unsloth: this format cannot be written for {model_type} under Transformers 5: the experts in the file would "
+            f'not load. Use save_method = {other}"merged_16bit".'
+        )
 
 
 def _guard_fsspec_references():
@@ -683,6 +734,8 @@ def _export(args):
         auto_model, auto_proc = _VLMModel, AutoProcessor
     else:
         auto_model, auto_proc = AutoModelForCausalLM, AutoTokenizer
+    if _register_own_model(args.model):
+        auto_model, auto_proc = AutoModelForCausalLM, AutoTokenizer
 
     if _export_from_files(args, auto_model):
         try:
@@ -713,6 +766,19 @@ def _export(args):
     )
 
 
+def _empty_model(args, auto_model):
+    import torch
+    import transformers
+    try:
+        config = transformers.AutoConfig.from_pretrained(
+            args.model, trust_remote_code = args.trust_remote_code
+        )
+        with torch.device("meta"):
+            return auto_model.from_config(config, trust_remote_code = args.trust_remote_code)
+    except Exception:
+        return None
+
+
 def _export_loaded(args, auto_model, auto_proc):
     """Export with llm-compressor's `oneshot`, which holds the whole model. Returns the tokenizer or processor."""
     import transformers
@@ -726,6 +792,10 @@ def _export_loaded(args, auto_model, auto_proc):
         model_type = None
     if gpt_oss_needs_its_stacks(model_type, transformers.__version__):
         raise RuntimeError(GPT_OSS_WITH_SAMPLES)
+    empty = _empty_model(args, auto_model)
+    if empty is not None:
+        _shards().transforms(empty)
+        refuse_unloadable_experts(empty, args.needs_calibration)
     full = _no_room(args.model, args.scheme) if args.or_cpu else None
     if full:
         print(
@@ -834,6 +904,9 @@ def _export_loaded(args, auto_model, auto_proc):
     os.makedirs(args.out, exist_ok = True)
     save_kwargs = {"variant": args.variant} if args.variant else {}
     model.save_pretrained(args.out, save_compressed = True, **save_kwargs)
+    if empty is not None:
+        _shards().names_of_the_source(empty, args.model, args.out)
+        _shards().complete_ignore(empty, args.model, args.out)
     if _has_mtp(getattr(model, "config", None)):
         print(
             "Unsloth: WARNING - this model has MTP / speculative-decoding tensors that are not "

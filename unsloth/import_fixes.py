@@ -4846,6 +4846,9 @@ def _pass_unquantized_through_compressed_tensors_dequantize():
                 mixed.append(key)
             elif f"{stem}weight_scale" not in input_dict:
                 plain[key] = input_dict[key]
+            elif _is_int8(input_dict[key]):
+                # transformers up to 5.27 joins experts in FP8 or in packed 4 bits and drops INT8 ones, then stops.
+                plain[key] = _int8_experts(self, input_dict, stem, kwargs)
         if mixed:
             raise ValueError(
                 "Unsloth: this compressed-tensors checkpoint stores some tensors of one converter pattern "
@@ -4858,13 +4861,50 @@ def _pass_unquantized_through_compressed_tensors_dequantize():
         if dtype is not None:
             # A bf16 checkpoint tensor must land in the parameter's dtype.
             plain = {key: _cast_floating(value, dtype) for key, value in plain.items()}
-        rest = {key: value for key, value in input_dict.items() if key not in plain}
+        rest = {
+            key: value
+            for key, value in input_dict.items()
+            if key not in plain and not _belongs_to_int8(key, plain, input_dict)
+        }
         out = dict(convert(self, rest, *args, **kwargs) or {}) if rest else {}
         out.update(plain)
         return out
 
     convert_keeping_unquantized._unsloth_passes_unquantized = True
     op_cls.convert = convert_keeping_unquantized
+
+
+def _is_int8(value):
+    import torch
+    first = value[0] if isinstance(value, (list, tuple)) and value else value
+    return isinstance(first, torch.Tensor) and first.dtype == torch.int8
+
+
+def _belongs_to_int8(key, plain, input_dict):
+    stem, _, kind = str(key).rpartition(".")
+    weight = f"{stem}.weight"
+    return kind.startswith("weight_") and weight in plain and _is_int8(input_dict.get(weight))
+
+
+def _int8_experts(op, input_dict, stem, kwargs):
+    """The experts of one projection, stored in INT8 with a scale each, in the dtype of the stack they are joined into."""
+    from compressed_tensors.compressors import BaseCompressor
+    from transformers.integrations.compressed_tensors import get_experts_scheme
+
+    config = op.hf_quantizer.compressor.quantization_config
+    scheme = getattr(op, "scheme", None) or get_experts_scheme(config)
+    compressor = BaseCompressor.get_value_from_registry(scheme.format or config.format)
+    parts = {
+        kind: value if isinstance(value, (list, tuple)) else [value]
+        for kind in ("weight", "weight_scale", "weight_zero_point")
+        if (value := input_dict.get(stem + kind)) is not None
+    }
+    dtype = _converter_target_dtype((), kwargs)
+    out = []
+    for i in range(len(parts["weight"])):
+        dense = compressor.decompress({kind: value[i] for kind, value in parts.items()}, scheme)
+        out.append(dense["weight"] if dtype is None else dense["weight"].to(dtype))
+    return out
 
 
 def _converter_target_dtype(args, kwargs):
