@@ -52,6 +52,10 @@ _SHORTCUTS_ONLY=false
 _next_is_package=false
 _next_is_python=false
 _next_is_llama_cpp_dir=false
+_next_is_version=false
+_version_given=false
+# #24367; the flag wins over the env var.
+_PIN_VERSION="${UNSLOTH_INSTALL_VERSION:-}"
 _WITH_LLAMA_CPP_DIR="${UNSLOTH_LOCAL_LLAMA_CPP_DIR:-}"
 for arg in "$@"; do
     if [ "$_next_is_package" = true ]; then
@@ -69,6 +73,12 @@ for arg in "$@"; do
         _next_is_llama_cpp_dir=false
         continue
     fi
+    if [ "$_next_is_version" = true ]; then
+        _PIN_VERSION="$arg"
+        _next_is_version=false
+        _version_given=true
+        continue
+    fi
     case "$arg" in
         --local) STUDIO_LOCAL_INSTALL=true ;;
         --package) _next_is_package=true ;;
@@ -81,6 +91,8 @@ for arg in "$@"; do
         --verbose|-v) _VERBOSE=true ;;
         --shortcuts-only) _SHORTCUTS_ONLY=true ;;
         --with-llama-cpp-dir) _next_is_llama_cpp_dir=true ;;
+        --version) _next_is_version=true ;;
+        --version=*) _PIN_VERSION="${arg#--version=}"; _version_given=true ;;
     esac
 done
 
@@ -546,6 +558,28 @@ fi
 if [ "$_next_is_llama_cpp_dir" = true ]; then
     echo "❌ ERROR: --with-llama-cpp-dir requires a path argument." >&2
     exit 1
+fi
+if [ "$_next_is_version" = true ] || { [ "$_version_given" = true ] && [ -z "$_PIN_VERSION" ]; }; then
+    echo "❌ ERROR: --version requires an unsloth version (e.g. --version 2026.12.8)." >&2
+    exit 1
+fi
+if [ -n "$_PIN_VERSION" ]; then
+    case "$_PIN_VERSION" in
+        [vV]*)
+            echo "❌ ERROR: --version takes an unsloth package version (e.g. 2026.12.8), not a Desktop release tag like $_PIN_VERSION. Settings > About shows both." >&2
+            exit 1 ;;
+        [!0-9]*|*[!0-9A-Za-z.+!-]*)
+            echo "❌ ERROR: --version must be an unsloth package version, e.g. 2026.12.8." >&2
+            exit 1 ;;
+    esac
+    if [ "$STUDIO_LOCAL_INSTALL" = true ]; then
+        echo "❌ ERROR: --version cannot be combined with --local, which installs this checkout." >&2
+        exit 1
+    fi
+    if [ "$PACKAGE_NAME" != "unsloth" ]; then
+        echo "❌ ERROR: --version pins the unsloth package, so it cannot be combined with --package." >&2
+        exit 1
+    fi
 fi
 
 case "$PACKAGE_NAME" in
@@ -1325,6 +1359,7 @@ _cleanup_install_temporaries() {
     [ -n "${_UNSLOTH_TORCH_OVERRIDES:-}" ] && rm -f "$_UNSLOTH_TORCH_OVERRIDES" 2>/dev/null || true
     # The pinned uv path's cleanup runs only on return; a Ctrl-C would leave staging files on PATH.
     [ -n "${_UIP_WORK:-}" ] && rm -rf "$_UIP_WORK" 2>/dev/null || true
+    [ -n "${_PIN_FETCH_DIR:-}" ] && rm -rf "$_PIN_FETCH_DIR" 2>/dev/null || true
     [ -n "${_UIP_STAGE:-}" ] && rm -f "$_UIP_STAGE" 2>/dev/null || true
     [ -n "${_UIP_STAGE2:-}" ] && rm -f "$_UIP_STAGE2" 2>/dev/null || true
     [ -n "${_ROCM_TAG_MEMO_DIR:-}" ] && rm -rf "$_ROCM_TAG_MEMO_DIR" 2>/dev/null || true
@@ -1374,6 +1409,7 @@ _UV_INSTALL_NAME_TOOL_SHIM_DIR=""
 _UV_VENV_CAPTURE_DIR=""
 _UNSLOTH_TORCH_OVERRIDES=""
 _UIP_WORK=""
+_PIN_FETCH_DIR=""
 _UIP_STAGE=""
 _UIP_STAGE2=""
 _ROCM_TAG_MEMO_DIR=""
@@ -3106,16 +3142,13 @@ _maybe_reroute_strixhalo_to_2404() {
     fi
     _rr_args=""
     [ "$PACKAGE_NAME" != "unsloth" ] && _rr_args="$_rr_args --package $(_rr_q "$PACKAGE_NAME")"
+    [ -n "$_PIN_VERSION" ] && _rr_args="$_rr_args --version $(_rr_q "$_PIN_VERSION")"
     [ -n "$_USER_PYTHON" ] && _rr_args="$_rr_args --python $(_rr_q "$_USER_PYTHON")"
     [ "$_VERBOSE" = true ] && _rr_args="$_rr_args --verbose"
     [ "$TAURI_MODE" = true ] && _rr_args="$_rr_args --tauri"
-    if [ -n "${UNSLOTH_WSL_REROUTE_CMD:-}" ]; then
-        _rr_cmd="$UNSLOTH_WSL_REROUTE_CMD"               # user took full control
-    elif [ -n "$_rr_args" ]; then
-        _rr_cmd="curl -fsSL https://unsloth.ai/install.sh | sh -s --$_rr_args"
-    else
-        _rr_cmd="curl -fsSL https://unsloth.ai/install.sh | sh"
-    fi
+    _rr_install="curl -fsSL https://unsloth.ai/install.sh | sh"
+    [ -z "$_rr_args" ] || _rr_install="$_rr_install -s --$_rr_args"
+    _rr_cmd="${UNSLOTH_WSL_REROUTE_CMD:-$_rr_install}"
     # pipefail so a failed download is not masked by sh exiting 0 on empty input.
     _rr_rc=0
     wsl.exe -d "$_rr_target" -- bash -lc "$_rr_exports; $_rr_cmd" || _rr_rc=$?
@@ -3126,7 +3159,7 @@ _maybe_reroute_strixhalo_to_2404() {
         exit 2
     fi
     substep "Could not auto-continue in $_rr_target; run it yourself:" "$C_WARN"
-    substep "  wsl -d $_rr_target -- bash -lc 'curl -fsSL https://unsloth.ai/install.sh | sh'"
+    substep "  wsl -d $_rr_target -- bash -lc $(_rr_q "$_rr_install")"
     substep "Continuing CPU-only in Ubuntu ${_rr_ver:-this distro} for now." "$C_WARN"
     UNSLOTH_SKIP_ROCM_WSL_SETUP=1
     return 0
@@ -7967,6 +8000,11 @@ fi
 tauri_log "STEP" "Installing PyTorch"
 _VENV_PY="$VENV_DIR/bin/python"
 
+_pin_fetch_failed() {
+    tauri_log "ERROR" "Could not fetch unsloth $_PIN_VERSION"
+    substep "[ERROR] Could not fetch unsloth $_PIN_VERSION; the error above says why. Releases: https://pypi.org/project/unsloth/#history" "$C_ERR"
+}
+
 _bootstrap_packaged_mlx_override() {
     [ "$OS" = "macos" ] && [ "$_ARCH" = "arm64" ] || return 0
     [ "$SKIP_TORCH" = false ] || return 0
@@ -7974,9 +8012,16 @@ _bootstrap_packaged_mlx_override() {
     [ -n "${UV_OVERRIDE:-}" ] && return 0
 
     substep "preparing Apple Silicon model support..."
+    # The overrides must be the pinned release's, not the newest one's.
+    _bmo_pkg="$PACKAGE_NAME"
+    [ -n "${_PIN_VERSION:-}" ] && _bmo_pkg="unsloth==$_PIN_VERSION"
     run_install_cmd_retry "prepare Apple Silicon dependencies" \
         uv pip install --python "$_VENV_PY" --no-deps \
-        --upgrade-package "$PACKAGE_NAME" -- "$PACKAGE_NAME"
+        --upgrade-package "$PACKAGE_NAME" -- "$_bmo_pkg" || {
+        _bmo_rc=$?
+        [ -z "${_PIN_VERSION:-}" ] || _pin_fetch_failed
+        return "$_bmo_rc"
+    }
 
     _PACKAGED_MLX_OVERRIDES=$("$_VENV_PY" -I -c "
 import importlib.resources
@@ -8237,7 +8282,60 @@ _relax_unsloth_floors_to_index() {
             > "$_UNSLOTH_FEED_CEILING_MARKER" 2>/dev/null || true
     fi
 }
-_relax_unsloth_floors_to_index
+# Zoo floor named by the unsloth wheel unpacked in $1; empty when it names none (#24367).
+_pinned_zoo_floor() {
+    "$_VENV_PY" -I - "$1" <<'UNSLOTH_PIN_PY'
+import re
+import sys
+from importlib.metadata import distributions
+
+for dist in distributions(path=[sys.argv[1]]):
+    if re.sub(r"[-_.]+", "-", dist.metadata["Name"]).lower() != "unsloth":
+        continue
+    # Floors may sit under extras (this repo's pyproject.toml puts them there); they agree, so take the
+    # highest. Any clause of the specifier counts: "unsloth-zoo<2027,>=2026.10.6" has its floor second.
+    floors = []
+    for req in dist.requires or []:
+        m = re.match(r"(?i)\s*unsloth[-_.]zoo(?=\s*(?:[\[(<>=!~;]|$))\s*(?:\[[^\]]*\])?\s*\(?([^;)]*)", req)
+        for clause in (m.group(1).split(",") if m else []):
+            c = re.fullmatch(r"\s*(?:>=|~=|==)\s*([0-9][0-9A-Za-z.+!-]*)\s*", clause)
+            if c:
+                floors.append(c.group(1))
+    if floors:
+        print(max(floors, key=lambda v: [int(x) for x in re.findall(r"[0-9]+", v)]))
+    raise SystemExit(0)
+UNSLOTH_PIN_PY
+}
+# Read by Desktop's version gate (managed.rs).
+_UNSLOTH_VERSION_PIN_MARKER="$VENV_DIR/unsloth_version_pin.json"
+_pin_unsloth_version() {
+    rm -f "$_UNSLOTH_FEED_CEILING_MARKER"
+    _puv_rc=0
+    # Global, so _cleanup_install_temporaries removes it on Ctrl-C.
+    _PIN_FETCH_DIR=$(mktemp -d "${TMPDIR:-/tmp}/unsloth-pin.XXXXXX") || _puv_rc=1
+    # The retry wrapper falls back to PyPI when a mirror lacks the release yet.
+    [ "$_puv_rc" -ne 0 ] || run_install_cmd_retry "fetch unsloth $_PIN_VERSION" \
+        uv pip install --python "$_VENV_PY" --no-deps --target "$_PIN_FETCH_DIR" "unsloth==$_PIN_VERSION" \
+        || _puv_rc=$?
+    _puv_zoo=""
+    [ "$_puv_rc" -ne 0 ] || _puv_zoo=$(_pinned_zoo_floor "$_PIN_FETCH_DIR") || _puv_zoo=""
+    [ -z "${_PIN_FETCH_DIR:-}" ] || rm -rf "$_PIN_FETCH_DIR"
+    _PIN_FETCH_DIR=""
+    if [ "$_puv_rc" -ne 0 ]; then
+        _pin_fetch_failed
+        return 1
+    fi
+    _unsloth_release_install_spec="unsloth==$_PIN_VERSION"
+    _unsloth_desktop_install_spec=$_unsloth_release_install_spec
+    _unsloth_zoo_install_spec="unsloth-zoo${_puv_zoo:+==$_puv_zoo}"
+    substep "installing unsloth $_PIN_VERSION + unsloth-zoo ${_puv_zoo:-(newest compatible)} (--version)"
+}
+if [ -n "$_PIN_VERSION" ]; then
+    _pin_unsloth_version || exit 1
+else
+    rm -f "$_UNSLOTH_VERSION_PIN_MARKER"
+    _relax_unsloth_floors_to_index
+fi
 
 if [ "$_MIGRATED" = true ]; then
     _gfx906_bnb_snapshot
@@ -8517,7 +8615,7 @@ elif [ -n "$TORCH_INDEX_URL" ]; then
         fi
         run_install_cmd_retry "install unsloth" uv pip install --python "$_VENV_PY" \
             ${_UNSLOTH_TORCH_OVERRIDES:+--overrides "$_UNSLOTH_TORCH_OVERRIDES"} \
-            --upgrade-package unsloth -- "$_unsloth_install_pkg"
+            --upgrade-package unsloth -- "$_unsloth_install_pkg" ${_PIN_VERSION:+"$_unsloth_zoo_install_spec"}
     fi
     [ -n "$_UNSLOTH_TORCH_OVERRIDES" ] && rm -f "$_UNSLOTH_TORCH_OVERRIDES"
     _UNSLOTH_TORCH_OVERRIDES=""
@@ -8552,7 +8650,7 @@ else
                 ;;
             *) _unsloth_install_pkg="$PACKAGE_NAME" ;;
         esac
-        run_install_cmd_retry "install unsloth (auto torch backend)" uv pip install --python "$_VENV_PY" --torch-backend=auto -- "$_unsloth_install_pkg"
+        run_install_cmd_retry "install unsloth (auto torch backend)" uv pip install --python "$_VENV_PY" --torch-backend=auto -- "$_unsloth_install_pkg" ${_PIN_VERSION:+"$_unsloth_zoo_install_spec"}
     fi
 fi
 
@@ -8582,6 +8680,10 @@ fi
 if [ "$_installed_package_version_exit" -eq 2 ]; then
     substep "duplicate metadata found for $PACKAGE_NAME; the dependency pass will repair it"
 elif [ -n "$_installed_package_version" ]; then
+    # Desktop compares against the installed version, which uv may normalize (e.g. X.Y.Z.0).
+    if [ -n "$_PIN_VERSION" ]; then
+        printf '{"version": "%s"}\n' "$_installed_package_version" > "$_UNSLOTH_VERSION_PIN_MARKER" 2>/dev/null || true
+    fi
     _installed_package_change=""
     if [ "${_PREV_PACKAGE_VERSION:-}" = "$_installed_package_version" ]; then
         _installed_package_change=" (unchanged)"

@@ -1950,11 +1950,19 @@ function Install-UnslothStudio {
     $script:StudioPreservedXpuVerdict = $false
     $ShortcutsOnly = $false
     $WithLlamaCppDir = ""
+    # #24367; the flag wins over the env var.
+    $PinVersion = if ($env:UNSLOTH_INSTALL_VERSION) { $env:UNSLOTH_INSTALL_VERSION.Trim() } else { "" }
+    $PinVersionGiven = $false
     $argList = $args
     $PythonRequestArg = $null
     for ($i = 0; $i -lt $argList.Count; $i++) {
         if ([string]$argList[$i] -like "--python=*") {
             $PythonRequestArg = ([string]$argList[$i]).Substring(9)
+            continue
+        }
+        if ([string]$argList[$i] -like "--version=*") {
+            $PinVersion = ([string]$argList[$i]).Substring(10).Trim()
+            $PinVersionGiven = $true
             continue
         }
         switch ($argList[$i]) {
@@ -1991,6 +1999,15 @@ function Install-UnslothStudio {
                 }
                 $WithLlamaCppDir = $argList[$i]
             }
+            "--version" {
+                $i++
+                if ($i -ge $argList.Count) {
+                    Write-StudioLine "[ERROR] --version requires an unsloth version, e.g. --version 2026.12.8." -ForegroundColor Red
+                    return (Exit-InstallFailure "--version requires an unsloth version.")
+                }
+                $PinVersion = ([string]$argList[$i]).Trim()
+                $PinVersionGiven = $true
+            }
         }
     }
 
@@ -2016,6 +2033,28 @@ function Install-UnslothStudio {
     if ($PackageName -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]*$') {
         Write-StudioLine "[ERROR] --package name contains invalid characters (allowed: a-z A-Z 0-9 . _ -)" -ForegroundColor Red
         return (Exit-InstallFailure "--package name contains invalid characters")
+    }
+    if ($PinVersionGiven -and -not $PinVersion) {
+        Write-StudioLine "[ERROR] --version requires an unsloth version, e.g. --version 2026.12.8." -ForegroundColor Red
+        return (Exit-InstallFailure "--version requires an unsloth version.")
+    }
+    if ($PinVersion) {
+        if ($PinVersion -match '^[vV]') {
+            Write-StudioLine "[ERROR] --version takes an unsloth package version (e.g. 2026.12.8), not a Desktop release tag like $PinVersion. Settings > About shows both." -ForegroundColor Red
+            return (Exit-InstallFailure "--version takes an unsloth package version, not a Desktop release tag.")
+        }
+        if ($PinVersion -notmatch '^[0-9][0-9A-Za-z.+!-]*$') {
+            Write-StudioLine "[ERROR] --version must be an unsloth package version, e.g. 2026.12.8." -ForegroundColor Red
+            return (Exit-InstallFailure "--version must be an unsloth package version.")
+        }
+        if ($StudioLocalInstall) {
+            Write-StudioLine "[ERROR] --version cannot be combined with --local, which installs this checkout." -ForegroundColor Red
+            return (Exit-InstallFailure "--version cannot be combined with --local.")
+        }
+        if ($PackageName -ne "unsloth") {
+            Write-StudioLine "[ERROR] --version pins the unsloth package, so it cannot be combined with --package." -ForegroundColor Red
+            return (Exit-InstallFailure "--version cannot be combined with --package.")
+        }
     }
 
     # Request a specific CPython: --python > UNSLOTH_PYTHON > the existing environment's minor > 3.13.
@@ -10761,11 +10800,74 @@ print(*pair)
         }
         return $result
     }
-    $_floors = Resolve-UnslothFloorsForIndex -ReleaseSpec $_unslothReleaseInstallSpec -ZooSpec $_unslothZooInstallSpec `
-        -DesktopVersion $_desktopMinVer -Marker (Join-Path $VenvDir "unsloth_feed_ceiling.json") -NoTorch ($SkipTorch -and $PackageName -eq "unsloth")
-    $_unslothReleaseInstallSpec = $_floors.Release
-    $_unslothZooInstallSpec = $_floors.Zoo
-    if ($_floors.Available -and $_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec = $_unslothReleaseInstallSpec }
+    # The zoo floor in the release's own wheel: "" when it names none, $null when the fetch failed (#24367).
+    function Get-PinnedZooFloor {
+        param([string]$Version)
+        $floorCode = @'
+import re
+import sys
+from importlib.metadata import distributions
+
+for dist in distributions(path=[sys.argv[1]]):
+    if re.sub(r"[-_.]+", "-", dist.metadata["Name"]).lower() != "unsloth":
+        continue
+    # Floors may sit under extras (this repo's pyproject.toml puts them there); they agree, so take the
+    # highest. Any clause of the specifier counts: "unsloth-zoo<2027,>=2026.10.6" has its floor second.
+    floors = []
+    for req in dist.requires or []:
+        m = re.match(r"(?i)\s*unsloth[-_.]zoo(?=\s*(?:[\[(<>=!~;]|$))\s*(?:\[[^\]]*\])?\s*\(?([^;)]*)", req)
+        for clause in (m.group(1).split(",") if m else []):
+            c = re.fullmatch(r"\s*(?:>=|~=|==)\s*([0-9][0-9A-Za-z.+!-]*)\s*", clause)
+            if c:
+                floors.append(c.group(1))
+    if floors:
+        print(max(floors, key=lambda v: [int(x) for x in re.findall(r"[0-9]+", v)]))
+    raise SystemExit(0)
+'@
+        $_pzfDir = Join-Path ([System.IO.Path]::GetTempPath()) ("unsloth-pin-" + [guid]::NewGuid().ToString("N"))
+        $_pzfSpec = "unsloth==$Version"
+        $floorScript = [System.IO.Path]::GetTempFileName()
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            New-Item -ItemType Directory -Path $_pzfDir -Force | Out-Null
+            # The retry wrapper falls back to PyPI when a mirror lacks the release yet.
+            $fetchExit = Invoke-InstallCommandRetry -Label "fetch unsloth $Version" { & $script:UvExe pip install --python $VenvPython --no-deps --target $_pzfDir $_pzfSpec }
+            if ($fetchExit -ne 0) { return $null }
+            [System.IO.File]::WriteAllText($floorScript, $floorCode, (New-Object System.Text.UTF8Encoding($false)))
+            $floor = & $VenvPython -I $floorScript $_pzfDir 2>$null
+            if ($LASTEXITCODE -ne 0) { return "" }
+            $last = @($floor) | Select-Object -Last 1
+            if ($null -eq $last) { return "" }
+            return ([string]$last).Trim()
+        } finally {
+            $ErrorActionPreference = $prevEap
+            Remove-Item -LiteralPath $floorScript -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $_pzfDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    if ($PinVersion) {
+        Remove-Item -LiteralPath (Join-Path $VenvDir "unsloth_feed_ceiling.json") -Force -ErrorAction SilentlyContinue
+        $_pinnedZoo = Get-PinnedZooFloor -Version $PinVersion
+        if ($null -eq $_pinnedZoo) {
+            Write-TauriLog "ERROR" "Could not fetch unsloth $PinVersion"
+            Write-StudioLine "[ERROR] Could not fetch unsloth $PinVersion; the error above says why. Releases: https://pypi.org/project/unsloth/#history" -ForegroundColor Red
+            return (Exit-InstallFailure "Could not fetch unsloth $PinVersion.")
+        }
+        $_unslothReleaseInstallSpec = "unsloth==$PinVersion"
+        $_unslothDesktopInstallSpec = $_unslothReleaseInstallSpec
+        $_unslothZooInstallSpec = if ($_pinnedZoo) { "unsloth-zoo==$_pinnedZoo" } else { "unsloth-zoo" }
+        $_pinnedZooLabel = if ($_pinnedZoo) { $_pinnedZoo } else { "(newest compatible)" }
+        substep "installing unsloth $PinVersion + unsloth-zoo $_pinnedZooLabel (--version)"
+    } else {
+        Remove-Item -LiteralPath (Join-Path $VenvDir "unsloth_version_pin.json") -Force -ErrorAction SilentlyContinue
+        $_floors = Resolve-UnslothFloorsForIndex -ReleaseSpec $_unslothReleaseInstallSpec -ZooSpec $_unslothZooInstallSpec `
+            -DesktopVersion $_desktopMinVer -Marker (Join-Path $VenvDir "unsloth_feed_ceiling.json") -NoTorch ($SkipTorch -and $PackageName -eq "unsloth")
+        $_unslothReleaseInstallSpec = $_floors.Release
+        $_unslothZooInstallSpec = $_floors.Zoo
+        if ($_floors.Available -and $_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec = $_unslothReleaseInstallSpec }
+    }
+    [string[]]$_pinnedZooArgs = if ($PinVersion) { @($_unslothZooInstallSpec) } else { @() } # string[] prevents scalar collapse
 
     if ($_Migrated) {
         Write-TauriLog "STEP" "Installing unsloth"
@@ -11107,11 +11209,11 @@ print(*pair)
             $_unslothPkg = if ($PackageName -eq "unsloth" -and $_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { $PackageName }
             $script:TorchOverridesFile = New-UnslothTorchOverridesFile -PythonExe $VenvPython
             if ($script:TorchOverridesFile) {
-                $baseInstallExit = Invoke-InstallCommandRetry -Label "install unsloth" { & $script:UvExe pip install --python $VenvPython --upgrade-package unsloth --overrides $script:TorchOverridesFile -- "$_unslothPkg" "$_typerCapSpec" }
+                $baseInstallExit = Invoke-InstallCommandRetry -Label "install unsloth" { & $script:UvExe pip install --python $VenvPython --upgrade-package unsloth --overrides $script:TorchOverridesFile -- "$_unslothPkg" @_pinnedZooArgs "$_typerCapSpec" }
                 Remove-UnslothTempFileQuietly -Path $script:TorchOverridesFile
                 $script:TorchOverridesFile = $null
             } else {
-                $baseInstallExit = Invoke-InstallCommandRetry -Label "install unsloth" { & $script:UvExe pip install --python $VenvPython --upgrade-package unsloth -- "$_unslothPkg" "$_typerCapSpec" }
+                $baseInstallExit = Invoke-InstallCommandRetry -Label "install unsloth" { & $script:UvExe pip install --python $VenvPython --upgrade-package unsloth -- "$_unslothPkg" @_pinnedZooArgs "$_typerCapSpec" }
             }
         }
         if ($baseInstallExit -ne 0) {
@@ -11157,7 +11259,7 @@ print(*pair)
             }
         } else {
             $_unslothPkg = if ($PackageName -eq "unsloth" -and $_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { $PackageName }
-            $baseInstallExit = Invoke-InstallCommandRetry -Label "install unsloth (auto torch backend)" { & $script:UvExe pip install --python $VenvPython --torch-backend=auto -- "$_unslothPkg" "$_typerCapSpec" }
+            $baseInstallExit = Invoke-InstallCommandRetry -Label "install unsloth (auto torch backend)" { & $script:UvExe pip install --python $VenvPython --torch-backend=auto -- "$_unslothPkg" @_pinnedZooArgs "$_typerCapSpec" }
             if ($baseInstallExit -ne 0) {
                 Write-StudioLine "[ERROR] Failed to install unsloth (exit code $baseInstallExit)" -ForegroundColor Red
                 return (Exit-InstallFailure "Failed to install unsloth (exit code $baseInstallExit)" $baseInstallExit)
@@ -11198,6 +11300,13 @@ sys.exit(2 if conflict else (0 if installed else 1))
     if ($_installedPackageVersionExit -eq 2) {
         substep "duplicate metadata found for $PackageName; the dependency pass will repair it" "Cyan"
     } elseif ($_installedPackageVersionExit -eq 0 -and $installedPackageVersion) {
+        # Desktop compares against the installed version, which uv may normalize (e.g. X.Y.Z.0).
+        if ($PinVersion) {
+            try {
+                $_pinJson = @{ version = $installedPackageVersion } | ConvertTo-Json -Compress
+                [System.IO.File]::WriteAllText((Join-Path $VenvDir "unsloth_version_pin.json"), $_pinJson + "`n", (New-Object System.Text.UTF8Encoding($false)))
+            } catch { }
+        }
         $_installedPackageChange = ""
         if ($script:PrevPackageVersion -eq $installedPackageVersion) {
             $_installedPackageChange = " (unchanged)"

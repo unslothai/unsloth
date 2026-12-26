@@ -69,7 +69,10 @@ make_fixture() {
 #!/bin/sh
 case "\$1" in
     -l) cat "$_d/distros" ;;
-    -d) _td="\$2"; shift; shift; shift; printf '__CMD__ -d %s -- %s\n' "\$_td" "\$*"; exec "\$@" ;;
+    -d) _td="\$2"; shift; shift; shift; printf '__CMD__ -d %s -- %s\n' "\$_td" "\$*"
+        # Never let a login shell resolve the real curl instead of the fixture.
+        case "\$*" in *"curl -fsSL "*) exit "\${MOCK_WSL_EXIT:-0}" ;; esac
+        exec "\$@" ;;
 esac
 MOCK
     chmod +x "$_d/bin/wsl.exe"
@@ -209,6 +212,21 @@ _d=$(make_fixture 1 strix 0 26.04 1)
 _out=$(run_func "$_d" UNSLOTH_WSL_REROUTE_CMD='exit 1')
 assert_contains "failed reroute -> sets ROCm-bootstrap skip guard" "$_out" "SKIP_ROCM=1"
 assert_contains "failed reroute -> continues locally"             "$_out" "__NOROUTE__"
+rm -rf "$_d"
+
+_d=$(make_fixture 1 strix 0 26.04 1)
+for _pin in "" 2026.12.8; do
+    _out=$(run_func "$_d" PACKAGE_NAME=unsloth _PIN_VERSION="$_pin" MOCK_WSL_EXIT=42 UNSLOTH_WSL_REROUTE_CMD=)
+    _hint=$(printf '%s\n' "$_out" | sed -n 's/^ *wsl -d /wsl -d /p')
+    assert_contains "manual retry targets Ubuntu" "$_hint" "wsl -d Ubuntu-24.04"
+    if [ -n "$_pin" ]; then
+        assert_contains "automatic reroute pins the release" "$_out" "--version '$_pin'"
+        assert_contains "manual retry pins the release" "$_hint" "--version"
+        assert_contains "manual retry includes the release" "$_hint" "$_pin"
+    else
+        assert_absent "manual retry stays unpinned" "$_hint" "--version"
+    fi
+done
 rm -rf "$_d"
 
 # 18) A successful reroute (no failure) does NOT set the skip guard prematurely.
