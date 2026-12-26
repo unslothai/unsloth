@@ -854,7 +854,11 @@ class InferenceOrchestrator:
                 return None
             request_id = str(uuid.uuid4())
             with self._send_order_lock:
-                from utils.hardware import get_visible_gpu_utilization, gpu_query
+                from utils.hardware import (
+                    device_free_vram_gb,
+                    get_visible_gpu_utilization,
+                    gpu_query,
+                )
 
                 live_free: dict[int, float] = {}
                 total_by_index: dict[int, float] = {}
@@ -864,10 +868,9 @@ class InferenceOrchestrator:
                     try:
                         index = int(device["index"])
                         total = float(device["vram_total_gb"])
-                        used = float(device["vram_used_gb"])
+                        live_free[index] = float(device_free_vram_gb(device))
                     except (KeyError, TypeError, ValueError):
                         continue
-                    live_free[index] = max(total - used, 0.0)
                     total_by_index[index] = total
                 if not live_free:
                     return None
@@ -1122,7 +1125,7 @@ class InferenceOrchestrator:
 
     @staticmethod
     def _free_vram_mib() -> Optional[dict[int, int]]:
-        from utils.hardware import get_visible_gpu_utilization
+        from utils.hardware import device_free_vram_gb, get_visible_gpu_utilization
         try:
             from utils.hardware import gpu_query
 
@@ -1132,9 +1135,7 @@ class InferenceOrchestrator:
                 devices = get_visible_gpu_utilization().get("devices", [])
             for device in devices:
                 index = int(device["index"])
-                total = float(device["vram_total_gb"])
-                used = float(device["vram_used_gb"])
-                result[index] = max(int((total - used) * 1024), 0)
+                result[index] = max(int(float(device_free_vram_gb(device)) * 1024), 0)
             return result or None
         except (KeyError, TypeError, ValueError, OverflowError):
             return None
@@ -1217,7 +1218,11 @@ class InferenceOrchestrator:
     @staticmethod
     def _describe_vram_shortfall(expected_free_gb: dict[int, float]) -> str:
         try:
-            from utils.hardware import get_visible_gpu_utilization, gpu_query
+            from utils.hardware import (
+                device_free_vram_gb,
+                get_visible_gpu_utilization,
+                gpu_query,
+            )
             with gpu_query.fresh_reads():
                 devices = get_visible_gpu_utilization().get("devices", [])
         except Exception:
@@ -1229,7 +1234,7 @@ class InferenceOrchestrator:
                 needed = expected_free_gb.get(index)
                 if needed is None:
                     continue
-                free = max(float(device["vram_total_gb"]) - float(device["vram_used_gb"]), 0.0)
+                free = float(device_free_vram_gb(device))
                 parts.append(
                     f"free {free:.1f} GiB of the {float(needed):.1f} GiB needed on cuda:{index}"
                 )

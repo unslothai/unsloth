@@ -696,6 +696,7 @@ def prepare_for_training_mode(f):
             use_gc = _model._unsloth_gradient_checkpointing
         else:
             use_gc = getattr(self.args, 'gradient_checkpointing', True)
+        self._unsloth_run_checkpointing = use_gc
         if hasattr(self, 'model') and hasattr(self.model, "training"):
             _was_training = self.model.training
         if hasattr(self, 'model') and hasattr(self.model, "for_training"):
@@ -1510,15 +1511,10 @@ def _wrap_grpo_generate_and_score(trainer_cls):
             return original(self, *args, **kwargs)
         finally:
             _end_rollout_parking(parking)
-            if (
-                was_training is False
-                and hasattr(self, "model")
-                and hasattr(self.model, "for_inference")
-            ):
-                try:
-                    self.model.for_inference()
-                except Exception:
-                    pass
+            if was_training is False:
+                # Not for_inference(): it also switches gradient checkpointing off, and a step that
+                # reuses a rollout would train without it.
+                self.model.eval()
 
     wrapped._unsloth_restore_training_wrapped = True
     trainer_cls._generate_and_score_completions = wrapped
@@ -8279,6 +8275,7 @@ def patch_trl_async_grpo():
             use_gc = getattr(model, "_unsloth_gradient_checkpointing", None)
             if not hasattr(model, "_unsloth_gradient_checkpointing"):
                 use_gc = getattr(getattr(self, "args", None), "gradient_checkpointing", True)
+            self._unsloth_run_checkpointing = use_gc
             try:
                 from ._utils import _unsloth_reset_stray_compile_cache
                 _unsloth_reset_stray_compile_cache(self)
