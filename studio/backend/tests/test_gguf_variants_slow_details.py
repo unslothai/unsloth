@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -74,6 +75,11 @@ def _cached_repo(
     return repo
 
 
+async def _details_done():
+    held = gv._extras_inflight[asyncio.get_running_loop()]
+    await asyncio.wait([task for _base, task in held.values()])
+
+
 def test_slow_details_arrive_behind_the_list(hub, monkeypatch):
     release = threading.Event()
     monkeypatch.setattr(gv, "_EXTRAS_WAIT_S", 0.2)
@@ -84,8 +90,7 @@ def test_slow_details_arrive_behind_the_list(hub, monkeypatch):
     async def run():
         first = await gv.get_gguf_variants_response(REPO)
         release.set()
-        while gv._extras_inflight.get(asyncio.get_running_loop()):
-            await asyncio.sleep(0.01)
+        await _details_done()
         return first, await gv.get_gguf_variants_response(REPO)
 
     first, second = asyncio.run(run())
@@ -95,6 +100,53 @@ def test_slow_details_arrive_behind_the_list(hub, monkeypatch):
     assert [v.lookup_table_bytes for v in second.variants] == [7 * GIB] * 2
     # Asking again for the details costs no Hub listing.
     assert hub.calls == [REPO]
+
+
+def test_details_slower_than_the_wait_every_time_still_arrive(hub, monkeypatch):
+    runs = []
+
+    async def slow(answer, *_a, **_k):
+        runs.append(1)
+        await asyncio.sleep(0.2)
+        return answer
+
+    monkeypatch.setattr(gv, "_EXTRAS_WAIT_S", 0.02)
+    monkeypatch.setattr(gv, "_with_lookup_tables", slow)
+
+    async def run():
+        first = await gv.get_gguf_variants_response(REPO)
+        await _details_done()
+        second = await gv.get_gguf_variants_response(REPO)
+        return first, second, gv._extras_inflight[asyncio.get_running_loop()]
+
+    first, second, held = asyncio.run(run())
+    assert first.extras_pending and not second.extras_pending
+    assert len(runs) == 1
+    assert not held
+
+
+def test_ten_models_opened_quickly_do_not_block_a_list(hub, monkeypatch):
+    release = threading.Event()
+    disk_pool = ThreadPoolExecutor(4)
+    monkeypatch.setattr(gv, "_DISK_LISTING_POOL", disk_pool)
+    monkeypatch.setattr(gv, "_EXTRAS_WAIT_S", 0.05)
+    monkeypatch.setattr(gv, "_host_streams_lookup_tables", lambda: release.wait(30) and False)
+
+    async def run():
+        try:
+            answers = await asyncio.gather(
+                *(gv.get_gguf_variants_response(f"org/M{i}-GGUF") for i in range(10))
+            )
+            await asyncio.wait_for(gv.listing_thread(True, int), 5)
+        finally:
+            release.set()
+        await _details_done()
+        return answers
+
+    answers = asyncio.run(run())
+    disk_pool.shutdown()
+    assert all(a.extras_pending and len(a.variants) == 2 for a in answers)
+    assert sum(t.name.startswith("gguf-details") for t in threading.enumerate()) <= 4
 
 
 def test_failed_details_leave_a_complete_list(hub, monkeypatch):

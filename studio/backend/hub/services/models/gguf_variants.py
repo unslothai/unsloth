@@ -1609,6 +1609,17 @@ _LOOKUP_POOL = ThreadPoolExecutor(
 )
 
 
+# Its own small pool: slow details of many opened models must not hold the threads the size lists need.
+_DETAILS_POOL = ThreadPoolExecutor(
+    max_workers = _LOOKUP_CONCURRENCY, thread_name_prefix = "gguf-details"
+)
+
+
+async def _details_thread(fn, /, *args):
+    call = functools.partial(contextvars.copy_context().run, fn, *args)
+    return await asyncio.get_running_loop().run_in_executor(_DETAILS_POOL, call)
+
+
 async def _lookup_thread(fn, /, *args):
     loop = asyncio.get_running_loop()
     call = functools.partial(contextvars.copy_context().run, fn, *args)
@@ -1869,9 +1880,9 @@ async def _with_lookup_tables(
         )
 
         variants = list(answer.response.variants or ())
-        if not variants or not await listing_thread(True, _host_streams_lookup_tables):
+        if not variants or not await _details_thread(_host_streams_lookup_tables):
             return answer
-        mode = await listing_thread(True, _listing_lazy_mode)
+        mode = await _details_thread(_listing_lazy_mode)
         found: dict[int, int] = {}
         arch: Optional[str] = None
         unresolved = []
@@ -1883,10 +1894,10 @@ async def _with_lookup_tables(
             path = (
                 None
                 if published and not is_local_path(repo_id)
-                else await listing_thread(True, _local_variant_gguf, answer, repo_id, v, local_path)
+                else await _details_thread(_local_variant_gguf, answer, repo_id, v, local_path)
             )
             if path:
-                local_arch, table = await listing_thread(True, local_lookup_info, path, mode)
+                local_arch, table = await _details_thread(local_lookup_info, path, mode)
                 # Only a lazy one speaks for the repo: a repo can hold several families.
                 if lazy_architecture(local_arch):
                     arch = arch or local_arch
@@ -2003,18 +2014,16 @@ async def _with_single_file_engram(
         for index, v in todo:
             if v.downloaded:
                 # The copy a load reuses may predate the header the pricing pass read.
-                path = await listing_thread(
-                    True, _reused_variant_gguf, answer, repo_id, v, local_path
-                )
+                path = await _details_thread(_reused_variant_gguf, answer, repo_id, v, local_path)
                 if path:
-                    found[index] = (await listing_thread(True, local_lookup_info, path, "auto"))[1]
+                    found[index] = (await _details_thread(local_lookup_info, path, "auto"))[1]
                     continue
             if int(v.lookup_table_bytes or 0) > 0:
                 found[index] = int(v.lookup_table_bytes)
                 continue
-            path = await listing_thread(True, _local_variant_gguf, answer, repo_id, v, local_path)
+            path = await _details_thread(_local_variant_gguf, answer, repo_id, v, local_path)
             if path:
-                found[index] = (await listing_thread(True, local_lookup_info, path, "auto"))[1]
+                found[index] = (await _details_thread(local_lookup_info, path, "auto"))[1]
                 if found[index]:
                     continue
             remote.append((index, v))
@@ -2077,13 +2086,14 @@ async def _with_single_file_engram(
 
 
 _EXTRAS_WAIT_S = 1.0
+_EXTRAS_KEEP_S = 60.0
 _extras_inflight: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 
 
 async def _with_engram_support(answer: "VariantsAnswer") -> "VariantsAnswer":
     if not answer.response.engram_tables:
         return answer
-    supported = await listing_thread(True, _llama_loads_engram_tables)
+    supported = await _details_thread(_llama_loads_engram_tables)
     return answer._replace(
         response = answer.response.model_copy(update = {"engram_supported": supported})
     )
@@ -2091,23 +2101,32 @@ async def _with_engram_support(answer: "VariantsAnswer") -> "VariantsAnswer":
 
 async def _extras_or_list(key: tuple, answer: "VariantsAnswer", extras) -> "VariantsAnswer":
     """The list with its extras, or ``extras_pending`` when they are slow; they finish behind it."""
-    inflight = _extras_inflight.setdefault(asyncio.get_running_loop(), {})
+    loop = asyncio.get_running_loop()
+    inflight = _extras_inflight.setdefault(loop, {})
     base, task = inflight.get(key, (None, None))
+
+    def _drop(finished: asyncio.Future) -> None:
+        if inflight.get(key, (None, None))[1] is finished:
+            inflight.pop(key, None)
+
     # Extras of an older list would bring its download states back.
     if task is None or base != answer.response:
         task = asyncio.ensure_future(extras())
         inflight[key] = (answer.response, task)
 
-        def _release(finished: asyncio.Future) -> None:
-            if inflight.get(key, (None, None))[1] is finished:
-                inflight.pop(key, None)
-            if not finished.cancelled():
-                finished.exception()
+        def _finished(finished: asyncio.Future) -> None:
+            if finished.cancelled() or finished.exception() is not None:
+                _drop(finished)
+            else:
+                # Kept for the next ask: details that always need longer than the wait would never arrive.
+                loop.call_later(_EXTRAS_KEEP_S, _drop, finished)
 
-        task.add_done_callback(_release)
+        task.add_done_callback(_finished)
     done, _pending = await asyncio.wait({task}, timeout = _EXTRAS_WAIT_S)
-    if task in done and not task.cancelled() and task.exception() is None:
-        return task.result()
+    if task in done:
+        _drop(task)
+        if not task.cancelled() and task.exception() is None:
+            return task.result()
     return answer._replace(
         response = answer.response.model_copy(update = {"extras_pending": task not in done})
     )
