@@ -12082,6 +12082,9 @@ _GEMMA_PREFILL_PAIR_ENV = "UNSLOTH_GEMMA_PREFILL_PAIR"
 # The shared assistant never mirrors the prompt, so its micro-batch can be 64 rows.
 _GEMMA_RESIDENT_DRAFT_CTX_ENV = "UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX"
 _GEMMA_RESIDENT_DRAFT_UB = 64
+_GEMMA12_SHARED_MTP_CTX_ENV = "UNSLOTH_GEMMA12_SHARED_MTP_CTX"
+# On 16 GB the longer context would take 1 to 5% of the prompt cache.
+_GEMMA12_CARD_MIB = (11 * 1024, 12.5 * 1024)
 
 
 def _gemma_shared_assistant(path, caps, args, env) -> bool:
@@ -52870,7 +52873,7 @@ class LlamaCppBackend:
                             )
                         return _res_apu_cache[0]
 
-                    _res_resident = bool(
+                    _all_layers_placed = bool(
                         gpus
                         and not use_fit
                         and not tensor_parallel
@@ -52882,6 +52885,9 @@ class LlamaCppBackend:
                         and _layer_count_keeps_every_layer_on_gpu(
                             extra_args, os.environ, self.n_layers
                         )
+                    )
+                    _res_resident = bool(
+                        _all_layers_placed
                         and (
                             not is_vulkan_backend
                             or _res_ub_switch == "on"
@@ -53444,6 +53450,27 @@ class LlamaCppBackend:
                         if _moe_switch(_GEMMA_SHARED_MTP_RESIDENT_CTX_ENV) != "off"
                         else None
                     )
+                    # The 12B assistant starts with one row per slot too, and its size is known on these cards.
+                    _gemma12_shared = (
+                        _gemma_shared_res_ub is not None
+                        and _moe_switch(_GEMMA12_SHARED_MTP_CTX_ENV) != "off"
+                        and self._architecture == "gemma4"
+                        and self._n_layers == 48
+                        and self._embedding_length == 3840
+                        and len(gpus) == 1
+                        and _GEMMA12_CARD_MIB[0]
+                        <= (total_by_idx.get(gpus[0][0]) or 0)
+                        <= _GEMMA12_CARD_MIB[1]
+                        and not _unified_margin_ids
+                        and gpu_memory_mode == "auto"
+                        and not use_fit
+                        and not intent.gguf_lora_path
+                        and "ud-q4_k_xl" in os.path.basename(model_path or "").lower()
+                        and launch_mmproj_path
+                        and _effective_ubatch == _MMPROJ_NON_CAUSAL_IMAGE_TOKENS["gemma4v"]
+                        and _scratch_cache_type_kv in ("q8_0", "f16")
+                        and n_parallel in (1, 2, 4)
+                    )
                     # Text-only plans would pay for the context with prompt cache.
                     _gemma_chosen_ok = bool(
                         _gemma_shared_res_ub is not None
@@ -53453,13 +53480,26 @@ class LlamaCppBackend:
                     )
                     if (
                         _moe_switch(_GEMMA_RESIDENT_DRAFT_CTX_ENV) != "off"
-                        and _res_resident
+                        and (
+                            _res_resident
+                            or (
+                                _gemma12_shared
+                                and is_vulkan_backend
+                                and _all_layers_placed
+                                and self._discrete_gpu_for_expert_spill(
+                                    gpu_indices, _detected_gpus, _shared_gpu_ids
+                                )
+                            )
+                        )
                         and not _moe_cache_candidate
                         and sys.platform in ("linux", "win32")
                         and len(_detected_gpus or ()) == len(gpus) == 1
                         and len(_planned_card_ids()) == 1
                         and (
-                            19 * 1024 <= (total_by_idx.get(gpus[0][0]) or 0) <= 33 * 1024
+                            (
+                                _gemma12_shared
+                                or 19 * 1024 <= (total_by_idx.get(gpus[0][0]) or 0) <= 33 * 1024
+                            )
                             if _gemma_shared_res_ub is not None
                             else 23 * 1024 <= (total_by_idx.get(gpus[0][0]) or 0) <= 25 * 1024
                         )
@@ -53495,7 +53535,12 @@ class LlamaCppBackend:
                         )
                         and (
                             _mtp_eff_n_max == 2
-                            or (spec_draft_n_max is not None and _mtp_eff_n_max in (1, 3, 4))
+                            # A draft length set by hand, on the cards of the 26B model.
+                            or (
+                                spec_draft_n_max is not None
+                                and not _gemma12_shared
+                                and _mtp_eff_n_max in (1, 3, 4)
+                            )
                         )
                         and _mtp_reserves_gpu
                         and _mtp_will_engage
@@ -53507,8 +53552,11 @@ class LlamaCppBackend:
                         and effective_ctx == _vram_fit_ctx == max_available_ctx
                         and (8192 if _gemma_shared_res_ub is not None else 65536) <= effective_ctx
                         and effective_ctx // 256 < original_ctx // 256
-                        and (_gemma_rd_backend := self._mtp_draft_gpu_backend(binary))
-                        in ("cuda", "rocm")
+                        and (
+                            (_gemma_rd_backend := self._mtp_draft_gpu_backend(binary))
+                            in ("cuda", "rocm")
+                            or (_gemma12_shared and _gemma_rd_backend == "vulkan")
+                        )
                         and (
                             _gemma_shared_res_ub is not None
                             or _moe_switch(_GEMMA_RESIDENT_DRAFT_CTX_ENV) == "on"
@@ -53545,7 +53593,16 @@ class LlamaCppBackend:
                             lambda i: _gemma_bytes(i * 256, _gemma_target_draft_ub)
                             <= _gemma_budget,
                         )
-                        if _gemma_steps is not None:
+                        # CUDA can convert the global Q8 cache in both graphs.
+                        # Preserve headroom on 12 GB and never shorten an existing plan.
+                        if (
+                            _gemma_steps is not None
+                            and _gemma12_shared
+                            and _gemma_rd_backend == "cuda"
+                            and _scratch_cache_type_kv == "q8_0"
+                        ):
+                            _gemma_steps = min(_gemma_steps, 192 * 1024 // 256)
+                        if _gemma_steps is not None and _gemma_steps * 256 > effective_ctx:
                             _gemma_resident_draft_ub = _gemma_target_draft_ub
                             logger.info(
                                 "Gemma 4 Auto context %d -> %d with assistant micro-batch %d "
@@ -53560,7 +53617,9 @@ class LlamaCppBackend:
                             _gemma_ctx_before = effective_ctx
                             # Auto had the longer context before parking was looked at and keeps it in every case.
                             _gemma_may_cost_parking = (
-                                _spec_canon_requested == "auto" and not _user_named_batch
+                                _spec_canon_requested == "auto"
+                                and not _user_named_batch
+                                and not _gemma12_shared
                             )
                             effective_ctx = max_available_ctx = _vram_fit_ctx = _gemma_steps * 256
 
