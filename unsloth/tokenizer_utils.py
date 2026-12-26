@@ -466,9 +466,7 @@ def _repair_tokenizer_backend_from_json(
 
 
 def _mark_inline_reasoning_split(tokenizer):
-    # Rendering moves inline reasoning, lost text blocks or the messages of Harmony channels for these templates.
-    # datasets keys a cached map on the tokenizer, not on the renderer, so rows prepared before that would come back; the
-    # marks are not saved.
+    # Unsaved marks: datasets keys cached maps on the tokenizer, not the renderer, so old rows would come back.
     from transformers.utils.chat_template_utils import render_jinja_template
 
     from .import_fixes import (

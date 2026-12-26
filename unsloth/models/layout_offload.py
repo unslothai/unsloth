@@ -160,7 +160,7 @@ def _can_swap_frozen(model, count, config):
 
 
 def fsdp2_config(model, config, agree):
-    """Falls back to FSDP2's CPU offload of decoder blocks unless every rank can swap frozen layers."""
+    """Uses FSDP2 CPU offload of decoder blocks unless every rank can swap frozen layers."""
     request = asked(model)
     if request is None:
         return config
