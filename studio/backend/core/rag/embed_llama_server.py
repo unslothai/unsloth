@@ -44,7 +44,7 @@ from utils.process_lifetime import (
 from . import config
 from utils.paths.path_utils import is_appledouble_metadata
 from utils.rocm_blas_env import strip_torch_blas_env
-from utils.rocm_pal_env import strip_copy_serialize_default
+from utils.rocm_pal_env import limit_llama_resource_cache, strip_copy_serialize_default
 
 logger = logging.getLogger(__name__)
 
@@ -779,6 +779,8 @@ class LlamaServerBackend:
             if sys.platform == "win32":
                 # Chat's DLL search path: without it a venv-hosted cudart is never found and the CUDA build runs on the CPU.
                 from core.inference.llama_cpp import _llama_lib_dir
+
+                limit_llama_resource_cache(env, _llama_lib_dir(binary))
                 path_dirs = LlamaCppBackend._build_windows_path_dirs(
                     str(_llama_lib_dir(binary)), sys.prefix, os.environ.get("CUDA_PATH", "")
                 )
