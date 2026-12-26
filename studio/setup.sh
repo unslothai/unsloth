@@ -813,6 +813,7 @@ run_quiet_no_exit() {
     _run_quiet return "$@"
 }
 
+# Best effort: only this step configures the examples, after every other build.
 _build_diffusion_visual_server() {
     local _label=${1:-}
     run_quiet_no_exit "configure diffusion visual server$_label" cmake -S "$_BUILD_TMP" -B "$_BUILD_TMP/build" -DLLAMA_BUILD_EXAMPLES=ON || return 0
