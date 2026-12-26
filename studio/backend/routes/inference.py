@@ -59081,8 +59081,6 @@ async def _external_image_generation(
 async def _remote_unsloth_image_generation(
     body: DiffusionGenerateRequest, run: remote_unsloth_images.RemoteImageRun, model: str
 ) -> DiffusionGenerateResponse:
-    from PIL import Image
-
     from core.inference import image_gallery, image_sources
 
     records: list[dict] = []
@@ -59094,8 +59092,7 @@ async def _remote_unsloth_image_generation(
         items = []
         for picture in pictures:
             recipe = remote_unsloth_images.kept_recipe(picture.recipe)
-            image = Image.open(io.BytesIO(picture.data))
-            image.load()
+            image = picture.image
             image, snapped = _snapback_edit(body, {"workflow": recipe.get("workflow")}, image)
             items.append(
                 (

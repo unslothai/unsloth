@@ -312,6 +312,25 @@ def test_one_failed_copy_costs_only_that_picture(studios):
     assert _wait(lambda: len(_files(studios, True)) == 1)
 
 
+def test_a_picture_damaged_there_costs_only_itself(studios):
+    copies = []
+
+    async def second_is_damaged(request, response):
+        if not request.url.path.endswith("/file"):
+            return response
+        copies.append(1)
+        data = await response.aread()
+        if len(copies) == 2:
+            data = data[: data.index(b"IDAT") + 12]
+        return httpx.Response(200, content = data)
+
+    _relay(studios, second_is_damaged)
+    response = _generate(studios, batch_size = 3)
+    assert "1 of 3 images could not be copied" in response.json()["detail"]
+    assert len(_files(studios, False)) == 2
+    assert _wait(lambda: len(_files(studios, True)) == 1)
+
+
 def test_a_disk_that_fills_up_leaves_only_the_unsaved_pictures_there(studios, monkeypatch):
     real, saved = image_gallery.save, []
 
@@ -372,7 +391,7 @@ def test_only_a_png_is_opened():
         "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 64 48\n"
         f"%%{image_gallery._META_KEY}: {recipe}\n%%EndComments\n%%EOF\n"
     )
-    assert remote_unsloth_images._recipe_of(postscript.encode()) is None
+    assert remote_unsloth_images._read_picture(postscript.encode()) is None
 
 
 def test_a_newer_unsloth_with_more_to_offer_still_draws(studios):

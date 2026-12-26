@@ -191,7 +191,7 @@ async def read_all(
 @dataclass(frozen = True)
 class Picture:
     id: str
-    data: bytes = field(repr = False)
+    image: Any = field(repr = False)
     recipe: dict[str, Any] = field(repr = False)
 
 
@@ -291,16 +291,19 @@ def kept_recipe(recipe: Mapping[str, Any]) -> dict[str, Any]:
     return {**kept, "gguf_filename": filename} if filename else kept
 
 
-def _recipe_of(data: bytes) -> Optional[dict[str, Any]]:
+def _read_picture(data: bytes) -> Optional[tuple[Any, dict[str, Any]]]:
+    """Decoded here, so a damaged one costs only itself and stays in the gallery there."""
     from PIL import Image
 
     from core.inference.image_gallery import _META_KEY, _parse_meta
     try:
         # PNG only: Pillow hands some other formats, such as EPS, to an outside program.
         with Image.open(io.BytesIO(data), formats = ("PNG",)) as image:
-            return _parse_meta(image.info.get(_META_KEY))
+            recipe = _parse_meta(image.info.get(_META_KEY))
+            image.load()
     except Exception:  # noqa: BLE001 -- not a picture this can read
         return None
+    return (image, recipe) if recipe is not None else None
 
 
 def _error_reason(response: httpx.Response) -> str:
@@ -583,10 +586,10 @@ class RemoteImageRun:
         ) as response:
             if response.status_code == 200:
                 data = await remote_unsloth._read_capped(response, _PICTURE_MAX_BYTES)
-        recipe = await asyncio.to_thread(_recipe_of, data) if data is not None else None
-        if recipe is None:
+        read = await asyncio.to_thread(_read_picture, data) if data is not None else None
+        if read is None:
             raise self._error(502, "The finished image could not be copied from it.")
-        return Picture(image_id, data, recipe)
+        return Picture(image_id, *read)
 
     async def _pictures(self, image_ids: Iterable[str]) -> list[Picture]:
         kept = []
@@ -600,7 +603,7 @@ class RemoteImageRun:
     async def _delete(self, image_ids: Iterable[str]) -> None:
         for image_id in image_ids:
             try:
-                await self._call("DELETE", f"/gallery/{image_id}")
+                (await self._call("DELETE", f"/gallery/{image_id}")).raise_for_status()
             except httpx.HTTPError as exc:
                 logger.info("remote_images.left_behind: %s", type(exc).__name__)
 
