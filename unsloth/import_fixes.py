@@ -2433,6 +2433,38 @@ def _mistral_system_in_last_user_turn(template):
     )
 
 
+# DeepSeek R1 Distill, R1-0528-Qwen3 and DeepScaleR cut the reasoning out of every answer. [1] is the condition.
+_R1_CUTS_REASONING = re.compile(
+    r"\{%-? if ('</think>' in content) %\}\s*"
+    r"\{%-? set content = \(?content\.split\('</think>'\)(?:\[-1\]|\|last)\)? %\}\s*(?=\{%-? endif %\})"
+)
+_R1_KEEPS_LAST_REASONING = (
+    "{%- elif loop.last and '</think>' in content and '<think>' not in content %}"
+    "{%- set content = '<think>\\n' + content %}"
+    "{%- elif loop.last and message['reasoning_content'] and '</think>' not in content %}"
+    "{%- set content = '<think>\\n' + message['reasoning_content'] + '\\n</think>\\n\\n' + content %}"
+)
+_REKA_CUTS_REASONING = (
+    "if message['role'] == 'assistant' and '</reasoning>' in message['content'] else"
+)
+# With a system message first, writes the fixed system prompt for every turn and none of the chat.
+_PHI4_TESTS_FIRST_ROLE = (
+    "{% for message in messages %}{% if messages[0]['role'] == 'system' %}{{'<|im_start|>system"
+)
+
+
+def _reasoning_of_the_last_answer(template):
+    """Earlier turns lose their reasoning on purpose. The last answer is what a training row teaches: it keeps it."""
+    template = template.replace(
+        _REKA_CUTS_REASONING, _REKA_CUTS_REASONING.replace(" else", " and not loop.last else")
+    )
+    cut = _R1_CUTS_REASONING.search(template) if "<｜Assistant｜>" in template else None
+    if cut is None:
+        return template
+    kept = cut[0].replace(cut[1], cut[1] + " and not loop.last", 1) + _R1_KEEPS_LAST_REASONING
+    return template[: cut.start()] + kept + template[cut.end() :]
+
+
 _LAST_IS_ANSWER = "not add_generation_prompt and messages[-1]['role'] == 'assistant'"
 # (template text, repair): Apertus, Reka Flash 3, LLaVA 1.5, LLaVA 1.6 Mistral.
 _ENDS_THE_LAST_ANSWER = (
@@ -2464,10 +2496,14 @@ _ENDS_THE_LAST_ANSWER = (
 def _repaired_chat_template(template):
     """The template without the known faults that drop text, or the end of the last answer, from a training row."""
     template = _mistral_system_in_last_user_turn(template)
+    template = _reasoning_of_the_last_answer(template)
     for text, repaired in _ENDS_THE_LAST_ANSWER:
         if repaired not in template:
             template = template.replace(text, repaired)
-    return template
+    return template.replace(
+        _PHI4_TESTS_FIRST_ROLE,
+        _PHI4_TESTS_FIRST_ROLE.replace("{% if messages", "{% if loop.first and messages"),
+    )
 
 
 def fix_gemma4_string_tool_arguments():
