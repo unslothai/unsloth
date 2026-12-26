@@ -23,6 +23,7 @@ from loggers import get_logger
 from storage import rag_db
 
 from . import config, vec_cache
+from .page_text import UNSPACED_OR_SELECTOR as _UNSPACED_OR_SELECTOR
 
 logger = get_logger(__name__)
 
@@ -69,12 +70,6 @@ def _f32(vector) -> bytes:
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
-
-# Combining marks stay in words; unspaced scripts and kana voicing marks stay split.
-_UNSPACED_OR_SELECTOR = re.compile(
-    "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u1980-\u19df\u1a00-\u1aaf\u1b00-\u1b7f\ua980-\ua9ff"
-    "\uaa60-\uaadf\ufe00-\ufe0f]"
-)
 
 _CJK_RUN = re.compile(f"([{rag_db.CJK}]+)")
 
