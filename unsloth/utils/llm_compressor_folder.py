@@ -111,7 +111,7 @@ def _imports(folder):
     try:
         run = subprocess.run(
             [sys.executable, "-c", _PROBE],
-            env = {**os.environ, "PIP_USER": "0"},  # a `user = true` in pip.conf forbids --target
+            env = env,
             stdout = subprocess.DEVNULL,
             stderr = subprocess.PIPE,
             text = True,

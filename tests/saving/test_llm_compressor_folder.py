@@ -73,6 +73,49 @@ def test_release_for_a_transformers(version, release):
     assert (packages and packages[0][0]) == release
 
 
+def _package(place):
+    """A small `llmcompressor` with the two names the export needs."""
+    modifiers = place / "llmcompressor" / "modifiers"
+    (modifiers / "quantization").mkdir(parents = True)
+    (place / "llmcompressor" / "__init__.py").write_text("oneshot = None")
+    (modifiers / "__init__.py").write_text("")
+    (modifiers / "quantization" / "__init__.py").write_text("QuantizationModifier = None")
+
+
+def test_a_fresh_process_imports_from_the_folder_only(tmp_path, monkeypatch):
+    """With a real process: the folder has to reach it, in front of what the caller had on PYTHONPATH."""
+    full, empty, callers = tmp_path / "full", tmp_path / "empty", tmp_path / "callers"
+    for place in (full, empty, callers):
+        place.mkdir()
+    _package(full)
+    (callers / "llmcompressor.py").write_text("raise ImportError('the wrong one')")
+    monkeypatch.setenv("PYTHONPATH", str(callers))
+    assert folder._imports(str(full)) is None
+    assert "the wrong one" in folder._imports(str(empty))
+    monkeypatch.delenv("PYTHONPATH")
+    assert folder._imports(str(full)) is None
+    (full / "llmcompressor" / "__init__.py").write_text("import no_such_module_here")
+    assert "no_such_module_here" in folder._imports(str(full))
+
+
+def test_a_download_is_imported_before_it_is_kept(home, monkeypatch):
+    """Only the installer is replaced: it puts a small package into the folder it is given."""
+    real, installs = subprocess.run, []
+
+    def run(cmd, **kwargs):
+        if "--target" not in cmd:
+            return real(cmd, **kwargs)
+        installs.append(cmd)
+        _package(Path(cmd[cmd.index("--target") + 1]))
+        return subprocess.CompletedProcess(cmd, 0, stdout = "")
+
+    monkeypatch.setattr(folder.subprocess, "run", run)
+    for _ in range(2):  # fetched, then found
+        path, problem = folder.llm_compressor_folder("5.27.1")
+        assert problem is None and (Path(path) / "llmcompressor").is_dir()
+    assert len(installs) == 1
+
+
 def test_every_package_is_an_exact_version_with_its_sha256():
     for _, _, packages in folder.RELEASES:
         for name, digest in packages + folder.WINDOWS:
