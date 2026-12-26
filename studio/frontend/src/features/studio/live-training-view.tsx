@@ -7,11 +7,14 @@ import {
   useTrainingRuntimeStore,
 } from "@/features/training";
 import type { TrainingViewData } from "@/features/training";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type { ReactElement } from "react";
 import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ChartsSection } from "./sections/charts-section";
+import { InterpretabilitySection } from "./sections/interpretability-section";
 import { OffloadPanel } from "./sections/offload-panel";
 import { ProgressSection } from "./sections/progress-section";
 import {
@@ -36,6 +39,7 @@ function activeRunOverride(
 }
 
 export function LiveTrainingView(): ReactElement {
+  const t = useT();
   const runtime = useTrainingRuntimeStore(
     useShallow((state) => ({
       jobId: state.jobId,
@@ -197,17 +201,32 @@ export function LiveTrainingView(): ReactElement {
           />
         </div>
         <OffloadPanel isTrainingRunning={viewData.isTrainingRunning} />
-        <ChartsSection
-          currentStep={viewData.currentStep}
-          totalSteps={viewData.totalSteps}
-          isTraining={viewData.isTrainingRunning}
-          evalEnabled={viewData.evalEnabled}
-          lossHistory={viewData.lossHistory}
-          lrHistory={viewData.lrHistory}
-          gradNormHistory={viewData.gradNormHistory}
-          evalLossHistory={viewData.evalLossHistory}
-          rlHistory={runtime.rlHistory}
-        />
+        <Tabs defaultValue="training">
+          <TabsList className="mb-2">
+            <TabsTrigger value="training">{t("studio.interpretability.tabTraining")}</TabsTrigger>
+            <TabsTrigger value="interpretability">{t("studio.interpretability.tabInterpretability")}</TabsTrigger>
+          </TabsList>
+          <TabsContent value="training">
+            <ChartsSection
+              currentStep={viewData.currentStep}
+              totalSteps={viewData.totalSteps}
+              isTraining={viewData.isTrainingRunning}
+              evalEnabled={viewData.evalEnabled}
+              lossHistory={viewData.lossHistory}
+              lrHistory={viewData.lrHistory}
+              gradNormHistory={viewData.gradNormHistory}
+              evalLossHistory={viewData.evalLossHistory}
+              rlHistory={runtime.rlHistory}
+            />
+          </TabsContent>
+          <TabsContent value="interpretability">
+            <InterpretabilitySection
+              runId={runtime.jobId}
+              isTraining={viewData.isTrainingRunning}
+              enabled={runConfigOverride?.enableActivationCapture !== false}
+            />
+          </TabsContent>
+        </Tabs>
       </div>
       {showOverlay ? (
         <TrainingStartOverlay

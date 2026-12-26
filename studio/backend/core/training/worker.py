@@ -110,6 +110,45 @@ def _studio_main_rank() -> bool:
     return is_main_rank()
 
 
+def _attach_activation_capture(config: dict, trainer, event_queue: Any) -> None:
+    from core.training.parallel_launch import layout_size
+
+    # Every rank of a multi-process run shares the run id; only rank 0 writes its rows.
+    if not config.get("enable_activation_capture", False) or not _studio_main_rank():
+        return
+    reason = None
+    if trainer.is_audio or trainer.is_audio_vlm:
+        reason = "is not available for audio models"
+    elif layout_size("pp") > 1:
+        # Rank 0 holds only the first stage's layers.
+        reason = "is not available for pipeline-parallel runs"
+    elif layout_size("cp") > 1:
+        # Rank 0 holds only the first part of every sequence.
+        reason = "is not available for context-parallel runs"
+    else:
+        from storage.studio_db import insert_activation_snapshot
+        def save(step, snapshot):
+            try:
+                insert_activation_snapshot(config["job_id"], step, snapshot)
+            except Exception as e:
+                logger.warning("Activation snapshot for step %s was not saved: %s", step, e)
+
+        try:
+            from unsloth.activation_capture import ActivationCaptureCallback
+            trainer.extra_hf_callbacks = [ActivationCaptureCallback(trainer.model, save)]
+        except Exception as e:
+            logger.warning("Activation capture could not start: %s", e)
+            reason = "could not start for this model"
+    if reason:
+        event_queue.put(
+            {
+                "type": "warning",
+                "message": f"Neuron activation capture {reason}; this run records no Interpretability data.",
+                "ts": time.time(),
+            }
+        )
+
+
 def _data_parallel_world_size(config: Optional[dict] = None) -> int:
     """Larger of env world size and CUDA device count, never the sum: distributed runs force n_gpu to 1.
     A Studio multi-process run counts dp replicas only: tp / pp / cp ranks read the same rows, and a layer split
@@ -6000,6 +6039,8 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 f"Could not record the max_steps row bound in {output_dir}: "
                 "resuming this run later will read it as unbounded\n"
             )
+
+        _attach_activation_capture(config, trainer, event_queue)
 
         tensorboard_dir = config.get("tensorboard_dir")
         if config.get("enable_tensorboard", False):

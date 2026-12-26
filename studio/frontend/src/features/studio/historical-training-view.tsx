@@ -3,6 +3,7 @@
 
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   type TrainingRunDetailResponse,
   type TrainingViewData,
@@ -17,6 +18,7 @@ import { translate, useT } from "@/i18n";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useEffect, useState } from "react";
 import { ChartsSection } from "./sections/charts-section";
+import { InterpretabilitySection } from "./sections/interpretability-section";
 import { ProgressSection } from "./sections/progress-section";
 import { mapRunConfigToOverride } from "./sections/run-config-override";
 import { PlayIcon } from "@/lib/play-icon";
@@ -237,17 +239,32 @@ export function HistoricalTrainingView({
         isHistorical={true}
         configOverride={configOverride}
       />
-      <ChartsSection
-        currentStep={viewData.currentStep}
-        totalSteps={viewData.totalSteps}
-        isTraining={false}
-        evalEnabled={viewData.evalEnabled}
-        lossHistory={viewData.lossHistory}
-        lrHistory={viewData.lrHistory}
-        gradNormHistory={viewData.gradNormHistory}
-        evalLossHistory={viewData.evalLossHistory}
-        rlHistory={rlHistory}
-      />
+      <Tabs defaultValue="training">
+        <TabsList className="mb-2">
+          <TabsTrigger value="training">{t("studio.interpretability.tabTraining")}</TabsTrigger>
+          <TabsTrigger value="interpretability">{t("studio.interpretability.tabInterpretability")}</TabsTrigger>
+        </TabsList>
+        <TabsContent value="training">
+          <ChartsSection
+            currentStep={viewData.currentStep}
+            totalSteps={viewData.totalSteps}
+            isTraining={false}
+            evalEnabled={viewData.evalEnabled}
+            lossHistory={viewData.lossHistory}
+            lrHistory={viewData.lrHistory}
+            gradNormHistory={viewData.gradNormHistory}
+            evalLossHistory={viewData.evalLossHistory}
+            rlHistory={rlHistory}
+          />
+        </TabsContent>
+        <TabsContent value="interpretability">
+          <InterpretabilitySection
+            runId={runId}
+            isTraining={false}
+            enabled={configOverride?.enableActivationCapture === true}
+          />
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

@@ -105,6 +105,16 @@ def seed_training(account) -> dict[str, str]:
     return {"run_id": RUN_ID}
 
 
+@seeder("training-activations")
+def seed_training_activations(account) -> dict[str, str]:
+    from storage.studio_db import insert_activation_snapshot
+
+    params = seed_training(account)
+    snapshot = {"channels": [0], "pinned": [], "layers": {SENTINEL: [0.5]}}
+    run_as(account, insert_activation_snapshot, RUN_ID, 0, snapshot)
+    return params
+
+
 @seeder("api-key")
 def seed_api_key(account) -> dict[str, str]:
     _, row = storage.create_api_key(account.username, name = SENTINEL)
@@ -234,6 +244,14 @@ CORE_FACTORIES = {
         reason = "owner-only route: a managed account gets 403 whether or not the project is its own",
     ),
     "routes.training_history:GET:/runs/{run_id}": Factory("training", fragment = SENTINEL),
+    "routes.training_history:GET:/runs/{run_id}/activations": Factory(
+        "training-activations",
+        fragment = SENTINEL,
+        absent = SENTINEL,
+        owner = (200,),
+        wrong = (200,),
+        reason = "a run without snapshots in this account, its own or another's, answers an empty list",
+    ),
     "routes.training_history:PATCH:/runs/{run_id}": Factory(
         "training", {"display_name": EDITED}, fragment = EDITED
     ),

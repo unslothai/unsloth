@@ -106,6 +106,18 @@ def data_parallel_size() -> int:
     return max(1, world // model_ranks)
 
 
+def layout_size(axis: str) -> int:
+    """Ranks along "tp", "pp" or "cp" in this run's layout."""
+    for part in str(os.environ.get("UNSLOTH_PARALLEL", "")).replace(";", ",").split(","):
+        key, _, value = (x.strip().lower() for x in part.partition("="))
+        if key in (axis, f"{axis}_size"):
+            try:
+                return max(1, int(value))
+            except ValueError:
+                return 1
+    return 1
+
+
 def _timeout() -> timedelta:
     try:
         return timedelta(seconds = max(60, int(os.environ.get(TIMEOUT_ENV, "") or 1800)))

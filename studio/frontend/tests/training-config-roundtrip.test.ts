@@ -193,6 +193,7 @@ test("saving and reloading a config keeps the logging settings", () => {
     enableTensorboard: true,
     tensorboardDir: "my-runs",
     logFrequency: 25,
+    enableActivationCapture: true,
   });
 
   const saved = serializeConfigToYaml(useTrainingConfigStore.getState(), false);
@@ -203,6 +204,7 @@ test("saving and reloading a config keeps the logging settings", () => {
     enableTensorboard: false,
     tensorboardDir: "",
     logFrequency: 1,
+    enableActivationCapture: false,
   });
   importConfig(saved);
 
@@ -212,6 +214,7 @@ test("saving and reloading a config keeps the logging settings", () => {
   assert.equal(after.enableTensorboard, true);
   assert.equal(after.tensorboardDir, "my-runs");
   assert.equal(after.logFrequency, 25);
+  assert.equal(after.enableActivationCapture, true);
 });
 
 test("saving and reloading a config keeps the embedding learning rate", () => {

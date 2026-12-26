@@ -368,6 +368,23 @@ export function trainingGpuIndices(
     .filter((i): i is number => typeof i === "number");
 }
 
+// Only the HF text/vision trainer attaches the capture callback.
+export function activationCaptureApplies(
+  config: Pick<
+    TrainingConfigState,
+    "isAudioModel" | "isEmbeddingModel" | "modelType" | "trainingMethod"
+  >,
+): boolean {
+  return (
+    !config.isAudioModel &&
+    !config.isEmbeddingModel &&
+    config.modelType !== "embeddings" &&
+    config.modelType !== "decision" &&
+    config.trainingMethod !== "grpo" &&
+    config.trainingMethod !== "preference"
+  );
+}
+
 export function buildTrainingStartPayload(
   config: TrainingConfigState,
   hfToken: string | null,
@@ -553,6 +570,8 @@ export function buildTrainingStartPayload(
     tensorboard_dir: config.enableTensorboard
       ? config.tensorboardDir.trim() || null
       : null,
+    enable_activation_capture:
+      config.enableActivationCapture && activationCaptureApplies(config),
     // Spread only when sent: a run without a drafter posts exactly the fields it did before.
     ...(sendsDrafter(config, system, cpuTrainingHost)
       ? { drafter: drafterRequestFrom(config) }

@@ -3129,6 +3129,7 @@ async def _admit_training_request(
         "subject": current_subject,
         "gpu_ids": request.gpu_ids,
         "s3_config": request.s3_config.model_dump() if request.s3_config else None,
+        "enable_activation_capture": request.enable_activation_capture,
     }
     training_kwargs.update(resume_overrides)
     if training_kwargs["gguf_file"]:

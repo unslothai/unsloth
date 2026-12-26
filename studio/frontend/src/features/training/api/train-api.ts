@@ -415,3 +415,22 @@ export async function streamTrainingProgress(options: {
 }
 
 export { isAbortError };
+
+export type ActivationRecord = {
+  step: number;
+  /** Hidden-state channel behind each column, and which of them were kept as outliers. */
+  channels: number[];
+  pinned: number[];
+  /** Mean |activation| per column, keyed by decoder layer; null was NaN or infinite. */
+  layers: Record<string, (number | null)[]>;
+};
+
+export async function fetchActivations(
+  runId: string,
+  sinceStep = -1,
+): Promise<ActivationRecord[]> {
+  const response = await authFetch(
+    `/api/train/runs/${encodeURIComponent(runId)}/activations?since_step=${sinceStep}`,
+  );
+  return (await parseJson<{ records: ActivationRecord[] }>(response)).records;
+}

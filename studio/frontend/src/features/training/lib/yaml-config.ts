@@ -133,6 +133,7 @@ export function serializeConfigToYaml(
       enable_tensorboard: state.enableTensorboard,
       tensorboard_dir: state.tensorboardDir,
       log_frequency: state.logFrequency,
+      enable_activation_capture: state.enableActivationCapture,
     },
   };
 

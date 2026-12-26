@@ -6,6 +6,7 @@ block swap): the trained LoRA weights and logged losses are bitwise those of sta
 with an active swap and an eligible trainer, UNSLOTH_OFFLOAD_LAYER_MAJOR = 0 runs none, and auto turns on only after
 measured copy stalls."""
 
+import importlib
 import importlib.util
 import os
 import sys
@@ -267,6 +268,37 @@ def test_trainer_matches_standard_accumulation_bitwise(ga, tmp_path, monkeypatch
         assert torch.equal(w0[k], w1[k]), k
     # Each window holds every swapped layer once on the way down and once on the way up.
     assert sw.log.count(("hold", 1)) == 2 * 2 and sw.log.count(("hold", 2)) == 2 * 2
+
+
+def test_only_the_steps_activation_capture_records_run_without_a_window(ga, tmp_path, monkeypatch):
+    mod, engine = ga
+    package = types.ModuleType("_capture_under_test")
+    package.__path__ = [os.path.join(_ROOT, "unsloth")]
+    monkeypatch.setitem(sys.modules, package.__name__, package)
+    capture = importlib.import_module("_capture_under_test.activation_capture")
+    runs = []
+    for mode in ("0", "1"):
+        seen = {}
+
+        def attach(model):
+            callbacks[:] = [capture.ActivationCaptureCallback(model, seen.__setitem__, 2)]
+
+        callbacks = []
+        engine.layer_major_stats(reset = True)
+        weights, _, _ = _train(
+            mod,
+            tmp_path,
+            monkeypatch,
+            mode,
+            steps = 5,
+            model_hook = attach,
+            trainer_kwargs = {"callbacks": callbacks},
+        )
+        runs.append((weights, seen, _windows(engine)))
+    (w0, s0, n0), (w1, s1, n1) = runs
+    assert s0 == s1 and list(s1) == [0, 2, 4]
+    assert (n0, n1) == (0, 2)
+    assert all(torch.equal(w0[k], w1[k]) for k in w0)
 
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA GPU")

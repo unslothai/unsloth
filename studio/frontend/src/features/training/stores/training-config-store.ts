@@ -1854,6 +1854,8 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           setUserEdit({ targetModules });
         },
         setS3Config: (s3Config) => setUserEdit({ s3Config }),
+        setEnableActivationCapture: (enableActivationCapture) =>
+          setUserEdit({ enableActivationCapture }),
         restoreRunConfig: (config) => {
           const selections = runConfigDraftSelections(config);
           const hyperparameters = mapBackendModelConfigToTrainingPatch({
@@ -1876,6 +1878,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             earlyStoppingPatience: earlyStoppingPatienceFrom(
               config.early_stopping_patience,
             ),
+            enableActivationCapture: config.enable_activation_capture === true,
             ...drafterStateFrom(config.drafter),
           });
           // Fetch capabilities without replacing the saved recipe.
@@ -1931,6 +1934,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             config.training ?? {},
             "early_stopping_patience",
           );
+          const importedCapture = config.logging?.enable_activation_capture;
           const importsDrafter = Object.hasOwn(config.training ?? {}, "drafter");
           const importsGrpo = Object.hasOwn(config.training ?? {}, "grpo");
           const importsPreference = Object.hasOwn(
@@ -1951,6 +1955,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                       ...(patch.trainOnCompletions !== undefined ? { trainOnCompletions: patch.trainOnCompletions } : {}),
                     },
                   }
+                : {}),
+              ...(typeof importedCapture === "boolean"
+                ? { enableActivationCapture: importedCapture }
                 : {}),
               ...(importsPatience
                 ? {
