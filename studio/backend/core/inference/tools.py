@@ -27457,6 +27457,40 @@ def _python_source_encoding(code: str) -> "str | None":
     return declared
 
 
+_LAST_VALUE_RUNNER = os.path.join(_SANDBOX_SITE_DIR, "_unsloth_last_value.py")
+# Their number of characters would read as the result.
+_CALLS_WITHOUT_A_VALUE = frozenset({"print", "write", "writelines", "write_text", "write_bytes"})
+_LAST_VALUE_MAX_BYTES = 12_000_000
+
+
+def _ends_with_a_value(code: str) -> bool:
+    """Whether the last statement is an expression, whose value a notebook would show."""
+    try:
+        body = ast.parse(code).body
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    if not body or not isinstance(body[-1], ast.Expr):
+        return False
+    called = body[-1].value.func if isinstance(body[-1].value, ast.Call) else None
+    return getattr(called, "attr", getattr(called, "id", None)) not in _CALLS_WITHOUT_A_VALUE
+
+
+def _last_value(path: str, written: os.stat_result) -> str:
+    """What `_unsloth_last_value` left behind the script, if this is still the file Studio wrote."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        with os.fdopen(os.open(path, flags | getattr(os, "O_BINARY", 0)), "rb") as stream:
+            now = os.fstat(stream.fileno())
+            if (now.st_dev, now.st_ino) != (written.st_dev, written.st_ino):
+                return ""
+            stream.seek(written.st_size)
+            left = stream.read(_LAST_VALUE_MAX_BYTES).decode("ascii")
+        value = ast.literal_eval(left.strip().removeprefix("# ")) if left else ""
+    except (OSError, ValueError, SyntaxError, RecursionError, MemoryError):
+        return ""
+    return value if isinstance(value, str) else ""
+
+
 def _python_exec(
     code: str,
     cancel_event = None,
@@ -27543,6 +27577,10 @@ def _python_exec(
         _scratch_name = os.path.basename(tmp_path)
         with os.fdopen(fd, "w", encoding = source_encoding) as f:
             f.write(code)
+            f.flush()
+            written = os.fstat(f.fileno())
+        shows_value = _ends_with_a_value(code)
+        runner = (_LAST_VALUE_RUNNER,) if shows_value else ()
 
         # Managed accounts keep their outer boundary (some confinement objects are placeholders).
         use_launch_planner = confinement is None or not confinement.confines
@@ -27582,7 +27620,7 @@ def _python_exec(
         if use_launch_planner:
             prepared = _prepare_tool_launch(
                 os_sandbox.ToolLaunchPlan(
-                    argv = (sys.executable, "-u", tmp_path),
+                    argv = (sys.executable, "-u", *runner, tmp_path),
                     workdir = workdir,
                     env = safe_env,
                     preexec_fn = base_preexec,
@@ -27606,7 +27644,8 @@ def _python_exec(
             popen_kwargs.update(cwd = workdir, env = safe_env)
             if sys.platform != "win32":
                 popen_kwargs["preexec_fn"] = base_preexec
-            argv = _apply_confinement(confinement, popen_kwargs, [sys.executable, "-u", tmp_path])
+            argv = [sys.executable, "-u", *runner, tmp_path]
+            argv = _apply_confinement(confinement, popen_kwargs, argv)
             proc = subprocess.Popen(argv, **popen_kwargs)
 
         # Capture the group before any watcher can reap the leader (see _capture_process_group); None on Windows.
@@ -27628,6 +27667,10 @@ def _python_exec(
         output, timed_out, omitted = _drain_process_output(
             proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
         )
+        if shows_value and proc.returncode == 0 and not timed_out and not output.strip():
+            output = _last_value(tmp_path, written) or output
+            if output_callback is not None and output.strip():
+                output_callback(output)
         if task is not None:
             _record_task_end(task, proc, timed_out, output, not disable_sandbox)
         if prepared is not None:
