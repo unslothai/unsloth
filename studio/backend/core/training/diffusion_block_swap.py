@@ -497,6 +497,7 @@ def compile_swapped_blocks(
     fullgraph: bool,
     dynamic: bool = True,
     options: Optional[dict] = None,
+    guard = None,
 ) -> int:
     """Compiles forward, not _call_impl, whose swap hooks would break fullgraph."""
     import torch
@@ -504,9 +505,9 @@ def compile_swapped_blocks(
     n = 0
     for _, mod in swap_block_lists(transformer):
         for block in mod:
-            block.forward = torch.compile(
-                block.forward, fullgraph = fullgraph, dynamic = dynamic, options = options
-            )
+            eager = block.forward
+            compiled = torch.compile(eager, fullgraph = fullgraph, dynamic = dynamic, options = options)
+            block.forward = compiled if guard is None else guard.wrap(compiled, eager)
             n += 1
     return n
 
