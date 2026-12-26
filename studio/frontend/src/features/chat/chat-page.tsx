@@ -3102,6 +3102,7 @@ export function ChatPage({
   active,
 }: { search: ChatSearch; active: boolean }): ReactElement {
   const t = useT();
+  const rightToLeftLayout = useChatPreferencesStore((s) => s.rightToLeftLayout);
   const [contextMeterHost, setContextMeterHost] = useState<HTMLDivElement | null>(null);
   const showContextWindowUsage = useChatPreferencesStore(
     (s) => s.showContextWindowUsage,
@@ -5780,7 +5781,11 @@ export function ChatPage({
       value={modelConfigRequest === null && !handoffOwnsPicker}
     >
     <ComposerModelPickerContext.Provider value={composerPickerSource}>
-    <div data-chat-page-root="" className="relative flex min-h-0 min-w-0 flex-1 basis-0 overflow-hidden bg-background">
+    <div
+      data-chat-page-root=""
+      dir={rightToLeftLayout ? "rtl" : "ltr"}
+      className="relative flex min-h-0 min-w-0 flex-1 basis-0 overflow-hidden bg-background"
+    >
       {/* Portaled surfaces escape the hidden wrapper, so gate them on `active`. */}
       {active && <GuidedTour {...tour.tourProps} />}
       {/* One app-level mount driven by global state, or Compare's composers each render a copy. */}
@@ -5801,7 +5806,9 @@ export function ChatPage({
             className="chat-header-fade pointer-events-none absolute left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] top-[var(--studio-content-top-inset,0px)] z-20 h-[calc(var(--studio-chat-header-height,48px)+var(--chat-header-fade-tail))]"
           />
         )}
+        {/* Stays left-to-right: its insets and the pinned panel toggle are tied to physical window edges. */}
         <div
+          dir="ltr"
           data-side-panel-inset=""
           className={cn(
             "pointer-events-none absolute top-[var(--studio-content-top-inset,0px)] left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] z-40 flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start pt-[var(--studio-chat-header-padding-top,11px)] pr-[calc(max(0px,var(--studio-top-bar-end)-var(--thread-scrollbar-gutter,10px))+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
