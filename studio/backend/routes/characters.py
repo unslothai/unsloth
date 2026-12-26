@@ -190,7 +190,6 @@ class CharacterChatCreate(BaseModel):
     reasoningLevels: Optional[list[Annotated[str, Field(max_length = 16)]]] = Field(
         default = None, max_length = 16
     )
-    # The answering model has no page reader of its own.
     searchOpensLinks: bool = False
     # Per character: first, alternate, then group-only greetings (in groups), resolved by the client.
     greetings: Optional[

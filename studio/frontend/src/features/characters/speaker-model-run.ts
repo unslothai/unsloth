@@ -152,7 +152,6 @@ function noticeFallback(turn: CharacterTurn, name: string, model: string): void 
   });
 }
 
-// `chatThinking`: the chat's own choice, before its model's limits (Kimi K2 cannot search and think).
 export async function speakerModelRun(
   turn: CharacterTurn,
   runtime: ChatRuntime,

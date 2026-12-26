@@ -61,7 +61,6 @@ async function characterChatInput(characterIds: string[]) {
   // Send the selected model's levels: the server only knows the model it has loaded, not a connection's.
   const runtime = useChatRuntimeStore.getState();
   const thinking = runtime.params.checkpoint ? modelThinking(runtime) : null;
-  // Not the selected model: that can still be the one of the saved chat being left.
   const { modelId, ggufVariant } = runtime.newChatModel;
   const newChat = { ...runtime, activeGgufVariant: ggufVariant, params: { ...runtime.params, checkpoint: modelId } };
   const connection = parseExternalModelId(ownAnsweringModel(cast[0], newChat) ?? modelId);

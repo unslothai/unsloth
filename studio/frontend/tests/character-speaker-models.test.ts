@@ -436,7 +436,6 @@ test("a new assistant chat says whether the answering model needs Search to open
     for (const id of Object.keys(cast)) await startCharacterChat([id]);
     return Object.fromEntries(Object.keys(cast).map((id, i) => [id, sent[i]]));
   };
-  // The open chat can be a saved one on another model; "" while the default model is still loading.
   for (const open of ["", QWEN, claude, ...others]) {
     for (const selected of ["", QWEN, ...others]) {
       assert.deepEqual(await needsSearch(selected, open), { plain: true, ownClaude: false, ownOllama: true, ownGone: true, ownLocal: true, hint: true });

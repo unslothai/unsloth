@@ -70,7 +70,6 @@ export type QueuedChatRunSettings = Pick<
   params: ChatRuntimeState["params"];
   // Sampling keys the chat itself held at queue time; the load's recommendation cannot replace them.
   chatOwnedSamplingKeys?: RecommendedSamplingKey[];
-  // The chat's own Thinking, for a speaker whose model has none of the chat model's limits.
   chatThinking?: boolean;
   // A model pick made after this time outranks the turn's model.
   modelIntent?: number;
