@@ -73,8 +73,7 @@ class _Cuda:
 
     @staticmethod
     def available():
-        # HIP replay is not verified against the eager step.
-        return torch.version.hip is None and torch.cuda.is_available()
+        return torch.cuda.is_available()
 
     @staticmethod
     def current_device():
@@ -114,7 +113,7 @@ class _Cuda:
 
     @staticmethod
     def multidevice_supported():
-        return True
+        return torch.version.hip is None  # two Radeon cards: not measured
 
     @staticmethod
     def mempool():
@@ -542,10 +541,32 @@ def wanted(model):
     if (
         G.ENABLED is None
         and os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS", "") != "1"
-        and G._fma_gguf_experts(model)
+        and (
+            G._fma_gguf_experts(model) or (torch.version.hip is not None and _slower_on_rocm(model))
+        )
     ):
         return False
     return _plain_forward(model)
+
+
+def _slower_on_rocm(model):
+    """Where a replay is not measured or saves nothing. R9700: only gpt-oss 4-bit (short calls 5% slower). Ryzen AI Max:
+    experts (Gemma 4 26B 0 to 5%) and Qwen3.5 (up to 18% slower on Windows, where a replayed sort takes 10 times as long).
+    An RX 9000 on Windows is not measured, so it follows the Ryzen."""
+    if not G._rocm_default_ok():
+        return True
+    from ..kernels.hip_runtime import arch
+
+    experts = any(
+        "Experts" in type(m).__name__ or "Moe" in type(m).__name__ for m in walk_modules(model)
+    )
+    if sys.platform != "win32" and arch(model.device.index or 0).startswith("gfx12"):
+        return experts and G._projection_kind(model) == "nf4"
+    config = getattr(model, "config", None)
+    if hasattr(config, "get_text_config"):
+        config = config.get_text_config(decoder = True)
+    kinds = set(getattr(config, "layer_types", None) or ())
+    return experts or not kinds <= {"full_attention", "sliding_attention"}
 
 
 class _Shape:
@@ -2055,7 +2076,7 @@ def _multidevice_reason(model, devices):
     if not _multidevice_enabled():
         return "multi-device (UNSLOTH_DECODE_MULTIDEVICE_GRAPHS=0)"
     if not _BACKEND.multidevice_supported():
-        return "multi-device capture needs a newer torch"
+        return "multi-device capture is not supported here"
     if not _hooks_align_only(model):
         return "multi-device with offload or non-align hooks"
     return None
