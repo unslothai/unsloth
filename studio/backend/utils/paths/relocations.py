@@ -22,7 +22,6 @@ _cache: dict[str, dict[str, dict]] = {}
 _generation = 0
 _HOME_VARIABLES = ("UNSLOTH_STUDIO_HOME", "STUDIO_HOME", "UNSLOTH_HOME")
 _db_keys: dict[tuple, str] = {}
-# Set by core.library to finish a move that a crash cut short.
 resume_move: Optional[Callable[[str], None]] = None
 
 
@@ -114,7 +113,7 @@ def _chosen_entry(key: str) -> Optional[dict]:
     try:
         return _load().get(key)
     except sqlite3.OperationalError as exc:
-        # Only a missing table returns None; using the default folder on other errors loses files.
+        # Only a missing table returns None; a default folder on other errors loses files.
         if "no such table" in str(exc):
             return None
         raise

@@ -100,7 +100,6 @@ class CachedModelRepo(BaseModel):
     companion: Optional[bool] = None
     # Snapshot path for a copy the bare repo id cannot reach (legacy cache while another is active).
     load_id: Optional[str] = None
-    # "adapter" means a cached LoRA/PEFT repo.
     model_format: Optional[str] = None
     artifact_kind: Optional[LocalArtifactKind] = None
     # False for an encoder-only repo (embedding/CLIP/ViT).
@@ -137,7 +136,6 @@ from utils.paths.scan_folder_health import (
     refresh_failed_scan_folders,
 )
 
-# _HF_REPO_ID_RE matches the "owner/name" shape; anything else is a path.
 from utils.hidden_models import (
     _HF_REPO_ID_RE,
     _existing_resolved_path,
@@ -161,7 +159,7 @@ def _cached_decision_repo_ids() -> set[str]:
 
 
 def hidden_model_matchers() -> tuple[list[str], list[str], list[str]]:
-    """A local-path embedder is hidden by exact path only, never by a generic basename substring."""
+    """Hide a local-path embedder by exact path only, never by basename substring."""
     from core.rag import config as rag_config
 
     needles = [
@@ -237,7 +235,7 @@ def _resolve_hub_token(header_token: HfTokenArg, query_token: Optional[str]) -> 
         return header_explicit
     query_explicit = _normalize_hf_token(query_token)
     if query_explicit:
-        # normalize_token cannot create the UI-session marker; rebuild it from the header's caller class.
+        # normalize_token cannot create the UI-session marker, so use the header's caller class.
         return hf_token_arg(query_explicit, allow_ambient_token = not is_anonymous(header_token))
     return False if is_anonymous(header_token) else None
 
@@ -668,7 +666,7 @@ def _dir_has_downloaded_model(directory: Path, max_entries: int = 4000) -> bool:
                     low = entry.name.lower()
                     if is_appledouble_metadata(entry):
                         continue
-                    # Imatrix-only folders aren't surfaced, so counting one would advertise an empty chip.
+                    # Imatrix-only folders aren't listed, so counting one gives an empty chip.
                     if low.endswith(".gguf") and not _is_imatrix_path(entry.name):
                         return True
                     if low.endswith(".safetensors"):
@@ -2557,7 +2555,6 @@ async def scan_diffusion_loras(
                 "fine_tuned": e.fine_tuned,
                 "recommended_steps": e.recommended_steps,
                 "recommended_guidance": e.recommended_guidance,
-                # A high/low-noise pair, baked one per expert.
                 "expert_pair": e.weight_name_2 is not None,
             }
             for e in entries
@@ -2783,7 +2780,6 @@ def _delete_gguf_variant_files(root: Path, variant: str) -> tuple[int, int]:
         except ValueError:
             relative = path.name
         weights.append((path, relative))
-    # checkpoint-qualified keys isolate sibling builds that share a quant.
     keys = gguf_variant_keys_by_checkpoint(relative for _path, relative in weights)
     for path, relative in weights:
         if keys[relative].lower() != variant.lower():
@@ -4084,7 +4080,6 @@ async def get_gguf_variants(
                 variant_sources.get(v.quant.lower(), context_model)
             )
             v.download_size_bytes = v.download_size_bytes or v.size_bytes
-        # Re-redact the resolved host path on the way out.
         return redact_host_paths(response, via_api_key = via_api_key)
     except HTTPException:
         raise
@@ -4334,7 +4329,6 @@ def _iter_gguf_paths(root: Path, deadline: Optional[float] = None):
 
 
 def _repo_gguf_size_bytes(repo_info) -> int:
-    """Dedupe by blob: revisions share blobs."""
     unique_blobs: dict[str, int] = {}
     for revision in repo_info.revisions:
         rev_id = getattr(revision, "commit_hash", None) or str(id(revision))
@@ -4627,7 +4621,6 @@ def _repo_model_load_id(repo_info, active_root: Optional[Path]) -> Optional[str]
 
 
 def _repo_model_format(repo_info, selected: Optional[Path] = None) -> Optional[str]:
-    """An adapter ships adapter_config.json; a merged model does not."""
     for snapshot in [selected] if selected is not None else _repo_model_snapshots(repo_info):
         try:
             if (snapshot / "adapter_config.json").is_file():
@@ -4759,7 +4752,7 @@ def cached_model_rows(cache_scans = None) -> list[dict]:
                         row["diffusers"] = True
                     if is_partial:
                         row["partial"] = True
-                    # Companions stay listed so they can be deleted, but flagged so pickers never offer them as a load.
+                    # Companions are listed for deletion; the flag stops pickers loading them.
                     if _is_sd_cpp_companion_repo(repo_id) or cross_root_folders:
                         row["companion"] = True
                     # No pipeline index: loadable only via from_single_file.

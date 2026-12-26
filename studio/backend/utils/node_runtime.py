@@ -33,7 +33,7 @@ def _version_meets_floor(version: str) -> bool:
 
 
 def managed_node_dir() -> Path:
-    """Same parent folder as llama.cpp in _find_llama_server_binary; setup.sh installs Node there (_NODE_PARENT)."""
+    """Same parent as llama.cpp in _find_llama_server_binary; setup.sh installs Node there."""
     legacy_node = Path.home() / ".unsloth" / "node"
     try:
         # Lazy: this module must import even if utils.paths cannot.
@@ -107,7 +107,7 @@ def _path_has_usable_node(
         return False
     launcher = npx if require_npx else npm
     if _IS_WINDOWS and launcher:
-        # On Windows, npm.cmd and npx.cmd run the node.exe beside them if there is one, so validate that one.
+        # Windows npm.cmd/npx.cmd prefer a node.exe beside them; validate that one.
         sibling = os.path.join(os.path.dirname(launcher), "node.exe")
         try:
             if os.path.isfile(sibling):
@@ -239,5 +239,4 @@ def resolve_node_executable() -> str | None:
         _resolved_node = str(managed)
         return _resolved_node
 
-    # Not cached, so a later install is picked up.
     return system_node
