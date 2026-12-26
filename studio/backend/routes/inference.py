@@ -45270,10 +45270,13 @@ def _chat_file_version(
     rel = os.path.relpath(path, sandbox_dir).replace(os.sep, "/")
     try:
         # Gone from the project's earlier folder it was written in, a file resolves to the current one.
-        kept, _ = file_history.store().version_of(chat, _sandbox_dir_for(session_id, False), rel)
-        if kept is not None:
-            return kept, False
-        return file_history.store().version_of(chat, sandbox_dir, rel)
+        version_of = file_history.store().version_of
+        named = _sandbox_dir_for(session_id, False)
+        kept, changed = version_of(chat, named, rel, path)
+        if kept is None and named != sandbox_dir:
+            kept, later = version_of(chat, sandbox_dir, rel, path)
+            changed = kept is None and (changed or later)
+        return kept, changed
     except Exception:
         logger.warning("Could not read the file history of %s", chat, exc_info = True)
         return None, False

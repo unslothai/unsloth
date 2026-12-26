@@ -694,8 +694,8 @@ class FileHistory:
                     wrote.setdefault(rel, set()).add(digest)
         return wrote
 
-    def version_of(self, chat_id, workdir, rel) -> "tuple[Optional[bytes], bool]":
-        """What this chat last wrote there; without a copy of it, whether the file changed since."""
+    def version_of(self, chat_id, workdir, rel, path) -> "tuple[Optional[bytes], bool]":
+        """What this chat last wrote there; without a copy of it, whether *path* is a later version."""
         workdir = os.path.realpath(workdir)
         versions = (
             "FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id"
@@ -725,8 +725,12 @@ class FileHistory:
                 (workdir, rel, checkpoint) * 2,
             ).fetchone()
         # A write outside Unsloth is recorded only when the next call starts.
-        live = _probe(workdir, (rel,)).get(rel, ())[:2]
-        return None, bool(changed or (now and live and live != (now.mtime_ns, now.size)))
+        with contextlib.suppress(OSError):
+            live = os.stat(path)
+            changed = changed or (
+                now and (live.st_mtime_ns, live.st_size) != (now.mtime_ns, now.size)
+            )
+        return None, bool(changed)
 
     def no_other_chat_wrote(self, chat_id, workdir, rel, digest) -> bool:
         """False too while another chat's call runs there: what it wrote is recorded when it ends."""

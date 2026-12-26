@@ -256,6 +256,37 @@ def test_a_side_keeps_its_file_after_the_project_changed_folder(project, tmp_pat
         (first / "page.html").unlink(missing_ok = True)
 
 
+@pytest.mark.parametrize("gone", ["replaced, then deleted", "deleted", "moved along"])
+def test_a_large_file_gone_from_an_earlier_folder_is_told_apart(
+    project, tmp_path, monkeypatch, gone
+):
+    monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 2)
+    folders = [tmp_path / name for name in ("shop", "shop-2")]
+    for folder in folders:
+        folder.mkdir()
+    first = project.add("p1", folders[0]) / "page.html"
+    project.edit("left", "page.html", "left")
+    if gone.startswith("replaced"):
+        project.edit("right", "page.html", "right", old = "left")
+    second = project.add("p1", folders[1]) / "page.html"
+    if gone == "moved along":
+        first.rename(second)
+    else:
+        first.unlink()
+        project.edit("right", "page.html", "right again")
+
+    text = second.read_text(encoding = "utf-8")
+    session = {"session_id": "project-p1@1", "filename": "page.html"}
+    for chat, changed in (("left", gone != "moved along"), ("another-chat", False)):
+        got = project.client.get(f"{FILES}/project-p1@1/page.html", params = {"chat": chat})
+        assert got.text == text
+        assert ("x-unsloth-file-changed" in got.headers) is changed
+        link = project.client.post(
+            "/api/inference/sandbox-download-link", params = {**session, "chat": chat}
+        )
+        assert link.json()["changed"] is changed
+
+
 @pytest.mark.parametrize("cap", ["CHAT_CAP_CHECKPOINTS", "GLOBAL_CAP_BYTES"])
 @pytest.mark.parametrize("too_large", [False, True])
 def test_a_version_dropped_from_the_history_is_told_apart(project, monkeypatch, cap, too_large):
@@ -343,5 +374,10 @@ def test_a_side_reads_only_its_own_project(project, tmp_path, monkeypatch):
         authentication.subject_for_header_or_query_token,
     )
     assert project.read("page.html", "left").status_code == 401
-    assert run_as(alice, file_history.store).version_of("left", str(folder), "page.html")[0] is None
+    assert (
+        run_as(alice, file_history.store).version_of(
+            "left", str(folder), "page.html", str(folder / "page.html")
+        )[0]
+        is None
+    )
     policy.invalidate_account_cache()
