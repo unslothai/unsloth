@@ -118,7 +118,9 @@ def test_every_training_batch_asks_on_windows_only(monkeypatch):
         calls = []
         monkeypatch.setattr(_utils, "return_cached_memory", lambda: calls.append(1))
         with pytest.raises(Exception):
-            Trainer.training_step(object())  # no trainer: only the order matters
+            Trainer.training_step(
+                types.SimpleNamespace(model = None), None, {}
+            )  # stops after the question
         assert calls == [1]
 
 
