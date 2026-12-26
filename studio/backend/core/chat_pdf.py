@@ -13,6 +13,7 @@ import itertools
 import json
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 TOO_LONG_EXIT_CODE = 3
@@ -150,13 +151,63 @@ def _is_rtl(node) -> bool:
     return node.get_attributes().get("dir") == "rtl"
 
 
-# Story has no bidi isolation: without marks, signs at either end of code or an English item change sides.
-def _keep_left_to_right(body, node) -> None:
-    attributes = node.get_attributes()
+def _direction(node) -> str | None:
+    direction = node.get_attributes().get("dir")
+    if direction != "auto":
+        return direction
+    return "rtl" if _first_strong(node) in ("R", "AL") else "ltr"
+
+
+def _first_strong(node) -> str | None:
+    if node.is_text:
+        kinds = map(unicodedata.bidirectional, node.text)
+        return next((kind for kind in kinds if kind in ("L", "R", "AL")), None)
+    child = node.first_child
+    while child is not None:
+        if child.is_text or "dir" not in child.get_attributes():
+            if found := _first_strong(child):
+                return found
+        child = child.next
+    return None
+
+
+# Story has no bidi isolation, and its bidi algorithm predates U+2066-2069: embed instead.
+def _embed(body, node, direction: str) -> None:
+    if node.first_child is None:
+        return
+    mark = "\u202b" if direction == "rtl" else "\u202a"
+    # An embedding ends with its line.
+    for line_break in list(_line_breaks(node)):
+        line_break.insert_after(body.create_text_node(mark))
+    node.first_child.insert_before(body.create_text_node(mark))
+    node.append_child(body.create_text_node("\u202c"))
+
+
+def _line_breaks(node):
+    child = node.first_child
+    while child is not None:
+        if child.tagname == "br":
+            yield child
+        elif not child.is_text:
+            yield from _line_breaks(child)
+        child = child.next
+
+
+def _keep_direction(body, node) -> None:
     inline_code = node.tagname == "code" and node.parent.tagname != "pre"
-    if inline_code or attributes.get("class") == "formula" or attributes.get("dir") == "ltr":
-        node.insert_before(body.create_text_node("\u200e"))
-        node.insert_after(body.create_text_node("\u200e"))
+    formula = "formula" in node.get_attributes().get("class", "").split()
+    if not (inline_code or formula):
+        if direction := _direction(node):
+            _embed(body, node, direction)
+        return
+    _embed(body, node, "ltr")
+    around = node.parent
+    while around is not None and "dir" not in around.get_attributes():
+        around = around.parent
+    # Else `a`, `b` in right-to-left text joins into one left-to-right run.
+    if around is not None and _direction(around) == "rtl":
+        node.insert_before(body.create_text_node("\u200f"))
+        node.insert_after(body.create_text_node("\u200f"))
 
 
 def _number_width(number: int) -> float:
@@ -173,6 +224,11 @@ def _hang_marker(body, item, text: str, width: float) -> None:
         node = node.next
     if node is not None and node.tagname in _LINE_TAGS and node.first_child is not None:
         node.set_attribute("style", style)
+        # The marker stays on the list's side, whatever the direction of the item's text.
+        side = _direction(item.parent)
+        if side and (direction := _direction(node)):
+            _embed(body, node, direction)
+            node.set_attribute("dir", side)
         node.first_child.insert_before(marker)
         return
     line = body.create_element("div")
@@ -248,6 +304,12 @@ def render_chat_pdf(
     for name in ("div", "li", "blockquote", "details"):
         for parent in list(each(name)):
             _box_loose_text(story.body, parent)
+    if 'dir="' in body_html:
+        for name in ("code", "span"):
+            for node in list(each(name)):
+                _keep_direction(story.body, node)
+        for pre in each("pre"):
+            pre.set_attribute("dir", "ltr")
     for ordered in list(each("ol")):
         _number_list(story.body, ordered)
     # Story draws bullets on the left whatever the direction.
@@ -256,12 +318,6 @@ def render_chat_pdf(
             for item in _items(listing):
                 _hang_marker(story.body, item, "\u2022 ", 0)
     story.body.find("h1", None, None).set_attribute("dir", "auto")
-    if 'dir="' in body_html:
-        for name in ("code", "span"):
-            for node in list(each(name)):
-                _keep_left_to_right(story.body, node)
-        for pre in each("pre"):
-            pre.set_attribute("dir", "ltr")
 
     def tag(node, fill):
         identifier = f"pdf-fill-{len(fills)}"

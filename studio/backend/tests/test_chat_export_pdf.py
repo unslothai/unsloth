@@ -382,6 +382,68 @@ def test_code_blocks_in_right_to_left_lists_and_quotes_run_left_to_right(contain
     assert words['print("hello");'] < 120
 
 
+def _drawn_lines(body: str) -> list[str]:
+    response = _client().post("/api/chat-export/pdf", json = {"title": "Chat", "html": body})
+    assert response.status_code == 200
+    lines = {}
+    with pymupdf.open("pdf", response.content) as document:
+        for block in document[0].get_text("rawdict")["blocks"]:
+            for line in block.get("lines", ()):
+                for span in line["spans"]:
+                    for char in span["chars"]:
+                        if char["c"].strip():
+                            lines.setdefault(round(char["origin"][1]), []).append(
+                                (char["origin"][0], char["c"])
+                            )
+    return ["".join(char for _, char in sorted(line)) for _, line in sorted(lines.items())]
+
+
+def test_code_formulas_and_items_keep_their_own_direction_when_scripts_mix():
+    word = "שלום"
+    drawn = word[::-1]
+    lines = _drawn_lines(
+        f'<p dir="auto">{word} <code>print("{word}");</code> {word}</p>'
+        f'<p dir="auto">{word} <span class="formula">$a = {word} + b!$</span> {word}</p>'
+        f'<p dir="auto">{word} <code>a.py</code>, <code>b.py</code></p>'
+        f'<p dir="auto"><code>--</code> {word}</p>'
+        f'<ul dir="rtl"><li><span dir="auto">Run {word} now!</span></li></ul>'
+        f'<ol dir="ltr" start="3"><li><span dir="auto">{word} Python!</span></li></ol>'
+        f'<ol dir="rtl"><li><p dir="auto">One!<br><em>two!<br>{word} b!</em></p></li></ol>'
+    )
+    assert lines[-9:] == [
+        f'{drawn}print("{drawn}");{drawn}',
+        f"{drawn}$a={drawn}+b!${drawn}",
+        f"b.py,a.py{drawn}",
+        f"{drawn}--",
+        f"Run{drawn}now!\u2022",
+        f"3.!Python{drawn}",
+        "One!.1",
+        "two!",
+        f"{drawn}b!",
+    ]
+
+
+@pytest.mark.parametrize(
+    "text", ['<p dir="auto">{}</p>', '<h2 dir="auto">{}</h2>', '<span dir="auto">{}</span>']
+)
+def test_markers_stay_on_the_side_of_their_list(text):
+    hebrew, english = text.format("שלום"), text.format("English <code>x</code> item!")
+    lines = _drawn_lines(
+        f'<ol dir="rtl"><li>{hebrew}</li><li>{english}</li></ol>'
+        f'<ul dir="rtl"><li>{hebrew}</li><li>{english}</li></ul>'
+        f'<ol dir="ltr" start="3"><li>{english}</li><li>{hebrew}</li></ol>'
+    )
+    drawn = "שלום"[::-1]
+    assert lines[-6:] == [
+        f"{drawn}.1",
+        "Englishxitem!.2",
+        f"{drawn}\u2022",
+        "Englishxitem!\u2022",
+        "3.Englishxitem!",
+        f"4.{drawn}",
+    ]
+
+
 def test_nested_lists_keep_their_own_numbers():
     body = (
         f'<ol start="3"><li>outer<ol><li>one</li></ol></li><li>next<ol start="7"><li>seven{_CODE}'
