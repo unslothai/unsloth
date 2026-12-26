@@ -216,6 +216,7 @@ import {
   stopRecoveredRun,
   pythonToolRunsInStudio,
   withAttachmentOriginal,
+  lacksPythonCopy,
   priorPassTiming,
 } from "@/features/chat";
 import { markAutomaticRunStart } from "@/components/assistant-ui/automatic-run-start";
@@ -4812,16 +4813,23 @@ const Composer: FC<{
             resolvedRunSettings,
           );
           const authSessionEpoch = getAuthSessionEpoch();
+          const temporary = incognitoAtQueueStart || detached;
           const readyPrompt = await prepareQueuedPromptFiles(
             prompt,
-            (file, attachment) =>
-              withAttachmentOriginal(
+            async (file, attachment) => {
+              const ready = await withAttachmentOriginal(
                 { file },
                 attachment,
-                incognitoAtQueueStart || detached,
+                temporary,
                 authSessionEpoch,
                 keepQueuedFilesForPython,
-              ),
+              );
+              // Retried, then paused: the model would be told of a file python cannot open.
+              if (keepQueuedFilesForPython && !temporary && lacksPythonCopy(ready)) {
+                throw new Error(`Could not upload ${file.name}`);
+              }
+              return ready;
+            },
           );
           prompt.attachments = readyPrompt.attachments;
           prompt.attachmentFiles = readyPrompt.attachmentFiles;

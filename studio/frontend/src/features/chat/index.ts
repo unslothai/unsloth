@@ -118,6 +118,7 @@ export {
   useChatShortcutsActive,
 } from "./runtime-provider";
 export { withAttachmentOriginal } from "./attachment-originals";
+export { lacksPythonCopy } from "./sandbox-attachments";
 export {
   CHAT_RAG_CAPTION_KEY,
   CHAT_RAG_OCR_KEY,

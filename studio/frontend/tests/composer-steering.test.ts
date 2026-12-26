@@ -5,6 +5,7 @@ import { enText } from "./helpers/en-text.ts";
 import ts from "./helpers/typescript.mjs";
 import { readSrc } from "./helpers/kit.ts";
 import { productionFunctions } from "./helpers/tsx-ast.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 import { awaitsUserAnswer } from "../src/features/chat/utils/ask-user.ts";
 import {
   localPromptQueueModelBoundary,
@@ -659,6 +660,7 @@ for (const researched of [true, false]) {
         return prompt;
       },
       withAttachmentOriginal: (...args: unknown[]) => void kept.push(args[4] as boolean),
+      lacksPythonCopy: () => false,
       queuedPromptMessage: (prompt: unknown) => prompt,
     };
     const create = new Function(...Object.keys(deps), targetFactoryJs)(...Object.values(deps)) as () => Promise<{
@@ -667,6 +669,71 @@ for (const researched of [true, false]) {
     await (await create()).append({ prompt: "read it" }, false, () => undefined);
     assert.deepEqual(kept, [researched]);
     assert.deepEqual([registered.codeToolsEnabled, registered.deepResearchEnabled], [researched, !researched]);
+  });
+}
+
+for (const upload of ["fails", "works"] as const) {
+  test(`a queued archive only python can read ${upload === "fails" ? "is not sent without its file" : "is sent with its upload"}`, async () => {
+    const settings = { params: { checkpoint: "local" }, draftMemoryOff: [] };
+    const item = { id: "chat", remoteId: "chat" };
+    const sent: { attachments: object[] }[] = [];
+    const thread = { getState: () => ({ messages: [] }), append: (message: { attachments: object[] }) => void sent.push(message) };
+    const threads = {
+      getItemById: () => ({ getState: () => item, initialize: async () => item }),
+      getById: () => thread,
+    };
+    const original = { sha256: "ab".repeat(32), sizeBytes: 3 };
+    const originals = { attachmentOriginal: (attachment: { original?: object }) => attachment.original ?? null };
+    const sandbox = loadWithStubs<typeof import("../src/features/chat/sandbox-attachments.ts")>(
+      new URL("../src/features/chat/sandbox-attachments.ts", import.meta.url),
+      { "./attachment-originals": originals, "./open-document-accept": {}, "./text-attachment-accept": {} },
+    );
+    const deps = {
+      ...queuedAttachments,
+      aui: {
+        threads: () => ({ __internal_getAssistantRuntime: () => ({ threads }) }),
+        threadListItem: () => ({ getState: () => item }),
+      },
+      detached: false,
+      referenceThreadId: "chat",
+      chatHistoryClearBoundary: { capture: () => 0 },
+      promptQueueTargetMountedRef: { current: true },
+      useChatRuntimeStore: { getState: () => ({ ...settings, hydratePersistedSettings: async () => undefined }) },
+      compactIds: (ids: unknown[]) => [...new Set(ids.filter(Boolean))],
+      withChatMaxTokens: (chat: unknown) => chat,
+      snapshotQueuedChatRunSettings: () => settings,
+      chatOwnedSamplingKeys: () => [],
+      persistChatModelSelection: { intent: () => 1 },
+      parseExternalModelId,
+      registerQueuedChatRunSettings: () => 1,
+      addQueuedChatRunSettingsThreadIds: () => undefined,
+      discardQueuedChatRunSettings: () => undefined,
+      syncPromptQueueUI: () => undefined,
+      isPromptQueueTakenOver: () => false,
+      getAuthSessionEpoch: () => 0,
+      pythonToolRunsInStudio: () => true,
+      // Swallows a failed upload, as in attachment-originals.ts.
+      withAttachmentOriginal: async (_pending: unknown, complete: object) => (upload === "fails" ? complete : { ...complete, original }),
+      lacksPythonCopy: sandbox.lacksPythonCopy,
+    };
+    const create = new Function(...Object.keys(deps), targetFactoryJs)(...Object.values(deps)) as () => Promise<{
+      append: (prompt: object, automatic: boolean, onAccepted: () => void) => Promise<void>;
+    }>;
+    const prompt = {
+      prompt: "What is in it?",
+      attachments: [{ name: "data.zip", content: [{ type: "text", text: sandbox.toolOnlyPlaceholder("data.zip") }] }],
+      attachmentFiles: [new File(["PK"], "data.zip")],
+    };
+    let accepted = false;
+    const appending = (await create()).append(prompt, false, () => (accepted = true));
+    if (upload === "fails") {
+      await assert.rejects(appending, /Could not upload data\.zip/);
+      assert.equal(prompt.attachmentFiles.length, 1, "the next try uploads it again");
+    } else {
+      await appending;
+      assert.deepEqual(sent[0].attachments, [{ ...prompt.attachments[0], original }]);
+    }
+    assert.deepEqual([accepted, sent.length], upload === "fails" ? [false, 0] : [true, 1]);
   });
 }
 
