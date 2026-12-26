@@ -9,7 +9,8 @@ import os
 
 import pytest
 import torch
-from pp_gloo_train import checkpoint, close, merged, same_training, train
+
+from tests.pp_gloo_train import checkpoint, close, merged, same_training, train
 
 
 @pytest.mark.parametrize(
@@ -55,6 +56,65 @@ def test_pp2_x_tp2_full_finetuning_matches_one_process_and_saves_one_model(train
 
     saved = [load_file(str(tmp_path / f"{n}_saved" / "model.safetensors")) for n in ("four", "one")]
     close(*saved, 5e-5, "saved model")
+
+
+INTERLEAVED = dict(
+    UNSLOTH_PP_SCHEDULE = "interleaved1f1b",
+    UNSLOTH_PP_MICROBATCHES = "4",
+    UNSLOTH_PP_KEEP_REPLICA = "0",
+)
+
+
+@pytest.mark.parametrize(
+    "freeze,env",
+    [(["embed_tokens", "layers.0.", "layers.1."], {}), ([], INTERLEAVED)],
+    ids = ["first_stage_frozen", "two_stages_per_rank"],
+)
+def test_pp2_model_save_pretrained_writes_one_model(freeze, env, tmp_path):
+    pytest.importorskip("trl")
+    from safetensors.torch import load_file
+
+    path = str(tmp_path / "model")
+    checkpoint("llama", path)
+    kw = dict(trainer = "sft", full = True, save = "model", freeze = freeze)
+    [one] = train(str(tmp_path), "one", path, **kw)
+    two = train(str(tmp_path), "two", path, "pp=2", 2, env = env, **kw)
+    same_training(two, one, limit = 5e-5)
+    saved = [load_file(str(tmp_path / f"{n}_saved" / "model.safetensors")) for n in ("two", "one")]
+    close(*saved, 5e-5, "saved model")
+
+
+@pytest.mark.parametrize("keep", ["1", "0"])
+@pytest.mark.parametrize("family,freeze", [("qwen3_5", []), ("gemma4_e2b", ["embed_tokens"])])
+def test_pp2_saves_the_parts_no_stage_holds(family, freeze, keep, tmp_path, monkeypatch):
+    """Vision towers and Gemma 4's per-layer table, also when each rank drops the other stages."""
+    pytest.importorskip("trl")
+    pytest.importorskip("transformers.models." + family.removesuffix("_e2b"))
+    from safetensors.torch import load_file
+
+    from tests import _tiny_mm
+
+    config_for = _tiny_mm.config_for
+
+    def config(*args):
+        config = config_for(*args)
+        if not freeze:
+            config.tie_word_embeddings = config.get_text_config().tie_word_embeddings = False
+        return config
+
+    monkeypatch.setattr(_tiny_mm, "config_for", config)
+    path = str(tmp_path / "model")
+    checkpoint(family, path)
+    kw = dict(trainer = "sft", full = True, save = True, freeze = freeze)
+    train(str(tmp_path), "one", path, **kw)
+    train(str(tmp_path), "two", path, "pp=2", 2, env = dict(UNSLOTH_PP_KEEP_REPLICA = keep), **kw)
+    saved = [load_file(str(tmp_path / f"{n}_saved" / "model.safetensors")) for n in ("two", "one")]
+    # Gemma 4's audio tower keeps infinite clamping bounds.
+    odd = {name for name, tensor in saved[1].items() if not tensor.isfinite().all()}
+    assert all(torch.equal(saved[0][name], saved[1][name]) for name in odd)
+    close(
+        *({k: v for k, v in state.items() if k not in odd} for state in saved), 1e-3, "saved model"
+    )
 
 
 def test_pp2_full_finetuning_resumes_a_checkpoint(tmp_path):

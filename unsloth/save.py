@@ -9855,11 +9855,10 @@ def _tp_collective_save(method):
                     if method == "save_pretrained" and not isinstance(self, PeftModel):
                         from .models.pp_env import pp_saves_whole
                         if pp_saves_whole(self):
+                            if arguments.get("safe_serialization", True) is None:
+                                del arguments["safe_serialization"]
                             stage = self.__dict__["_unsloth_pp_stage"]
-                            return stage.save_model(
-                                arguments.pop("save_directory"),
-                                **{k: v for k, v in arguments.items() if k != "push_to_hub"},
-                            )
+                            return stage.save_model(arguments.pop("save_directory"), **arguments)
                     _refuse_model_parallel_export(self, method)
                     return pp_collective(self, method, lambda: fn(self, *args, **kwargs))
             elif isinstance(self, torch.nn.Module) and _is_unsloth_tensor_parallel(self):

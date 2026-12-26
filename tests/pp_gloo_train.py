@@ -84,6 +84,9 @@ if not cfg.get("full"):
         model, r = 4, lora_alpha = 8, lora_dropout = 0, bias = "none", random_state = 3407,
         target_modules = cfg["targets"].split(","), **gc,
     )
+for name, p in model.named_parameters():
+    if any(part in name for part in cfg.get("freeze", ())):
+        p.requires_grad_(False)
 if gc and not gpu:  # as a GPU load records it: Unsloth's trainers, forced here, read it over TRL's default
     model._unsloth_gradient_checkpointing = gc["use_gradient_checkpointing"]
 if cfg.get("fast"):
@@ -276,7 +279,11 @@ def prediction_step(model, inputs, *a, **k):
 trainer.prediction_step = prediction_step
 if cfg.get("eval"):
     evals = {k: v for k, v in trainer.evaluate().items() if isinstance(v, float) and "runtime" not in k and "per_second" not in k}
-if cfg.get("save"):
+if cfg.get("save") == "model":
+    from unsloth.save import patch_saving_functions
+    patch_saving_functions(model)  # a CPU load leaves it out
+    model.save_pretrained(out + "_saved")
+elif cfg.get("save"):
     trainer.save_model(out + "_saved")
 stage = getattr(trainer, "_unsloth_pipeline_parallel", None)
 log = [x for x in trainer.state.log_history if "loss" in x]
