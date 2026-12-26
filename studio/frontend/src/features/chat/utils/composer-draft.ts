@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { hasDraftFiles, keepDraftFiles, returnDraftFiles, takeDraftFiles } from "./draft-files.ts";
+import { forgetDraftFiles, hasDraftFiles, keepDraftFiles, returnDraftFiles, takeDraftFiles } from "./draft-files.ts";
 
 // account-transition.ts clears the chat-draft prefix on account switch.
 const DRAFT_KEY = "chat-draft:latest";
@@ -294,10 +294,15 @@ export function returnDraftFromMemory(nonce: string, shared: boolean): boolean {
   const id = isQueryDraftId(nonce) ? nonce : NEW_CHAT_DRAFT_ID;
   const textKey = composerDraftKey(id, shared);
   const pasteKey = composerPasteDraftKey(id, shared);
-  const waiting = shared
-    ? latestDraft(textKey) || latestPasteDraft(pasteKey).length > 0
-    : perChatDrafts.get(textKey) || perChatPastes.get(pasteKey)?.length;
-  if (waiting || hasDraftFiles(textKey)) return false;
+  const waiting = () => latestDraft(textKey) !== "" || latestPasteDraft(pasteKey).length > 0 || hasDraftFiles(textKey);
+  if (!waiting() && !(slotIsOurs(textKey) && slotIsOurs(pasteKey))) {
+    // Another tab saved something there since: read it again.
+    if (shared) latest = seeded = latestPastes = null;
+    perChatDrafts.delete(textKey);
+    perChatPastes.delete(pasteKey);
+    forgetDraftFiles(textKey);
+  }
+  if (waiting()) return false;
   if (shared) publishDraft(before.text, RETURNED);
   stageComposerDraft(textKey, before.text);
   if (before.text) writeComposerDraft(textKey, before.text);

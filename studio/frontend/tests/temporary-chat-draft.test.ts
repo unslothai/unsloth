@@ -16,6 +16,9 @@ import ts from "./helpers/typescript.mjs";
 type Row = { key: string; files: { name: string; file?: File }[] };
 const rows = new Map<string, Row>();
 const written: string[] = [];
+// Two tabs never save in the same millisecond, but tests do.
+let clock = Date.now();
+Date.now = () => (clock += 1);
 let databaseBusy: Promise<void> | undefined;
 Object.assign(globalThis, {
   FakeDexie: class {
@@ -409,6 +412,58 @@ test("what another tab saved for New chat stays saved", async () => {
   await mine.press();
   assert.deepEqual(stored().filter((value) => !isPrivate(value)).sort(), ["other.pdf", "the other tab's question"]);
   assert.deepEqual(mine.shown(), PRIVATE);
+});
+
+for (const when of ["before", "after"])
+  test(`turning Temporary off keeps what another tab saved ${when} it was turned on`, async () => {
+    const [other, mine] = [await openTab(), await withPrivateDraft()];
+    if (when === "after") await mine.press();
+    await other.type("the other tab's question");
+    await other.attach(file("other.pdf"));
+    other.save();
+    if (when === "before") await mine.press();
+    const address = mine.props.search;
+    await mine.press();
+    mine.save();
+    const theirs = ["other.pdf", "the other tab's question"];
+    assert.deepEqual([mine.props.incognito, mine.shown(), stored().sort()], [false, theirs, theirs]);
+    await mine.open({ thread: "old" }, "old");
+    await mine.back(address);
+    assert.deepEqual([mine.props.incognito, mine.shown()], [true, PRIVATE]);
+  });
+
+test("turning Temporary off keeps a file another tab saved without any text", async () => {
+  const [other, mine] = [await openTab(), await withPrivateDraft()];
+  await mine.press();
+  await other.attach(file("other.pdf"));
+  await mine.press();
+  mine.save();
+  assert.deepEqual(stored().filter((value) => value.endsWith(".pdf")).sort(), ["other.pdf", "private.pdf"]);
+});
+
+test("turning Temporary off after sharing was turned on keeps the draft another tab shares", async () => {
+  const [other, mine] = [await openTab({ share: true }), await withPrivateDraft()];
+  await mine.press();
+  await mine.update({ share: true });
+  const address = mine.props.search;
+  await mine.newChat("nonce-2");
+  await mine.back(address);
+  await other.type("shared elsewhere");
+  other.save();
+  await mine.press();
+  mine.save();
+  assert.deepEqual([mine.props.incognito, mine.shown(), stored()], [false, ["shared elsewhere"], ["shared elsewhere"]]);
+});
+
+test("a draft another tab has sent since is not waited for", async () => {
+  const [other, mine] = [await openTab(), await withPrivateDraft()];
+  await other.type("the other tab's question");
+  other.save();
+  await mine.press();
+  await other.type("");
+  other.save();
+  await mine.press();
+  assert.deepEqual([mine.props.incognito, mine.shown()], [false, PRIVATE]);
 });
 
 for (const search of [{ new: "nonce-1" }, {}] as Search[])

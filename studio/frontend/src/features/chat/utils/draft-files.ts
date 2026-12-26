@@ -115,6 +115,10 @@ export function hasDraftFiles(key: string): boolean {
   return (kept.get(key)?.length ?? 0) > 0;
 }
 
+export function forgetDraftFiles(key: string): void {
+  kept.delete(key);
+}
+
 /** Moves a draft's files to `to`, which is never stored, and out of storage. */
 export function takeDraftFiles(from: string, to: string): Promise<readonly File[]> {
   const files = draftFiles(from);
@@ -144,8 +148,12 @@ export function takeDraftFiles(from: string, to: string): Promise<readonly File[
 export function returnDraftFiles(key: string, files: Promise<readonly File[]>): void {
   moves.set(
     key,
-    files.then((mine) => {
-      if (mine.length > 0) void keepDraftFiles(key, mine);
+    files.then(async (mine) => {
+      const savedAt = savedAts.get(key);
+      const there = mine.length > 0 ? await savedDraftFiles(key) : [];
+      // What another tab saved there since stays, next to these.
+      const theirs = savedAts.get(key) === savedAt ? [] : there;
+      if (mine.length > 0) void keepDraftFiles(key, [...theirs, ...mine]);
       else kept.set(key, mine);
     }),
   );
