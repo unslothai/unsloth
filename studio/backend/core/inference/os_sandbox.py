@@ -267,6 +267,11 @@ def spawn_prepared_launch(prepared: PreparedSandboxLaunch, **popen_kwargs: Any) 
 
 # `auto` launches on this, `required` refuses.
 WORKDIR_SCAN_INCOMPLETE = "workdir_scan_incomplete"
+# The retry asks under Studio's own rules; a caller whose rule never asks words it itself (core.claw.approvals).
+WORKDIR_TOO_LARGE_REFUSAL = (
+    "the session workdir is too large to check for host channels, "
+    "so this call needs the user's approval. Call the tool again to ask for it."
+)
 WORKDIR_SCAN_ENTRIES = 50_000
 WORKDIR_SCAN_SECONDS = 5.0
 CACHE_SCAN_ENTRIES = 50_000
@@ -1627,10 +1632,7 @@ def _prepare_tool_launch(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
             prepared.launch_limitations
         ):
             prepared.cleanup()
-            raise WorkdirUnsafeError(
-                "the session workdir is too large to check for host channels, "
-                "so this call needs the user's approval. Call the tool again to ask for it."
-            )
+            raise WorkdirUnsafeError(WORKDIR_TOO_LARGE_REFUSAL)
     except (WorkdirUnsafeError, SandboxBuildError):
         raise
     except SandboxUnavailableError:

@@ -36,6 +36,9 @@ export interface ComposerModelPickerSource {
   loaded: boolean;
   browseOnly?: boolean;
   downloadsDisabled?: boolean;
+  clearsTrigger?: boolean;
+  first?: { label: string; selected: boolean; onPick: () => void };
+  connectedSettings?: { id: string; open: () => void } | null;
   listsAudioChat?: boolean;
   hiddenIds?: ReadonlySet<string>;
   connections?: boolean;
@@ -45,8 +48,10 @@ export interface ComposerModelPickerSource {
     reasoningPane?: ComparePaneKey;
     ggufVariant: string | null;
     loaded?: boolean;
+    ejectsAny?: boolean;
     loading?: boolean;
     placeholder?: string;
+    chevron?: boolean;
     config?: PerModelConfig | null;
   };
 }

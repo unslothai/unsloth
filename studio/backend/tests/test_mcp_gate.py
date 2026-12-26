@@ -56,7 +56,7 @@ def off_key():
 
 
 OFF_HINT_TEXT = (
-    "Unsloth Studio MCP is off. The owner turns it on in Settings > Agents > Allow agent connections, "
+    "Unsloth Studio MCP is off. The owner turns it on in Settings > Coding Agents > Allow agent connections, "
     "or starts Unsloth Studio with UNSLOTH_STUDIO_ENABLE_MCP=1."
 )
 OFF_HINT_BODY = {
@@ -671,7 +671,7 @@ def test_a_turned_off_tool_leaves_the_listing_live_and_its_call_is_refused(live_
         assert refused["isError"] is True
         assert refused["content"][0]["text"] == (
             "[tool_disabled] cancel is turned off in Unsloth Studio. "
-            "The owner can turn it on in Settings > Agents."
+            "The owner can turn it on in Settings > Coding Agents."
         )
         put([])
         assert listed() == list(tool_names())

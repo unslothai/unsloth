@@ -325,6 +325,8 @@
 	/* Shared by toasts; palettes may override it. */
 	--composer-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.16);
 
+	/* A page's own --background cannot be mixed from itself. */
+	--page-base: var(--background);
 	--background: #fefefd;
 	--foreground-base: #0f1114;
 	--card-base: oklch(1 0 0);
@@ -442,6 +444,7 @@
 	--chat-header-fade-tail: calc(28px * var(--ui-space-scale, 1));
 	--studio-top-bar-end: calc(10px + 2px * var(--ui-space-scale, 1));
 	--studio-media-header-left-inset: calc(0.5rem * var(--ui-space-scale, 1));
+	--claw-identity-overhang: calc(24px * var(--ui-space-scale, 1));
 
 	--ui-icon-size: calc(1rem * var(--ui-font-scale, 1));
 	--icon-size: var(--ui-icon-size);
@@ -3126,14 +3129,21 @@ html[data-chat-font] .aui-root {
 	.dark .sidebar-more-menu[data-slot] {
 		background-color: var(--sidebar) !important;
 	}
-	.sidebar-more-menu[data-slot] {
+	:is(.sidebar-more-menu, .pill-menu)[data-slot] {
 		border-radius: calc(
 			(1.25rem * var(--ui-font-scale, 1) + 14px * var(--ui-space-scale, 1) + 2px) / 2 + 4px *
 				var(--ui-space-scale, 1)
 		) !important;
 	}
+	/* A squircle of the same radius reads far squarer than the pill rows inside it. */
+	.pill-menu[data-slot] {
+		corner-shape: round;
+	}
 	.sidebar-more-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"]) {
 		border-radius: 9999px;
+	}
+	.pill-menu :is([role^="menuitem"], [role="option"]) {
+		border-radius: calc((1.25rem * var(--ui-font-scale, 1) + 14px * var(--ui-space-scale, 1) + 2px) / 2);
 	}
 	.sidebar-more-menu[data-slot] {
 		padding-inline: 0 !important;
@@ -3466,6 +3476,63 @@ html[data-chat-font] .aui-root {
 
 	.unsloth-composer-input[data-fade-bottom] {
 		--composer-fade-bottom: calc(1rem * var(--ui-space-scale, 1));
+	}
+
+	[data-composer-pill] .unsloth-composer-surface {
+		@apply p-2;
+	}
+
+	[data-composer-pill="true"] .unsloth-composer-surface {
+		border-radius: calc(28px * var(--ui-space-scale, 1));
+	}
+
+	[data-composer-pill] .unsloth-composer-line {
+		@apply gap-0 px-0;
+	}
+
+	[data-composer-pill] .unsloth-dictation-wave {
+		@apply h-9;
+	}
+
+	[data-composer-pill] .unsloth-composer-line:not([data-dictating]) {
+		@apply grid items-end;
+		grid-template-columns: auto minmax(0, 1fr) auto;
+	}
+
+	[data-composer-pill] .unsloth-composer-line :is(.unsloth-composer-left, .aui-composer-action-wrapper) {
+		@apply top-0 mx-0 min-h-9;
+		grid-area: 1 / 1;
+	}
+
+	[data-composer-pill] .unsloth-composer-line .aui-composer-action-wrapper {
+		grid-column: 3;
+	}
+
+	[data-composer-pill] .unsloth-composer-line .unsloth-composer-editor {
+		grid-area: 1 / 1 / auto / -1;
+		margin-bottom: var(--composer-toolbar-row, 0px);
+		transition-property: height, margin-bottom;
+	}
+
+	[data-composer-pill="true"] .unsloth-composer-line .unsloth-composer-editor {
+		grid-column: 2;
+	}
+
+	[data-composer-pill="true"] .unsloth-composer-line .unsloth-composer-input {
+		@apply py-1.5 pl-2 pr-2;
+		width: 100%;
+	}
+
+	[data-composer-pill="true"] .unsloth-composer-input:placeholder-shown {
+		mask-image: linear-gradient(to right, #000 calc(100% - 1.5rem), transparent);
+	}
+
+	[data-composer-pill="true"] .unsloth-composer-input:placeholder-shown:dir(rtl) {
+		mask-image: linear-gradient(to left, #000 calc(100% - 1.5rem), transparent);
+	}
+
+	[data-composer-pill="true"] .unsloth-composer-input::placeholder {
+		white-space: nowrap;
 	}
 
 	/* --composer-fill-height: useExpandedComposerFill; the clamp is the first-frame fallback. */
@@ -4011,6 +4078,9 @@ html[data-chat-font] .aui-root {
 		border: 1px solid rgb(0 0 0 / 0.08) !important;
 		box-shadow: 0 8px 28px -6px rgb(0 0 0 / 0.18);
 	}
+	.unsloth-plus-menu.composer-plus-menu[data-slot][data-claw-menu] {
+		max-height: min(calc(var(--radix-dropdown-menu-content-available-height) - 16px), calc(452px * var(--plus-s)));
+	}
 	/* Ring, not border: Chromium floors borders to one device pixel at fractional zoom. */
 	html:not(.dark) .unsloth-plus-menu.composer-plus-menu[data-slot] {
 		border-width: 0 !important;
@@ -4111,6 +4181,9 @@ html[data-chat-font] .aui-root {
 	}
 	.plus-item-label {
 		flex-shrink: 0;
+		max-width: 100%;
+		overflow: hidden;
+		text-overflow: ellipsis;
 		white-space: nowrap;
 		font-weight: 400;
 	}
@@ -5010,6 +5083,10 @@ html[data-chat-font] .aui-root {
 	:where(.aui-assistant-message-content > *):where(.h-0 + *) {
 		margin-top: 0;
 	}
+	/* The empty text under "Working..." too: its collapsed margin shrank the reply at the first token. */
+	:where(.aui-assistant-message-content > *):where(.generating-glint + [data-status="running"]) {
+		margin-top: 0;
+	}
 
 	/* PartsWithRoundTail is display:contents, so the spacing rules repeat one level down. */
 	:where(.aui-assistant-message-content > [data-slot="round-tail"] > *) {
@@ -5024,6 +5101,107 @@ html[data-chat-font] .aui-root {
 
 	.aui-assistant-message-content [data-streamdown="code-block"] {
 		margin-bottom: 0 !important;
+	}
+
+	:where(.aui-assistant-message-content[data-claw-bubbles] > *):where(:not(:first-child)) {
+		margin-top: calc(0.25rem * var(--ui-space-scale, 1));
+	}
+	.aui-assistant-message-content[data-claw-bubbles] > [data-claw-delivery] {
+		margin-bottom: 0;
+		padding-inline-start: 1rem;
+	}
+	[data-claw-time] + [data-claw-bubbles] [data-claw-delivery-time] {
+		display: none;
+	}
+	[data-claw-bubble-row] > :is(.aui-assistant-reveal-sentinel, .aui-user-reveal-sentinel) {
+		position: absolute;
+		bottom: 0;
+	}
+	[data-claw-bubble-page] {
+		--claw-bubble: #f3f3f3;
+		--claw-tint: var(--primary);
+		--claw-user: color-mix(in oklab, var(--claw-tint) 25%, white);
+	}
+	html:not(.dark, [data-palette]) [data-claw-bubble-page] {
+		--claw-tint: color-mix(in oklab, var(--primary) 80%, #d3dc1e);
+	}
+	html.dark [data-claw-bubble-page] {
+		--claw-bubble: var(--glass-page-card);
+		--claw-user: color-mix(in oklab, var(--claw-tint) 42%, #232323);
+	}
+	html:not([data-glass], [data-chat-wallpaper-workspace-ready]) [data-claw-bubble-page] {
+		--background: color-mix(in oklab, var(--page-base) 98.5%, black);
+		--claw-bubble: white;
+	}
+	html:not(.dark, [data-glass], [data-chat-wallpaper-workspace-ready]) [data-claw-bubble-page] {
+		--claw-card: white;
+		--claw-card-line: color-mix(in oklab, var(--border) 50%, transparent);
+	}
+	html.dark:not([data-glass], [data-chat-wallpaper-workspace-ready]) [data-claw-bubble-page] {
+		--background: color-mix(in oklab, var(--page-base) 80%, black);
+		--claw-bubble: color-mix(in oklab, var(--page-base) 96%, white);
+	}
+	/* No blur: the thread viewport's mask is a backdrop root. */
+	:is(html:is([data-glass], [data-glass-clear])[data-chat-wallpaper-workspace-ready]:not([data-glass-plain]), html[data-glass="macos"]) [data-claw-bubble-page] {
+		--claw-fill: clamp(62%, calc(66% * var(--glass-opacity, 1)), 92%);
+		--claw-bubble: color-mix(in srgb, var(--glass-page-card) var(--claw-fill), transparent);
+		--claw-user: color-mix(in srgb, color-mix(in oklab, var(--claw-tint) 30%, white) var(--claw-fill), transparent);
+	}
+	:is(html.dark:is([data-glass], [data-glass-clear])[data-chat-wallpaper-workspace-ready]:not([data-glass-plain]), html.dark[data-glass="macos"]) [data-claw-bubble-page] {
+		--claw-bubble: color-mix(in srgb, color-mix(in srgb, var(--glass-page-card), white 8%) var(--claw-fill), transparent);
+		--claw-user: color-mix(in srgb, color-mix(in oklab, var(--claw-tint) 46%, #232323) calc(var(--claw-fill) + 8%), transparent);
+	}
+	html:is([data-glass], [data-glass-clear]) [data-claw-panel-fade] {
+		display: none;
+	}
+	html[data-glass-clear] #root :is([data-claw-panel], [data-claw-bubble-page]) {
+		--muted-foreground: color-mix(in oklab, var(--panel-surface-fg-muted), var(--foreground) 60%);
+		--color-muted-foreground: var(--muted-foreground);
+	}
+	html.dark:not([data-palette="neon-cyberpunk"]) [data-claw-bubble-page] {
+		--composer-shadow: 0 4px 20px 4px var(--background);
+	}
+	.claw-bubble > *:last-child,
+	.claw-bubble > *:last-child > *:last-child,
+	.claw-bubble > *:last-child > *:last-child > *:last-child,
+	.claw-bubble > *:last-child > *:last-child > *:last-child > *:last-child {
+		margin-bottom: 0;
+	}
+	@media (width < 48rem) {
+		[data-claw-bubble-row][data-role="assistant"]:not(:has(~ [data-claw-bubble-row])) {
+			padding-bottom: calc(28px * var(--ui-space-scale, 1));
+		}
+	}
+	.claw-bubble-actions > * {
+		animation: claw-actions-in 120ms ease-out;
+	}
+	.claw-dots {
+		display: inline-flex;
+		gap: calc(4px * var(--ui-space-scale, 1));
+	}
+	.claw-dots > span {
+		width: calc(6px * var(--ui-space-scale, 1));
+		height: calc(6px * var(--ui-space-scale, 1));
+		border-radius: 9999px;
+		background: currentColor;
+		opacity: 0.25;
+		animation: claw-dot 1.2s ease-in-out infinite;
+	}
+	.claw-dots > span:nth-child(2) {
+		animation-delay: 0.16s;
+	}
+	.claw-dots > span:nth-child(3) {
+		animation-delay: 0.32s;
+	}
+	@keyframes claw-dot {
+		0%, 60%, 100% { opacity: 0.25; }
+		30% { opacity: 0.7; }
+	}
+	@keyframes claw-actions-in {
+		from { opacity: 0; }
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.claw-dots > span { animation: none; opacity: 0.45; }
 	}
 
 	:is(.aui-thread-root, [data-code-preview]) [data-streamdown="code-block"] :is(pre, code) {
@@ -7772,7 +7950,7 @@ html[data-element-outline] .diffusion-surface {
   --border-base: color-mix(in srgb, var(--foreground-base) var(--element-outline), transparent) !important;
   --input-base: color-mix(in srgb, var(--foreground-base) var(--element-outline), transparent) !important;
 }
-html:not(.dark):not([data-glass^="liquid"])[data-glass][data-chat-wallpaper-workspace-ready] :is([data-slot="sidebar-inner"], [data-slot="chat-settings-panel"]) {
+html:not(.dark):not([data-glass^="liquid"])[data-glass][data-chat-wallpaper-workspace-ready] :is([data-slot="sidebar-inner"], [data-slot="chat-settings-panel"], [data-claw-panel]) {
   box-shadow: none;
 }
 html:not(.dark)[data-glass][data-chat-wallpaper-workspace-ready] [data-slot="sidebar-inner"] .nav-badge {
@@ -7864,6 +8042,9 @@ html[data-glass] .wallpaper-preview[data-wallpaper-conversation] .wallpaper-prev
 /* No blur: the thread viewport's mask is a backdrop root. */
 html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-user-message-content:not(.character-user *) {
   background-color: color-mix(in srgb, var(--glass-composer-fill) min(96%, calc((max(calc(var(--glass-tint) + 14%), var(--glass-read-floor, 0%), var(--glass-composer-floor)) + 9%) * var(--glass-opacity, 1))), transparent);
+}
+html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-user-message-content.claw-bubble:not(.character-user *) {
+  background-color: var(--claw-user);
 }
 html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root [data-streamdown="code-block"] {
   background-color: color-mix(in srgb, var(--glass-composer-fill) min(96%, calc((max(calc(var(--glass-tint) + 14%), var(--glass-read-floor, 0%), var(--glass-pane-floor)) + 9%) * var(--glass-opacity, 1))), transparent);
@@ -8109,8 +8290,8 @@ html[data-glass][data-chat-wallpaper-workspace-ready]:not([data-browser-overlay-
   border-image: linear-gradient(to bottom, transparent var(--studio-custom-titlebar-height, 0px), var(--panel-edge) var(--studio-custom-titlebar-height, 0px)) 1;
 }
 
-html[data-glass][data-chat-wallpaper-workspace-ready] [data-slot="chat-settings-panel"],
-html[data-glass="macos"] [data-slot="chat-settings-panel"] {
+html[data-glass][data-chat-wallpaper-workspace-ready] :is([data-slot="chat-settings-panel"], [data-claw-panel]),
+html[data-glass="macos"] :is([data-slot="chat-settings-panel"], [data-claw-panel]) {
   background-color: color-mix(in srgb, var(--glass-panel-fill) min(96%, calc(max(var(--glass-tint), var(--glass-pane-floor)) * var(--glass-opacity, 1))), transparent);
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
@@ -8141,11 +8322,11 @@ html[data-glass][data-chat-wallpaper-workspace-ready] [data-chat-settings-sheet]
 html[data-glass="macos"] [data-chat-settings-sheet] {
   background-color: transparent;
 }
-html[data-glass^="liquid"][data-chat-wallpaper-workspace-ready] [data-slot="chat-settings-panel"] {
+html[data-glass^="liquid"][data-chat-wallpaper-workspace-ready] :is([data-slot="chat-settings-panel"], [data-claw-panel]) {
   background-image: var(--glass-sheen);
   box-shadow: inset 1px 0 0 color-mix(in srgb, var(--foreground) 9%, transparent);
 }
-html.dark[data-glass^="liquid"][data-chat-wallpaper-workspace-ready] [data-slot="chat-settings-panel"] {
+html.dark[data-glass^="liquid"][data-chat-wallpaper-workspace-ready] :is([data-slot="chat-settings-panel"], [data-claw-panel]) {
   box-shadow: inset 1px 0 0 rgb(255 255 255 / .08);
 }
 html[data-glass][data-chat-wallpaper-workspace-ready] aside[data-chat-settings-layout="docked"] {
@@ -8176,8 +8357,8 @@ html[data-glass][data-glass-menus].dark :is(.unsloth-model-selector-menu, [data-
 }
 html[data-glass] { --glass-field: color-mix(in srgb, var(--background) 55%, transparent); }
 html.dark[data-glass] { --glass-field: rgb(255 255 255 / .07); }
-html[data-glass][data-chat-wallpaper-workspace-ready] [data-slot="chat-settings-panel"],
-html[data-glass="macos"] [data-slot="chat-settings-panel"] {
+html[data-glass][data-chat-wallpaper-workspace-ready] :is([data-slot="chat-settings-panel"], [data-claw-panel]),
+html[data-glass="macos"] :is([data-slot="chat-settings-panel"], [data-claw-panel]) {
   --panel-input-surface: var(--glass-field);
   --panel-input-surface-hover: var(--glass-hover);
   --secondary: var(--glass-field);
@@ -8194,10 +8375,10 @@ html[data-glass="liquid-3d"],
 html.dark[data-glass="liquid-3d"] {
   --glass-hover-rim: var(--glass-bead-rim);
 }
-html[data-glass][data-chat-wallpaper-workspace-ready] :is([data-slot="sidebar-inner"], [data-slot="chat-settings-panel"]),
+html[data-glass][data-chat-wallpaper-workspace-ready] :is([data-slot="sidebar-inner"], [data-slot="chat-settings-panel"], [data-claw-panel]),
 html[data-glass][data-chat-wallpaper-ready] [data-wallpaper-chrome-controls],
 html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] :is(.unsloth-composer-surface, .unsloth-files-panel),
-html[data-glass="macos"] :is([data-slot="sidebar-inner"], [data-slot="chat-settings-panel"], [data-wallpaper-chrome-controls], .unsloth-composer-surface, .unsloth-files-panel) {
+html[data-glass="macos"] :is([data-slot="sidebar-inner"], [data-slot="chat-settings-panel"], [data-claw-panel], [data-wallpaper-chrome-controls], .unsloth-composer-surface, .unsloth-files-panel) {
   --accent: var(--glass-hover);
   --sidebar-accent: var(--glass-hover);
   --nav-surface-hover: var(--glass-hover);
@@ -8211,6 +8392,10 @@ html[data-glass="macos"] :is([data-slot="sidebar-inner"], [data-slot="chat-setti
   --color-panel-surface-hover: var(--glass-hover);
   --color-chat-icon-bg-hover: var(--glass-hover);
   --color-muted: var(--glass-hover);
+}
+html:not(.dark, [data-glass-plain], [data-glass^="liquid"])[data-glass][data-chat-wallpaper-workspace-ready] [data-claw-panel] {
+  --muted: rgb(255 255 255 / .5);
+  --color-muted: var(--muted);
 }
 :is(html[data-glass][data-chat-wallpaper-ready], html[data-glass="macos"]) .unsloth-files-panel-action {
   background-color: color-mix(in srgb, var(--foreground) calc(8% * var(--contrast-wash-gain, 1)), transparent);
@@ -8683,21 +8868,21 @@ html[data-glass]:not(.dark) {
   --glass-light-edge: inset 0 0 0 1px color-mix(in srgb, var(--foreground) var(--element-outline, 12%), transparent), var(--glass-light-inner);
 }
 html[data-glass][data-glass-menus]:not(.dark) [data-slot="dialog-content"] :is(.hub-tab-toggle, .btn-fill, [data-slot="select-trigger"], [data-slot="dropdown-menu-trigger"][class*="border-border"], [data-variant="picker"]),
-html[data-glass][data-chat-wallpaper-workspace-ready]:not(.dark) [data-slot="chat-settings-panel"] :is(.hub-tab-toggle, .btn-fill, [data-slot="select-trigger"], [data-slot="dropdown-menu-trigger"][class*="border-border"], [data-variant="picker"]),
+html[data-glass][data-chat-wallpaper-workspace-ready]:not(.dark) :is([data-slot="chat-settings-panel"], [data-claw-panel]) :is(.hub-tab-toggle, .btn-fill, [data-slot="select-trigger"], [data-slot="dropdown-menu-trigger"][class*="border-border"], [data-variant="picker"]),
 html[data-glass]:not(.dark)[data-chat-wallpaper-workspace-ready] [data-wallpaper-workspace][data-wallpaper-route="page"] > [data-slot="sidebar-inset"] :is(.hub-tab-toggle, .btn-fill, [data-slot="select-trigger"], [data-slot="dropdown-menu-trigger"][class*="border-border"], [data-variant="picker"]) {
   background-color: var(--glass-control);
 }
 html[data-glass][data-glass-menus]:not(.dark) [data-slot="dialog-content"] :is(.panel-field, .panel-select-trigger, .hub-tab-toggle):not(:focus-visible),
-html[data-glass][data-chat-wallpaper-workspace-ready]:not(.dark) [data-slot="chat-settings-panel"] :is(.panel-field, .panel-select-trigger, .hub-tab-toggle):not(:focus-visible) {
+html[data-glass][data-chat-wallpaper-workspace-ready]:not(.dark) :is([data-slot="chat-settings-panel"], [data-claw-panel]) :is(.panel-field, .panel-select-trigger, .hub-tab-toggle):not(:focus-visible) {
   box-shadow: var(--glass-light-edge) !important;
 }
 html[data-glass][data-glass-menus]:not(.dark) [data-slot="dialog-content"] :is(.btn-fill, [data-slot="select-trigger"], [data-slot="dropdown-menu-trigger"][class*="border-border"], [data-variant="picker"]):is(:hover, [data-state="open"]),
-html[data-glass][data-chat-wallpaper-workspace-ready]:not(.dark) [data-slot="chat-settings-panel"] :is(.btn-fill, [data-slot="select-trigger"], [data-slot="dropdown-menu-trigger"][class*="border-border"], [data-variant="picker"]):is(:hover, [data-state="open"]),
+html[data-glass][data-chat-wallpaper-workspace-ready]:not(.dark) :is([data-slot="chat-settings-panel"], [data-claw-panel]) :is(.btn-fill, [data-slot="select-trigger"], [data-slot="dropdown-menu-trigger"][class*="border-border"], [data-variant="picker"]):is(:hover, [data-state="open"]),
 html[data-glass]:not(.dark)[data-chat-wallpaper-workspace-ready] [data-wallpaper-workspace][data-wallpaper-route="page"] > [data-slot="sidebar-inset"] :is(.btn-fill, [data-slot="select-trigger"], [data-slot="dropdown-menu-trigger"][class*="border-border"], [data-variant="picker"]):is(:hover, [data-state="open"]) {
   background-color: var(--glass-control-hover);
 }
 html[data-glass][data-glass-menus]:not(.dark) [data-slot="dialog-content"] .hub-tab-toggle-pill,
-html[data-glass][data-chat-wallpaper-workspace-ready]:not(.dark) [data-slot="chat-settings-panel"] .hub-tab-toggle-pill,
+html[data-glass][data-chat-wallpaper-workspace-ready]:not(.dark) :is([data-slot="chat-settings-panel"], [data-claw-panel]) .hub-tab-toggle-pill,
 html[data-glass]:not(.dark)[data-chat-wallpaper-workspace-ready] [data-wallpaper-workspace][data-wallpaper-route="page"] > [data-slot="sidebar-inset"] .hub-tab-toggle-pill {
   background-color: var(--glass-control-pill);
   box-shadow: var(--glass-control-rim);

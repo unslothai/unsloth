@@ -173,7 +173,8 @@ test("sections run composer, defaults, conversations, replies, thinking and tool
 test("page and section resets sit beside their title and only appear once something changed", () => {
   const button = readSrc("features/settings/components/settings-reset-button.tsx");
   assert.match(button, /if \(pristine\) return null;/);
-  assert.match(button, /<Button\s+type="button"\s+variant="outline"/);
+  assert.match(button, /variant = "outline",/);
+  assert.match(button, /<Button\s+type="button"\s+variant=\{variant\}/);
 
   const header = (source: string) =>
     source.slice(source.indexOf("<header"), source.indexOf("</header>"));

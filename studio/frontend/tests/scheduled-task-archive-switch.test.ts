@@ -25,7 +25,17 @@ const box = ({ children }: { children?: React.ReactNode }) =>
   React.createElement("div", null, children);
 const none = () => null;
 
-const { TaskDialog } = loadWithStubs<typeof TaskDialogModule>(
+const loadDialog = (url: URL, stubs: Record<string, unknown>) =>
+  loadWithStubs<typeof TaskDialogModule>(url, {
+    ...stubs,
+    "./schedule-fields": loadWithStubs(new URL("./schedule-fields.tsx", url), stubs),
+    "./effort-row": {
+      EffortRow: none,
+      useTaskConnection: () => undefined,
+      useTaskEffort: (_model: unknown, effort: unknown) => effort,
+    },
+  });
+const { TaskDialog } = loadDialog(
   new URL("../src/features/scheduled-tasks/task-dialog.tsx", import.meta.url),
   {
     react: React,
@@ -62,6 +72,7 @@ const { TaskDialog } = loadWithStubs<typeof TaskDialogModule>(
     },
     "@/components/ui/textarea": { Textarea: none },
     "./zone-picker": { ZonePicker: none },
+    "./time-field": { TimeField: none },
     "@/components/assistant-ui/skill-mentions": {
       useTextareaSkillMentions: () => ({ update: none, onKeyDown: () => false, popover: null, close: none, inputProps: {} }),
     },

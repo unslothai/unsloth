@@ -10,9 +10,10 @@ import {
   resolveToolActivityOpen,
   startsNewToolRound,
 } from "./tool-activity-open-state";
+import { useTraceVisibility } from "./trace-expanded";
 
 export function useToolActivityOpen(isRunning: boolean, hasText: boolean) {
-  const visibility = useChatPreferencesStore((state) => state.toolVisibility);
+  const visibility = useTraceVisibility(useChatPreferencesStore((state) => state.toolVisibility));
   const [state, setState] = useState(() => ({
     open: defaultOpenFor(visibility, isRunning),
     override: null as boolean | null,

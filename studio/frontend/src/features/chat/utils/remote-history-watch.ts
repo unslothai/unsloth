@@ -7,6 +7,7 @@ import {
   getChatHistoryRevision,
   subscribeOwnChatHistoryWrites,
 } from "../api/chat-api";
+import { CHAT_HISTORY_POLL_EVENT } from "@/lib/chat-history-poll";
 import {
   REMOTE_HISTORY_POLL_MS,
   type RemoteHistorySync,
@@ -46,6 +47,7 @@ function start(current: RemoteHistorySync): void {
   window.addEventListener("focus", poll);
   window.addEventListener("online", poll);
   window.addEventListener("pageshow", poll);
+  window.addEventListener(CHAT_HISTORY_POLL_EVENT, poll);
   window.addEventListener(CHAT_HISTORY_UPDATED_EVENT, onLocal);
   document.addEventListener("visibilitychange", onVisible);
   const unsubscribeOwn = subscribeOwnChatHistoryWrites(current.noteOwnWrite);
@@ -55,6 +57,7 @@ function start(current: RemoteHistorySync): void {
     window.removeEventListener("focus", poll);
     window.removeEventListener("online", poll);
     window.removeEventListener("pageshow", poll);
+    window.removeEventListener(CHAT_HISTORY_POLL_EVENT, poll);
     window.removeEventListener(CHAT_HISTORY_UPDATED_EVENT, onLocal);
     document.removeEventListener("visibilitychange", onVisible);
     if (timer !== null) clearInterval(timer);
@@ -84,3 +87,4 @@ export function watchRemoteHistory(watcher: RemoteHistoryWatcher): () => void {
     }
   };
 }
+

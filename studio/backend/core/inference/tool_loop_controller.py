@@ -1086,12 +1086,12 @@ def _strip_mcp_ui_suffix(result: str) -> str:
     return (result[:start] + result[end:]).rstrip()
 
 
-def _strip_files_sentinel(result: str) -> str:
+def split_created_files(result: str) -> tuple[str, list[dict]]:
     """Validated, not split on sight, so a tool quoting the marker does not lose the rest."""
     marker = "\n__FILES__:"
     start = result.rfind(marker)
     if start == -1:
-        return result
+        return result, []
     payload_start = start + len(marker)
     end = result.find("\n__", payload_start)
     if end == -1:
@@ -1099,10 +1099,10 @@ def _strip_files_sentinel(result: str) -> str:
     try:
         entries = json.loads(result[payload_start:end])
     except (ValueError, TypeError, RecursionError):
-        return result
+        return result, []
     if not isinstance(entries, list) or not all(_is_file_entry(e) for e in entries):
-        return result
-    return result[:start] + result[end:]
+        return result, []
+    return result[:start] + result[end:], entries
 
 
 def _is_file_entry(entry: object) -> bool:
@@ -1114,13 +1114,14 @@ def _is_file_entry(entry: object) -> bool:
     )
 
 
-_FOLDER_SENTINEL = re.compile(r"\n__FOLDER__:\d+(?=\n__IMAGES__:|\Z)")
+_FOLDER_SENTINEL = re.compile(r"\n__FOLDER__:(\d+)(?=\n__IMAGES__:|\Z)")
 
 
-def _strip_images_sentinel(result: str) -> str:
+def split_image_names(result: str) -> tuple[str, list[str]]:
     marker = "\n__IMAGES__:"
     end = len(result)
     cut = -1
+    found: list[list[str]] = []
     while True:
         start = result.rfind(marker, 0, end)
         if start == -1:
@@ -1133,9 +1134,12 @@ def _strip_images_sentinel(result: str) -> str:
             break
         if not all(isinstance(image, str) and image for image in images):
             break
+        found.append(images)
         cut = start
         end = start
-    return result if cut == -1 else result[:cut].rstrip()
+    if cut == -1:
+        return result, []
+    return result[:cut].rstrip(), [image for images in reversed(found) for image in images]
 
 
 def _strip_rag_sources_sentinel(result: str) -> str:
@@ -1224,12 +1228,40 @@ def strip_result_for_model(
     if tool_name is None or tool_name.startswith(_MCP_TOOL_PREFIX):
         result = _strip_mcp_ui_suffix(result)
     if tool_name is None or tool_name in _FILE_SENTINEL_TOOLS:
-        result = _FOLDER_SENTINEL.sub("", _strip_files_sentinel(result))
+        result = _FOLDER_SENTINEL.sub("", split_created_files(result)[0])
     if tool_name is None or tool_name in _IMAGE_SENTINEL_TOOLS:
-        result = _strip_images_sentinel(result)
+        result = split_image_names(result)[0]
     if tool_name is None or tool_name in _SOURCE_MAP_TOOLS:
         result = _strip_rag_sources_sentinel(result)
     return redact_studio_credentials(result) if redact else result
+
+
+def card_result(name: str, result: Any, session_id: "str | None") -> Any:
+    """Mirrors recoveredToolResult in generation-tool-recovery.ts."""
+    if not isinstance(result, str):
+        return result
+    text, files, ran = result, [], None
+    if name in _FILE_SENTINEL_TOOLS:
+        text, files = split_created_files(result)
+        ran = _FOLDER_SENTINEL.search(text)
+        text = _FOLDER_SENTINEL.sub("", text)
+    shown, pictures = split_mcp_images(text)
+    if pictures:
+        return {"text": shown, "images": pictures}
+    if name in _IMAGE_SENTINEL_TOOLS:
+        text, names = split_image_names(text)
+    else:
+        names = []
+    edited = name == "edit_file" and text.startswith("Edited ")
+    if names or files or edited or name in _SANDBOX_TOOLS:
+        return {
+            "text": text,
+            "images": names,
+            "sessionId": session_id or "_default",
+            "files": files,
+            **({"folder": int(ran[1])} if ran else {}),
+        }
+    return result
 
 
 class RagSearchProgress:
@@ -1991,9 +2023,10 @@ class ToolLoopController:
         return text
 
     def record_refusal(self, reason: str | None) -> None:
-        from state.tool_approvals import DECISION_UNATTENDED
+        from state.tool_approvals import DECISION_REFUSED, DECISION_UNATTENDED
 
-        if reason != DECISION_UNATTENDED or self._refused_batch or self._force_final_answer:
+        unasked = reason in (DECISION_REFUSED, DECISION_UNATTENDED)
+        if not unasked or self._refused_batch or self._force_final_answer:
             return
         self._refused_batch = True
         self._failed_again += 1

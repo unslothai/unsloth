@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""context_usage is not the approval answer: the slot stays parked until status or tool_end."""
+"""A GGUF run waiting on a tool approval keeps its llama-server slot parked."""
 
 import pytest
 from fastapi import FastAPI
@@ -34,7 +34,6 @@ def lease_log(monkeypatch):
         log.append("unpark")
         return real_unpark(self)
 
-    # Pin the park budget so the test does not depend on CPU count.
     monkeypatch.setattr(llama_admission, "_max_parked", lambda capacity: 4)
     monkeypatch.setattr(LlamaAdmissionLease, "park", park)
     monkeypatch.setattr(LlamaAdmissionLease, "unpark_async", unpark_async)
@@ -113,3 +112,51 @@ def test_context_meter_before_the_wait_does_not_take_the_slot_back(monkeypatch, 
         "the slot was taken back before the user answered: " + repr(lease_log)
     )
     assert "unpark" in lease_log[wait:], lease_log
+
+
+def test_a_running_tool_gives_the_slot_back_until_its_round_ends(monkeypatch, lease_log):
+    def event(kind, call, **fields):
+        return {"type": kind, "tool_name": "web_search", "tool_call_id": call, **fields}
+
+    def generate(self, **kwargs):
+        lease_log.append("tracks-slot" if kwargs.get("on_decode_slot") else "no-slot-tracking")
+        provisional = {"provenance": {"provisional": True}}
+        calls = ("call_1", "call_2")
+        for call in calls:
+            yield event("tool_start", call, arguments = {}, argument_preview = True, **provisional)
+        lease_log.append("writing-arguments")
+        for call in calls:
+            yield event("tool_start", call, arguments = {"query": "x"}, **provisional)
+        lease_log.append("tools-running")
+        yield {"type": "heartbeat"}
+        yield {"type": "tool_output", "tool_call_id": "call_1", "text": "partial"}
+        yield {"type": "status", "text": "Searching"}
+        yield event("tool_end", "call_1", result = "a")
+        lease_log.append("one-tool-left")
+        yield event("tool_end", "call_2", result = "b")
+        lease_log.append("model-writes")
+        yield {"type": "content", "text": "done"}
+        yield {"type": "metadata", "finish_reason": "stop"}
+
+    client = _client(monkeypatch, lease_log)
+    backend = type(inference_route.get_llama_cpp_backend())
+    monkeypatch.setattr(backend, "generate_chat_completion_with_tools", generate)
+    response = client.post(
+        "/chat/completions",
+        json = {
+            "messages": [{"role": "user", "content": "run it"}],
+            "stream": True,
+            "enable_tools": True,
+            "confirm_tool_calls": False,
+        },
+        headers = {"X-Unsloth-Events": "1"},
+    )
+    assert response.status_code == 200, response.text
+    assert lease_log[: lease_log.index("model-writes")] == [
+        "tracks-slot",
+        "writing-arguments",
+        "park",
+        "tools-running",
+        "one-tool-left",
+        "unpark",
+    ]

@@ -72,6 +72,13 @@ export async function createImageModelReady(): Promise<boolean | null> {
   }
 }
 
+export async function readyImageModel(): Promise<{ ready: boolean; name: string | null }> {
+  const status = await getDiffusionStatus().catch(() => null);
+  if (!localMediaReadyFromStatus(status, null).image) return { ready: false, name: null };
+  const repoId = status?.loaded ? (status.display_repo_id ?? status.repo_id ?? null) : null;
+  return { ready: true, name: repoId ? generatorName(repoId, status?.gguf_filename) : null };
+}
+
 export function deviceImageModels(): Promise<ChatImageModel[]> {
   return listChatImageModels().catch(() => []);
 }

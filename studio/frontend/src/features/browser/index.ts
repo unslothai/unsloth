@@ -15,6 +15,7 @@ export { ClearBrowsingDataDialog } from "./clear-data-dialog";
 export { BrowserToggleButton } from "./browser-toggle";
 export { SurfaceTabIdContext } from "./surface-tab-context";
 export { canAskWhereToSave, saveLinkAs } from "./downloads";
+export { formatSize } from "./download-format";
 export { DownloadApprovalDialog } from "./download-approval";
 export { type DownloadSiteDecision, useDownloadSitesStore } from "./download-sites-store";
 export {
@@ -59,7 +60,7 @@ export {
   setPanelViewsAvailable,
   useBrowserPanelAvailable,
 } from "./panel-availability";
-export { registerSurface, type SurfaceTarget } from "./surfaces";
+export { registerSurface, type SurfaceTarget, usePanelRunSettings } from "./surfaces";
 
 export function useSurfaceTabId(target: SurfaceTarget | null): string | null {
   const key = target ? surfaceOpenKey(target) : null;

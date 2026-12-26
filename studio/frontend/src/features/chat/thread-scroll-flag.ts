@@ -12,6 +12,13 @@ export function syncThreadScroll(scroller: HTMLElement | null): void {
   host.toggleAttribute(THREAD_SCROLLED_ATTR, scroller.scrollTop > 0);
 }
 
+export function syncShownThreadScroll(root: HTMLElement | null): void {
+  const host = root?.closest<HTMLElement>(`[${HOST_ATTR}]`);
+  if (!host || !root) return;
+  const scroller = root.querySelector<HTMLElement>(SCROLLERS);
+  host.toggleAttribute(THREAD_SCROLLED_ATTR, (scroller?.scrollTop ?? 0) > 0);
+}
+
 function onThreadScroll(this: HTMLElement, event: Event): void {
   const scroller = event.target;
   if (!(scroller instanceof HTMLElement) || !scroller.matches(SCROLLERS)) return;

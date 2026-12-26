@@ -15,7 +15,7 @@ import uuid
 import weakref
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from starlette.requests import Request
 
@@ -322,7 +322,7 @@ _CHAT_SAMPLING_FIELDS = {
 def _chat_setting_readable(key: str, value: Any) -> bool:
     if key in ("systemPrompt", "systemVariables"):
         return isinstance(value, str)
-    if key not in _CHAT_SAMPLING_FIELDS:
+    if key not in _CHAT_SAMPLING_FIELDS and key != "maxTokens":
         return False
     if key == "seed":
         return value is None or (isinstance(value, int) and not isinstance(value, bool))
@@ -627,23 +627,17 @@ def _loop_cancelled(current: Optional[asyncio.Task], stopping: bool) -> bool:
     return bool(cancelling()) if cancelling is not None else stopping
 
 
-def _producer_request(
+def in_process_request(
     app: Any,
-    run_id: str,
-    cancel_event: threading.Event,
+    path: str,
     tz: str,
-    loaded_only: bool = True,
+    headers: tuple = (),
+    state: Optional[dict] = None,
 ) -> Request:
     from core.inference.tool_time_zone import CHOSEN_ZONE_SCOPE_KEY
     from utils.current_date_prompt_settings import CURRENT_DATE_TIMEZONE_HEADER
     from utils.keyless_api_access import KEYLESS_ADMISSION_STATE_KEY
-    from routes.inference import (
-        LOADED_MODELS_ONLY_SCOPE_KEY,
-        REQUIRE_TEXT_HEADER,
-        disable_auto_download_for_request,
-    )
 
-    path = f"/api/scheduled-tasks/runs/{run_id}"
     scope = {
         "type": "http",
         "asgi": {"version": "3.0", "spec_version": "2.3"},
@@ -655,29 +649,51 @@ def _producer_request(
         "query_string": b"",
         "headers": [
             (CURRENT_DATE_TIMEZONE_HEADER.encode("latin-1"), tz.encode("latin-1", "ignore")),
-            (REQUIRE_TEXT_HEADER.lower().encode("latin-1"), b"1"),
+            *headers,
         ],
         "client": ("127.0.0.1", 0),
         "server": ("127.0.0.1", 0),
         "app": app,
         CHOSEN_ZONE_SCOPE_KEY: True,
         "state": {
-            "generation_cancel_event": cancel_event,
             "api_monitor_via_api_key": False,
             # Created by a signed-in user, so never classified as keyless loopback traffic.
             KEYLESS_ADMISSION_STATE_KEY: False,
+            **(state or {}),
         },
     }
-
-    if loaded_only:
-        # The kept model it names may be unloaded before routing: never load it back.
-        scope[LOADED_MODELS_ONLY_SCOPE_KEY] = True
-    disable_auto_download_for_request(scope)
 
     async def receive():
         return {"type": "http.request", "body": b"", "more_body": False}
 
     return Request(scope, receive)
+
+
+def _producer_request(
+    app: Any,
+    run_id: str,
+    cancel_event: threading.Event,
+    tz: str,
+    loaded_only: bool = True,
+) -> Request:
+    from routes.inference import (
+        LOADED_MODELS_ONLY_SCOPE_KEY,
+        REQUIRE_TEXT_HEADER,
+        disable_auto_download_for_request,
+    )
+
+    request = in_process_request(
+        app,
+        f"/api/scheduled-tasks/runs/{run_id}",
+        tz,
+        headers = ((REQUIRE_TEXT_HEADER.lower().encode("latin-1"), b"1"),),
+        state = {"generation_cancel_event": cancel_event},
+    )
+    if loaded_only:
+        # The kept model it names may be unloaded before routing: never load it back.
+        request.scope[LOADED_MODELS_ONLY_SCOPE_KEY] = True
+    disable_auto_download_for_request(request.scope)
+    return request
 
 
 def _error_text(detail: Any) -> str:
@@ -1167,7 +1183,15 @@ async def _stamping_progress(
 
 
 class _ToolSteps:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        on_text: Optional[Callable[[str], None]] = None,
+        on_event: Optional[Callable[[dict], None]] = None,
+        card_session: Optional[str] = None,
+    ) -> None:
+        self._card_session = card_session
+        self._on_text = on_text
+        self._on_event = on_event
         self.parts: list[dict] = []
         self.text = ""
         self.reasoning = ""
@@ -1191,7 +1215,13 @@ class _ToolSteps:
             if not isinstance(event, dict):
                 yield line
                 continue
+            if self._on_event is not None:
+                self._on_event(event)
             nested = event.get("_toolEvent")
+            if isinstance(event.get("context_truncated"), dict):
+                self.replay["contextTruncation"] = _merge_truncation(
+                    self.replay.get("contextTruncation"), event["context_truncated"]
+                )
             if isinstance(event.get("type"), str):
                 self._tool_event(event)
                 if event["type"] in ("tool_start", "tool_end"):
@@ -1217,7 +1247,9 @@ class _ToolSteps:
             call = self._active.pop(event.get("tool_call_id"), None)
             if call is not None:
                 _merge_provenance(call, event.get("provenance"))
-                call["result"] = _tool_result(call["toolName"], event.get("result") or "")
+                call["result"] = _tool_result(
+                    call["toolName"], event.get("result") or "", self._card_session
+                )
         elif kind == "tool_model_note":
             call = self._calls.get(event.get("tool_call_id"))
             suffix = event.get("suffix")
@@ -1297,6 +1329,8 @@ class _ToolSteps:
         self.flush_reasoning()
         if self.text.strip():
             self.parts.append({"type": "text", "text": self.text})
+            if self._on_text is not None:
+                self._on_text(self.text)
         self.text = ""
         # Backend ids like call_0 restart each round; GGUF replay strips the uuid back off.
         call = {
@@ -1325,6 +1359,46 @@ _REPLAY_LEDGERS = {
 }
 
 
+def _merge_truncation(current: Optional[dict], incoming: dict) -> dict:
+    if not current:
+        return dict(incoming)
+    merged = {
+        **current,
+        **incoming,
+        "dropped_messages": (current.get("dropped_messages") or 0)
+        + (incoming.get("dropped_messages") or 0),
+    }
+    if "checkpoint_started" in current or "checkpoint_started" in incoming:
+        merged["checkpoint_started"] = (
+            current.get("checkpoint_started") is True or incoming.get("checkpoint_started") is True
+        )
+    for key, first, second in (
+        ("prompt_tokens_before", current, incoming),
+        ("prompt_tokens_after", incoming, current),
+    ):
+        value = first.get(key) if first.get(key) is not None else second.get(key)
+        if value is not None:
+            merged[key] = value
+    for key in ("archived_messages", "recalled_chunks"):
+        if key in current or key in incoming:
+            merged[key] = (current.get(key) or 0) + (incoming.get(key) or 0)
+    # As the page does: only a fit that dropped messages says which policy cut them.
+    if bool(current.get("dropped_messages")) != bool(incoming.get("dropped_messages")):
+        cut = current if current.get("dropped_messages") else incoming
+        merged.pop("checkpoint", None)
+        if "checkpoint" in cut:
+            merged["checkpoint"] = cut["checkpoint"]
+    if incoming.get("fits"):
+        for key in (
+            "irreducible_tokens",
+            "latest_turn_tokens",
+            "latest_turn_exact",
+            "shared_prompt_tokens",
+        ):
+            merged.pop(key, None)
+    return merged
+
+
 def _merge_provenance(call: dict, incoming: Any) -> None:
     if not isinstance(incoming, dict):
         return
@@ -1336,7 +1410,11 @@ def _merge_provenance(call: dict, incoming: Any) -> None:
     call["provenance"] = merged
 
 
-def _tool_result(name: str, result: str) -> Any:
+def _tool_result(
+    name: str,
+    result: str,
+    card_session: Optional[str] = None,
+) -> Any:
     from core.inference import mcp_images, search_images
 
     if name == "web_search":
@@ -1349,6 +1427,9 @@ def _tool_result(name: str, result: str) -> Any:
         if ui is not None:
             shaped["ui"] = ui
         return shaped if len(shaped) > 1 else result
+    if card_session:
+        from core.inference.tool_loop_controller import card_result
+        return card_result(name, result, card_session)
     return result
 
 
@@ -1438,16 +1519,11 @@ async def generate_answer(
         end_in_process_request,
         unattended_activity,
     )
-    from fastapi.responses import StreamingResponse
 
     from models.inference import ChatCompletionRequest
     from routes.inference import (
         _loaded_slot_ident,
-        _relay_split_thinking,
-        _responses_should_parse_think_markers,
         allow_model_switch_for_request,
-        get_llama_cpp_backend,
-        produce_openai_chat_completions,
         require_for_model_switch,
     )
 
@@ -1625,60 +1701,25 @@ async def generate_answer(
                 payload.thread_id = mcp_thread = run["id"]
 
             serving: dict = {}
-            steps = _ToolSteps()
+            steps = _ToolSteps(card_session = tool_fields.get("session_id"))
 
-            async def produce() -> Any:
-                # Settled in this task: slot routing lives in its context, which the caller never sees.
-                reply = None
-                if payload._scheduled_skill_names is not None:
-                    from core.inference.skills import set_skill_scope
-                    set_skill_scope(payload._scheduled_skill_names)
-                try:
-                    reply = await produce_openai_chat_completions(
+            def loaded() -> None:
+                serving["loaded"] = _model_is_loaded(payload.model)
+
+            with _computer_guard(computer_since):
+                producer = asyncio.ensure_future(
+                    produce_collected(
                         payload,
                         request,
                         task["ownerSubject"],
-                        cancel_on_disconnect = False,
+                        cancel_event,
+                        provider,
+                        stamp_progress,
+                        serving,
+                        steps,
+                        answered = loaded if allow_switch else None,
                     )
-                    if isinstance(reply, StreamingResponse):
-                        reply.body_iterator = _stamping_progress(
-                            reply.body_iterator,
-                            stamp_progress,
-                            # A connection run keeps its connection's name.
-                            serving if provider is None else None,
-                        )
-                        reply.body_iterator = _relay_split_thinking(
-                            reply.body_iterator,
-                            payload.stop,
-                            parse_thinking = (
-                                payload.enable_thinking is not False
-                                if provider is not None
-                                # The route's own rule: a model without reasoning keeps literal tags.
-                                else _responses_should_parse_think_markers(
-                                    payload, get_llama_cpp_backend()
-                                )
-                            ),
-                        )
-                        cancelled = cancel_event.is_set()
-                        reply = await _collected_reply(reply, payload.model, steps)
-                        # The route sets the cancel event when an in-band error ends the stream.
-                        serving["failed"] = not cancelled and int(reply.status_code) >= 400
-                    if provider is None:
-                        serving.update(_serving_checkpoint())
-                    # Checked before the request ends, while nobody else can have loaded a model yet.
-                    if allow_switch and int(getattr(reply, "status_code", 200)) < 400:
-                        serving["loaded"] = _model_is_loaded(payload.model)
-                    return reply
-                finally:
-                    end_in_process_request(
-                        request.scope,
-                        answered = reply is not None
-                        and int(getattr(reply, "status_code", 200)) < 400,
-                    )
-
-            # The producer's task copies this context, so its computer calls see the guard.
-            with _computer_guard(computer_since):
-                producer = asyncio.ensure_future(produce())
+                )
             while not (await asyncio.wait({producer}, timeout = time_left()))[0]:
                 if not time_left():
                     raise RunFailed(budget()[1])
@@ -1763,6 +1804,68 @@ async def generate_answer(
         reasoning_durations = steps.reasoning_durations,
         replay = steps.replay,
     )
+
+
+async def produce_collected(
+    payload: Any,
+    request: Request,
+    owner_subject: str,
+    cancel_event: threading.Event,
+    provider: Optional[dict],
+    stamp_progress: Callable[[], None],
+    serving: dict,
+    steps: _ToolSteps,
+    answered: Optional[Callable[[], None]] = None,
+) -> Any:
+    from fastapi.responses import StreamingResponse
+
+    from core.inference.llama_keepwarm import end_in_process_request
+    from routes.inference import (
+        _relay_split_thinking,
+        _responses_should_parse_think_markers,
+        get_llama_cpp_backend,
+        produce_openai_chat_completions,
+    )
+
+    reply = None
+    if getattr(payload, "_scheduled_skill_names", None) is not None:
+        from core.inference.skills import set_skill_scope
+        set_skill_scope(payload._scheduled_skill_names)
+    try:
+        reply = await produce_openai_chat_completions(
+            payload,
+            request,
+            owner_subject,
+            cancel_on_disconnect = False,
+        )
+        if isinstance(reply, StreamingResponse):
+            reply.body_iterator = _stamping_progress(
+                reply.body_iterator,
+                stamp_progress,
+                serving if provider is None else None,
+            )
+            reply.body_iterator = _relay_split_thinking(
+                reply.body_iterator,
+                payload.stop,
+                parse_thinking = (
+                    payload.enable_thinking is not False
+                    if provider is not None
+                    else _responses_should_parse_think_markers(payload, get_llama_cpp_backend())
+                ),
+            )
+            cancelled = cancel_event.is_set()
+            reply = await _collected_reply(reply, payload.model, steps)
+            serving["failed"] = not cancelled and int(reply.status_code) >= 400
+        if provider is None:
+            serving.update(_serving_checkpoint())
+        if answered is not None and int(getattr(reply, "status_code", 200)) < 400:
+            answered()
+        return reply
+    finally:
+        end_in_process_request(
+            request.scope,
+            answered = reply is not None and int(getattr(reply, "status_code", 200)) < 400,
+        )
 
 
 def _serving_checkpoint() -> dict:
@@ -1867,10 +1970,16 @@ def _answer_parts(
     started_at: int,
     answered_at: int,
 ) -> tuple[list[dict], dict]:
+    source = {"scheduledTask": {"taskId": task["id"], "runId": run["id"]}}
+    return answer_parts(answer, source, checkpoint, model, started_at, answered_at)
+
+
+def answer_parts(
+    answer: Answer, source: dict, checkpoint: str, model: str, started_at: int, answered_at: int
+) -> tuple[list[dict], dict]:
     parts: list[dict] = []
-    source = {"taskId": task["id"], "runId": run["id"]}
     metadata: dict = {
-        "scheduledTask": source,
+        **source,
         "responseDetails": {
             "modelId": checkpoint,
             "modelLabel": model,

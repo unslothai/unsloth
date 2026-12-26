@@ -39,7 +39,7 @@ RETIRED_TOKEN = (
 )
 # Only valid full-access keys see this; others get the bare 404.
 OFF_HINT = (
-    "Unsloth Studio MCP is off. The owner turns it on in Settings > Agents > Allow agent connections, "
+    "Unsloth Studio MCP is off. The owner turns it on in Settings > Coding Agents > Allow agent connections, "
     "or starts Unsloth Studio with UNSLOTH_STUDIO_ENABLE_MCP=1."
 )
 MAX_REQUEST_BYTES = 4 * 1024 * 1024

@@ -2766,7 +2766,12 @@ def _note_before_compaction(
             return
         from core.rag import conversation_archive
 
-        if not conversation_archive.can_archive(thread_id):
+        from storage import studio_db
+
+        # A job of the agent saves its run as an archived chat, which nobody goes on with.
+        if not conversation_archive.can_archive(thread_id) or (
+            studio_db.get_chat_thread(thread_id) or {}
+        ).get("archived"):
             return
         if turn_record is not None:
             messages = turn_record.originals(messages)
@@ -69672,6 +69677,7 @@ class LlamaCppBackend:
                                                 "provenance": provisional_tool_provenance(
                                                     current_name
                                                 ),
+                                                "argument_preview": True,
                                             }
                                         if current_id in provisional_started_tool_calls:
                                             if current_id not in arg_streamed_tool_call_ids:
@@ -69836,6 +69842,7 @@ class LlamaCppBackend:
                                                             "provenance": provisional_tool_provenance(
                                                                 _sniffed
                                                             ),
+                                                            "argument_preview": True,
                                                         }
                                                     yield {
                                                         "type": "tool_args",

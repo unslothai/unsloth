@@ -19,6 +19,7 @@ import {
 import type { TextEdit } from "./text-edits.ts";
 
 const CURRENCY_REGEX = /\d+(?:,\d{3})*(?:\.\d+)?[KMBkmb]?(?:\s|$|[^a-zA-Z\d])/y;
+const SPACED_NUMBER_RE = /[ \t]+\d/y;
 
 const HEADING_LINE_RE = / {0,3}#{1,6}(?=[ \t\r\n]|$)/y;
 const TABLE_ROW_RE = /[ \t]*\|/y;
@@ -1300,6 +1301,17 @@ export function preprocessLaTeX(
       nextNewline,
       tableRow,
     );
+    SPACED_NUMBER_RE.lastIndex = offset + 1;
+    if (SPACED_NUMBER_RE.test(text)) {
+      const body = text.slice(offset + 1, next);
+      if (
+        next === -1 ||
+        !/[ \t]/.test(text[next - 1]) ||
+        !(BARE_NUMBER_RE.test(body.trim()) || looksLikeMathBody(body))
+      ) {
+        return "\\$";
+      }
+    }
     if (
       !currency &&
       next !== -1 &&

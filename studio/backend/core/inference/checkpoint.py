@@ -335,11 +335,12 @@ def _select_items(
     reserve_oldest: bool = False,
     estimate_message: Callable[[dict], int] = estimate_message_tokens,
 ) -> list[str]:
+    from core.claw.tools import owner_text
     def _entry(group: list[dict]) -> Optional[tuple[str, int]]:
         head = group[0]
         if not is_substantive(head, min_chars = min_chars):
             return None
-        text = _user_text(head)
+        text = owner_text(_user_text(head))
         attachment = _ATTACHMENT.search(text)
         text = (text[: attachment.start()] if attachment else text).strip()
         if not text:

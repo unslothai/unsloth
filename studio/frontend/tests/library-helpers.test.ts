@@ -35,6 +35,7 @@ import {
   migrateLibrarySettings,
   nextSort,
   sortParam,
+  tabVisibility,
 } from "../src/features/library/settings-store.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -376,4 +377,11 @@ test("merged media counts each copy on its source disk", () => {
   assert.equal(bytesOnDisk(item, new Set(["image", "sandbox"])), 210);
   assert.equal(bytesOnDisk(item, new Set()), 0);
   assert.equal(bytesOnDisk(item, null), 210);
+});
+
+test("the Agent tab shows once there are agent files, also for settings saved before it existed", () => {
+  const { agent: _, ...older } = DEFAULT_LIBRARY_SETTINGS.tabs;
+  assert.equal(tabVisibility({ tabs: older as typeof DEFAULT_LIBRARY_SETTINGS.tabs }, "agent"), "auto");
+  assert.equal(tabVisibility({ tabs: { ...DEFAULT_LIBRARY_SETTINGS.tabs, agent: "hidden" } }, "agent"), "hidden");
+  assert.match(readSrc("features/library/library-page.tsx"), /agent: \(item\) => Boolean\(item\.agent\)/);
 });

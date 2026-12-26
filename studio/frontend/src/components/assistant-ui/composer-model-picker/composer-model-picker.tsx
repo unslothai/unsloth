@@ -276,6 +276,7 @@ import {
   PICKER_EDGE,
   PICKER_GAP,
   pickerDropOffset,
+  roomierSide,
   pickerMinHeight,
   pickerWidth,
   pickerZoomOut,
@@ -1985,7 +1986,8 @@ function pickerSource(
 export const ComposerModelPicker = memo(function ComposerModelPicker({
   side = "top",
   align = "end",
-}: { side?: "top" | "bottom"; align?: "start" | "end" }) {
+  gapAbove = PICKER_GAP,
+}: { side?: "top" | "bottom"; align?: "start" | "end"; gapAbove?: number }) {
   const t = useT();
   const rawSource = useComposerModelPickerSource();
   // Chat cannot load audio, so an audio pick opens its page; a ref, as routing needs inventory built later.
@@ -2006,6 +2008,9 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   );
   const browseOnly = source?.browseOnly === true;
   const hiddenIds = source?.hiddenIds;
+  const clearsTrigger = source?.clearsTrigger === true;
+  const onlyHere = source?.downloadsDisabled === true;
+  const first = source?.first;
   const runtimeCheckpoint = useChatRuntimeStore((s) => s.params.checkpoint);
   const runtimeVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
   const runtimeLoading = useChatRuntimeStore((s) => s.modelLoading);
@@ -3135,11 +3140,15 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         label: t("composerModelPicker.tabs.favorites"),
         icon: glyph(StarIcon, "scale-[1.1]"),
       },
-      {
-        value: RECOMMENDED_TAB,
-        label: t("composerModelPicker.tabs.discover"),
-        icon: glyph(Navigation05Icon, "scale-[1.1]"),
-      },
+      ...(onlyHere
+        ? []
+        : [
+            {
+              value: RECOMMENDED_TAB,
+              label: t("composerModelPicker.tabs.discover"),
+              icon: glyph(Navigation05Icon, "scale-[1.1]"),
+            },
+          ]),
       {
         value: DEVICE_TAB,
         label: t("composerModelPicker.tabs.onDevice"),
@@ -3205,7 +3214,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       )
       .map(({ t }) => t);
     return [...pinned, ...movable];
-  }, [externalModels, makerTabs, connectionsOn, tabOrder, t]);
+  }, [externalModels, makerTabs, connectionsOn, onlyHere, tabOrder, t]);
   const moveTab = (from: string, to: TabDrop) => {
     const order = tabs.filter((t) => t.movable).map((t) => t.value);
     const at = order.indexOf(from);
@@ -3295,7 +3304,9 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
             : null) ??
           (chosen?.tab === RECOMMENDED_TAB ? DEVICE_TAB : chosen?.tab) ??
           DEVICE_TAB)
-        : RECOMMENDED_TAB);
+        : onlyHere
+          ? DEVICE_TAB
+          : RECOMMENDED_TAB);
   useEffect(() => {
     setOnRecommended(viewed === RECOMMENDED_TAB);
   }, [viewed]);
@@ -3590,7 +3601,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       : reasoning.supportsReasoning ||
         reasoning.supportsPreserve ||
         reasoning.supportsFast);
-  const isExpanded = expanded || !chosenName || noThinking || smallScreen;
+  const isExpanded = expanded || !chosenName || noThinking || smallScreen || first !== undefined;
   // Stored so the next pick does not load collapsed; only for Chat's own choice.
   useEffect(() => {
     if (!pane && noThinking && !expanded) {
@@ -3659,7 +3670,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     !pane && Boolean(checkpoint && isExternalModelId(checkpoint));
   const chosenEjectable = chosenLoaded || chosenExternal;
   // A Compare pane ejects nothing, and the API page only once its load has settled.
-  const canEject = !pane || pane.loaded === true;
+  const canEject = !pane || pane.loaded === true || pane.ejectsAny === true;
   const eject = (row: Row) => {
     source?.eject(ejectTargetId(row, chosen?.id, servedId));
   };
@@ -4215,7 +4226,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   const dropsDown = openSide === "bottom";
   // Layout effect: the first painted frame must already have the measured offset.
   useLayoutEffect(() => {
-    if (!(open && dropsDown && panel)) {
+    if (!(open && dropsDown && panel) || clearsTrigger) {
       return;
     }
     const place = () => {
@@ -4234,7 +4245,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       observer.disconnect();
       window.removeEventListener("resize", place);
     };
-  }, [open, dropsDown, panel]);
+  }, [open, dropsDown, panel, clearsTrigger]);
   // The open-time rect is stale once the trigger moves or lays out late.
   useEffect(() => {
     const trigger = triggerRef.current;
@@ -4273,7 +4284,11 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       // Not in onOpenChange: the shortcut, tour and the Hub's Run open it from outside.
       const trigger = triggerRef.current;
       const rect = trigger?.getBoundingClientRect() ?? null;
-      setOpenSide(pickerSide(side, rect, window.innerHeight));
+      setOpenSide(
+        clearsTrigger
+          ? roomierSide(rect, window.innerHeight)
+          : pickerSide(side, rect, window.innerHeight),
+      );
       setDropOffset(PICKER_GAP);
       const scale = trigger
         ? Number.parseFloat(
@@ -4877,12 +4892,18 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     };
   };
 
+  const hasConnectedSettings = (row: Row) =>
+    source?.connectedSettings === undefined || source.connectedSettings?.id === row.id;
   const openConnectedSettings = (
     row: Row,
     view: "settings" | "info" = "settings",
   ) => {
     // The dialog sits outside the panel, which would take its clicks as a dismiss.
     setOpen(false);
+    if (view === "settings" && source?.connectedSettings) {
+      source.connectedSettings.open();
+      return;
+    }
     setConnectedSettings({ row, view });
   };
   // Not navigator.clipboard: undefined in the desktop shell and over plain HTTP.
@@ -5103,7 +5124,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     const actionClass =
       "opacity-0 transition-opacity group-hover/row:opacity-100 group-data-[active=true]/row:opacity-100 group-data-[current=true]/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100";
     const rowActive = highlight && index === active;
-    const rowCurrent = isChosen || Boolean(row.loaded);
+    const rowCurrent = isChosen || (Boolean(row.loaded) && !pane?.ejectsAny);
     const rowEl = (
       <MemoRow
         key={row.key}
@@ -5449,18 +5470,22 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                         : undefined
                     }
                     items={[
-                      {
-                        key: "model-settings",
-                        label: t("composerModelPicker.row.modelSettings"),
-                        icon: (
-                          <HugeiconsIcon
-                            icon={Settings01Icon}
-                            strokeWidth={1.75}
-                            className="size-icon"
-                          />
-                        ),
-                        onSelect: () => openConnectedSettings(row),
-                      },
+                      ...(hasConnectedSettings(row)
+                        ? [
+                            {
+                              key: "model-settings",
+                              label: t("composerModelPicker.row.modelSettings"),
+                              icon: (
+                                <HugeiconsIcon
+                                  icon={Settings01Icon}
+                                  strokeWidth={1.75}
+                                  className="size-icon"
+                                />
+                              ),
+                              onSelect: () => openConnectedSettings(row),
+                            },
+                          ]
+                        : []),
                       {
                         key: "model-info",
                         label: t("composerModelPicker.row.modelInfo"),
@@ -5490,13 +5515,15 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                     iconClassName="composer-row-dots"
                     contentClassName="composer-row-menu"
                   />
-                  <ModelLoadSettingsAction
-                    ariaLabel={t("composerModelPicker.row.settingsFor", { name: row.label })}
-                    tooltip={t("composerModelPicker.row.modelSettings")}
-                    onConfigure={() => openConnectedSettings(row)}
-                    className={cn(ACTION_ROUND, actionClass, TOUCH_IN_MENU)}
-                    iconClassName="composer-row-icon"
-                  />
+                  {hasConnectedSettings(row) ? (
+                    <ModelLoadSettingsAction
+                      ariaLabel={t("composerModelPicker.row.settingsFor", { name: row.label })}
+                      tooltip={t("composerModelPicker.row.modelSettings")}
+                      onConfigure={() => openConnectedSettings(row)}
+                      className={cn(ACTION_ROUND, actionClass, TOUCH_IN_MENU)}
+                      iconClassName="composer-row-icon"
+                    />
+                  ) : null}
                 </>
               ) : null}
               {canStar ? (
@@ -6360,7 +6387,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                   {chosenVariant}
                 </span>
               ) : null}
-              {(chosenName || modelLoading || pending) && !pane ? null : (
+              {(pane ? pane.chevron === false : chosenName || modelLoading || pending) ? null : (
                 <HugeiconsIcon
                   icon={ChevronDownStandardIcon}
                   strokeWidth={1.75}
@@ -6396,7 +6423,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         align={align}
         alignOffset={alignOffset}
         ref={setPanel}
-        sideOffset={dropsDown ? dropOffset : PICKER_GAP}
+        sideOffset={dropsDown ? dropOffset : gapAbove}
         data-composer-model-picker=""
         style={
           {
@@ -6427,7 +6454,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         className={cn(
           monoIcons && "picker-mono",
           "unsloth-plus-menu composer-model-picker relative w-(--composer-picker-w) gap-0 overflow-hidden p-2",
-          openSide !== "bottom" &&
+          (openSide !== "bottom" || clearsTrigger) &&
             "[--picker-floor:var(--radix-popover-content-available-height)]",
           configTarget || isExpanded
             ? "h-(--composer-picker-min-h) max-h-[var(--picker-floor,calc(100dvh-16px))]"
@@ -6526,7 +6553,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                   />
                 ))}
               </div>
-              {(!pane || pane.loaded) &&
+              {canEject &&
               (chosenEjectable || loadedModels.length > 0) &&
               !pending &&
               !modelLoading ? (
@@ -6842,6 +6869,23 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                 </Hint>
               ) : null}
             </div>
+            {first && !query ? (
+              <button
+                type="button"
+                aria-pressed={first.selected}
+                onClick={() => {
+                  setOpen(false);
+                  first.onPick();
+                }}
+                className={cn(
+                  "mt-2 flex h-[calc(32px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center rounded-full px-3 text-left text-ui-14 transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-md:h-10",
+                  first.selected && CURRENT_ROW_BG,
+                )}
+                data-picker-first=""
+              >
+                <span className="min-w-0 truncate">{first.label}</span>
+              </button>
+            ) : null}
             <div
               ref={attachList}
               id="composer-model-picker-list"

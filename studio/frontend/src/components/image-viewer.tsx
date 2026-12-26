@@ -405,9 +405,12 @@ export function ImageViewer() {
         <DialogPrimitive.Overlay className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 bg-black/80 duration-150" />
         <DialogPrimitive.Content
           className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 outline-none duration-150"
-          onOpenAutoFocus={() => {
+          // Not the first button: focus on Close would pop its tooltip open.
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
             openerRef.current = document.activeElement as HTMLElement | null;
             openerRingRef.current = openerRef.current?.matches(":focus-visible") ?? false;
+            (event.currentTarget as HTMLElement).focus();
           }}
           // Radix returns focus only to a Dialog.Trigger, and the viewer has none.
           onCloseAutoFocus={(event) => {

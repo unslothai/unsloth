@@ -27,6 +27,7 @@ import {
   orderBySection,
   pickerAlignOffset,
   pickerDropOffset,
+  roomierSide,
   pickerMinHeight,
   pickerSide,
   pickerWidth,
@@ -227,7 +228,7 @@ test("a loaded row ejects from its menu and the collapsed view, never its dot", 
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
   // A Compare pane has nothing to eject.
-  assert.match(picker, /const canEject = !pane \|\| pane\.loaded === true;/);
+  assert.match(picker, /const canEject = !pane \|\| pane\.loaded === true \|\| pane\.ejectsAny === true;/);
   // The dot is only a mark: hovering it never turns it into Eject.
   assert.match(picker, /<LoadedDot \/>/);
   assert.doesNotMatch(picker, /Loaded\. Click to eject/);
@@ -251,7 +252,7 @@ test("a model with no thinking skips the collapsed view and closes once loaded",
   );
   assert.match(
     picker,
-    /const isExpanded =\s+expanded \|\| !chosenName \|\| noThinking \|\| smallScreen;/,
+    /const isExpanded =\s+expanded \|\| !chosenName \|\| noThinking \|\| smallScreen \|\| first !== undefined;/,
   );
   assert.match(picker, /if \(fresh\) \{\s+closeIfNoThinking\.current\(\);/);
   assert.match(
@@ -921,7 +922,7 @@ test("the open picker has one fixed height on every tab, whatever each tab lists
   assert.doesNotMatch(pickerCss, /^\s*--picker-floor:/m);
   assert.match(
     picker,
-    /openSide !== "bottom" &&\s+"\[--picker-floor:var\(--radix-popover-content-available-height\)\]"/,
+    /\(openSide !== "bottom" \|\| clearsTrigger\) &&\s+"\[--picker-floor:var\(--radix-popover-content-available-height\)\]"/,
   );
   const css = readSrc("index.css");
   assert.match(
@@ -965,7 +966,7 @@ test("opening down, a panel short of room rides up over the composer", () => {
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
-  assert.match(picker, /sideOffset=\{dropsDown \? dropOffset : PICKER_GAP\}/);
+  assert.match(picker, /sideOffset=\{dropsDown \? dropOffset : gapAbove\}/);
   assert.doesNotMatch(picker, /--picker-room/);
   assert.match(
     picker,
@@ -1168,15 +1169,19 @@ test("a plain Compare pick runs with the model's saved settings", () => {
   );
 });
 
-test("Compare and the API page always show the picker's dropdown chevron", () => {
+test("Compare and the API page always show the picker's dropdown chevron, the Agent's message box only without a model", () => {
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
   assert.equal(
     picker.match(
-      /\{\(chosenName \|\| modelLoading \|\| pending\) && !pane \? null : \(\s*<HugeiconsIcon\s*icon=\{ChevronDownStandardIcon\}/g,
+      /\{\(pane \? pane\.chevron === false : chosenName \|\| modelLoading \|\| pending\) \? null : \(\s*<HugeiconsIcon\s*icon=\{ChevronDownStandardIcon\}/g,
     )?.length,
     1,
+  );
+  assert.match(
+    readSrc("features/claw/pickers.tsx"),
+    /chevron=\{!\(inMessageBox && \(value \|\| loaded\)\)\}/,
   );
 });
 
@@ -2401,6 +2406,12 @@ test("Discover GGUF rows can run the Update their tag offers", () => {
     picker,
     /tracksUpdates\s*\?\s*applyPickerUpdates\(offer\.quants, offerAnswer\)/,
   );
+});
+
+test("a panel that must not cover its button opens where there is more room", () => {
+  assert.equal(roomierSide({ top: 481, bottom: 512 }, 950), "top");
+  assert.equal(roomierSide({ top: 100, bottom: 131 }, 720), "bottom");
+  assert.equal(roomierSide(null, 720), "bottom");
 });
 
 test("the picker's own pick is built outside the component, so no opening keeps the ones before it", () => {

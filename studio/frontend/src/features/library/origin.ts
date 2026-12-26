@@ -15,6 +15,12 @@ export interface LibraryOrigin {
 export function useLibraryOrigin(): (item: LibraryItem) => LibraryOrigin | null {
   const navigate = useNavigate();
   return (item) => {
+    if (item.agent) {
+      return {
+        label: "library.preview.viewInAgent",
+        open: () => void navigate({ to: "/agent", search: { pane: "library" } }),
+      };
+    }
     if (item.threadId) {
       const { threadId, pairId } = item;
       return {

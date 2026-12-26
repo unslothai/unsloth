@@ -321,6 +321,7 @@ export function usePlusMenuSearch(
   inputRef: RefObject<HTMLTextAreaElement | null>,
   onClose: () => void,
   onOpenFromAt?: () => void,
+  triggers = "@",
 ) {
   const base = useRef<string | null>(null);
   const onCloseRef = useRef(onClose);
@@ -367,7 +368,9 @@ export function usePlusMenuSearch(
       if (inputType !== "insertText" || isComposing) return;
       const { value, selectionStart, selectionEnd } = input;
       if (!openFromAtRef.current || selectionStart !== value.length || selectionEnd !== value.length) return;
-      const paste = PASTE_SKILL.exec(value);
+      // The Agent opens on / at any word, and has no skill to paste.
+      const slashAnywhere = triggers.includes("/");
+      const paste = slashAnywhere ? null : PASTE_SKILL.exec(value);
       if (paste) {
         trigger.current = ":";
         atBase.current = value.slice(0, -paste[1].length);
@@ -376,14 +379,14 @@ export function usePlusMenuSearch(
       }
       if (data !== "@" && data !== "/") return;
       const before = value.slice(0, -1);
-      if (before && (data === "/" || !/\s$/.test(before))) return;
+      if (before && ((data === "/" && !slashAnywhere) || !/\s$/.test(before))) return;
       trigger.current = data;
       atBase.current = before;
       openFromAtRef.current();
     };
     document.addEventListener("input", onInput, true);
     return () => document.removeEventListener("input", onInput, true);
-  }, [open, inputRef]);
+  }, [open, inputRef, triggers]);
 
   const textRef = useRef(text);
   textRef.current = text;
@@ -654,7 +657,7 @@ export function usePlusMenuSearch(
     };
   }, [open, query]);
 
-  return { query, viaAt, pasting: viaAt && trigger.current === ":", highlightFirst, onKeyDown, reset, restoreDraft, contentRef, contentProps };
+  return { query, trigger: viaAt ? trigger.current : null, viaAt, pasting: viaAt && trigger.current === ":", highlightFirst, onKeyDown, reset, restoreDraft, contentRef, contentProps };
 }
 
 export { PLUS_MENU_SECTIONS, plusHeadingLabel, plusMenuGroups, plusRowSegments } from "@/features/chat/stores/plus-menu-prefs-store";
@@ -749,7 +752,7 @@ export function PlusMenuFooter() {
 }
 
 /** Keep outside the scrolling viewport, or WebKitGTK stops drawing it on scroll. */
-export function PlusMenuSettingsButton() {
+export function PlusMenuSettingsButton({ onOpen }: { onOpen?: () => void }) {
   const t = useT();
   const label = t("composerSettings.settings");
   return (
@@ -758,10 +761,12 @@ export function PlusMenuSettingsButton() {
       aria-label={label}
       title={label}
       onSelect={() =>
-        afterPlusPanelCloses(() =>
-          useSettingsDialogStore.getState().openDialog("chat", {
-            scrollTarget: "chat-menu",
-          }),
+        afterPlusPanelCloses(
+          onOpen ??
+            (() =>
+              useSettingsDialogStore.getState().openDialog("chat", {
+                scrollTarget: "chat-menu",
+              })),
         )
       }
     >

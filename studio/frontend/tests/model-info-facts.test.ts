@@ -75,6 +75,6 @@ test("Information is the last settings section, collapsed by default, for the lo
   assert.match(page, /\? hubRepoIdFor\(inferenceCheckpoint\)\n\s*: null;/);
   assert.match(
     page,
-    /modelInfoRepoId \? <ModelInfo repoId=\{modelInfoRepoId\} \/> : null/,
+    /modelInfoRepoId && !agentSettings \? <ModelInfo repoId=\{modelInfoRepoId\} \/> : null/,
   );
 });

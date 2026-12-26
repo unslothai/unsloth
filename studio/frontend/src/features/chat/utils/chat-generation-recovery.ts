@@ -701,6 +701,17 @@ export function generationNeedsRecovery(
   );
 }
 
+/** A run that is gone took its reply with it when the server writes the reply. A run that failed
+ *  before the first read never said who writes: then an empty reply the server no longer has. */
+export async function replyWentWithRun(
+  serverWrites: boolean,
+  empty: boolean,
+  readSaved: () => Promise<unknown>,
+): Promise<boolean> {
+  if (serverWrites) return true;
+  return empty && (await readSaved().catch(() => undefined)) === null;
+}
+
 /** Usage precedes the terminal event, so a saved cursor must carry it. */
 export function generationReplayMetadata(state: {
   cursor: number;
@@ -954,6 +965,39 @@ export function resetServerActiveGenerationRuns(): void {
 
 export function isServerActiveGenerationRun(runId: string): boolean {
   return serverActiveGenerationRuns.has(runId);
+}
+
+export function hasUnconfirmedLiveRun(
+  threadId: string,
+  messages: readonly { role: string; metadata?: unknown }[],
+): boolean {
+  if (!serverHasAnsweredActiveRuns(threadId)) return false;
+  return messages.some((message) => {
+    if (message.role !== "assistant") return false;
+    const metadata = (message.metadata ?? {}) as Record<string, unknown>;
+    const runId = metadata.generationRunId;
+    const status = String(metadata.generationStatus);
+    return (
+      typeof runId === "string" &&
+      (status === "queued" || status === "running" || status === "cancelling") &&
+      metadata.generationLocallyInterrupted !== true &&
+      !isLiveGenerationRun(runId) &&
+      !isServerActiveGenerationRun(runId)
+    );
+  });
+}
+
+export async function confirmLiveRuns(
+  threadId: string,
+  messages: readonly { role: string; metadata?: unknown }[],
+  readActiveRunIds: (threadId: string) => Promise<string[]>,
+): Promise<void> {
+  if (!hasUnconfirmedLiveRun(threadId, messages)) return;
+  try {
+    syncServerActiveGenerationRuns(threadId, await readActiveRunIds(threadId));
+  } catch {
+    markServerActiveGenerationRunsUnknown(threadId);
+  }
 }
 
 export function generationIsCorroboratedLive(

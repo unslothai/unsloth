@@ -588,6 +588,7 @@ from routes.systemone import MCP_PATH as DECISIONS_MCP_PATH, RequireStudioAuth
 from routes.systemone import router as systemone_router
 from routes.prompts import router as prompts_router
 from routes.scheduled_tasks import router as scheduled_tasks_router
+from routes.claw import router as claw_router
 from routes.characters import chats_router as character_chats_router
 from routes.characters import personas_router
 from routes.characters import router as characters_router
@@ -1252,6 +1253,9 @@ async def lifespan(app: FastAPI):
 
     _api_usage_writer_lease = _acquire_api_usage_writer()
     _api_usage_callback_lease = _api_monitor.acquire_terminal_callback(_enqueue_api_usage)
+    from core.claw.service import autostart as _claw_autostart
+
+    app.state.claw_autostart = asyncio.create_task(_claw_autostart(app), name = "claw-autostart")
     yield
 
     # Release only this callback; a live sibling keeps the writer.
@@ -1302,6 +1306,17 @@ async def lifespan(app: FastAPI):
     _research_supervisor = getattr(app.state, "research_supervisor", None)
     if _research_supervisor is not None:
         await _research_supervisor.stop()
+
+    _claw_autostart_task = getattr(app.state, "claw_autostart", None)
+    if _claw_autostart_task is not None and not _claw_autostart_task.done():
+        _claw_autostart_task.cancel()
+    from core.claw.service import _service as _claw_service
+
+    if _claw_service is not None and _claw_service.running:
+        try:
+            await _claw_service.stop(reason = "stopped (Studio is shutting down)")
+        except Exception:
+            logger.exception("claw.stop_failed")
 
     _scheduled_task_scheduler = getattr(app.state, "scheduled_task_scheduler", None)
     if _scheduled_task_scheduler is not None:
@@ -2395,6 +2410,7 @@ app.include_router(skills_router, prefix = "/api/skills", tags = ["skills"])
 app.include_router(computer_use_router, prefix = "/api/computer-use", tags = ["computer-use"])
 app.include_router(prompts_router, prefix = "/api/prompts", tags = ["prompts"])
 app.include_router(scheduled_tasks_router, prefix = "/api/scheduled-tasks", tags = ["scheduled-tasks"])
+app.include_router(claw_router, prefix = "/api/claw", tags = ["claw"])
 # Must precede characters_router, whose /{character_id} would match these paths.
 app.include_router(personas_router, prefix = "/api/characters/personas", tags = ["characters"])
 app.include_router(character_chats_router, prefix = "/api/characters/chats", tags = ["characters"])

@@ -5538,7 +5538,8 @@ class TestGgufVisionToolRouting:
     def test_gguf_decision_reaches_other_tabs_while_another_chat_holds_the_slot(
         self, monkeypatch, outcome
     ):
-        """Other tabs clear their prompt on the first post-decision frame, so it must not wait for the model slot."""
+        """Other tabs clear their prompt on the first frame after a decision, so it must not wait for the
+        model slot. An approved tool runs without the slot; the model writes once it is back."""
         import routes.inference as inf_mod
         from state.tool_approvals import TOOL_APPROVAL_EXPIRED_MESSAGE, TOOL_REJECTED_MESSAGE
 
@@ -5641,11 +5642,11 @@ class TestGgufVisionToolRouting:
                 first = '"tool_approved"' if outcome == "allow" else '"tool_end"'
                 await asyncio.wait_for(next_frame(first), timeout = 2)
 
-                # The run itself waits for the slot before it goes on.
                 rest = asyncio.create_task(next_frame("next-turn-answer"))
                 await asyncio.sleep(0.2)
-                assert not rest.done()
-                assert not resumed.is_set(), "the run went on while another chat held its slot"
+                assert not rest.done(), "the model wrote while another chat held its slot"
+                if outcome != "allow":
+                    assert not resumed.is_set(), "the run went on while another chat held its slot"
                 blocker.release()
                 blocker = None
                 await asyncio.wait_for(rest, timeout = 2)

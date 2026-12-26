@@ -70,6 +70,7 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
       "@/components/ui/alert-dialog": { AlertDialog: "Dialog" },
       "@/features/auth": { getAuthSessionEpoch: () => epoch },
       "@/features/auth/account-session": { useFullAccessAllowed: () => owner },
+      "@/features/claw": { useInClawThread: () => false },
       "@/features/hub": { formatBytes },
       "@/features/chat/permission-mode-select": { FullAccessConfirmContent: "FullAccessWarning" },
       "@/features/chat/utils/chat-full-access": { hasChatFullAccess, withChatFullAccess },

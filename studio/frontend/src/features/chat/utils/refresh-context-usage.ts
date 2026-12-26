@@ -158,6 +158,14 @@ export function readActiveBranchNow(): readonly ThreadMessage[] | null {
   return readActiveBranch?.() ?? null;
 }
 
+type ThreadFilter = (threadId: string) => boolean;
+
+let countedElsewhere: ThreadFilter | null = null;
+
+export function setContextUsageCountedElsewhere(filter: ThreadFilter | null): void {
+  countedElsewhere = filter;
+}
+
 export function currentContextUsageReasoningKey(
   state = useChatRuntimeStore.getState(),
 ): string | undefined {
@@ -222,6 +230,7 @@ export async function refreshContextUsage(
   const store = useChatRuntimeStore.getState();
   const threadId = options?.threadId ?? store.activeThreadId;
   const checkpoint = store.params.checkpoint;
+  if (threadId && countedElsewhere?.(threadId)) return;
 
   const pendingCount = countsInFlight.get(threadId ?? null);
   if (

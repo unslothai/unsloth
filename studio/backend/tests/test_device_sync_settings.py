@@ -161,6 +161,16 @@ def test_chat_menu_time_and_spellcheck_preferences_follow_the_account(client):
     assert body["spellcheck"] is False
 
 
+def test_the_agent_menu_is_saved_apart_from_the_chat_menu(client):
+    client.put("/api/settings/client-preferences", json = {"plusMenu": {"widthPercent": 60}})
+    agent = {"order": ["heading:tools", "scheduleJob"], "pins": {"commands": False}}
+    client.put("/api/settings/client-preferences", json = {"agentMenu": agent})
+    client.put("/api/settings/client-preferences", json = {"agentMenu": {"widthPercent": 80}})
+    body = client.get("/api/settings/client-preferences").json()
+    assert {k: body["agentMenu"][k] for k in agent} == agent
+    assert (body["agentMenu"]["widthPercent"], body["plusMenu"]["widthPercent"]) == (80, 60)
+
+
 def test_the_global_system_prompt_follows_the_account(client):
     prompt = {"systemPrompt": "Answer in British English.", "systemVariables": '{"a": 1}'}
     client.put("/api/settings/client-preferences", json = {"globalSystemPrompt": prompt})

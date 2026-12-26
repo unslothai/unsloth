@@ -33,6 +33,7 @@ const { ToolFallbackTrigger } = loadWithStubs<
   "@/components/ui/button": {},
   "@/components/ui/spinner": {},
   "@/features/chat/stores/chat-preferences-store": {},
+  "@/components/assistant-ui/trace-expanded": {},
   "@/components/assistant-ui/use-intent-aware-autoscroll": {},
   "@/hooks/use-collapse-scroll-lock": {},
   "@/features/chat/mcp-apps/mcp-app-frame": {},
@@ -56,6 +57,7 @@ const { ToolFallbackTrigger } = loadWithStubs<
   "@/lib/internet-icon": {},
   "@/lib/wrench-icon": {},
   "./tool-activity-open-state": {},
+  "./trimmed-tool-result": {},
 });
 
 test("named card headers read the decision from their own part, including on reload", () => {

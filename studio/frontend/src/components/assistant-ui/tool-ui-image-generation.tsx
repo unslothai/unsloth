@@ -175,7 +175,7 @@ const loadingDots = Array.from({ length: 64 }, (_, index) => {
 });
 
 /** The ref sits on the frame so the lazy fetch starts near the viewport. */
-function SandboxMediaFigure({
+export function SandboxMediaFigure({
   kind,
   url,
   filename,

@@ -29,7 +29,7 @@ const RETIRED_CANCEL_CLASS = /aui-composer-cancel-icon/;
 test("every composer send arrow uses the shared sizing class", () => {
   const arrows = componentSources.flatMap((source) => tags(source, "ArrowUpIcon"));
 
-  assert.equal(arrows.length, 5);
+  assert.equal(arrows.length, 6);
   for (const arrow of arrows) assert.match(arrow, /unsloth-send-icon/);
 });
 
@@ -38,7 +38,7 @@ test("every isolated composer stop square draws at size-3.5, about a third of it
     .flatMap((source) => tags(source, "HugeiconsIcon"))
     .filter((tag) => /icon=\{StopIcon\}/.test(tag) && /\bsize-3\.5(?![\w.-])/.test(tag));
 
-  assert.equal(stops.length, 6);
+  assert.equal(stops.length, 7);
 });
 
 test("neither composer action glyph carries a device-pixel nudge", () => {

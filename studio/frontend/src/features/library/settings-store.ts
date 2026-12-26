@@ -39,6 +39,7 @@ export const DEFAULT_LIBRARY_SETTINGS: LibrarySettings = {
     suggested: "always",
     favorites: "always",
     folders: "always",
+    agent: "auto",
     images: "always",
     videos: "auto",
     audio: "auto",
@@ -54,6 +55,10 @@ export const DEFAULT_LIBRARY_SETTINGS: LibrarySettings = {
   confirmDelete: true,
   imageInfoStamp: false,
 };
+
+export function tabVisibility(settings: Pick<LibrarySettings, "tabs">, tab: LibraryTab): LibraryTabVisibility {
+  return settings.tabs[tab] ?? DEFAULT_LIBRARY_SETTINGS.tabs[tab];
+}
 
 export const SUGGESTED_LIMITS = [20, 40, 80] as const;
 

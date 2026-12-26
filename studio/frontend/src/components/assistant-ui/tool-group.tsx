@@ -1,5 +1,6 @@
 "use client";
 
+import { useTraceExpanded, useTraceVisibility } from "@/components/assistant-ui/trace-expanded";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import {
   memo,
@@ -82,7 +83,7 @@ function ToolGroupRoot({
 }: ToolGroupRootProps) {
   const collapsibleRef = useRef<HTMLDivElement>(null);
   // Unsynced, a hand-expanded group stays open while its cards close.
-  const visibility = useChatPreferencesStore((state) => state.toolVisibility);
+  const visibility = useTraceVisibility(useChatPreferencesStore((state) => state.toolVisibility));
   const [uncontrolledState, setUncontrolledState] = useState(() => ({
     visibility,
     active: defaultOpen,
@@ -296,8 +297,9 @@ const ToolGroupImpl: FC<
         ),
     [startIndex, endIndex],
   );
+  const traceExpanded = useTraceExpanded();
   const collapseByDefault = useChatPreferencesStore(
-    (state) => state.toolVisibility === "collapsed",
+    (state) => !traceExpanded && state.toolVisibility === "collapsed",
   );
   const paneScope = useToolPaneScope();
   const unresolvedScope = useUnresolvedToolPaneScope();
@@ -338,7 +340,7 @@ const ToolGroupImpl: FC<
         (forcedOpenRef.current && messageRunning)));
 
   const foldToolActivity = useChatPreferencesStore((state) =>
-    foldIsActive(state.foldToolActivityIntoThinking, state.toolVisibility),
+    !traceExpanded && foldIsActive(state.foldToolActivityIntoThinking, state.toolVisibility),
   );
   const roundKey = useMessageMemo(
     (message) => {

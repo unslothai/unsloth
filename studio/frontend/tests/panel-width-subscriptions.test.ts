@@ -8,7 +8,7 @@ import type { PanelWidthStore } from "../src/hooks/use-panel-width.ts";
 import { installLocalStorageFake } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-function setup() {
+function setup(grow?: { viewportFraction: number; max: number }) {
   const fake = installLocalStorageFake();
   window.innerWidth = 1000;
   let scale = 1;
@@ -21,6 +21,7 @@ function setup() {
       min: number;
       max: number;
       fallback: number;
+      grow?: { viewportFraction: number; max: number };
     }) => PanelWidthStore;
   }>(new URL("../src/hooks/use-panel-width.ts", import.meta.url), {
     react: {
@@ -41,7 +42,7 @@ function setup() {
       },
     },
   });
-  const store = createPanelWidthStore({ key: "panel", min: 200, max: 600, fallback: 480 });
+  const store = createPanelWidthStore({ key: "panel", min: 200, max: 600, fallback: 480, grow });
   return {
     ...fake,
     mount() {
@@ -95,4 +96,17 @@ test("cross-window width updates notify every consumer and preserve the uncapped
   assert.deepEqual(second.values, [480, 600, 480, 1]);
   second.unmount();
   assert.equal(app.fireWindowEvent("storage", { key: "panel" }), 0);
+});
+
+test("an unset width grows with the window until the user picks one", () => {
+  const app = setup({ viewportFraction: 0.26, max: 560 });
+  const panel = app.mount();
+  for (const [windowWidth, width] of [[1600, 480], [2000, 520], [3000, 560]]) {
+    window.innerWidth = windowWidth;
+    app.fireWindowEvent("resize", {});
+    assert.equal(panel.values[0], width);
+  }
+  panel.actions.setWidth(300);
+  assert.equal(panel.values[0], 300);
+  panel.unmount();
 });

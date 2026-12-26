@@ -201,7 +201,8 @@ function place(el: HTMLElement, anchor: DOMRect, bounds: DOMRect): void {
 export const SelectionQuoteLayer: FC<{
   threadKey: string;
   viewportRef: RefObject<HTMLElement | null>;
-}> = ({ threadKey, viewportRef }) => {
+  allowAddToChat?: boolean;
+}> = ({ threadKey, viewportRef, allowAddToChat = true }) => {
   const t = useT();
   const [picked, setPicked] = useState<Picked | null>(null);
   const [, setFrame] = useState(0);
@@ -527,7 +528,7 @@ export const SelectionQuoteLayer: FC<{
             viewport,
           )
         : null}
-      {picked && !editing
+      {picked && !editing && (allowAddToChat || ttsEnabled)
         ? createPortal(
             <div
               ref={toolbarRef}
@@ -542,6 +543,7 @@ export const SelectionQuoteLayer: FC<{
               onPointerDown={(event) => event.preventDefault()}
               onMouseDown={(event) => event.preventDefault()}
             >
+              {allowAddToChat ? (
               <button
                 type="button"
                 className="flex h-8 cursor-pointer items-center whitespace-nowrap rounded-full px-2.5 transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none dark:hover:bg-neutral-700 dark:focus-visible:bg-neutral-700"
@@ -549,7 +551,8 @@ export const SelectionQuoteLayer: FC<{
               >
                 {t("chatComposer.quotes.addToChat")}
               </button>
-              {!inSideChat && panelViewsAvailable() ? (
+              ) : null}
+              {allowAddToChat && !inSideChat && panelViewsAvailable() ? (
                 <>
                   <span
                     aria-hidden={true}
@@ -567,10 +570,12 @@ export const SelectionQuoteLayer: FC<{
               ) : null}
               {ttsEnabled ? (
                 <>
-                  <span
-                    aria-hidden={true}
-                    className="mx-0.5 h-4 w-px bg-border dark:bg-neutral-600"
-                  />
+                  {allowAddToChat ? (
+                    <span
+                      aria-hidden={true}
+                      className="mx-0.5 h-4 w-px bg-border dark:bg-neutral-600"
+                    />
+                  ) : null}
                   <button
                     type="button"
                     aria-label={t("messageActions.readAloud")}

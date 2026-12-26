@@ -52,6 +52,25 @@ export const LAZY_SURFACES: Readonly<Record<string, readonly string[]>> = {
   translate: [],
   skills: [],
   decisions: [],
+  claw: [
+    // The root layout's notifier speaks before the Claw window loads.
+    "claw.notify",
+    "claw.approvals.allow",
+    "claw.approvals.deny",
+    "claw.approvals.action",
+    "claw.replies.expand",
+    "claw.replies.view",
+    "claw.settings.approvals.custom",
+    "claw.settings.browser.label",
+    "claw.settings.claw.label",
+    "claw.settings.library.label",
+    "claw.settings.limits.jobTime",
+    "claw.settings.limits.toolCalls",
+    "claw.settings.menu.title",
+    "claw.settings.studio.knowledge",
+    "claw.settings.telegram.label",
+    "claw.settings.timezone.label",
+  ],
 };
 
 type Tree = { [key: string]: string | Tree };

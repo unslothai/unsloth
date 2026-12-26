@@ -545,6 +545,13 @@ export function pickerSide(
   return above < PICKER_MIN_ROOM && below > above ? "bottom" : "top";
 }
 
+export function roomierSide(
+  trigger: { top: number; bottom: number } | null,
+  viewportHeight: number,
+): "top" | "bottom" {
+  return trigger && trigger.top > viewportHeight - trigger.bottom ? "top" : "bottom";
+}
+
 export const PICKER_GAP = 8;
 export function pickerMinHeight(
   innerWidth: number,

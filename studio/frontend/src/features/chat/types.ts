@@ -75,6 +75,7 @@ export interface ThreadRecord {
   scheduledTaskId?: string | null;
   sleepUntil?: number | null;
   sleepEvent?: "run" | null;
+  systemProject?: string | null;
   memoryOff?: boolean;
   settings?:
     | import("./utils/thread-scoped-settings").ThreadScopedSettings

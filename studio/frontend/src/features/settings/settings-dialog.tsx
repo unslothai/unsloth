@@ -23,6 +23,7 @@ import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/l
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { scheduleIdleTask } from "@/lib/schedule-idle-task";
 import {
+  AiMagicIcon,
   Download01Icon,
   Refresh01Icon,
   Cursor02Icon,
@@ -140,6 +141,7 @@ const TAB_LOADERS = {
     import("./tabs/api-keys-tab").then((m) => ({ default: m.ApiKeysTab })),
   "remote-lan": () =>
     import("./tabs/remote-lan-tab").then((m) => ({ default: m.RemoteLanTab })),
+  agent: () => import("@/features/claw").then((m) => m.loadAgentSettings()),
   agents: () =>
     import("./tabs/agents-tab").then((m) => ({ default: m.AgentsTab })),
   debugging: () =>
@@ -292,6 +294,11 @@ const TABS: TabDef[] = [
     icon: MessageCircleIcon,
   },
   {
+    id: "agent",
+    labelKey: "shell.navigation.claw",
+    icon: AiMagicIcon,
+  },
+  {
     id: "personalization",
     labelKey: "settings.tabs.personalization",
     icon: PersonalizationIcon,
@@ -402,6 +409,7 @@ export const SETTINGS_NAV_GROUPS: {
       "appearance",
       "resources",
       "chat",
+      "agent",
       "personalization",
       "voice",
       "browser",
@@ -754,6 +762,7 @@ export function SettingsDialog() {
     knowledge: null,
     "api-keys": null,
     "remote-lan": null,
+    agent: null,
     agents: null,
     debugging: null,
     about: null,
