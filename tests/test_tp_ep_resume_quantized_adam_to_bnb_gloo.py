@@ -33,7 +33,7 @@ from transformers import PreTrainedTokenizerFast, TrainerCallback
 
 assert not torch.cuda.is_available()
 from unsloth.models import fsdp2_native
-from unsloth.models.fsdp2_bnb_optim import _quantize_into
+from unsloth.models.fsdp2_bnb_optim import _quantize_into, _v_floor_module
 from unsloth.models.portable_resume import _is_bnb_adam
 from unsloth.optimizers import adamw_4bit as aw
 
@@ -179,7 +179,8 @@ def trial(dst, src = None, src_layout = None):
                         if target.dtype == torch.uint8:
                             want = torch.empty_like(target)
                             scale = torch.empty_like(local(st["absmax" + i]))
-                            _quantize_into(y.contiguous(), local(st["qmap" + i]), want, scale)
+                            floor = i == "2" and _v_floor_module(p) is not None
+                            _quantize_into(y.contiguous(), local(st["qmap" + i]), want, scale, v_floor = floor)
                             ok = torch.equal(target, want) and torch.equal(local(st["absmax" + i]), scale)
                             codes += 1
                         else:
