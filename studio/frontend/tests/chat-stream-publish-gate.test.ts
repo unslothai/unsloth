@@ -569,8 +569,7 @@ test("a content-free replay delta still reaches the message", () => {
 test("a per-call thought signature forces a publish", () => {
   const source = withoutComments(ADAPTER);
 
-  // Gemini rejects the next turn without the per-call signature, and updating an existing call
-  // sets no addedToolCall.
+  // Gemini needs the per-call signature.
   const update = source.indexOf("const prevExtra =");
   assert.notEqual(update, -1, "the existing-call update path is gone");
   const window = source.slice(update, update + 1400);

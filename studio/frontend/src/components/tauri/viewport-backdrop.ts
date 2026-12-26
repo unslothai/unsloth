@@ -8,7 +8,7 @@ const BACKDROP_ATTRIBUTES = [
 ];
 
 let backdropOpen = false;
-// A popup that dims darker than the standard backdrop names its tone, so the titlebar matches it.
+// Darker popups name a tone for the titlebar.
 let backdropTone: string | null = null;
 const backdropListeners = new Set<() => void>();
 let bodyChildObserver: MutationObserver | null = null;
@@ -18,18 +18,12 @@ function readViewportBackdrop(): void {
   let next = false;
   let tone: string | null = null;
   for (const child of document.body.children) {
-    // The update screen covers the popup below it, dimming included.
-    if (child.getAttribute("data-blocking-screen") !== null) {
-      next = false;
-      tone = null;
-      break;
-    }
     if (
       child.getAttribute("data-viewport-backdrop") === "true" &&
       child.getAttribute("data-state") === "open"
     ) {
       next = true;
-      // Stacked popups: any tone wins over none, so Settings over a dialog still darkens the titlebar.
+      // Stacked popups: any tone wins over none.
       tone = child.getAttribute("data-viewport-backdrop-tone") ?? tone;
     }
   }

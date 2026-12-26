@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Online DPO / GKD rollouts on TRL >= 0.29 use Unsloth's unwrap and keep the KV cache under checkpointing. CPU only."""
-
 import ast
 import copy
 import importlib.util
@@ -45,7 +43,7 @@ def _lift_use_cache_rewrite():
 
 
 def _production_experimental(name):
-    """Mirror of rl.py's _import_trl_experimental_trainers: the module PatchRL would swap, or None."""
+    """Mirrors rl.py's _import_trl_experimental_trainers."""
     if (
         importlib.util.find_spec("trl") is None
         or importlib.util.find_spec("trl.experimental") is None
@@ -83,7 +81,7 @@ def test_flag_read_once_and_shared():
     )
 
 
-# The three spellings TRL has used: Online DPO (dict), GKD >= 1.x (dict), GKD / Online DPO 0.x (keyword).
+# TRL spellings: Online DPO and GKD >= 1.x use a dict, 0.x a keyword.
 SPELLINGS = (
     '"use_cache": True if not self.args.gradient_checkpointing else False,',
     '"use_cache": False if args.gradient_checkpointing else True,',
@@ -134,7 +132,7 @@ def test_rewrite_matches_installed_trl(trainer):
         spec = importlib.util.find_spec(f"trl.trainer.{trainer}_trainer")
     if spec is None or spec.origin is None:
         pytest.skip(f"TRL ships no {trainer} trainer source")
-    # The file, not the class: a conftest may already have swapped the class.
+    # Read the file: conftest may already have swapped the class.
     source = Path(spec.origin).read_text(encoding = "utf-8")
     if "gradient_checkpointing else" not in source:
         pytest.skip("this TRL does not gate use_cache on gradient checkpointing (a legacy shim)")
@@ -203,7 +201,7 @@ def _experimental_unwrap(calls):
 
 
 def test_eval_mode_teacher_keeps_mode_and_cache():
-    # GKD's frozen teacher (seq_kd, lmbda=0) and SDFT evaluation enter in eval mode.
+    # GKD's frozen teacher and SDFT evaluation enter in eval mode.
     calls = []
     teacher = _Model(training = False)
     with _experimental_unwrap(calls)(teacher) as unwrapped:

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Real browser runs of the shipped React hook and upload/SSE transport."""
-
 import json
 import os
 from pathlib import Path
@@ -36,9 +34,35 @@ def wait_state(predicate):
     raise AssertionError(f"Server condition was not reached: {state}")
 
 
-def _snapshot(page):
-    """Capture page and fixture state on failure; a timed-out wait does not show which side stalled."""
-    snapshot = {}
+def _watch_requests(page):
+    """Records unanswered requests: one lost module leaves an empty page and no error."""
+    failed, waiting = [], []
+
+    # Plain functions: Playwright cannot register a builtin method such as list.append.
+    def asked(req):
+        waiting.append(req)
+
+    def answered(res):
+        if res.status >= 400:
+            failed.append(f"{res.url}: HTTP {res.status}")
+
+    def finished(req):
+        if req in waiting:
+            waiting.remove(req)
+
+    def lost(req):
+        finished(req)
+        failed.append(f"{req.url}: {req.failure}")
+
+    page.on("request", asked)
+    page.on("response", answered)
+    page.on("requestfinished", finished)
+    page.on("requestfailed", lost)
+    return lambda: {"failed": failed[:20], "unanswered": [req.url for req in waiting[:20]]}
+
+
+def _snapshot(page, requests):
+    snapshot = {"requests": requests()}
     try:
         snapshot["page"] = page.evaluate(
             "({documents: window.sim.documents, uploading: window.sim.uploading, "
@@ -60,6 +84,7 @@ def run_case(browser, mode, action):
     page = context.new_page()
     errors = []
     page.on("pageerror", lambda err: errors.append(str(err)))
+    requests = _watch_requests(page)
     try:
         page.goto(BASE)
         page.wait_for_selector("#state")
@@ -67,7 +92,7 @@ def run_case(browser, mode, action):
         assert not errors, errors
         assert not page.evaluate("window.pageErrors"), "Unexpected browser error"
     except Exception as exc:
-        exc.rag_snapshot = _snapshot(page)
+        exc.rag_snapshot = _snapshot(page, requests)
         raise
     finally:
         request("/__release", {})
@@ -75,7 +100,7 @@ def run_case(browser, mode, action):
 
 
 def complete(page):
-    # Three engines share a 2-core runner, so this waits on scheduling, not the app.
+    # Three engines share a 2-core runner, so the long timeout covers scheduling.
     page.wait_for_function(
         "window.sim.documents.length>0 && window.sim.documents.every(d=>d.status==='completed') && !window.sim.uploading && !window.sim.hasIndexing",
         timeout = 30000,
@@ -304,9 +329,7 @@ def main():
         json.dumps(records, indent = 2), encoding = "utf-8"
     )
     failed = [r for r in records if r["status"] == "failed"]
-    # rag_upload_ci.py echoes only the tail of this log, which a long passing run pushes an
-    # early failure out of, so the failures are repeated last where the tail keeps them. The
-    # snapshot stays in the results file: it is large enough to push the summary out too.
+    # rag_upload_ci.py echoes only the log tail, so repeat failures last, without snapshots.
     for record in failed:
         brief = {k: v for k, v in record.items() if k != "snapshot"}
         print("FAILED " + json.dumps(brief), flush = True)

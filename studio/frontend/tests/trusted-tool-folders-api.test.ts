@@ -82,7 +82,6 @@ test("appendTrustedFolder adds new paths once and handles trailing slashes clean
     },
   );
 
-  // Deduplicates exact and trailing-slash variants on POSIX and Windows.
   assert.deepEqual(api.appendTrustedFolder("/Users/you/tools/", "/Users/you/tools"), {
     draft: "/Users/you/tools/",
     folders: ["/Users/you/tools/"],
@@ -94,7 +93,6 @@ test("appendTrustedFolder adds new paths once and handles trailing slashes clean
     added: false,
   });
 
-  // Ignores blank picks and preserves root / literal POSIX backslash paths.
   assert.deepEqual(api.appendTrustedFolder("/opt/tools", "   "), {
     draft: "/opt/tools",
     folders: ["/opt/tools"],
@@ -116,14 +114,13 @@ test("appendTrustedFolder adds new paths once and handles trailing slashes clean
     added: true,
   });
 
-  // Accepts paths with internal spaces.
   assert.deepEqual(api.appendTrustedFolder("", "/Users/you/my tools"), {
     draft: "/Users/you/my tools",
     folders: ["/Users/you/my tools"],
     added: true,
   });
 
-  // Rejects line breaks and leading/trailing spaces so picker paths cannot split or truncate on save.
+  // Line breaks and edge spaces would split or truncate paths on save.
   assert.deepEqual(api.appendTrustedFolder("/opt/tools", "/home/me/picked\n~/tools"), {
     draft: "/opt/tools",
     folders: ["/opt/tools"],
@@ -154,7 +151,7 @@ test("appendTrustedFolder adds new paths once and handles trailing slashes clean
     added: false,
     rejected: true,
   });
-  // Also rejects characters stripped by Python str.strip() (U+001C..U+001F, U+0085) and JS trim (U+FEFF).
+  // Python str.strip() strips U+001C..U+001F and U+0085; JS trim strips U+FEFF.
   for (const ch of ["\u001c", "\u001d", "\u001e", "\u001f", "\u0085", "\ufeff"]) {
     assert.deepEqual(api.appendTrustedFolder("/opt/tools", `/home/me/tools${ch}`), {
       draft: "/opt/tools",

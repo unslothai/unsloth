@@ -47,6 +47,17 @@ def test_publishing_waits_for_the_check_of_the_packaged_installers():
     assert download["with"]["pattern"] == "desktop-release-windows-*"
 
 
+def test_virustotal_is_asked_once_per_release_and_the_report_always_shown():
+    jobs = _workflow()["jobs"]
+    asking = [name for name, job in jobs.items() if "virustotal_scan.py" in str(job["steps"])]
+    assert asking == ["virustotal-windows"]
+    summary = _step(jobs["virustotal-windows"], "Publish the summary")
+    assert summary["if"] == "always()" and "$GITHUB_STEP_SUMMARY" in summary["run"]
+    # The packet with what to send to which vendor is part of that report.
+    flagged = vt.FileReport(name = "a.exe", stats = vt.ScanStats(malicious = 1), detections = ["X"])
+    assert "False-positive submission packet" in vt.render_markdown([flagged], 4)
+
+
 def test_a_slow_build_still_leaves_time_for_the_check():
     jobs = _workflow()["jobs"]
 
@@ -60,9 +71,9 @@ def test_a_slow_build_still_leaves_time_for_the_check():
     assert gate["timeout-minutes"] > gate_wait + scan / 60
     assert waits(publish, "Wait for the build matrix") > gate_wait + scan / 60
     assert publish["timeout-minutes"] > waits(publish, "Wait for the build matrix")
-    for name in ("discord-announce", "virustotal-scan"):
-        follow = waits(jobs[name], "Wait for the published release")
-        assert jobs[name]["timeout-minutes"] > follow > publish["timeout-minutes"]
+    announce = jobs["discord-announce"]
+    follow = waits(announce, "Wait for the published release")
+    assert announce["timeout-minutes"] > follow > publish["timeout-minutes"]
 
 
 def test_the_check_holds_no_signing_or_release_credentials():

@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The multi-tensor step on an installed bitsandbytes' paged Adam creates fresh state once per weight, with the
-weights' device current (bitsandbytes' fill runs on the current device and first touch places managed memory there),
-and the fit gate sees it there. Runs the real bitsandbytes optimizer and state initializer through the step entry
-on CPU; the second CUDA device, free memory and managed allocation are simulated."""
+"""The second CUDA device, free memory and managed allocation are simulated."""
 
 import os
 import subprocess
@@ -140,17 +137,16 @@ def result():
 
 def test_fresh_paged_state_filled_on_weight_device(result):
     single = result["single"]
-    # both moments zero-filled with cuda:1 current, the caller's cuda:0 restored afterwards
     assert single["fills"] == [1, 1], single
     assert single["current"] == 0, single
-    # the new state is credited to cuda:1, which now has less than the margin free: bitsandbytes' own step
+    # cuda:1, credited with the new state, has less than the margin free, so the step is declined.
     assert single["decision"] == "declined", single
     assert single["buffers"] == 2 and single["orphaned"] == 0, single
 
 
 def test_duplicate_weight_allocates_paged_state_once(result):
     duplicate = result["duplicate"]
-    # [p, p] in one group (torch only warns): one pair of paged moments, none left behind in the page manager
+    # torch only warns about [p, p] in one group.
     assert duplicate["fills"] == [1, 1], duplicate
     assert duplicate["buffers"] == 2, duplicate
     assert duplicate["orphaned"] == 0, duplicate

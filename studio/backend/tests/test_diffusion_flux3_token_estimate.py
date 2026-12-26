@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 Klein edits are priced by their sequence tokens on CUDA capability 8.x, from measured peaks.
-
-The request guard priced a 2048x2048 FLUX.3 edit's denoise at the flat estimator's 1024 MiB per output megapixel plus
-8192 MiB per weighted condition megapixel (about 900 MiB per 1 MP reference, B200's eager figure). On a 24 GB L4 that
-read 9.5 GB (4 images) and 11.3 GB (6 images) against 7.1 / 5.6 GB usable and refused, while the same renders with
-allow_oversized ran resident with 2.0-4.5 GiB of denoise activations. The rate below is what L4 and A100-40 measured
-per 1k tokens (output canvas plus 4096 per reference); every priced figure must cover its measured peak, and every
-request without input images, every other family and every other device class is pinned to the numbers before.
-"""
+"""FLUX.3 Klein edits are priced by sequence tokens on CUDA capability 8.x, from measured peaks."""
 
 from __future__ import annotations
 
@@ -26,8 +18,7 @@ MP = 1024 * 1024
 L4_TOTAL = 22_563
 _FAM = {f.name: f for f in _FAMILIES}
 
-# Measured, L4 and A100-40 (torch 2.14.1, diffusers 0.42.1), 2048x2048, allow_oversized, phase peak allocated above the
-# pre-render baseline, GiB: (model, tier, references, sequence tokens, denoise, vae decode). Both cards read the same.
+# Measured peaks in GiB: (model, tier, references, sequence tokens, denoise, VAE decode).
 MEASURED = [
     ("flux.3-klein", "int8 compiled", 0, 16_464, 1.187, 3.227),
     ("flux.3-klein", "int8 compiled", 4, 32_848, 1.989, 3.172),
@@ -102,7 +93,6 @@ def test_priced_denoise_covers_every_measured_peak(
     )
     measured = denoise_gib * 1024
     assert priced >= measured * 1.2, (priced, measured)
-    # the whole tiled need (decode term unchanged, fixed overhead) covers the larger phase too
     if refs:
         tiled = max(priced, 2924) + dm.DEFAULT_BASE_OVERHEAD_MIB
         assert tiled >= max(denoise_gib, decode_gib) * 1024 * 1.2
@@ -111,7 +101,6 @@ def test_priced_denoise_covers_every_measured_peak(
 @pytest.mark.parametrize(
     "refs,dense,free,base_action,head_action",
     [
-        # free readings of the refused default requests (L4, Studio defaults then bf16)
         (4, False, 9_070, "refuse", "tile"),
         (
             6,
@@ -119,13 +108,13 @@ def test_priced_denoise_covers_every_measured_peak(
             7_600,
             "refuse",
             "refuse",
-        ),  # 5.55 GB usable after a 4-image oversized run's graphs: still short
+        ),
         (6, False, 8_000, "refuse", "tile"),
         (10, False, 5_735, "refuse", "refuse"),
         (4, True, 11_230, "refuse", "tile"),
         (6, True, 11_230, "refuse", "tile"),
         (10, True, 11_230, "refuse", "refuse"),  # measured 1.4 GiB left at peak: stays refused
-        (4, False, 4_000, "refuse", "refuse"),  # a small card stays refused
+        (4, False, 4_000, "refuse", "refuse"),
     ],
 )
 def test_l4_verdicts(refs, dense, free, base_action, head_action):
@@ -134,7 +123,7 @@ def test_l4_verdicts(refs, dense, free, base_action, head_action):
     assert base.action == base_action
     assert head.action == head_action
     assert head.tiled_needed_mib <= base.tiled_needed_mib
-    assert head.needed_mib == base.needed_mib  # the untiled figure is untouched
+    assert head.needed_mib == base.needed_mib
 
 
 @pytest.mark.parametrize("capability", [(7, 5), (9, 0), (10, 0), (12, 0), None, ()])
@@ -160,7 +149,6 @@ def test_token_count_and_batch():
 @pytest.mark.parametrize("family", sorted(_FAM))
 @pytest.mark.parametrize("width,height", [(1024, 1024), (2048, 2048), (1536, 1024)])
 def test_requests_without_input_images_are_unchanged(family, width, height):
-    """Text-to-image (and the hires refine, which drops its condition pixels) ignores the token price entirely."""
     kw = dict(
         device_memory = DeviceMemory("cuda", "cuda", "discrete_vram", 16_865 + 2048, L4_TOTAL),
         width = width,
@@ -219,7 +207,6 @@ def test_call_site_prices_flux3_only(ada):
     assert diff._flux3_guard_denoise_mib(
         _FAM["flux.3-klein-base"], _state(None, ()), *args
     ) == _denoise(4, True)
-    # FLUX.2 Klein keeps its own reference pricing; other families keep the flat estimate
     for name in ("flux.2-klein", "qwen-image-edit", "flux.1"):
         if name in _FAM:
             assert diff._flux3_guard_denoise_mib(_FAM[name], _state("int8"), *args) is None
@@ -240,7 +227,6 @@ def test_call_site_unmeasured_tiers_keep_the_flat_estimate(ada):
 
 
 def test_long_prompts_are_priced_past_the_512_token_floor():
-    """FLUX.3's text window grows with the prompt (max_sequence_length 8192), so a long prompt adds tokens."""
     assert dm.flux3_prompt_tokens(0) == dm.flux3_prompt_tokens(None) == 512
     assert dm.flux3_prompt_tokens(400) == 512
     assert dm.flux3_prompt_tokens(16_000) == 8064
@@ -252,7 +238,6 @@ def test_long_prompts_are_priced_past_the_512_token_floor():
         width = 2048, height = 2048, references = 4, dense = True, capability = (8, 9), text_tokens = 8064
     )
     assert long == pytest.approx((16_384 + 4 * 4096 + 8064) / 1024 * 116 * 1.25, abs = 1)
-    # a count under the floor never lowers the estimate
     assert (
         dm.flux3_conditioned_denoise_mib(
             width = 2048, height = 2048, references = 4, dense = True, capability = (8, 9), text_tokens = 10

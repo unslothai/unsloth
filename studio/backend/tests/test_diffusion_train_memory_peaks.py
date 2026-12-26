@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Diffusion training records the same per-process memory peaks as the LLM worker: sampled in the
-trainer child, forwarded on progress / complete / error events, kept on the status and persisted on
-the run record with the LLM field names (bytes)."""
-
 from __future__ import annotations
 
 import json
@@ -67,9 +63,6 @@ def _service(job_id = "c" * 32):
 
 def _progress(step, peaks):
     return {"type": "progress", "step": step, "total_steps": 4, "loss": 0.1, "memory_peaks": peaks}
-
-
-# ---------------------------------------------------------------- service: status + run record
 
 
 def test_progress_peaks_reach_status_and_never_go_down(runs_dir):
@@ -156,9 +149,6 @@ def test_a_new_job_starts_without_the_previous_jobs_peaks():
     assert dts._idle_state()["memory_peaks"] is None
 
 
-# ---------------------------------------------------------------- trainer child: event stamping
-
-
 class _ListQueue:
     def __init__(self):
         self.events = []
@@ -220,9 +210,6 @@ def test_stamping_never_imports_torch(monkeypatch):
     monkeypatch.delitem(sys.modules, "torch", raising = False)
     pmp.process_memory_peaks(include_children = True)
     assert "torch" not in sys.modules
-
-
-# ---------------------------------------------------------------- helper: MPS, banking, tree RSS
 
 
 class _FakeMps:
@@ -296,15 +283,14 @@ class _ResettableCuda:
 
 
 def test_trainer_peak_reset_banks_the_process_peak_first(monkeypatch):
-    """The trainer resets the CUDA counters to exclude load and previews from its own figure;
-    the process peak must still cover them, as on the LLM side where nothing resets them."""
+    """The trainer resets CUDA counters; the process peak must still cover load and previews."""
     from core.training import diffusion_train_common as common
 
     cuda = _ResettableCuda()
     torch = SimpleNamespace(cuda = cuda)
     monkeypatch.setitem(sys.modules, "torch", torch)
     common.reset_training_peak_memory("cuda")
-    assert cuda.alloc == GIB  # the trainer's own counter really was reset
+    assert cuda.alloc == GIB
     peaks = pmp.process_memory_peaks(torch)
     assert peaks["gpu_peak_allocated_bytes"] == 6 * GIB
     assert peaks["gpu_peak_reserved_bytes"] == 7 * GIB
@@ -318,8 +304,7 @@ def test_reset_on_cpu_is_a_no_op(monkeypatch):
 
 def test_tree_rss_includes_live_children(monkeypatch):
     psutil = pytest.importorskip("psutil")
-    # Compare the sampled tree against this process's current RSS: the worker's lifetime ru_maxrss
-    # can already exceed current RSS plus the child, which would hide the child entirely.
+    # Compare with current RSS: lifetime ru_maxrss can already exceed it plus the child, hiding the child.
     monkeypatch.setattr(pmp, "_tree_rss_peak", [None])
     own_now = int(psutil.Process().memory_info().rss)
     size = 300 * (1 << 20)
@@ -339,12 +324,11 @@ def test_tree_rss_includes_live_children(monkeypatch):
         child.kill()
         child.wait()
     assert tree >= own_now + size * 0.9
-    assert reported >= tree  # the reported peak covers the sampled tree
-    # Running max: the child is gone, the recorded tree peak is not.
+    assert reported >= tree
+    # The tree peak is a running max, kept after the child is gone.
     time.sleep(0.1)
     assert pmp._tree_rss() >= tree
     assert pmp.process_memory_peaks(include_children = True)["host_peak_rss_bytes"] >= tree
-    # Without children the value is exactly the LLM worker's own-process peak.
     assert pmp.process_memory_peaks()["host_peak_rss_bytes"] == pmp.host_peaks()[0]
 
 

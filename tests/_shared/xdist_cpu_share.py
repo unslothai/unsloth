@@ -1,20 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One CPU share per pytest-xdist worker for the torch / OpenMP / BLAS thread pools.
-
-Each xdist worker otherwise starts a pool as wide as the machine, so `-n 4` on a 4 vCPU
-runner runs 16 spinning threads on 4 cores and CPU training tests slow down by an order
-of magnitude. Loaded by tests/conftest.py before torch is imported. Stdlib only.
-"""
-
 from __future__ import annotations
 
 import os
 from typing import MutableMapping, Optional
 
 THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")
-# Set by apply(): worker's CPU share, or 'explicit' if threads were preset; a test reads it.
+# 'explicit' means preset threads; a test reads this.
 MARKER = "UNSLOTH_TEST_XDIST_CPU_SHARE"
 CGROUP_ROOT = "/sys/fs/cgroup"
 
@@ -28,7 +21,7 @@ def _first_line(path: str) -> Optional[str]:
 
 
 def _dirs(root: str, rel: Optional[str]) -> list:
-    """``root/rel`` and every ancestor up to *root*, innermost first: a parent's limit binds too."""
+    """A parent cgroup's limit binds too."""
     dirs = []
     if rel and rel != "/":
         current = os.path.normpath(os.path.join(root, rel.lstrip("/")))
@@ -43,31 +36,26 @@ def _ratio(quota: Optional[str], period: Optional[str]) -> Optional[float]:
     try:
         q, p = int(quota), int(period)
     except (TypeError, ValueError):
-        return None  # "max", missing or unreadable means unlimited
+        return None
     return q / p if q > 0 and p > 0 else None
 
 
 def cgroup_cpu_quota(
     root: str = CGROUP_ROOT, proc_cgroup: str = "/proc/self/cgroup"
 ) -> Optional[float]:
-    """The tightest CFS CPU quota over this process's cgroup and its ancestors, in cores.
-
-    None when no quota applies. sched_getaffinity() does not see a quota, so a container
-    limited to 4 CPUs on a 64 CPU host would otherwise hand each of 4 workers 16 threads.
-    """
     try:
         with open(proc_cgroup, "r", encoding = "utf-8") as f:
             lines = [line.strip() for line in f if line.strip()]
     except OSError:
         lines = []
     quotas = []
-    if os.path.isfile(os.path.join(root, "cgroup.controllers")):  # v2
+    if os.path.isfile(os.path.join(root, "cgroup.controllers")):
         rel = next((line[3:] for line in lines if line.startswith("0::")), None)
         for directory in _dirs(root, rel):
             raw = (_first_line(os.path.join(directory, "cpu.max")) or "").split()
             if len(raw) == 2:
                 quotas.append(_ratio(raw[0], raw[1]))
-    else:  # v1
+    else:
         rel = None
         for line in lines:
             parts = line.split(":", 2)
@@ -91,7 +79,6 @@ def cgroup_cpu_quota(
 
 
 def usable_cpus() -> int:
-    """CPUs this process may actually use: the affinity mask, capped by any cgroup quota."""
     try:
         cpus = len(os.sched_getaffinity(0))
     except (AttributeError, OSError):
@@ -103,12 +90,7 @@ def usable_cpus() -> int:
 
 
 def apply(environ: MutableMapping[str, str], cpus: Optional[int] = None) -> Optional[str]:
-    """Give each xdist worker ``cpus // workers`` threads. Returns what it recorded in MARKER.
-
-    Leaves every variable alone when any of them is already set: MKL_NUM_THREADS takes
-    precedence over OMP_NUM_THREADS in torch, so filling in the others beside an explicit
-    OMP_NUM_THREADS would override the caller's choice.
-    """
+    """torch prefers MKL over OMP threads, so any preset var leaves all alone."""
     workers = int(environ.get("PYTEST_XDIST_WORKER_COUNT") or 0)
     if workers <= 1:
         return None

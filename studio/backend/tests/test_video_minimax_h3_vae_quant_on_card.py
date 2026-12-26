@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A host-resident H3 video VAE decoder is quantized on the CUDA card at load and its codes come back to the host. The
-card is faked: ``Tensor.to`` records moves to cuda and keeps the tensor on the host."""
+"""The CUDA card is faked: Tensor.to records moves to cuda and keeps the tensor on the host."""
 
 from __future__ import annotations
 
@@ -43,7 +42,6 @@ def _codes(vae):
 
 @pytest.fixture
 def card(monkeypatch):
-    """A fake CUDA card with ``state["free"]`` bytes free; ``moves`` records every tensor sent to it."""
     from core.inference import diffusion_memory
 
     state = {"free": 20 * GiB, "moves": [], "emptied": 0, "oom": False}

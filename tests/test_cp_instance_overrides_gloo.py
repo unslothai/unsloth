@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A context parallel SFTTrainer binds its wrappers on itself only: a plain SFTTrainer built later in the same
-process (same gloo ranks) runs the class's original methods, and no CP trainer wrapper is called during its
-steps. With class-level wrappers every later trainer paid for them (about 35% of a torch 2.10 LoRA step with CP
-off); here that is settled by call counts, not timing."""
-
 import multiprocessing
 import os
 
@@ -24,7 +19,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_parallel_cp_compose_gloo import _ENV_KEYS, SEQ, _checkpoint  # noqa: E402
 from test_tp_native_gloo import _free_port, _import_checkout_unsloth  # noqa: E402
 
-# The trainer-level CP wrappers (the attention / data hooks are per model and not counted here).
 _WRAPPERS = {
     "patched_training_step",
     "patched_prediction_step",
@@ -80,7 +74,7 @@ def _case(rank, world, tmp, ckpt):
         m = AutoModelForCausalLM.from_pretrained(
             ckpt, torch_dtype = torch.float32, attn_implementation = "sdpa"
         )
-        # A frozen base under reentrant checkpointing (TRL 0.x's default) needs inputs that require grad.
+        # A frozen base under reentrant checkpointing (TRL 0.x) needs inputs requiring grad.
         m.enable_input_require_grads()
         torch.manual_seed(1)
         return get_peft_model(
@@ -157,7 +151,6 @@ def _case(rank, world, tmp, ckpt):
         processing_class = tokenizer,
     )
     plain_calls = run(plain)
-    # What a plain trainer resolves each method to, and whether a CP wrapper sits behind it.
     plain_wrapped = []
     for name in _METHODS:
         method = getattr(plain, name, None)
@@ -243,12 +236,10 @@ def test_a_plain_trainer_after_a_cp_trainer_runs_the_original_methods():
         print(
             f"rank {rank}: cp trainer wrapper calls {res['cp_calls']}, plain trainer {res['plain_calls']}"
         )
-        # The CP trainer engaged its wrappers (the counter can see them) ...
         assert (
             res["cp_calls"].get("patched_training_step", 0) >= 4
             and res["cp_calls"].get("patched_train") == 1
         )
-        # ... the plain trainer built after it called none, and resolves to the class's original methods.
         assert res["plain_calls"] == {}, res["plain_calls"]
         assert res["plain_wrapped"] == [], res["plain_wrapped"]
         assert res["class_unchanged"] == list(_METHODS)

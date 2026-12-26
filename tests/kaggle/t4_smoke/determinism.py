@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Self-contained on purpose: the Kaggle payload is inlined with no repo checkout to import from."""
-
 from __future__ import annotations
 
 import json
@@ -11,20 +9,18 @@ import random
 from typing import Any
 
 
-# CUDA reads this at handle creation on first use; setting it later is silently ignored.
+# CUDA silently ignores it if set after the first handle is created.
 CUBLAS_WORKSPACE_CONFIG = ":4096:8"
 
 
 def enable_full_determinism() -> None:
-    """Sets env vars that only take effect before torch initialises CUDA; call before any torch import."""
+    """Call before any torch import."""
     os.environ["CUBLAS_WORKSPACE_CONFIG"] = CUBLAS_WORKSPACE_CONFIG
     os.environ["PYTHONHASHSEED"] = "0"
-    # A tokenizers worker pool can make dataset .map ordering nondeterministic.
     os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
 
 def set_all_seeds_fast(seed: int = 3407) -> None:
-    """Seed every RNG the training loop touches. No algorithm constraints."""
     import numpy as np
     import torch
 
@@ -37,7 +33,6 @@ def set_all_seeds_fast(seed: int = 3407) -> None:
 
 
 def set_deterministic_algorithms(warn_only: bool = True) -> dict:
-    """warn_only stays True because some bitsandbytes and Triton kernels have no deterministic version."""
     import torch
 
     state: dict[str, Any] = {"requested": True, "warn_only": warn_only}
@@ -63,7 +58,7 @@ def _trainer_callback_base():
 
 
 class StatisticsCallback(_trainer_callback_base()):  # type: ignore[misc]
-    """Only fires on logged steps, so the caller must set logging_steps=1; reads the Trainer's grad_norm."""
+    """Fires only on logged steps: set logging_steps=1."""
 
     def __init__(self) -> None:
         self.logs: list[dict] = []
@@ -96,8 +91,6 @@ def _sampler_base():
 
 
 class RepeatingSequentialSampler(_sampler_base()):  # type: ignore[misc]
-    """Step i yields row i % dataset_length; a pure function of the step index, with no shuffle or RNG."""
-
     def __init__(
         self,
         dataset_length: int,
@@ -133,7 +126,6 @@ def compare_metrics(
     b: list[dict],
     fields: tuple[str, ...] = ("loss", "grad_norm"),
 ) -> dict:
-    """identical is bitwise equality; a field logged by one run only, or a moved step, is a difference."""
     result: dict[str, Any] = {
         "identical": True,
         "length_a": len(a),
@@ -172,14 +164,14 @@ def compare_metrics(
                 )
                 continue
             va, vb = float(ea[field]), float(eb[field])
-            # fp16 NaN grad norms are reproducible; NaN != NaN would flag them.
+            # fp16 NaN grad norms reproduce.
             na, nb = va != va, vb != vb
             if na or nb:
                 if na != nb and result["identical"]:
                     result["identical"] = False
                     result["first_diff_step"] = ea.get("step")
                 continue
-            # Equal first: two infs on the same step would subtract to NaN.
+            # Check equality first: inf - inf is NaN.
             if va == vb:
                 continue
             diff = abs(va - vb)

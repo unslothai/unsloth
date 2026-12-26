@@ -1,4 +1,4 @@
-"""Offline DSpark reuse must not pick shard 1 of a split download whose siblings are missing."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from pathlib import Path
 
@@ -17,7 +17,7 @@ def test_partial_q8_split_falls_back_to_complete_bf16(tmp_path, monkeypatch):
     first.mkdir()
     second.mkdir()
     head = first / "dspark-model-Q8_0-00001-of-00002.gguf"
-    # The second shard lives in another snapshot: llama-server only opens siblings next to shard 1.
+    # llama-server only opens sibling shards next to shard 1.
     tail = second / "dspark-model-Q8_0-00002-of-00002.gguf"
     fallback = second / "dspark-model-BF16.gguf"
     for part in (head, tail, fallback):

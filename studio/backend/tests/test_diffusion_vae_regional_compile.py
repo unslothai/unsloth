@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A VAE declaring ``_repeated_blocks`` (MiniMax-H3) compiles its repeated block, never the tiled ``decode``."""
-
 from __future__ import annotations
 
 import types
@@ -20,7 +18,7 @@ class _Blk(torch.nn.Module):
 
 
 class _RegionalVae(torch.nn.Module):
-    """Mirrors diffusers ModelMixin.compile_repeated_blocks, with a stand-in compiled callable per block."""
+    """Stands in for diffusers ModelMixin.compile_repeated_blocks."""
 
     _repeated_blocks = ["_Blk"]
 
@@ -53,7 +51,7 @@ def _inductor_error(msg):
         return BackendCompilerFailed("inductor", RuntimeError(msg))
     try:
         return InductorError(RuntimeError(msg), None)
-    except TypeError:  # constructor signature varies by torch version
+    except TypeError:
         return InductorError(msg)
 
 
@@ -148,7 +146,6 @@ def test_empty_repeated_blocks_is_not_regional():
     reason = "needs a GPU and a working inductor (Windows ROCm has no Triton)",
 )
 def test_tiny_minimax_h3_vae_decode_compiles_once_per_tile_shape():
-    """Real diffusers H3 VAE, tiny config: the tiled decode used to be one unrolled graph; now one block graph."""
     diffusers = pytest.importorskip("diffusers")
     cls = getattr(diffusers, "AutoencoderKLMiniMaxH3", None)
     if cls is None:
@@ -185,7 +182,6 @@ def test_tiny_minimax_h3_vae_decode_compiles_once_per_tile_shape():
 
 
 def test_a_vae_whose_blocks_the_fast_decoder_bypasses_is_not_compiled_even_when_forced(monkeypatch):
-    # MiniMax-H3's fused decoder never calls the blocks, so compiling them would never run
     monkeypatch.setenv(ds_mod.COMPILE_VAE_ENV, "1")
     vae = _RegionalVae()
     pipe = types.SimpleNamespace(vae = vae)

@@ -55,7 +55,8 @@ def _read_json(path: Path) -> dict:
     try:
         if path.stat().st_size > _MAX_CONFIG_BYTES:
             return {}
-        data = json.loads(path.read_text(encoding = "utf-8"))
+        # -sig, here and below: Windows PowerShell and older Notepad start UTF-8 files with a BOM.
+        data = json.loads(path.read_text(encoding = "utf-8-sig"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -179,9 +180,10 @@ def _codex_servers() -> list[McpServer]:
     if tomllib is None:
         return []
     try:
-        with (sources()["codex"].home() / "config.toml").open("rb") as handle:
-            config = tomllib.load(handle)
-    except (OSError, tomllib.TOMLDecodeError):
+        config = tomllib.loads(
+            (sources()["codex"].home() / "config.toml").read_text(encoding = "utf-8-sig")
+        )
+    except (OSError, ValueError):
         return []
     servers = mcp_local_configs._codex_servers(config, [])["mcpServers"]
     # Codex passes everything but its own token settings through as written.
@@ -278,7 +280,6 @@ MCP_READERS: dict[str, Callable[[], list[McpServer]]] = {
     "cursor": _json_servers("cursor", "mcp.json"),
     "gemini": _json_servers("gemini", "settings.json", reference = _GEMINI_REFERENCE),
     "lmstudio": _json_servers("lmstudio", "mcp.json"),
-    "jan": _json_servers("jan", "mcp_config.json"),
     "opencode": _opencode_servers,
     "hermes": _hermes_servers,
 }
@@ -288,6 +289,7 @@ INSTRUCTION_FILES: dict[str, Callable[[], Path]] = {
     "codex": lambda: sources()["codex"].home() / "AGENTS.md",
     "gemini": lambda: sources()["gemini"].home() / "GEMINI.md",
     "opencode": lambda: _opencode_config() / "AGENTS.md",
+    "strata": lambda: sources()["strata"].home() / "data" / "agent" / "home" / "AGENTS.md",
 }
 
 
@@ -305,7 +307,7 @@ def _instructions(key: str) -> tuple[Optional[Path], str]:
     try:
         text = (
             path.read_bytes()[: agents_md.max_agents_md_bytes()]
-            .decode("utf-8", errors = "ignore")
+            .decode("utf-8-sig", errors = "ignore")
             .replace("\r\n", "\n")  # as write_memory stores it, so the dedupe check matches
             .strip()
         )
