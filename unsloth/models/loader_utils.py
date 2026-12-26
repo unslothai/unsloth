@@ -3981,7 +3981,10 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
         if type(module) is torch.nn.Linear and isinstance(
             getattr(weight, "data", weight), Float8Tensor
         ):
-            module.forward = types.MethodType(_float8_tensor_linear_forward, module)
+            # Behind an Accelerate hook, which moves offloaded weights in: replacing `forward` would drop it.
+            slots = module.__dict__
+            slot = "_old_forward" if "_hf_hook" in slots and "_old_forward" in slots else "forward"
+            setattr(module, slot, types.MethodType(_float8_tensor_linear_forward, module))
 
 
 def _tag_model_with_fp8_torchao_config(model: torch.nn.Module, fp8_mode: str):
@@ -7047,6 +7050,12 @@ def _allow_torchao_perblock_safetensors():
     allowed = getattr(safetensors_utils, "ALLOWED_CLASSES", None)
     if isinstance(allowed, dict):
         allowed.setdefault("PerBlock", PerBlock)
+
+
+def _allow_perblock_checkpoint(config):
+    """The same for a block FP8 checkpoint that torchao already converted and that is loaded by name."""
+    if _loaded_quant_method(config) == "torchao":
+        _allow_torchao_perblock_safetensors()
 
 
 def _get_fp8_mode_and_check_settings(
