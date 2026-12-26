@@ -1911,15 +1911,22 @@ def build_img_gen_request(
         req["qwen_image_layers"] = int(qwen_image_layers)
     if hires:
         req["hires"] = dict(hires)
-    if vae_tile:
-        req["vae_tiling_params"] = {
-            "enabled": True,
-            "tile_size_w": int(vae_tile[0]),
-            "tile_size_h": int(vae_tile[1]),
-        }
-        if vae_tile[2] is not None:
-            req["vae_tiling_params"]["target_overlap"] = float(vae_tile[2])
+    set_request_vae_tile(req, vae_tile)
     return req
+
+
+def set_request_vae_tile(req: dict, tile: Optional[VaeTile]) -> None:
+    """Puts ``tile`` in an img_gen request; None = the tile the server started with."""
+    req.pop("vae_tiling_params", None)
+    if not tile:
+        return
+    req["vae_tiling_params"] = {
+        "enabled": True,
+        "tile_size_w": int(tile[0]),
+        "tile_size_h": int(tile[1]),
+    }
+    if tile[2] is not None:
+        req["vae_tiling_params"]["target_overlap"] = float(tile[2])
 
 
 def sd_cli_output_paths(output_path: str, num_results: int) -> list[str]:

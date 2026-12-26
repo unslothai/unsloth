@@ -599,6 +599,8 @@ PROFILES["gfx1151_torch_span_off"] = {
     **PROFILES["gfx1151_torch_span"],
     "env": {"UNSLOTH_SERVER_CKPT_MIN_SPAN": "off"},
 }
+PROFILES["ckpt_span"] = {"ckpt_span_lib": True}
+PROFILES["ckpt_span_off"] = {"ckpt_span_lib": True, "env": {"UNSLOTH_SERVER_CKPT_MIN_SPAN": "off"}}
 # Inkling 2 on Strix Halo with 128 and 64 GB of RAM and on an R9700, on a build that prices the banded reserve; _fa128: one that
 # also has the ROCm prompt kernels for it (_HIP_FA_128_BANDED_ENV).
 for _gb, _pool, _ram, _avail in ((128, 100575, 130000, 115836), (64, 48000, 64200, 57000)):
@@ -1136,6 +1138,12 @@ def cells(full = None):
         add("rocm-linux", model, 100, 4, 128, "gfx1151_torch_span")
     add("rocm-linux", "qwen38_27b_q4kxl", 100, 4, 128, "gfx1151_torch_span_off")
     add("rocm-win", "qwen38_27b_q4kxl", 100, 4, 128, "gfx1151_torch_span")
+    # Set in the first row only: 24 GB holds the whole model, the others are negative controls.
+    for vram in (16, 24):
+        add("cuda-linux", "inkling2_mini_q4kxl", vram, 4, 64, "ckpt_span")
+    add("cuda-linux", "inkling2_mini_q4kxl", 16, 4, 64, "ckpt_span_off")
+    add("cuda-win", "inkling2_mini_q4kxl", 16, 4, 64, "ckpt_span")
+    add("cuda-linux", "qwen35_9b_q4kxl", 16, 4, 64, "ckpt_span")
     # Muse on that Strix Halo, planned blind and with the pool a ROCm torch reads.
     for profile in ("gfx1151_hip", "gfx1151_hip_off", "gfx1151_torch"):
         add("rocm-win", "muse_glimmer_q4kxl", 100, 4, 128, profile)

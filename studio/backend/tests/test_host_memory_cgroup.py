@@ -252,9 +252,11 @@ def test_llama_cpp_readers_delegate_to_the_shared_one(fake_cgroup, host):
     assert LlamaCppBackend._host_memory_capacity_mib() == host_memory.host_ram_capacity_mib()
 
 
-def test_pin_budget_sizes_from_the_cgroup_headroom(fake_cgroup, host):
+def test_pin_budget_sizes_from_the_cgroup_headroom(fake_cgroup, host, monkeypatch):
     from core.inference import diffusion_memory as dm
 
+    # A Windows host's own commit headroom must not reach the numbers below.
+    monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: 1 << 30)
     fake_cgroup.membership("0::/s.scope\n")
     _v2(fake_cgroup.root, "s.scope", limit = 58 * GIB, current = 30 * GIB)
     reserve = max(dm._PIN_RESERVE_MIN_MIB, int(58 * 1024 * dm._PIN_RESERVE_FRACTION))
@@ -263,9 +265,10 @@ def test_pin_budget_sizes_from_the_cgroup_headroom(fake_cgroup, host):
     assert dm._pin_budget_mib() == 0
 
 
-def test_pin_budget_without_a_limit_is_unchanged(fake_cgroup, host):
+def test_pin_budget_without_a_limit_is_unchanged(fake_cgroup, host, monkeypatch):
     from core.inference import diffusion_memory as dm
 
+    monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: 1 << 30)
     fake_cgroup.membership("0::/\n")
     total_mib, available_mib = host["total"] // MIB, host["available"] // MIB
     reserve = max(dm._PIN_RESERVE_MIN_MIB, int(total_mib * dm._PIN_RESERVE_FRACTION))

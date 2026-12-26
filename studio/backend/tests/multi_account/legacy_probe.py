@@ -33,6 +33,7 @@ def main() -> None:
     from fastapi.testclient import TestClient
     from auth import policy, storage
     from storage import credential_secrets, rag_db, studio_db
+    from storage.qwen_thinking_defaults import _DONE_KEY
     from core.rag import store
     from utils.account_context import OWNER
     from utils.paths import workspace_root
@@ -76,6 +77,10 @@ def main() -> None:
     # Derived cache: its bookkeeping row moves by design.
     derived = "chat_attachment_inventory_state"
     after = legacy_studio_rows(home / "studio.db")
+    # The first open moves old Qwen defaults, none here, and notes in one new row that it did.
+    noted = [row for row in after["app_settings"] if _DONE_KEY in row]
+    assert len(noted) == 1
+    after["app_settings"].remove(noted[0])
     assert {t: r for t, r in after.items() if t != derived} == {
         t: r for t, r in studio_rows.items() if t != derived
     }, "Owner read changed legacy studio.db rows"
