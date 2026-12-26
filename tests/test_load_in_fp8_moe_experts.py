@@ -105,17 +105,49 @@ def test_full_finetuning_keeps_experts_16bit_quietly(monkeypatch, capsys):
     assert capsys.readouterr().out == ""
 
 
+def _moe(quant = _TORCHAO_FP8, name = "gate_up_proj"):
+    """2 MiB of fused experts beside a Linear layer."""
+    import torch
+
+    model = torch.nn.Module()
+    model.config = _model(quant).config
+    model.linear = torch.nn.Linear(4, 4)
+    model.experts = torch.nn.Module()
+    stack = torch.nn.Parameter(torch.zeros(4, 512, 512, dtype = torch.bfloat16))
+    model.experts.register_parameter(name, stack)
+    return model
+
+
 def test_unmeasured_gpu_keeps_16bit_with_one_line(monkeypatch, capsys):
-    count, calls = _run(
-        monkeypatch, _model(_TORCHAO_FP8), reason = "not measured on sm90", load_in_fp8 = True
-    )
+    count, calls = _run(monkeypatch, _moe(), reason = "not measured on sm90", load_in_fp8 = True)
     assert (count, calls) == (0, [])
     out = capsys.readouterr().out
     assert out.count("\n") == 1 and "keeps the routed experts in 16 bit" in out and "sm90" in out
+    assert "load_in_4bit = True" in out and "UNSLOTH_MOE_EXPERTS_QUANTIZE=fp8_block" in out
     _, calls = _run(
         monkeypatch, _model(_TORCHAO_FP8), env = "fp8_block", reason = "x", load_in_fp8 = True
     )
     assert calls == ["fp8_block"]
+
+
+def test_experts_the_fp8_quantizer_does_not_know_are_named_too(monkeypatch, capsys):
+    zoo = types.SimpleNamespace(
+        EXPERTS_QUANTIZE_FORMATS = ("fp8_block",),
+        experts_quantize_format = lambda: None,
+        quantize_moe_expert_stacks = lambda model, fmt, summary = None: 0,
+    )
+    monkeypatch.setattr(loader, "_zoo", lambda: zoo)
+    monkeypatch.setattr(loader, "_fp8_experts_keep_16bit_reason", lambda pe, model: None)
+    monkeypatch.delenv("UNSLOTH_MOE_EXPERTS_QUANTIZE", raising = False)
+    monkeypatch.delenv("UNSLOTH_ENABLE_FULL_FINETUNING", raising = False)
+    model = _moe(name = "up_proj")
+    assert loader.quantize_moe_experts_if_requested(model, load_in_fp8 = True) == 0
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and "in 16 bit" in out and "load_in_4bit = True" in out
+    # Without experts there is nothing to say.
+    model.experts = None
+    assert loader.quantize_moe_experts_if_requested(model, load_in_fp8 = True) == 0
+    assert capsys.readouterr().out == ""
 
 
 def _stacks_on(device):

@@ -1052,6 +1052,33 @@ def _fp8_experts_keep_16bit_reason(pe, model):
     return None
 
 
+def experts_in_16bit_note(
+    model,
+    flag,
+    reason = "",
+    more = "",
+):
+    """The line to print when `flag` left fused MoE expert stacks in 16 bit, else None."""
+    import torch
+
+    size, seen = 0, set()
+    for name, module in model.named_modules():
+        if "expert" not in name.lower() and "expert" not in type(module).__name__.lower():
+            continue
+        for p in module._parameters.values():
+            # Packed stacks are subclasses of Parameter.
+            if type(p) is torch.nn.Parameter and p.dim() == 3 and p.is_floating_point():
+                if p.element_size() >= 2 and id(p) not in seen:
+                    seen.add(id(p))
+                    size += p.numel() * p.element_size()
+    if not size:
+        return None
+    return (
+        f"Unsloth: {flag} keeps the routed experts in 16 bit ({size / 2**30:.1f} GiB{reason}). "
+        f"load_in_4bit = True packs them too and needs the least memory.{more}"
+    )
+
+
 def quantize_moe_experts_if_requested(
     model,
     full_finetuning = False,
@@ -1076,11 +1103,15 @@ def quantize_moe_experts_if_requested(
         ):
             reason = _fp8_experts_keep_16bit_reason(pe, model)
             if reason is not None:
-                print(
-                    f"Unsloth: load_in_fp8 keeps the routed experts in 16 bit ({reason}). "
-                    "Set UNSLOTH_MOE_EXPERTS_QUANTIZE=fp8_block to store them in block FP8: about half their "
-                    "memory. Larger MoE steps measured faster, small ones slower."
+                note = experts_in_16bit_note(
+                    model,
+                    "load_in_fp8",
+                    f"; {reason}",
+                    " Or set UNSLOTH_MOE_EXPERTS_QUANTIZE=fp8_block to store them in block FP8: about half their "
+                    "memory. Larger MoE steps measured faster, small ones slower.",
                 )
+                if note is not None:
+                    print(note)
                 return 0
     else:
         fmt = pe.experts_quantize_format()
@@ -1107,6 +1138,11 @@ def quantize_moe_experts_if_requested(
         count = pe.quantize_moe_expert_stacks(model, fmt, summary = summary)
     count -= _keep_one_expert_preloads_dense(one_expert, had_quant_state, summary)
     _restore_expert_preloads(preloaded)
+    if fp8_default and not count:
+        note = experts_in_16bit_note(model, "load_in_fp8")
+        if note is not None:
+            print(note)
+        return count
     for line in _quantize_summary_lines(fmt, count, summary):
         print(line)
     return count
