@@ -5603,9 +5603,8 @@ class CfgParallelRouter:
                 )
             self.stats["replica_rebuilds"] += 1
             self.drop_replica()
-            self.step_trial = (
-                card_trial.StepTrial()
-            )  # other weights, another LoRA: other step times
+            # other weights, another LoRA: other step times
+            self.step_trial = card_trial.StepTrial()
             return
         # A step cache may be installed on the source after the build; the copy would then run uncached.
         hooked = _hooks_present(module)
