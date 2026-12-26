@@ -2283,7 +2283,7 @@ def _settle(
     deadline = time.monotonic() + _SETTLE_SECONDS
     writing = wait and _writing_in(source)
     while True:
-        # A save seen before a pass can finish behind its back, so that takes one more pass.
+        # A save seen writing before a pass can finish behind its back, so one more pass is needed.
         was_writing = writing
         log = _MoveLog()
         try:
