@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""model.save_pretrained(push_to_hub = True, private = True) must not publish into an existing public repo."""
-
 from types import SimpleNamespace
 
 import huggingface_hub
@@ -37,7 +35,6 @@ class _Pushes:
         token = None,
         tags = None,
     ):
-        """Push."""
         self.uploads.append(repo_id)
 
 
@@ -134,8 +131,6 @@ def test_other_tokenizer_pushes_still_upload(hub, repo, private):
 
 
 def test_a_404_for_an_unresolved_name_is_reported(monkeypatch, capsys):
-    """whoami failed, so the Hub was asked about `public` and not `me/public`."""
-
     def not_found(self, repo_id, **kwargs):
         raise RepositoryNotFoundError("404", response = SimpleNamespace(headers = {}, request = None))
 
@@ -152,7 +147,6 @@ def test_a_404_for_an_unresolved_name_is_reported(monkeypatch, capsys):
 
 @pytest.fixture
 def processor(monkeypatch):
-    """A real processor whose Hub calls are recorded."""
     from tokenizers import Tokenizer, models
     from transformers import PreTrainedTokenizerFast, ProcessorMixin, processing_utils
 

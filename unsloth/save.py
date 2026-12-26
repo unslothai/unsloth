@@ -3870,7 +3870,6 @@ def _refuse_private_push_to_public_repo(
 
 
 def _refuse_private_save_push(original, args, kwargs):
-    """transformers' `save_pretrained(push_to_hub = True, private = True)` keeps an existing public repo public."""
     import inspect
 
     try:
