@@ -424,6 +424,30 @@ def test_a_file_picked_from_the_project_is_read_where_it_is(chats, monkeypatch, 
     assert _files_in(prompts) == (mine if changed_by == "this chat" else ARTICLE.strip())
 
 
+def test_two_reports_from_one_template_keep_their_own_edits(chats, monkeypatch):
+    chats.project("p1")
+    chats.move("thread-1", "p1")
+    digest, _ = chats.attach("thread-1", "report.md", ARTICLE.encode())
+    reports = []
+    for region, year in (("north", "1791"), ("south", "1840")):
+        path = f"{region}/report.md"
+        _write(chats, path, ARTICLE, "project-p1")
+        chats.edit("thread-1", path, year, old = "1788")
+        reports.append(
+            {
+                **_document(ARTICLE, "report.md"),
+                "id": region,
+                "original": {"sha256": digest},
+                "projectPlace": {"sessionId": "project-p1", "file": path},
+            }
+        )
+
+    prompts, _ = _research(monkeypatch, _made(session = "project-p1"), reports)
+    for phase in ("synthesis_audit", "synthesis"):
+        text = _text(prompts, phase)
+        assert "1791" in text and "1840" in text and "1788" not in text
+
+
 @pytest.mark.parametrize("taken", [False, True])
 def test_a_file_picked_from_the_project_is_read_after_the_chat_left(chats, monkeypatch, taken):
     chats.project("p1")

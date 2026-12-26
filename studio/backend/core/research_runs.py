@@ -528,8 +528,16 @@ def _saved_names(
     ][:_MAX_MADE_FILES]
 
 
+def _message_attachments(message: dict):
+    attachments = message.get("attachments")
+    if message.get("role") == "user" and isinstance(attachments, (list, tuple)):
+        for index, item in enumerate(attachments):
+            if isinstance(item, dict):
+                yield (message["id"], str(item.get("id") or index)), item
+
+
 def _read_chat_files(
-    thread_id: str, user_message_id: str, changed: dict[str, str], made: dict[str, str]
+    thread_id: str, user_message_id: str, changed: dict[tuple[str, str], str], made: dict[str, str]
 ) -> None:
     from core.chat_originals import attachment_sha256
     from core.inference.moved_chats import _history
@@ -548,7 +556,7 @@ def _read_chat_files(
         branch.append(message)
         message = by_id.pop(message.get("parentId"), None)
     read: set[str] = set()
-    for attachment in [item for message in branch for item in message.get("attachments") or ()]:
+    for key, attachment in (pair for message in branch for pair in _message_attachments(message)):
         original = attachment_sha256(attachment)
         if original is None:
             continue
@@ -562,7 +570,7 @@ def _read_chat_files(
         for name in filter(None, (own, copies.get(path, path))):
             file = name, os.path.basename(path), original
             if time.monotonic() < until and (text := _chat_file(thread_id, session, *file)):
-                changed[content_to_text(attachment.get("content")).strip()] = text
+                changed[key] = text
                 read.add(name)
                 break
     if len(branch) < 2 or any(map(_message_pictures, branch[:3])):
@@ -575,7 +583,7 @@ def _read_chat_files(
 
 
 def _research_attachments(
-    thread_id: str, user_message_id: str, question: str, changed: dict[str, str]
+    thread_id: str, user_message_id: str, question: str, changed: dict[tuple[str, str], str]
 ) -> dict[str, str]:
     by_id = {str(message["id"]): message for message in list_chat_messages(thread_id)}
     texts: list[tuple[str, str]] = []
@@ -583,15 +591,10 @@ def _research_attachments(
     message = by_id.get(user_message_id)
     while message is not None and str(message["id"]) not in seen:
         seen.add(str(message["id"]))
-        attachments = message.get("attachments")
-        if message.get("role") == "user" and isinstance(attachments, (list, tuple)):
-            for attachment in reversed(attachments):
-                if not isinstance(attachment, dict):
-                    continue
-                text = content_to_text(attachment.get("content")).strip()
-                text = changed.get(text, text)
-                if text and (pasted_text_body(text) or text) not in question:
-                    texts.append((text, str(attachment.get("name") or "attachment")))
+        for key, attachment in reversed(list(_message_attachments(message))):
+            text = changed.get(key) or content_to_text(attachment.get("content")).strip()
+            if text and (pasted_text_body(text) or text) not in question:
+                texts.append((text, str(attachment.get("name") or "attachment")))
         parent_id = message.get("parentId")
         message = by_id.get(parent_id) if isinstance(parent_id, str) else None
     return dict(reversed(texts))
@@ -2903,7 +2906,7 @@ class ResearchSupervisor:
             run["userMessageId"],
             str(run["config"].get("question") or ""),
         )
-        changed: dict[str, str] = {}
+        changed: dict[tuple[str, str], str] = {}
         made: dict[str, str] = {}
         if not _external_provider_run(_run_inference_request(run)):
             reading = asyncio.to_thread(
