@@ -36993,8 +36993,7 @@ class LlamaCppBackend:
             logger.debug(f"DiffusionGemma layer fit skipped: {e}")
             return None
         if vulkan:
-            # The CUDA mask in ``gpu`` does not reach Vulkan: the runner takes every discrete card,
-            # else the iGPU (total 0). Several cards share the layers, so only a lone one is sized.
+            # Vulkan ignores the CUDA mask in gpu: the runner uses every discrete card, else the iGPU (total 0).
             rows = [r for r in rows if r[2] > 0] or rows
             row = rows[0] if len(rows) == 1 else None
         else:
@@ -37096,7 +37095,7 @@ class LlamaCppBackend:
                 logger.warning(
                     "DiffusionGemma does not fit GPU %s and the installed unsloth_zoo shim "
                     "has no --ngl to split it. Run 'unsloth studio update'.",
-                    gpu,
+                    gpu or "memory",
                 )
                 fit_ngl = None
             # Pin the context the split was sized for: auto-size would probe again and size against host RAM.
@@ -37134,7 +37133,7 @@ class LlamaCppBackend:
                 "DiffusionGemma does not fit GPU %s: keeping %d of %s layers on it and the "
                 "rest on CPU, which is much slower for block diffusion. A smaller quant "
                 "that fits the GPU is faster.",
-                gpu,
+                gpu or "memory",
                 fit_ngl,
                 self._n_layers,
             )
@@ -37148,6 +37147,9 @@ class LlamaCppBackend:
             env.setdefault("UNSLOTH_ALLOW_CPU", "1")
         env["DG_VISUAL_BIN"] = visual_bin
         env["DG_GPU"] = gpu
+        if holds_no_gpu:
+            # The CUDA mask does not hide a Vulkan card; an empty list does, and "" may read as unset on Windows.
+            env["GGML_VK_VISIBLE_DEVICES"] = ","
         if gpu_ids or fit_gpus:
             # Pin PCI order so the picked physical id maps to the GPU the picker showed.
             env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
