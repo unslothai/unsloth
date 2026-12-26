@@ -196,6 +196,12 @@ test("research reports draw every formula that chat replies draw", () => {
     assert.equal(formulas(cited), 1, source);
     assert.ok(cited.includes(`The fee is $5 ${source} and the rate is`), source);
   }
+  for (const words of ["_per request_", "for user_id 7", "each (max_tokens), then"]) {
+    const priced = report(`The fee is $5 ${words}, with probability $p$.`);
+    assert.equal(formulas(priced), 1, words);
+    assert.match(priced, /The fee is \$5 /, words);
+  }
+  assert.equal(formulas(report("$2 x_1 + 3$ and $30 \\text{ days}^2$ and $4 _a$")), 3);
   const script = report("The fee is $5, use `price_usd=$AMOUNT` in the script.");
   assert.match(script, /The fee is \$5, use <code[^>]*>price_usd=\$AMOUNT<\/code> in the script\./);
   for (const words of ["calls to https://example.com", "tries to run `GET`"]) {
