@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Muse and Inkling normalize inside their embedding: trainable token rows must pass that norm too."""
 
 import importlib
 
@@ -53,7 +52,6 @@ def _embedding(family = None):
 
 
 def _train(model):
-    """Any change of the trainable tensors."""
     generator = torch.Generator().manual_seed(1)
     with torch.no_grad():
         for p in model.parameters():
