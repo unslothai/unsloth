@@ -95,9 +95,14 @@ def test_the_copy_stays_for_a_load_that_does_not_need_its_card(studio, owner, gp
     assert studio.router.replica is not None
 
 
-def test_the_free_memory_is_read_after_the_copy_left(studio, monkeypatch):
+@pytest.mark.parametrize("policy", ["fit", "always"])
+@pytest.mark.parametrize("owner", [arb.CHAT, arb.VIDEO])
+def test_the_free_memory_is_read_after_the_copy_left(studio, monkeypatch, owner, policy):
+    reads = []
+
     def rows():
         used = COPY_MIB if studio.router.replica is not None else 0
+        reads.append(CARD_MIB - used)
         return {1: {"free_mib": CARD_MIB - used, "total_mib": CARD_MIB}}, None
 
     monkeypatch.setattr(arb, "_view", lambda owner = ...: {arb.DIFFUSION: None})
@@ -106,15 +111,34 @@ def test_the_free_memory_is_read_after_the_copy_left(studio, monkeypatch):
     monkeypatch.setattr(
         gr, "_evict_resident", lambda *a, **k: pytest.fail("unloaded the image model")
     )
-    need = {1: 9000}
-    assert gr.can_load_alongside(arb.CHAT, need)[0] is False
-    _load(arb.CHAT, [1], "always", need)  # refused before
+    need = gr.MediaNeed({1: 9000}, weights_mib = 8000, headroom_mib = 1000, kind = "video")
+    assert (
+        gr.can_load_alongside(owner, need)[0] is False
+    )  # "fit" unloaded the image model, "always" refused
+    reads.clear()
+    _load(owner, [1], policy, need)
+    assert reads == [CARD_MIB]
 
 
-def test_a_running_picture_keeps_its_copy_and_is_not_waited_for(studio):
-    with studio.engine._generate_lock:
-        _load(arb.CHAT, [1])
-    assert studio.router.replica is not None
+@pytest.mark.parametrize("policy", ["fit", "always"])
+@pytest.mark.parametrize("owner", [arb.CHAT, arb.VIDEO])
+def test_a_picture_that_is_being_drawn_on_the_copy_is_not_interrupted(studio, owner, policy):
+    """The load arrives while both cards work on a step, and does not wait for the picture."""
+    studio.router.secondary = torch.device("cpu")
+    copy, x = studio.router.replica, torch.ones(1, 8)
+    waited = []
+
+    def first_card():
+        loader = threading.Thread(target = _load, args = (owner, [1], policy))
+        loader.start()
+        loader.join(5)
+        waited.append(loader.is_alive())
+        return studio.model(x)
+
+    with studio.engine._generate_lock, torch.no_grad():
+        steps = [studio.router.run_pair(first_card, (x,), {}) for _ in range(2)]
+    assert waited == [False, False] and studio.router.replica is copy
+    assert all(torch.equal(*step) for step in steps) and studio.router.stats["replica_calls"] == 2
 
 
 def test_a_copy_that_is_being_built_is_finished_and_then_dropped(studio):
