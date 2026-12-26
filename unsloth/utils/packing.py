@@ -773,8 +773,19 @@ def uncompiled():
     return block_compile.graphs_quiet(stock = True)
 
 
+# Their own attention code (flex or flash) under the name "eager"; training runs another path of it than evaluation.
+_OWN_ATTENTION_MODEL_TYPES = ("gpt_oss",)
 # Longest row the packed GRPO check scores uncompiled: flex attention then holds rows x rows scores per head.
 _UNCOMPILED_ROW_MAX_TOKENS = 2048
+
+
+def _uncompiled_scores_are_dense(model) -> bool:
+    """Whether this model's attention, run uncompiled, holds tokens x tokens scores per head."""
+    config = getattr(model, "config", None)
+    return (
+        getattr(config, "model_type", None) in _OWN_ATTENTION_MODEL_TYPES
+        or getattr(config, "_attn_implementation", None) == "flex_attention"
+    )
 
 
 def packing_reference_forward(model, input_ids, **kwargs):
@@ -798,6 +809,13 @@ def first_packed_batch_diff(model, rows, targets, row_logps):
     if block_compile is None or os.environ.get("UNSLOTH_COMPILE_DISABLE", "0") in ("1", "partial"):
         return None  # nothing compiles
     keep = [i for i, row in enumerate(rows) if len(row) > 1]
+    if _uncompiled_scores_are_dense(model):
+        # The two shortest rows with something to score: a leak shows there too, and the compiled check that follows
+        # scores the whole batch.
+        scored_first = sorted(keep, key = lambda i: (targets[i] < 1, len(rows[i])))
+        keep = sorted(scored_first[:2])
+        if sum(len(rows[i]) for i in keep) > _UNCOMPILED_ROW_MAX_TOKENS:
+            return None
     rows, targets = [rows[i] for i in keep], [min(targets[i], len(rows[i]) - 1) for i in keep]
     lengths = [len(row) for row in rows]
     if len(rows) < 2 or not any(targets) or max(lengths) > _UNCOMPILED_ROW_MAX_TOKENS:
@@ -846,7 +864,7 @@ def first_packed_batch_diff(model, rows, targets, row_logps):
 # Longest window worth the check: rows over 4096 tokens stay padded, as before.
 _WINDOW_CHECK_MAX_TOKENS = 4096
 # Their own attention code, never checked on packed rows longer than the window.
-_WINDOW_UNCHECKED_MODEL_TYPES = ("gemma2", "gpt_oss")
+_WINDOW_UNCHECKED_MODEL_TYPES = ("gemma2",)
 
 
 class _LayersDone(Exception):
@@ -891,12 +909,14 @@ def packed_rows_keep_window(model) -> bool:
         return False  # the check breaks a forward off halfway, and the other pipeline stages wait in it
     config = getattr(model, "config", None)
     window = getattr(config, "sliding_window", None)
+    own_attention = getattr(config, "model_type", None) in _OWN_ATTENTION_MODEL_TYPES
     if (
         isinstance(window, bool)
         or not isinstance(window, int)
         or not 0 < window <= _WINDOW_CHECK_MAX_TOKENS
         or getattr(config, "model_type", None) in _WINDOW_UNCHECKED_MODEL_TYPES
-        or getattr(config, "_attn_implementation", None) not in ("sdpa", "flex_attention")
+        or not own_attention
+        and getattr(config, "_attn_implementation", None) not in ("sdpa", "flex_attention")
     ):
         return False
     layers = [m for m in model.modules() if hasattr(m, "self_attn")]
@@ -925,9 +945,7 @@ def packed_rows_keep_window(model) -> bool:
             packed_seq_lengths = lengths,
         )
 
-    training = [(module, module.training) for module in model.modules()]
-    model.eval()
-    try:
+    def keeps_window():
         with torch.no_grad(), uncompiled():
             alone = last_token(0, 0)
             before = last_token(first, first + outside)
@@ -936,6 +954,16 @@ def packed_rows_keep_window(model) -> bool:
         # Without the window both changes are of one size. Exactly 0 before it, but for int8's shared scales.
         limited = [i > 0 and b <= 0.01 * i for b, i in zip(before, inside)]
         return limited == [kind == "sliding_attention" for kind in kinds] and any(limited)
+
+    training = [(module, module.training) for module in model.modules()]
+    model.eval()
+    try:
+        if not keeps_window():
+            return False
+        if own_attention:
+            model.train()
+            return keeps_window()
+        return True
     finally:
         # Through train() first: some modules sync state there. Then every flag as it was.
         for module, mode in training:
@@ -947,6 +975,10 @@ def packed_rows_keep_window(model) -> bool:
 def _flash_takes_window(config, device, dtype) -> bool:
     """Flash attention runs a packed row with this window. Where it cannot (T4, GTX, RTX 20, Windows, AMD) each long
     document needs its own mask, not measured faster than a padded batch."""
+    if getattr(config, "model_type", None) in _OWN_ATTENTION_MODEL_TYPES:
+        # gpt-oss runs flex attention where flash cannot, and packed rows are faster there too. On ROCm it would
+        # compile again for every new length.
+        return torch.version.hip is None
     from .attention_dispatch import _torch_varlen_takes
 
     if not torch.backends.cuda.flash_sdp_enabled():
