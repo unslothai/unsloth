@@ -3647,41 +3647,39 @@ def _single_text(content: Any) -> Optional[str]:
 
 
 @functools.lru_cache(maxsize = 32)
-def _template_replays_past_thought(
-    template: str,
-    preserve_thinking: Optional[bool],
-    tool_turn: bool = False,
-) -> Optional[bool]:
-    """Whether a past turn's reasoning reaches the render, or None if it cannot be rendered.
-    A None ``preserve_thinking`` leaves the argument out. Gemma 4 keeps only tool-call turns'."""
+def _template_shows_thoughts(
+    template: str, preserve_thinking: Optional[bool]
+) -> tuple[Optional[bool], Optional[bool]]:
+    """Whether the thought of an earlier answer reaches the render, and that of an earlier tool call (all
+    Gemma 4 keeps); None if it cannot be rendered. ``preserve_thinking`` None leaves the argument out."""
     from core.inference.chat_template_helpers import render_template_probe
 
     marker = "unsloth-promoted-thought-probe"
-    messages = [
-        {"role": "user", "content": "q1"},
-        {"role": "assistant", "content": "", "reasoning_content": marker},
-        {"role": "user", "content": "q2"},
+    user = {"role": "user", "content": "q1"}
+    thought = {"role": "assistant", "content": "", "reasoning_content": marker}
+    call = {"name": "probe", "arguments": {"arg": "value"}}
+    run = [
+        {**thought, "tool_calls": [{"id": "probe0001", "type": "function", "function": call}]},
+        {"role": "tool", "tool_call_id": "probe0001", "name": "probe", "content": "r"},
+        {"role": "assistant", "content": "a"},
     ]
-    if tool_turn:
-        call = {"name": "probe", "arguments": {"arg": "value"}}
-        messages[1]["tool_calls"] = [{"id": "probe0001", "type": "function", "function": call}]
-        messages[2:2] = [
-            {"role": "tool", "tool_call_id": "probe0001", "name": "probe", "content": "r"},
-            {"role": "assistant", "content": "a"},
-        ]
-    try:
-        rendered = render_template_probe(
-            template,
-            messages = messages,
-            bos_token = "",
-            eos_token = "",
-            add_generation_prompt = True,
-            enable_thinking = True,
-            **({} if preserve_thinking is None else {"preserve_thinking": preserve_thinking}),
-        )
-    except Exception:
-        return None
-    return marker in rendered
+    asked = {} if preserve_thinking is None else {"preserve_thinking": preserve_thinking}
+
+    def shows(turn: list[dict]) -> Optional[bool]:
+        try:
+            return marker in render_template_probe(
+                template,
+                messages = [user, *turn, {"role": "user", "content": "q2"}],
+                bos_token = "",
+                eos_token = "",
+                add_generation_prompt = True,
+                enable_thinking = True,
+                **asked,
+            )
+        except Exception:
+            return None
+
+    return shows([thought]), shows(run)
 
 
 def _may_show_earlier_thoughts(backend, preserve_thinking: Optional[bool]) -> bool:
@@ -3690,28 +3688,47 @@ def _may_show_earlier_thoughts(backend, preserve_thinking: Optional[bool]) -> bo
         preserve_thinking = None
     elif preserve_thinking is None:
         preserve_thinking = getattr(backend, "_preserve_thinking_default", False)
-    if not template:
-        return True
-    shown = {
-        _template_replays_past_thought(template, preserve_thinking, tool_turn)
-        for tool_turn in (False, True)
-    }
-    if True in shown or shown == {None}:
+    shown = _template_shows_thoughts(template, preserve_thinking) if template else (None, None)
+    if True in shown or shown == (None, None):
         return True
     # Many templates refuse one of the two chats, mostly the tool call, and read no thought at all.
     return None in shown and bool(re.search("reason|think|thought", template, re.IGNORECASE))
 
 
-def _template_preserve_thinking_default(template: str, own: bool = False) -> bool:
-    """Whether ``template`` keeps earlier thoughts by default; without ``own``, also once the switch is on."""
+def _template_keeps_thoughts(template: str) -> tuple[bool, bool]:
+    """Whether ``template`` keeps earlier thoughts unless told not to, and whether it does once told to."""
+    off = _template_shows_thoughts(template, False)
+    own = any(
+        shown and not off[n] for n, shown in enumerate(_template_shows_thoughts(template, None))
+    )
+    return own, own or bool(_template_shows_thoughts(template, True)[0] and not off[0])
 
-    def keeps(asked: Optional[bool], tool_turn: bool) -> bool:
-        return bool(
-            _template_replays_past_thought(template, asked, tool_turn)
-            and not _template_replays_past_thought(template, False, tool_turn)
-        )
 
-    return keeps(None, False) or keeps(None, True) or (not own and keeps(True, False))
+def _with_thoughts_that_fit(backend, payload: dict) -> dict:
+    """The request without a fit as it is sent: thoughts Studio adds stay while half of the window is left."""
+    kwargs, messages = payload.get("chat_template_kwargs") or {}, payload["messages"]
+    if (
+        not getattr(backend, "_adds_earlier_thoughts", False)
+        or "preserve_thinking" in kwargs
+        or not (window := backend._effective_context_length)
+        or not any(message.get("reasoning_content") for message in messages)
+    ):
+        return payload
+    from core.inference.checkpoint import _has_image, earlier_thoughts_fit
+
+    tools, kept = payload.get("tools"), {**kwargs, "preserve_thinking": True}
+    fits = earlier_thoughts_fit(
+        window // 2,
+        not any(map(_has_image, messages)) and [messages, tools],
+        lambda: backend._count_prompt(messages, tools, kept),
+    )
+    if fits:
+        messages = backend._without_promoted_thought_echo(messages, True)
+    return {
+        **payload,
+        "messages": messages,
+        "chat_template_kwargs": {**kwargs, "preserve_thinking": fits},
+    }
 
 
 # Below this a real answer can equal its thought by chance ("4", "Yes."), and the copy costs little.
@@ -4932,9 +4949,9 @@ def detect_reasoning_flags(
     # On wherever it works: a model that cannot see its earlier thoughts works them out again.
     if "preserve_thinking" in tpl:
         flags["supports_preserve_thinking"] = True
-        on = isinstance(tpl, str) and _template_preserve_thinking_default(tpl)
+        own, on = _template_keeps_thoughts(tpl) if isinstance(tpl, str) else (False, False)
         flags["preserve_thinking_default"] = on
-        if on and not _template_preserve_thinking_default(tpl, own = True):
+        if on and not own:
             flags["adds_earlier_thoughts"] = True
         _log(f"{prefix}model supports preserve_thinking")
 
@@ -21691,7 +21708,7 @@ class LlamaCppBackend:
         template = getattr(self, "_chat_template_override", None) or getattr(
             self, "_chat_template", None
         )
-        if not template or not _template_replays_past_thought(template, True):
+        if not template or not _template_shows_thoughts(template, True)[0]:
             return messages
         return _drop_promoted_thought_echo(messages)
 
@@ -21735,29 +21752,6 @@ class LlamaCppBackend:
         if not answered:
             return preserve_thinking
         return True if self._empty_think_replays_with_preserve() else preserve_thinking
-
-    def _with_thoughts_that_fit(self, payload: dict) -> dict:
-        kwargs = payload.get("chat_template_kwargs") or {}
-        if not getattr(self, "_adds_earlier_thoughts", False) or "preserve_thinking" in kwargs:
-            return payload
-        from core.inference.checkpoint import _has_image
-
-        window, messages = self._effective_context_length, payload["messages"]
-        if not window or not any(message.get("reasoning_content") for message in messages):
-            return payload
-        kept, tools = {**kwargs, "preserve_thinking": True}, payload.get("tools")
-        # No token of a text is shorter than a character of this, so a short request is not counted.
-        fits = (
-            not any(map(_has_image, messages)) and len(json.dumps([messages, tools])) <= window // 2
-        )
-        try:
-            fits = fits or self._count_prompt(messages, tools, kept) <= window // 2
-        except Exception:
-            logger.debug("Counting a prompt with its earlier thoughts failed", exc_info = True)
-        if fits:
-            messages = self._without_promoted_thought_echo(messages, True)
-            return {**payload, "messages": messages, "chat_template_kwargs": kept}
-        return {**payload, "chat_template_kwargs": {**kwargs, "preserve_thinking": False}}
 
     def _empty_think_probe_key(self) -> tuple:
         return (
@@ -57848,22 +57842,21 @@ class LlamaCppBackend:
                     )
                     if _user_template is None:
                         _user_template = chat_template_override
-                    if _user_template is not None:
-                        self._preserve_thinking_default = _template_preserve_thinking_default(
-                            _user_template, own = True
+                    _asked = _reasoning_preserve_from_args_or_env(extra_args, env)
+                    _own, _ = _template_keeps_thoughts(
+                        (
+                            _rendered_chat_template(self)
+                            if _user_template is None
+                            else _user_template
                         )
-                    _preserve = _reasoning_preserve_from_args_or_env(extra_args, env)
-                    if _preserve is not None:
-                        self._preserve_thinking_default = _preserve
-                    self._adds_earlier_thoughts = (
-                        self._preserve_thinking_default
-                        and reasoning_kw is not None
-                        and _user_template is None
-                        and _preserve is None
-                        and not _template_preserve_thinking_default(
-                            _rendered_chat_template(self) or "", own = True
-                        )
+                        or ""
                     )
+                    if _asked is not None:
+                        self._preserve_thinking_default = _asked
+                    elif _user_template is not None:
+                        self._preserve_thinking_default = _own
+                    elif reasoning_kw is not None:
+                        self._adds_earlier_thoughts = self._preserve_thinking_default and not _own
                     # An always-on model is told "off" only by the user: left alone, llama.cpp keeps its thoughts.
                     if (
                         reasoning_kw is not None
@@ -67935,7 +67928,7 @@ class LlamaCppBackend:
         from core.inference.chat_template_helpers import turns_the_template_takes
 
         if "messages" in payload:
-            payload = self._with_thoughts_that_fit(payload)
+            payload = _with_thoughts_that_fit(self, payload)
             template = getattr(self, "_chat_template_override", None) or getattr(
                 self, "_chat_template", None
             )
@@ -69275,12 +69268,8 @@ class LlamaCppBackend:
         """Streams a chat completion via /v1/chat/completions (llama-server applies template and vision); yields cumulative text like InferenceBackend."""
         if not self.is_loaded:
             raise RuntimeError("llama-server is not loaded")
-        if (
-            preserve_thinking is None
-            and context_overflow == "truncate_oldest"
-            and getattr(self, "_adds_earlier_thoughts", False)
-        ):
-            preserve_thinking = True
+        if preserve_thinking is None and context_overflow == "truncate_oldest":
+            preserve_thinking = getattr(self, "_adds_earlier_thoughts", False) or None
         if replay_preserve_thinking:
             preserve_thinking = self._replay_preserve_thinking(
                 preserve_thinking, messages, enable_thinking, reasoning_effort
@@ -70252,12 +70241,8 @@ class LlamaCppBackend:
         if _incoming_digests is not None:
             messages = _splice_live_tool_turns(thread_id, messages, _incoming_digests, _model_key)
         _caller_promote_reasoning_only = promote_reasoning_only
-        if (
-            preserve_thinking is None
-            and context_overflow == "truncate_oldest"
-            and getattr(self, "_adds_earlier_thoughts", False)
-        ):
-            preserve_thinking = True
+        if preserve_thinking is None and context_overflow == "truncate_oldest":
+            preserve_thinking = getattr(self, "_adds_earlier_thoughts", False) or None
         if replay_preserve_thinking:
             preserve_thinking = self._replay_preserve_thinking(
                 preserve_thinking, messages, enable_thinking, reasoning_effort
@@ -75916,9 +75901,8 @@ class LlamaCppBackend:
         cancel_event = None,
     ) -> int:
         """The prompt size every fit, recall and size probe uses; raises when it cannot be counted."""
-        reasoning_kw = self._with_thoughts_that_fit(
-            {"messages": messages, "tools": tools, "chat_template_kwargs": reasoning_kw}
-        )["chat_template_kwargs"]
+        asked = {"messages": messages, "tools": tools, "chat_template_kwargs": reasoning_kw}
+        reasoning_kw = _with_thoughts_that_fit(self, asked)["chat_template_kwargs"]
         return self.count_chat_tokens(
             self._countable_messages(messages),
             None,
